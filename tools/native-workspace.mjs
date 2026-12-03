@@ -28,22 +28,34 @@ export function nativeWorkspaceConfig(root) {
 }
 
 export function findTypedCompiler(root, configured) {
-  const candidates = [];
-  const dist = resolve(root, '../../purescript/.stack-work/dist');
-  if (!configured && existsSync(dist)) {
-    for (const platform of readdirSync(dist, { withFileTypes: true })) {
-      if (!platform.isDirectory()) continue;
-      const directory = join(dist, platform.name);
-      for (const build of readdirSync(directory, { withFileTypes: true })) {
-        if (!build.isDirectory()) continue;
-        const path = join(directory, build.name, 'build/purs/purs');
-        const info = statSync(path, { throwIfNoEntry: false });
-        if (info?.isFile()) candidates.push({ path, modified: info.mtimeMs });
+  let compiler;
+  if (configured) {
+    compiler = resolve(configured);
+  } else if (process.env.PURS_IRIS === '1') {
+    const irisShim = process.env.PURS_IRIS_SHIM
+      ? resolve(process.env.PURS_IRIS_SHIM)
+      : resolve(root, '../../purescript-iris/tools/iris-purs-shim');
+    if (!existsSync(irisShim)) {
+      throw new Error(`PURS_IRIS=1: missing ${irisShim}; build purescript-iris or set PURUST_PURS`);
+    }
+    compiler = irisShim;
+  } else {
+    const candidates = [];
+    const dist = resolve(root, '../../purescript/.stack-work/dist');
+    if (existsSync(dist)) {
+      for (const platform of readdirSync(dist, { withFileTypes: true })) {
+        if (!platform.isDirectory()) continue;
+        const directory = join(dist, platform.name);
+        for (const build of readdirSync(directory, { withFileTypes: true })) {
+          if (!build.isDirectory()) continue;
+          const path = join(directory, build.name, 'build/purs/purs');
+          const info = statSync(path, { throwIfNoEntry: false });
+          if (info?.isFile()) candidates.push({ path, modified: info.mtimeMs });
+        }
       }
     }
+    compiler = candidates.sort((a, b) => b.modified - a.modified)[0]?.path;
   }
-  const compiler = configured ? resolve(configured)
-    : candidates.sort((a, b) => b.modified - a.modified)[0]?.path;
   if (!compiler) throw new Error('Set PURUST_PURS to the TAST-enabled purs executable');
   accessSync(compiler, constants.X_OK);
   return realpathSync(compiler);
