@@ -1,10 +1,19 @@
-# ⚙️ purust
+<p align="center">
+  <img src="assets/purust-logo-badge.png" alt="purust logo" height="80" />
+</p>
 
-<img height="160" alt="purust" src="https://github.com/user-attachments/assets/2766a736-74ca-43db-aa50-6fa7d994c8d6" />
+<h1 align="center">⚙️ purust</h1>
 
-**An experimental PureScript-to-Rust backend.** `purust` compiles PureScript through a typed intermediate representation and emits a Cargo workspace containing a native executable, generated modules, and its runtime.
+<p align="center">
+  <strong>An experimental PureScript-to-Rust backend compiling PureScript via a typed IR into native Cargo workspaces.</strong>
+</p>
 
-The backend is written in PureScript and can run on Node.js or be bootstrapped into an experimental native Rust executable. The generated application runs as a Rust binary. Follow development in the [project devlog](https://discourse.purescript.org/t/leveraging-modern-low-level-a-rust-backend-for-purescript/5932/7).
+---
+
+> [!NOTE]
+> **Experimental.** Follow development in the [project devlog](https://discourse.purescript.org/t/leveraging-modern-low-level-a-rust-backend-for-purescript/5932/7).
+
+`purust` compiles PureScript through a typed intermediate representation and emits a Cargo workspace containing a native executable, generated modules, and its runtime. The backend is written in PureScript and can run on Node.js or be bootstrapped into an experimental native Rust executable. The generated application runs as a Rust binary.
 
 ## Features
 
