@@ -2,7 +2,7 @@
   <img src="assets/purust-logo-badge.png" alt="purust logo" height="80" />
 </p>
 
-<h1 align="center">⚙️ purust</h1>
+<h1 align="center">🦀<br>purust</h1>
 
 <p align="center">
   <strong>An experimental PureScript-to-Rust backend compiling PureScript via a typed IR into native Cargo workspaces.</strong>
