@@ -16,6 +16,8 @@
             "effect",
             "either",
             "exceptions",
+            "foreign-object",
+            "mu",
             "node-buffer",
             "node-fs",
             "node-process",
@@ -682,7 +684,10 @@
         "path": "../../gopurs/gopurs-assert"
       },
       "backend-optimizer": {
-        "path": "../../purescript-backend-optimizer-purust"
+        "path": "../../purescript-backend-optimizer"
+      },
+      "mu": {
+        "path": "../../mu"
       },
       "st": {
         "path": "../../gopurs/gopurs-st"
@@ -842,7 +847,7 @@
     },
     "backend-optimizer": {
       "type": "local",
-      "path": "../../purescript-backend-optimizer-purust",
+      "path": "../../purescript-backend-optimizer",
       "dependencies": [
         "argonaut",
         "arrays",
@@ -1298,6 +1303,22 @@
         "invariant",
         "newtype",
         "prelude"
+      ]
+    },
+    "mu": {
+      "type": "local",
+      "path": "../../mu",
+      "dependencies": [
+        "arrays",
+        "effect",
+        "either",
+        "foldable-traversable",
+        "integers",
+        "maybe",
+        "ordered-collections",
+        "prelude",
+        "strings",
+        "tuples"
       ]
     },
     "newtype": {

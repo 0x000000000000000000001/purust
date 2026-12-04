@@ -120,29 +120,8 @@ fieldPermutation representation copyScalar copyEnum constructorInfo params argTy
   addFact facts path constructor =
     Array.snoc (Array.filter (\fact -> fact.path /= path) facts) { path, constructor }
 
-  valuePath aliases facts (NeutralExpr syntax) = case syntax of
-    Local (Just (Ident name)) _ -> Map.lookup name aliases
-    Typed ty inner -> do
-      path <- valuePath aliases facts inner
-      guard (compatible ty path.finalType)
-      pure path
-    TypeApp inner _ -> valuePath aliases facts inner
-    Accessor base (GetCtorField constructor _ typeName name _ index) -> do
-      let Qualified _ declaredName = constructor
-      guard (name == declaredName)
-      path <- valuePath aliases facts base
-      info <- layout constructor typeName
-      guard (compatible path.finalType info.resultType)
-      known <- factFor facts path
-      guard (known.constructor == constructor)
-      fieldType <- Array.index info.fields index
-      pure
-        { parameter: path.parameter
-        , steps: Array.snoc path.steps
-            { constructor, typeName, index, width: Array.length info.fields, fieldType }
-        , finalType: fieldType
-        }
-    _ -> Nothing
+  valuePath aliases facts expr =
+    resolveValuePath compatible layout aliases facts expr
 
   condition aliases facts (NeutralExpr syntax) = case syntax of
     Typed ty inner | compatible ty CoreFn.Boolean -> condition aliases facts inner
@@ -244,3 +223,34 @@ conjunction :: Predicate -> Predicate -> Predicate
 conjunction (Constant true) right = right
 conjunction left (Constant true) = left
 conjunction left right = If left right (Constant false)
+
+resolveValuePath
+  :: (ExprType -> ExprType -> Boolean)
+  -> (Qualified Ident -> ProperName -> Maybe ConstructorInfo)
+  -> Map.Map String TagPath
+  -> Array Fact
+  -> NeutralExpr
+  -> Maybe TagPath
+resolveValuePath compatible layout aliases facts (NeutralExpr syntax) = case syntax of
+  Local (Just (Ident name)) _ -> Map.lookup name aliases
+  Typed ty inner -> do
+    path <- resolveValuePath compatible layout aliases facts inner
+    guard (compatible ty path.finalType)
+    pure path
+  TypeApp inner _ -> resolveValuePath compatible layout aliases facts inner
+  Accessor base (GetCtorField constructor _ typeName name _ index) -> do
+    let Qualified _ declaredName = constructor
+    guard (name == declaredName)
+    path <- resolveValuePath compatible layout aliases facts base
+    info <- layout constructor typeName
+    guard (compatible path.finalType info.resultType)
+    known <- Array.find (\fact -> fact.path == path) facts
+    guard (known.constructor == constructor)
+    fieldType <- Array.index info.fields index
+    pure
+      { parameter: path.parameter
+      , steps: Array.snoc path.steps
+          { constructor, typeName, index, width: Array.length info.fields, fieldType }
+      , finalType: fieldType
+      }
+  _ -> Nothing

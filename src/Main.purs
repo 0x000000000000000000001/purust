@@ -2,18 +2,20 @@ module Main where
 
 import Prelude
 import Effect (Effect)
-import Effect.Console (log)
-import Effect.Aff (launchAff_)
+import Effect.Console (log, error)
+import Effect.Aff (Aff, runAff_)
 import Node.FS.Sync as FS
 import Node.Encoding (Encoding(..))
-import Node.Process as Process
 import Data.Array as Array
+import Data.Either (Either(..))
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Data.Newtype (unwrap)
 import Purust.Build (buildModulesInScope, buildConcurrency)
 import Purust.Emission (withEmitter)
 import Purust.Dependencies as Dependencies
+import Purust.Frontend.Compile (runMuFrontend)
+import Purust.Frontend.MuHost as MuHost
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import PureScript.Backend.Optimizer.App (coreFnModulesFromOutput, loadDirectives)
 import Purust.CodeGen (codegenModuleWithOptions, codegenPreludeWithRenames, fieldRenames, sanitizeIdent, extractAllArgTypes, extractFinalRetType, codegenExprTypeWithValueEnums)
@@ -45,9 +47,68 @@ cacheVersion = "1.0.0"
 
 type GeneratedModule = { code :: String, imports :: Array String, cargo :: String }
 
+foreign import cliArgs :: Effect (Array String)
+foreign import exitFailure :: Effect Unit
+
+collectOptionValues :: String -> Array String -> Array String
+collectOptionValues flag args = go 0 []
+  where
+  n = Array.length args
+  go i acc
+    | i >= n = acc
+    | otherwise = case Array.index args i of
+        Just a | a == flag ->
+          case Array.index args (i + 1) of
+            Just v -> go (i + 2) (Array.snoc acc v)
+            Nothing -> acc
+        _ -> go (i + 1) acc
+
+firstOptionValue :: String -> Array String -> Maybe String
+firstOptionValue flag args = Array.head (collectOptionValues flag args)
+
+usageText :: String
+usageText =
+  """purust — Autonomous PureScript-to-Rust compiler (embedded mu + PBO)
+
+Usage:
+  purust [options]
+
+Options:
+  --main <Module>         Entry module name (default: Main)
+  --out <dir>             Rust output crate directory (default: output/purust_output)
+  --source <dir>          TAST/cache directory (default: output)
+  --ffi-dir <dir>         Additional Rust FFI search directory (default: ../)
+  --threaded              Emit multi-threaded Arc/Tokio Rust code
+  --monomorphize          Enable PBO monomorphization pass
+  --spago                 Compile Spago project directly via embedded mu
+  --spago-test            Include test/**/*.purs when compiling a Spago project
+  --spago-package <name>  Select a workspace package from spago.lock
+  --sources <glob>        Compile explicit .purs file(s)/glob via mu (repeatable)
+  --from-corefn           Read pre-generated TAST corefn.json files from --source
+  --emit-tcorefn          Also emit corefn.json files when compiling via mu
+  --force                 Bypass .mu-cache and recompile all modules
+  --strict                Fail on compiler warnings
+  --censor-codes <csv>    Comma-separated warning codes to silence
+  --json-errors           Emit diagnostics as JSON
+  --trace-phases          Print per-module optimize/codegen progress
+  -h, --help              Show this help message"""
+
 main :: Effect Unit
-main = launchAff_ $ Metrics.measure "backend total" \_ -> do
-  args <- liftEffect Process.argv
+main = do
+  args <- cliArgs
+  if Array.elem "--help" args || Array.elem "-h" args then
+    log usageText
+  else
+    runAff_ onComplete $ Metrics.measure "backend total" \_ -> runMain args
+  where
+  onComplete = case _ of
+    Right _ -> pure unit
+    Left err -> do
+      error ("[purust] error: " <> Exception.message err)
+      exitFailure
+
+runMain :: Array String -> Aff Unit
+runMain args = do
   let threaded = Array.elem "--threaded" args
   let monomorphize = Array.elem "--monomorphize" args
   let tracePhases = Array.elem "--trace-phases" args
@@ -66,7 +127,50 @@ main = launchAff_ $ Metrics.measure "backend total" \_ -> do
                                    Just s -> s
                                    Nothing -> "output"
                      Nothing -> "output"
-  loadedModules <- Metrics.measure "load TAST + sort" \_ -> coreFnModulesFromOutput sourceDir
+  let sources = collectOptionValues "--sources" args
+  let spagoTest = Array.elem "--spago-test" args
+  let explicitSpago = Array.elem "--spago" args || spagoTest
+  let fromCorefn = Array.elem "--from-corefn" args
+  let spagoPackage = firstOptionValue "--spago-package" args
+  let emitTcorefn = Array.elem "--emit-tcorefn" args
+  let forceBuild = Array.elem "--force" args
+  let strictWarnings = Array.elem "--strict" args
+  let jsonErrors = Array.elem "--json-errors" args
+  let censorCodes =
+        Array.concatMap
+          (\v -> Array.filter (_ /= "") (map String.trim (String.split (Pattern ",") v)))
+          (collectOptionValues "--censor-codes" args)
+  useMu <- liftEffect $
+    if explicitSpago || not (Array.null sources) then pure true
+    else if fromCorefn then pure false
+    else do
+      hasYaml <- MuHost.fileExists "spago.yaml"
+      if not hasYaml then pure false
+      else do
+        hasCorefn <- MuHost.hasCorefnOutput sourceDir
+        pure (not hasCorefn)
+  loadedModules <-
+    if useMu then Metrics.measure "mu frontend" \_ -> do
+      let spagoMode = explicitSpago || Array.null sources
+      res <- runMuFrontend
+        { workspaceDir: "."
+        , spagoMode
+        , spagoTest
+        , spagoPackage
+        , sources
+        , outputDir: sourceDir
+        , emitTcorefn
+        , forceBuild
+        , jsonErrors
+        , censorCodes
+        , strictWarnings
+        , mainModule: Nothing
+        , pruneToMain: false
+        , quiet: false
+        }
+      pure res.modules
+    else
+      Metrics.measure "load TAST + sort" \_ -> coreFnModulesFromOutput sourceDir
   let finalModules = if monomorphize
         then monomorphizeModules (buildGlobalTypes (Array.fromFoldable loadedModules)) loadedModules
         else loadedModules

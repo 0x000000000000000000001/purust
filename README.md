@@ -5,7 +5,7 @@
 <h1 align="center">🦀<br>purust</h1>
 
 <p align="center">
-  <strong>An experimental PureScript-to-Rust backend compiling PureScript via a typed IR into native Cargo workspaces.</strong>
+  An experimental <strong>PureScript-to-Rust</strong> backend compiling PureScript via a <strong>typed IR</strong> into <strong>native Cargo workspaces</strong>.
 </p>
 
 ---
