@@ -54,6 +54,7 @@ collectOptionValues :: String -> Array String -> Array String
 collectOptionValues flag args = go 0 []
   where
   n = Array.length args
+  eqPrefix = Pattern (flag <> "=")
   go i acc
     | i >= n = acc
     | otherwise = case Array.index args i of
@@ -61,6 +62,9 @@ collectOptionValues flag args = go 0 []
           case Array.index args (i + 1) of
             Just v -> go (i + 2) (Array.snoc acc v)
             Nothing -> acc
+        Just a -> case String.stripPrefix eqPrefix a of
+          Just v -> go (i + 1) (Array.snoc acc v)
+          Nothing -> go (i + 1) acc
         _ -> go (i + 1) acc
 
 firstOptionValue :: String -> Array String -> Maybe String
@@ -75,8 +79,9 @@ Usage:
 
 Options:
   --main <Module>         Entry module name (default: Main)
-  --out <dir>             Rust output crate directory (default: output/purust_output)
-  --source <dir>          TAST/cache directory (default: output)
+  --output <dir>          Build and cache directory (default: output)
+  --out <dir>             Rust output crate directory (default: <output>/purust_output)
+  --source <dir>          Alias of --output (TAST/cache directory)
   --ffi-dir <dir>         Additional Rust FFI search directory (default: ../)
   --threaded              Emit multi-threaded Arc/Tokio Rust code
   --monomorphize          Enable PBO monomorphization pass
@@ -124,11 +129,9 @@ runMain args = do
   let logProgress = if jsonErrors then error else log
   liftEffect $ logProgress $ "Generating Rust code for " <> mainModule
   
-  let sourceDir = case Array.findIndex (_ == "--source") args of
-                     Just idx -> case Array.index args (idx + 1) of
-                                   Just s -> s
-                                   Nothing -> "output"
-                     Nothing -> "output"
+  let sourceDir = case firstOptionValue "--output" args of
+        Just d -> d
+        Nothing -> fromMaybe "output" (firstOptionValue "--source" args)
   let sources = collectOptionValues "--sources" args
   let spagoTest = Array.elem "--spago-test" args
   let explicitSpago = Array.elem "--spago" args || spagoTest
@@ -400,15 +403,11 @@ runMain args = do
         finalModules
     
   Metrics.measure "finalize + emit" \_ -> liftEffect do
-    let outDir = case Array.findIndex (_ == "--out") args of
-                     Just idx -> case Array.index args (idx + 1) of
-                                   Just o -> o
-                                   Nothing -> "output/purust_output"
-                     Nothing -> "output/purust_output"
+    let outDir = fromMaybe (sourceDir <> "/purust_output") (firstOptionValue "--out" args)
+    outExists <- FS.exists outDir
+    when (not outExists) (FS.mkdir outDir)
     srcExists <- FS.exists (outDir <> "/src")
-    when (not srcExists) do
-      FS.mkdir outDir
-      FS.mkdir (outDir <> "/src")
+    when (not srcExists) (FS.mkdir (outDir <> "/src"))
     writeRuntime outDir
     
     
