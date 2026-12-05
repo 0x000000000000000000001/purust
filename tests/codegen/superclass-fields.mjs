@@ -59,7 +59,7 @@ const generated = codegenModule(emptyMap)(fields)({ name, classDecls: declaratio
   ({ name, bindings: [{ recursive: false, bindings }] });
 assert.doesNotMatch(generated, /\.get_(?:Middle0|Base0)\(/,
   'a native superclass dictionary must never use dynamic record access');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const source = `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}]

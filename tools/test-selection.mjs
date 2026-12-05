@@ -3,13 +3,8 @@ import { dirname, join } from "node:path";
 
 export class UsageError extends Error {}
 
-export function parseOptions(args, { modules = true, env = process.env } = {}) {
-  const options = { targets: [], clean: false, list: false, all: false, keep: false, update: false, resume: null, help: false };
-  if (!modules) {
-    const update = env.UPDATE_SNAPSHOTS ?? "0";
-    if (update !== "0" && update !== "1") throw new UsageError("UPDATE_SNAPSHOTS must be 0 or 1.");
-    options.update = update === "1";
-  }
+export function parseOptions(args) {
+  const options = { targets: [], clean: false, list: false, all: false, resume: null, help: false };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--") { options.targets.push(...args.slice(i + 1)); break; }
@@ -17,8 +12,6 @@ export function parseOptions(args, { modules = true, env = process.env } = {}) {
     else if (arg === "--list") options.list = true;
     else if (arg === "--all") options.all = true;
     else if (arg === "--help" || arg === "-h") options.help = true;
-    else if (!modules && arg === "--update-snapshots") options.update = true;
-    else if (!modules && arg === "--keep-workspace") options.keep = true;
     else if (arg === "--skip-before") {
       const value = args[++i];
       if (!value || value.startsWith("-")) throw new UsageError("--skip-before needs a name.");

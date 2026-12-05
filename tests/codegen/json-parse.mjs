@@ -21,8 +21,8 @@ const directory = mkdtempSync(join(process.env.PURUST_JSON_OUTPUT ?? tmpdir(), '
 const prelude = codegenPrelude(fromFoldable(foldableArray)(ordString)(['', 'a']));
 const report = { complete: false, commands: [], assertions: 0, inputs: [
   'output/Purust.CodeGen/index.js', 'src/Purust/RecordFields.js', 'src/Purust/Utf16.js', 'src/Purust/Threading.js',
-  'tests/codegen/json-parse.mjs', 'tests/runtime/perceus_ptr/src/lib.rs', 'tests/runtime/perceus_ptr/src/local.rs',
-  'tests/runtime/perceus_ptr/src/threaded.rs', '../purust-exceptions/src/Effect/Exception.rs',
+  'tests/codegen/json-parse.mjs', 'runtime/perceus_ptr/src/lib.rs', 'runtime/perceus_ptr/src/local.rs',
+  'runtime/perceus_ptr/src/threaded.rs', '../purust-exceptions/src/Effect/Exception.rs',
   '../purust-effect/src/Effect/Uncurried.rs', '../purust-foreign-object/src/Foreign/Object/ST.rs',
   '../purust-foreign-object/src/Foreign/Object.rs', '../purust-js-bigints/src/JS/BigInt.rs',
   '../purust-js-bigints/src/JS/BigInt.rs.cargo.json', '../purust-yoga-json/src/Yoga/JSON.rs',
@@ -181,7 +181,7 @@ extern crate self as Purs_JS_BigInt;
 extern crate self as Purs_Effect_Exception;
 mod maybe { #[derive(Clone)] pub enum Maybe { Nothing, Just(purust_core::Value) } }
 pub use maybe::Maybe;
-mod perceus_ptr { ${read('tests/runtime/perceus_ptr/src/lib.rs').replace('mod local;', `mod local { ${read('tests/runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;', `mod threaded { ${read('tests/runtime/perceus_ptr/src/threaded.rs')} }`)} }
+mod perceus_ptr { ${read('runtime/perceus_ptr/src/lib.rs').replace('mod local;', `mod local { ${read('runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;', `mod threaded { ${read('runtime/perceus_ptr/src/threaded.rs')} }`)} }
 mod object_st { ${adapt(read('../purust-foreign-object/src/Foreign/Object/ST.rs'))} }
 pub use object_st::STObject;
 mod object { ${adapt(read('../purust-foreign-object/src/Foreign/Object.rs'))} }

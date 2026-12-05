@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const fixture = fileURLToPath(new URL('fixtures/portable-cargo/Portable.purs', import.meta.url));
 const runtimeChecks = join(dirname(fixture), 'runtime-checks.rs');
-const runtime = join(root, 'tests/runtime/perceus_ptr');
+const runtime = join(root, 'runtime/perceus_ptr');
 const directory = mkdtempSync(join(process.env.PURUST_PORTABLE_KEEP_OUTPUT ?? tmpdir(), 'purust-portable-'));
 const commands = [];
 const sha256 = file => createHash('sha256').update(readFileSync(file)).digest('hex');

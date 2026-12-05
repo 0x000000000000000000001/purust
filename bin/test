@@ -3,6 +3,8 @@
 # Test runner for purust
 # Compiles and runs PureScript passing tests.
 
+set -uo pipefail
+
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 TEST_DIR="$ROOT_DIR/tests"
 PASSING_DIR="$ROOT_DIR/../../purescript/tests/purs/passing"
@@ -10,44 +12,62 @@ RUNNER_DIR="$TEST_DIR/runner"
 
 source "$(dirname "$0")/pkg"
 
-mkdir -p "$RUNNER_DIR/src"
-
 passed=0
 failed=0
+skipped=0
 
 TEST_FILES=()
 CLEAN_CACHE=0
+KEEP_GOING=0
+
+usage() {
+  cat <<'USAGE'
+Usage: ./bin/test [-c|--clean] [--keep-going] [test files or names...]
+With no names, run all passing fixtures from the sibling PureScript compiler.
+-c rebuilds purust and clears the test workspace caches.
+--keep-going runs the entire selection and writes tests/runner/failures.txt.
+PURUST_JS=1 selects the JavaScript compiler host.
+USAGE
+}
 
 if [ $# -gt 0 ]; then
   for arg in "$@"; do
     if [[ "$arg" == "-c" || "$arg" == "--clean" ]]; then
       CLEAN_CACHE=1
+    elif [[ "$arg" == "--keep-going" ]]; then
+      KEEP_GOING=1
+    elif [[ "$arg" == "--help" || "$arg" == "-h" ]]; then
+      usage
+      exit 0
     else
       if [ -f "$ROOT_DIR/$arg" ]; then
         TEST_FILES+=("$ROOT_DIR/$arg")
       elif [ -f "$arg" ]; then
-        TEST_FILES+=("$arg")
+        TEST_FILES+=("$(cd "$(dirname "$arg")" && pwd)/$(basename "$arg")")
       elif [ -f "$PASSING_DIR/$arg" ]; then
         TEST_FILES+=("$PASSING_DIR/$arg")
       elif [ -f "$PASSING_DIR/$arg.purs" ]; then
         TEST_FILES+=("$PASSING_DIR/$arg.purs")
       else
-        echo "Test file $arg not found."
+        echo "Test file $arg not found." >&2
+        exit 2
       fi
     fi
   done
 fi
 
+mkdir -p "$RUNNER_DIR/src"
+
 if [ $CLEAN_CACHE -eq 1 ]; then
   echo "Building purust compiler..."
-  cd "$ROOT_DIR"
-  npm install --silent
+  cd "$ROOT_DIR" || exit 1
+  npm install --silent || exit 1
   BUILD=build:native
   if [[ "${PURUST_JS:-0}" == "1" ]]; then BUILD=build; fi
   npm run "$BUILD" --silent || { echo -e "\n\033[0;31m[FAILED]\033[0m purust build failed!"; exit 1; }
 fi
 
-cd "$RUNNER_DIR"
+cd "$RUNNER_DIR" || exit 1
 
 if [ ! -f spago.yaml ]; then
   echo "package:" > spago.yaml
@@ -77,7 +97,50 @@ if [ ${#TEST_FILES[@]} -eq 0 ]; then
   TEST_FILES=("$PASSING_DIR"/*.purs)
 fi
 
-skipped=0
+if [ ! -f "${TEST_FILES[0]}" ]; then
+  echo "No passing fixtures found in $PASSING_DIR." >&2
+  exit 2
+fi
+
+FAILED_LIST="$RUNNER_DIR/failures.txt"
+: > "$FAILED_LIST"
+
+record_failure() {
+  echo -e "   \033[0;31m[FAILED]\033[0m $1"
+  failed=$((failed+1))
+  echo "$test_name" >> "$FAILED_LIST"
+}
+
+build_fixture() {
+  local retry
+  for retry in 0 1 2; do
+    if out=$(spago build -q 2>&1); then return 0; fi
+  done
+  echo "$out"
+  return 1
+}
+
+run_fixture() {
+  if ! build_fixture; then
+    record_failure "PureScript Compilation error"
+    return 1
+  fi
+  if ! "$ROOT_DIR/bin/purust" --main Main; then
+    record_failure "Rust generation error"
+    return 1
+  fi
+  if [ ! -f "output/purust_output/src/main.rs" ]; then
+    record_failure "purust did not generate main.rs"
+    return 1
+  fi
+  if ! (cd output/purust_output && cargo run -q); then
+    record_failure "Rust Execution error"
+    return 1
+  fi
+  echo -e "   \033[0;32m[OK]\033[0m"
+  passed=$((passed+1))
+}
+
 for test_file in "${TEST_FILES[@]}"; do
   test_name=$(basename "$test_file")
   
@@ -96,56 +159,27 @@ for test_file in "${TEST_FILES[@]}"; do
   
   echo "=> Testing $test_name"
   
+  # Full audits accumulate Cargo artifacts across many fixture module sets.
+  if [ "$KEEP_GOING" -eq 1 ]; then
+    available_kb=$(df -Pk "$RUNNER_DIR" | awk 'NR==2 { print $4 }')
+    if [[ "$available_kb" =~ ^[0-9]+$ ]] && [ "$available_kb" -lt 8388608 ]; then
+      rm -rf output/purust_output/target
+    fi
+  fi
+
   rm -rf output/Main src/* output/app
   
-  cp "$test_file" "src/Main.purs"
+  cp "$test_file" "src/Main.purs" || exit 1
   if [ -f "${test_file%.purs}.js" ]; then
-    cp "${test_file%.purs}.js" "src/Main.js"
+    cp "${test_file%.purs}.js" "src/Main.js" || exit 1
   fi
   # Fixtures with companion modules keep them in a directory next to the
   # fixture (2018/A.purs, Module/M1.purs, ...); compile them together.
   if [ -d "${test_file%.purs}" ]; then
-    cp -R "${test_file%.purs}/." src/
+    cp -R "${test_file%.purs}/." src/ || exit 1
   fi
   
-  # Try to build with spago (just generating corefn)
-  retry=0
-  max_retries=2
-  build_success=0
-  while [ $retry -le $max_retries ]; do
-    if out=$(spago build -q 2>&1); then
-      build_success=1
-      break
-    fi
-    retry=$((retry+1))
-  done
-
-  if [ $build_success -eq 1 ]; then
-    # Generate Rust code
-    ../../bin/purust --main Main
-    
-    if [ -d "output/purust_output" ] && [ -f "output/purust_output/src/main.rs" ]; then
-      # Compile and Run Rust code
-      cd output/purust_output
-      
-      if cargo run -q; then
-          echo -e "   \033[0;32m[OK]\033[0m"
-          passed=$((passed+1))
-      else
-          echo -e "   \033[0;31m[FAILED]\033[0m Rust Execution error"
-          failed=$((failed+1))
-          break
-      fi
-      cd ../..
-    else
-      echo -e "   \033[0;31m[FAILED]\033[0m purust did not generate main.rs"
-      failed=$((failed+1))
-      break
-    fi
-  else
-    echo -e "   \033[0;31m[FAILED]\033[0m PureScript Compilation error"
-    echo "$out"
-    failed=$((failed+1))
+  if ! run_fixture && [ "$KEEP_GOING" -eq 0 ]; then
     break
   fi
 done
@@ -155,5 +189,6 @@ if [ $failed -eq 0 ]; then
   echo -e "Summary: \033[0;32m$passed passed\033[0m, 0 failed, $skipped skipped."
 else
   echo -e "Summary: \033[0;32m$passed passed\033[0m, \033[0;31m$failed failed\033[0m."
+  echo "Failures: $FAILED_LIST"
   exit 1
 fi

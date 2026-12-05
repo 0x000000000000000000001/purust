@@ -83,7 +83,7 @@ for (const [module, result] of [['Other', top], [name, payload]]) {
   assert.ok(other.includes(`${module}_Top_dollar_Dict(`), 'unproven constructors must retain their ordinary call');
 }
 const shapes = insertSet(ordString)('Reflect0,calculate,tick')(singleton('reflectSymbol'));
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const main = `
 #[derive(Clone)] pub struct Payload(i64);
 fn main() {

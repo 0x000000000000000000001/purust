@@ -133,7 +133,7 @@ const generated = codegenModule(arities)(emptyMap)(
 assert.ok(generated.includes('unwrap_or_clone'), 'the regression must move constructor fields');
 assert.ok(generated.includes('continue;'), 'the regression must exercise tail-call loops');
 
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}]
 mod perceus_ptr;

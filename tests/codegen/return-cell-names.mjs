@@ -20,7 +20,7 @@ const qualify = name => new Qualified(new Just('ReturnCellNames'), name);
 const ctor = new CtorSaturated(qualify('Node'), SumType.value, 'Tree', 'Node',
   [new Tuple('value0', new Local(new Just('key'), 0))]);
 const expr = new Typed(sig, new Abs([new Tuple(new Just('key'), 0)], ctor));
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 for (const reserved of ['rebuild__purust_reuse', '__purust_rebuild_Node']) {
   let arities = insert(ordString)('ReturnCellNames_Node')(sig)(emptyMap);
   arities = insert(ordString)(`ReturnCellNames_${reserved}`)(new Func([Int.value], Int.value))(arities);

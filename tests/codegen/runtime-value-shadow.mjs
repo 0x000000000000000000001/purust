@@ -42,7 +42,7 @@ fn main() {
 }
 `;
 const directory = mkdtempSync(join(tmpdir(), 'purust-value-shadow-'));
-const pointer = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const pointer = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 try {
   for (const threaded of [false, true]) {
     const suffix = threaded ? 'arc' : 'rc', flags = threaded ? ['--cfg', 'feature="threaded"'] : [];

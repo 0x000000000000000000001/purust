@@ -24,9 +24,6 @@ package:
     - prelude
     - strings
     - backend-optimizer
-  test:
-    main: Test.Main
-    dependencies: []
 workspace:
   packageSet:
     registry: 77.10.1

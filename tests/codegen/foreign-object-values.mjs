@@ -27,7 +27,7 @@ const unrelated = generate('Other.Object');
 assert.ok(!unrelated.includes('__purust_foreign_object'));
 assert.match(unrelated, /unwrap_class/);
 const prelude = codegenPrelude(emptySet);
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const checks = `
 extern crate self as purust_core;
 extern crate self as Purs_Foreign_Object;

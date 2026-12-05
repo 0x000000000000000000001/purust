@@ -11,7 +11,7 @@ import { codegenPrelude } from '../../output/Purust.CodeGen/index.js';
 import { empty } from '../../output/Data.Set/index.js';
 
 const ffi = readFileSync(new URL('../../../purust-now/src/Effect/Now.rs', import.meta.url), 'utf8');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const effect = readFileSync(new URL('../../../purust-effect/src/Effect.rs', import.meta.url), 'utf8');
 
 function source(threaded) {

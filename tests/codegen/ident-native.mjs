@@ -11,7 +11,7 @@ import { runtimeHelpers } from '../../src/Purust/Utf16.js';
 const directory = mkdtempSync(join(tmpdir(), 'purust-ident-native-'));
 // This standalone ABI fixture exercises the sanitizer, which has no compiler
 // tree dependencies. The remaining CodeGen FFI is tested with real generated
-// crates by tools/test-native-{type-render,box-unbox,field-names,record-names}.
+// crates by tests/native/compiler/{type-render,box-unbox,field-names,record-names}.mjs.
 const native = readFileSync(new URL('../../src/Purust/CodeGen.rs', import.meta.url), 'utf8');
 const sanitizer = native.match(/^[\s\S]*?^pub fn Purust_CodeGen_sanitizeIdentImpl\([\s\S]*?^\}/m)?.[0];
 assert(sanitizer, 'Native sanitizer and its helper must be present');

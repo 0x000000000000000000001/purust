@@ -11,17 +11,20 @@ import { ordString } from '../../output/Data.Ord/index.js';
 import { foldableArray } from '../../output/Data.Foldable/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
 
+import { requireB8x, requireOutput } from './support/b8x.mjs';
+
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const mount = resolve(root, '../../b8x/run/bak');
-const directory = mkdtempSync(join(mount, 'rust/output/purust-crypto-hash-'));
+const { mount, profile } = requireB8x(root);
+const output = requireOutput(join(profile, 'output'), mount);
+const directory = mkdtempSync(join(output, 'purust-crypto-hash-'));
 const remote = path => '/var/www/b8x/run/bak/' + relative(mount, path);
 const read = path => readFileSync(resolve(root, path), 'utf8');
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const manifest = JSON.parse(read('../../b8x/src/Util/Crypto/Hash.rs.cargo.json'));
 const report = { complete: false, commands: [], modes: [], inputs: [
   'output/Purust.CodeGen/index.js', 'src/Purust/RecordFields.js', 'src/Purust/Utf16.js', 'src/Purust/Threading.js',
-  'src/Purust/Microtasks.rs', 'tests/codegen/crypto-hash-ffi.mjs', 'tests/runtime/perceus_ptr/src/lib.rs',
-  'tests/runtime/perceus_ptr/src/local.rs', 'tests/runtime/perceus_ptr/src/threaded.rs',
+  'src/Purust/Microtasks.rs', 'tests/integration/crypto-hash-ffi.mjs', 'runtime/perceus_ptr/src/lib.rs',
+  'runtime/perceus_ptr/src/local.rs', 'runtime/perceus_ptr/src/threaded.rs',
   '../purust-exceptions/src/Effect/Exception.rs', '../purust-js-promise/src/Promise/Internal.rs',
   '../../b8x/src/Util/Crypto/Hash.js', '../../b8x/src/Util/Crypto/Hash.rs', '../../b8x/src/Util/Crypto/Hash.rs.cargo.json',
 ].map(p => { const path = resolve(root, p); return { path, sha256: hash(path) }; }) };
@@ -131,7 +134,7 @@ try {
 extern crate self as purust_core;
 extern crate self as Purs_Effect_Exception;
 extern crate self as Purs_Promise_Internal;
-mod perceus_ptr { ${read('tests/runtime/perceus_ptr/src/lib.rs').replace('mod local;', `mod local { ${read('tests/runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;', `mod threaded { ${read('tests/runtime/perceus_ptr/src/threaded.rs')} }`)} }
+mod perceus_ptr { ${read('runtime/perceus_ptr/src/lib.rs').replace('mod local;', `mod local { ${read('runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;', `mod threaded { ${read('runtime/perceus_ptr/src/threaded.rs')} }`)} }
 pub mod microtasks { ${adapt(read('src/Purust/Microtasks.rs'))} }
 mod exception { ${adapt(read('../purust-exceptions/src/Effect/Exception.rs'))} }
 pub use exception::*;

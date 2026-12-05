@@ -86,7 +86,7 @@ fn main() {
     std::panic::set_hook(hook);
 }
 `;
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const directory = mkdtempSync(join(tmpdir(), 'purust-deep-fields-'));
 try {
   for (const threaded of [false, true]) {

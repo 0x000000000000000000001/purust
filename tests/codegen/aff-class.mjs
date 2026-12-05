@@ -83,7 +83,7 @@ fn main() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 `;
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const directory = mkdtempSync(join(tmpdir(), 'purust-aff-class-'));
 try {
   for (const threaded of [false, true]) {

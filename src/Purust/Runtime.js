@@ -1,9 +1,9 @@
 // Bundle canonical bytes, preserving whitespace and UTF-8 without host paths.
 import { Buffer } from 'node:buffer';
-import manifest from '../../tests/runtime/perceus_ptr/Cargo.toml';
-import lib from '../../tests/runtime/perceus_ptr/src/lib.rs';
-import local from '../../tests/runtime/perceus_ptr/src/local.rs';
-import threaded from '../../tests/runtime/perceus_ptr/src/threaded.rs';
+import manifest from '../../runtime/perceus_ptr/Cargo.toml';
+import lib from '../../runtime/perceus_ptr/src/lib.rs';
+import local from '../../runtime/perceus_ptr/src/local.rs';
+import threaded from '../../runtime/perceus_ptr/src/threaded.rs';
 import microtasks from '../../src/Purust/Microtasks.rs';
 
 export const microtasksSource = Buffer.from(microtasks, 'base64').toString('utf8');

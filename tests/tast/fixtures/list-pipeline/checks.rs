@@ -32,6 +32,12 @@ fn main() {
         for n in [-2_i64, 0, 2, 7, 40] {
             let expected: i64 = (start..=n).filter(|x| x % 2 == 0).sum();
             assert_eq!(ListPipelineConsumer_runEvensFrom(start, n), expected, "sumEvensFrom({start}, {n})");
+            // Nested producer workers must preserve all surrounding captures,
+            // including the fold's seed, even for an empty range.
+            for seed in [-17_i64, 0, 23] {
+                assert_eq!(ListPipelineConsumer_runEvensSeeded(seed, start, n), seed + expected,
+                    "sumEvensSeeded({seed}, {start}, {n})");
+            }
         }
     }
 

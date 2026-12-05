@@ -46,7 +46,7 @@ try {
         '-L', `dependency=${rust}`, ...dependencies.flatMap(dep => ['--extern', `${dep}=${libraries.get(dep)}`])]);
       libraries.set(name, output);
     }
-    library('perceus_ptr', join(root, 'tests/runtime/perceus_ptr/src/lib.rs'), []);
+    library('perceus_ptr', join(root, 'runtime/perceus_ptr/src/lib.rs'), []);
     library('purust_core', join(rust, 'purust_core/src/lib.rs'), ['perceus_ptr']);
     library('Purs_Unsafe_Coerce', join(rust, 'Purs_Unsafe_Coerce/src/lib.rs'), ['perceus_ptr', 'purust_core']);
     library('Purs_Record_Unsafe', join(rust, 'Purs_Record_Unsafe/src/lib.rs'), ['perceus_ptr', 'purust_core']);

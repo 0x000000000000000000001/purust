@@ -19,6 +19,8 @@ fn native_monad_aff_dictionary_preserves_the_real_aff_abi() {
         mk_int(42)
     })));
     let original = Effect_Aff__liftEffect(effect.clone());
+    let parallel = Effect_Aff_parallelAff();
+    let sequential = (parallel.sequential)((parallel.parallel)(original.clone()));
     let lifted = AffClassProbe_viaAff(dictionary.clone(), original.clone());
     match (&original, &lifted) {
         (Value::Class(a), Value::Class(b)) => assert!(Arc::ptr_eq(a, b)),
@@ -32,14 +34,14 @@ fn native_monad_aff_dictionary_preserves_the_real_aff_abi() {
         "dictionary methods must leave Aff deferred"
     );
     purust_aff_run_main(|| {
-        for action in [lifted.clone(), lifted, via_superclass, via_parent] {
+        for action in [lifted.clone(), lifted, via_superclass, via_parent, sequential] {
             Effect_Aff_launchAff_(action).unwrap_func1()(Value::Unit);
         }
         Value::Unit
     });
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        4,
+        5,
         "each explicit execution must run the effect"
     );
 }

@@ -27,7 +27,7 @@ pub fn diagnostic(value:&Value)->String {
 }`;
 writeFileSync(join(directory,'main.rs'),`${threadedPrelude(prelude)}
 extern crate self as purust_core;
-mod perceus_ptr { ${read('tests/runtime/perceus_ptr/src/lib.rs').replace('mod local;',`mod local { ${read('tests/runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;',`mod threaded { ${read('tests/runtime/perceus_ptr/src/threaded.rs')} }`)} }
+mod perceus_ptr { ${read('runtime/perceus_ptr/src/lib.rs').replace('mod local;',`mod local { ${read('runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;',`mod threaded { ${read('runtime/perceus_ptr/src/threaded.rs')} }`)} }
 mod avar { use super::*; ${threadedRust(read('../purust-avar/src/Effect/AVar.rs'))} ${diagnostics} }
 ${read('tests/runtime/avar-gate-race.rs')}`);
 writeFileSync(join(directory,'Cargo.toml'),'[package]\nname="avar_gate_race"\nversion="0.0.0"\nedition="2021"\n[[bin]]\nname="avar_gate_race"\npath="main.rs"\n[features]\nthreaded=[]\n');

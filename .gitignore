@@ -9,11 +9,10 @@ output-es/
 purs_files.txt
 .DS_Store
 .purust-cache.json
+tests/runner/failures.txt
 tests/runner/src/
-tests/runner/spago.yaml
 tests/runner/output/
 tests/runner/output-test/
-bin/purust.js
 bin/purust-native
 bin/.purust-native-*/
 src/Purust/Runtime.rs

@@ -9,7 +9,7 @@ import { codegenPrelude } from '../../output/Purust.CodeGen/index.js';
 import { empty } from '../../output/Data.Set/index.js';
 
 const ffi = readFileSync(new URL('../../../purust-spec/src/Test/Spec/Console.rs', import.meta.url), 'utf8');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 
 function source(threaded) {
   const prelude = codegenPrelude(empty);

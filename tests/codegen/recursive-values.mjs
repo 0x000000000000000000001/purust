@@ -37,7 +37,7 @@ const generated = codegenModule(emptyMap)(emptyMap)(
   ], local('second', 1))),
 ] }] });
 
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const main = `
 #[derive(Clone)]
 struct Node { next: Func1<Value, Value> }

@@ -10,9 +10,12 @@
     "build": "node tools/embed-native-runtime.mjs && spago build && spago bundle --module Main --platform node --outfile bin/purust.js --bundle-type app",
     "build:native": "bash tools/build-native.sh",
     "build:native:rust": "node tools/build-native.mjs",
-    "test:native": "node tools/test-native.mjs",
+    "test": "npm run test:codegen",
     "test:codegen": "node --test tests/codegen/*.mjs",
     "test:tast": "node --test tests/tast/*.mjs",
+    "test:runtime": "cargo test --manifest-path runtime/perceus_ptr/Cargo.toml && cargo test --manifest-path runtime/perceus_ptr/Cargo.toml --features threaded",
+    "test:native": "node tests/native/smoke.mjs",
+    "test:integration": "node --test tests/integration/*.mjs",
     "prepare": "npm run build"
   },
   "dependencies": {

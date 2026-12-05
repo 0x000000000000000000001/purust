@@ -2,7 +2,7 @@
   <img src="assets/purust-logo-badge.png" alt="purust logo" height="80" />
 </p>
 
-<h1 align="center">🦀<br>purust</h1>
+<h1 align="center">🦀<br>purust (WIP)</h1>
 
 <p align="center">
   Compile PureScript to <strong>Rust</strong> and <strong>native executables</strong>.
@@ -150,7 +150,9 @@ npm run build:native:rust    # Experimental self-hosted Rust binary
 npm ci                       # Or build the JS host (bin/purust.js)
 ```
 
-Run tests with `npm run test:codegen`, `npm run test:tast`, `npm run test:native`, or `./bin/test`.
+Start with the [repository map and development guide](docs/development.md).
+The [test guide](tests/README.md) lists each suite and its prerequisites;
+`npm test` runs code generation checks after a build.
 
 ## Credits and license
 

@@ -193,7 +193,7 @@ for (const [name, type] of [
 ]) runtimeArities = insert(ordString)(`${moduleName}_${name}`)(type)(runtimeArities);
 const generated = codegenModuleWithValueEnums(valueEnumsForModule(core))(runtimeArities)(emptyMap)(core)(
   { name: moduleName, bindings: [{ recursive: false, bindings: runtimeBindings }] });
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}] mod perceus_ptr;

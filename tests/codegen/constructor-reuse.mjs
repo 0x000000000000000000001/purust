@@ -44,7 +44,7 @@ const generated = codegenModule(arities)(emptyMap)({
     { name: 'Leaf', fields: [Int.value] }, { name: 'Node', fields: [treeType, Int.value, treeType] },
   ] }],
 })({ name: 'ConstructorReuse', bindings: [{ recursive: false, bindings }] });
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}] mod perceus_ptr;

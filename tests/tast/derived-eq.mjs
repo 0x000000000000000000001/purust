@@ -52,7 +52,7 @@ try {
       ...dependencies.flatMap(n => ['--extern', `${n}=${libraries.get(n)}`])]);
     libraries.set(name, path);
   }
-  library('perceus_ptr', join(root, 'tests/runtime/perceus_ptr/src/lib.rs'), []);
+  library('perceus_ptr', join(root, 'runtime/perceus_ptr/src/lib.rs'), []);
   const pending = new Map(readdirSync(rust).filter(n => n === 'purust_core' || n.startsWith('Purs_')).map(name => {
     const manifest = readFileSync(join(rust, name, 'Cargo.toml'), 'utf8').split('[dependencies]')[1] ?? '';
     return [name, [...manifest.matchAll(/^(\w+) = \{ path = /gm)].map(m => m[1])];

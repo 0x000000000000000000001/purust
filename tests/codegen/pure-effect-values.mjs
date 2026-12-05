@@ -47,7 +47,7 @@ bindings.push(
 const generated = codegenModule(emptyMap)(emptyMap)(
   { name: 'PureEffect', dataDecls: [], classDecls: [] },
 )({ name: 'PureEffect', bindings: [{ recursive: false, bindings }] });
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const stFFI = readFileSync(new URL('../../../purust-st/src/Control/Monad/ST/Internal.rs', import.meta.url), 'utf8');
 const rust = `${codegenPrelude(singleton('state,value'))}
 extern crate self as purust_core;

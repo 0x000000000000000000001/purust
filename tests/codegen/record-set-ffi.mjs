@@ -14,7 +14,7 @@ const shapes = fromFoldable(foldableArray)(ordString)(['failed,passed,pending', 
 const prelude = codegenPrelude(shapes);
 const ffi = readFileSync(new URL('../../../purust-prelude/src/Record/Unsafe.rs', import.meta.url), 'utf8');
 const checks = readFileSync(new URL('fixtures/record-set.rs', import.meta.url), 'utf8');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const directory = mkdtempSync(join(tmpdir(), 'purust-record-set-ffi-'));
 try {
   for (const threaded of [false, true]) {

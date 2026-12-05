@@ -159,7 +159,7 @@ for (const g of callCollision.bindings) for (const b of g.bindings) {
 const wideShape = [...wideLabels].sort().join('_');
 const shapes = fromFoldable(foldableArray)(ordString)(['a,b,keep,z', 'c,d', 'e,f', wideLabels.join(',')]);
 const prelude = codegenPrelude(shapes);
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const checks = `
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::alloc::{GlobalAlloc, Layout, System};

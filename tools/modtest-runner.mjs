@@ -6,7 +6,7 @@ import { Interrupted, TestProcesses } from "./test-process.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 let processes;
 try {
-  const options = parseOptions(process.argv.slice(2), { modules: true });
+  const options = parseOptions(process.argv.slice(2));
   if (options.help) {
     console.log(`Usage: ./bin/modtest [modules...] [--all] [--skip-before NAME] [--list] [-c]
 With no module names, run all sibling purust-* repositories with an executable bin/test.

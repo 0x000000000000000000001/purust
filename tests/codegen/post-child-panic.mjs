@@ -66,7 +66,7 @@ const generated = codegenModuleWithValueEnums(valueEnumsForModule(core))(arities
   { name: moduleName, bindings: [{ recursive: false, bindings }] });
 assert.equal(generated.split('purust child call: post-call fields').length - 1, 2,
   'both directions must exercise the accepted post-call field path');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}] mod perceus_ptr;

@@ -27,7 +27,7 @@ let raw = r###"Purs_Template::emit()"###;
 Purs_Data_Maybe::Maybe::Nothing;
 fn borrow<'a>(value: &'a Purs_Data_Array::Array) {}
 `), ['Data_Maybe', 'Data_Array']);
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const refs = readFileSync(new URL('../../../purust-refs/src/Effect/Ref.rs', import.meta.url), 'utf8');
 const source = `${threadedPrelude(codegenPrelude(singleton('state,value')))}
 extern crate self as purust_core;

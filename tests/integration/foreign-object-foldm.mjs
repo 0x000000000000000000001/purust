@@ -12,16 +12,19 @@ import { foldableArray } from '../../output/Data.Foldable/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
 import { rustStringLiteral } from '../../src/Purust/Utf16.js';
 
+import { requireB8x, requireOutput } from './support/b8x.mjs';
+
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const mount = resolve(root, '../../b8x/run/bak');
-const directory = mkdtempSync(join(mount, 'rust/output/purust-object-foldm-'));
+const { mount, profile } = requireB8x(root);
+const output = requireOutput(join(profile, 'output'), mount);
+const directory = mkdtempSync(join(output, 'purust-object-foldm-'));
 const remote = path => '/var/www/b8x/run/bak/' + relative(mount, path);
 const read = path => readFileSync(resolve(root, path), 'utf8');
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const report = { complete: false, commands: [], modes: [], inputs: [
   'output/Purust.CodeGen/index.js', 'src/Purust/RecordFields.js', 'src/Purust/Utf16.js', 'src/Purust/Threading.js',
-  'tests/codegen/foreign-object-foldm.mjs', 'tests/codegen/fixtures/foreign-object-foldm.rs',
-  'tests/runtime/perceus_ptr/src/lib.rs', 'tests/runtime/perceus_ptr/src/local.rs', 'tests/runtime/perceus_ptr/src/threaded.rs',
+  'tests/integration/foreign-object-foldm.mjs', 'tests/codegen/fixtures/foreign-object-foldm.rs',
+  'runtime/perceus_ptr/src/lib.rs', 'runtime/perceus_ptr/src/local.rs', 'runtime/perceus_ptr/src/threaded.rs',
   '../purust-exceptions/src/Effect/Exception.rs', '../purust-foreign-object/src/Foreign/Object.rs',
   '../purust-foreign-object/src/Foreign/Object/ST.rs', '../purust-foreign-object/src/Foreign/Object.js',
 ].map(p => { const path = resolve(root, p); return { path, sha256: hash(path) }; }) };
@@ -95,7 +98,7 @@ try {
     const code = `${threaded ? threadedPrelude(prelude) : prelude}
 extern crate self as purust_core;
 extern crate self as Purs_Foreign_Object_ST;
-mod perceus_ptr { ${read('tests/runtime/perceus_ptr/src/lib.rs').replace('mod local;', `mod local { ${read('tests/runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;', `mod threaded { ${read('tests/runtime/perceus_ptr/src/threaded.rs')} }`)} }
+mod perceus_ptr { ${read('runtime/perceus_ptr/src/lib.rs').replace('mod local;', `mod local { ${read('runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;', `mod threaded { ${read('runtime/perceus_ptr/src/threaded.rs')} }`)} }
 mod object_st { ${adapt(read('../purust-foreign-object/src/Foreign/Object/ST.rs'))} }
 pub use object_st::STObject;
 mod object { ${adapt(read('../purust-foreign-object/src/Foreign/Object.rs'))} }

@@ -49,7 +49,7 @@ assert.doesNotMatch(generated,/Purs_Data_Variant::Variant\b/);
 assert.match(generated,/Rc::new\(crate::Variant \{/);
 assert.match(generated,/\.value\.clone\(\)/);
 assert.match(generated,/\.get_value\(\)\)\.unwrap_int\(\)/);
-const runtime=fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs',import.meta.url));
+const runtime=fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs',import.meta.url));
 const main=`
 fn main() {
     let dynamic = VariantValues_dynamic();

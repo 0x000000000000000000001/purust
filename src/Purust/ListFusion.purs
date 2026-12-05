@@ -152,7 +152,12 @@ matchPipeline info expr = do
   guard (Array.length filterArgs == 2)
   nilArg <- Array.index filterArgs 1
   guard (isNilCtor info nilArg)
-  producerApp <- Array.index filterArgs 0
+  producerExpr <- Array.index filterArgs 0
+  -- The producer's recursive binding can stay inside the filter argument.
+  -- Inspect that lexical scope as well as the surrounding workers; there is
+  -- no need to hoist bindings or change evaluation order to recognize it.
+  let producerScope = collectWorkers producerExpr
+  let producerApp = producerScope.body
   producerArgs <- case strip producerApp of
     App _ args -> Just (NEA.toArray args)
     _ -> Nothing
@@ -160,7 +165,10 @@ matchPipeline info expr = do
   producerHead <- case strip producerApp of
     App head _ -> Just head
     _ -> Nothing
-  producerWorker <- lookupWorker collected.workers producerHead
+  producerWorker <- lookupWorker (producerScope.workers <> collected.workers) producerHead
+  -- Removing the producer scope must not discard another local binding that
+  -- a bound or predicate could capture.
+  guard (Array.all (\worker -> worker.level == producerWorker.level) producerScope.workers)
   guard (producerWorker.level /= filterWorker.level)
   seed <- Array.index producerArgs 1
   guard (isNilCtor info seed)

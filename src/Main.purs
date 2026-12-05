@@ -13,23 +13,25 @@ import Data.Set as Set
 import Data.Newtype (unwrap)
 import Purust.Build (buildModulesInScope, buildConcurrency)
 import Purust.Emission (withEmitter)
-import Purust.Dependencies as Dependencies
 import Purust.Frontend.Compile (runMuFrontend)
 import Purust.Frontend.MuHost as MuHost
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import PureScript.Backend.Optimizer.App (coreFnModulesFromOutput, loadDirectives)
-import Purust.CodeGen (codegenModuleWithOptions, codegenPreludeWithRenames, fieldRenames, sanitizeIdent, extractAllArgTypes, extractFinalRetType, codegenExprTypeWithValueEnums)
+import Purust.CodeGen (codegenModuleWithOptions, fieldRenames, sanitizeIdent, extractAllArgTypes, extractFinalRetType, codegenExprTypeWithValueEnums)
+import Purust.DecoderSchemas (decoderSchemaDirectives)
 import Purust.ModuleValues (eligibleValues)
 import Purust.Metrics as Metrics
 import Purust.DataLayout (opaqueEmptyTypesForModules, opaqueForeignTypeKey, foreignHandleKey, valueEnumsForModules)
 import Purust.ClassFields (superclassFields)
 import Purust.Monomorphization (buildGlobalTypes, monomorphizeModules)
-import Purust.Threading (threadedRust, threadedPrelude, rustModules)
-import Purust.Runtime (writeRuntime, runtimeDependency, microtasksSource)
+import Purust.Threading (rustModules)
+import Purust.CLI (collectOptionValues, firstOptionValue, usageText)
+import Purust.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, chooseRecordShapes)
+import Purust.Workspace (GeneratedModule, emitWorkspace)
 import Purust.FfiCargo (loadFfiCargo)
 import Purust.ForeignTypes (foreignTypeForwards, foreignUnboundTypes)
 import Purust.ASTCollector as Purust.ASTCollector
-import PureScript.Backend.Optimizer.CoreFn (Module(..), Bind(..), Binding(..), Expr(..), Ident(..), ExprType(..), Ann(..))
+import PureScript.Backend.Optimizer.CoreFn (Module(..), Ident, ExprType, Ann)
 import Data.Map as Map
 import Data.List as List
 import Data.String as String
@@ -42,61 +44,8 @@ import Effect.Class (liftEffect)
 import Effect.Ref as Ref
 import Effect.Exception as Exception
 
-cacheVersion :: String
-cacheVersion = "1.0.0"
-
-type GeneratedModule = { code :: String, imports :: Array String, cargo :: String }
-
 foreign import cliArgs :: Effect (Array String)
 foreign import exitFailure :: Effect Unit
-
-collectOptionValues :: String -> Array String -> Array String
-collectOptionValues flag args = go 0 []
-  where
-  n = Array.length args
-  eqPrefix = Pattern (flag <> "=")
-  go i acc
-    | i >= n = acc
-    | otherwise = case Array.index args i of
-        Just a | a == flag ->
-          case Array.index args (i + 1) of
-            Just v -> go (i + 2) (Array.snoc acc v)
-            Nothing -> acc
-        Just a -> case String.stripPrefix eqPrefix a of
-          Just v -> go (i + 1) (Array.snoc acc v)
-          Nothing -> go (i + 1) acc
-        _ -> go (i + 1) acc
-
-firstOptionValue :: String -> Array String -> Maybe String
-firstOptionValue flag args = Array.head (collectOptionValues flag args)
-
-usageText :: String
-usageText =
-  """purust — Autonomous PureScript-to-Rust compiler (embedded mu + PBO)
-
-Usage:
-  purust [options]
-
-Options:
-  --main <Module>         Entry module name (default: Main)
-  --output <dir>          Build and cache directory (default: output)
-  --out <dir>             Rust output crate directory (default: <output>/purust_output)
-  --source <dir>          Alias of --output (TAST/cache directory)
-  --ffi-dir <dir>         Additional Rust FFI search directory (default: ../)
-  --threaded              Emit multi-threaded Arc/Tokio Rust code
-  --monomorphize          Enable PBO monomorphization pass
-  --spago                 Compile Spago project directly via embedded mu
-  --spago-test            Include test/**/*.purs when compiling a Spago project
-  --spago-package <name>  Select a workspace package from spago.lock
-  --sources <glob>        Compile explicit .purs file(s)/glob via mu (repeatable)
-  --from-corefn           Read pre-generated TAST corefn.json files from --source
-  --emit-tcorefn          Also emit corefn.json files when compiling via mu
-  --force                 Bypass .mu-cache and recompile all modules
-  --strict                Fail on compiler warnings
-  --censor-codes <csv>    Comma-separated warning codes to silence
-  --json-errors           Emit diagnostics as JSON
-  --trace-phases          Print per-module optimize/codegen progress
-  -h, --help              Show this help message"""
 
 main :: Effect Unit
 main = do
@@ -117,6 +66,7 @@ runMain args = do
   let threaded = Array.elem "--threaded" args
   let monomorphize = Array.elem "--monomorphize" args
   let tracePhases = Array.elem "--trace-phases" args
+  let jsonSchemas = not (Array.elem "--no-json-schemas" args)
   let ffiDir = case Array.findIndex (_ == "--ffi-dir") args of
         Just idx -> Array.index args (idx + 1)
         Nothing -> Just "../"
@@ -128,7 +78,7 @@ runMain args = do
   let jsonErrors = Array.elem "--json-errors" args
   let logProgress = if jsonErrors then error else log
   liftEffect $ logProgress $ "Generating Rust code for " <> mainModule
-  
+
   let sourceDir = case firstOptionValue "--output" args of
         Just d -> d
         Nothing -> fromMaybe "output" (firstOptionValue "--source" args)
@@ -196,79 +146,6 @@ runMain args = do
         Set.union a (Set.fromFoldable (map (\(Tuple n _) -> n)
           (Array.concat [ superclassFields classDecl, classDecl.methods ])))) acc mod.classDecls) Set.empty finalModules
   let fieldRenameMap = fieldRenames (Set.union shapeLabels classLabels)
-  
-  let
-    buildGlobalArities :: List.List (Module Ann) -> Map.Map String ExprType
-    buildGlobalArities modules = foldl processModule Map.empty modules
-      where
-      processModule acc (Module mod) =
-        let 
-          modPrefix = String.replaceAll (Pattern ".") (Replacement "_") (unwrap mod.name) <> "_"
-          
-          getTy (Ann ann) = ann.type
-          
-          extractAnn = case _ of
-            ExprVar ann _ -> ann
-            ExprLit ann _ -> ann
-            ExprAbs ann _ _ -> ann
-            ExprApp ann _ _ -> ann
-            ExprTypeApp ann _ _ -> ann
-            ExprLet ann _ _ -> ann
-            ExprCase ann _ _ -> ann
-            ExprConstructor ann _ _ _ -> ann
-            ExprAccessor ann _ _ -> ann
-            ExprUpdate ann _ _ -> ann
-
-          processBind a = case _ of
-            NonRec (Binding ann (Ident name) val) ->
-              let tyMb = case getTy ann of
-                           Just t -> Just t
-                           Nothing -> getTy (extractAnn val)
-              in case tyMb of
-                Just ty -> Map.insert (modPrefix <> sanitizeIdent name) ty a
-                Nothing -> a
-            Rec binds ->
-              foldl (\a' (Binding ann (Ident name) val) ->
-                let tyMb = case getTy ann of
-                             Just t -> Just t
-                             Nothing -> getTy (extractAnn val)
-                in case tyMb of
-                  Just ty -> Map.insert (modPrefix <> sanitizeIdent name) ty a'
-                  Nothing -> a'
-              ) a binds
-
-          acc1 = foldl processBind acc mod.decls
-          
-          acc2 = foldl (\a (Tuple (Ident name) mbTy) -> 
-              case mbTy of
-                Just ty -> Map.insert (modPrefix <> sanitizeIdent name) ty a
-                Nothing -> a
-            ) acc1 (Map.toUnfoldable mod.foreign :: Array (Tuple Ident (Maybe ExprType)))
-            
-          acc3 = foldl (\a decl -> 
-              foldl (\a2 ctor -> 
-                let modPath = String.split (Pattern ".") (unwrap mod.name)
-                    fqn = Array.snoc modPath decl.name
-                    retTy = ADT decl.name fqn []
-                    ty = if Array.length ctor.fields > 0 then Func ctor.fields retTy else retTy
-                in Map.insert (modPrefix <> sanitizeIdent ctor.name) ty a2
-              ) a decl.constructors
-            ) acc2 mod.dataDecls
-            
-        in acc3
-        
-    buildGlobalClassFields :: List.List (Module Ann) -> Map.Map String (Array (Tuple String ExprType))
-    buildGlobalClassFields modules = foldl processModule Map.empty modules
-      where
-      processModule acc (Module mod) =
-        let modPrefix = String.replaceAll (Pattern ".") (Replacement "_") (unwrap mod.name) <> "_"
-        in foldl (\a classDecl -> 
-             let 
-               superNames = superclassFields classDecl
-               methodNames = map (\(Tuple mName mTy) -> Tuple mName mTy) classDecl.methods
-               allFields = Array.concat [superNames, methodNames]
-             in Map.insert (modPrefix <> sanitizeIdent classDecl.name) allFields a
-           ) acc mod.classDecls
 
   prepared <- Metrics.measure "prepare" \_ -> do
     let globalArities = buildGlobalArities finalModules
@@ -309,7 +186,8 @@ runMain args = do
           , opaqueEmptyTypesForModules finalModules
           ]
 
-    directives <- loadDirectives
+    defaultDirectives <- loadDirectives
+    let directives = decoderSchemaDirectives jsonSchemas globalArities defaultDirectives
 
     modulesRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String GeneratedModule)
     pure { globalArities, globalClassFields, globalValueEnums, directives, modulesRef, moduleInputs }
@@ -324,15 +202,14 @@ runMain args = do
           Just value -> pure value
           Nothing -> liftEffect $ Exception.throw ("Missing prepared module inputs: " <> unwrap coreFnMod.name)
         when tracePhases $ liftEffect $ logProgress ("[purust] codegen " <> modNameStr)
-        let rsFile = codegenModuleWithOptions { threaded, moduleValues: eligibleValues (Module coreFnMod), fieldRenames: fieldRenameMap, jsonSchemas: not (Array.elem "--no-json-schemas" args), jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args) } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
-        
+        let rsFile = codegenModuleWithOptions { threaded, moduleValues: eligibleValues (Module coreFnMod), fieldRenames: fieldRenameMap, jsonSchemas, jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args) } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
+
         liftEffect do
           when tracePhases $ logProgress ("[purust] generated " <> modNameStr)
           let foreignArr = coreFnMod.foreign
           let modName = String.replaceAll (Pattern ".") (Replacement "_") (unwrap coreFnMod.name)
           let modPrefix = modName <> "_"
-          let allMacroBindings = Set.empty -- Placeholder
-          
+
           let source = input.source
           let ffiPathMb = input.ffiPath
           cargo <- case ffiPathMb of
@@ -340,19 +217,17 @@ runMain args = do
             Nothing -> pure ""
           let
             genFallback name ty =
-              if not (Set.member (modPrefix <> sanitizeIdent (unwrap name)) allMacroBindings) then
-                let argTypes = extractAllArgTypes ty
-                    parameters = Array.mapWithIndex (\i argTy -> "mut a" <> show i <> ": " <> codegenExprTypeWithValueEnums globalValueEnums modName true argTy) argTypes
-                    retTyStr = codegenExprTypeWithValueEnums globalValueEnums modName true (extractFinalRetType ty)
-                    defaultRet = case retTyStr of
-                          "i64" -> "0"
-                          "f64" -> "0.0"
-                          "bool" -> "false"
-                          "char" -> "'\\0'"
-                          "String" -> "String::new()"
-                          _ -> "unimplemented!()"
-                in "pub fn " <> modPrefix <> sanitizeIdent (unwrap name) <> "(" <> String.joinWith ", " parameters <> ") -> " <> retTyStr <> " { " <> defaultRet <> " }\n"
-              else ""
+              let argTypes = extractAllArgTypes ty
+                  parameters = Array.mapWithIndex (\i argTy -> "mut a" <> show i <> ": " <> codegenExprTypeWithValueEnums globalValueEnums modName true argTy) argTypes
+                  retTyStr = codegenExprTypeWithValueEnums globalValueEnums modName true (extractFinalRetType ty)
+                  defaultRet = case retTyStr of
+                        "i64" -> "0"
+                        "f64" -> "0.0"
+                        "bool" -> "false"
+                        "char" -> "'\\0'"
+                        "String" -> "String::new()"
+                        _ -> "unimplemented!()"
+              in "pub fn " <> modPrefix <> sanitizeIdent (unwrap name) <> "(" <> String.joinWith ", " parameters <> ") -> " <> retTyStr <> " { " <> defaultRet <> " }\n"
 
           ffiContent <- case ffiPathMb of
             Just _ -> do
@@ -370,14 +245,14 @@ runMain args = do
                 Tuple name (Just ty) -> genFallback name ty
                 Tuple _ Nothing -> ""
               ) (Map.toUnfoldable foreignArr)
-          
+
           let combinedRust = rsFile <> "\n" <> ffiContent
           let opaqueTypes = foreignTypeForwards source combinedRust
           let rawModules = Set.toUnfoldable (Purust.ASTCollector.collectModulesModule (Module coreFnMod)) :: Array String
           let extractedModules = rustModules combinedRust
           let allModules = Array.concat [rawModules, extractedModules]
-          
-          let coreImports = Array.nub (Array.mapMaybe (\n -> 
+
+          let coreImports = Array.nub (Array.mapMaybe (\n ->
                 let nStr = String.replaceAll (Pattern ".") (Replacement "_") n
                     isSelf = nStr == modName
                 in if n == "Prim" || String.indexOf (Pattern "Prim.") n == Just 0 || isSelf then Nothing else Just nStr
@@ -401,177 +276,23 @@ runMain args = do
         , onCodegenModule: \_ coreFnMod backendMod _ -> enqueue (Tuple coreFnMod backendMod)
         }
         finalModules
-    
+
   Metrics.measure "finalize + emit" \_ -> liftEffect do
-    let outDir = fromMaybe (sourceDir <> "/purust_output") (firstOptionValue "--out" args)
-    outExists <- FS.exists outDir
-    when (not outExists) (FS.mkdir outDir)
-    srcExists <- FS.exists (outDir <> "/src")
-    when (not srcExists) (FS.mkdir (outDir <> "/src"))
-    writeRuntime outDir
-    
-    
     allModules <- Ref.read modulesRef
-    
-    let finalTcMap = Dependencies.transitiveImports
-          (map (\generated -> Set.fromFoldable generated.imports) allModules)
-
-    
-    let preludeRsContent = (if threaded then threadedPrelude else identity) (codegenPreludeWithRenames fieldRenameMap allShapes)
-    
-    let mainModuleSanitized = String.replaceAll (Pattern ".") (Replacement "_") mainModule
-    -- AOT spec discovery: when the discovery module is part of the program,
-    -- every module exporting a nullary `spec` value is registered in the
-    -- generated main. The runtime pattern filter keeps the upstream contract
-    -- (any module name matching the pattern), so new fixtures are picked up
-    -- by rebuilding alone.
-    let specModules =
-          if Map.member "Test_Spec_Discovery" allModules then
-            Array.mapMaybe
-              (\(Module mod) ->
-                let dotted = unwrap mod.name
-                    key = String.replaceAll (Pattern ".") (Replacement "_") dotted
-                    hasAccessor = case Map.lookup key allModules of
-                      Just generated -> String.contains (Pattern ("pub fn " <> key <> "_spec()")) generated.code
-                      Nothing -> false
-                in if key /= "Test_Spec_Discovery"
-                     && Array.elem (Ident "spec") mod.exports
-                     && hasAccessor
-                   then Just (Tuple dotted key)
-                   else Nothing)
-              (List.toUnfoldable finalModules :: Array (Module Ann))
-          else []
-    let registrationDeps =
-          if Array.null specModules then ""
-          else "Purs_Test_Spec_Discovery = { path = \"Purs_Test_Spec_Discovery\" }\n"
-            <> String.joinWith "" (map (\(Tuple _ key) -> "Purs_" <> key <> " = { path = \"Purs_" <> key <> "\" }\n") specModules)
-    let registrations = String.joinWith "" (map (\(Tuple dotted key) ->
-          "    Purs_Test_Spec_Discovery::purust_register_spec(" <> show dotted <> ".to_string(), || purust_core::Value::Class(std::rc::Rc::new(Purs_" <> key <> "::" <> key <> "_spec())));\n"
-        ) specModules)
-    let workspaceMembers = "\"perceus_ptr\", \"purust_core\", " <> String.joinWith ", " (map (\(Tuple k _) -> "\"Purs_" <> k <> "\"") (Map.toUnfoldable allModules :: Array (Tuple String GeneratedModule)))
-    let runsAff = threaded && Map.member "Effect_Aff" allModules
-    let affDependency = if runsAff then "Purs_Effect_Aff = { path = \"Purs_Effect_Aff\" }\n" else ""
-    let rootCargoToml = "[workspace]\nmembers = [\n  " <> workspaceMembers <> "\n]\n\n[package]\nname = \"purust_output\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[profile.release]\ndebug = true\nopt-level = 1\nlto = \"thin\"\n\n[dependencies]\nmimalloc = \"0.1.32\"\nPurs_" <> mainModuleSanitized <> " = { path = \"Purs_" <> mainModuleSanitized <> "\" }\npurust_core = { path = \"purust_core\" }\n" <> registrationDeps <> runtimeDependency threaded "perceus_ptr"
-    FS.writeTextFile UTF8 (outDir <> "/Cargo.toml") (configureThreading threaded (rootCargoToml <> affDependency))
-    
-    -- `main :: Unit -> Unit` (an `Effect Unit` is opaque, but the tests of
-    -- `prelude` use `Unit -> Unit` aliases) is generated as a native Rust
-    -- function, while `Effect Unit` is a curried value. Pick the matching call.
-    let nativeMain = case Map.lookup (mainModuleSanitized <> "_main") globalArities of
-          Just (Func [ Unit ] _) -> true
-          _ -> false
-    let runMain = if nativeMain
-          then "Purs_" <> mainModuleSanitized <> "::main(())"
-          else "let _effect = Purs_" <> mainModuleSanitized <> "::main();\n    (_effect.unwrap_func1())(purust_core::Value::Unit)"
-    let mainBody = if runsAff then "Purs_Effect_Aff::purust_aff_run_main(|| {\n" <> registrations <> "    " <> runMain <> " });"
-          else "purust_core::microtasks::run_main(|| {\n" <> registrations <> "    " <> runMain <> " });"
-    let mainEntry =
-          "#[global_allocator]\nstatic GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;\n\n"
-          <> "fn main() {\n"
-          <> "    // Deeply recursive PureScript programs (and their drops) need more than\n"
-          <> "    // the platform default; run on a thread with a large, configurable stack.\n"
-          <> "    let stack_size = std::env::var(\"PURUST_STACK_SIZE\")\n"
-          <> "        .ok()\n"
-          <> "        .and_then(|value| value.parse::<usize>().ok())\n"
-          <> "        .filter(|size| *size > 0)\n"
-          <> "        .unwrap_or(1024 * 1024 * 1024);\n"
-          <> "    let failed = std::thread::Builder::new()\n"
-          <> "        .name(\"purust-main\".to_owned())\n"
-          <> "        .stack_size(stack_size)\n"
-          <> "        .spawn(move || {\n"
-          <> "            purust_core::microtasks::run_program_guarded(|| {\n            " <> mainBody <> "\n            })\n"
-          <> "        })\n"
-          <> "        .expect(\"failed to start the program thread\")\n"
-          <> "        .join()\n"
-          <> "        .is_err();\n"
-          <> "    if failed {\n"
-          <> "        std::process::exit(101);\n"
-          <> "    }\n"
-          <> "    purust_core::microtasks::finish_process();\n"
-          <> "}\n"
-    FS.writeTextFile UTF8 (outDir <> "/src/main.rs") (if threaded then threadedRust mainEntry else mainEntry)
-    
-    let coreDir = outDir <> "/purust_core"
-    coreExists <- FS.exists coreDir
-    when (not coreExists) do
-      FS.mkdir coreDir
-      FS.mkdir (coreDir <> "/src")
-    FS.writeTextFile UTF8 (coreDir <> "/Cargo.toml") $ configureThreading threaded ("[package]\nname = \"purust_core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> runtimeDependency threaded "../perceus_ptr" <> "fancy-regex = \"0.13\"\n")
-    FS.writeTextFile UTF8 (coreDir <> "/src/lib.rs") (preludeRsContent <> "\npub mod microtasks {\n"
-      <> (if threaded then threadedRust microtasksSource else microtasksSource) <> "\n}\n")
-    
-    _ <- foldl (\eff (Tuple k { code: v, cargo }) -> eff *> do
-      let modDir = outDir <> "/Purs_" <> k
-      modExists <- FS.exists modDir
-      when (not modExists) do
-        FS.mkdir modDir
-        FS.mkdir (modDir <> "/src")
-      -- A crate never depends on itself: specialization can introduce
-      -- same-module references that the import collector reports as imports.
-      -- A crate never depends on itself: specialization can introduce
-      -- same-module references that the import collector reports as imports.
-      -- The rest of the collected set stays untouched; glob imports make a
-      -- narrower filter unsound, since symbols arrive unqualified.
-      let modDepSet = Set.delete k (fromMaybe Set.empty (Map.lookup k finalTcMap))
-          modDepList = Set.toUnfoldable modDepSet :: Array String
-          modDeps = "purust_core = { path = \"../purust_core\" }\n" <> runtimeDependency threaded "../perceus_ptr" <> "fancy-regex = \"0.13\"\n" <> String.joinWith "\n" (map (\i -> "Purs_" <> i <> " = { path = \"../Purs_" <> i <> "\" }") modDepList)
-      let modCargoToml = "[package]\nname = \"Purs_" <> k <> "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> modDeps
-      FS.writeTextFile UTF8 (modDir <> "/Cargo.toml") (configureThreading threaded (modCargoToml <> (if cargo == "" then "" else "\n" <> cargo)))
-      let transImps = modDepList
-      let newImportsRust = String.joinWith "\n" (map (\i -> "use Purs_" <> i <> "::*;") transImps)
-      let finalCode = String.replace (Pattern "use purust_core::*;\n") (Replacement ("use purust_core::*;\n" <> newImportsRust <> "\n")) v
-      FS.writeTextFile UTF8 (modDir <> "/src/lib.rs") ((if threaded then threadedRust else identity) finalCode)
-    ) (pure unit) (Map.toUnfoldable allModules :: Array (Tuple String GeneratedModule))
-
-    
+    emitWorkspace
+      { outDir: fromMaybe (sourceDir <> "/purust_output") (firstOptionValue "--out" args)
+      , threaded
+      , mainModule
+      , fieldRenameMap
+      , allShapes
+      , globalArities
+      , finalModules
+      , allModules
+      }
     logProgress "Successfully generated Rust code."
-
-
--- A record shape is shared by every record with the same labels, so its native
--- Rust carrier has a single field order. Preserve the order the source wrote
--- while every occurrence of a label set agrees; fall back to the canonical
--- (sorted) order when the program writes the same set in several orders.
-chooseRecordShapes :: Array { literal :: Boolean, shape :: String } -> Array String
-chooseRecordShapes occurrences = map choose (Array.fromFoldable (Map.values (foldl insert Map.empty occurrences)))
-  where
-  insert acc occurrence =
-    let labels = Array.filter (not <<< String.null) (String.split (Pattern ",") occurrence.shape)
-    in if Array.null labels then acc
-       else
-         let key = String.joinWith "," (Array.sortBy compare (Array.nub labels))
-         in case Map.lookup key acc of
-           Nothing -> Map.insert key
-             { key
-             , literals: if occurrence.literal then [ occurrence.shape ] else []
-             , types: if occurrence.literal then [] else [ occurrence.shape ]
-             }
-             acc
-           Just entry -> Map.insert key
-             ( if occurrence.literal
-                 then entry { literals = Array.snoc entry.literals occurrence.shape }
-                 else entry { types = Array.snoc entry.types occurrence.shape }
-             )
-             acc
-
-  -- Literal orders are what JavaScript enumerates, so they win over annotation
-  -- orders; when either source disagrees with itself the canonical (sorted)
-  -- order stays in place.
-  choose entry = case Array.nub entry.literals of
-    [ only ] -> only
-    [] -> case Array.nub entry.types of
-      [ only ] -> only
-      _ -> entry.key
-    _ -> entry.key
-
 
 -- Only declared foreign values/types opt a module into FFI. An adjacent Rust
 -- source can be unrelated (notably on case-insensitive filesystems).
 needsForeignFile :: Map.Map Ident (Maybe ExprType) -> String -> Boolean
 needsForeignFile values source =
   not (Map.isEmpty values) || not (Array.null (foreignUnboundTypes source ""))
-
-configureThreading :: Boolean -> String -> String
-configureThreading false = identity
-configureThreading true =
-  String.replaceAll (Pattern "[dependencies]\n")
-    (Replacement "[dependencies]\ntokio = { version = \"1.53.1\", features = [\"rt-multi-thread\", \"time\", \"sync\", \"macros\"] }\n")

@@ -12,9 +12,11 @@ import { ordString } from '../../output/Data.Ord/index.js';
 import { foldableArray } from '../../output/Data.Foldable/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
 
+import { requireB8x, requireOutput } from './support/b8x.mjs';
+
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const mount = resolve(root, '../../b8x/run/bak');
-const output = process.env.PURUST_UUID_OUTPUT ?? join(mount, 'rust/output');
+const { mount, profile } = requireB8x(root);
+const output = requireOutput(process.env.PURUST_UUID_OUTPUT ?? join(profile, 'output'), mount);
 const directory = mkdtempSync(join(output, 'purust-uuid-'));
 assert.ok(!relative(mount, directory).startsWith('..'), 'The isolated fixture must be in the Docker mount.');
 const remote = path => '/var/www/b8x/run/bak/' + relative(mount, path);
@@ -25,8 +27,8 @@ const manifest = JSON.parse(read('../purust-uuid/src/Data/UUID.rs.cargo.json'));
 const prelude = codegenPrelude(fromFoldable(foldableArray)(ordString)(['']));
 const report = { complete: false, commands: [], modes: [], inputs: [
   'output/Purust.CodeGen/index.js', 'src/Purust/RecordFields.js', 'src/Purust/Utf16.js', 'src/Purust/Threading.js',
-  'tests/codegen/uuid-ffi.mjs', 'tests/runtime/perceus_ptr/src/lib.rs', 'tests/runtime/perceus_ptr/src/local.rs',
-  'tests/runtime/perceus_ptr/src/threaded.rs', '../purust-exceptions/src/Effect/Exception.rs',
+  'tests/integration/uuid-ffi.mjs', 'runtime/perceus_ptr/src/lib.rs', 'runtime/perceus_ptr/src/local.rs',
+  'runtime/perceus_ptr/src/threaded.rs', '../purust-exceptions/src/Effect/Exception.rs',
   '../purust-uuid/src/Data/UUID.js', '../purust-uuid/src/Data/UUID.rs', '../purust-uuid/src/Data/UUID.rs.cargo.json',
 ].map(p => { const path = resolve(root, p); return { path, sha256: hash(path) }; }) };
 const save = () => writeFileSync(join(directory, 'report.json'), JSON.stringify(report, null, 2));
@@ -185,7 +187,7 @@ try {
     const code = `${threaded ? threadedPrelude(prelude) : prelude}
 extern crate self as purust_core;
 extern crate self as Purs_Effect_Exception;
-mod perceus_ptr { ${read('tests/runtime/perceus_ptr/src/lib.rs').replace('mod local;', `mod local { ${read('tests/runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;', `mod threaded { ${read('tests/runtime/perceus_ptr/src/threaded.rs')} }`)} }
+mod perceus_ptr { ${read('runtime/perceus_ptr/src/lib.rs').replace('mod local;', `mod local { ${read('runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;', `mod threaded { ${read('runtime/perceus_ptr/src/threaded.rs')} }`)} }
 mod exception { ${adapt(read('../purust-exceptions/src/Effect/Exception.rs'))} }
 pub use exception::{purust_exception_raise,Effect_Exception_errorWithName};
 mod ffi { ${adapt(read('../purust-uuid/src/Data/UUID.rs'))} }

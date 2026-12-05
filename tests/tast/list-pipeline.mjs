@@ -28,7 +28,7 @@ try {
   const generated = readFileSync(join(rust, 'Purs_ListPipeline/src/lib.rs'), 'utf8');
   const bodies = new Map(generated.split(/^pub fn /m).slice(1).map(body =>
     [body.match(/^ListPipeline_(\w+)\(/)?.[1], body]));
-  for (const name of ['sumEvens', 'sumEvensFrom', 'productEvens']) {
+  for (const name of ['sumEvens', 'sumEvensFrom', 'sumEvensSeeded', 'productEvens']) {
     assert.ok(bodies.has(name), name);
     assert.doesNotMatch(bodies.get(name), /crate::List::Cons/,
       `${name} must not materialize list nodes`);
@@ -58,7 +58,7 @@ try {
       ...dependencies.flatMap(n => ['--extern', `${n}=${libraries.get(n)}`])]);
     libraries.set(name, path);
   }
-  library('perceus_ptr', join(root, 'tests/runtime/perceus_ptr/src/lib.rs'), []);
+  library('perceus_ptr', join(root, 'runtime/perceus_ptr/src/lib.rs'), []);
   const pending = new Map(readdirSync(rust).filter(n => n === 'purust_core' || n.startsWith('Purs_')).map(name => {
     const manifest = readFileSync(join(rust, name, 'Cargo.toml'), 'utf8').split('[dependencies]')[1] ?? '';
     return [name, [...manifest.matchAll(/^(\w+) = \{ path = /gm)].map(m => m[1])];

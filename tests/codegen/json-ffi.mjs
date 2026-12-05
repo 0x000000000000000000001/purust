@@ -25,8 +25,8 @@ assert.deepEqual(foreignManifest.dependencies['num-bigint-dig'], bigintManifest.
 const report = { complete: false, commands: [], assertions: 0 };
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 report.inputs = ['bin/purust.js', 'output/Purust.CodeGen/index.js', 'src/Purust/RecordFields.js', 'src/Purust/Utf16.js',
-  'src/Purust/Threading.js', 'tests/codegen/json-ffi.mjs', 'tests/runtime/perceus_ptr/src/lib.rs',
-  'tests/runtime/perceus_ptr/src/local.rs', 'tests/runtime/perceus_ptr/src/threaded.rs',
+  'src/Purust/Threading.js', 'tests/codegen/json-ffi.mjs', 'runtime/perceus_ptr/src/lib.rs',
+  'runtime/perceus_ptr/src/local.rs', 'runtime/perceus_ptr/src/threaded.rs',
   '../purust-foreign-object/src/Foreign/Object.rs', '../purust-foreign-object/src/Foreign/Object/ST.rs',
   '../purust-record/src/Record/Builder.rs', '../purust-foreign/src/Foreign.rs', '../purust-foreign/src/Foreign/Index.rs',
   '../purust-foreign/src/Foreign.rs.cargo.json', '../purust-exceptions/src/Effect/Exception.rs',
@@ -135,7 +135,7 @@ extern crate self as Purs_Data_Maybe;
 extern crate self as Purs_Effect_Exception;
 mod maybe { #[derive(Clone)] pub enum Maybe { Nothing, Just(purust_core::Value) } }
 pub use maybe::Maybe;
-mod perceus_ptr { ${read('tests/runtime/perceus_ptr/src/lib.rs').replace('mod local;', `mod local { ${read('tests/runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;', `mod threaded { ${read('tests/runtime/perceus_ptr/src/threaded.rs')} }`)} }
+mod perceus_ptr { ${read('runtime/perceus_ptr/src/lib.rs').replace('mod local;', `mod local { ${read('runtime/perceus_ptr/src/local.rs')} }`).replace('mod threaded;', `mod threaded { ${read('runtime/perceus_ptr/src/threaded.rs')} }`)} }
 mod object_st { ${adapt(read('../purust-foreign-object/src/Foreign/Object/ST.rs'))} }
 pub use object_st::STObject;
 mod object { ${adapt(read('../purust-foreign-object/src/Foreign/Object.rs'))} }

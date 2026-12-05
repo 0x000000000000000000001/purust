@@ -31,6 +31,9 @@ sumEvens n = foldl (+) 0 (filterEvens (range 1 n))
 sumEvensFrom :: Int -> Int -> Int
 sumEvensFrom start n = foldl (+) 0 (filterEvens (range start n))
 
+sumEvensSeeded :: Int -> Int -> Int -> Int
+sumEvensSeeded seed start n = foldl (+) seed (filterEvens (range start n))
+
 productEvens :: Int -> Int
 productEvens n = foldl (*) 1 (filterEvens (range 1 n))
 

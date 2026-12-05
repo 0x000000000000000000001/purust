@@ -1,6 +1,6 @@
 # Yoga.JSON / Foreign.Object bridge regression
 
-Run `node tests/tast/json-read-object.mjs --docker` from `purust/purust`.
+Run `node tests/integration/json-read-object.mjs --docker` from `purust/purust`.
 The runner compiles fresh TAST and official JS from the same unchanged PS
 dependencies, then generates native Rc and Arc crates. It exercises the original
 `Yoga.JSON.read` / `readImpl` and tagged-sum dictionaries; no substitute decoder

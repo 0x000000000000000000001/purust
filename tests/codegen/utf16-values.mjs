@@ -28,7 +28,7 @@ characters.forEach((value, i) => bindings.push(
 const generated = codegenModule(emptyMap)(emptyMap)(
   { name: 'Utf16Values', dataDecls: [], classDecls: [] },
 )({ name: 'Utf16Values', bindings: [{ recursive: false, bindings }] });
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const ffi = [
   '../../../purust-prelude/src/Data/Show.rs', '../../../purust-prelude/src/Data/Bounded.rs',
   '../../../purust-enums/src/Data/Enum.rs', '../../../purust-console/src/Effect/Console.rs',

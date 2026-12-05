@@ -42,7 +42,7 @@ fn main() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
 }
 `;
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const directory = mkdtempSync(join(tmpdir(), 'purust-partial-alias-'));
 try {
   for (const threaded of [false, true]) {

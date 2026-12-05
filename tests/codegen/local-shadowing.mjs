@@ -39,7 +39,7 @@ const bindings = [
 const generated = codegenModule(emptyMap)(emptyMap)(
   { name: 'Shadow', dataDecls: [], classDecls: [] },
 )({ name: 'Shadow', bindings: [{ recursive: false, bindings }] });
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}]

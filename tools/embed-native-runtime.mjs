@@ -32,7 +32,7 @@ pub fn Purust_Runtime_microtasksSource() -> String {
 
 pub fn Purust_Runtime_runtimeFiles() -> Value {
     mk_array(vec![
-${files.map(path => `        (${literal(path)}, ${literal(read(`tests/runtime/perceus_ptr/${path}`))}),`).join('\n')}
+${files.map(path => `        (${literal(path)}, ${literal(read(`runtime/perceus_ptr/${path}`))}),`).join('\n')}
     ].into_iter().map(|(path, content)| {
         let mut fields = RecordFields::new();
         fields.insert("path".into(), Value::String(purust_string_from_utf8(path)));

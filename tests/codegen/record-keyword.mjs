@@ -147,7 +147,7 @@ const structNames = [...code.matchAll(/pub struct (Record_[A-Za-z0-9_]+)/g)].map
 assert.equal(structNames.length, new Set(structNames).size, 'each record shape owns one struct name');
 
 const directory = mkdtempSync(join(tmpdir(), 'purust-record-keywords-'));
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const compileGroups = [
   { fields: ['final', 'final_kw'], values: [1, 11] },
   { fields: ['async', 'async_kw', 'match', 'match_kw', 'where', 'where_kw'], values: [2, 12, 3, 13, 4, 14] },

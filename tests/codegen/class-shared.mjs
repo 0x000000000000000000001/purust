@@ -52,7 +52,7 @@ assert.match(generated, /unwrap_class_shared::<crate::Payload>/, 'shared ADT unb
 assert.match(generated, /Value::Class\(std::rc::Rc::new\(/,
   'primed native handles must retain the nested FFI carrier');
 
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const main = `
 pub struct Handle_prime(i64);
 fn number(payload: &Payload) -> i64 { match payload { Payload::Wrap(value) => *value } }

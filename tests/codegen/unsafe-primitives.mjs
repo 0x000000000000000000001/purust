@@ -14,7 +14,7 @@ const ffi = [
   '../../../purust-partial/src/Partial.rs',
   '../../../purust-partial/src/Partial/Unsafe.rs',
 ].map(path => readFileSync(new URL(path, import.meta.url), 'utf8')).join('\n');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(empty)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}]

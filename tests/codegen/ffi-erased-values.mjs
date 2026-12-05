@@ -14,7 +14,7 @@ const semigroup = readFileSync(new URL('../../../purust-prelude/src/Data/Semigro
 const functor = readFileSync(new URL('../../../purust-prelude/src/Data/Functor.rs', import.meta.url), 'utf8');
 const ord = readFileSync(new URL('../../../purust-prelude/src/Data/Ord.rs', import.meta.url), 'utf8');
 const partial = readFileSync(new URL('../../../purust-partial/src/Partial/Unsafe.rs', import.meta.url), 'utf8');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 
 const rust = `${prelude}
 extern crate self as purust_core;

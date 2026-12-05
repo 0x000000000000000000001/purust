@@ -52,7 +52,7 @@ const declarations = bindings.reduce((types, binding) =>
 const generated = codegenModule(declarations)(emptyMap)(
   { name: 'UncurriedValues', dataDecls: [], classDecls: [] },
 )({ name: 'UncurriedValues', bindings: [{ recursive: false, bindings }] });
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const prelude = codegenPrelude(emptySet);
 const body = `
 extern crate self as purust_core;

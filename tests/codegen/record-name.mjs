@@ -15,7 +15,7 @@ assert.equal([...code.matchAll(/pub struct Record_a \{/g)].length, 1);
 assert.match(code, /pub struct ClosedRecord_a \{/);
 assert.match(code, /pub struct Record_a_b \{/);
 const directory = mkdtempSync(join(tmpdir(), 'purust-record-name-'));
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 for (const threaded of [false, true]) {
   const file = join(directory, threaded ? 'threaded.rs' : 'normal.rs'), binary = file.slice(0, -3);
   writeFileSync(file, `${threaded ? threadedPrelude(code) : code}

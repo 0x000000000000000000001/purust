@@ -12,7 +12,7 @@ import { empty } from '../../output/Data.Set/index.js';
 
 const ffi = readFileSync(new URL('../../../purust-lazy/src/Data/Lazy.rs', import.meta.url), 'utf8');
 const checks = readFileSync(new URL('fixtures/lazy-ffi.rs', import.meta.url), 'utf8');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 for (const threaded of [false, true]) {
   const mode = threaded ? 'threaded' : 'normal';
   test(`Data.Lazy (${mode}): memoization, ownership, unwind and contention`, () => {

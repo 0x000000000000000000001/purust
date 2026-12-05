@@ -111,32 +111,32 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    static DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
+    use std::sync::Arc;
 
-    struct DropTracker;
+    struct DropTracker(Arc<AtomicUsize>);
 
     impl Drop for DropTracker {
         fn drop(&mut self) {
-            DROP_COUNT.fetch_add(1, Ordering::SeqCst);
+            self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
 
     #[test]
     fn test_unique_and_drop() {
-        DROP_COUNT.store(0, Ordering::SeqCst);
+        let drop_count = Arc::new(AtomicUsize::new(0));
         {
-            let ptr = PerceusPtr::new(DropTracker);
+            let ptr = PerceusPtr::new(DropTracker(drop_count.clone()));
             assert!(ptr.is_unique());
             assert_eq!(ptr.count(), 1);
         }
-        assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(drop_count.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn test_clone_sharing() {
-        DROP_COUNT.store(0, Ordering::SeqCst);
+        let drop_count = Arc::new(AtomicUsize::new(0));
         {
-            let ptr1 = PerceusPtr::new(DropTracker);
+            let ptr1 = PerceusPtr::new(DropTracker(drop_count.clone()));
             let ptr2 = ptr1.clone();
             
             assert!(!ptr1.is_unique());
@@ -146,16 +146,16 @@ mod tests {
             drop(ptr1);
             assert_eq!(ptr2.count(), 1);
             assert!(ptr2.is_unique()); // FBIP condition re-enabled!
-            assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 0);
+            assert_eq!(drop_count.load(Ordering::SeqCst), 0);
         }
-        assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(drop_count.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn test_sticky_sharing() {
-        DROP_COUNT.store(0, Ordering::SeqCst);
+        let drop_count = Arc::new(AtomicUsize::new(0));
         {
-            let ptr1 = PerceusPtr::new(DropTracker);
+            let ptr1 = PerceusPtr::new(DropTracker(drop_count.clone()));
             unsafe { ptr1.set_count(PerceusPtr::<DropTracker>::STICKY_COUNT) };
             
             let ptr2 = ptr1.clone();
@@ -169,15 +169,15 @@ mod tests {
             drop(ptr2);
             // DropTracker shouldn't be dropped, memory is leaked deliberately
         }
-        assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 0);
+        assert_eq!(drop_count.load(Ordering::SeqCst), 0);
     }
 
     #[derive(Clone)]
-    struct Record_a {
+    struct RecordA {
         a: i64,
     }
 
-    fn count_up(mut v: PerceusPtr<Record_a>, n: i64) -> PerceusPtr<Record_a> {
+    fn count_up(v: PerceusPtr<RecordA>, n: i64) -> PerceusPtr<RecordA> {
         if n == 0 {
             v
         } else {
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn test_fbip_recursive() {
-        let initial = PerceusPtr::new(Record_a { a: 0 });
+        let initial = PerceusPtr::new(RecordA { a: 0 });
         let result = count_up(initial, 5);
         assert_eq!(result.a, 5);
     }

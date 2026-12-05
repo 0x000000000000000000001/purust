@@ -8,10 +8,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { threadedRust } from '../../src/Purust/Threading.js';
 
+import { requireB8x, requireOutput, readB8xLock } from './support/b8x.mjs';
+
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const profile = resolve(root, '../../b8x/run/bak/rust'), mount = resolve(profile, '..');
+const { profile, mount } = requireB8x(root);
 const fixture = join(root, 'tests/tast/fixtures/json-read-object');
-const lock = JSON.parse(readFileSync(join(profile, 'spago.lock')));
+const lock = readB8xLock(profile);
 const names = new Set();
 function visitPackage(name) {
   if (names.has(name)) return;
@@ -24,7 +26,9 @@ const roots = [...names].map(name => {
   return pkg.type === 'local' ? resolve(profile, pkg.path, 'src') : join(profile, `.spago/p/${name}-${pkg.version}/src`);
 });
 roots.forEach(path => assert.ok(existsSync(path), path));
-const directory = mkdtempSync(join(process.env.PURUST_JSON_OBJECT_OUTPUT ?? join(profile, 'output'), 'purust-json-read-object-'));
+const output = requireOutput(process.env.PURUST_JSON_OBJECT_OUTPUT ?? join(profile, 'output'),
+  process.argv.includes('--docker') ? mount : undefined);
+const directory = mkdtempSync(join(output, 'purust-json-read-object-'));
 console.log(directory);
 const report = { complete: false, commands: [], modes: [] };
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');

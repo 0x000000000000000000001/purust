@@ -48,7 +48,7 @@ const generated = codegenModuleWithValueEnums(valueEnumsForModule(core))(arities
   { name: moduleName, bindings: [{ recursive: false, bindings }] });
 assert.doesNotMatch(generated, /PostChildNames_falseProof__purust_child_rebuilds/,
   'an always-false proof must leave the ordinary helper path');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}] mod perceus_ptr;

@@ -44,7 +44,7 @@ const main = `fn main() {
     }
 }`;
 const prelude = codegenPrelude(singleton(names.slice().sort().join(',')));
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const directory = mkdtempSync(join(tmpdir(), 'purust-class-keywords-'));
 try {
   for (const threaded of [false, true]) {

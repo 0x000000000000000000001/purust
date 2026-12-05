@@ -7,7 +7,7 @@ import { monoidBackendAnalysis } from '../../output/PureScript.Backend.Optimizer
 import { ForAll, Func, Int, LitInt, Qualified, TypeVar } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import { Abs, App, EffectDefer, EffectPure, Lit, Local, Typed, TypeApp } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
 import {
-  evalExternFromImpl, insertDirective, EvalExtern, ExternApp, ExternExpr,
+  evalExternFromImpl, insertDirective, lookupDirective, EvalExtern, ExternApp, ExternExpr,
   InlineAlways, InlineArity, InlineNever, InlineRef, NeutApp, NeutLit,
   NeutLocal, NeutStop, SemEffectDefer, SemEffectPure, SemLam, SemRef, SemTyped,
 } from '../../output/PureScript.Backend.Optimizer.Semantics/index.js';
@@ -25,7 +25,8 @@ const implementation = (body = local(), params = [param(7)]) =>
 
 function evaluate(arg, { impl = implementation(), directive, spine = [new ExternApp([arg])] } = {}) {
   const env = {
-    currentModule: 'Caller', locals: empty, localsSize: 0,
+    currentModule: 'Caller', locals: empty, localsSize: 0, lookupDirective,
+    instantiateNeutral: () => { throw new Error('Identity unexpectedly instantiated callee types'); },
     evalExternRef: () => { throw new Error('Unexpected callee dereference'); },
     evalExternSpine: () => { throw new Error('Unexpected callee evaluation'); },
     directives: directive === undefined ? empty
@@ -75,9 +76,24 @@ test('the guard retains other polymorphic implementations and unsupported spines
     implementation(local(), [param(7), param(8)]),
   ];
   for (const impl of rejected) assert.strictEqual(evaluate(arg, { impl }), Nothing.value);
-  for (const spine of [[], [new ExternApp([])], [new ExternApp([arg, arg])]]) {
+  for (const spine of [[], [new ExternApp([])]]) {
     assert.strictEqual(evaluate(arg, { spine }), Nothing.value);
   }
+});
+
+test('identity applies remaining arguments to the caller value', () => {
+  const arg = new NeutLit(new LitInt(42));
+  let calls = 0;
+  const fn = new SemLam(Nothing.value, value => { calls++; return value; });
+  for (const spine of [
+    [new ExternApp([fn, arg])],
+    [new ExternApp([fn]), new ExternApp([arg])],
+  ]) {
+    const result = evaluate(fn, { spine });
+    assert.ok(result instanceof Just);
+    assert.strictEqual(result.value0, arg);
+  }
+  assert.equal(calls, 2);
 });
 
 test('identity reduction respects explicit inlining directives', () => {

@@ -100,7 +100,7 @@ const main = `
 // This standalone host-services fixture only exercises primitive string memo
 // keys. Declare the two opaque compiler tree identities needed to compile the
 // FFI; real ExprType/BackendSyntax identity and ownership are covered against
-// generated compiler crates by tools/test-native-memo.mjs.
+// generated compiler crates by tests/native/compiler/memo.mjs.
 mod Purs_PureScript_Backend_Optimizer_CoreFn { pub enum ExprType {} }
 mod Purs_PureScript_Backend_Optimizer_Syntax { pub enum BackendSyntax {} }
 fn run(effect: Value) -> Value { effect.unwrap_func1()(Value::Unit) }
@@ -128,7 +128,7 @@ fn main() {
 }
 `;
 try {
-  writeFileSync(join(directory, 'Cargo.toml'), `[package]\nname = "native_compiler_ffi_checks"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nfancy-regex = "0.13"\nregex = "=1.13.1"\nserde_json = "=1.0.145"\nperceus_ptr = { path = ${JSON.stringify(join(root, 'tests/runtime/perceus_ptr'))}, features = ["threaded"] }\n`);
+  writeFileSync(join(directory, 'Cargo.toml'), `[package]\nname = "native_compiler_ffi_checks"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nfancy-regex = "0.13"\nregex = "=1.13.1"\nserde_json = "=1.0.145"\nperceus_ptr = { path = ${JSON.stringify(join(root, 'runtime/perceus_ptr'))}, features = ["threaded"] }\n`);
   writeFileSync(join(directory, 'src/main.rs'), threadedPrelude(codegenPrelude(empty)) + '\nextern crate self as purust_core;\n' +
     modules.map(([name, path]) => `mod ${name} { use super::*;\n${threadedRust(read(path))}\n}\n`).join('') + main);
   const result = spawnSync('cargo', ['run', '--quiet'], { cwd: directory, encoding: 'utf8', timeout: 120_000,

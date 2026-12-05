@@ -35,7 +35,7 @@ binding('fromCall', [['factory', new Func([Int.value], unary)], ['argument', una
 binding('argumentPanic', [['f', unary], ['g', unary]], app(local('f', 0), app(local('g', 1), int(7))));
 const generated = codegenModule(emptyMap)(emptyMap)({ name: 'FunctionBorrows', classDecls: [], dataDecls: [] })
   ({ name: 'FunctionBorrows', bindings: [{ recursive: false, bindings }] });
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}] mod perceus_ptr;

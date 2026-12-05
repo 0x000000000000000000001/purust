@@ -10,7 +10,7 @@ import { codegenPrelude } from '../../output/Purust.CodeGen/index.js';
 import { empty } from '../../output/Data.Set/index.js';
 
 const effect = readFileSync(new URL('../../../purust-effect/src/Effect.rs', import.meta.url), 'utf8');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(empty)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}]

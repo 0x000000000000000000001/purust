@@ -41,7 +41,7 @@ try {
       '-L', `dependency=${directory}`, ...[...libs].flatMap(([n, p]) => ['--extern', `${n}=${p}`])]);
     libs.set(name, target);
   }
-  library('perceus_ptr', join(root, 'tests/runtime/perceus_ptr/src/lib.rs'));
+  library('perceus_ptr', join(root, 'runtime/perceus_ptr/src/lib.rs'));
   for (const name of ['purust_core', 'Purs_Data_Ordering', 'Purs_EnumTypes', 'Purs_EnumConsumer']) {
     library(name, join(rust, name, 'src/lib.rs'));
   }

@@ -1,4 +1,4 @@
-module Purust.DecoderSchemas (specializeDecoderSchemas) where
+module Purust.DecoderSchemas (decoderSchemaDirectives, specializeDecoderSchemas) where
 
 import Prelude hiding (apply, one)
 import Control.Alternative (guard)
@@ -18,8 +18,28 @@ import Purust.Utf16 (rustStrLiteral)
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (Ident(..), Literal(..), Module(..), ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.CoreFn as CF
-import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), InlineDirective(..), InlineDirectiveMap, NeutralExpr(..), insertDirective)
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendOperatorOrd(..), BackendSyntax(..), Level(..), Pair(..))
+
+-- Keep the standard dictionary constructors until the schema pass can prove
+-- their composition. Inlining them first loses their provenance, leaving
+-- arbitrary field methods that recognition must conservatively reject.
+-- This is a backend default: existing directives and later module-local
+-- directives still take precedence. Disabled schema generation and older
+-- ports keep the optimizer's normal policy.
+decoderSchemaDirectives :: Boolean -> Map.Map String CF.ExprType -> InlineDirectiveMap -> InlineDirectiveMap
+decoderSchemaDirectives enabled arities directives
+  | not enabled || not (Map.member "Data_Argonaut_Decode_Internal_Record_schemaDecoderABI3" arities) = directives
+  | otherwise = foldl preserve directives
+      [ "decodeFieldId", "decodeFieldMaybe", "decodeJsonMaybe", "decodeArray"
+      , "decodeForeignObject", "nativeFieldMaybe", "nativeFieldArray", "nativeFieldRecord"
+      ]
+  where
+  preserve current name =
+    let ref = EvalExtern (Qualified (Just (ModuleName "Data.Argonaut.Decode.Class")) (Ident name))
+    in case Map.lookup ref current >>= Map.lookup InlineRef of
+      Just _ -> current
+      Nothing -> insertDirective ref InlineRef InlineNever current
 
 -- A success-path program, proved from the actual dictionary and method body.
 -- Failure ALWAYS replays the original composition, preserving error priority,

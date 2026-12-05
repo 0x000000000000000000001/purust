@@ -1,12 +1,15 @@
 module ListPipelineConsumer where
 
-import ListPipeline (List, sumEvens, sumEvensFrom, productEvens, sumAll, diffEvens, filteredOdds, mapDouble)
+import ListPipeline (List, sumEvens, sumEvensFrom, sumEvensSeeded, productEvens, sumAll, diffEvens, filteredOdds, mapDouble)
 
 runEvens :: Int -> Int
 runEvens = sumEvens
 
 runEvensFrom :: Int -> Int -> Int
 runEvensFrom = sumEvensFrom
+
+runEvensSeeded :: Int -> Int -> Int -> Int
+runEvensSeeded = sumEvensSeeded
 
 runProduct :: Int -> Int
 runProduct = productEvens

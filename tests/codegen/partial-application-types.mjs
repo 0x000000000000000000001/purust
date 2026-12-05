@@ -56,7 +56,7 @@ const recursive = new Tuple('repeat', new Typed(
 const generated = codegenModule(emptyMap)(emptyMap)(
   { name: 'Remaining', dataDecls: [], classDecls: [] },
 )({ name: 'Remaining', bindings: [{ recursive: false, bindings }, { recursive: true, bindings: [recursive] }] });
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const source = `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}] mod perceus_ptr;

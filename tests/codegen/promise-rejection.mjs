@@ -52,7 +52,7 @@ fn main() {
     identity(&error, &recovered);
 }
 `;
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const directory = mkdtempSync(join(tmpdir(), 'purust-promise-rejection-'));
 try {
   for (const threaded of [false, true]) {

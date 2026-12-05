@@ -55,7 +55,7 @@ const additionalFFI = [
   ['strings_console_ffi', 'purust-strings/src/Effect/Console.rs'],
   ['console_ffi', 'purust-console/src/Effect/Console.rs'],
 ].map(([name, path]) => `mod ${name} {\n${readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8')}\n}`).join('\n');
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(singleton('no,yes'))}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}]

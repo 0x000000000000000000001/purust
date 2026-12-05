@@ -8,11 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { threadedRust } from '../../src/Purust/Threading.js';
 
+import { requireB8x, requireOutput, readB8xLock } from './support/b8x.mjs';
+
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const b8x = resolve(root, '../../b8x'), profile = join(b8x, 'run/bak/rust'), mount = resolve(profile, '..');
+const { b8x, profile, mount } = requireB8x(root);
 const fixture = join(root, 'tests/tast/fixtures/crypto-hash/CryptoHashProbe.purs');
 const source = join(b8x, 'src/Util/Crypto/Hash.purs');
-const lock = JSON.parse(readFileSync(join(profile, 'spago.lock')));
+const lock = readB8xLock(profile);
 const names = new Set();
 function visitPackage(name) {
   if (names.has(name)) return;
@@ -24,7 +26,8 @@ const roots = [...names].map(name => {
   const pkg = lock.packages[name];
   return pkg.type === 'local' ? resolve(profile, pkg.path, 'src') : join(profile, `.spago/p/${name}-${pkg.version}/src`);
 });
-const directory = mkdtempSync(join(profile, 'output/purust-crypto-hash-tast-'));
+const output = requireOutput(join(profile, 'output'), mount);
+const directory = mkdtempSync(join(output, 'purust-crypto-hash-tast-'));
 const remote = path => '/var/www/b8x/run/bak/' + relative(mount, path);
 const report = { complete: false, commands: [], mode: 'Arc Linux (Aff executor)' };
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');

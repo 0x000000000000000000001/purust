@@ -14,7 +14,7 @@ const code = codegenPrelude(fromFoldable(foldableArray)(ordString)(['', 'call,cl
 assert.match(code, /pub fn get_tag\(&self\) -> UnknownType/);
 assert.match(code, /pub fn __purust_ctor_tag\(&self\) -> &'static str/);
 const directory = mkdtempSync(join(tmpdir(), 'purust-record-metadata-'));
-const runtime = fileURLToPath(new URL('../runtime/perceus_ptr/src/lib.rs', import.meta.url));
+const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 for (const threaded of [false, true]) {
   const file = join(directory, threaded ? 'threaded.rs' : 'normal.rs'), binary = file.slice(0, -3);
   writeFileSync(file, `${threaded ? threadedPrelude(code) : code}
