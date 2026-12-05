@@ -38,6 +38,7 @@
   <text x="738.3" y="338" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#656d76">30</text>
   <line x1="832.0" y1="32" x2="832.0" y2="320" stroke="#e5e9ef" stroke-width="1" stroke-dasharray="3 4"/>
   <text x="832.0" y="338" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#656d76">35x</text>
+  <text x="162" y="338" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#656d76">14/106 tests (WIP)</text>
   <text x="162" y="22" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1f2328">Ratio /C</text>
   <rect x="176" y="44.0" width="656" height="24" rx="6" fill="#f3f4f6"/>
   <rect x="176" y="44.0" width="18.7" height="24" rx="6" fill="url(#grad-green)"/>

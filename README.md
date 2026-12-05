@@ -24,12 +24,13 @@
 `purust` is an **autonomous native binary** embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
 [`purescript-backend-optimizer`](https://github.com/aristanetworks/purescript-backend-optimizer), and Rust codegen.
 It emits a Cargo workspace (with reference-counted or multi-threaded `Arc` / Tokio ownership) so your **Rust / Cargo** toolchain builds standalone native executables.
+Prebuilt multi-platform release binaries: **(WIP)** *(currently dev-tested on macOS arm64)*.
 
 ## Quick start
 
-Prebuilt release binaries and one-line installer: **(WIP)** — build from source under [Development](#development) first.
+Prebuilt releases / one-line installer: **(WIP)**. Build from source under [Development](#development) first.
 
-Project scaffolding (`purust init`): **(WIP)**.
+Project scaffolding (`purust init`), unified Cargo build CLI, and `--dev --watch` loop: **(WIP)**.
 
 In an existing [Spago](https://github.com/purescript/spago) project (once dependencies are in `spago.lock` or local `path:` overrides using `purust-*` ports):
 
@@ -44,7 +45,7 @@ Add `--threaded` for multi-threaded `Arc` ownership and Tokio `Aff`:
 purust --main Main --out output/purust_output --threaded
 ```
 
-Upstream `purs`/`iris` stays untouched for IDE/LSP ([`purescript-language-server`](https://github.com/nwolverson/purescript-language-server)).
+Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-lsp)).
 
 <details>
 <summary>Other build modes, self-hosted Rust bootstrap, or JS host</summary>
@@ -60,11 +61,11 @@ Upstream `purs`/`iris` stays untouched for IDE/LSP ([`purescript-language-server
 
 ## Performance
 
-Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc -O3` + thin LTO, Node 24 / V8). Full results in [altbak.pub](https://github.com/0x000000000000000000001/altbak.pub).
+Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc -O3` + thin LTO, Node 24 / V8). Full results in [altbak.pub](https://github.com/0x000000000000000000001/altbak.pub) · Quality record: **(WIP)**.
 
-### Runtime
+### Runtime (WIP)
 
-**13× faster than `purs` JS. 3.3× faster than hand-written imperative Rust FFI** (14 core benchmarks, WIP).
+**13× faster than `purs` JS. 3.3× faster than hand-written imperative Rust FFI** *(early WIP: 14 of 106 core benchmarks measured so far, full suite WIP)*.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg">
@@ -84,11 +85,11 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc -O3` + thin LTO, 
   <img alt="Runtime comparison ratio vs purs JS: purust vs C, Rust FFI, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-js-light.svg">
 </picture>
 
-<sub>Source table: [14 core benchmarks (WIP)](https://github.com/0x000000000000000000001/altbak.pub#rust)<br>Related table: [Extended / Parallelism (14× faster than JS)](https://github.com/0x000000000000000000001/altbak.pub#extended-results)</sub>
+<sub>Source table: [14/106 core benchmarks (WIP)](https://github.com/0x000000000000000000001/altbak.pub#rust)<br>Related tables: [Extended / Parallelism (WIP)](https://github.com/0x000000000000000000001/altbak.pub#extended-results) · Applications (WIP) · Rewrites (WIP)</sub>
 
-### Compilation
+### Compilation (WIP)
 
-**2.5× faster cold backend compilation on the native Rust host vs the JS host across 58 projects (WIP).** End-to-end `mu` + Cargo benchmarks: **(WIP)**.
+**2.5× faster cold backend compilation on the native Rust host vs the JS host across 58 projects (WIP).** End-to-end `mu` + Cargo and incremental / `--dev` compilation benchmarks: **(WIP)**.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-compile-dark.svg">
@@ -102,7 +103,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc -O3` + thin LTO, 
   <img alt="Cold backend compilation ratio vs JS host across 58 projects (lower is better)" src="docs/assets/bench-compile-ratio-js-light.svg">
 </picture>
 
-<sub>Source table: [58 projects cold (JS host vs Rust host)](https://github.com/0x000000000000000000001/altbak.pub#-to-rust)</sub>
+<sub>Source table: [58 projects cold (JS host vs Rust host, WIP)](https://github.com/0x000000000000000000001/altbak.pub#-to-rust)</sub>
 
 ## Guides
 
@@ -116,6 +117,20 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc -O3` + thin LTO, 
 | Look up CLI flags (`--threaded`, `--monomorphize`, …) | Run `purust --help` *(CLI guide WIP)* |
 | Check limitations or troubleshoot | (WIP) |
 | Understand the compiler internals | (WIP) |
+
+## Editor and LSP
+
+`purust` does not replace your editor's LSP. Keep using [`purescript-language-server`](https://github.com/nwolverson/purescript-language-server) (`purs ide`) or `purescript-analyzer` (`iris`) in VS Code, Cursor, Neovim, Emacs, Helix, or Zed.
+
+- **Rust-only FFI projects (no `.js` files):** set `"purescript.codegenTargets": ["corefn"]` in your editor's LSP settings (for example `.vscode/settings.json`). This stops `purs ide` from requiring `.js` FFI modules; `purust` ignores upstream non-TAST `corefn.json` files automatically so both tools coexist cleanly in `output/`.
+- **Build from your editor:** wire `purust` directly as your LSP build command (`purust` emits `purs`-compatible `--json-errors` diagnostics):
+
+```json
+{
+  "purescript.codegenTargets": ["corefn"],
+  "purescript.buildCommand": "purust --json-errors --main Main --out output/purust_output"
+}
+```
 
 ## Development
 

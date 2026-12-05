@@ -53,6 +53,7 @@ const THEMES = {
 const CHARTS = [
   {
     id: "bench-runtime",
+    caption: "14/106 tests (WIP)",
     ariaLabel: "Runtime comparison (14 core tests): purust vs C, Rust FFI, and JavaScript (lower is better)",
     unit: "ms",
     maxVal: 140,
@@ -69,6 +70,7 @@ const CHARTS = [
   },
   {
     id: "bench-runtime-ratio-c",
+    caption: "14/106 tests (WIP)",
     ariaLabel: "Runtime comparison ratio vs C (-O3): purust vs C, Rust FFI, and JavaScript (lower is better)",
     unit: "x",
     title: "Ratio /C",
@@ -88,6 +90,7 @@ const CHARTS = [
   },
   {
     id: "bench-runtime-ratio-js",
+    caption: "14/106 tests (WIP)",
     ariaLabel: "Runtime comparison ratio vs purs JS: purust vs C, Rust FFI, and JavaScript (lower is better)",
     unit: "x",
     title: "Ratio /JS",
@@ -107,17 +110,19 @@ const CHARTS = [
   },
   {
     id: "bench-compile",
+    caption: "58 projects (WIP)",
     ariaLabel: "Cold backend compilation across 58 projects: purust Rust host vs JS host (lower is better)",
     unit: "s",
     maxVal: 450,
     ticks: [0, 100, 200, 300, 400, 450],
     rows: [
-      { label: "purust (Rust host)", value: 140.73, color: "green", bold: true },
-      { label: "purust (JS host)", value: 348.34, color: "red", bold: false },
+      { label: "purust Rust (WIP)", value: 140.73, color: "green", bold: true },
+      { label: "purust JS (WIP)", value: 348.34, color: "red", bold: false },
     ],
   },
   {
     id: "bench-compile-ratio-js",
+    caption: "58 projects (WIP)",
     ariaLabel: "Cold backend compilation ratio vs JS host across 58 projects (lower is better)",
     unit: "x",
     title: "Ratio /JS",
@@ -126,8 +131,8 @@ const CHARTS = [
     maxVal: 1.2,
     ticks: [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2],
     rows: [
-      { label: "purust (Rust host)", value: 0.4, display: "0.40x", color: "green", bold: true },
-      { label: "purust (JS host)", value: 1.0, display: "1.00x", color: "red", bold: false },
+      { label: "purust Rust (WIP)", value: 0.4, display: "0.40x", color: "green", bold: true },
+      { label: "purust JS (WIP)", value: 1.0, display: "1.00x", color: "red", bold: false },
     ],
   },
 ];
@@ -174,6 +179,12 @@ function renderSvg(chart, mode) {
     gridLines.push(
       `  <line x1="${x.toFixed(1)}" y1="${padTop - 4}" x2="${x.toFixed(1)}" y2="${axisY}" stroke="${th.grid}" stroke-width="1"${tick > 0 ? ' stroke-dasharray="3 4"' : ""}/>`,
       `  <text x="${x.toFixed(1)}" y="${axisY + 18}" text-anchor="${anchor}" font-family="${font}" font-size="11.5" fill="${th.axisText}">${tickLabel}</text>`,
+    );
+  }
+
+  if (chart.caption) {
+    gridLines.push(
+      `  <text x="${plotLeft - 14}" y="${axisY + 18}" text-anchor="end" font-family="${font}" font-size="11" fill="${th.axisText}">${esc(chart.caption)}</text>`,
     );
   }
 

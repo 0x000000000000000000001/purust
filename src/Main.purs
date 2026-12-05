@@ -120,7 +120,9 @@ runMain args = do
                                    Just m -> m
                                    Nothing -> "Main"
                      Nothing -> "Main"
-  liftEffect $ log $ "Generating Rust code for " <> mainModule
+  let jsonErrors = Array.elem "--json-errors" args
+  let logProgress = if jsonErrors then error else log
+  liftEffect $ logProgress $ "Generating Rust code for " <> mainModule
   
   let sourceDir = case Array.findIndex (_ == "--source") args of
                      Just idx -> case Array.index args (idx + 1) of
@@ -135,7 +137,6 @@ runMain args = do
   let emitTcorefn = Array.elem "--emit-tcorefn" args
   let forceBuild = Array.elem "--force" args
   let strictWarnings = Array.elem "--strict" args
-  let jsonErrors = Array.elem "--json-errors" args
   let censorCodes =
         Array.concatMap
           (\v -> Array.filter (_ /= "") (map String.trim (String.split (Pattern ",") v)))
@@ -319,11 +320,11 @@ runMain args = do
         input <- case Map.lookup (unwrap coreFnMod.name) moduleInputs of
           Just value -> pure value
           Nothing -> liftEffect $ Exception.throw ("Missing prepared module inputs: " <> unwrap coreFnMod.name)
-        when tracePhases $ liftEffect $ log ("[purust] codegen " <> modNameStr)
+        when tracePhases $ liftEffect $ logProgress ("[purust] codegen " <> modNameStr)
         let rsFile = codegenModuleWithOptions { threaded, moduleValues: eligibleValues (Module coreFnMod), fieldRenames: fieldRenameMap, jsonSchemas: not (Array.elem "--no-json-schemas" args), jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args) } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
         
         liftEffect do
-          when tracePhases $ log ("[purust] generated " <> modNameStr)
+          when tracePhases $ logProgress ("[purust] generated " <> modNameStr)
           let foreignArr = coreFnMod.foreign
           let modName = String.replaceAll (Pattern ".") (Replacement "_") (unwrap coreFnMod.name)
           let modPrefix = modName <> "_"
@@ -391,7 +392,7 @@ runMain args = do
         , foreignSemantics: coreForeignSemantics
         , traceIdents: Set.empty
         , onPrepareModule: \_ mod@(Module m) -> do
-            when tracePhases $ liftEffect $ log ("[purust] optimize " <> unwrap m.name)
+            when tracePhases $ liftEffect $ logProgress ("[purust] optimize " <> unwrap m.name)
             pure mod
         , onSkipModule: \_ _ -> pure Nothing
         , onCodegenModule: \_ coreFnMod backendMod _ -> enqueue (Tuple coreFnMod backendMod)
@@ -524,7 +525,7 @@ runMain args = do
     ) (pure unit) (Map.toUnfoldable allModules :: Array (Tuple String GeneratedModule))
 
     
-    log "Successfully generated Rust code."
+    logProgress "Successfully generated Rust code."
 
 
 -- A record shape is shared by every record with the same labels, so its native

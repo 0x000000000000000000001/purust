@@ -3,9 +3,11 @@ package Purust_Frontend_MuHost
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"gopurs/output/gopurs_runtime"
 	"io/fs"
@@ -315,7 +317,31 @@ func FileExists(path string) bool {
 	return err == nil
 }
 
+func isTastCorefnFile(p string) bool {
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return false
+	}
+	if !bytes.Contains(data, []byte(`"dataDecls"`)) && !bytes.Contains(data, []byte(`"classDecls"`)) && !bytes.Contains(data, []byte(`"typeTable"`)) {
+		return false
+	}
+	var probe struct {
+		DataDecls  json.RawMessage `json:"dataDecls"`
+		ClassDecls json.RawMessage `json:"classDecls"`
+		TypeTable  json.RawMessage `json:"typeTable"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return false
+	}
+	return len(probe.DataDecls) > 0 || len(probe.ClassDecls) > 0 || len(probe.TypeTable) > 0
+}
+
 func HasCorefnOutput(outputDir string) bool {
+	// If mu already owns this output directory (.mu-cache exists), keep embedded mu
+	// active unless --from-corefn is passed explicitly.
+	if _, err := os.Stat(filepath.Join(outputDir, ".mu-cache")); err == nil {
+		return false
+	}
 	entries, err := os.ReadDir(outputDir)
 	if err != nil {
 		return false
@@ -328,7 +354,7 @@ func HasCorefnOutput(outputDir string) bool {
 		if strings.HasPrefix(name, ".") || name == "gopurs_runtime" || name == "purescript" || name == "main" {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(outputDir, name, "corefn.json")); err == nil {
+		if isTastCorefnFile(filepath.Join(outputDir, name, "corefn.json")) {
 			return true
 		}
 	}
