@@ -35,10 +35,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `examples/hello-ffi`, `tools/check-docs.mjs`, `tools/check-package.mjs`,
   `tests/cli.mjs`, `tests/launcher.mjs`, `tests/embed-runtime.mjs`, and
   `.github/workflows/ci.yml`.
-- **Full 106/106 `altbak.pub` benchmark coverage**: all 14 core, 89 library, and
-  3 diagnostic benchmarks (`ArrayIndexing`, `JsonTypedAst`, `JsonDecoding`)
-  compile, execute, and pass exact oracle validation in Rust (`36.96 ms` total,
-  `6.78×` faster than `purs` JS, `1.58×` vs C `-O3` + `simdjson`).
+- **Full 106/106 `altbak.pub` benchmark coverage**: all 106 benchmarks
+  (`8 Stable` + `98 WIP`) compile, execute, and pass exact oracle validation
+  in Rust (`36.96 ms` total, `6.78×` faster than `purs` JS, `1.58×` vs C `-O3`
+  + `simdjson`; `Stable`: `13.61 ms`, `0.94×` vs C `-O3`).
 
 ### Fixed
 
@@ -72,10 +72,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Performance
 
-- **7.09× faster `AppAll` (103 benchmarks)**: reduced total execution time from
-  `108.37 ms` (initial unblocked baseline) to `49.92 ms` (pass 1) to **`15.29 ms`**
-  (`Core 14`: `1.84 ms`, `0.50×` vs C `-O3`; `Library 89`: `13.44 ms`), bringing
-  the full 106-benchmark total down to **`36.96 ms`** (`0.15×` vs `purs` JS).
+- **7.09× faster `AppAll` (103 in-process benchmarks)**: reduced total execution
+  time from `108.37 ms` (initial unblocked baseline) to `49.92 ms` (pass 1) to
+  **`15.29 ms`**, bringing the full 106-benchmark total down to **`36.96 ms`**
+  (`0.15×` vs `purs` JS; `8 Stable`: `13.61 ms`, `0.94×` vs C `-O3`).
 - **General IR & codegen specialization passes**:
   - `Purust.BalancedLoop`: Perceus-safe mutable balancing loop lowering for
     recursive balanced-tree updates (`Red-Black Tree 100k`: `8.19 ms -> 1.44 ms`).

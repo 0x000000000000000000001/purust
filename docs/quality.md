@@ -42,18 +42,13 @@ Dated qualification snapshot for `purust` (`edge`).
 
 Protocol: frozen release builds, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `altbak.pub/docs/benchmark-results/2026-12-06-rust-106-benchmarks.json`).
 
-| Section | Cases | `purust` | vs C `-O3` + `simdjson` | vs `purs` JS (V8) | vs `backend-es` (V8) |
+| Group | Cases | `purust` | vs C `-O3` + `simdjson` | vs `purs` JS (V8) | vs `backend-es` (V8) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Core stresstest | 14 | **1.84 ms** | **`0.50×`** (`3.67 ms`) | **`0.016×`** (`111.88 ms`) | **`0.028×`** (`66.89 ms`) |
-| Library suite (`AppAll`) | 89 | **13.44 ms** | — | — | — |
-| `AppAll` combined (`Core + Library`) | 103 | **15.29 ms** | — | **`0.11×`** (`135.40 ms`) | **`0.18×`** (`83.64 ms`) |
-| `Array Indexing` (8.39M boxed reads, N=16384) | 1 | **8.64 ms** (`1.030 ns/read`, `0.0 B/read`) | `1.31×` (`6.59 ms`) | **`0.34×`** (`25.30 ms`) | `0.66×` (`13.03 ms`) |
-| `JSON to Typed AST` (combined parse + decode) | 1 | **11.95 ms** | `1.13×` (`10.56 ms`) | **`0.15×`** (`80.65 ms`) | **`0.19×`** (`63.27 ms`) |
-| `JSON Decoding` (combined parse + decode) | 1 | **1.09 ms** | `1.65×` (`0.66 ms`) | **`0.12×`** (`9.28 ms`) | **`0.17×`** (`6.25 ms`) |
-| **Grand Total** | **106 / 106** | **36.96 ms** | **`1.58×`** (`23.33 ms`) | **`0.15×`** (`250.63 ms`) | **`0.22×`** (`166.18 ms`) |
+| **Stable** (`≤ 1.50×` /C, `≤ 1.20×` /Go) | 8 | **13.61 ms** | **`0.94×`** (`14.42 ms`) | **`0.082×`** (`166.10 ms`) | — |
+| **WIP** | 98 | **23.35 ms** | `2.62×` (`8.91 ms`) | **`0.28×`** (`84.53 ms`) | — |
+| **Total** | **106 / 106** | **36.96 ms** | **`1.58×`** (`23.33 ms`) | **`0.15×`** (`250.63 ms`) | **`0.22×`** (`166.18 ms`) |
 
-- **Maturity split (`#### Rust` table, mirroring `#### Go`)**: **`8 Stable`** (`13.61 ms`, **`0.94×`** vs C `-O3`, `Q₄/C = 1.50×`, `G/C = 0.95×` — benchmarks at the general optimization floor: `Fibonacci`, `Ackermann`, `Red-Black Tree`, `pure/mutual-rec-1000`, `number/math-chain-10000`, `array/sortWith-records-2000`, `int/bits-hash-10000`, `JSON to Typed AST`) and **`98 WIP`** (`23.35 ms`, `2.62×` vs C `-O3`, `0.28×` vs `purs` JS).
+- **`Stable` benchmarks (8)**: `Fibonacci` (`0.12 μs`), `Ackermann` (`16.93 μs`), `Red-Black Tree` (`1441.39 μs`), `pure/mutual-rec-1000` (`35.51 μs`), `number/math-chain-10000` (`36.53 μs`), `array/sortWith-records-2000` (`38.71 μs`), `int/bits-hash-10000` (`96.05 μs`), `JSON to Typed AST` (`11947.54 μs`) — `Q₄/C = 1.50×`, `G/C = 0.95×`.
 - **Equal-weighted distribution across all 106 cases**: **`G/JS = 0.38×`** (**2.63× faster** than `purs` JS in geometric mean) and **`Q₂/JS = 0.56×`** (**1.79× faster** than `purs` JS at the median).
 - **Progress over the campaign**:
-  - `AppAll` (103 cases) dropped from **`108.37 ms`** initial unblocked baseline to **`49.92 ms`** (pass 1) to **`15.29 ms`** (**7.09× cumulative speedup**; **3.27×** over pass 1).
-  - Full 106-benchmark total dropped from **`77.23 ms`** (pass 1) to **`36.96 ms`** (**2.09× speedup**), with `JSON to Typed AST` improving from **`17.84 ms`** to **`11.95 ms`** (`1.49×`, faster than `gopurs` at `12.69 ms`).
+  - Full 106-benchmark total dropped from **`77.23 ms`** (pass 1) to **`36.96 ms`** (**2.09× speedup**), with `AppAll` (103 in-process benchmarks) dropping from **`108.37 ms`** initial unblocked baseline to **`49.92 ms`** (pass 1) to **`15.29 ms`** (**7.09× cumulative speedup**), and `JSON to Typed AST` improving from **`17.84 ms`** to **`11.95 ms`** (`1.49×`, faster than `gopurs` at `12.69 ms`).
