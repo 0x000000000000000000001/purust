@@ -16,20 +16,22 @@ module Purust.Monomorphization
 import Prelude
 
 import Data.Array as Array
-import Data.Foldable (foldl)
+import Data.Foldable (foldMap, foldl)
 import Data.List (List)
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binding(..), Expr(..), ExprType(..), Ident(..), Module(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), Expr(..), ExprType(..), Guard(..), Ident(..), Import(..), Module(..), ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.CoreFn.Usage (invalidateSourceUsageModule)
+import PureScript.Backend.Optimizer.FfiSupport (hashString)
 import PureScript.Backend.Optimizer.Monomorphize (Instantiation, collectInstantiations, getExprAnn, monomorphize, transitiveCollect)
+import Purust.Dependencies as Dependencies
 
 type GlobalAstMap = Map String (Binding Ann)
 
@@ -104,31 +106,180 @@ monomorphizeModules globalTypes inputModules =
     rawInstantiations = foldl (collectInstantiations globalAstMap) Map.empty modules
     foreignGlobals = Set.union intrinsicGlobals (collectForeignGlobals modules)
     transitiveInstantiations = transitiveCollect globalAstMap rawInstantiations
-    -- Only instantiate at call sites that live in the module defining the
-    -- global. A cross-module specialisation duplicates code and adds
-    -- references that can make the single-crate-per-module layout cyclic,
-    -- which cargo rejects.
-    instantiations = Map.mapMaybeWithKey keepGlobal
+    knownModules = foldl (\acc (Module m) -> Set.insert (unwrap m.name) acc) Set.empty modules
+    directImports = foldl (\acc (Module m) ->
+      Map.insert (unwrap m.name) (Set.fromFoldable (map (\(Import _ mn) -> unwrap mn) m.imports)) acc
+    ) Map.empty modules
+    ancestorsMap = Dependencies.transitiveImports directImports
+    originalNames = Set.unions
+      [ Map.keys globalAstMap
+      , foreignGlobals
+      , foldl (\acc (Module m) ->
+          let modName = unwrap m.name
+          in foldl (\a decl -> foldl (\a2 ctor -> Set.insert (modName <> "." <> ctor.name) a2) a decl.constructors) acc m.dataDecls
+        ) Set.empty modules
+      ]
+    -- Allow cross-module specialization whenever every module referenced by the
+    -- instantiation (its concrete types, dictionary arguments, normal arguments,
+    -- and type substitutions) already lies in the defining module's transitive
+    -- imports. Then prune to a fixed point so no kept specialization references
+    -- a dropped specialization in its static/normal arguments.
+    acyclicInsts = Map.mapMaybeWithKey (keepGlobal knownModules ancestorsMap)
       (Map.filterKeys
         (\name -> not (Set.member name foreignForwarders) && shouldMonomorphize globalTypes foreignGlobals name)
         transitiveInstantiations)
+    instantiations = pruneDanglingSpecializations originalNames acyclicInsts
   in
     if Map.isEmpty instantiations then modules
     else map (monomorphize globalAstMap instantiations) modules
+
+specKeySuffix :: String -> String
+specKeySuffix key = case String.stripPrefix (Pattern "#k_") key of
+  Just rest -> case String.indexOf (Pattern "_") rest of
+    Just idx -> String.take idx rest
+    Nothing -> hashString key
+  Nothing -> hashString key
+
+keptSpecializedNames :: Map String (Map String Instantiation) -> Set String
+keptSpecializedNames instMap =
+  foldl (\acc (Tuple qualName typeMap) ->
+    foldl (\a specKey -> Set.insert (qualName <> "__" <> specKeySuffix specKey) a)
+      acc (Array.fromFoldable (Map.keys typeMap))
+  ) Set.empty (Map.toUnfoldable instMap :: Array (Tuple String (Map String Instantiation)))
+
+pruneDanglingSpecializations :: Set String -> Map String (Map String Instantiation) -> Map String (Map String Instantiation)
+pruneDanglingSpecializations originalNames current =
+  let
+    keptNames = keptSpecializedNames current
+    validRef v = not (String.contains (Pattern "__") v) || Set.member v originalNames || Set.member v keptNames
+    keepEntry qualName _ info =
+      let defMod = definingModule qualName
+          refs = Set.union (foldMap (exprVars defMod) info.dictArgs) (foldMap (exprVars defMod) info.normalArgs)
+      in Array.all validRef (Set.toUnfoldable refs :: Array String)
+    next = Map.mapMaybeWithKey (\qualName typeMap ->
+      let filtered = Map.filterWithKey (keepEntry qualName) typeMap
+      in if Map.isEmpty filtered then Nothing else Just filtered
+    ) current
+  in
+    if Set.size (keptSpecializedNames next) == Set.size keptNames
+      then next
+      else pruneDanglingSpecializations originalNames next
+
+exprVars :: String -> Expr Ann -> Set String
+exprVars defMod = case _ of
+  ExprVar _ (Qualified mbMod (Ident nm)) ->
+    let mn = case mbMod of
+          Just (ModuleName m) -> m
+          Nothing -> defMod
+    in Set.singleton (mn <> "." <> nm)
+  ExprLit _ lit -> foldMap (exprVars defMod) lit
+  ExprConstructor _ _ _ _ -> Set.empty
+  ExprAccessor _ base _ -> exprVars defMod base
+  ExprUpdate _ base props -> Set.union (exprVars defMod base) (foldMap (\(Prop _ v) -> exprVars defMod v) props)
+  ExprAbs _ _ body -> exprVars defMod body
+  ExprApp _ fn arg -> Set.union (exprVars defMod fn) (exprVars defMod arg)
+  ExprCase _ scrutinees alts ->
+    Set.union (foldMap (exprVars defMod) scrutinees) (foldMap (\(CaseAlternative _ g) -> case g of
+      Unconditional e -> exprVars defMod e
+      Guarded gs -> foldMap (\(Guard c b) -> Set.union (exprVars defMod c) (exprVars defMod b)) gs) alts)
+  ExprLet _ binds body ->
+    Set.union (foldMap (\b -> case b of
+      NonRec (Binding _ _ e) -> exprVars defMod e
+      Rec bs -> foldMap (\(Binding _ _ e) -> exprVars defMod e) bs) binds) (exprVars defMod body)
+  ExprTypeApp _ inner _ -> exprVars defMod inner
 
 definingModule :: String -> String
 definingModule qualifiedName =
   String.joinWith "." (Array.dropEnd 1 (String.split (Pattern ".") qualifiedName))
 
-sameModuleInstantiation :: String -> Instantiation -> Boolean
-sameModuleInstantiation qualifiedName info =
-  Set.size info.callers <= 1 && Set.member (definingModule qualifiedName) info.callers
+acyclicInstantiation :: Set String -> Map String (Set String) -> String -> Instantiation -> Boolean
+acyclicInstantiation knownModules ancestorsMap qualifiedName info =
+  let
+    defMod = definingModule qualifiedName
+    allowed = Set.insert defMod (fromMaybe Set.empty (Map.lookup defMod ancestorsMap))
+    refs = Set.intersection knownModules (instantiationModules info)
+  in
+    Set.subset refs allowed
+
+instantiationModules :: Instantiation -> Set String
+instantiationModules info = Set.unions
+  [ typeModules info.instType
+  , foldMap exprModules info.dictArgs
+  , foldMap exprModules info.normalArgs
+  , foldMap typeModules (Map.values info.subst)
+  ]
+
+annModules :: Ann -> Set String
+annModules (Ann ann) = case ann.type of
+  Just ty -> typeModules ty
+  Nothing -> Set.empty
+
+typeModules :: ExprType -> Set String
+typeModules = case _ of
+  ADT _ fqn args ->
+    let own = if Array.length fqn >= 2
+                then Set.singleton (String.joinWith "." (Array.dropEnd 1 fqn))
+                else Set.empty
+    in Set.union own (foldMap typeModules args)
+  Func args ret -> Set.union (foldMap typeModules args) (typeModules ret)
+  Array t -> typeModules t
+  Record row -> typeModules row
+  Row props tail -> Set.union (foldMap (\(Tuple _ v) -> typeModules v) props) (fromMaybe Set.empty (map typeModules tail))
+  TypeApp c args -> Set.union (typeModules c) (foldMap typeModules args)
+  ForAll _ body -> typeModules body
+  ConstrainedType constraints body ->
+    let cMods = foldMap (\(Tuple fqn args) ->
+          let own = if Array.length fqn >= 2
+                      then Set.singleton (String.joinWith "." (Array.dropEnd 1 fqn))
+                      else Set.empty
+          in Set.union own (foldMap typeModules args)) constraints
+    in Set.union cMods (typeModules body)
+  _ -> Set.empty
+
+qualModule :: forall a. Qualified a -> Set String
+qualModule (Qualified (Just (ModuleName mn)) _) = Set.singleton mn
+qualModule (Qualified Nothing _) = Set.empty
+
+exprModules :: Expr Ann -> Set String
+exprModules = case _ of
+  ExprVar ann q -> Set.union (annModules ann) (qualModule q)
+  ExprLit ann lit -> Set.union (annModules ann) (foldMap exprModules lit)
+  ExprConstructor ann _ _ _ -> annModules ann
+  ExprAccessor ann base _ -> Set.union (annModules ann) (exprModules base)
+  ExprUpdate ann base props -> Set.union (annModules ann) (Set.union (exprModules base) (foldMap (\(Prop _ v) -> exprModules v) props))
+  ExprAbs ann _ body -> Set.union (annModules ann) (exprModules body)
+  ExprApp ann fn arg -> Set.union (annModules ann) (Set.union (exprModules fn) (exprModules arg))
+  ExprCase ann scrutinees alts ->
+    Set.unions [ annModules ann, foldMap exprModules scrutinees, foldMap altModules alts ]
+  ExprLet ann binds body ->
+    Set.unions [ annModules ann, foldMap bindModules binds, exprModules body ]
+  ExprTypeApp ann inner ty -> Set.unions [ annModules ann, exprModules inner, typeModules ty ]
+
+bindModules :: Bind Ann -> Set String
+bindModules = case _ of
+  NonRec (Binding ann _ e) -> Set.union (annModules ann) (exprModules e)
+  Rec bs -> foldMap (\(Binding ann _ e) -> Set.union (annModules ann) (exprModules e)) bs
+
+altModules :: CaseAlternative Ann -> Set String
+altModules (CaseAlternative binders guard) =
+  Set.union (foldMap binderModules binders) (case guard of
+    Unconditional e -> exprModules e
+    Guarded gs -> foldMap (\(Guard c b) -> Set.union (exprModules c) (exprModules b)) gs)
+
+binderModules :: Binder Ann -> Set String
+binderModules = case _ of
+  BinderNull ann -> annModules ann
+  BinderVar ann _ -> annModules ann
+  BinderNamed ann _ b -> Set.union (annModules ann) (binderModules b)
+  BinderLit ann lit -> Set.union (annModules ann) (foldMap binderModules lit)
+  BinderConstructor ann qTy qCtor args ->
+    Set.unions [ annModules ann, qualModule qTy, qualModule qCtor, foldMap binderModules args ]
 
 -- The outer key is the qualified global; inner keys mangle the instantiated
 -- type, so the module test must use the outer one.
-keepGlobal :: String -> Map String Instantiation -> Maybe (Map String Instantiation)
-keepGlobal qualifiedName typeMap =
-  let kept = Map.filterWithKey (\_ info -> sameModuleInstantiation qualifiedName info) typeMap
+keepGlobal :: Set String -> Map String (Set String) -> String -> Map String Instantiation -> Maybe (Map String Instantiation)
+keepGlobal knownModules ancestorsMap qualifiedName typeMap =
+  let kept = Map.filterWithKey (\_ info -> acyclicInstantiation knownModules ancestorsMap qualifiedName info) typeMap
   in if Map.isEmpty kept then Nothing else Just kept
 
 buildGlobalAstMap :: List (Module Ann) -> GlobalAstMap

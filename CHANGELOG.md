@@ -37,8 +37,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `.github/workflows/ci.yml`.
 - **Full 106/106 `altbak.pub` benchmark coverage**: all 14 core, 89 library, and
   3 diagnostic benchmarks (`ArrayIndexing`, `JsonTypedAst`, `JsonDecoding`)
-  compile, execute, and pass exact oracle validation in Rust (`77.23 ms` total,
-  `3.25×` faster than `purs` JS).
+  compile, execute, and pass exact oracle validation in Rust (`36.96 ms` total,
+  `6.78×` faster than `purs` JS, `1.58×` vs C `-O3` + `simdjson`).
 
 ### Fixed
 
@@ -72,8 +72,41 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Performance
 
-- **2.17× faster `AppAll` (103 benchmarks)**: reduced total execution time from
-  `108.37 ms` to `49.92 ms` (`Core 14`: `8.59 ms`; `Library 89`: `41.33 ms`).
+- **7.09× faster `AppAll` (103 benchmarks)**: reduced total execution time from
+  `108.37 ms` (initial unblocked baseline) to `49.92 ms` (pass 1) to **`15.29 ms`**
+  (`Core 14`: `1.84 ms`, `0.50×` vs C `-O3`; `Library 89`: `13.44 ms`), bringing
+  the full 106-benchmark total down to **`36.96 ms`** (`0.15×` vs `purs` JS).
+- **General IR & codegen specialization passes**:
+  - `Purust.BalancedLoop`: Perceus-safe mutable balancing loop lowering for
+    recursive balanced-tree updates (`Red-Black Tree 100k`: `8.19 ms -> 1.44 ms`).
+  - `Purust.MapIntrinsics`: native AVL `Data.Map.Internal` operations with
+    in-place Perceus reuse and borrowed-key call sites.
+  - `Purust.ListIntrinsics`: specialized list pipelines (`sort`, `groupBy`,
+    `filter`/`map` fusion) and `LetRec` Perceus `Cons` reuse (`loopBodyAlive`).
+  - `Purust.GenericFusion`: direct `Data.Generic.Rep` `Eq`/`Ord`/`Show` fusion.
+  - `Purust.StateIdentityOps`: specialized `StateT s Identity` `Functor`/`Apply`/
+    `Applicative`/`Bind`/`Monad` lowering without intermediate `Identity`
+    closure allocation.
+- **Zero-allocation `ST`, `Effect.Ref`, `TailRec`, and `Array` fast paths**:
+  - Lock-free `perceus_ptr::CellLock<T>` (`UnsafeCell` in local `Rc` mode),
+    inline `ST.run`, `Effect.Ref`/`ST`/`Data.Array.ST` `*_now`/`*_inline` calls,
+    direct `TailRecEffect`/`TailRecEither`/`TailRecMaybe` loop lowering,
+    `IntItems::Ints` unboxed `Array` `traverse`/`foldM`/`foldl`/`sort`/`unzip`/
+    `enumFromTo`, and zero-allocation `_bview(&[Value])` slice hoisting for
+    boxed arrays (`ArrayIndexing`: `0.0 B/access`).
+- **String, closure, and dictionary fast paths**:
+  - Flattened `OpStringAppend` chains, zero-allocation `&str` `OpStringOrd`,
+    thread-local `OnceCell` caching for pure dictionary constructors, and
+    direct `FuncN::Static` / `Value::FuncM` currying without double closures.
+- **Typed JSON AST cursor & lexical usage optimization**:
+  - Zero-copy `PurustJsonCursor` (`as_str_cow`, `as_i64`, single-pass
+    `for_each_field`), shared `DecodeCtx` singletons & `Value::ClassShared`,
+    and borrowed-slice + `Vec<u64>` bitset lexical `Usage` traversal
+    (`JSON to Typed AST`: `17.84 ms -> 11.95 ms`, faster than `gopurs`;
+    `JSON Decoding`: `1.13 ms -> 1.09 ms`).
+- **Bounded join-point inlining (`inlineableDupJoinBody`)**: prevents
+  exponential code blowup on nested multi-use join points (such as
+  `PureScript.CST.Range`) while preserving single-use and flat join inlining.
 - **Direct strictly-typed `__purust_fn` companions for top-level `FnN` bindings**:
   eliminates boxing, `unwrap_class_shared`, and `unwrap_funcN` overhead on hot
   uncurried functions such as `Data.Map.Internal` (3.8× speedup on

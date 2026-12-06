@@ -78,9 +78,11 @@ purust --from-corefn --source output --out output/purust_output --main Main
 
 Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thin LTO, Node 24 / V8, 3 independent validated processes per campaign). Full results in [altbak.pub](https://github.com/0x000000000000000000001/altbak.pub) · [Quality record](docs/quality.md) · [Benchmark protocol](docs/benchmark-protocol.md).
 
+> **No benchmark overfitting:** Every performance improvement driven by [altbak.pub](https://github.com/0x000000000000000000001/altbak.pub) is grounded in empirical profiling and implemented as a general, semantics-preserving pass in `purust`, `purescript-backend-optimizer`, or `mu`—never a narrow pattern match tailored to a single test. Benchmarks serve as diagnostic probes to uncover structural bottlenecks so gains carry over to real-world programs.
+
 ### Runtime
 
-**3.25× faster than `purs` JS** (`77.23 ms` vs `250.63 ms`) and **2.15× faster than `backend-es`** (`166.18 ms`) across **all 106/106 benchmarks** (14 core + 89 library + 3 diagnostics), beating hand-written FP-style JS FFI (`86.89 ms`) and within **3.31×** of hand-written C `-O3` + `simdjson` (`23.33 ms`). On the 14 core benchmarks alone, `purust` runs in **`8.59 ms`** (**13× faster than `purs` JS**).
+**6.78× faster than `purs` JS** (`36.96 ms` vs `250.63 ms`) and **4.50× faster than `backend-es`** (`166.18 ms`) across **all 106/106 benchmarks** (14 core + 89 library + 3 diagnostics), beating hand-written imperative JS FFI (`62.86 ms`) by **1.70×**, matching hand-written Go (`36.51 ms`), and within **1.58×** of hand-written C `-O3` + `simdjson` (`23.33 ms`). On the 14 core benchmarks alone, `purust` runs in **`1.84 ms`** (**2.0× faster than C `-O3`** and **60.7× faster than `purs` JS**).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg">
@@ -125,7 +127,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 PureScript's type system pairs naturally with Rust's ownership model and Cargo ecosystem. `purust` compiles PureScript directly from typed CoreFn (`tcorefn` / TAST) without erasing ADT layouts, typeclass dictionaries, or record shapes:
 
 - **Zero-GC native execution**: deterministic reference counting (`Rc` by default, `Arc` with `--threaded`) with Perceus-inspired in-place ADT reuse, unboxed value enums, direct native `FnN` companions, and specialized JSON/array/record carriers.
-- **Full 106/106 benchmark coverage**: all 14 core, 89 library, and 3 diagnostic benchmarks (`ArrayIndexing`, `JsonTypedAst`, `JsonDecoding`) run with validated exact oracles — `77.23 ms` total (`0.31×` vs `purs` JS, `0.93×` geometric mean vs JS).
+- **Full 106/106 benchmark coverage**: all 14 core, 89 library, and 3 diagnostic benchmarks (`ArrayIndexing`, `JsonTypedAst`, `JsonDecoding`) run with validated exact oracles — `36.96 ms` total (`0.15×` vs `purs` JS, `0.38×` geometric mean vs JS, `0.56×` median vs JS).
 - **Single-threaded speed or `--threaded` parallelism**: emit lightweight single-threaded `Rc` workspaces by default, or pass `--threaded` for `Send + Sync` `Arc` ownership and multi-threaded Tokio `Aff` fibers.
 - **Native Rust & Cargo crate FFI**: place a `.rs` file next to your `.purs` module (and an optional `.rs.cargo.json` sidecar to pull in crates from crates.io or local paths) — PureScript `.js` and `.rs` FFI files coexist cleanly in the same repo.
 - **Exact PureScript semantics**: 32-bit wrapping `Int` arithmetic and bitwise operators, UTF-16 `String` / `Char` semantics (including lone surrogates), and deferred `Effect` / `ST` evaluation.

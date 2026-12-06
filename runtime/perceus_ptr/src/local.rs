@@ -1,6 +1,24 @@
 use std::ptr::NonNull;
 use std::alloc::{alloc, dealloc, Layout};
+use std::cell::{RefCell, RefMut};
 use std::ops::Deref;
+
+/// Single-threaded interior-mutable lock matching the threaded `Mutex` API.
+pub struct CellLock<T>(RefCell<T>);
+
+pub type CellLockGuard<'a, T> = RefMut<'a, T>;
+
+impl<T> CellLock<T> {
+    #[inline(always)]
+    pub fn new(value: T) -> Self {
+        Self(RefCell::new(value))
+    }
+
+    #[inline(always)]
+    pub fn lock(&self) -> CellLockGuard<'_, T> {
+        self.0.borrow_mut()
+    }
+}
 
 struct PerceusBox<T> {
     count: u32,

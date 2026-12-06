@@ -7,6 +7,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | --- | --- | --- |
 | `Main`<br>`src/Main.purs` | Driver | CLI entry point, `init` scaffolding, pipeline orchestration, Cargo build, and `--watch` integration. |
 | `Purust.ASTCollector`<br>`src/Purust/ASTCollector.purs` | Prepare | Collects record shapes and structural AST metadata from optimized modules. |
+| `Purust.BalancedLoop`<br>`src/Purust/BalancedLoop.purs` | Rewrite | Detects balanced 2-child tree builders paired with closed read-only consumers and emits iterative slab-backed workers. |
 | `Purust.Build`<br>`src/Purust/Build.purs` | Optimize | Parallel module optimization and dependency-ordered build scheduling. |
 | `Purust.CLI`<br>`src/Purust/CLI.purs` | Driver | Command-line flag parsing helpers and formatted usage text. |
 | `Purust.ChildBranchPrinter`<br>`src/Purust/ChildBranchPrinter.purs` | Emit | Emits Rust predicate helpers for post-call child-slot reuse guards. |
@@ -31,10 +32,13 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Frontend.SpagoSources`<br>`src/Purust/Frontend/SpagoSources.purs` | Frontend | Discovers `.purs` sources and FFI roots from `spago.yaml` and `spago.lock`. |
 | `Purust.Frontend.Watch`<br>`src/Purust/Frontend/Watch.purs` | Frontend | Foreground `--watch` rebuild loop coordinating change detection and incremental compilation. |
 | `Purust.FunctionFusion`<br>`src/Purust/FunctionFusion.purs` | Rewrite | Fuses counted function producers (`Data.Function.applyN` / repeated composition). |
+| `Purust.GenericFusion`<br>`src/Purust/GenericFusion.purs` | Rewrite | Deforests `genericEq`, `genericCompare`, and `genericShow` directly into native ADT switches and module workers. |
 | `Purust.Host.Cargo`<br>`src/Purust/Host/Cargo.purs` | Host | Invokes `cargo build` and atomically installs compiled executables for `-o` / `--build`. |
 | `Purust.Host.Watch`<br>`src/Purust/Host/Watch.purs` | Host | Host file-watching primitive polling source directories for `.purs`/`.rs`/Spago changes. |
 | `Purust.ListFusion`<br>`src/Purust/ListFusion.purs` | Rewrite | Fuses intermediate `Data.List` pipelines into direct loops. |
+| `Purust.ListIntrinsics`<br>`src/Purust/ListIntrinsics.purs` | Emit | Emits ABI-compatible native `Data.List` runtime helpers and fused call-site loops (`length`, `reverse`, `map`, `filter`, `sortBy`, `groupBy`, `zipWith`). |
 | `Purust.LocalNames`<br>`src/Purust/LocalNames.purs` | Prepare | Assigns deterministic collision-free local Rust variable names across nested scopes. |
+| `Purust.MapIntrinsics`<br>`src/Purust/MapIntrinsics.purs` | Emit | Emits ABI-compatible native AVL `Data.Map`/`Data.Set` runtime helpers with Perceus reuse and borrowed-key call-site dispatch. |
 | `Purust.Metrics`<br>`src/Purust/Metrics.purs` | Host | Phase timing, quiet/verbose output gating, and formatted summary logging. |
 | `Purust.ModuleMetadata`<br>`src/Purust/ModuleMetadata.purs` | Prepare | Builds global arities, class field tables, and record shape inventories across modules. |
 | `Purust.ModuleValues`<br>`src/Purust/ModuleValues.purs` | Runtime | Identifies eligible zero-arity module values and emits thread-local memoization cells. |
@@ -50,6 +54,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.ReuseFields`<br>`src/Purust/ReuseFields.purs` | Rewrite | Detects in-place scalar field updates on reused ADT cells. |
 | `Purust.Runtime`<br>`src/Purust/Runtime.purs` | Runtime | Writes embedded `perceus_ptr` runtime crates, microtask runner, and mtime-preserving files. |
 | `Purust.ShareNullaries`<br>`src/Purust/ShareNullaries.purs` | Rewrite | Shares and reuses nullary ADT constructor allocations within a binding. |
+| `Purust.StateIdentityOps`<br>`src/Purust/StateIdentityOps.purs` | Emit | Specializes `Control.Monad.State.Trans` dictionaries instantiated on `Data.Identity` to avoid nested `Identity`/`ap` closures. |
 | `Purust.Threading`<br>`src/Purust/Threading.purs` | Emit | Rewrites emitted Rust and prelude sources between `Rc` and `--threaded` `Arc` / Tokio. |
 | `Purust.ThunkFusion`<br>`src/Purust/ThunkFusion.purs` | Rewrite | Eliminates redundant intermediate thunk allocations in producer pipelines. |
 | `Purust.Utf16`<br>`src/Purust/Utf16.purs` | Runtime | UTF-16 code-unit literal encoding and `purust_core` string/char boundary helpers. |

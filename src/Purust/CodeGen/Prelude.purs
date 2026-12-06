@@ -283,6 +283,10 @@ codegenPrelude recordNames shapes =
   "        if let Value::String(v) = self.resolve() { v.clone() } else { panic!(\"Expected String\"); }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub fn unwrap_string_ref(&self) -> &str {\n" <>
+  "        if let Value::String(v) = self.resolve() { v.as_str() } else { panic!(\"Expected String\"); }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn into_string(self) -> String {\n" <>
   "        match self { Value::String(v) => v, other => other.unwrap_string() }\n" <>
   "    }\n" <>
@@ -313,6 +317,10 @@ codegenPrelude recordNames shapes =
   "    #[inline(always)]\n" <>
   "    pub fn int_array_now(&self) -> Option<std::rc::Rc<Vec<i64>>> {\n" <>
   "        match self { Value::IntArray(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn boxed_array_now(&self) -> Option<std::rc::Rc<Vec<UnknownType>>> {\n" <>
+  "        match self { Value::Array(v) => Some(v.clone()), _ => None }\n" <>
   "    }\n" <>
   -- Libraries that inspect the raw element vector convert an IntArray on
   -- demand; the boxed buffer is a fresh copy because those callers index or

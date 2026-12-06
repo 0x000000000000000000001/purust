@@ -61,8 +61,8 @@ const CHARTS = [
     rows: [
       { label: "gopurs", value: 22.34, color: "green", bold: false },
       { label: "C -O3", value: 23.33, color: "green", bold: false },
+      { label: "purust", value: 36.96, color: "green", bold: true },
       { label: "JS FFI (imp.)", value: 62.86, color: "lime", bold: false },
-      { label: "purust", value: 77.23, color: "green", bold: true },
       { label: "JS FFI (FP)", value: 86.89, color: "yellow", bold: false },
       { label: "backend-es", value: 166.18, color: "orange", bold: false },
       { label: "purs JS", value: 250.63, color: "red", bold: false },
@@ -81,8 +81,8 @@ const CHARTS = [
     rows: [
       { label: "gopurs", value: 0.96, display: "0.96x", color: "green", bold: false },
       { label: "C -O3", value: 1.0, display: "1.00x", color: "green", bold: false },
+      { label: "purust", value: 1.58, display: "1.58x", color: "green", bold: true },
       { label: "JS FFI (imp.)", value: 2.69, display: "2.69x", color: "lime", bold: false },
-      { label: "purust", value: 3.31, display: "3.31x", color: "green", bold: true },
       { label: "JS FFI (FP)", value: 3.72, display: "3.72x", color: "yellow", bold: false },
       { label: "backend-es", value: 7.12, display: "7.12x", color: "orange", bold: false },
       { label: "purs JS", value: 10.74, display: "10.74x", color: "red", bold: false },
@@ -101,8 +101,8 @@ const CHARTS = [
     rows: [
       { label: "gopurs", value: 0.089, display: "0.089x", color: "green", bold: false },
       { label: "C -O3", value: 0.093, display: "0.093x", color: "green", bold: false },
+      { label: "purust", value: 0.15, display: "0.15x", color: "green", bold: true },
       { label: "JS FFI (imp.)", value: 0.25, display: "0.25x", color: "lime", bold: false },
-      { label: "purust", value: 0.31, display: "0.31x", color: "green", bold: true },
       { label: "JS FFI (FP)", value: 0.35, display: "0.35x", color: "yellow", bold: false },
       { label: "backend-es", value: 0.66, display: "0.66x", color: "orange", bold: false },
       { label: "purs JS", value: 1.0, display: "1.00x", color: "red", bold: false },

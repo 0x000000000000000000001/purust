@@ -33,7 +33,7 @@ const source = `${threadedPrelude(codegenPrelude(singleton('state,value')))}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}]
 mod perceus_ptr;
-mod refs { ${threadedRust(refs)} }
+mod refs { use crate::perceus_ptr; ${threadedRust(refs)} }
 fn run(effect: Value) -> Value { effect.unwrap_func1()(Value::Unit) }
 fn assert_send_sync<T: Send + Sync>() {}
 fn main() {

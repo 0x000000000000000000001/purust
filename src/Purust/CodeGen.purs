@@ -43,7 +43,14 @@ import Purust.ListFusion (optimizeListPipelines)
 import Purust.RecordScalarization (optimizeRecordLoops)
 import Purust.FunctionFusion (countedFunctionProducers)
 import Purust.DecoderSchemas (specializeDecoderSchemas)
-import Purust.Utf16 (rustStringLiteral, rustCharLiteral)
+import Purust.BalancedLoop (BalancedSlabPair, prepareBalancedLoops)
+import Purust.GenericFusion (optimizeGenericInstances)
+import Purust.ListIntrinsics (ListCall(..), ListEqKind(..), ListOrdKind(..))
+import Purust.ListIntrinsics as ListIntrinsics
+import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
+import Purust.MapIntrinsics as MapIntrinsics
+import Purust.StateIdentityOps as StateIdentityOps
+import Purust.Utf16 (rustStringLiteral, rustStrLiteral, rustCharLiteral)
 import PureScript.Backend.Optimizer.CoreFn (Ann, ClassDecl, ExprType(..), Ident(..), Literal(..), Module(..), ModuleName(..), ProperName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import Data.String as String
@@ -61,6 +68,7 @@ import Data.Map (Map)
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Either (Either(..))
 import Partial.Unsafe (unsafeCrashWith)
 
 -- Generated builder metadata is separate from ordinary signatures, so a
@@ -76,6 +84,11 @@ type ReuseContext =
   , constructors :: Map String
       { name :: Qualified Ident, resultType :: ExprType, typeName :: String }
   , uncurriedFns :: Map String { argTypes :: Array ExprType, retType :: ExprType }
+  , balancedSlabPairs :: Array BalancedSlabPair
+  , localOrdKinds :: Map String KeyOrd
+  , hasStandardMap :: Boolean
+  , hasStandardListTypes :: Boolean
+  , hasStandardListMod :: Boolean
   }
 
 -- Callers without declaration metadata retain the Rc layout. The CLI supplies
@@ -150,7 +163,8 @@ codegenModuleWithOptions options valueEnums inputArities globalClassFields (Modu
     scalarized = optimizeRecordLoops sanitizeIdent reservedGlobals backendMod.name backendMod.bindings
     fused = optimizeThunkProducers sanitizeIdent reservedGlobals backendMod.name scalarized.bindings
     listFused = optimizeListPipelines backendMod.name fused.bindings
-    namedGroups = map (\group -> group { bindings = map (\(Tuple ident expr) -> Tuple ident (renameLocals expr)) group.bindings }) listFused
+    genericFused = optimizeGenericInstances backendMod.name listFused
+    namedGroups = map (\group -> group { bindings = map (\(Tuple ident expr) -> Tuple ident (renameLocals expr)) group.bindings }) genericFused
     -- The global signature map also contains local foreign declarations,
     -- which have no binding body here but still reserve their Rust names.
     bindingNames = Set.union
@@ -262,7 +276,26 @@ codegenModuleWithOptions options valueEnums inputArities globalClassFields (Modu
       Map.lookup fullName globalAritiesMap >>= uncurriedFnSignature >>= \sig ->
         if Array.null sig.argTypes then Nothing else Just (Tuple fullName sig)
     ) (Array.fromFoldable options.uncurriedFns)
-    reuseContext =
+    localOrdKinds = MapIntrinsics.analyzeLocalOrdKinds modNameStr namedGroups
+    hasStandardMap = modNameStr == "Data_Map_Internal"
+      && MapIntrinsics.hasStandardMapAdt coreFnMod.dataDecls
+      && Map.member "Data_Tuple_Tuple" globalAritiesMap
+      && Map.member "Data_Maybe_Just" globalAritiesMap
+      && Map.member "Data_Ord_ordInt" globalAritiesMap
+    hasStandardListTypes = modNameStr == "Data_List_Types"
+      && ListIntrinsics.hasStandardListAdt coreFnMod.dataDecls
+    hasStandardListMod = modNameStr == "Data_List"
+      && Map.member "Data_List_Types_Cons" globalAritiesMap
+      && Map.member "Data_NonEmpty_NonEmpty" globalAritiesMap
+    mapRuntimeCode = if hasStandardMap then MapIntrinsics.emitMapRuntimeHelpers else ""
+    listRuntimeCode =
+      (if hasStandardListTypes then ListIntrinsics.emitListTypesRuntimeHelpers else "")
+      <> (if hasStandardListMod then ListIntrinsics.emitListRuntimeHelpers else "")
+    stateIdentityCode =
+      if StateIdentityOps.hasStandardStateTrans modNameStr globalAritiesMap globalClassFields then
+        StateIdentityOps.emitStateIdentityHelpers options.threaded
+      else ""
+    baseReuseContext =
       { workers: workerOriginals
       , childCases: Map.fromFoldable (Array.concatMap (Array.mapMaybe prepareChildCases <<< _.bindings) namedGroups)
       , postChildCases: Map.fromFoldable (map (\helper -> Tuple helper.fullName
@@ -277,11 +310,35 @@ codegenModuleWithOptions options valueEnums inputArities globalClassFields (Modu
       , constructors: Map.fromFoldable (map (\helper -> Tuple (modNameStr <> "_" <> helper.ctorName)
           { name: Qualified Nothing (Ident helper.name), resultType: helper.resultType, typeName: helper.typeName }) (Map.values rebuilders))
       , uncurriedFns: Map.union localUncurriedFns globalUncurriedFns
+      , balancedSlabPairs: []
+      , localOrdKinds
+      , hasStandardMap
+      , hasStandardListTypes
+      , hasStandardListMod
       }
     workerGroups = map (\worker -> { recursive: false, bindings: [Tuple (Ident worker.name) worker.expr] }) workers
     helperArities = Map.fromFoldable $ map (\helper -> Tuple (modNameStr <> "_" <> helper.name)
       (Func (Array.snoc helper.fields helper.resultType) helper.resultType)) (Array.fromFoldable (Map.values rebuilders))
     workerArities = Map.fromFoldable (map (\worker -> Tuple (modNameStr <> "_" <> worker.name) worker.ty) workers)
+    baseArities = Map.union workerArities (Map.union helperArities globalAritiesMap)
+    balancedLoops = prepareBalancedLoops
+      { modName: backendMod.name
+      , modNameStr
+      , dataDecls: coreFnMod.dataDecls
+      , namedGroups
+      , plainTrees
+      , closedCalls
+      , representation
+      , copyScalar: copyScalarType valueEnums modNameStr
+      , copyEnum: copyTagType
+      , sanitizeIdent
+      , inferType: inferTypeExpr modNameStr baseArities globalClassFields Map.empty
+      , extractArgs: extractAllArgTypes
+      , extractRet: extractFinalRetType
+      , emitExpr: \b e -> codegenExpr_ renames valueEnums modNameStr Set.empty baseReuseContext Nothing baseArities globalClassFields b (Set.fromFoldable (Map.keys b)) false e
+      , freeVars: freeVariables
+      }
+    reuseContext = baseReuseContext { balancedSlabPairs = balancedLoops.pairs }
     rebuildersCode = foldMap (\helper ->
       let ret = representation helper.resultType
           params = Array.mapWithIndex (\i ty -> "a" <> show i <> ": " <> representation ty) helper.fields
@@ -293,7 +350,7 @@ codegenModuleWithOptions options valueEnums inputArities globalClassFields (Modu
     bindingsRes = Array.foldl (\acc group ->
       let res = codegenBindingGroup options valueEnums coreFnMod.name modNameStr Set.empty reuseContext acc.arities globalClassFields group
       in { code: acc.code <> res.code, arities: res.arities }
-    ) { code: rebuildersCode <> foldMap _.code postHelpers, arities: Map.union workerArities (Map.union helperArities globalAritiesMap) } (namedGroups <> workerGroups)
+    ) { code: rebuildersCode <> mapRuntimeCode <> listRuntimeCode <> stateIdentityCode <> foldMap _.code postHelpers <> balancedLoops.code, arities: baseArities } (namedGroups <> workerGroups)
 
     bindingsCode = bindingsRes.code
 
@@ -470,6 +527,22 @@ boxUnboxReference :: Map.Map String String -> Map (Tuple String String) Unit -> 
 boxUnboxReference renames enums fields currentMod expected actual code =
   boxUnboxPure renames (Set.fromMap enums) fields currentMod expected actual code
 
+stripLeadingComment :: String -> String
+stripLeadingComment s =
+  let trimmed = String.trim s
+  in if SCU.take 2 trimmed == "/*" then
+    case String.indexOf (Pattern "*/") trimmed of
+      Just idx -> stripLeadingComment (SCU.drop (idx + 2) trimmed)
+      Nothing -> trimmed
+  else trimmed
+
+isClosedStaticFunc :: Int -> String -> Boolean
+isClosedStaticFunc actArity s =
+  let stripped = stripLeadingComment s
+      prefix = "purust_core::Func" <> show actArity <> "::Static("
+  in SCU.take (SCU.length prefix) stripped == prefix
+    && SCU.drop (SCU.length stripped - 1) stripped == ")"
+
 -- Keep every recursive step of the reference independent of the native path.
 boxUnboxPure :: Map.Map String String -> ValueEnums -> Map.Map String (Array (Tuple String ExprType)) -> String -> ExprType -> ExprType -> String -> String
 boxUnboxPure renames valueEnums globalClassFields currentMod expected actual code =
@@ -493,7 +566,18 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                argsDecl = String.joinWith ", " (Array.mapWithIndex (\i ty -> "mut _a" <> show i <> ": " <> ty) expArgTypes)
                argsCall = String.joinWith ", " (Array.mapWithIndex (\i (Tuple expTy actTy) -> boxUnboxPure renames valueEnums globalClassFields currentMod actTy expTy ("_a" <> show i)) (Array.zip expArgs actArgs))
                retStr = codegenExprTypeWithValueEnums valueEnums currentMod true expRet
-             in "purust_core::Func" <> show expArity <> "::Shared(std::rc::Rc::new({ let _f = (" <> code <> ").clone(); move |" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet actRet ("_f(" <> argsCall <> ")") <> " } }))"
+             in if expArity == 2 && expArgTypes == [ "crate::UnknownType", "crate::UnknownType" ]
+                  && isClosedStaticFunc 2 code
+                  && SCU.take 26 code == "purust_core::Func2::Static"
+                  && String.contains (Pattern "_a0.as_str().cmp(_a1.as_str())") code
+                  && codegenExprTypeWithValueEnums valueEnums currentMod true actRet == retStr then
+                  String.replaceAll (Pattern "_a0.as_str().cmp(_a1.as_str())") (Replacement "_a0.unwrap_string_ref().cmp(_a1.unwrap_string_ref())")
+                    (String.replaceAll (Pattern "String, String") (Replacement "crate::UnknownType, crate::UnknownType")
+                      (String.replaceAll (Pattern "_a0: String, _a1: String") (Replacement "_a0: crate::UnknownType, _a1: crate::UnknownType") code))
+                else if isClosedStaticFunc actArity code then
+                  "purust_core::Func" <> show expArity <> "::Static(|" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet actRet ("(" <> code <> ")(" <> argsCall <> ")") <> " } as fn(" <> String.joinWith ", " expArgTypes <> ") -> " <> retStr <> ")"
+                else
+                  "purust_core::Func" <> show expArity <> "::Shared(std::rc::Rc::new({ let _f = (" <> code <> ").clone(); move |" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet actRet ("_f(" <> argsCall <> ")") <> " } }))"
            else if actArity > expArity && expArity > 0 && actArity <= maxNativeFunctionArity then
              let
                expArgTypes = map (codegenExprTypeWithValueEnums valueEnums currentMod false) expArgs
@@ -502,18 +586,35 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                
                remainingActArgs = Array.drop expArity actArgs
                remArity = Array.length remainingActArgs
-               remArgTypes = map (codegenExprTypeWithValueEnums valueEnums currentMod false) remainingActArgs
+               isStatic = isClosedStaticFunc actArity code
+               directAnyInner = expRet == Any && remArity >= 1 && remArity <= maxNativeFunctionArity
+               innerParamTys = if directAnyInner then Array.replicate remArity Any else remainingActArgs
+               innerRetTy = if directAnyInner then Any else actRet
+               remArgTypes = map (codegenExprTypeWithValueEnums valueEnums currentMod false) innerParamTys
                remArgsDecl = String.joinWith ", " (Array.mapWithIndex (\i ty -> "mut _a" <> show (expArity + i) <> ": " <> ty) remArgTypes)
-               remRetStr = codegenExprTypeWithValueEnums valueEnums currentMod true actRet
+               remRetStr = codegenExprTypeWithValueEnums valueEnums currentMod true innerRetTy
                
                allArgsCall = String.joinWith ", " (Array.mapWithIndex (\i actTy -> 
-                 let paramTy = fromMaybe Any (Array.index (expArgs <> remainingActArgs) i)
-                 in boxUnboxPure renames valueEnums globalClassFields currentMod actTy paramTy ("_a" <> show i <> ".clone()")
+                 let paramTy = fromMaybe Any (Array.index (expArgs <> innerParamTys) i)
+                     varRef = if i < expArity then "_a" <> show i <> ".clone()" else "_a" <> show i
+                 in boxUnboxPure renames valueEnums globalClassFields currentMod actTy paramTy varRef
                ) actArgs)
                
-               innerClosure = "purust_core::Func" <> show remArity <> "::Shared(std::rc::Rc::new({ let _f2 = _f.clone(); " <> String.joinWith " " (Array.mapWithIndex (\i _ -> "let mut _a" <> show i <> " = _a" <> show i <> ".clone();") expArgs) <> " move |" <> remArgsDecl <> "| -> " <> remRetStr <> " { _f2(" <> allArgsCall <> ") } }))"
+               callExpr = (if isStatic then "(" <> code <> ")" else "_f2") <> "(" <> allArgsCall <> ")"
+               callResult = if directAnyInner then boxUnboxPure renames valueEnums globalClassFields currentMod Any actRet callExpr else callExpr
+               innerClosure = if isStatic then
+                   "purust_core::Func" <> show remArity <> "::Shared(std::rc::Rc::new(move |" <> remArgsDecl <> "| -> " <> remRetStr <> " { " <> callResult <> " }))"
+                 else
+                   "purust_core::Func" <> show remArity <> "::Shared(std::rc::Rc::new({ let _f2 = _f.clone(); move |" <> remArgsDecl <> "| -> " <> remRetStr <> " { " <> callResult <> " } }))"
+               bodyExpr = if directAnyInner then
+                   "purust_core::Value::Func" <> show remArity <> "(" <> innerClosure <> ")"
+                 else
+                   boxUnboxPure renames valueEnums globalClassFields currentMod expRet (Func remainingActArgs actRet) innerClosure
                
-             in "purust_core::Func" <> show expArity <> "::Shared(std::rc::Rc::new({ let _f = (" <> code <> ").clone(); move |" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet (Func remainingActArgs actRet) innerClosure <> " } }))"
+             in if isStatic then
+                  "purust_core::Func" <> show expArity <> "::Static(|" <> argsDecl <> "| -> " <> retStr <> " { " <> bodyExpr <> " } as fn(" <> String.joinWith ", " expArgTypes <> ") -> " <> retStr <> ")"
+                else
+                  "purust_core::Func" <> show expArity <> "::Shared(std::rc::Rc::new({ let _f = (" <> code <> ").clone(); move |" <> argsDecl <> "| -> " <> retStr <> " { " <> bodyExpr <> " } }))"
            else
              let
                expArgTypes = map (codegenExprTypeWithValueEnums valueEnums currentMod false) expArgs
@@ -531,19 +632,23 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                            argsToPass = Array.slice idx (idx + stepArity) expArgs
                            argsStrs = Array.mapWithIndex (\i paramTy -> 
                                let actArgTy = fromMaybe Any (Array.index actArgTys i)
-                               in boxUnboxPure renames valueEnums globalClassFields currentMod actArgTy paramTy ("_a" <> show (idx + i) <> ".clone()")
+                               in boxUnboxPure renames valueEnums globalClassFields currentMod actArgTy paramTy ("_a" <> show (idx + i))
                              ) argsToPass
                            nextCode = "(" <> accCode <> ")(" <> String.joinWith ", " argsStrs <> ")"
                        in buildCall (idx + stepArity) actRetTy nextCode
                      _ -> 
                        -- currentTy is Any (Value), so it must be unwrapped
                        let paramTy = fromMaybe Any (Array.index expArgs idx)
-                           boxedArg = boxUnboxPure renames valueEnums globalClassFields currentMod Any paramTy ("_a" <> show idx <> ".clone()")
+                           boxedArg = boxUnboxPure renames valueEnums globalClassFields currentMod Any paramTy ("_a" <> show idx)
                            nextCode = "(" <> accCode <> ").unwrap_func1()(" <> boxedArg <> ")"
                        in buildCall (idx + 1) Any nextCode
                    
-               Tuple finalActRet allArgsCall = buildCall 0 (Func actArgs actRet) "_f"
-             in "purust_core::Func" <> show expArity <> "::Shared(std::rc::Rc::new({ let _f = (" <> code <> ").clone(); move |" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet finalActRet allArgsCall <> " } }))"
+             in if isClosedStaticFunc actArity code && expArity > 0 && expArity <= maxNativeFunctionArity then
+                  let Tuple finalActRet allArgsCall = buildCall 0 (Func actArgs actRet) ("(" <> code <> ")")
+                  in "purust_core::Func" <> show expArity <> "::Static(|" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet finalActRet allArgsCall <> " } as fn(" <> String.joinWith ", " expArgTypes <> ") -> " <> retStr <> ")"
+                else
+                  let Tuple finalActRet allArgsCall = buildCall 0 (Func actArgs actRet) "_f"
+                  in "purust_core::Func" <> show expArity <> "::Shared(std::rc::Rc::new({ let _f = (" <> code <> ").clone(); move |" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet finalActRet allArgsCall <> " } }))"
       
       Func expArgs expRet, _ ->
         let arity = Array.length expArgs
@@ -578,7 +683,11 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                let
                  argsDecl = String.joinWith ", " (Array.mapWithIndex (\i _ -> "mut _a" <> show i <> ": crate::UnknownType") actArgs)
                  argsCall = String.joinWith ", " (Array.mapWithIndex (\i actTy -> boxUnboxPure renames valueEnums globalClassFields currentMod actTy Any ("_a" <> show i)) actArgs)
-               in "purust_core::Value::Func" <> show arity <> "(purust_core::Func" <> show arity <> "::Shared(std::rc::Rc::new({ let _f = (" <> code <> ").clone(); move |" <> argsDecl <> "| -> crate::UnknownType { " <> boxUnboxPure renames valueEnums globalClassFields currentMod Any actRet ("_f(" <> argsCall <> ")") <> " } })))"
+                 argTysDecl = String.joinWith ", " (map (\_ -> "crate::UnknownType") actArgs)
+               in if isClosedStaticFunc arity code then
+                    "purust_core::Value::Func" <> show arity <> "(purust_core::Func" <> show arity <> "::Static(|" <> argsDecl <> "| -> crate::UnknownType { " <> boxUnboxPure renames valueEnums globalClassFields currentMod Any actRet ("(" <> code <> ")(" <> argsCall <> ")") <> " } as fn(" <> argTysDecl <> ") -> crate::UnknownType))"
+                  else
+                    "purust_core::Value::Func" <> show arity <> "(purust_core::Func" <> show arity <> "::Shared(std::rc::Rc::new({ let _f = (" <> code <> ").clone(); move |" <> argsDecl <> "| -> crate::UnknownType { " <> boxUnboxPure renames valueEnums globalClassFields currentMod Any actRet ("_f(" <> argsCall <> ")") <> " } })))"
            else code
 
       _, _ ->
@@ -875,13 +984,19 @@ codegenBindingGroup options valueEnums _ modNameStr allZeroArity reuseContext ar
                 let p = sanitizeIdent pName in
                 (if p == "_" then "" else "mut ") <> p <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty) paramPairs
               bound = Map.fromFoldable (map (\(Tuple k v) -> Tuple (if k == "_" then "_" else sanitizeIdent k) v) paramPairs)
-              bodyCodeRaw = case extracted of
-                Just (Tuple _ body) -> 
+              nativeOverride =
+                if reuseContext.hasStandardMap then MapIntrinsics.overrideMapBinding rawIdentName deduped
+                else if reuseContext.hasStandardListTypes then ListIntrinsics.overrideListTypesBinding rawIdentName deduped
+                else if reuseContext.hasStandardListMod then ListIntrinsics.overrideListBinding rawIdentName deduped
+                else Nothing
+              bodyCodeRaw = case nativeOverride, extracted of
+                Just nativeMapBody, _ -> nativeMapBody
+                Nothing, Just (Tuple _ body) -> 
                     let bodyRaw = codegenExpr_ renames valueEnums modNameStr allZeroArity reuseContext mbLoop mergedArities globalClassFields bound Set.empty false body
                         bodyTy = inferTypeExpr modNameStr mergedArities globalClassFields bound body
                     in if continuesLoop modNameStr mbLoop body then bodyRaw
                        else boxUnbox renames valueEnums globalClassFields modNameStr retType bodyTy bodyRaw
-                Nothing
+                Nothing, Nothing
                   | isSelfRecursive
                   , prefixArity <- leadingAbsArity expr
                   , prefixArity > 0
@@ -927,7 +1042,7 @@ codegenBindingGroup options valueEnums _ modNameStr allZeroArity reuseContext ar
                 -- as `\\dict -> dict.add`). Emit the body and apply the
                 -- remaining public parameters directly instead of building and
                 -- calling a closure, which allocated on every call.
-                Nothing
+                Nothing, Nothing
                   | not isSelfRecursive
                   , prefixArity <- leadingAbsArity expr
                   , prefixArity > 0
@@ -939,16 +1054,49 @@ codegenBindingGroup options valueEnums _ modNameStr allZeroArity reuseContext ar
                         prefixNames = prefixParams
                         prefixBound = Map.fromFoldable (Array.filter (\(Tuple name _) -> name /= "_")
                           (Array.zip prefixNames prefixTypes))
-                        captures = Array.mapWithIndex (\i ty -> "    let __purust_arg_" <> show i <> ": " <>
-                          codegenExprTypeWithValueEnums valueEnums modNameStr true ty <> " = a" <> show (prefixArity + i) <> ".clone();\n") remainingTypes
                         aliases = Array.mapWithIndex (\i name -> if name == "_" then "" else "    let " <> name <> " = a" <> show i <> ";\n") prefixNames
-                        bodyCode = codegenExpr_ renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields prefixBound Set.empty false body
-                        bodyBaseTy = if Array.length remainingTypes > 0 then Func remainingTypes retType else retType
-                        bodyExpectedTy = shapeFunctionType modNameStr mergedArities globalClassFields prefixBound bodyBaseTy body
-                        remainingArgs = Array.mapWithIndex (\i ty -> Tuple ty ("__purust_arg_" <> show i <> ".clone()")) remainingTypes
-                        Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr remainingArgs bodyExpectedTy bodyCode 0
-                      in foldMap identity captures <> foldMap identity aliases <> boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode
-                Nothing -> 
+                        pointFreeLetRec = case stripCodegenWrappers body of
+                          NeutralExpr (LetRec lrLvl lrBinds lrBody) -> case NonEmptyArray.toArray lrBinds of
+                            [ Tuple (Ident lrName) lrVal ] ->
+                              let lrSan = sanitizeIdent lrName
+                                  lrValTy = inferTypeExpr modNameStr mergedArities globalClassFields prefixBound lrVal
+                                  remLen = Array.length remainingTypes
+                              in if localVarName lrBody == Just lrSan then
+                                   case extractLetRecAbs lrValTy lrVal of
+                                     Just lrInfo | Array.length lrInfo.argTypes == remLen
+                                       , Set.member lrSan (freeVariables lrVal)
+                                       , directSelfCallsOnly lrSan remLen lrInfo.body ->
+                                         let argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) remainingTypes
+                                             argExprs = Array.zipWith (\nm ty -> NeutralExpr (Typed ty (NeutralExpr (Local (Just (Ident nm)) (Level (-1)))))) argNames remainingTypes
+                                             callExpr = if lrInfo.isUncurried then
+                                               NeutralExpr (UncurriedApp lrBody argExprs)
+                                             else case NonEmptyArray.fromArray argExprs of
+                                               Just nea -> NeutralExpr (App lrBody nea)
+                                               Nothing -> lrBody
+                                             appliedLetRec = NeutralExpr (LetRec lrLvl lrBinds (NeutralExpr (Typed retType callExpr)))
+                                             extBound = Array.foldl (\b (Tuple nm ty) -> Map.insert nm ty b) prefixBound (Array.zip argNames remainingTypes)
+                                             moveArgs = Array.mapWithIndex (\i ty -> "    let mut __purust_arg_" <> show i <> ": " <>
+                                               codegenExprTypeWithValueEnums valueEnums modNameStr true ty <> " = a" <> show (prefixArity + i) <> ";\n") remainingTypes
+                                             bodyCode = codegenExpr_ renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields extBound Set.empty false appliedLetRec
+                                             actualTy = inferTypeExpr modNameStr mergedArities globalClassFields extBound appliedLetRec
+                                         in Just (foldMap identity moveArgs <> foldMap identity aliases <> boxUnbox renames valueEnums globalClassFields modNameStr retType actualTy bodyCode)
+                                     _ -> Nothing
+                                 else Nothing
+                            _ -> Nothing
+                          _ -> Nothing
+                      in case pointFreeLetRec of
+                        Just directCode -> directCode
+                        Nothing ->
+                          let
+                            captures = Array.mapWithIndex (\i ty -> "    let __purust_arg_" <> show i <> ": " <>
+                              codegenExprTypeWithValueEnums valueEnums modNameStr true ty <> " = a" <> show (prefixArity + i) <> ".clone();\n") remainingTypes
+                            bodyCode = codegenExpr_ renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields prefixBound Set.empty false body
+                            bodyBaseTy = if Array.length remainingTypes > 0 then Func remainingTypes retType else retType
+                            bodyExpectedTy = shapeFunctionType modNameStr mergedArities globalClassFields prefixBound bodyBaseTy body
+                            remainingArgs = Array.mapWithIndex (\i ty -> Tuple ty ("__purust_arg_" <> show i <> ".clone()")) remainingTypes
+                            Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr remainingArgs bodyExpectedTy bodyCode 0
+                          in foldMap identity captures <> foldMap identity aliases <> boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode
+                Nothing, Nothing -> 
                    let shapeTypeToAST :: ExprType -> NeutralExpr -> ExprType
                        -- Typed applications may retain a flattened public
                        -- signature while emitting a unary partial application.
@@ -1060,9 +1208,12 @@ codegenBindingGroup options valueEnums _ modNameStr allZeroArity reuseContext ar
                     companionParams = String.joinWith ", " $ map (\(Tuple pName ty) ->
                       (if pName == "_" then "" else "mut ") <> pName <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty) paramPairs
                     uBound = Map.fromFoldable (Array.filter (\(Tuple k _) -> k /= "_") paramPairs)
-                    uBodyRaw = codegenExpr_ renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields uBound Set.empty false uBody
-                    uBodyTy = inferTypeExpr modNameStr mergedArities globalClassFields uBound uBody
-                    uBodyFinal = boxUnbox renames valueEnums globalClassFields modNameStr sig.retType uBodyTy uBodyRaw
+                    uBodyFinal = case if reuseContext.hasStandardMap then MapIntrinsics.overrideMapUncurriedBinding rawIdentName deduped else Nothing of
+                      Just nativeMapBody -> nativeMapBody
+                      Nothing ->
+                        let uBodyRaw = codegenExpr_ renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields uBound Set.empty false uBody
+                            uBodyTy = inferTypeExpr modNameStr mergedArities globalClassFields uBound uBody
+                        in boxUnbox renames valueEnums globalClassFields modNameStr sig.retType uBodyTy uBodyRaw
                     companionFn =
                       "pub fn " <> fnCompanionName <> "(" <> companionParams <> ") -> " <> companionRetStr <> " {\n" <>
                       "    // AST: " <> printAST expr <> "\n" <>
@@ -1200,7 +1351,7 @@ type LoopContext =
   -- Rust worker `fn` emitted for a local recursive binding, with its leading
   -- captured arguments. A non-tail self-call then lowers to a direct call
   -- instead of allocating a closure for every element.
-  , impl :: Maybe { name :: String, result :: ExprType }
+  , impl :: Maybe { name :: String, result :: ExprType, paramTypes :: Array ExprType }
   , captures :: Array String
   }
 
@@ -1209,8 +1360,9 @@ type LoopContext =
 argLoopContext :: Maybe LoopContext -> Maybe LoopContext
 argLoopContext = map \loop -> loop { tco = false }
 
--- `arg` is the Rust parameter holding `&[i64]` for `source`.
-type ArrayView = { source :: String, arg :: String }
+-- `arg` is the Rust parameter holding `&[i64]` (when `boxed == false`) or
+-- `&[purust_core::Value]` (when `boxed == true`) for `source`.
+type ArrayView = { source :: String, arg :: String, boxed :: Boolean }
 
 -- Direct subexpressions, used by the conservative scans below. Unlisted
 -- constructors have no expression children.
@@ -1270,11 +1422,19 @@ indexReadArrays currentMod = go
     Accessor xs (GetIndex _) -> [ xs ]
     _ -> []
 
--- A captured `Array Int` that the loop reads by index. The candidate stays
--- conservative: the body must not rebind the name, and the variable's declared
--- type must be exactly `Array Int`.
-intViewCandidate :: String -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String ExprType -> Array String -> NeutralExpr -> Maybe String
-intViewCandidate currentMod _ _ bound capturedArr body =
+-- A captured array read by index inside a loop. When every index read expects
+-- `Array Int`, we emit both `&[i64]` (`_view`) and `&[Value]` (`_bview`) fast
+-- paths; for polymorphic or opaque boxed arrays we emit `&[Value]` (`_bview`).
+intViewCandidate
+  :: ValueEnums
+  -> String
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Array String
+  -> NeutralExpr
+  -> Maybe { source :: String, emitIntView :: Boolean }
+intViewCandidate valueEnums currentMod aritiesMap globalClassFields bound capturedArr body =
   Array.findMap tryVar capturedArr
   where
   reads = indexReadArrays currentMod body
@@ -1284,17 +1444,20 @@ intViewCandidate currentMod _ _ bound capturedArr body =
     _ -> false
   tryVar name =
     if Set.member name shadowed then Nothing
-    else case Array.find (isLocal name) reads of
-      Nothing -> Nothing
-      Just _ -> case Map.lookup name bound of
-        Just ty | unwrapType ty == Array Int -> Just name
+    else
+      let matching = Array.filter (isLocal name) reads
+      in if Array.null matching then Nothing
+      else case Map.lookup name bound of
+        Just ty | codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType" ->
+          let allIntReads = Array.all (\r -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound r) == Array Int) matching
+          in Just { source: name, emitIntView: allIntReads }
         _ -> Nothing
 
--- The borrowed slice backing a loop's captured `Array Int`, when an index read
+-- The borrowed slice backing a loop's captured array, when an index read
 -- targets exactly that variable.
-viewSliceOf :: Maybe LoopContext -> NeutralExpr -> Maybe String
+viewSliceOf :: Maybe LoopContext -> NeutralExpr -> Maybe ArrayView
 viewSliceOf mbLoop e = case mbLoop >>= _.view, stripCodegenWrappers e of
-  Just view, NeutralExpr (Local (Just (Ident name)) _) | sanitizeIdent name == view.source -> Just view.arg
+  Just view, NeutralExpr (Local (Just (Ident name)) _) | sanitizeIdent name == view.source -> Just view
   _, _ -> Nothing
 
 -- Variables only borrowed by an index read: the accessor takes `&self`, so
@@ -1625,9 +1788,14 @@ typedTraversalCall renames valueEnums currentMod allZeroArity reuseContext mbLoo
   -- An `Array Int` read copies the integer instead of the boxed element, and a
   -- loop view reads the borrowed slice directly.
   unsafeIndexTraversal xsArg idxArg = case viewSliceOf mbLoop xsArg of
-    Just slice -> do
+    Just view -> do
       let idxCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false idxArg
-      pure (Tuple Int (slice <> "[(" <> idxCode <> ") as usize]"))
+      if not view.boxed then
+        pure (Tuple Int (view.arg <> "[(" <> idxCode <> ") as usize]"))
+      else if unwrapType (infer xsArg) == Array Int then
+        pure (Tuple Int ("match &" <> view.arg <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int() }"))
+      else
+        pure (Tuple Any (view.arg <> "[(" <> idxCode <> ") as usize].clone()"))
     Nothing ->
       if unwrapType (infer xsArg) == Array Int
         then do
@@ -1905,9 +2073,7 @@ genApp isUncurried renames valueEnums modNameStr allZeroArity reuseContext mbLoo
               convertArg i =
                 let argExpr = fromMaybe (NeutralExpr (Fail "missing argument")) (Array.index argsArray i)
                     argTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound argExpr
-                    paramTy = case Array.index loop.params i of
-                      Just name -> fromMaybe argTy (Map.lookup (sanitizeIdent name) bound)
-                      Nothing -> argTy
+                    paramTy = fromMaybe argTy (Array.index implName.paramTypes i)
                 in boxUnbox renames valueEnums globalClassFields modNameStr paramTy argTy (fromMaybe "" (Array.index argsCodeArray i))
               capturedArgs = map (\c -> c <> ".clone()") loop.captures
               callArgs = capturedArgs <> Array.mapWithIndex (\i _ -> convertArg i) argsCodeArray
@@ -2631,26 +2797,91 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                 in if Array.null guards then fast else
                   "if " <> String.joinWith " && " guards <> " { " <> fast <> " } else { " <> postNormal <> " }"
       Nothing ->
-        case if inEffectBlock then directNowEffectCall currentMod fn (NonEmptyArray.toArray args) else Nothing of
-          Just nowFn ->
-            let argsArr = NonEmptyArray.toArray args
-                argsFree = map freeVariables argsArr
-                argCodes = Array.mapWithIndex (\i arg ->
-                  let subsequent = Array.drop (i + 1) argsFree
-                      aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
-                      argCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForArg false arg
-                      argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
-                      expectedArgTy = case nowFn.paramTypes of
-                        Just tys -> fromMaybe Any (Array.index tys i)
-                        Nothing -> Any
-                  in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
-                ) argsArr
-            in nowFn.target <> "(" <> String.joinWith ", " argCodes <> ")"
-          Nothing -> genApp false renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn (NonEmptyArray.toArray args)
+        let argsArr = NonEmptyArray.toArray args
+        in case tailRecEffectCall currentMod fn argsArr of
+          Just trCall ->
+            emitTailRecEffect renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive inEffectBlock trCall.callback trCall.seed
+          Nothing -> case tailRecPureCall currentMod fn argsArr of
+            Just trPure | isJust (extractTailRecCallback currentMod aritiesMap globalClassFields bound trPure.callback) ->
+              emitTailRecPure renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive appTy trPure
+            _ -> case directCallName currentMod fn, argsArr of
+              Just "Control_Monad_ST_Internal_run", [ action ] | executesInEffectBlock currentMod action ->
+                let ran = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive true action
+                in boxUnbox renames valueEnums globalClassFields currentMod appTy Any ran
+              _, _ ->
+                let
+                  emitBalancedSlab = case matchBalancedSlabCall reuseContext.balancedSlabPairs currentMod fn argsArr of
+                    Just { pair, builderScalarArgs, consumerOtherArgs } ->
+                      let
+                        emitArgsWithTypes argsExprs expectedTys extraAlive =
+                          let
+                            go idx acc = case Array.index argsExprs idx of
+                              Nothing -> acc
+                              Just aExpr ->
+                                let expTy = fromMaybe Any (Array.index expectedTys idx)
+                                    restAlive = Array.foldl (\s e -> Set.union s (freeVariables e)) extraAlive (Array.drop (idx + 1) argsExprs)
+                                    aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound aExpr
+                                    aCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound restAlive false aExpr
+                                    boxed = boxUnbox renames valueEnums globalClassFields currentMod expTy aTy aCode
+                                in go (idx + 1) (Array.snoc acc boxed)
+                          in go 0 []
+                        otherAlive = Array.foldl (\s e -> Set.union s (freeVariables e)) alive consumerOtherArgs
+                        bCodes = emitArgsWithTypes builderScalarArgs pair.builderScalarArgTypes otherAlive
+                        cCodes = emitArgsWithTypes consumerOtherArgs pair.consumerOtherArgTypes alive
+                        callCode = "{\n    let __purust_slab = " <> pair.builderSlab <> "(" <> String.joinWith ", " bCodes <> ");\n    " <>
+                          pair.consumerSlab <> "(" <> String.joinWith ", " (Array.cons "__purust_slab.root" cCodes) <> ")\n}"
+                      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy pair.consumerRetType callCode)
+                    Nothing -> Nothing
+                  emitStateId = map (\stSpec -> boxUnbox renames valueEnums globalClassFields currentMod appTy stSpec.retType stSpec.helper)
+                    (StateIdentityOps.matchStateIdentityCall currentMod aritiesMap globalClassFields fn argsArr)
+                  emitArrIntrinsic = map (\arrSpec -> emitArrayIntrinsic renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive appTy arrSpec)
+                    (arrayIntrinsicCall currentMod inEffectBlock fn argsArr)
+                  emitEffLoop = if inEffectBlock then map (\loopSpec -> emitInlineEffectLoop renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive loopSpec) (inlineEffectLoopCall currentMod fn argsArr) else Nothing
+                  emitRefMod = if inEffectBlock then map (\modSpec -> emitInlineRefModify renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive modSpec) (inlineRefModifyCall currentMod fn argsArr) else Nothing
+                  emitDirectNow = if inEffectBlock then map (\nowFn ->
+                    let argsFree = map freeVariables argsArr
+                        argCodes = Array.mapWithIndex (\i arg ->
+                          let subsequent = Array.drop (i + 1) argsFree
+                              aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                              argCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForArg false arg
+                              argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
+                              expectedArgTy = case nowFn.paramTypes of
+                                Just tys -> fromMaybe Any (Array.index tys i)
+                                Nothing -> Any
+                          in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
+                        ) argsArr
+                    in nowFn.target <> "(" <> String.joinWith ", " argCodes <> ")") (directNowEffectCall currentMod fn argsArr) else Nothing
+                  orElse Nothing f = f unit
+                  orElse j _ = j
+                  specialized =
+                    emitInlineOrdImplCall renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr
+                      `orElse` (\_ -> emitBalancedSlab)
+                      `orElse` (\_ -> emitStateId)
+                      `orElse` (\_ -> emitMapIntrinsicCall renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr)
+                      `orElse` (\_ -> emitListIntrinsicCall renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr)
+                      `orElse` (\_ -> emitArrIntrinsic)
+                      `orElse` (\_ -> emitEffLoop)
+                      `orElse` (\_ -> emitRefMod)
+                      `orElse` (\_ -> emitDirectNow)
+                in case specialized of
+                  Just code -> code
+                  Nothing ->
+                    let dictTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true appTy
+                    in if not (Map.isEmpty bound)
+                        && not inEffectBlock
+                        && SCU.take 12 dictTyStr == "std::rc::Rc<"
+                        && isClassDictType globalClassFields appTy
+                        && isJust (directCallName currentMod fn)
+                        && isPureClosedExpr aritiesMap allZeroArity bound expr then
+                         let innerDict = genApp false renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields Map.empty Set.empty appTy fn argsArr
+                         in "{ std::thread_local! { static __PURUST_DICT: std::cell::OnceCell<" <> dictTyStr <> "> = const { std::cell::OnceCell::new() }; } __PURUST_DICT.with(|slot| slot.get_or_init(|| { " <> innerDict <> " }).clone()) }"
+                       else
+                         genApp false renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr
   UncurriedApp fn args ->
     let appTy = inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr (UncurriedApp fn args))
-    in case directCallName currentMod fn of
-      Just fullName
+    in case emitMapIntrinsicCall renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn args, directCallName currentMod fn of
+      Just mapCode, _ -> mapCode
+      Nothing, Just fullName
         | Just sig <- Map.lookup fullName reuseContext.uncurriedFns
         , Array.length args == Array.length sig.argTypes ->
             let argsFree = map freeVariables args
@@ -2664,7 +2895,7 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                 ) args
                 callCode = fullName <> "__purust_fn(" <> String.joinWith ", " argCodes <> ")"
             in boxUnbox renames valueEnums globalClassFields currentMod appTy sig.retType callCode
-      _ -> genApp true renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn args
+      Nothing, _ -> genApp true renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn args
   UncurriedEffectApp fn args -> 
     case fn of
       NeutralExpr (Typed _ (NeutralExpr (Accessor _ (GetProp "logRecord")))) -> 
@@ -2689,7 +2920,22 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
              Nothing -> "// Unsupported UncurriedEffectApp without args\n"
       _ -> 
         let appTy = inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr (UncurriedEffectApp fn args))
-        in genApp true renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn args
+        in case directUncurriedEffectCall currentMod fn args of
+          Just nowFn ->
+            let argsFree = map freeVariables args
+                argCodes = Array.mapWithIndex (\i arg ->
+                  let subsequent = Array.drop (i + 1) argsFree
+                      aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                      argCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForArg false arg
+                      argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
+                      expectedArgTy = case nowFn.paramTypes of
+                        Just tys -> fromMaybe Any (Array.index tys i)
+                        Nothing -> Any
+                  in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
+                ) args
+                callCode = nowFn.target <> "(" <> String.joinWith ", " argCodes <> ")"
+            in boxUnbox renames valueEnums globalClassFields currentMod appTy Any callCode
+          Nothing -> genApp true renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn args
 
   Update base props ->
     let
@@ -2923,6 +3169,17 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
         bStrChar = scalarOperand Char b bTy bStrRaw
         aStrStr = boxUnbox renames valueEnums globalClassFields currentMod String aTy aStrRaw
         bStrStr = boxUnbox renames valueEnums globalClassFields currentMod String bTy bStrRaw
+        strOrdOperand canBorrow operand _ fallbackStr = case stripCodegenWrappers operand of
+          NeutralExpr (Lit (LitString s)) -> rustStrLiteral s
+          _ -> case localVarName operand of
+            Just nm | canBorrow -> case map unwrapType (Map.lookup nm bound) of
+              Just String -> nm <> ".as_str()"
+              Just Any -> nm <> ".unwrap_string_ref()"
+              _ -> "(" <> fallbackStr <> ").as_str()"
+            _ -> "(" <> fallbackStr <> ").as_str()"
+        aCanBorrowStr = case localVarName a of
+          Just nm -> Set.member nm alive || not (Set.member nm (freeVariables b))
+          Nothing -> false
     in case op of
       OpIntNum OpAdd -> "(((" <> aStrInt <> ") as i32).wrapping_add((" <> bStrInt <> ") as i32) as i64)"
       OpIntNum OpSubtract -> "(((" <> aStrInt <> ") as i32).wrapping_sub((" <> bStrInt <> ") as i32) as i64)"
@@ -2953,12 +3210,12 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
       OpNumberOrd OpGte -> "(" <> aStrNum <> " >= " <> bStrNum <> ")"
       OpNumberOrd OpLt -> "(" <> aStrNum <> " < " <> bStrNum <> ")"
       OpNumberOrd OpLte -> "(" <> aStrNum <> " <= " <> bStrNum <> ")"
-      OpStringOrd OpEq -> "(" <> aStrStr <> " == " <> bStrStr <> ")"
-      OpStringOrd OpNotEq -> "(" <> aStrStr <> " != " <> bStrStr <> ")"
-      OpStringOrd OpGt -> "(" <> aStrStr <> " > " <> bStrStr <> ")"
-      OpStringOrd OpGte -> "(" <> aStrStr <> " >= " <> bStrStr <> ")"
-      OpStringOrd OpLt -> "(" <> aStrStr <> " < " <> bStrStr <> ")"
-      OpStringOrd OpLte -> "(" <> aStrStr <> " <= " <> bStrStr <> ")"
+      OpStringOrd OpEq -> "(" <> strOrdOperand aCanBorrowStr a aTy aStrStr <> " == " <> strOrdOperand true b bTy bStrStr <> ")"
+      OpStringOrd OpNotEq -> "(" <> strOrdOperand aCanBorrowStr a aTy aStrStr <> " != " <> strOrdOperand true b bTy bStrStr <> ")"
+      OpStringOrd OpGt -> "(" <> strOrdOperand aCanBorrowStr a aTy aStrStr <> " > " <> strOrdOperand true b bTy bStrStr <> ")"
+      OpStringOrd OpGte -> "(" <> strOrdOperand aCanBorrowStr a aTy aStrStr <> " >= " <> strOrdOperand true b bTy bStrStr <> ")"
+      OpStringOrd OpLt -> "(" <> strOrdOperand aCanBorrowStr a aTy aStrStr <> " < " <> strOrdOperand true b bTy bStrStr <> ")"
+      OpStringOrd OpLte -> "(" <> strOrdOperand aCanBorrowStr a aTy aStrStr <> " <= " <> strOrdOperand true b bTy bStrStr <> ")"
       OpCharOrd OpEq -> "(" <> aStrChar <> " == " <> bStrChar <> ")"
       OpCharOrd OpNotEq -> "(" <> aStrChar <> " != " <> bStrChar <> ")"
       OpCharOrd OpGt -> "(" <> aStrChar <> " > " <> bStrChar <> ")"
@@ -2974,7 +3231,11 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
       OpBooleanAnd -> "(" <> aStrBool <> " && " <> bStrBool <> ")"
       OpBooleanOr -> "(" <> aStrBool <> " || " <> bStrBool <> ")"
       OpArrayIndex -> case viewSliceOf mbLoop a of
-        Just slice -> slice <> "[(" <> bStrInt <> ") as usize]"
+        Just view ->
+          if not view.boxed then view.arg <> "[(" <> bStrInt <> ") as usize]"
+          else case unwrapType aTy of
+            Array Int -> "match &" <> view.arg <> "[(" <> bStrInt <> ") as usize] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int() }"
+            _ -> view.arg <> "[(" <> bStrInt <> ") as usize].clone()"
         Nothing ->
           let aStrRawBorrowed = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
               aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
@@ -2988,9 +3249,15 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
       OpNumberNum OpDivide -> "(" <> aStrNum <> " / " <> bStrNum <> ")"
       -- EuclideanRing Number has a zero remainder, including in PBO's evaluator.
       OpNumberNum OpMod -> "{ let _ = " <> aStrNum <> "; let _ = " <> bStrNum <> "; 0.0_f64 }"
-      OpStringAppend -> "format!(\"{}{}\", " <> aStrStr <> ", " <> bStrStr <> ")"
+      OpStringAppend -> emitStringAppendChain renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive a b
   Accessor base (GetIndex index) -> case viewSliceOf mbLoop base of
-    Just slice -> slice <> "[" <> show index <> "]"
+    Just view ->
+      if not view.boxed then view.arg <> "[" <> show index <> "]"
+      else
+        let baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
+        in case unwrapType baseTy of
+          Array Int -> "match &" <> view.arg <> "[" <> show index <> "] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int() }"
+          _ -> view.arg <> "[" <> show index <> "].clone()"
     Nothing ->
       let baseCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference alive (borrowedReadVars base)) false base
           baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
@@ -3076,15 +3343,46 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
       -- every continuation and blow up exponentially.
       collectLetChain acc e = case stripCodegenWrappers e of
         NeutralExpr (Let chainIdent chainLevel chainValue chainBody)
-          | Array.null (projectionChain chainValue) ->
+          | Array.null (projectionChain chainValue)
+          , isNothing (inlineJoinThunk (fromMaybe ("lvl_" <> show (unwrap chainLevel)) (map (\(Ident n) -> sanitizeIdent n) chainIdent)) chainValue chainBody) ->
               let entry = { ident: chainIdent, level: chainLevel, value: chainValue, body: chainBody } in
               case stripCodegenWrappers chainBody of
                 NeutralExpr (Let _ _ _ _) -> collectLetChain (Array.snoc acc entry) chainBody
                 _ -> Just { lets: Array.snoc acc entry, body: chainBody }
         _ -> Nothing
       chainInfo = collectLetChain [] expr
+      inlineTailRecInLet :: String -> NeutralExpr -> NeutralExpr -> Maybe { callback :: NeutralExpr, seed :: NeutralExpr }
+      inlineTailRecInLet letName letVal letBody = case stripCodegenWrappers letBody of
+        NeutralExpr (App fn args)
+          | Just trCall <- tailRecEffectCall currentMod fn (NonEmptyArray.toArray args)
+          , Just cbLocal <- localVarName trCall.callback
+          , cbLocal == letName
+          , not (Set.member letName (freeVariables trCall.seed))
+          , not (Set.member letName (freeVariables letVal))
+          , isJust (extractTailRecCallback currentMod aritiesMap globalClassFields bound letVal) ->
+              Just { callback: letVal, seed: trCall.seed }
+        _ -> Nothing
       genFlatChain chain =
           let
+            lastInlined = case Array.last chain.lets of
+              Just lastLet ->
+                let lastName = case lastLet.ident of
+                      Just (Ident nameRaw) -> sanitizeIdent nameRaw
+                      Nothing -> "lvl_" <> show (unwrap lastLet.level)
+                in case stripCodegenWrappers chain.body of
+                  NeutralExpr (App fn args)
+                    | Just trCall <- tailRecEffectCall currentMod fn (NonEmptyArray.toArray args)
+                    , Just cbLocal <- localVarName trCall.callback
+                    , cbLocal == lastName
+                    , not (Set.member lastName (freeVariables trCall.seed))
+                    , not (Set.member lastName (freeVariables lastLet.value)) ->
+                        Just (Left { prefix: Array.dropEnd 1 chain.lets, callback: lastLet.value, seed: trCall.seed })
+                  _ ->
+                    if inEffectBlock then
+                      map (\inlined -> Right { prefix: Array.dropEnd 1 chain.lets, expr: inlined })
+                        (inlineEffectLet currentMod lastName lastLet.value chain.body)
+                    else Nothing
+              Nothing -> Nothing
             step st chainLet =
               let
                 chainName = case chainLet.ident of
@@ -3102,9 +3400,25 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                  , bound: Map.insert chainName chainValTy st.bound
                  , mbLoop: chainMbLoop
                  }
-            folded = Array.foldl step { code: "", bound, mbLoop } chain.lets
-            chainBodyCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext folded.mbLoop aritiesMap globalClassFields folded.bound alive inEffectBlock chain.body
-          in "{\n" <> folded.code <> "    " <> chainBodyCode <> "\n}"
+          in case lastInlined of
+            Just (Left info) ->
+              let folded = Array.foldl step { code: "", bound, mbLoop } info.prefix
+              in case extractTailRecCallback currentMod aritiesMap globalClassFields folded.bound info.callback of
+                Just _ ->
+                  let tailCode = emitTailRecEffect renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields folded.bound alive inEffectBlock info.callback info.seed
+                  in "{\n" <> folded.code <> "    " <> tailCode <> "\n}"
+                Nothing ->
+                  let foldedAll = Array.foldl step { code: "", bound, mbLoop } chain.lets
+                      chainBodyCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext foldedAll.mbLoop aritiesMap globalClassFields foldedAll.bound alive inEffectBlock chain.body
+                  in "{\n" <> foldedAll.code <> "    " <> chainBodyCode <> "\n}"
+            Just (Right info) ->
+              let folded = Array.foldl step { code: "", bound, mbLoop } info.prefix
+                  chainBodyCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext folded.mbLoop aritiesMap globalClassFields folded.bound alive true info.expr
+              in "{\n" <> folded.code <> "    " <> chainBodyCode <> "\n}"
+            Nothing ->
+              let folded = Array.foldl step { code: "", bound, mbLoop } chain.lets
+                  chainBodyCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext folded.mbLoop aritiesMap globalClassFields folded.bound alive inEffectBlock chain.body
+              in "{\n" <> folded.code <> "    " <> chainBodyCode <> "\n}"
       helperFor qualified@(Qualified _ (Ident ctor)) (ProperName typeName) = do
         helper <- Map.lookup (getTyPrefix currentMod qualified <> ctor) reuseContext.constructors
         if helper.typeName == typeName then Just { name: helper.name, resultType: helper.resultType } else Nothing
@@ -3115,23 +3429,29 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
         rewritten <- rewriteOwnedFields valueEnums currentMod aritiesMap globalClassFields bound fields expr
         reused <- reuseNestedConstructor representation helperFor isBuilder ("std::rc::Rc<" <> fields.nativeType <> ">") fields.source rewritten
         pure { fields, reused }
-    in case Array.head (Array.mapMaybe transfer candidates) of
-      Nothing -> case chainInfo of
-        Just chain | Array.length chain.lets >= 2 -> genFlatChain chain
-        _ ->
-          "{\n" <>
-          "    let mut " <> name <> " = " <> codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val <> ";\n" <>
-          deadCode <>
-          "    " <> codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n" <>
-          "}"
-      Just { fields, reused } ->
-        "{ let mut " <> fields.source <> " = " <> fields.source <> "; " <>
-        "let _taken = std::rc::Rc::get_mut(&mut " <> fields.source <> ").and_then(|node| node.__purust_take()); " <>
-        "match _taken { std::option::Option::Some(" <> ownedFieldsPattern fields <> ") => " <>
-        codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields (bindOwnedFields fields bound) alive inEffectBlock reused <>
-        ", std::option::Option::None => " <>
-        codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound (Set.insert fields.source alive) inEffectBlock expr <>
-        ", _ => unreachable!() } }"
+    in case inlineTailRecInLet name val body of
+      Just tr -> emitTailRecEffect renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive inEffectBlock tr.callback tr.seed
+      Nothing -> case if inEffectBlock then inlineEffectLet currentMod name val body else Nothing of
+        Just inlinedEff -> codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true inlinedEff
+        Nothing -> case inlineJoinThunk name val body of
+          Just inlinedJoin -> codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive inEffectBlock inlinedJoin
+          Nothing -> case Array.head (Array.mapMaybe transfer candidates) of
+            Nothing -> case chainInfo of
+              Just chain | Array.length chain.lets >= 2 -> genFlatChain chain
+              _ ->
+                "{\n" <>
+                "    let mut " <> name <> " = " <> codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val <> ";\n" <>
+                deadCode <>
+                "    " <> codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n" <>
+                "}"
+            Just { fields, reused } ->
+              "{ let mut " <> fields.source <> " = " <> fields.source <> "; " <>
+              "let _taken = std::rc::Rc::get_mut(&mut " <> fields.source <> ").and_then(|node| node.__purust_take()); " <>
+              "match _taken { std::option::Option::Some(" <> ownedFieldsPattern fields <> ") => " <>
+              codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields (bindOwnedFields fields bound) alive inEffectBlock reused <>
+              ", std::option::Option::None => " <>
+              codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound (Set.insert fields.source alive) inEffectBlock expr <>
+              ", _ => unreachable!() } }"
 
   PrimEffect operation ->
     let prefix = if currentMod == "Control_Monad_ST_Internal" then "crate::" else "Purs_Control_Monad_ST_Internal::"
@@ -3161,41 +3481,69 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
           _ -> e
           
         realVal = stripEffectDefer val
-        
-        valExecutesInline = executesInEffectBlock currentMod realVal
-        aliveForVal = Set.union alive (freeVariables body)
-        rawValCode =
-          if valExecutesInline then
-            codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForVal true realVal
-          else
-            boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound realVal)
-              (codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForVal true realVal)
-        
-        valCode = if valExecutesInline then rawValCode else evalEffectCode rawValCode
-        
-        bodyVars = freeVariables body
-        valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
-        boundTy = case unwrapType valTy of
-          ADT _ _ [t] -> t
-          _ -> Any
-        newBound = Map.insert name boundTy bound
-        newMbLoop = case mbLoop of
-          Just l | l.name == name -> Nothing
-          _ -> mbLoop
-        bodyExecutesInline = inEffectBlock && executesInEffectBlock currentMod body
-        rawBodyCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
-        bodyCode = if bodyExecutesInline || isEffectNode body then rawBodyCode else evalEffectCode rawBodyCode
-    in
-    "{\n" <>
-    -- A binder the continuation discards must not be converted to its declared
-    -- type: the annotation can be an effect-shape approximation (a `Unit` where
-    -- the run yields a `Step`), and `unwrap_unit` would panic inside the fiber
-    -- (silently swallowed, stalling the runtime). Drop the raw value instead.
-    (if Set.member name bodyVars
-       then "    let mut " <> name <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod boundTy Any valCode <> ";\n"
-       else "    drop(" <> valCode <> ");\n") <>
-    "    " <> bodyCode <> "\n" <>
-    "}"
+        fusedPeek = do
+          peekCall <- extractPeekImplCall currentMod realVal
+          let fieldVar = "__purust_peek_" <> name
+          branches <- extractFusedPeekBranch name fieldVar body
+          pure { peekCall, fieldVar, branches }
+    in case fusedPeek of
+      Just { peekCall, fieldVar, branches } ->
+        let
+          arrPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
+          branchVars = Set.union (freeVariables branches.justArm) (freeVariables branches.nothingArm)
+          aliveForIdx = Set.union alive (Set.union (freeVariables peekCall.arr) branchVars)
+          idxRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForIdx false peekCall.idx
+          idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.idx) idxRaw
+          arrRefCode = case localVarName peekCall.arr of
+            Just arrVar -> "&" <> arrVar
+            Nothing ->
+              let arrRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound (Set.union alive branchVars) false peekCall.arr
+              in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.arr) arrRaw <> ")"
+          justBound = Map.insert fieldVar Any bound
+          genArm armBound armExpr =
+            let armExecutesInline = inEffectBlock && executesInEffectBlock currentMod armExpr
+                rawArm = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields armBound alive inEffectBlock armExpr
+            in if armExecutesInline || isEffectNode armExpr then rawArm else evalEffectCode rawArm
+        in
+          "if let std::option::Option::Some(mut " <> fieldVar <> ") = " <> arrPrefix <> "Data_Array_ST_peek_now(" <> idxCode <> ", " <> arrRefCode <> ") {\n    " <>
+          genArm justBound branches.justArm <> "\n} else {\n    " <>
+          genArm bound branches.nothingArm <> "\n}"
+      Nothing ->
+        let
+          valExecutesInline = executesInEffectBlock currentMod realVal
+          aliveForVal = Set.union alive (freeVariables body)
+          rawValCode =
+            if valExecutesInline then
+              codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForVal true realVal
+            else
+              boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound realVal)
+                (codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForVal true realVal)
+          
+          valCode = if valExecutesInline then rawValCode else evalEffectCode rawValCode
+          
+          bodyVars = freeVariables body
+          valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
+          boundTy = case unwrapType valTy of
+            ADT _ _ [t] -> t
+            _ -> Any
+          newBound = Map.insert name boundTy bound
+          newMbLoop = case mbLoop of
+            Just l | l.name == name -> Nothing
+            _ -> mbLoop
+          bodyExecutesInline = inEffectBlock && executesInEffectBlock currentMod body
+          rawBodyCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
+          bodyCode = if bodyExecutesInline || isEffectNode body then rawBodyCode else evalEffectCode rawBodyCode
+        in
+        "{\n" <>
+        -- A binder the continuation discards must not be converted to its declared
+        -- type: the annotation can be an effect-shape approximation (a `Unit` where
+        -- the run yields a `Step`), and `unwrap_unit` would panic inside the fiber
+        -- (silently swallowed, stalling the runtime). Drop the raw value instead.
+        (if Set.member name bodyVars
+           then "    let mut " <> name <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod boundTy Any valCode <> ";\n"
+           else "    drop(" <> valCode <> ");\n") <>
+        "    " <> bodyCode <> "\n" <>
+        "}"
   EffectPure val ->
     -- An effect returns a boxed value, even when that value is itself a function.
     boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound val)
@@ -3358,7 +3706,7 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                          renderFields fieldBound alive rewritten
                    in case update of
                      Just { index, value } ->
-                       let valueCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing
+                       let valueCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop)
                              aritiesMap globalClassFields bound aliveForFields false value
                            pattern = owned.constructor <> "(" <> String.joinWith ", "
                              (Array.mapWithIndex (\i _ -> if i == index then "_updated_field" else "_") owned.names) <> ")"
@@ -3403,22 +3751,26 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
               aliveForVal = Set.union alive (Set.union bindsVarsForAlive (Set.union (freeVariables body) varsSubsequent))
               
               valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
-              allArgTypes = extractAllArgTypes valTy
-              retType = extractFinalRetType valTy
-              extracted = extractAbsParams (Array.length allArgTypes) val
+              lrAbs = extractLetRecAbs valTy val
               isSelfRecursive = Set.member (sanitizeIdent n) (freeVariables val)
-              isTCO = isSelfRecursive && (case extracted of
-                Just _ -> true
-                Nothing -> false)
+              isTCO = isSelfRecursive && isJust lrAbs
                 
-          in if isTCO && Array.length allArgTypes > 0 then
-               let paramsArr = case extracted of
-                     Just (Tuple p _) -> p
-                     Nothing -> []
+          in if isTCO then
+               let lrInfo = case lrAbs of
+                     Just info -> info
+                     Nothing -> { params: [], argTypes: [], retType: Any, body: val, isUncurried: false }
+                   allArgTypes = lrInfo.argTypes
+                   retType = lrInfo.retType
+                   paramsArr = lrInfo.params
                    dedupedParams = dedupArgs paramsArr
-                   innerExpr = case extracted of
-                     Just (Tuple _ inner) -> inner
-                     Nothing -> val
+                   innerExprRaw = lrInfo.body
+                   innerExpr = case stripCodegenWrappers innerExprRaw of
+                     NeutralExpr (Let jmId jmLvl jmVal jmBody) ->
+                       let jmName = case jmId of
+                             Just (Ident jn) -> sanitizeIdent jn
+                             Nothing -> "lvl_" <> show (unwrap jmLvl)
+                       in fromMaybe innerExprRaw (inlineJoinThunk jmName jmVal jmBody)
+                     _ -> innerExprRaw
                      
                    -- Saturated recursive calls use the loop/direct worker.
                    -- A singleton worker can also rebuild its first-class self
@@ -3433,10 +3785,12 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                    capturedSet = Set.difference (freeVariables val) omittedCaptures
                    capturedArr = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable capturedSet)
                    
-                   -- A captured Int array read by index: the loop is also
-                   -- generated once over a borrowed slice of that buffer.
-                   viewCandidate = intViewCandidate currentMod aritiesMap globalClassFields bound capturedArr innerExpr
-                   viewContext = map (\source -> { source, arg: "__purust_view" }) viewCandidate
+                   -- A captured array read by index: the loop is also generated
+                   -- over borrowed slices of that buffer (unboxed `&[i64]` when
+                   -- all reads expect Int, plus boxed `&[Value]`).
+                   viewCandidate = intViewCandidate valueEnums currentMod aritiesMap globalClassFields bound capturedArr innerExpr
+                   intViewContext = viewCandidate >>= \vc -> if vc.emitIntView then Just { source: vc.source, arg: "__purust_view", boxed: false } else Nothing
+                   boxedViewContext = map (\vc -> { source: vc.source, arg: "__purust_view", boxed: true }) viewCandidate
 
                    -- Inner function definition
                    fnName = sanitizeIdent n <> "_impl"
@@ -3445,32 +3799,43 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                    funcArgs = map (\(Tuple p ty) -> "mut " <> sanitizeIdent p <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false ty) paramPairs
                    allArgsCode = String.joinWith ", " (capturedArgs <> funcArgs)
                    
-                   workerLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: retType }, captures: map sanitizeIdent capturedArr }
-                   viewLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: viewContext, tco: true, impl: Just { name: fnName, result: retType }, captures: map sanitizeIdent capturedArr }
+                   workerLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr }
+                   viewLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: intViewContext, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr }
+                   bviewLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: boxedViewContext, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr }
                    innerBound = Array.foldl (\b (Tuple p ty) -> Map.insert (sanitizeIdent p) ty b) bound paramPairs
-                   bodyRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext workerLoop aritiesMap globalClassFields innerBound (freeVariables innerExpr) false innerExpr
+                   loopBodyAlive = Set.fromFoldable (capturedArr <> if rebuildSelf then [sanitizeIdent n] else [])
+                   bodyRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext workerLoop aritiesMap globalClassFields innerBound loopBodyAlive false innerExpr
                    bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields innerBound innerExpr
                    boxedBody = if continuesLoop currentMod workerLoop innerExpr then bodyRaw
                      else boxUnbox renames valueEnums globalClassFields currentMod retType bodyTy bodyRaw
                    
                    retTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true retType
-                   boxedViewBodyMb = case viewCandidate of
+                   boxedViewBodyMb = case intViewContext of
                      Just _ ->
-                       let viewBodyRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext viewLoop aritiesMap globalClassFields innerBound (freeVariables innerExpr) false innerExpr
+                       let viewBodyRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext viewLoop aritiesMap globalClassFields innerBound loopBodyAlive false innerExpr
                        in Just (if continuesLoop currentMod viewLoop innerExpr then viewBodyRaw
                          else boxUnbox renames valueEnums globalClassFields currentMod retType (inferTypeExpr currentMod aritiesMap globalClassFields innerBound innerExpr) viewBodyRaw)
                      Nothing -> Nothing
-                   selfReferenced = containsIdentifier (sanitizeIdent n) (boxedBody <> fromMaybe "" boxedViewBodyMb)
+                   boxedBViewBodyMb = case boxedViewContext of
+                     Just _ ->
+                       let bviewBodyRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext bviewLoop aritiesMap globalClassFields innerBound loopBodyAlive false innerExpr
+                       in Just (if continuesLoop currentMod bviewLoop innerExpr then bviewBodyRaw
+                         else boxUnbox renames valueEnums globalClassFields currentMod retType (inferTypeExpr currentMod aritiesMap globalClassFields innerBound innerExpr) bviewBodyRaw)
+                     Nothing -> Nothing
+                   selfReferenced = containsIdentifier (sanitizeIdent n) (boxedBody <> fromMaybe "" boxedViewBodyMb <> fromMaybe "" boxedBViewBodyMb)
                    selfBindingCode = if rebuildSelf && selfReferenced then
                      "let mut " <> sanitizeIdent n <> " = {\n        " <> capturedClones <> "\n        " <> finalBridgeCode <> "\n    };\n        "
                      else ""
                    fnCode = "fn " <> fnName <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> "loop {\n            break " <> boxedBody <> ";\n        }\n    }"
-                   -- The slice variant is only called when the capture is an
-                   -- unboxed Int array, so its index reads need no dispatch.
-                   viewFnCode = case boxedViewBodyMb of
-                     Just boxedViewBody ->
-                       "fn " <> fnName <> "_view(__purust_view: &[i64], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> "loop {\n            break " <> boxedViewBody <> ";\n        }\n    }"
-                     Nothing -> ""
+                   viewFnCode =
+                     (case boxedViewBodyMb of
+                       Just boxedViewBody ->
+                         "fn " <> fnName <> "_view(__purust_view: &[i64], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> "loop {\n            break " <> boxedViewBody <> ";\n        }\n    }\n        "
+                       Nothing -> "")
+                     <> (case boxedBViewBodyMb of
+                       Just boxedBViewBody ->
+                         "fn " <> fnName <> "_bview(__purust_view: &[purust_core::Value], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> "loop {\n            break " <> boxedBViewBody <> ";\n        }\n    }"
+                       Nothing -> "")
                    
                    -- Bridge closure
                    arity = Array.length paramPairs
@@ -3481,7 +3846,10 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                            innerArgs = String.joinWith ", " (map sanitizeIdent capturedArr <> map sanitizeIdent dedupedParams)
                            innerCallGeneric = fnName <> "(" <> innerArgs <> ")"
                            innerCall = case viewCandidate of
-                             Just source -> "if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent source <> ".int_array_now() { " <> fnName <> "_view(__purust_items.as_slice(), " <> innerArgs <> ") } else { " <> innerCallGeneric <> " }"
+                             Just vc | vc.emitIntView ->
+                               "if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".int_array_now() { " <> fnName <> "_view(__purust_items.as_slice(), " <> innerArgs <> ") } else if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".boxed_array_now() { " <> fnName <> "_bview(__purust_items.as_slice(), " <> innerArgs <> ") } else { " <> innerCallGeneric <> " }"
+                             Just vc ->
+                               "if let std::option::Option::Some(__purust_items) = " <> sanitizeIdent vc.source <> ".boxed_array_now() { " <> fnName <> "_bview(__purust_items.as_slice(), " <> innerArgs <> ") } else { " <> innerCallGeneric <> " }"
                              Nothing -> innerCallGeneric
                        in if Array.length capturedArr == 0 then
                             "purust_core::Func" <> show arity <> "::Static(|" <> argsDecl <> "| -> " <> codegenExprTypeWithValueEnums valueEnums currentMod true retType <> " {\n        " <> innerCall <> "\n    } as fn(" <> String.joinWith ", " (map (\(Tuple _ ty) -> codegenExprTypeWithValueEnums valueEnums currentMod false ty) paramPairs) <> ") -> " <> codegenExprTypeWithValueEnums valueEnums currentMod true retType <> ")"
@@ -3507,8 +3875,153 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
       newMbLoop = case mbLoop of
         Just l | Array.any (\(Tuple (Ident n) _) -> sanitizeIdent n == l.name) bindsArray -> Nothing
         _ -> mbLoop
-      bodyCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive inEffectBlock body
-    in "{\n    " <> declCode <> "\n    " <> evalCode <> "\n    " <> mutCode <> "\n    " <> bodyCode <> "\n}"
+      directSingletonLetRec = case bindsArray of
+        [ Tuple (Ident n) val ] ->
+          let nSan = sanitizeIdent n
+              valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
+              isSelfRecursive = Set.member nSan (freeVariables val)
+          in case extractLetRecAbs valTy val of
+            Just lrInfo | isSelfRecursive && Array.length lrInfo.argTypes > 0 ->
+              let allArgTypes = lrInfo.argTypes
+                  retType = lrInfo.retType
+                  arity = Array.length allArgTypes
+                  paramsArr = lrInfo.params
+                  innerExprRaw = lrInfo.body
+                  innerExpr = case stripCodegenWrappers innerExprRaw of
+                    NeutralExpr (Let jmId jmLvl jmVal jmBody) ->
+                      let jmName = case jmId of
+                            Just (Ident jn) -> sanitizeIdent jn
+                            Nothing -> "lvl_" <> show (unwrap jmLvl)
+                      in fromMaybe innerExprRaw (inlineJoinThunk jmName jmVal jmBody)
+                    _ -> innerExprRaw
+                  needsSelfValue = not (directSelfCallsOnly nSan arity innerExpr)
+                  extractSelfCallArgs e = case stripCodegenWrappers e of
+                    NeutralExpr (App fn callArgs)
+                      | localVarName fn == Just nSan
+                      , NonEmptyArray.length callArgs == arity ->
+                          Just (NonEmptyArray.toArray callArgs)
+                    NeutralExpr (UncurriedApp fn callArgs)
+                      | localVarName fn == Just nSan
+                      , Array.length callArgs == arity ->
+                          Just callArgs
+                    _ -> Nothing
+                  matchBodyCall = case extractSelfCallArgs body of
+                    Just callArgs
+                      | not (Set.member nSan (Array.foldl Set.union Set.empty (map freeVariables callArgs))) ->
+                          Just (Left callArgs)
+                    _ -> case stripCodegenWrappers body of
+                      NeutralExpr (Let bMbId bLvl callExpr restBody)
+                        | Just callArgs <- extractSelfCallArgs callExpr
+                        , not (Set.member nSan (Array.foldl Set.union Set.empty (map freeVariables callArgs)))
+                        , not (Set.member nSan (freeVariables restBody)) ->
+                            Just (Right { bMbId, bLvl, callExpr, callArgs, restBody })
+                      _ -> Nothing
+                  emitWorkerAndBody =
+                    let dedupedParams = dedupArgs paramsArr
+                        omittedCaptures = Set.fromFoldable (Array.snoc dedupedParams nSan)
+                        capturedSet = Set.difference (freeVariables val) omittedCaptures
+                        capturedArr = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable capturedSet)
+                        viewCandidate = intViewCandidate valueEnums currentMod aritiesMap globalClassFields bound capturedArr innerExpr
+                        intViewContext = viewCandidate >>= \vc -> if vc.emitIntView then Just { source: vc.source, arg: "__purust_view", boxed: false } else Nothing
+                        boxedViewContext = map (\vc -> { source: vc.source, arg: "__purust_view", boxed: true }) viewCandidate
+                        fnName = nSan <> "_impl"
+                        capturedArgs = map (\c -> "mut " <> sanitizeIdent c <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))) capturedArr
+                        paramPairs = Array.zip dedupedParams allArgTypes
+                        funcArgs = map (\(Tuple p ty) -> "mut " <> sanitizeIdent p <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false ty) paramPairs
+                        allArgsCode = String.joinWith ", " (capturedArgs <> funcArgs)
+                        workerLoop = Just { name: nSan, params: dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr }
+                        viewLoop = Just { name: nSan, params: dedupedParams, view: intViewContext, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr }
+                        bviewLoop = Just { name: nSan, params: dedupedParams, view: boxedViewContext, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr }
+                        innerBound = Array.foldl (\b (Tuple p ty) -> Map.insert (sanitizeIdent p) ty b) bound paramPairs
+                        loopBodyAlive = Set.fromFoldable capturedArr
+                        bodyRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext workerLoop aritiesMap globalClassFields innerBound loopBodyAlive false innerExpr
+                        bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields innerBound innerExpr
+                        boxedBody = if continuesLoop currentMod workerLoop innerExpr then bodyRaw
+                          else boxUnbox renames valueEnums globalClassFields currentMod retType bodyTy bodyRaw
+                        retTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true retType
+                        boxedViewBodyMb = case intViewContext of
+                          Just _ ->
+                            let viewBodyRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext viewLoop aritiesMap globalClassFields innerBound loopBodyAlive false innerExpr
+                            in Just (if continuesLoop currentMod viewLoop innerExpr then viewBodyRaw
+                              else boxUnbox renames valueEnums globalClassFields currentMod retType (inferTypeExpr currentMod aritiesMap globalClassFields innerBound innerExpr) viewBodyRaw)
+                          Nothing -> Nothing
+                        boxedBViewBodyMb = case boxedViewContext of
+                          Just _ ->
+                            let bviewBodyRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext bviewLoop aritiesMap globalClassFields innerBound loopBodyAlive false innerExpr
+                            in Just (if continuesLoop currentMod bviewLoop innerExpr then bviewBodyRaw
+                              else boxUnbox renames valueEnums globalClassFields currentMod retType (inferTypeExpr currentMod aritiesMap globalClassFields innerBound innerExpr) bviewBodyRaw)
+                          Nothing -> Nothing
+                        fnCode = "fn " <> fnName <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        loop {\n            break " <> boxedBody <> ";\n        }\n    }"
+                        viewFnCode =
+                          (case boxedViewBodyMb of
+                            Just boxedViewBody -> "fn " <> fnName <> "_view(__purust_view: &[i64], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        loop {\n            break " <> boxedViewBody <> ";\n        }\n    }\n    "
+                            Nothing -> "")
+                          <> (case boxedBViewBodyMb of
+                            Just boxedBViewBody -> "fn " <> fnName <> "_bview(__purust_view: &[purust_core::Value], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        loop {\n            break " <> boxedBViewBody <> ";\n        }\n    }"
+                            Nothing -> "")
+                        emitDirectCall callArgs aliveAfterCall =
+                          let argsFree = map freeVariables callArgs
+                              allArgsFvs = Array.foldl Set.union Set.empty argsFree
+                              aliveForCaps = Set.union aliveAfterCall allArgsFvs
+                              capDecls = Array.mapWithIndex (\i c ->
+                                let cSan = sanitizeIdent c
+                                    exprStr = if Set.member c aliveForCaps then cSan <> ".clone()" else cSan
+                                in "let __lr_cap_" <> show i <> " = " <> exprStr <> ";"
+                              ) capturedArr
+                              argDecls = Array.mapWithIndex (\i arg ->
+                                let subVars = Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree)
+                                    aAlive = Set.union aliveAfterCall subVars
+                                    aRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aAlive false arg
+                                    aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
+                                    pTy = fromMaybe Any (Array.index allArgTypes i)
+                                in "let __lr_arg_" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod pTy aTy aRaw <> ";"
+                              ) callArgs
+                              capRefs = Array.mapWithIndex (\i _ -> "__lr_cap_" <> show i) capturedArr
+                              argRefs = Array.mapWithIndex (\i _ -> "__lr_arg_" <> show i) callArgs
+                              allRefs = String.joinWith ", " (capRefs <> argRefs)
+                              callSite = case viewCandidate of
+                                Just vc ->
+                                  case Array.findIndex (_ == vc.source) capturedArr of
+                                    Just srcIdx | vc.emitIntView ->
+                                      "if let std::option::Option::Some(__purust_items) = __lr_cap_" <> show srcIdx <> ".int_array_now() { " <> fnName <> "_view(__purust_items.as_slice(), " <> allRefs <> ") } else if let std::option::Option::Some(__purust_items) = __lr_cap_" <> show srcIdx <> ".boxed_array_now() { " <> fnName <> "_bview(__purust_items.as_slice(), " <> allRefs <> ") } else { " <> fnName <> "(" <> allRefs <> ") }"
+                                    Just srcIdx ->
+                                      "if let std::option::Option::Some(__purust_items) = __lr_cap_" <> show srcIdx <> ".boxed_array_now() { " <> fnName <> "_bview(__purust_items.as_slice(), " <> allRefs <> ") } else { " <> fnName <> "(" <> allRefs <> ") }"
+                                    Nothing -> fnName <> "(" <> allRefs <> ")"
+                                Nothing -> fnName <> "(" <> allRefs <> ")"
+                          in "{\n        " <> String.joinWith "\n        " (capDecls <> argDecls) <> "\n        " <> callSite <> "\n    }"
+                    in case matchBodyCall of
+                      Just (Left callArgs) ->
+                        let expectedTy = inferTypeExpr currentMod aritiesMap globalClassFields bound body
+                            directCall = boxUnbox renames valueEnums globalClassFields currentMod expectedTy retType (emitDirectCall callArgs alive)
+                        in Just ("{\n    " <> fnCode <> "\n    " <> viewFnCode <> "\n    " <> directCall <> "\n}")
+                      Just (Right { bMbId, bLvl, callExpr, callArgs, restBody }) ->
+                        let bName = case bMbId of
+                              Just (Ident bn) -> sanitizeIdent bn
+                              Nothing -> "lvl_" <> show (unwrap bLvl)
+                            restVars = freeVariables restBody
+                            callTy = inferTypeExpr currentMod aritiesMap globalClassFields bound callExpr
+                            directCall = boxUnbox renames valueEnums globalClassFields currentMod callTy retType (emitDirectCall callArgs (Set.union alive restVars))
+                            deadStmt = if Set.member bName restVars then "" else "    drop(" <> bName <> ");\n"
+                            restBound = Map.insert bName callTy bound
+                            restMbLoop = case newMbLoop of
+                              Just l | l.name == bName -> Nothing
+                              _ -> newMbLoop
+                            restCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext restMbLoop aritiesMap globalClassFields restBound alive inEffectBlock restBody
+                        in Just ("{\n    " <> fnCode <> "\n    " <> viewFnCode <> "\n    let mut " <> bName <> " = " <> directCall <> ";\n" <> deadStmt <> "    " <> restCode <> "\n}")
+                      Nothing | directSelfCallsOnly nSan arity body ->
+                        let bodyLoop = Just { name: nSan, params: dedupedParams, view: Nothing, tco: false, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr }
+                            bodyAlive = Set.union alive (Set.fromFoldable capturedArr)
+                            bodyCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext bodyLoop aritiesMap globalClassFields bound bodyAlive inEffectBlock body
+                        in Just ("{\n    " <> fnCode <> "\n    " <> bodyCode <> "\n}")
+                      Nothing -> Nothing
+              in if needsSelfValue then Nothing else emitWorkerAndBody
+            _ -> Nothing
+        _ -> Nothing
+    in case directSingletonLetRec of
+      Just fastLetRec -> fastLetRec
+      Nothing ->
+        let bodyCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive inEffectBlock body
+        in "{\n    " <> declCode <> "\n    " <> evalCode <> "\n    " <> mutCode <> "\n    " <> bodyCode <> "\n}"
 
   EffectDefer inner -> codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock inner
   Fail _ -> "unimplemented!() /* Unsupported Expr: Fail */"
@@ -3531,6 +4044,7 @@ directNowEffectCall currentMod fn args = do
   name <- directCallName currentMod fn
   let stPrefix = if currentMod == "Control_Monad_ST_Internal" then "crate::" else "Purs_Control_Monad_ST_Internal::"
       refPrefix = if currentMod == "Effect_Ref" then "crate::" else "Purs_Effect_Ref::"
+      arrStPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
       fn1Any = Func [ Any ] Any
   case name, Array.length args of
     "Control_Monad_ST_Internal_new", 1 -> Just { target: stPrefix <> "Control_Monad_ST_Internal_new_now", paramTypes: Nothing }
@@ -3538,10 +4052,376 @@ directNowEffectCall currentMod fn args = do
     "Control_Monad_ST_Internal_write", 2 -> Just { target: stPrefix <> "Control_Monad_ST_Internal_write_now", paramTypes: Nothing }
     "Control_Monad_ST_Internal_modifyImpl", 2 -> Just { target: stPrefix <> "Control_Monad_ST_Internal_modifyImpl_now", paramTypes: Just [ fn1Any, Any ] }
     "Effect_Ref__new", 1 -> Just { target: refPrefix <> "Effect_Ref__new_now", paramTypes: Nothing }
+    "Effect_Ref_new", 1 -> Just { target: refPrefix <> "Effect_Ref__new_now", paramTypes: Nothing }
     "Effect_Ref_read", 1 -> Just { target: refPrefix <> "Effect_Ref_read_now", paramTypes: Nothing }
     "Effect_Ref_write", 2 -> Just { target: refPrefix <> "Effect_Ref_write_now", paramTypes: Nothing }
     "Effect_Ref_modifyImpl", 2 -> Just { target: refPrefix <> "Effect_Ref_modifyImpl_now", paramTypes: Just [ fn1Any, Any ] }
+    "Data_Array_ST_unsafeFreeze", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_unsafeFreeze_now", paramTypes: Nothing }
+    "Data_Array_ST_unsafeThaw", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_unsafeThaw_now", paramTypes: Nothing }
+    "Data_Array_ST_freeze", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_freeze_now", paramTypes: Nothing }
+    "Data_Array_ST_thaw", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_thaw_now", paramTypes: Nothing }
+    "Data_Array_ST_clone", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_clone_now", paramTypes: Nothing }
+    "Data_Array_ST_length", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_length_now", paramTypes: Nothing }
+    "Data_Array_ST_poke", 3 -> Just { target: arrStPrefix <> "Data_Array_ST_poke_now", paramTypes: Just [ Int, Any, Any ] }
+    "Data_Array_ST_push", 2 -> Just { target: arrStPrefix <> "Data_Array_ST_push_now", paramTypes: Nothing }
+    "Data_Array_ST_pushAll", 2 -> Just { target: arrStPrefix <> "Data_Array_ST_pushAll_now", paramTypes: Nothing }
+    "Data_Array_ST_splice", 4 -> Just { target: arrStPrefix <> "Data_Array_ST_splice_now", paramTypes: Just [ Int, Int, Any, Any ] }
     _, _ -> Nothing
+
+directUncurriedEffectCall :: String -> NeutralExpr -> Array NeutralExpr -> Maybe { target :: String, paramTypes :: Maybe (Array ExprType) }
+directUncurriedEffectCall currentMod fn args = do
+  name <- directCallName currentMod fn
+  let arrStPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
+  case name, Array.length args of
+    "Data_Array_ST_new", 0 -> Just { target: arrStPrefix <> "Data_Array_ST_new_now", paramTypes: Nothing }
+    "Data_Array_ST_unsafeFreezeImpl", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_unsafeFreeze_now", paramTypes: Nothing }
+    "Data_Array_ST_unsafeThawImpl", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_unsafeThaw_now", paramTypes: Nothing }
+    "Data_Array_ST_freezeImpl", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_freeze_now", paramTypes: Nothing }
+    "Data_Array_ST_thawImpl", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_thaw_now", paramTypes: Nothing }
+    "Data_Array_ST_cloneImpl", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_clone_now", paramTypes: Nothing }
+    "Data_Array_ST_lengthImpl", 1 -> Just { target: arrStPrefix <> "Data_Array_ST_length_now", paramTypes: Nothing }
+    "Data_Array_ST_pokeImpl", 3 -> Just { target: arrStPrefix <> "Data_Array_ST_poke_now", paramTypes: Just [ Int, Any, Any ] }
+    "Data_Array_ST_pushImpl", 2 -> Just { target: arrStPrefix <> "Data_Array_ST_push_now", paramTypes: Nothing }
+    "Data_Array_ST_pushAllImpl", 2 -> Just { target: arrStPrefix <> "Data_Array_ST_pushAll_now", paramTypes: Nothing }
+    "Data_Array_ST_spliceImpl", 4 -> Just { target: arrStPrefix <> "Data_Array_ST_splice_now", paramTypes: Just [ Int, Int, Any, Any ] }
+    _, _ -> Nothing
+
+data InlineEffectLoop
+  = InlineForLoop NeutralExpr NeutralExpr NeutralExpr
+  | InlineWhileLoop NeutralExpr NeutralExpr
+  | InlineUntilLoop NeutralExpr
+  | InlineForeachLoop NeutralExpr NeutralExpr
+
+inlineEffectLoopCall :: String -> NeutralExpr -> Array NeutralExpr -> Maybe InlineEffectLoop
+inlineEffectLoopCall currentMod fn args = do
+  name <- directCallName currentMod fn
+  case name, args of
+    "Control_Monad_ST_Internal_for", [ lo, hi, body ] -> Just (InlineForLoop lo hi body)
+    "Effect_forE", [ lo, hi, body ] -> Just (InlineForLoop lo hi body)
+    "Control_Monad_ST_Internal_while", [ cond, body ] -> Just (InlineWhileLoop cond body)
+    "Effect_whileE", [ cond, body ] -> Just (InlineWhileLoop cond body)
+    "Effect_untilE", [ cond ] -> Just (InlineUntilLoop cond)
+    "Control_Monad_ST_Internal_foreach", [ arr, body ] -> Just (InlineForeachLoop arr body)
+    "Effect_foreachE", [ arr, body ] -> Just (InlineForeachLoop arr body)
+    _, _ -> Nothing
+
+inlineRefModifyCall :: String -> NeutralExpr -> Array NeutralExpr -> Maybe { kind :: String, fnPrefix :: String, cb :: NeutralExpr, ref :: NeutralExpr }
+inlineRefModifyCall currentMod fn args = do
+  name <- directCallName currentMod fn
+  let stPrefix = if currentMod == "Control_Monad_ST_Internal" then "crate::Control_Monad_ST_Internal_" else "Purs_Control_Monad_ST_Internal::Control_Monad_ST_Internal_"
+      refPrefix = if currentMod == "Effect_Ref" then "crate::Effect_Ref_" else "Purs_Effect_Ref::Effect_Ref_"
+  case name, args of
+    "Effect_Ref_modify_", [ cb, ref ] -> Just { kind: "modify_", fnPrefix: refPrefix, cb, ref }
+    "Effect_Ref_modify", [ cb, ref ] -> Just { kind: "modify", fnPrefix: refPrefix, cb, ref }
+    "Effect_Ref_modifyImpl", [ cb, ref ] -> Just { kind: "modifyImpl", fnPrefix: refPrefix, cb, ref }
+    "Control_Monad_ST_Internal_modifyImpl", [ cb, ref ] -> Just { kind: "modifyImpl", fnPrefix: stPrefix, cb, ref }
+    _, _ -> Nothing
+
+stripEffectWrappers :: NeutralExpr -> NeutralExpr
+stripEffectWrappers e@(NeutralExpr syntax) = case syntax of
+  EffectDefer inner -> stripEffectWrappers inner
+  Typed _ inner -> stripEffectWrappers inner
+  Syn.TypeApp inner _ -> stripEffectWrappers inner
+  _ -> e
+
+stripEffectLambda :: NeutralExpr -> NeutralExpr
+stripEffectLambda e@(NeutralExpr syntax) = case syntax of
+  EffectDefer inner -> stripEffectLambda inner
+  Abs _ inner -> stripEffectLambda inner
+  UncurriedEffectAbs _ inner -> stripEffectLambda inner
+  Let ident l v innerBody -> NeutralExpr (Let ident l v (stripEffectLambda innerBody))
+  LetRec l bindings innerBody -> NeutralExpr (LetRec l bindings (stripEffectLambda innerBody))
+  Typed ty inner -> NeutralExpr (Typed ty (stripEffectLambda inner))
+  _ -> e
+
+inlineEffectLet :: String -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
+inlineEffectLet currentMod letName letVal letBody
+  | executesInEffectBlock currentMod letVal =
+      if localVarName letBody == Just letName then
+        Just letVal
+      else case stripEffectWrappers letBody of
+        NeutralExpr (EffectBind ebMbId ebLvl ebVal ebCont)
+          | localVarName ebVal == Just letName
+          , not (Set.member letName (freeVariables ebCont)) ->
+              Just (NeutralExpr (EffectBind ebMbId ebLvl letVal ebCont))
+        _ -> Nothing
+  | otherwise = Nothing
+
+isMaybeNothing :: String -> NeutralExpr -> Boolean
+isMaybeNothing currentMod expr = case stripCodegenWrappers expr of
+  NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Nothing") []) -> true
+  _ -> directCallName currentMod expr == Just "Data_Maybe_Nothing"
+
+extractPeekImplCall :: String -> NeutralExpr -> Maybe { idx :: NeutralExpr, arr :: NeutralExpr }
+extractPeekImplCall currentMod expr = case stripCodegenWrappers expr of
+  NeutralExpr (UncurriedEffectApp fn [ justArg, nothingArg, idx, arr ])
+    | directCallName currentMod fn == Just "Data_Array_ST_peekImpl"
+    , directCallName currentMod justArg == Just "Data_Maybe_Just"
+    , isMaybeNothing currentMod nothingArg ->
+        Just { idx, arr }
+  _ -> Nothing
+
+isMaybeTagTest :: String -> String -> NeutralExpr -> Boolean
+isMaybeTagTest expectedCtor varName cond = case stripCodegenWrappers cond of
+  NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified _ (Ident ctor))) base)) ->
+    ctor == expectedCtor && localVarName base == Just varName
+  _ -> false
+
+replaceJustField :: String -> String -> NeutralExpr -> Maybe NeutralExpr
+replaceJustField targetVar replacementVar = go
+  where
+  identNameOf mbId lvl = case mbId of
+    Just (Ident n) -> sanitizeIdent n
+    Nothing -> "lvl_" <> show (unwrap lvl)
+
+  go (NeutralExpr syntax) = case syntax of
+    Accessor base (GetCtorField _ _ (ProperName "Maybe") (Ident "Just") _ 0)
+      | localVarName base == Just targetVar ->
+          Just (NeutralExpr (Local (Just (Ident replacementVar)) (Level (-1))))
+    Local mbId lvl ->
+      if identNameOf mbId lvl == targetVar then Nothing
+      else Just (NeutralExpr (Local mbId lvl))
+    Var q -> Just (NeutralExpr (Var q))
+    Lit lit -> case lit of
+      LitArray xs -> NeutralExpr <<< Lit <<< LitArray <$> traverse go xs
+      LitRecord ps -> NeutralExpr <<< Lit <<< LitRecord <$> traverse (\(Prop k v) -> Prop k <$> go v) ps
+      _ -> Just (NeutralExpr (Lit lit))
+    App fn args -> (\f as -> NeutralExpr (App f as)) <$> go fn <*> traverse go args
+    UncurriedApp fn args -> (\f as -> NeutralExpr (UncurriedApp f as)) <$> go fn <*> traverse go args
+    UncurriedEffectApp fn args -> (\f as -> NeutralExpr (UncurriedEffectApp f as)) <$> go fn <*> traverse go args
+    Accessor base acc -> (\b -> NeutralExpr (Accessor b acc)) <$> go base
+    Update base props -> (\b ps -> NeutralExpr (Update b ps)) <$> go base <*> traverse (\(Prop k v) -> Prop k <$> go v) props
+    CtorSaturated q ct tn cn fields ->
+      (\fs -> NeutralExpr (CtorSaturated q ct tn cn fs)) <$> traverse (\(Tuple k v) -> Tuple k <$> go v) fields
+    CtorDef ct tn cn fields -> Just (NeutralExpr (CtorDef ct tn cn fields))
+    PrimOp op -> case op of
+      Op1 op1 a -> (\a' -> NeutralExpr (PrimOp (Op1 op1 a'))) <$> go a
+      Op2 op2 a b -> (\a' b' -> NeutralExpr (PrimOp (Op2 op2 a' b'))) <$> go a <*> go b
+    PrimEffect eff -> case eff of
+      EffectRefNew a -> (\a' -> NeutralExpr (PrimEffect (EffectRefNew a'))) <$> go a
+      EffectRefRead a -> (\a' -> NeutralExpr (PrimEffect (EffectRefRead a'))) <$> go a
+      EffectRefWrite a b -> (\a' b' -> NeutralExpr (PrimEffect (EffectRefWrite a' b'))) <$> go a <*> go b
+    PrimUndefined -> Just (NeutralExpr PrimUndefined)
+    Branch branches def ->
+      (\bs d -> NeutralExpr (Branch bs d)) <$> traverse (\(Pair c b) -> Pair <$> go c <*> go b) branches <*> go def
+    Fail msg -> Just (NeutralExpr (Fail msg))
+    Typed ty inner -> NeutralExpr <<< Typed ty <$> go inner
+    Syn.TypeApp inner tys -> (\i -> NeutralExpr (Syn.TypeApp i tys)) <$> go inner
+    EffectDefer inner -> NeutralExpr <<< EffectDefer <$> go inner
+    EffectPure inner -> NeutralExpr <<< EffectPure <$> go inner
+    EffectBind mbId lvl v b -> do
+      v' <- go v
+      let bName = identNameOf mbId lvl
+      b' <- if bName == targetVar then Just b else go b
+      pure (NeutralExpr (EffectBind mbId lvl v' b'))
+    Let mbId lvl v b -> do
+      v' <- go v
+      let bName = identNameOf mbId lvl
+      b' <- if bName == targetVar then Just b else go b
+      pure (NeutralExpr (Let mbId lvl v' b'))
+    LetRec lvl binds b ->
+      if Array.any (\(Tuple (Ident n) _) -> sanitizeIdent n == targetVar) (NonEmptyArray.toArray binds) then
+        Just (NeutralExpr (LetRec lvl binds b))
+      else
+        (\bs b' -> NeutralExpr (LetRec lvl bs b')) <$> traverse (\(Tuple i v) -> Tuple i <$> go v) binds <*> go b
+    Abs params b ->
+      if Array.any (\(Tuple mbId lvl) -> identNameOf mbId lvl == targetVar) (NonEmptyArray.toArray params) then
+        Just (NeutralExpr (Abs params b))
+      else NeutralExpr <<< Abs params <$> go b
+    UncurriedAbs params b ->
+      if Array.any (\(Tuple mbId lvl) -> identNameOf mbId lvl == targetVar) params then
+        Just (NeutralExpr (UncurriedAbs params b))
+      else NeutralExpr <<< UncurriedAbs params <$> go b
+    UncurriedEffectAbs params b ->
+      if Array.any (\(Tuple mbId lvl) -> identNameOf mbId lvl == targetVar) params then
+        Just (NeutralExpr (UncurriedEffectAbs params b))
+      else NeutralExpr <<< UncurriedEffectAbs params <$> go b
+
+extractFusedPeekBranch :: String -> String -> NeutralExpr -> Maybe { justArm :: NeutralExpr, nothingArm :: NeutralExpr }
+extractFusedPeekBranch bName fieldVar cont = case stripCodegenWrappers cont of
+  NeutralExpr (Branch branches def) -> case NonEmptyArray.toArray branches of
+    [ Pair c1 a1, Pair c2 a2 ]
+      | isMaybeTagTest "Just" bName c1 && isMaybeTagTest "Nothing" bName c2
+      , not (Set.member bName (freeVariables a2)) -> do
+          justArm <- replaceJustField bName fieldVar a1
+          pure { justArm, nothingArm: a2 }
+      | isMaybeTagTest "Nothing" bName c1 && isMaybeTagTest "Just" bName c2
+      , not (Set.member bName (freeVariables a1)) -> do
+          justArm <- replaceJustField bName fieldVar a2
+          pure { justArm, nothingArm: a1 }
+    [ Pair c1 a1 ]
+      | isMaybeTagTest "Just" bName c1
+      , not (Set.member bName (freeVariables def)) -> do
+          justArm <- replaceJustField bName fieldVar a1
+          pure { justArm, nothingArm: def }
+      | isMaybeTagTest "Nothing" bName c1
+      , not (Set.member bName (freeVariables a1)) -> do
+          justArm <- replaceJustField bName fieldVar def
+          pure { justArm, nothingArm: a1 }
+    _ -> Nothing
+  _ -> Nothing
+
+extractStateValueBody :: NeutralExpr -> Maybe { lets :: Array { name :: String, val :: NeutralExpr }, stateExpr :: NeutralExpr, valueExpr :: NeutralExpr }
+extractStateValueBody = go []
+  where
+  go acc e = case stripCodegenWrappers e of
+    NeutralExpr (Let mbId lvl v b) ->
+      let nm = case mbId of
+            Just (Ident n) -> sanitizeIdent n
+            Nothing -> "lvl_" <> show (unwrap lvl)
+      in go (Array.snoc acc { name: nm, val: v }) b
+    NeutralExpr (Lit (LitRecord props))
+      | Array.length props == 2 -> do
+          Prop _ stateExpr <- Array.find (\(Prop k _) -> k == "state") props
+          Prop _ valueExpr <- Array.find (\(Prop k _) -> k == "value") props
+          pure { lets: acc, stateExpr, valueExpr }
+    _ -> Nothing
+
+emitInlineRefModify ::
+  Map.Map String String ->
+  ValueEnums ->
+  String ->
+  Set.Set String ->
+  ReuseContext ->
+  Map.Map String ExprType ->
+  Map.Map String (Array (Tuple String ExprType)) ->
+  Map.Map String ExprType ->
+  Set.Set String ->
+  { kind :: String, fnPrefix :: String, cb :: NeutralExpr, ref :: NeutralExpr } ->
+  String
+emitInlineRefModify renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive spec =
+  case stripCodegenWrappers spec.cb of
+    NeutralExpr (Abs params cbBody)
+      | [ Tuple mbId lvl ] <- NonEmptyArray.toArray params ->
+          let pName = case mbId of
+                Just (Ident n) -> sanitizeIdent n
+                Nothing -> "lvl_" <> show (unwrap lvl)
+              cbTy = inferTypeExpr currentMod aritiesMap globalClassFields bound spec.cb
+              pTy = fromMaybe Any (Array.head (extractAllArgTypes cbTy))
+              aliveForRef = Set.union alive (Set.delete pName (freeVariables cbBody))
+              refRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForRef false spec.ref
+              refCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound spec.ref) refRaw
+              cbBound = if pName == "_" then bound else Map.insert pName pTy bound
+              paramBind = if pName == "_" then "let _ = __purust_ref_cur;\n" else "let mut " <> pName <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod pTy Any "__purust_ref_cur" <> ";\n"
+          in case spec.kind, extractStateValueBody cbBody of
+            "modifyImpl", Just sv ->
+              let
+                renderLets st idx = case Array.index sv.lets idx of
+                  Nothing ->
+                    let stateAlive = Set.union alive (freeVariables sv.valueExpr)
+                        stateRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields st.bound stateAlive false sv.stateExpr
+                        stateCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields st.bound sv.stateExpr) stateRaw
+                        valRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields st.bound alive false sv.valueExpr
+                        valCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields st.bound sv.valueExpr) valRaw
+                    in st.code <> "    (" <> stateCode <> ", " <> valCode <> ")"
+                  Just entry ->
+                    let restVars = Array.foldl (\acc l -> Set.union acc (freeVariables l.val)) (Set.union (freeVariables sv.stateExpr) (freeVariables sv.valueExpr)) (Array.drop (idx + 1) sv.lets)
+                        entryAlive = Set.union alive restVars
+                        entryCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields st.bound entryAlive false entry.val
+                        entryTy = inferTypeExpr currentMod aritiesMap globalClassFields st.bound entry.val
+                        deadStmt = if Set.member entry.name restVars then "" else "    drop(" <> entry.name <> ");\n"
+                    in renderLets { code: st.code <> "    let mut " <> entry.name <> " = " <> entryCode <> ";\n" <> deadStmt, bound: Map.insert entry.name entryTy st.bound } (idx + 1)
+                svBody = renderLets { code: paramBind, bound: cbBound } 0
+              in "{\n    let __purust_ref = " <> refCode <> ";\n    " <> spec.fnPrefix <> "modifyImpl_sv(|mut __purust_ref_cur: crate::UnknownType| -> (crate::UnknownType, crate::UnknownType) {\n    " <> svBody <> "\n    }, __purust_ref)\n}"
+            _, _ ->
+              let bodyRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields cbBound alive false cbBody
+                  bodyCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields cbBound cbBody) bodyRaw
+                  helperName = case spec.kind of
+                    "modify_" -> spec.fnPrefix <> "modify__inline"
+                    "modify" -> spec.fnPrefix <> "modify_inline"
+                    _ -> spec.fnPrefix <> "modifyImpl_inline"
+              in "{\n    let __purust_ref = " <> refCode <> ";\n    " <> helperName <> "(|mut __purust_ref_cur: crate::UnknownType| -> crate::UnknownType {\n    " <> paramBind <> "    " <> bodyCode <> "\n    }, __purust_ref)\n}"
+    _ ->
+      let aliveForCb = Set.union alive (freeVariables spec.ref)
+          cbRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForCb false spec.cb
+          cbCode = boxUnbox renames valueEnums globalClassFields currentMod (Func [ Any ] Any) (inferTypeExpr currentMod aritiesMap globalClassFields bound spec.cb) cbRaw
+          refRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false spec.ref
+          refCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound spec.ref) refRaw
+      in case spec.kind of
+        "modify_" -> "{\n    let __purust_ref_cb = " <> cbCode <> ";\n    " <> spec.fnPrefix <> "modify__inline(|__purust_ref_cur| (__purust_ref_cb)(__purust_ref_cur), " <> refCode <> ")\n}"
+        "modify" -> "{\n    let __purust_ref_cb = " <> cbCode <> ";\n    " <> spec.fnPrefix <> "modify_inline(|__purust_ref_cur| (__purust_ref_cb)(__purust_ref_cur), " <> refCode <> ")\n}"
+        _ -> spec.fnPrefix <> "modifyImpl_now(" <> cbCode <> ", " <> refCode <> ")"
+
+emitInlineEffectLoop ::
+  Map.Map String String ->
+  ValueEnums ->
+  String ->
+  Set.Set String ->
+  ReuseContext ->
+  Map.Map String ExprType ->
+  Map.Map String (Array (Tuple String ExprType)) ->
+  Map.Map String ExprType ->
+  Set.Set String ->
+  InlineEffectLoop ->
+  String
+emitInlineEffectLoop renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive loopSpec =
+  let
+    execEff effBound effAlive effExpr =
+      let realEff = stripEffectLambda effExpr
+      in if executesInEffectBlock currentMod realEff then
+           codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields effBound effAlive true realEff
+         else
+           evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any
+             (inferTypeExpr currentMod aritiesMap globalClassFields effBound realEff)
+             (codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields effBound effAlive false realEff))
+  in case loopSpec of
+    InlineForLoop lo hi body ->
+      let aliveForLo = Set.union alive (Set.union (freeVariables hi) (freeVariables body))
+          aliveForHi = Set.union alive (freeVariables body)
+          loCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound lo)
+            (codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForLo false lo)
+          hiCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound hi)
+            (codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForHi false hi)
+      in case stripCodegenWrappers body of
+        NeutralExpr (Abs params inner)
+          | [ Tuple mbId lvl ] <- NonEmptyArray.toArray params ->
+              let idxName = case mbId of
+                    Just (Ident n) -> sanitizeIdent n
+                    Nothing -> "lvl_" <> show (unwrap lvl)
+                  innerReal = stripEffectLambda inner
+                  loopAlive = Set.union alive (Set.delete idxName (freeVariables innerReal))
+                  loopBound = if idxName == "_" then bound else Map.insert idxName Int bound
+                  bindIdx = if idxName == "_" then "" else "        let mut " <> idxName <> ": i64 = __purust_for_i;\n"
+                  bodyCode = execEff loopBound loopAlive innerReal
+              in "{\n    let __purust_for_lo: i64 = " <> loCode <> ";\n    let __purust_for_hi: i64 = " <> hiCode <> ";\n    for __purust_for_i in __purust_for_lo..__purust_for_hi {\n" <> bindIdx <> "        drop(" <> bodyCode <> ");\n    }\n    crate::Value::Unit\n}"
+        _ ->
+          let fnRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false body
+              fnCode = boxUnbox renames valueEnums globalClassFields currentMod (Func [ Int ] Any) (inferTypeExpr currentMod aritiesMap globalClassFields bound body) fnRaw
+          in "{\n    let __purust_for_lo: i64 = " <> loCode <> ";\n    let __purust_for_hi: i64 = " <> hiCode <> ";\n    let __purust_for_fn = " <> fnCode <> ";\n    for __purust_for_i in __purust_for_lo..__purust_for_hi {\n        drop(" <> evalEffectCode "(__purust_for_fn)(__purust_for_i)" <> ");\n    }\n    crate::Value::Unit\n}"
+    InlineWhileLoop cond body ->
+      let condReal = stripEffectLambda cond
+          bodyReal = stripEffectLambda body
+          loopAlive = Set.union alive (Set.union (freeVariables condReal) (freeVariables bodyReal))
+          condCode = execEff bound loopAlive condReal
+          bodyCode = execEff bound loopAlive bodyReal
+      in "{\n    while (" <> condCode <> ").unwrap_bool() {\n        drop(" <> bodyCode <> ");\n    }\n    crate::Value::Unit\n}"
+    InlineUntilLoop cond ->
+      let condReal = stripEffectLambda cond
+          loopAlive = Set.union alive (freeVariables condReal)
+          condCode = execEff bound loopAlive condReal
+      in "{\n    while !(" <> condCode <> ").unwrap_bool() {}\n    crate::Value::Unit\n}"
+    InlineForeachLoop arr body ->
+      let aliveForArr = Set.union alive (freeVariables body)
+          arrRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForArr false arr
+          arrCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) arrRaw
+      in case stripCodegenWrappers body of
+        NeutralExpr (Abs params inner)
+          | [ Tuple mbId lvl ] <- NonEmptyArray.toArray params ->
+              let elName = case mbId of
+                    Just (Ident n) -> sanitizeIdent n
+                    Nothing -> "lvl_" <> show (unwrap lvl)
+                  cbTy = inferTypeExpr currentMod aritiesMap globalClassFields bound body
+                  elTy = fromMaybe Any (Array.head (extractAllArgTypes cbTy))
+                  innerReal = stripEffectLambda inner
+                  loopAlive = Set.union alive (Set.delete elName (freeVariables innerReal))
+                  loopBound = if elName == "_" then bound else Map.insert elName elTy bound
+                  bindEl = if elName == "_" then "" else "        let mut " <> elName <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__purust_fe_el.clone()" <> ";\n"
+                  bodyCode = execEff loopBound loopAlive innerReal
+              in "{\n    let __purust_fe_arr = (" <> arrCode <> ").unwrap_array();\n    for __purust_fe_el in __purust_fe_arr.iter() {\n" <> bindEl <> "        drop(" <> bodyCode <> ");\n    }\n    crate::Value::Unit\n}"
+        _ ->
+          let fnRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false body
+              fnCode = boxUnbox renames valueEnums globalClassFields currentMod (Func [ Any ] Any) (inferTypeExpr currentMod aritiesMap globalClassFields bound body) fnRaw
+          in "{\n    let __purust_fe_arr = (" <> arrCode <> ").unwrap_array();\n    let __purust_fe_fn = " <> fnCode <> ";\n    for __purust_fe_el in __purust_fe_arr.iter() {\n        drop(" <> evalEffectCode "(__purust_fe_fn)(__purust_fe_el.clone())" <> ");\n    }\n    crate::Value::Unit\n}"
 
 executesInEffectBlock :: String -> NeutralExpr -> Boolean
 executesInEffectBlock currentMod (NeutralExpr e) = case e of
@@ -3551,15 +4431,1218 @@ executesInEffectBlock currentMod (NeutralExpr e) = case e of
   UncurriedEffectApp _ _ -> true
   Branch _ _ -> true
   Fail _ -> true
-  App fn args -> case directNowEffectCall currentMod fn (NonEmptyArray.toArray args) of
-    Just _ -> true
-    Nothing -> false
-  Let _ _ _ body -> executesInEffectBlock currentMod body
+  App fn args ->
+    let argsArr = NonEmptyArray.toArray args
+    in isJust (directNowEffectCall currentMod fn argsArr)
+      || isJust (inlineEffectLoopCall currentMod fn argsArr)
+      || isJust (inlineRefModifyCall currentMod fn argsArr)
+      || isJust (tailRecEffectCall currentMod fn argsArr)
+      || isEffectArrayIntrinsic currentMod fn argsArr
+  Let mbId lvl val body ->
+    executesInEffectBlock currentMod body
+      || (let bName = case mbId of
+                Just (Ident n) -> sanitizeIdent n
+                Nothing -> "lvl_" <> show (unwrap lvl)
+          in localVarName body == Just bName && executesInEffectBlock currentMod val)
   LetRec _ _ body -> executesInEffectBlock currentMod body
   Typed _ inner -> executesInEffectBlock currentMod inner
   Syn.TypeApp inner _ -> executesInEffectBlock currentMod inner
   EffectDefer inner -> executesInEffectBlock currentMod inner
   _ -> false
+
+isClassDictType :: Map.Map String (Array (Tuple String ExprType)) -> ExprType -> Boolean
+isClassDictType globalClassFields ty = case unwrapType ty of
+  ADT _ fqn _ ->
+    let modName = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
+        clsName = sanitizeIdent (fromMaybe "" (Array.last fqn))
+    in Map.member (modName <> "_" <> clsName) globalClassFields
+  _ -> false
+
+isPureClosedExpr :: Map.Map String ExprType -> Set.Set String -> Map.Map String ExprType -> NeutralExpr -> Boolean
+isPureClosedExpr aritiesMap allZeroArity bound root =
+  let fvs = Array.fromFoldable (freeVariables root)
+      closedVars = Array.all (\v -> not (Map.member v bound) && (Map.member v aritiesMap || Set.member v allZeroArity)) fvs
+      noEffects (NeutralExpr syn) = case syn of
+        EffectBind _ _ _ _ -> false
+        PrimEffect _ -> false
+        UncurriedEffectApp _ _ -> false
+        LetRec _ _ _ -> false
+        Fail _ -> false
+        App f as -> noEffects f && Array.all noEffects (NonEmptyArray.toArray as)
+        UncurriedApp f as -> noEffects f && Array.all noEffects as
+        Accessor b _ -> noEffects b
+        Update b ps -> noEffects b && Array.all (\(Prop _ v) -> noEffects v) ps
+        CtorSaturated _ _ _ _ fs -> Array.all (\(Tuple _ v) -> noEffects v) fs
+        PrimOp (Op1 _ a) -> noEffects a
+        PrimOp (Op2 _ a b) -> noEffects a && noEffects b
+        Branch bs d -> Array.all (\(Pair c b) -> noEffects c && noEffects b) (NonEmptyArray.toArray bs) && noEffects d
+        Let _ _ v b -> noEffects v && noEffects b
+        Typed _ inner -> noEffects inner
+        Syn.TypeApp inner _ -> noEffects inner
+        EffectDefer inner -> noEffects inner
+        EffectPure inner -> noEffects inner
+        Lit (LitArray xs) -> Array.all noEffects xs
+        Lit (LitRecord ps) -> Array.all (\(Prop _ v) -> noEffects v) ps
+        Abs _ b -> noEffects b
+        UncurriedAbs _ b -> noEffects b
+        UncurriedEffectAbs _ _ -> false
+        _ -> true
+  in closedVars && noEffects root
+
+emitStringAppendChain ::
+  Map.Map String String ->
+  ValueEnums ->
+  String ->
+  Set.Set String ->
+  ReuseContext ->
+  Maybe LoopContext ->
+  Map.Map String ExprType ->
+  Map.Map String (Array (Tuple String ExprType)) ->
+  Map.Map String ExprType ->
+  Set.Set String ->
+  NeutralExpr ->
+  NeutralExpr ->
+  String
+emitStringAppendChain renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive lhs rhs =
+  let
+    flatten e = case stripCodegenWrappers e of
+      NeutralExpr (PrimOp (Op2 OpStringAppend x y)) -> flatten x <> flatten y
+      NeutralExpr (Lit (LitString "")) -> []
+      _ -> [ e ]
+    parts = flatten lhs <> flatten rhs
+  in case parts of
+    [] -> "String::new()"
+    [ single ] ->
+      let raw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive false single
+      in boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound single) raw
+    _ ->
+      let
+        partsFree = map freeVariables parts
+        partInfos = Array.mapWithIndex (\i p ->
+          case stripCodegenWrappers p of
+            NeutralExpr (Lit (LitString s)) ->
+              { decl: "", ref: rustStrLiteral s }
+            _ ->
+              let subsequent = Array.drop (i + 1) partsFree
+                  subVars = Array.foldl Set.union Set.empty subsequent
+                  aliveForP = Set.union alive subVars
+                  pTy = inferTypeExpr currentMod aritiesMap globalClassFields bound p
+                  varName = "__sp_" <> show i
+              in case localVarName p of
+                Just nm | map unwrapType (Map.lookup nm bound) == Just String && (Set.member nm alive || not (Set.member nm subVars)) ->
+                  { decl: "", ref: nm <> ".as_str()" }
+                _ ->
+                  let raw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound aliveForP false p
+                      strCode = boxUnbox renames valueEnums globalClassFields currentMod String pTy raw
+                  in { decl: "    let " <> varName <> ": String = " <> strCode <> ";\n", ref: varName <> ".as_str()" }
+        ) parts
+        decls = String.joinWith "" (map _.decl partInfos)
+        capSum = String.joinWith " + " (map (\info -> info.ref <> ".len()") partInfos)
+        pushes = String.joinWith "" (map (\info -> "    __sb.push_str(" <> info.ref <> ");\n") partInfos)
+      in "{\n" <> decls <> "    let mut __sb = String::with_capacity(" <> capSum <> ");\n" <> pushes <> "    __sb\n}"
+
+isTrivialPureArg :: NeutralExpr -> Boolean
+isTrivialPureArg e = case stripCodegenWrappers e of
+  NeutralExpr PrimUndefined -> true
+  NeutralExpr (Lit (LitInt _)) -> true
+  NeutralExpr (Lit (LitBoolean _)) -> true
+  NeutralExpr (Lit (LitNumber _)) -> true
+  NeutralExpr (Lit (LitChar _)) -> true
+  NeutralExpr (Lit (LitString _)) -> true
+  NeutralExpr (CtorSaturated _ _ _ _ []) -> true
+  NeutralExpr (Var (Qualified _ (Ident "unit"))) -> true
+  _ -> false
+
+inlineableDupJoinBody :: Int -> NeutralExpr -> Boolean
+inlineableDupJoinBody limit root = isJust (go limit root)
+  where
+  go :: Int -> NeutralExpr -> Maybe Int
+  go rem (NeutralExpr syn)
+    | rem <= 0 = Nothing
+    | otherwise = case syn of
+        Typed _ inner -> go rem inner
+        Syn.TypeApp inner _ -> go rem inner
+        Let _ _ _ _ -> Nothing
+        LetRec _ _ _ -> Nothing
+        Abs _ _ -> Nothing
+        UncurriedAbs _ _ -> Nothing
+        UncurriedEffectAbs _ _ -> Nothing
+        _ -> Array.foldl (\mbR child -> mbR >>= \r -> go r child) (Just (rem - 1)) (Array.fromFoldable syn)
+
+inlineJoinThunk :: String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
+inlineJoinThunk joinName joinVal cont = case stripCodegenWrappers joinVal of
+  NeutralExpr (Abs params joinBody)
+    | [ Tuple pMbId pLvl ] <- NonEmptyArray.toArray params ->
+        let pName = case pMbId of
+              Just (Ident n) -> sanitizeIdent n
+              Nothing -> "lvl_" <> show (unwrap pLvl)
+            joinFvs = freeVariables joinBody
+            maxDup = if inlineableDupJoinBody 64 joinBody then 4 else 1
+        in if (pName == "_" || not (Set.member pName joinFvs)) && not (Set.member joinName joinFvs) then
+             case inlineJoinCalls maxDup joinName joinFvs joinBody cont of
+               Just { count, expr: rewritten } | count >= 1 && count <= maxDup -> Just rewritten
+               _ -> Nothing
+           else Nothing
+  _ -> Nothing
+
+inlineJoinCalls :: Int -> String -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe { count :: Int, expr :: NeutralExpr }
+inlineJoinCalls maxDup joinName joinFvs joinBody = go
+  where
+  identNameOf mbId lvl = case mbId of
+    Just (Ident n) -> sanitizeIdent n
+    Nothing -> "lvl_" <> show (unwrap lvl)
+
+  combineList :: forall a. (a -> Maybe { count :: Int, expr :: a }) -> Array a -> Maybe { count :: Int, expr :: Array a }
+  combineList f xs = Array.foldl (\mbAcc x -> do
+      acc <- mbAcc
+      r <- f x
+      let total = acc.count + r.count
+      guard (total <= maxDup)
+      pure { count: total, expr: Array.snoc acc.expr r.expr }
+    ) (Just { count: 0, expr: [] }) xs
+
+  go e@(NeutralExpr syntax) = case syntax of
+    App fn args
+      | localVarName fn == Just joinName
+      , [ arg ] <- NonEmptyArray.toArray args
+      , isTrivialPureArg arg ->
+          Just { count: 1, expr: joinBody }
+    Local mbId lvl ->
+      if identNameOf mbId lvl == joinName then Nothing
+      else Just { count: 0, expr: e }
+    Var _ -> Just { count: 0, expr: e }
+    CtorDef _ _ _ _ -> Just { count: 0, expr: e }
+    PrimUndefined -> Just { count: 0, expr: e }
+    Fail _ -> Just { count: 0, expr: e }
+    Lit lit -> case lit of
+      LitArray xs -> do
+        r <- combineList go xs
+        pure { count: r.count, expr: NeutralExpr (Lit (LitArray r.expr)) }
+      LitRecord ps -> do
+        r <- combineList (\(Prop k v) -> map (\rv -> { count: rv.count, expr: Prop k rv.expr }) (go v)) ps
+        pure { count: r.count, expr: NeutralExpr (Lit (LitRecord r.expr)) }
+      _ -> Just { count: 0, expr: e }
+    App fn args -> do
+      rf <- go fn
+      ra <- combineList go (NonEmptyArray.toArray args)
+      let total = rf.count + ra.count
+      guard (total <= maxDup)
+      argsNe <- NonEmptyArray.fromArray ra.expr
+      pure { count: total, expr: NeutralExpr (App rf.expr argsNe) }
+    UncurriedApp fn args -> do
+      rf <- go fn
+      ra <- combineList go args
+      let total = rf.count + ra.count
+      guard (total <= maxDup)
+      pure { count: total, expr: NeutralExpr (UncurriedApp rf.expr ra.expr) }
+    UncurriedEffectApp fn args -> do
+      rf <- go fn
+      ra <- combineList go args
+      let total = rf.count + ra.count
+      guard (total <= maxDup)
+      pure { count: total, expr: NeutralExpr (UncurriedEffectApp rf.expr ra.expr) }
+    Accessor base acc -> do
+      rb <- go base
+      pure { count: rb.count, expr: NeutralExpr (Accessor rb.expr acc) }
+    Update base props -> do
+      rb <- go base
+      rp <- combineList (\(Prop k v) -> map (\rv -> { count: rv.count, expr: Prop k rv.expr }) (go v)) props
+      let total = rb.count + rp.count
+      guard (total <= maxDup)
+      pure { count: total, expr: NeutralExpr (Update rb.expr rp.expr) }
+    CtorSaturated q ct tn cn fields -> do
+      rf <- combineList (\(Tuple k v) -> map (\rv -> { count: rv.count, expr: Tuple k rv.expr }) (go v)) fields
+      pure { count: rf.count, expr: NeutralExpr (CtorSaturated q ct tn cn rf.expr) }
+    PrimOp op -> case op of
+      Op1 op1 a -> do
+        ra <- go a
+        pure { count: ra.count, expr: NeutralExpr (PrimOp (Op1 op1 ra.expr)) }
+      Op2 op2 a b -> do
+        ra <- go a
+        rb <- go b
+        let total = ra.count + rb.count
+        guard (total <= maxDup)
+        pure { count: total, expr: NeutralExpr (PrimOp (Op2 op2 ra.expr rb.expr)) }
+    PrimEffect eff -> case eff of
+      EffectRefNew a -> map (\r -> { count: r.count, expr: NeutralExpr (PrimEffect (EffectRefNew r.expr)) }) (go a)
+      EffectRefRead a -> map (\r -> { count: r.count, expr: NeutralExpr (PrimEffect (EffectRefRead r.expr)) }) (go a)
+      EffectRefWrite a b -> do
+        ra <- go a
+        rb <- go b
+        let total = ra.count + rb.count
+        guard (total <= maxDup)
+        pure { count: total, expr: NeutralExpr (PrimEffect (EffectRefWrite ra.expr rb.expr)) }
+    Branch branches def -> do
+      rbs <- combineList (\(Pair c b) -> do
+        rc <- go c
+        rb <- go b
+        let t = rc.count + rb.count
+        guard (t <= maxDup)
+        pure { count: t, expr: Pair rc.expr rb.expr }
+      ) (NonEmptyArray.toArray branches)
+      rd <- go def
+      let total = rbs.count + rd.count
+      guard (total <= maxDup)
+      bsNe <- NonEmptyArray.fromArray rbs.expr
+      pure { count: total, expr: NeutralExpr (Branch bsNe rd.expr) }
+    Typed ty inner -> map (\r -> { count: r.count, expr: NeutralExpr (Typed ty r.expr) }) (go inner)
+    Syn.TypeApp inner tys -> map (\r -> { count: r.count, expr: NeutralExpr (Syn.TypeApp r.expr tys) }) (go inner)
+    EffectDefer inner -> map (\r -> { count: r.count, expr: NeutralExpr (EffectDefer r.expr) }) (go inner)
+    EffectPure inner -> map (\r -> { count: r.count, expr: NeutralExpr (EffectPure r.expr) }) (go inner)
+    EffectBind mbId lvl v b -> do
+      rv <- go v
+      let bName = identNameOf mbId lvl
+      if bName == joinName then pure { count: rv.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr b) }
+      else do
+        guard (not (Set.member bName joinFvs && Set.member joinName (freeVariables b)))
+        rb <- go b
+        let total = rv.count + rb.count
+        guard (total <= maxDup)
+        pure { count: total, expr: NeutralExpr (EffectBind mbId lvl rv.expr rb.expr) }
+    Let mbId lvl v b -> do
+      rv <- go v
+      let bName = identNameOf mbId lvl
+      if bName == joinName then pure { count: rv.count, expr: NeutralExpr (Let mbId lvl rv.expr b) }
+      else do
+        guard (not (Set.member bName joinFvs && Set.member joinName (freeVariables b)))
+        rb <- go b
+        let total = rv.count + rb.count
+        guard (total <= maxDup)
+        pure { count: total, expr: NeutralExpr (Let mbId lvl rv.expr rb.expr) }
+    LetRec lvl binds b ->
+      let names = map (\(Tuple (Ident n) _) -> sanitizeIdent n) (NonEmptyArray.toArray binds)
+      in if Array.elem joinName names then Just { count: 0, expr: e }
+         else if Array.any (\n -> Set.member n joinFvs) names && Set.member joinName (freeVariables e) then Nothing
+         else do
+           rbs <- combineList (\(Tuple i v) -> map (\rv -> { count: rv.count, expr: Tuple i rv.expr }) (go v)) (NonEmptyArray.toArray binds)
+           rb <- go b
+           let total = rbs.count + rb.count
+           guard (total <= maxDup)
+           bsNe <- NonEmptyArray.fromArray rbs.expr
+           pure { count: total, expr: NeutralExpr (LetRec lvl bsNe rb.expr) }
+    Abs params b ->
+      let names = map (\(Tuple mbId lvl) -> identNameOf mbId lvl) (NonEmptyArray.toArray params)
+      in if Array.elem joinName names then Just { count: 0, expr: e }
+         else if Array.any (\n -> Set.member n joinFvs) names && Set.member joinName (freeVariables b) then Nothing
+         else map (\r -> { count: r.count, expr: NeutralExpr (Abs params r.expr) }) (go b)
+    UncurriedAbs params b ->
+      let names = map (\(Tuple mbId lvl) -> identNameOf mbId lvl) params
+      in if Array.elem joinName names then Just { count: 0, expr: e }
+         else if Array.any (\n -> Set.member n joinFvs) names && Set.member joinName (freeVariables b) then Nothing
+         else map (\r -> { count: r.count, expr: NeutralExpr (UncurriedAbs params r.expr) }) (go b)
+    UncurriedEffectAbs params b ->
+      let names = map (\(Tuple mbId lvl) -> identNameOf mbId lvl) params
+      in if Array.elem joinName names then Just { count: 0, expr: e }
+         else if Array.any (\n -> Set.member n joinFvs) names && Set.member joinName (freeVariables b) then Nothing
+         else map (\r -> { count: r.count, expr: NeutralExpr (UncurriedEffectAbs params r.expr) }) (go b)
+
+matchBalancedSlabCall
+  :: Array BalancedSlabPair
+  -> String
+  -> NeutralExpr
+  -> Array NeutralExpr
+  -> Maybe { pair :: BalancedSlabPair, builderScalarArgs :: Array NeutralExpr, consumerOtherArgs :: Array NeutralExpr }
+matchBalancedSlabCall pairs currentMod fn argsArr = do
+  guard (not (Array.null pairs))
+  consName <- directCallName currentMod fn
+  Array.findMap (\pair -> do
+    guard (pair.consumer == consName)
+    guard (Array.length argsArr == Array.length pair.consumerOtherArgTypes + 1)
+    treeArg <- Array.index argsArr pair.consumerTreeArgIdx
+    case stripCodegenWrappers treeArg of
+      NeutralExpr (App bFn bArgs) -> do
+        bName <- directCallName currentMod bFn
+        guard (bName == pair.builder)
+        let bArgsArr = NonEmptyArray.toArray bArgs
+        guard (Array.length bArgsArr == Array.length pair.builderScalarArgTypes + 1)
+        initTree <- Array.index bArgsArr pair.builderTreeArgIdx
+        let isEmpty = case stripCodegenWrappers initTree of
+              NeutralExpr (CtorSaturated _ _ (ProperName tn) (Ident cn) []) ->
+                tn == pair.treeTypeName && cn == pair.emptyCtorName
+              NeutralExpr (Var (Qualified _ (Ident cn))) -> cn == pair.emptyCtorName
+              _ -> false
+        guard isEmpty
+        let builderScalarArgs = Array.mapMaybe (\(Tuple i a) -> if i == pair.builderTreeArgIdx then Nothing else Just a) (Array.mapWithIndex Tuple bArgsArr)
+            consumerOtherArgs = Array.mapMaybe (\(Tuple i a) -> if i == pair.consumerTreeArgIdx then Nothing else Just a) (Array.mapWithIndex Tuple argsArr)
+        pure { pair, builderScalarArgs, consumerOtherArgs }
+      _ -> Nothing
+  ) pairs
+
+data ArrayMonadKind = ArrayMonadMaybe | ArrayMonadEither | ArrayMonadEffect
+
+data SortOrdKind = SortIntAsc | SortIntDesc | SortStrAsc | SortNumAsc
+
+data ArrayIntrinsic
+  = EnumFromToIntArray NeutralExpr NeutralExpr
+  | UnzipArray NeutralExpr
+  | TraverseArray { kind :: ArrayMonadKind, withIndex :: Boolean, fn :: NeutralExpr, arr :: NeutralExpr }
+  | FoldMArray { kind :: ArrayMonadKind, fn :: NeutralExpr, init :: NeutralExpr, arr :: NeutralExpr }
+  | FoldWithIndexArray { isRight :: Boolean, fn :: NeutralExpr, init :: NeutralExpr, arr :: NeutralExpr }
+  | FoldWithIndexArrayPartial { isRight :: Boolean, fn :: NeutralExpr, init :: NeutralExpr }
+  | FoldArray { isRight :: Boolean, fn :: NeutralExpr, init :: NeutralExpr, arr :: NeutralExpr }
+  | SortArray { isST :: Boolean, ordKind :: Maybe SortOrdKind, cmp :: Maybe NeutralExpr, ordDict :: Maybe NeutralExpr, arr :: NeutralExpr }
+  | SortWithArray { isST :: Boolean, ordKind :: Maybe SortOrdKind, ordDict :: NeutralExpr, keyFn :: NeutralExpr, arr :: NeutralExpr }
+
+isEffectArrayIntrinsic :: String -> NeutralExpr -> Array NeutralExpr -> Boolean
+isEffectArrayIntrinsic currentMod fn args = case arrayIntrinsicCall currentMod true fn args of
+  Just (TraverseArray { kind: ArrayMonadEffect }) -> true
+  Just (FoldMArray { kind: ArrayMonadEffect }) -> true
+  Just (SortArray { isST: true }) -> true
+  Just (SortWithArray { isST: true }) -> true
+  _ -> false
+
+classifyOrderingTag :: NeutralExpr -> Maybe String
+classifyOrderingTag expr = case stripCodegenWrappers expr of
+  NeutralExpr (CtorSaturated _ _ (ProperName "Ordering") (Ident tag) []) -> Just tag
+  NeutralExpr (Var (Qualified (Just (ModuleName "Data.Ordering")) (Ident tag)))
+    | tag == "LT" || tag == "EQ" || tag == "GT" -> Just tag
+  _ -> Nothing
+
+classifySortOrdDict :: String -> NeutralExpr -> Maybe SortOrdKind
+classifySortOrdDict currentMod dict = case directCallName currentMod dict of
+  Just "Data_Ord_ordInt" -> Just SortIntAsc
+  Just "Data_Ord_ordString" -> Just SortStrAsc
+  Just "Data_Ord_ordNumber" -> Just SortNumAsc
+  _ -> Nothing
+
+classifySortCompareFn :: String -> NeutralExpr -> Maybe SortOrdKind
+classifySortCompareFn currentMod fn = case stripCodegenWrappers fn of
+  NeutralExpr (Accessor dict (GetProp "compare")) -> classifySortOrdDict currentMod dict
+  NeutralExpr (App f args) -> case directCallName currentMod f, NonEmptyArray.toArray args of
+    Just "Data_Ord_ordIntImpl", [ lt, eq, gt ] -> case classifyOrderingTag lt, classifyOrderingTag eq, classifyOrderingTag gt of
+      Just "LT", Just "EQ", Just "GT" -> Just SortIntAsc
+      Just "GT", Just "EQ", Just "LT" -> Just SortIntDesc
+      _, _, _ -> Nothing
+    Just "Data_Ord_ordStringImpl", [ lt, eq, gt ] -> case classifyOrderingTag lt, classifyOrderingTag eq, classifyOrderingTag gt of
+      Just "LT", Just "EQ", Just "GT" -> Just SortStrAsc
+      _, _, _ -> Nothing
+    Just "Data_Ord_ordNumberImpl", [ lt, eq, gt ] -> case classifyOrderingTag lt, classifyOrderingTag eq, classifyOrderingTag gt of
+      Just "LT", Just "EQ", Just "GT" -> Just SortNumAsc
+      _, _, _ -> Nothing
+    _, _ -> Nothing
+  _ -> Nothing
+
+arrayIntrinsicCall :: String -> Boolean -> NeutralExpr -> Array NeutralExpr -> Maybe ArrayIntrinsic
+arrayIntrinsicCall currentMod inEffectBlock fn args =
+  let
+    appKind dict = case directCallName currentMod dict of
+      Just "Data_Maybe_applicativeMaybe" -> Just ArrayMonadMaybe
+      Just "Data_Either_applicativeEither" -> Just ArrayMonadEither
+      Just "Effect_applicativeEffect" | inEffectBlock -> Just ArrayMonadEffect
+      _ -> Nothing
+    monadKind dict = case directCallName currentMod dict of
+      Just "Data_Maybe_monadMaybe" -> Just ArrayMonadMaybe
+      Just "Data_Either_monadEither" -> Just ArrayMonadEither
+      Just "Effect_monadEffect" | inEffectBlock -> Just ArrayMonadEffect
+      Just "Control_Monad_ST_Internal_monadST" | inEffectBlock -> Just ArrayMonadEffect
+      _ -> Nothing
+  in case stripCodegenWrappers fn, args of
+    NeutralExpr (Accessor dict (GetProp "traverse")), [ appDict, f, arr ]
+      | directCallName currentMod dict == Just "Data_Traversable_traversableArray"
+      , Just kind <- appKind appDict ->
+          Just (TraverseArray { kind, withIndex: false, fn: f, arr })
+    NeutralExpr (Accessor dict (GetProp "traverseWithIndex")), [ appDict, f, arr ]
+      | directCallName currentMod dict == Just "Data_TraversableWithIndex_traversableWithIndexArray"
+      , Just kind <- appKind appDict ->
+          Just (TraverseArray { kind, withIndex: true, fn: f, arr })
+    _, [ enumDict, unfoldDict, lo, hi ]
+      | directCallName currentMod fn == Just "Data_Enum_enumFromTo"
+      , directCallName currentMod enumDict == Just "Data_Enum_enumInt"
+      , directCallName currentMod unfoldDict == Just "Data_Unfoldable1_unfoldable1Array" ->
+          Just (EnumFromToIntArray lo hi)
+    _, [ xs ]
+      | directCallName currentMod fn == Just "Data_Array_unzip" ->
+          Just (UnzipArray xs)
+    _, [ travDict, appDict, f, arr ]
+      | directCallName currentMod fn == Just "Data_Traversable_traverse"
+      , directCallName currentMod travDict == Just "Data_Traversable_traversableArray"
+      , Just kind <- appKind appDict ->
+          Just (TraverseArray { kind, withIndex: false, fn: f, arr })
+    _, [ travDict, appDict, f, arr ]
+      | (directCallName currentMod fn == Just "Data_TraversableWithIndex_traverseWithIndex"
+          || directCallName currentMod fn == Just "Data_TraversableWithIndex_traverseWithIndexDefault")
+      , directCallName currentMod travDict == Just "Data_TraversableWithIndex_traversableWithIndexArray"
+      , Just kind <- appKind appDict ->
+          Just (TraverseArray { kind, withIndex: true, fn: f, arr })
+    NeutralExpr (Accessor dict (GetProp "foldlWithIndex")), [ f, init, arr ]
+      | directCallName currentMod dict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArray { isRight: false, fn: f, init, arr })
+    NeutralExpr (Accessor dict (GetProp "foldrWithIndex")), [ f, init, arr ]
+      | directCallName currentMod dict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArray { isRight: true, fn: f, init, arr })
+    _, [ foldDict, f, init, arr ]
+      | directCallName currentMod fn == Just "Data_FoldableWithIndex_foldlWithIndex"
+      , directCallName currentMod foldDict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArray { isRight: false, fn: f, init, arr })
+    _, [ foldDict, f, init, arr ]
+      | directCallName currentMod fn == Just "Data_FoldableWithIndex_foldrWithIndex"
+      , directCallName currentMod foldDict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArray { isRight: true, fn: f, init, arr })
+    NeutralExpr (Accessor dict (GetProp "foldlWithIndex")), [ f, init ]
+      | directCallName currentMod dict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArrayPartial { isRight: false, fn: f, init })
+    NeutralExpr (Accessor dict (GetProp "foldrWithIndex")), [ f, init ]
+      | directCallName currentMod dict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArrayPartial { isRight: true, fn: f, init })
+    _, [ foldDict, f, init ]
+      | directCallName currentMod fn == Just "Data_FoldableWithIndex_foldlWithIndex"
+      , directCallName currentMod foldDict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArrayPartial { isRight: false, fn: f, init })
+    _, [ foldDict, f, init ]
+      | directCallName currentMod fn == Just "Data_FoldableWithIndex_foldrWithIndex"
+      , directCallName currentMod foldDict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArrayPartial { isRight: true, fn: f, init })
+    _, [ f, init, arr ]
+      | directCallName currentMod fn == Just "Data_Foldable_foldlArray"
+      , isJust (extractFoldStep2 f) ->
+          Just (FoldArray { isRight: false, fn: f, init, arr })
+    _, [ f, init, arr ]
+      | directCallName currentMod fn == Just "Data_Foldable_foldrArray"
+      , isJust (extractFoldStep2 f) ->
+          Just (FoldArray { isRight: true, fn: f, init, arr })
+    _, [ foldDict, monDict, f, init, arr ]
+      | directCallName currentMod fn == Just "Data_Foldable_foldM"
+      , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
+      , Just kind <- monadKind monDict ->
+          Just (FoldMArray { kind, fn: f, init, arr })
+    _, [ cmp, arr ]
+      | directCallName currentMod fn == Just "Data_Array_sortBy" ->
+          Just (SortArray { isST: false, ordKind: classifySortCompareFn currentMod cmp, cmp: Just cmp, ordDict: Nothing, arr })
+    _, [ ordDict, arr ]
+      | directCallName currentMod fn == Just "Data_Array_sort" ->
+          Just (SortArray { isST: false, ordKind: classifySortOrdDict currentMod ordDict, cmp: Nothing, ordDict: Just ordDict, arr })
+    _, [ ordDict, keyFn, arr ]
+      | directCallName currentMod fn == Just "Data_Array_sortWith" ->
+          Just (SortWithArray { isST: false, ordKind: classifySortOrdDict currentMod ordDict, ordDict, keyFn, arr })
+    _, [ cmp, arr ]
+      | inEffectBlock
+      , directCallName currentMod fn == Just "Data_Array_ST_sortBy" ->
+          Just (SortArray { isST: true, ordKind: classifySortCompareFn currentMod cmp, cmp: Just cmp, ordDict: Nothing, arr })
+    _, [ ordDict, arr ]
+      | inEffectBlock
+      , directCallName currentMod fn == Just "Data_Array_ST_sort" ->
+          Just (SortArray { isST: true, ordKind: classifySortOrdDict currentMod ordDict, cmp: Nothing, ordDict: Just ordDict, arr })
+    _, [ ordDict, keyFn, arr ]
+      | inEffectBlock
+      , directCallName currentMod fn == Just "Data_Array_ST_sortWith" ->
+          Just (SortWithArray { isST: true, ordKind: classifySortOrdDict currentMod ordDict, ordDict, keyFn, arr })
+    _, _ -> Nothing
+
+emitArrayIntrinsic ::
+  Map.Map String String ->
+  ValueEnums ->
+  String ->
+  Set.Set String ->
+  ReuseContext ->
+  Map.Map String ExprType ->
+  Map.Map String (Array (Tuple String ExprType)) ->
+  Map.Map String ExprType ->
+  Set.Set String ->
+  ExprType ->
+  ArrayIntrinsic ->
+  String
+emitArrayIntrinsic renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive appTy spec =
+  let
+    maybePrefix = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
+    eitherPrefix = if currentMod == "Data_Either" then "crate::" else "Purs_Data_Either::"
+    tuplePrefix = if currentMod == "Data_Tuple" then "crate::" else "Purs_Data_Tuple::"
+    maybeAdt = ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
+    eitherAdt = ADT "Either" [ "Data", "Either", "Either" ] []
+    tupleAdt = ADT "Tuple" [ "Data", "Tuple", "Tuple" ] []
+    boxTo targetTy curBound expr =
+      let raw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound alive false expr
+      in boxUnbox renames valueEnums globalClassFields currentMod targetTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound expr) raw
+    boxToWithAlive targetTy curBound curAlive expr =
+      let raw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false expr
+      in boxUnbox renames valueEnums globalClassFields currentMod targetTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound expr) raw
+  in case spec of
+    EnumFromToIntArray lo hi ->
+      let loCode = boxToWithAlive Int bound (Set.union alive (freeVariables hi)) lo
+          hiCode = boxToWithAlive Int bound alive hi
+          code =
+            "{\n" <>
+            "    let __e_lo: i64 = " <> loCode <> ";\n" <>
+            "    let __e_hi: i64 = " <> hiCode <> ";\n" <>
+            "    if __e_lo <= __e_hi {\n" <>
+            "        let mut __e_v = std::vec::Vec::with_capacity((__e_hi.wrapping_sub(__e_lo) as usize).saturating_add(1));\n" <>
+            "        let mut __e_cur = __e_lo;\n" <>
+            "        loop { __e_v.push(__e_cur); if __e_cur == __e_hi { break; } __e_cur += 1; }\n" <>
+            "        crate::mk_int_array(__e_v)\n" <>
+            "    } else {\n" <>
+            "        let mut __e_v = std::vec::Vec::with_capacity((__e_lo.wrapping_sub(__e_hi) as usize).saturating_add(1));\n" <>
+            "        let mut __e_cur = __e_lo;\n" <>
+            "        loop { __e_v.push(__e_cur); if __e_cur == __e_hi { break; } __e_cur -= 1; }\n" <>
+            "        crate::mk_int_array(__e_v)\n" <>
+            "    }\n" <>
+            "}"
+      in boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
+
+    UnzipArray xs ->
+      let xsCode = boxTo Any bound xs
+          code =
+            "{\n" <>
+            "    let __u_arr = (" <> xsCode <> ").unwrap_array();\n" <>
+            "    let __u_len = __u_arr.len();\n" <>
+            "    let mut __u_fst_i: std::vec::Vec<i64> = std::vec::Vec::new();\n" <>
+            "    let mut __u_snd_i: std::vec::Vec<i64> = std::vec::Vec::new();\n" <>
+            "    let mut __u_fst_v: std::vec::Vec<crate::UnknownType> = std::vec::Vec::new();\n" <>
+            "    let mut __u_snd_v: std::vec::Vec<crate::UnknownType> = std::vec::Vec::new();\n" <>
+            "    let mut __u_fst_is_int = false;\n" <>
+            "    let mut __u_snd_is_int = false;\n" <>
+            "    if __u_len > 0 {\n" <>
+            "        let __u_first = __u_arr[0].unwrap_class_shared::<" <> tuplePrefix <> "Tuple>();\n" <>
+            "        let " <> tuplePrefix <> "Tuple::Tuple(__u_fa, __u_fb) = __u_first.as_ref();\n" <>
+            "        __u_fst_is_int = matches!(__u_fa.resolve(), purust_core::Value::Int(_));\n" <>
+            "        __u_snd_is_int = matches!(__u_fb.resolve(), purust_core::Value::Int(_));\n" <>
+            "        if __u_fst_is_int { __u_fst_i.reserve(__u_len); } else { __u_fst_v.reserve(__u_len); }\n" <>
+            "        if __u_snd_is_int { __u_snd_i.reserve(__u_len); } else { __u_snd_v.reserve(__u_len); }\n" <>
+            "    }\n" <>
+            "    for __u_item in __u_arr.iter() {\n" <>
+            "        let __u_tup = __u_item.unwrap_class_shared::<" <> tuplePrefix <> "Tuple>();\n" <>
+            "        let " <> tuplePrefix <> "Tuple::Tuple(__u_a, __u_b) = __u_tup.as_ref();\n" <>
+            "        if __u_fst_is_int {\n" <>
+            "            if let purust_core::Value::Int(__u_n) = __u_a.resolve() { __u_fst_i.push(*__u_n); }\n" <>
+            "            else { __u_fst_is_int = false; __u_fst_v.reserve(__u_len); for __x in __u_fst_i.drain(..) { __u_fst_v.push(crate::mk_int(__x)); } __u_fst_v.push(__u_a.clone()); }\n" <>
+            "        } else { __u_fst_v.push(__u_a.clone()); }\n" <>
+            "        if __u_snd_is_int {\n" <>
+            "            if let purust_core::Value::Int(__u_n) = __u_b.resolve() { __u_snd_i.push(*__u_n); }\n" <>
+            "            else { __u_snd_is_int = false; __u_snd_v.reserve(__u_len); for __x in __u_snd_i.drain(..) { __u_snd_v.push(crate::mk_int(__x)); } __u_snd_v.push(__u_b.clone()); }\n" <>
+            "        } else { __u_snd_v.push(__u_b.clone()); }\n" <>
+            "    }\n" <>
+            "    let __u_res_fst = if __u_fst_is_int { crate::mk_int_array(__u_fst_i) } else { crate::mk_array(__u_fst_v) };\n" <>
+            "    let __u_res_snd = if __u_snd_is_int { crate::mk_int_array(__u_snd_i) } else { crate::mk_array(__u_snd_v) };\n" <>
+            "    std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(__u_res_fst, __u_res_snd))\n" <>
+            "}"
+      in boxUnbox renames valueEnums globalClassFields currentMod appTy tupleAdt code
+
+    TraverseArray { kind, withIndex, fn: fExpr, arr } ->
+      let
+        arity = if withIndex then 2 else 1
+        arrCode = boxToWithAlive Any bound (Set.union alive (freeVariables fExpr)) arr
+        label = "'__purust_trav"
+        genStep curBound curAlive stepExpr = case kind of
+          ArrayMonadEffect ->
+            let realEff = stripEffectLambda stepExpr
+                effCode =
+                  if executesInEffectBlock currentMod realEff then
+                    codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive true realEff
+                  else
+                    evalEffectCode (boxToWithAlive Any curBound curAlive realEff)
+            in "__trav_out.push(" <> effCode <> ");"
+          ArrayMonadMaybe -> case stripCodegenWrappers stepExpr of
+            NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Just") [ Tuple _ v ]) ->
+              "__trav_out.push(" <> boxToWithAlive Any curBound curAlive v <> ");"
+            NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Nothing") []) ->
+              "break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing);"
+            NeutralExpr (Branch bs def) ->
+              let bsArr = NonEmptyArray.toArray bs
+                  parts = Array.mapWithIndex (\i (Pair c b) ->
+                    let rest = Array.drop (i + 1) bsArr
+                        vRest = Array.foldl (\acc (Pair rc rb) -> Set.union acc (Set.union (freeVariables rc) (freeVariables rb))) (freeVariables def) rest
+                        cCode = boxToWithAlive Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
+                    in "if " <> cCode <> " { " <> genStep curBound curAlive b <> " }"
+                  ) bsArr
+              in String.joinWith " else " parts <> " else { " <> genStep curBound curAlive def <> " }"
+            NeutralExpr (Let mbId lvl v b) ->
+              let nm = case mbId of
+                    Just (Ident n) -> sanitizeIdent n
+                    Nothing -> "lvl_" <> show (unwrap lvl)
+                  bVars = freeVariables b
+                  vCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound (Set.union curAlive bVars) false v
+                  vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+                  dead = if Set.member nm bVars then "" else "drop(" <> nm <> "); "
+              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genStep (Map.insert nm vTy curBound) curAlive b <> " }"
+            NeutralExpr (Fail _) -> "unimplemented!()"
+            _ ->
+              let mCode = boxToWithAlive maybeAdt curBound curAlive stepExpr
+              in "{ let __tm: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; match __tm.as_ref() { " <> maybePrefix <> "Maybe::Just(__tv) => __trav_out.push(__tv.clone()), " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing), } }"
+          ArrayMonadEither -> case stripCodegenWrappers stepExpr of
+            NeutralExpr (CtorSaturated _ _ (ProperName "Either") (Ident "Right") [ Tuple _ v ]) ->
+              "__trav_out.push(" <> boxToWithAlive Any curBound curAlive v <> ");"
+            NeutralExpr (CtorSaturated _ _ (ProperName "Either") (Ident "Left") [ Tuple _ e ]) ->
+              "break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Left(" <> boxToWithAlive Any curBound curAlive e <> "));"
+            NeutralExpr (Branch bs def) ->
+              let bsArr = NonEmptyArray.toArray bs
+                  parts = Array.mapWithIndex (\i (Pair c b) ->
+                    let rest = Array.drop (i + 1) bsArr
+                        vRest = Array.foldl (\acc (Pair rc rb) -> Set.union acc (Set.union (freeVariables rc) (freeVariables rb))) (freeVariables def) rest
+                        cCode = boxToWithAlive Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
+                    in "if " <> cCode <> " { " <> genStep curBound curAlive b <> " }"
+                  ) bsArr
+              in String.joinWith " else " parts <> " else { " <> genStep curBound curAlive def <> " }"
+            NeutralExpr (Let mbId lvl v b) ->
+              let nm = case mbId of
+                    Just (Ident n) -> sanitizeIdent n
+                    Nothing -> "lvl_" <> show (unwrap lvl)
+                  bVars = freeVariables b
+                  vCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound (Set.union curAlive bVars) false v
+                  vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+                  dead = if Set.member nm bVars then "" else "drop(" <> nm <> "); "
+              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genStep (Map.insert nm vTy curBound) curAlive b <> " }"
+            NeutralExpr (Fail _) -> "unimplemented!()"
+            _ ->
+              let eCode = boxToWithAlive eitherAdt curBound curAlive stepExpr
+              in "{ let __te: std::rc::Rc<" <> eitherPrefix <> "Either> = " <> eCode <> "; match __te.as_ref() { " <> eitherPrefix <> "Either::Right(__tv) => __trav_out.push(__tv.clone()), " <> eitherPrefix <> "Either::Left(__tl) => break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Left(__tl.clone())), } }"
+        wrapResult bodyStmt = case kind of
+          ArrayMonadMaybe ->
+            boxUnbox renames valueEnums globalClassFields currentMod appTy maybeAdt
+              (label <> ": {\n" <> bodyStmt <> "\n    std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_array(__trav_out)))\n}")
+          ArrayMonadEither ->
+            boxUnbox renames valueEnums globalClassFields currentMod appTy eitherAdt
+              (label <> ": {\n" <> bodyStmt <> "\n    std::rc::Rc::new(" <> eitherPrefix <> "Either::Right(crate::mk_array(__trav_out)))\n}")
+          ArrayMonadEffect ->
+            "{\n" <> bodyStmt <> "\n    crate::mk_array(__trav_out)\n}"
+      in case extractAbsParams arity fExpr of
+        Just (Tuple params body) ->
+          let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound fExpr)
+              idxParam = if withIndex then fromMaybe "_" (Array.index params 0) else "_"
+              elParam = fromMaybe "_" (Array.index params (if withIndex then 1 else 0))
+              elTy = fromMaybe Any (Array.index argTys (if withIndex then 1 else 0))
+              loopBound0 = if withIndex && idxParam /= "_" then Map.insert idxParam Int bound else bound
+              loopBound = if elParam /= "_" then Map.insert elParam elTy loopBound0 else loopBound0
+              outerFree = Set.delete elParam (Set.delete idxParam (freeVariables body))
+              loopAlive = Set.delete elParam (Set.delete idxParam (Set.union alive outerFree))
+              bindIdx = if withIndex && idxParam /= "_" then "        let mut " <> idxParam <> ": i64 = __trav_i as i64;\n" else ""
+              bindEl = if elParam /= "_" then "        let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__trav_el" <> ";\n" else ""
+              stepCode = genStep loopBound loopAlive body
+              loopStmt =
+                "    let __trav_arr = " <> arrCode <> ";\n" <>
+                "    let mut __trav_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__trav_arr.array_len());\n" <>
+                "    for (__trav_i, __trav_el) in __trav_arr.array_iter().enumerate() {\n" <>
+                bindIdx <> bindEl <> "        " <> stepCode <> "\n    }"
+          in wrapResult loopStmt
+        Nothing ->
+          let fnExpectedTy = if withIndex then Func [ Int, Any ] Any else Func [ Any ] Any
+              fnCode = boxTo fnExpectedTy bound fExpr
+              callExpr = if withIndex then "(__trav_fn)(__trav_i as i64, __trav_el)" else "(__trav_fn)(__trav_el)"
+              stepStmt = case kind of
+                ArrayMonadMaybe ->
+                  "{ let __tm = (" <> callExpr <> ").unwrap_class_shared::<" <> maybePrefix <> "Maybe>(); match __tm.as_ref() { " <> maybePrefix <> "Maybe::Just(__tv) => __trav_out.push(__tv.clone()), " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing), } }"
+                ArrayMonadEither ->
+                  "{ let __te = (" <> callExpr <> ").unwrap_class_shared::<" <> eitherPrefix <> "Either>(); match __te.as_ref() { " <> eitherPrefix <> "Either::Right(__tv) => __trav_out.push(__tv.clone()), " <> eitherPrefix <> "Either::Left(__tl) => break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Left(__tl.clone())), } }"
+                ArrayMonadEffect ->
+                  "__trav_out.push(" <> evalEffectCode callExpr <> ");"
+              loopStmt =
+                "    let __trav_arr = " <> arrCode <> ";\n" <>
+                "    let __trav_fn = " <> fnCode <> ";\n" <>
+                "    let mut __trav_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__trav_arr.array_len());\n" <>
+                "    for (__trav_i, __trav_el) in __trav_arr.array_iter().enumerate() {\n        " <> stepStmt <> "\n    }"
+          in wrapResult loopStmt
+
+    FoldMArray { kind, fn: fExpr, init, arr } ->
+      let
+        label = "'__purust_foldm"
+        fnArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound fExpr)
+        accTy = fromMaybe Any (Array.index fnArgTys 0)
+        accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+        initCode = boxToWithAlive accTy bound (Set.union alive (Set.union (freeVariables fExpr) (freeVariables arr))) init
+        arrCode = boxToWithAlive Any bound (Set.union alive (freeVariables fExpr)) arr
+        genStep curBound curAlive stepExpr = case kind of
+          ArrayMonadEffect ->
+            let realEff = stripEffectLambda stepExpr
+                effCode =
+                  if executesInEffectBlock currentMod realEff then
+                    codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive true realEff
+                  else
+                    evalEffectCode (boxToWithAlive Any curBound curAlive realEff)
+            in "__fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any effCode <> ";"
+          ArrayMonadMaybe -> case stripCodegenWrappers stepExpr of
+            NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Just") [ Tuple _ v ]) ->
+              "__fm_acc = " <> boxToWithAlive accTy curBound curAlive v <> ";"
+            NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Nothing") []) ->
+              "break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing);"
+            NeutralExpr (Branch bs def) ->
+              let bsArr = NonEmptyArray.toArray bs
+                  parts = Array.mapWithIndex (\i (Pair c b) ->
+                    let rest = Array.drop (i + 1) bsArr
+                        vRest = Array.foldl (\acc (Pair rc rb) -> Set.union acc (Set.union (freeVariables rc) (freeVariables rb))) (freeVariables def) rest
+                        cCode = boxToWithAlive Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
+                    in "if " <> cCode <> " { " <> genStep curBound curAlive b <> " }"
+                  ) bsArr
+              in String.joinWith " else " parts <> " else { " <> genStep curBound curAlive def <> " }"
+            NeutralExpr (Let mbId lvl v b) ->
+              let nm = case mbId of
+                    Just (Ident n) -> sanitizeIdent n
+                    Nothing -> "lvl_" <> show (unwrap lvl)
+                  bVars = freeVariables b
+                  vCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound (Set.union curAlive bVars) false v
+                  vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+                  dead = if Set.member nm bVars then "" else "drop(" <> nm <> "); "
+              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genStep (Map.insert nm vTy curBound) curAlive b <> " }"
+            NeutralExpr (Fail _) -> "unimplemented!()"
+            _ ->
+              let mCode = boxToWithAlive maybeAdt curBound curAlive stepExpr
+              in "{ let __fm: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; match __fm.as_ref() { " <> maybePrefix <> "Maybe::Just(__fv) => __fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any "__fv.clone()" <> ", " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing), } }"
+          ArrayMonadEither -> case stripCodegenWrappers stepExpr of
+            NeutralExpr (CtorSaturated _ _ (ProperName "Either") (Ident "Right") [ Tuple _ v ]) ->
+              "__fm_acc = " <> boxToWithAlive accTy curBound curAlive v <> ";"
+            NeutralExpr (CtorSaturated _ _ (ProperName "Either") (Ident "Left") [ Tuple _ e ]) ->
+              "break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Left(" <> boxToWithAlive Any curBound curAlive e <> "));"
+            NeutralExpr (Branch bs def) ->
+              let bsArr = NonEmptyArray.toArray bs
+                  parts = Array.mapWithIndex (\i (Pair c b) ->
+                    let rest = Array.drop (i + 1) bsArr
+                        vRest = Array.foldl (\acc (Pair rc rb) -> Set.union acc (Set.union (freeVariables rc) (freeVariables rb))) (freeVariables def) rest
+                        cCode = boxToWithAlive Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
+                    in "if " <> cCode <> " { " <> genStep curBound curAlive b <> " }"
+                  ) bsArr
+              in String.joinWith " else " parts <> " else { " <> genStep curBound curAlive def <> " }"
+            NeutralExpr (Let mbId lvl v b) ->
+              let nm = case mbId of
+                    Just (Ident n) -> sanitizeIdent n
+                    Nothing -> "lvl_" <> show (unwrap lvl)
+                  bVars = freeVariables b
+                  vCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound (Set.union curAlive bVars) false v
+                  vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+                  dead = if Set.member nm bVars then "" else "drop(" <> nm <> "); "
+              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genStep (Map.insert nm vTy curBound) curAlive b <> " }"
+            NeutralExpr (Fail _) -> "unimplemented!()"
+            _ ->
+              let eCode = boxToWithAlive eitherAdt curBound curAlive stepExpr
+              in "{ let __fe: std::rc::Rc<" <> eitherPrefix <> "Either> = " <> eCode <> "; match __fe.as_ref() { " <> eitherPrefix <> "Either::Right(__fv) => __fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any "__fv.clone()" <> ", " <> eitherPrefix <> "Either::Left(__fl) => break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Left(__fl.clone())), } }"
+        boxedAcc = boxUnbox renames valueEnums globalClassFields currentMod Any accTy "__fm_acc"
+        wrapResult bodyStmt = case kind of
+          ArrayMonadMaybe ->
+            boxUnbox renames valueEnums globalClassFields currentMod appTy maybeAdt
+              (label <> ": {\n" <> bodyStmt <> "\n    std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> boxedAcc <> "))\n}")
+          ArrayMonadEither ->
+            boxUnbox renames valueEnums globalClassFields currentMod appTy eitherAdt
+              (label <> ": {\n" <> bodyStmt <> "\n    std::rc::Rc::new(" <> eitherPrefix <> "Either::Right(" <> boxedAcc <> "))\n}")
+          ArrayMonadEffect ->
+            "{\n" <> bodyStmt <> "\n    " <> boxedAcc <> "\n}"
+      in case extractFoldStep2 fExpr of
+        Just (Tuple params body) ->
+          let accParam = fromMaybe "_" (Array.index params 0)
+              elParam = fromMaybe "_" (Array.index params 1)
+              elTy = fromMaybe Any (Array.index fnArgTys 1)
+              loopBound0 = if accParam /= "_" then Map.insert accParam accTy bound else bound
+              loopBound = if elParam /= "_" then Map.insert elParam elTy loopBound0 else loopBound0
+              outerFree = Set.delete elParam (Set.delete accParam (freeVariables body))
+              loopAlive = Set.delete elParam (Set.delete accParam (Set.union alive outerFree))
+              bindAcc = if accParam /= "_" then "        let mut " <> accParam <> ": " <> accTyStr <> " = __fm_acc;\n" else "        drop(__fm_acc);\n"
+              bindEl = if elParam /= "_" then "        let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fm_el" <> ";\n" else ""
+              stepCode = genStep loopBound loopAlive body
+              loopStmt =
+                "    let mut __fm_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <>
+                "    let __fm_arr = " <> arrCode <> ";\n" <>
+                "    for __fm_el in __fm_arr.array_iter() {\n" <>
+                bindAcc <> bindEl <> "        " <> stepCode <> "\n    }"
+          in wrapResult loopStmt
+        Nothing ->
+          let fnCode = boxTo (Func [ Any, Any ] Any) bound fExpr
+              callExpr = "(__fm_fn)(" <> boxedAcc <> ", __fm_el)"
+              stepStmt = case kind of
+                ArrayMonadMaybe ->
+                  "{ let __fm = (" <> callExpr <> ").unwrap_class_shared::<" <> maybePrefix <> "Maybe>(); match __fm.as_ref() { " <> maybePrefix <> "Maybe::Just(__fv) => __fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any "__fv.clone()" <> ", " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing), } }"
+                ArrayMonadEither ->
+                  "{ let __fe = (" <> callExpr <> ").unwrap_class_shared::<" <> eitherPrefix <> "Either>(); match __fe.as_ref() { " <> eitherPrefix <> "Either::Right(__fv) => __fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any "__fv.clone()" <> ", " <> eitherPrefix <> "Either::Left(__fl) => break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Left(__fl.clone())), } }"
+                ArrayMonadEffect ->
+                  "__fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any (evalEffectCode callExpr) <> ";"
+              loopStmt =
+                "    let mut __fm_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <>
+                "    let __fm_arr = " <> arrCode <> ";\n" <>
+                "    let __fm_fn = " <> fnCode <> ";\n" <>
+                "    for __fm_el in __fm_arr.array_iter() {\n        " <> stepStmt <> "\n    }"
+          in wrapResult loopStmt
+
+    FoldWithIndexArray { isRight, fn: fExpr, init, arr } ->
+      let
+        fnArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound fExpr)
+        accIdx = if isRight then 2 else 1
+        elIdx = if isRight then 1 else 2
+        accTy = fromMaybe Any (Array.index fnArgTys accIdx)
+        elTy = fromMaybe Any (Array.index fnArgTys elIdx)
+        accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+        initCode = boxToWithAlive accTy bound (Set.union alive (Set.union (freeVariables fExpr) (freeVariables arr))) init
+        arrCode = boxToWithAlive Any bound (Set.union alive (freeVariables fExpr)) arr
+      in case extractAbsParams 3 fExpr of
+        Just (Tuple params body) ->
+          let idxParam = fromMaybe "_" (Array.index params 0)
+              accParam = fromMaybe "_" (Array.index params accIdx)
+              elParam = fromMaybe "_" (Array.index params elIdx)
+              b0 = if idxParam /= "_" then Map.insert idxParam Int bound else bound
+              b1 = if accParam /= "_" then Map.insert accParam accTy b0 else b0
+              loopBound = if elParam /= "_" then Map.insert elParam elTy b1 else b1
+              outerFree = Set.delete elParam (Set.delete accParam (Set.delete idxParam (freeVariables body)))
+              loopAlive = Set.delete elParam (Set.delete accParam (Set.delete idxParam (Set.union alive outerFree)))
+              bindIdx = if idxParam /= "_" then "            let mut " <> idxParam <> ": i64 = __fl_i as i64;\n" else ""
+              bindAcc = if accParam /= "_" then "            let mut " <> accParam <> ": " <> accTyStr <> " = __fl_acc;\n" else "            drop(__fl_acc);\n"
+              stepBody = boxToWithAlive accTy loopBound loopAlive body
+              boxedBindEl = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n" else ""
+              intBindEl = if elParam /= "_" then "            let mut " <> elParam <> ": i64 = __fl_el;\n" else ""
+              boxedIter =
+                if isRight then
+                  "        let __fl_len = __fl_arr.array_len();\n" <>
+                  "        for __fl_i in (0..__fl_len).rev() {\n" <>
+                  "            let __fl_el = __fl_arr.array_get(__fl_i);\n" <>
+                  bindIdx <> bindAcc <> boxedBindEl <>
+                  "            __fl_acc = " <> stepBody <> ";\n        }"
+                else
+                  "        for (__fl_i, __fl_el) in __fl_arr.array_iter().enumerate() {\n" <>
+                  bindIdx <> bindAcc <> boxedBindEl <>
+                  "            __fl_acc = " <> stepBody <> ";\n        }"
+              intIter =
+                if isRight then
+                  "        for (__fl_i, &__fl_el) in __fl_ints.iter().enumerate().rev() {\n" <>
+                  bindIdx <> bindAcc <> intBindEl <>
+                  "            __fl_acc = " <> stepBody <> ";\n        }"
+                else
+                  "        for (__fl_i, &__fl_el) in __fl_ints.iter().enumerate() {\n" <>
+                  bindIdx <> bindAcc <> intBindEl <>
+                  "            __fl_acc = " <> stepBody <> ";\n        }"
+              loopCode =
+                if unwrapType elTy == Int then
+                  "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <>
+                  "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
+                  "        purust_core::IntItems::Ints(__fl_ints) => {\n" <> intIter <> "\n        }\n" <>
+                  "        _ => {\n" <> boxedIter <> "\n        }\n    }\n    __fl_acc\n}"
+                else
+                  "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <>
+                  boxedIter <> "\n    __fl_acc\n}"
+          in boxUnbox renames valueEnums globalClassFields currentMod appTy accTy loopCode
+        Nothing ->
+          let fnCode = boxTo (Func [ Any, Any, Any ] Any) bound fExpr
+              callCode =
+                if isRight then "(__fl_fn)(crate::mk_int(__fl_i as i64), __fl_el, __fl_acc)"
+                else "(__fl_fn)(crate::mk_int(__fl_i as i64), __fl_acc, __fl_el)"
+              initAny = boxToWithAlive Any bound (Set.union alive (Set.union (freeVariables fExpr) (freeVariables arr))) init
+              loopCode =
+                if isRight then
+                  "{\n    let mut __fl_acc: crate::UnknownType = " <> initAny <> ";\n    let __fl_arr = " <> arrCode <> ";\n    let __fl_fn = " <> fnCode <> ";\n    let __fl_len = __fl_arr.array_len();\n    for __fl_i in (0..__fl_len).rev() {\n        let __fl_el = __fl_arr.array_get(__fl_i);\n        __fl_acc = " <> callCode <> ";\n    }\n    __fl_acc\n}"
+                else
+                  "{\n    let mut __fl_acc: crate::UnknownType = " <> initAny <> ";\n    let __fl_arr = " <> arrCode <> ";\n    let __fl_fn = " <> fnCode <> ";\n    for (__fl_i, __fl_el) in __fl_arr.array_iter().enumerate() {\n        __fl_acc = " <> callCode <> ";\n    }\n    __fl_acc\n}"
+          in boxUnbox renames valueEnums globalClassFields currentMod appTy Any loopCode
+
+    FoldWithIndexArrayPartial { isRight, fn: fExpr, init } ->
+      let
+        fnArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound fExpr)
+        accIdx = if isRight then 2 else 1
+        accTy = fromMaybe Any (Array.index fnArgTys accIdx)
+        accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+        arrLocal = NeutralExpr (Local (Just (Ident "__purust_pf_arr")) (Level (-1)))
+        freeSet = Set.union (freeVariables fExpr) (freeVariables init)
+        capVars = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable freeSet)
+        innerBound = Map.insert "__purust_pf_arr" Any bound
+        innerAlive = Set.fromFoldable capVars
+        innerCode = emitArrayIntrinsic renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields innerBound innerAlive accTy
+          (FoldWithIndexArray { isRight, fn: fExpr, init, arr: arrLocal })
+        fnCode =
+          if Array.null capVars then
+            "purust_core::Func1::Static(|mut __purust_pf_arr: crate::UnknownType| -> " <> accTyStr <> " {\n    " <> innerCode <> "\n} as fn(crate::UnknownType) -> " <> accTyStr <> ")"
+          else
+            let toCloneOutside = Array.filter (\v -> Set.member v alive) capVars
+                outClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") toCloneOutside)
+                inClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") capVars)
+            in "{\n" <> outClones <> "    purust_core::Func1::Shared(std::rc::Rc::new(move |mut __purust_pf_arr: crate::UnknownType| -> " <> accTyStr <> " {\n" <> inClones <> "    " <> innerCode <> "\n}))\n}"
+      in boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ Any ] accTy) fnCode
+
+    FoldArray { isRight, fn: fExpr, init, arr } ->
+      let
+        fnArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound fExpr)
+        accIdx = if isRight then 1 else 0
+        elIdx = if isRight then 0 else 1
+        accTy = fromMaybe Any (Array.index fnArgTys accIdx)
+        elTy = fromMaybe Any (Array.index fnArgTys elIdx)
+        accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+        initCode = boxToWithAlive accTy bound (Set.union alive (Set.union (freeVariables fExpr) (freeVariables arr))) init
+        arrCode = boxToWithAlive Any bound (Set.union alive (freeVariables fExpr)) arr
+      in case extractFoldStep2 fExpr of
+        Just (Tuple params body) ->
+          let accParam = fromMaybe "_" (Array.index params accIdx)
+              elParam = fromMaybe "_" (Array.index params elIdx)
+              b0 = if accParam /= "_" then Map.insert accParam accTy bound else bound
+              loopBound = if elParam /= "_" then Map.insert elParam elTy b0 else b0
+              outerFree = Set.delete elParam (Set.delete accParam (freeVariables body))
+              loopAlive = Set.delete elParam (Set.delete accParam (Set.union alive outerFree))
+              bindAcc = if accParam /= "_" then "            let mut " <> accParam <> ": " <> accTyStr <> " = __fl_acc;\n" else "            drop(__fl_acc);\n"
+              stepBody = boxToWithAlive accTy loopBound loopAlive body
+              boxedBindEl = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n" else ""
+              intBindEl = if elParam /= "_" then "            let mut " <> elParam <> ": i64 = __fl_el;\n" else ""
+              boxedIter =
+                if isRight then
+                  "        let __fl_len = __fl_arr.array_len();\n" <>
+                  "        for __fl_i in (0..__fl_len).rev() {\n" <>
+                  "            let __fl_el = __fl_arr.array_get(__fl_i);\n" <>
+                  bindAcc <> boxedBindEl <>
+                  "            __fl_acc = " <> stepBody <> ";\n        }"
+                else
+                  "        for __fl_el in __fl_arr.array_iter() {\n" <>
+                  bindAcc <> boxedBindEl <>
+                  "            __fl_acc = " <> stepBody <> ";\n        }"
+              intIter =
+                if isRight then
+                  "        for &__fl_el in __fl_ints.iter().rev() {\n" <>
+                  bindAcc <> intBindEl <>
+                  "            __fl_acc = " <> stepBody <> ";\n        }"
+                else
+                  "        for &__fl_el in __fl_ints.iter() {\n" <>
+                  bindAcc <> intBindEl <>
+                  "            __fl_acc = " <> stepBody <> ";\n        }"
+              loopCode =
+                if unwrapType elTy == Int then
+                  "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <>
+                  "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
+                  "        purust_core::IntItems::Ints(__fl_ints) => {\n" <> intIter <> "\n        }\n" <>
+                  "        _ => {\n" <> boxedIter <> "\n        }\n    }\n    __fl_acc\n}"
+                else
+                  "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <>
+                  boxedIter <> "\n    __fl_acc\n}"
+          in boxUnbox renames valueEnums globalClassFields currentMod appTy accTy loopCode
+        Nothing -> "unimplemented!()"
+
+    SortArray { isST, ordKind, cmp, ordDict, arr } ->
+      let
+        arrStPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
+        orderingPrefix = if currentMod == "Data_Ordering" then "crate::" else "Purs_Data_Ordering::"
+        orderingAdt = ADT "Ordering" [ "Data", "Ordering", "Ordering" ] []
+        ordAdt = ADT "Ord" [ "Data", "Ord", "Ord" ] []
+        numCmpExpr a b =
+          "{ let __a = " <> a <> "; let __b = " <> b <> "; if __a < __b { std::cmp::Ordering::Less } else if __a > __b { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal } }"
+        ordMatchExpr ordCode =
+          "match " <> ordCode <> " { " <> orderingPrefix <> "Ordering::LT => std::cmp::Ordering::Less, " <> orderingPrefix <> "Ordering::EQ => std::cmp::Ordering::Equal, " <> orderingPrefix <> "Ordering::GT => std::cmp::Ordering::Greater }"
+        emitResult code = boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
+      in case ordKind of
+        Just SortIntAsc ->
+          let arrCode = boxToWithAlive Any bound alive arr
+          in if isST then
+            emitResult (arrStPrefix <> "Data_Array_ST_sort_by_inline(|__sa_l, __sa_r| __sa_l.unwrap_int().cmp(&__sa_r.unwrap_int()), " <> arrCode <> ")")
+          else
+            emitResult ("{\n    let __sa_xs = " <> arrCode <> ";\n    match purust_core::IntItems::from(&__sa_xs) {\n        purust_core::IntItems::Ints(__sa_ints) => {\n            let mut __sa_out = __sa_ints.as_ref().clone();\n            __sa_out.sort_unstable();\n            crate::mk_int_array(__sa_out)\n        }\n        _ => {\n            let mut __sa_out = __sa_xs.unwrap_array().as_ref().clone();\n            __sa_out.sort_by(|__sa_l, __sa_r| __sa_l.unwrap_int().cmp(&__sa_r.unwrap_int()));\n            crate::mk_array(__sa_out)\n        }\n    }\n}")
+        Just SortIntDesc ->
+          let arrCode = boxToWithAlive Any bound alive arr
+          in if isST then
+            emitResult (arrStPrefix <> "Data_Array_ST_sort_by_inline(|__sa_l, __sa_r| __sa_r.unwrap_int().cmp(&__sa_l.unwrap_int()), " <> arrCode <> ")")
+          else
+            emitResult ("{\n    let __sa_xs = " <> arrCode <> ";\n    match purust_core::IntItems::from(&__sa_xs) {\n        purust_core::IntItems::Ints(__sa_ints) => {\n            let mut __sa_out = __sa_ints.as_ref().clone();\n            __sa_out.sort_unstable_by(|__sa_l, __sa_r| __sa_r.cmp(__sa_l));\n            crate::mk_int_array(__sa_out)\n        }\n        _ => {\n            let mut __sa_out = __sa_xs.unwrap_array().as_ref().clone();\n            __sa_out.sort_by(|__sa_l, __sa_r| __sa_r.unwrap_int().cmp(&__sa_l.unwrap_int()));\n            crate::mk_array(__sa_out)\n        }\n    }\n}")
+        Just SortStrAsc ->
+          let arrCode = boxToWithAlive Any bound alive arr
+          in if isST then
+            emitResult (arrStPrefix <> "Data_Array_ST_sort_by_inline(|__sa_l, __sa_r| __sa_l.unwrap_string_ref().cmp(__sa_r.unwrap_string_ref()), " <> arrCode <> ")")
+          else
+            emitResult ("{\n    let mut __sa_out = (" <> arrCode <> ").unwrap_array().as_ref().clone();\n    __sa_out.sort_by(|__sa_l, __sa_r| __sa_l.unwrap_string_ref().cmp(__sa_r.unwrap_string_ref()));\n    crate::mk_array(__sa_out)\n}")
+        Just SortNumAsc ->
+          let arrCode = boxToWithAlive Any bound alive arr
+              cmpBody = numCmpExpr "__sa_l.unwrap_number()" "__sa_r.unwrap_number()"
+          in if isST then
+            emitResult (arrStPrefix <> "Data_Array_ST_sort_by_inline(|__sa_l, __sa_r| " <> cmpBody <> ", " <> arrCode <> ")")
+          else
+            emitResult ("{\n    let mut __sa_out = (" <> arrCode <> ").unwrap_array().as_ref().clone();\n    __sa_out.sort_by(|__sa_l, __sa_r| " <> cmpBody <> ");\n    crate::mk_array(__sa_out)\n}")
+        Nothing ->
+          case cmp of
+            Just cmpExpr -> case extractAbsParams 2 cmpExpr of
+              Just (Tuple params body) ->
+                let p0 = fromMaybe "_" (Array.index params 0)
+                    p1 = fromMaybe "_" (Array.index params 1)
+                    fnArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound cmpExpr)
+                    p0Ty = fromMaybe Any (Array.index fnArgTys 0)
+                    p1Ty = fromMaybe Any (Array.index fnArgTys 1)
+                    b0 = if p0 /= "_" then Map.insert p0 p0Ty bound else bound
+                    cmpBound = if p1 /= "_" then Map.insert p1 p1Ty b0 else b0
+                    outerFree = Set.delete p1 (Set.delete p0 (freeVariables body))
+                    cmpAlive = Set.union alive outerFree
+                    arrCode = boxToWithAlive Any bound (Set.union alive outerFree) arr
+                    bindP0 = if p0 /= "_" then "let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod p0Ty Any (if unwrapType p0Ty == Any then "__sa_l.clone()" else "__sa_l") <> "; " else ""
+                    bindP1 = if p1 /= "_" then "let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod p1Ty Any (if unwrapType p1Ty == Any then "__sa_r.clone()" else "__sa_r") <> "; " else ""
+                    bodyCode = boxToWithAlive orderingAdt cmpBound cmpAlive body
+                    cmpClosure = "|__sa_l, __sa_r| { " <> bindP0 <> bindP1 <> ordMatchExpr bodyCode <> " }"
+                in if isST then
+                  emitResult (arrStPrefix <> "Data_Array_ST_sort_by_inline(" <> cmpClosure <> ", " <> arrCode <> ")")
+                else
+                  emitResult ("{\n    let mut __sa_out = (" <> arrCode <> ").unwrap_array().as_ref().clone();\n    __sa_out.sort_by(" <> cmpClosure <> ");\n    crate::mk_array(__sa_out)\n}")
+              Nothing ->
+                let cmpCode = boxToWithAlive (Func [ Any, Any ] orderingAdt) bound (Set.union alive (freeVariables arr)) cmpExpr
+                    arrCode = boxToWithAlive Any bound alive arr
+                    cmpClosure = "|__sa_l, __sa_r| " <> ordMatchExpr "__sa_cmp(__sa_l.clone(), __sa_r.clone())"
+                in if isST then
+                  emitResult ("{\n    let __sa_cmp = " <> cmpCode <> ";\n    " <> arrStPrefix <> "Data_Array_ST_sort_by_inline(" <> cmpClosure <> ", " <> arrCode <> ")\n}")
+                else
+                  emitResult ("{\n    let __sa_cmp = " <> cmpCode <> ";\n    let mut __sa_out = (" <> arrCode <> ").unwrap_array().as_ref().clone();\n    __sa_out.sort_by(" <> cmpClosure <> ");\n    crate::mk_array(__sa_out)\n}")
+            Nothing ->
+              let dictExpr = fromMaybe arr ordDict
+                  dictCode = boxToWithAlive ordAdt bound (Set.union alive (freeVariables arr)) dictExpr
+                  arrCode = boxToWithAlive Any bound alive arr
+                  cmpClosure = "|__sa_l, __sa_r| " <> ordMatchExpr "__sa_cmp(__sa_l.clone(), __sa_r.clone())"
+              in if isST then
+                emitResult ("{\n    let __sa_cmp = (" <> dictCode <> ").compare.clone();\n    " <> arrStPrefix <> "Data_Array_ST_sort_by_inline(" <> cmpClosure <> ", " <> arrCode <> ")\n}")
+              else
+                emitResult ("{\n    let __sa_cmp = (" <> dictCode <> ").compare.clone();\n    let mut __sa_out = (" <> arrCode <> ").unwrap_array().as_ref().clone();\n    __sa_out.sort_by(" <> cmpClosure <> ");\n    crate::mk_array(__sa_out)\n}")
+
+    SortWithArray { isST, ordKind, ordDict, keyFn, arr } ->
+      let
+        arrStPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
+        orderingPrefix = if currentMod == "Data_Ordering" then "crate::" else "Purs_Data_Ordering::"
+        ordAdt = ADT "Ord" [ "Data", "Ord", "Ord" ] []
+        keyTy = case ordKind of
+          Just SortIntAsc -> Int
+          Just SortIntDesc -> Int
+          Just SortStrAsc -> String
+          Just SortNumAsc -> Number
+          Nothing -> Any
+        keyTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true keyTy
+        ordFree = if isNothing ordKind then freeVariables ordDict else Set.empty
+        keyFree = freeVariables keyFn
+        arrCode = boxToWithAlive Any bound (Set.union alive (Set.union keyFree ordFree)) arr
+        dictBind = case ordKind of
+          Just _ -> ""
+          Nothing -> "    let __sw_cmp = (" <> boxToWithAlive ordAdt bound (Set.union alive keyFree) ordDict <> ").compare.clone();\n"
+        Tuple fnBind keyExpr = case extractAbsParams 1 keyFn of
+          Just (Tuple params body) ->
+            let p0 = fromMaybe "_" (Array.index params 0)
+                elTy = fromMaybe Any (Array.index (extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound keyFn)) 0)
+                loopBound = if p0 /= "_" then Map.insert p0 elTy bound else bound
+                outerFree = Set.delete p0 (freeVariables body)
+                loopAlive = Set.delete p0 (Set.union alive outerFree)
+                bindP0 = if p0 /= "_" then "let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any (if unwrapType elTy == Any then "__sw_el.clone()" else "__sw_el") <> "; " else ""
+                bodyCode = boxToWithAlive keyTy loopBound loopAlive body
+            in Tuple "" ("{ " <> bindP0 <> bodyCode <> " }")
+          Nothing ->
+            let fnCode = boxToWithAlive (Func [ Any ] keyTy) bound alive keyFn
+            in Tuple ("    let __sw_fn = " <> fnCode <> ";\n") "(__sw_fn)(__sw_el.clone())"
+        emitResult code = boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
+      in if isST then
+        let cmpClosure = case ordKind of
+              Just SortIntAsc -> "|__a: &i64, __b: &i64| __a.cmp(__b)"
+              Just SortIntDesc -> "|__a: &i64, __b: &i64| __b.cmp(__a)"
+              Just SortStrAsc -> "|__a: &String, __b: &String| __a.cmp(__b)"
+              Just SortNumAsc -> "|__a: &f64, __b: &f64| if __a < __b { std::cmp::Ordering::Less } else if __a > __b { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }"
+              Nothing -> "|__a: &crate::UnknownType, __b: &crate::UnknownType| match __sw_cmp(__a.clone(), __b.clone()) { " <> orderingPrefix <> "Ordering::LT => std::cmp::Ordering::Less, " <> orderingPrefix <> "Ordering::EQ => std::cmp::Ordering::Equal, " <> orderingPrefix <> "Ordering::GT => std::cmp::Ordering::Greater }"
+        in emitResult ("{\n    let __sw_st = " <> arrCode <> ";\n" <> dictBind <> fnBind <> "    " <> arrStPrefix <> "Data_Array_ST_sort_with_inline(|__sw_el| " <> keyExpr <> ", " <> cmpClosure <> ", __sw_st)\n}")
+      else
+        let sortStmt = case ordKind of
+              Just SortIntAsc -> "    __sw_pairs.sort_unstable();\n"
+              Just SortIntDesc -> "    __sw_pairs.sort_unstable_by(|__a, __b| __b.0.cmp(&__a.0).then_with(|| __a.1.cmp(&__b.1)));\n"
+              Just SortStrAsc -> "    __sw_pairs.sort_unstable();\n"
+              Just SortNumAsc -> "    __sw_pairs.sort_unstable_by(|__a, __b| (if __a.0 < __b.0 { std::cmp::Ordering::Less } else if __a.0 > __b.0 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }).then_with(|| __a.1.cmp(&__b.1)));\n"
+              Nothing -> "    __sw_pairs.sort_unstable_by(|__a, __b| match __sw_cmp(__a.0.clone(), __b.0.clone()) { " <> orderingPrefix <> "Ordering::LT => std::cmp::Ordering::Less, " <> orderingPrefix <> "Ordering::EQ => __a.1.cmp(&__b.1), " <> orderingPrefix <> "Ordering::GT => std::cmp::Ordering::Greater });\n"
+        in emitResult ("{\n    let __sw_arr = (" <> arrCode <> ").unwrap_array();\n" <> dictBind <> fnBind <> "    let __sw_len = __sw_arr.len();\n    let mut __sw_pairs: Vec<(" <> keyTyStr <> ", usize)> = Vec::with_capacity(__sw_len);\n    for (__sw_i, __sw_el) in __sw_arr.iter().enumerate() {\n        __sw_pairs.push((" <> keyExpr <> ", __sw_i));\n    }\n" <> sortStmt <> "    let mut __sw_out = Vec::with_capacity(__sw_len);\n    for (_, __sw_i) in __sw_pairs {\n        __sw_out.push(__sw_arr[__sw_i].clone());\n    }\n    crate::mk_array(__sw_out)\n}")
+
+data PureTailRecKind = TailRecEither | TailRecMaybe
+
+tailRecPureCall :: String -> NeutralExpr -> Array NeutralExpr -> Maybe { kind :: PureTailRecKind, callback :: NeutralExpr, seed :: NeutralExpr }
+tailRecPureCall currentMod fn args =
+  let kindOf dict = case directCallName currentMod dict of
+        Just "Control_Monad_Rec_Class_monadRecEither" -> Just TailRecEither
+        Just "Control_Monad_Rec_Class_monadRecMaybe" -> Just TailRecMaybe
+        _ -> Nothing
+  in case stripCodegenWrappers fn, args of
+    NeutralExpr (Accessor dict (GetProp "tailRecM")), [ callback, seed ]
+      | Just kind <- kindOf dict -> Just { kind, callback, seed }
+    _, [ dict, callback, seed ]
+      | directCallName currentMod fn == Just "Control_Monad_Rec_Class_tailRecM"
+      , Just kind <- kindOf dict -> Just { kind, callback, seed }
+    _, _ -> Nothing
+
+emitTailRecPure ::
+  Map.Map String String ->
+  ValueEnums ->
+  String ->
+  Set.Set String ->
+  ReuseContext ->
+  Map.Map String ExprType ->
+  Map.Map String (Array (Tuple String ExprType)) ->
+  Map.Map String ExprType ->
+  Set.Set String ->
+  ExprType ->
+  { kind :: PureTailRecKind, callback :: NeutralExpr, seed :: NeutralExpr } ->
+  String
+emitTailRecPure renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive appTy { kind, callback, seed } =
+  let
+    stepPrefix = if currentMod == "Control_Monad_Rec_Class" then "crate::" else "Purs_Control_Monad_Rec_Class::"
+    eitherPrefix = if currentMod == "Data_Either" then "crate::" else "Purs_Data_Either::"
+    maybePrefix = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
+    eitherAdt = ADT "Either" [ "Data", "Either", "Either" ] []
+    maybeAdt = ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
+  in case extractTailRecCallback currentMod aritiesMap globalClassFields bound callback of
+    Nothing -> "unimplemented!()"
+    Just { trParamName, paramTy, stepBody } ->
+      let
+        label = "'__purust_trp_" <> trParamName
+        paramTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true paramTy
+        outerFree = Set.delete trParamName (freeVariables stepBody)
+        seedAlive = Set.union alive outerFree
+        seedRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound seedAlive false seed
+        seedCode = boxUnbox renames valueEnums globalClassFields currentMod paramTy (inferTypeExpr currentMod aritiesMap globalClassFields bound seed) seedRaw
+        loopBound = Map.insert trParamName paramTy bound
+        loopAlive = Set.delete trParamName (Set.union alive outerFree)
+
+        matchStepForDone stepValCode wrapDone =
+          "{ let __tr_step = (" <> stepValCode <> ").unwrap_class_shared::<" <> stepPrefix <> "Step>(); match __tr_step.as_ref() { " <>
+          stepPrefix <> "Step::Loop(__tr_next) => { " <> trParamName <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod paramTy Any "__tr_next.clone()" <> "; continue " <> label <> "; } " <>
+          stepPrefix <> "Step::Done(__tr_done) => break " <> label <> " " <> wrapDone "__tr_done.clone()" <> ", } }"
+
+        genPureStep curBound curAlive e = case stripCodegenWrappers e of
+          NeutralExpr (Branch branches def) ->
+            let bsArr = NonEmptyArray.toArray branches
+                parts = Array.mapWithIndex (\i (Pair cond armBody) ->
+                  let rest = Array.drop (i + 1) bsArr
+                      varsRest = Array.foldl (\acc (Pair c b) -> Set.union acc (Set.union (freeVariables c) (freeVariables b))) (freeVariables def) rest
+                      condRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound (Set.union curAlive (Set.union (freeVariables armBody) varsRest)) false cond
+                      condCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields curBound cond) condRaw
+                  in "if " <> condCode <> " {\n        " <> genPureStep curBound curAlive armBody <> "\n    }"
+                ) bsArr
+            in String.joinWith " else " parts <> " else {\n        " <> genPureStep curBound curAlive def <> "\n    }"
+          NeutralExpr (Let mbId lvl val body)
+            | fromMaybe ("lvl_" <> show (unwrap lvl)) (map (\(Ident n) -> sanitizeIdent n) mbId) /= trParamName ->
+                let bName = case mbId of
+                      Just (Ident n) -> sanitizeIdent n
+                      Nothing -> "lvl_" <> show (unwrap lvl)
+                    bodyVars = freeVariables body
+                    valCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound (Set.union curAlive bodyVars) false val
+                    valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
+                    deadCode = if Set.member bName bodyVars then "" else "    drop(" <> bName <> ");\n"
+                in "{\n    let mut " <> bName <> " = " <> valCode <> ";\n" <> deadCode <> "    " <> genPureStep (Map.insert bName valTy curBound) curAlive body <> "\n}"
+          NeutralExpr (Fail _) -> "unimplemented!()"
+          inner -> case kind, inner of
+            TailRecEither, NeutralExpr (CtorSaturated _ _ (ProperName "Either") (Ident "Left") [ Tuple _ errExpr ]) ->
+              let errRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false errExpr
+                  errCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound errExpr) errRaw
+              in "break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Left(" <> errCode <> "));"
+            TailRecEither, NeutralExpr (CtorSaturated _ _ (ProperName "Either") (Ident "Right") [ Tuple _ stepVal ]) ->
+              case stripCodegenWrappers stepVal of
+                NeutralExpr (CtorSaturated _ _ _ (Ident "Loop") [ Tuple _ nextExpr ]) ->
+                  let nextRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false nextExpr
+                      nextCode = boxUnbox renames valueEnums globalClassFields currentMod paramTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound nextExpr) nextRaw
+                  in "{ " <> trParamName <> " = " <> nextCode <> "; continue " <> label <> "; }"
+                NeutralExpr (CtorSaturated _ _ _ (Ident "Done") [ Tuple _ doneExpr ]) ->
+                  let doneRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false doneExpr
+                      doneCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound doneExpr) doneRaw
+                  in "break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Right(" <> doneCode <> "));"
+                _ ->
+                  let svRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false stepVal
+                      svCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound stepVal) svRaw
+                  in matchStepForDone svCode (\d -> "std::rc::Rc::new(" <> eitherPrefix <> "Either::Right(" <> d <> "))")
+            TailRecMaybe, NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Nothing") []) ->
+              "break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing);"
+            TailRecMaybe, NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Just") [ Tuple _ stepVal ]) ->
+              case stripCodegenWrappers stepVal of
+                NeutralExpr (CtorSaturated _ _ _ (Ident "Loop") [ Tuple _ nextExpr ]) ->
+                  let nextRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false nextExpr
+                      nextCode = boxUnbox renames valueEnums globalClassFields currentMod paramTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound nextExpr) nextRaw
+                  in "{ " <> trParamName <> " = " <> nextCode <> "; continue " <> label <> "; }"
+                NeutralExpr (CtorSaturated _ _ _ (Ident "Done") [ Tuple _ doneExpr ]) ->
+                  let doneRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false doneExpr
+                      doneCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound doneExpr) doneRaw
+                  in "break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> doneCode <> "));"
+                _ ->
+                  let svRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false stepVal
+                      svCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound stepVal) svRaw
+                  in matchStepForDone svCode (\d -> "std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> d <> "))")
+            TailRecEither, _ ->
+              let eRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false inner
+                  eCode = boxUnbox renames valueEnums globalClassFields currentMod eitherAdt (inferTypeExpr currentMod aritiesMap globalClassFields curBound inner) eRaw
+              in "{ let __tr_e: std::rc::Rc<" <> eitherPrefix <> "Either> = " <> eCode <> "; match __tr_e.as_ref() { " <> eitherPrefix <> "Either::Left(__tr_l) => break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Left(__tr_l.clone())), " <> eitherPrefix <> "Either::Right(__tr_r) => " <> matchStepForDone "__tr_r.clone()" (\d -> "std::rc::Rc::new(" <> eitherPrefix <> "Either::Right(" <> d <> "))") <> " } }"
+            TailRecMaybe, _ ->
+              let mRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false inner
+                  mCode = boxUnbox renames valueEnums globalClassFields currentMod maybeAdt (inferTypeExpr currentMod aritiesMap globalClassFields curBound inner) mRaw
+              in "{ let __tr_m: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; match __tr_m.as_ref() { " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing), " <> maybePrefix <> "Maybe::Just(__tr_j) => " <> matchStepForDone "__tr_j.clone()" (\d -> "std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> d <> "))") <> " } }"
+
+        retAdt = case kind of
+          TailRecEither -> eitherAdt
+          TailRecMaybe -> maybeAdt
+        loopCode =
+          "{\n    let mut " <> trParamName <> ": " <> paramTyStr <> " = " <> seedCode <> ";\n    " <>
+          label <> ": loop {\n        " <> genPureStep loopBound loopAlive stepBody <> "\n    }\n}"
+      in boxUnbox renames valueEnums globalClassFields currentMod appTy retAdt loopCode
 
 evalEffectCode :: String -> String
 evalEffectCode raw =
@@ -3577,6 +5660,249 @@ evalEffectCode raw =
   "            _val_eval\n" <>
   "        }\n" <>
   "    }"
+
+localVarName :: NeutralExpr -> Maybe String
+localVarName expr = case stripCodegenWrappers expr of
+  NeutralExpr (Local (Just (Ident nm)) _) -> Just (sanitizeIdent nm)
+  NeutralExpr (Local Nothing lvl) -> Just ("lvl_" <> show (unwrap lvl))
+  _ -> Nothing
+
+isKnownMonadRec :: String -> NeutralExpr -> Boolean
+isKnownMonadRec currentMod expr = case directCallName currentMod expr of
+  Just "Control_Monad_Rec_Class_monadRecEffect" -> true
+  Just "Control_Monad_ST_Internal_monadRecST" -> true
+  _ -> false
+
+tailRecEffectCall :: String -> NeutralExpr -> Array NeutralExpr -> Maybe { callback :: NeutralExpr, seed :: NeutralExpr }
+tailRecEffectCall currentMod fn args = case stripCodegenWrappers fn, args of
+  NeutralExpr (Accessor dict (GetProp "tailRecM")), [ callback, seed ]
+    | isKnownMonadRec currentMod dict -> Just { callback, seed }
+  _, [ dict, callback, seed ]
+    | directCallName currentMod fn == Just "Control_Monad_Rec_Class_tailRecM"
+    , isKnownMonadRec currentMod dict -> Just { callback, seed }
+  _, _ -> Nothing
+
+extractTailRecCallback :: String -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String ExprType -> NeutralExpr -> Maybe { trParamName :: String, paramTy :: ExprType, stepBody :: NeutralExpr }
+extractTailRecCallback currentMod aritiesMap globalClassFields bound cbExpr =
+  case stripCodegenWrappers cbExpr of
+    NeutralExpr (Abs params stepBody)
+      | [ Tuple mbId lvl ] <- NonEmptyArray.toArray params ->
+          let trParamName = case mbId of
+                Just (Ident nm) -> sanitizeIdent nm
+                Nothing -> "lvl_" <> show (unwrap lvl)
+              cbTy = inferTypeExpr currentMod aritiesMap globalClassFields bound cbExpr
+              paramTy = case extractAllArgTypes cbTy of
+                arr | Just t <- Array.head arr -> t
+                _ -> Any
+          in if trParamName == "_" then Nothing else Just { trParamName, paramTy, stepBody }
+    _ -> Nothing
+
+emitTailRecEffect ::
+  Map.Map String String ->
+  ValueEnums ->
+  String ->
+  Set.Set String ->
+  ReuseContext ->
+  Map.Map String ExprType ->
+  Map.Map String (Array (Tuple String ExprType)) ->
+  Map.Map String ExprType ->
+  Set.Set String ->
+  Boolean ->
+  NeutralExpr ->
+  NeutralExpr ->
+  String
+emitTailRecEffect renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive inEffectBlock callback seed =
+  let
+    stepPrefix = if currentMod == "Control_Monad_Rec_Class" then "crate::" else "Purs_Control_Monad_Rec_Class::"
+    stripDefer :: NeutralExpr -> NeutralExpr
+    stripDefer e@(NeutralExpr syntax) = case syntax of
+      EffectDefer inner -> stripDefer inner
+      Typed _ inner -> stripDefer inner
+      Syn.TypeApp inner _ -> stripDefer inner
+      _ -> e
+    stripBindDefer :: NeutralExpr -> NeutralExpr
+    stripBindDefer e@(NeutralExpr effectSyntax) = case effectSyntax of
+      EffectDefer inner -> stripBindDefer inner
+      Abs _ inner -> stripBindDefer inner
+      UncurriedEffectAbs _ inner -> stripBindDefer inner
+      Let ident l v innerBody -> NeutralExpr (Let ident l v (stripBindDefer innerBody))
+      LetRec l bindings innerBody -> NeutralExpr (LetRec l bindings (stripBindDefer innerBody))
+      Typed ty inner -> NeutralExpr (Typed ty (stripBindDefer inner))
+      _ -> e
+  in case extractTailRecCallback currentMod aritiesMap globalClassFields bound callback of
+    Just { trParamName, paramTy, stepBody } ->
+      let
+        label = "'__purust_tr_" <> trParamName
+        paramTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true paramTy
+        outerFree = Set.delete trParamName (freeVariables stepBody)
+        seedAlive = Set.union alive outerFree
+        seedRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound seedAlive false seed
+        seedTy = inferTypeExpr currentMod aritiesMap globalClassFields bound seed
+        seedCode = boxUnbox renames valueEnums globalClassFields currentMod paramTy seedTy seedRaw
+        loopBound = Map.insert trParamName paramTy bound
+        loopAlive = Set.delete trParamName (Set.union alive outerFree)
+
+        matchStepExpr :: String -> String
+        matchStepExpr stepBoxed =
+          "{\n            let __tr_step = (" <> stepBoxed <> ").unwrap_class_shared::<" <> stepPrefix <> "Step>();\n" <>
+          "            match __tr_step.as_ref() {\n" <>
+          "                " <> stepPrefix <> "Step::Loop(__tr_next) => { " <> trParamName <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod paramTy Any "__tr_next.clone()" <> "; continue " <> label <> "; }\n" <>
+          "                " <> stepPrefix <> "Step::Done(__tr_done) => break " <> label <> " __tr_done.clone(),\n" <>
+          "            }\n        }"
+
+        genStepBody :: Map.Map String ExprType -> Set.Set String -> NeutralExpr -> String
+        genStepBody curBound curAlive stepExpr = case stripDefer stepExpr of
+          NeutralExpr (EffectPure stepVal) -> case stripCodegenWrappers stepVal of
+            NeutralExpr (CtorSaturated _ _ _ (Ident "Loop") [ Tuple _ nextExpr ]) ->
+              let nextRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false nextExpr
+                  nextTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound nextExpr
+                  nextCode = boxUnbox renames valueEnums globalClassFields currentMod paramTy nextTy nextRaw
+              in "{ " <> trParamName <> " = " <> nextCode <> "; continue " <> label <> "; }"
+            NeutralExpr (CtorSaturated _ _ _ (Ident "Done") [ Tuple _ doneExpr ]) ->
+              let doneRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false doneExpr
+                  doneTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound doneExpr
+                  doneCode = boxUnbox renames valueEnums globalClassFields currentMod Any doneTy doneRaw
+              in "break " <> label <> " " <> doneCode <> ";"
+            _ ->
+              let svRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false stepVal
+                  svTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound stepVal
+                  svBoxed = boxUnbox renames valueEnums globalClassFields currentMod Any svTy svRaw
+              in matchStepExpr svBoxed
+          NeutralExpr (EffectBind mbId lvl val cont) ->
+            let bName = case mbId of
+                  Just (Ident n) -> sanitizeIdent n
+                  Nothing -> "lvl_" <> show (unwrap lvl)
+                realVal = stripBindDefer val
+                fusedPeek = do
+                  peekCall <- extractPeekImplCall currentMod realVal
+                  let fieldVar = "__purust_peek_" <> bName
+                  branches <- extractFusedPeekBranch bName fieldVar cont
+                  pure { peekCall, fieldVar, branches }
+            in case fusedPeek of
+              Just { peekCall, fieldVar, branches } ->
+                let
+                  arrPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
+                  branchVars = Set.union (freeVariables branches.justArm) (freeVariables branches.nothingArm)
+                  aliveForIdx = Set.union curAlive (Set.union (freeVariables peekCall.arr) branchVars)
+                  idxRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound aliveForIdx false peekCall.idx
+                  idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields curBound peekCall.idx) idxRaw
+                  arrRefCode = case localVarName peekCall.arr of
+                    Just arrVar -> "&" <> arrVar
+                    Nothing ->
+                      let arrRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound (Set.union curAlive branchVars) false peekCall.arr
+                      in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound peekCall.arr) arrRaw <> ")"
+                  justBound = Map.insert fieldVar Any curBound
+                in
+                  "if let std::option::Option::Some(mut " <> fieldVar <> ") = " <> arrPrefix <> "Data_Array_ST_peek_now(" <> idxCode <> ", " <> arrRefCode <> ") {\n        " <>
+                  genStepBody justBound curAlive branches.justArm <> "\n    } else {\n        " <>
+                  genStepBody curBound curAlive branches.nothingArm <> "\n    }"
+              Nothing ->
+                let
+                  valExecutesInline = executesInEffectBlock currentMod realVal
+                  aliveForVal = Set.union curAlive (freeVariables cont)
+                  rawValCode =
+                    if valExecutesInline then
+                      codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound aliveForVal true realVal
+                    else
+                      boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound realVal)
+                        (codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound aliveForVal true realVal)
+                  valCode = if valExecutesInline then rawValCode else evalEffectCode rawValCode
+                  contVars = freeVariables cont
+                  valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
+                  boundTy = case unwrapType valTy of
+                    ADT _ _ [t] -> t
+                    _ -> Any
+                  nextBound = Map.insert bName boundTy curBound
+                  bindStmt =
+                    if Set.member bName contVars
+                      then "    let mut " <> bName <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod boundTy Any valCode <> ";\n"
+                      else "    drop(" <> valCode <> ");\n"
+                in "{\n" <> bindStmt <> "    " <> genStepBody nextBound curAlive cont <> "\n}"
+          NeutralExpr (Branch branches def) ->
+            let branchesArr = NonEmptyArray.toArray branches
+                branchStrs = Array.mapWithIndex (\i (Pair cond armBody) ->
+                  let rest = Array.drop (i + 1) branchesArr
+                      varsRest = Array.foldl (\acc (Pair c b) -> Set.union acc (Set.union (freeVariables c) (freeVariables b))) (freeVariables def) rest
+                      aliveCond = Set.union curAlive (Set.union (freeVariables armBody) varsRest)
+                      condRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound aliveCond false cond
+                      condTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound cond
+                      condCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean condTy condRaw
+                  in "if " <> condCode <> " {\n        " <> genStepBody curBound curAlive armBody <> "\n    }"
+                ) branchesArr
+            in String.joinWith " else " branchStrs <> " else {\n        " <> genStepBody curBound curAlive def <> "\n    }"
+          NeutralExpr (Let mbId lvl val body)
+            | fromMaybe ("lvl_" <> show (unwrap lvl)) (map (\(Ident n) -> sanitizeIdent n) mbId) /= trParamName ->
+                let bName = case mbId of
+                      Just (Ident n) -> sanitizeIdent n
+                      Nothing -> "lvl_" <> show (unwrap lvl)
+                in case inlineEffectLet currentMod bName val body of
+                  Just inlinedEff -> genStepBody curBound curAlive inlinedEff
+                  Nothing ->
+                    let bodyVars = freeVariables body
+                        aliveForVal = Set.union curAlive bodyVars
+                        valCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound aliveForVal false val
+                        valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
+                        nextBound = Map.insert bName valTy curBound
+                        deadCode = if Set.member bName bodyVars then "" else "    drop(" <> bName <> ");\n"
+                    in "{\n    let mut " <> bName <> " = " <> valCode <> ";\n" <> deadCode <> "    " <> genStepBody nextBound curAlive body <> "\n}"
+          NeutralExpr (Fail _) -> "unimplemented!()"
+          other ->
+            let ran =
+                  if executesInEffectBlock currentMod other then
+                    codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive true other
+                  else
+                    evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound other)
+                      (codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound curAlive false other))
+            in matchStepExpr ran
+
+        loopBodyCode = genStepBody loopBound loopAlive stepBody
+      in
+        if inEffectBlock then
+          "{\n    let mut " <> trParamName <> ": " <> paramTyStr <> " = " <> seedCode <> ";\n    " <> label <> ": loop {\n        " <> loopBodyCode <> "\n    }\n}"
+        else
+          let
+            captureVars = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable outerFree)
+            toCloneOutside = Array.filter (\v -> Set.member v alive) captureVars
+            outsideClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") toCloneOutside)
+            insideClones = String.joinWith "" (map (\v -> "        let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") captureVars)
+          in
+            "{\n    let __purust_tr_seed: " <> paramTyStr <> " = " <> seedCode <> ";\n" <>
+            outsideClones <>
+            "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
+            insideClones <>
+            "        let mut " <> trParamName <> ": " <> paramTyStr <> " = __purust_tr_seed.clone();\n" <>
+            "        " <> label <> ": loop {\n            " <> loopBodyCode <> "\n        }\n" <>
+            "    })))\n}"
+    Nothing ->
+      let
+        cbAlive = Set.union alive (freeVariables seed)
+        cbRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound cbAlive false callback
+        cbTy = inferTypeExpr currentMod aritiesMap globalClassFields bound callback
+        cbCode = boxUnbox renames valueEnums globalClassFields currentMod Any cbTy cbRaw
+        seedRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false seed
+        seedTy = inferTypeExpr currentMod aritiesMap globalClassFields bound seed
+        seedCode = boxUnbox renames valueEnums globalClassFields currentMod Any seedTy seedRaw
+        loopCore cbExpr seedExpr =
+          "let __tr_cb = (" <> cbExpr <> ").unwrap_func1();\n" <>
+          "        let mut __tr_state: purust_core::Value = " <> seedExpr <> ";\n" <>
+          "        loop {\n" <>
+          "            let __tr_eff: purust_core::Value = __tr_cb(__tr_state);\n" <>
+          "            let __tr_val: purust_core::Value = " <> evalEffectCode "__tr_eff" <> ";\n" <>
+          "            let __tr_step = __tr_val.unwrap_class_shared::<" <> stepPrefix <> "Step>();\n" <>
+          "            match __tr_step.as_ref() {\n" <>
+          "                " <> stepPrefix <> "Step::Loop(__tr_next) => { __tr_state = __tr_next.clone(); }\n" <>
+          "                " <> stepPrefix <> "Step::Done(__tr_done) => break __tr_done.clone(),\n" <>
+          "            }\n" <>
+          "        }"
+      in
+        if inEffectBlock then
+          "{\n        " <> loopCore cbCode seedCode <> "\n    }"
+        else
+          "{\n    let __purust_tr_cb: purust_core::Value = " <> cbCode <> ";\n" <>
+          "    let __purust_tr_seed: purust_core::Value = " <> seedCode <> ";\n" <>
+          "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
+          "        " <> loopCore "__purust_tr_cb.clone()" "__purust_tr_seed.clone()" <> "\n" <>
+          "    })))\n}"
 
 -- Only descend through forms whose printer preserves the worker context.
 -- Closures, effects, aggregate literals and specialized traversals can reset
@@ -3598,11 +5924,530 @@ directSelfCallsOnly name arity = go
     App fn args | isSelf fn && NonEmptyArray.length args == arity ->
       Array.all go (NonEmptyArray.toArray args)
     UncurriedApp fn args | isSelf fn && Array.length args == arity -> Array.all go args
+    UncurriedApp fn args -> go fn && Array.all go args
     Branch _ _ -> Array.all go (Array.fromFoldable syn)
     Let _ _ value body -> go value && go body
+    CtorSaturated _ _ _ _ fs -> Array.all (\(Tuple _ v) -> go v) fs
+    PrimOp (Op1 _ a) -> go a
     PrimOp (Op2 OpArrayIndex _ _) -> not (Set.member name (freeVariables expr))
     PrimOp (Op2 _ a b) -> go a && go b
     _ -> not (Set.member name (freeVariables expr))
+
+extractLetRecAbs :: ExprType -> NeutralExpr -> Maybe { params :: Array String, argTypes :: Array ExprType, retType :: ExprType, body :: NeutralExpr, isUncurried :: Boolean }
+extractLetRecAbs valTy val =
+  let allArgTypes = extractAllArgTypes valTy
+      retType = extractFinalRetType valTy
+  in case stripCodegenWrappers val of
+       NeutralExpr (UncurriedAbs params body) | not (Array.null params) ->
+         let pNames = map (\(Tuple mbId lvl) -> case mbId of
+               Just (Ident x) -> sanitizeIdent x
+               Nothing -> "lvl_" <> show (unwrap lvl)) params
+             uArgTys = if Array.length allArgTypes == Array.length pNames then allArgTypes else map (\_ -> Any) pNames
+             uRetTy = if Array.length allArgTypes == Array.length pNames then retType else Any
+         in Just { params: pNames, argTypes: uArgTys, retType: uRetTy, body, isUncurried: true }
+       _ ->
+         if Array.length allArgTypes > 0 then
+           map (\(Tuple params body) -> { params, argTypes: allArgTypes, retType, body, isUncurried: false })
+             (extractAbsParams (Array.length allArgTypes) val)
+         else Nothing
+
+emitInlineOrdImplCall
+  :: Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Maybe LoopContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> ExprType
+  -> NeutralExpr
+  -> Array NeutralExpr
+  -> Maybe String
+emitInlineOrdImplCall renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr =
+  let
+    ordPrefix = if currentMod == "Data_Ordering" then "crate::" else "Purs_Data_Ordering::"
+    ordAdt = ADT "Ordering" [ "Data", "Ordering", "Ordering" ] []
+    ordTyStr = ordPrefix <> "Ordering"
+    tagCtor tag = ordPrefix <> "Ordering::" <> tag
+    emitBoxed expectedTy argAlive expr =
+      let raw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false expr
+          actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
+      in boxUnbox renames valueEnums globalClassFields currentMod expectedTy actualTy raw
+    -- Borrow a `&str` without cloning `String` for literals, live locals, or ctor field reads!
+    emitStrRefBinding tagPrefix argAlive expr =
+      let actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
+          clean = stripCodegenWrappers expr
+      in case clean of
+        NeutralExpr (Lit (LitString s)) ->
+          Tuple "" (rustStrLiteral s)
+        NeutralExpr (Local (Just (Ident n)) _) ->
+          let nSan = sanitizeIdent n
+              localTy = fromMaybe actualTy (Map.lookup nSan bound)
+          in if unwrapType localTy == String then Tuple "" (nSan <> ".as_str()")
+             else Tuple "" (nSan <> ".unwrap_string_ref()")
+        NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx)) ->
+          let modName = case mbMod of
+                Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                Nothing -> currentMod
+              enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+              cName = sanitizeIdent ctorName
+              matchArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
+              expectedBaseTy = ADT tyNameStr [ modName, tyNameStr ] []
+              ctorFqn = modName <> "_" <> cName
+              declaredFieldTy = case Map.lookup ctorFqn aritiesMap of
+                Just ctorTy -> fromMaybe Any (Array.index (extractAllArgTypes ctorTy) fieldIdx)
+                Nothing -> Any
+              baseVar = "__ord_b_" <> tagPrefix
+              baseCode = emitBoxed expectedBaseTy argAlive base
+              fieldBorrow = if unwrapType declaredFieldTy == String then "__f.as_str()" else "__f.unwrap_string_ref()"
+          in Tuple ("let " <> baseVar <> " = " <> baseCode <> "; ")
+                   ("{ match (" <> baseVar <> ").as_ref() { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fieldBorrow <> ", _ => unreachable!() } }")
+        _ ->
+          let tmpVar = "__ord_s_" <> tagPrefix
+          in if unwrapType actualTy == String then
+               Tuple ("let " <> tmpVar <> " = " <> emitBoxed String argAlive expr <> "; ") (tmpVar <> ".as_str()")
+             else
+               Tuple ("let " <> tmpVar <> " = " <> emitBoxed Any argAlive expr <> "; ") (tmpVar <> ".unwrap_string_ref()")
+  in case directCallName currentMod fn, argsArr of
+    -- Partial 3-arg comparators: zero-alloc Func2::Static!
+    Just "Data_Ord_ordIntImpl", [ lt, eq, gt ]
+      | Just tLt <- classifyOrderingTag lt, Just tEq <- classifyOrderingTag eq, Just tGt <- classifyOrderingTag gt ->
+          let staticFn = "purust_core::Func2::Static(|_a0: i64, _a1: i64| -> " <> ordTyStr <> " { match _a0.cmp(&_a1) { std::cmp::Ordering::Less => " <> tagCtor tLt <> ", std::cmp::Ordering::Equal => " <> tagCtor tEq <> ", std::cmp::Ordering::Greater => " <> tagCtor tGt <> " } } as fn(i64, i64) -> " <> ordTyStr <> ")"
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ Int, Int ] ordAdt) staticFn)
+    Just "Data_Ord_ordStringImpl", [ lt, eq, gt ]
+      | Just tLt <- classifyOrderingTag lt, Just tEq <- classifyOrderingTag eq, Just tGt <- classifyOrderingTag gt ->
+          let staticFn = "purust_core::Func2::Static(|_a0: String, _a1: String| -> " <> ordTyStr <> " { match _a0.as_str().cmp(_a1.as_str()) { std::cmp::Ordering::Less => " <> tagCtor tLt <> ", std::cmp::Ordering::Equal => " <> tagCtor tEq <> ", std::cmp::Ordering::Greater => " <> tagCtor tGt <> " } } as fn(String, String) -> " <> ordTyStr <> ")"
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ String, String ] ordAdt) staticFn)
+    Just "Data_Ord_ordNumberImpl", [ lt, eq, gt ]
+      | Just tLt <- classifyOrderingTag lt, Just tEq <- classifyOrderingTag eq, Just tGt <- classifyOrderingTag gt ->
+          let staticFn = "purust_core::Func2::Static(|_a0: f64, _a1: f64| -> " <> ordTyStr <> " { if _a0 < _a1 { " <> tagCtor tLt <> " } else if _a0 > _a1 { " <> tagCtor tGt <> " } else { " <> tagCtor tEq <> " } } as fn(f64, f64) -> " <> ordTyStr <> ")"
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ Number, Number ] ordAdt) staticFn)
+    -- Saturated 5-arg comparators: direct inline zero-clone comparison!
+    Just "Data_Ord_ordIntImpl", [ lt, eq, gt, a, b ]
+      | Just tLt <- classifyOrderingTag lt, Just tEq <- classifyOrderingTag eq, Just tGt <- classifyOrderingTag gt ->
+          let aCode = emitBoxed Int (Set.union alive (freeVariables b)) a
+              bCode = emitBoxed Int alive b
+              cmpCode = "match (" <> aCode <> ").cmp(&(" <> bCode <> ")) { std::cmp::Ordering::Less => " <> tagCtor tLt <> ", std::cmp::Ordering::Equal => " <> tagCtor tEq <> ", std::cmp::Ordering::Greater => " <> tagCtor tGt <> " }"
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy ordAdt cmpCode)
+    Just "Data_Ord_ordStringImpl", [ lt, eq, gt, a, b ]
+      | Just tLt <- classifyOrderingTag lt, Just tEq <- classifyOrderingTag eq, Just tGt <- classifyOrderingTag gt ->
+          let Tuple bindA refA = emitStrRefBinding "a" (Set.union alive (freeVariables b)) a
+              Tuple bindB refB = emitStrRefBinding "b" alive b
+              cmpCode = "{ " <> bindA <> bindB <> "match (" <> refA <> ").cmp(" <> refB <> ") { std::cmp::Ordering::Less => " <> tagCtor tLt <> ", std::cmp::Ordering::Equal => " <> tagCtor tEq <> ", std::cmp::Ordering::Greater => " <> tagCtor tGt <> " } }"
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy ordAdt cmpCode)
+    _, _ -> Nothing
+
+emitMapIntrinsicCall
+  :: Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Maybe LoopContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> ExprType
+  -> NeutralExpr
+  -> Array NeutralExpr
+  -> Maybe String
+emitMapIntrinsicCall renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr =
+  let
+    hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap
+      && Map.member "Data_Tuple_Tuple" aritiesMap
+      && Map.member "Data_Maybe_Just" aritiesMap
+      && Map.member "Data_Ord_ordInt" aritiesMap
+    hasTupleAdt = Map.member "Data_Tuple_Tuple" aritiesMap
+  in case MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds hasMapAdt hasTupleAdt fn argsArr of
+    Nothing -> Nothing
+    Just call ->
+      let
+        mapPrefix = if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
+        tupleRust = if currentMod == "Data_Tuple" then "crate::Tuple" else "Purs_Data_Tuple::Tuple"
+        mapTy = ADT "Map" [ "Data", "Map", "Internal", "Map" ] []
+        maybeTy = ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
+        ordTy = ADT "Ord" [ "Data", "Ord", "Ord" ] []
+        tupleTy = ADT "Tuple" [ "Data", "Tuple", "Tuple" ] []
+        orderingTy = ADT "Ordering" [ "Data", "Ordering", "Ordering" ] []
+        combineTy = Func [ Any, Any ] Any
+        alterFnTy = Func [ maybeTy ] maybeTy
+        predTy = Func [ Any, Any ] Boolean
+        cmpFnTy = Func [ Any, Any ] orderingTy
+        mapRustRepr = codegenExprTypeWithValueEnums valueEnums currentMod false mapTy
+        emitBoxed expectedTy argAlive expr =
+          let raw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false expr
+              actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
+          in boxUnbox renames valueEnums globalClassFields currentMod expectedTy actualTy raw
+        emitBorrowedMap argAlive expr = case stripCodegenWrappers expr of
+          NeutralExpr (Local (Just (Ident n)) _) ->
+            let nSan = sanitizeIdent n
+                localTy = fromMaybe Any (Map.lookup nSan bound)
+            in if codegenExprTypeWithValueEnums valueEnums currentMod false localTy == mapRustRepr then
+                 Tuple "" (nSan <> ".as_ref()")
+               else
+                 Tuple ("let __mk_m = " <> emitBoxed mapTy argAlive expr <> "; ") "__mk_m.as_ref()"
+          _ -> Tuple ("let __mk_m = " <> emitBoxed mapTy argAlive expr <> "; ") "__mk_m.as_ref()"
+        emitBorrowedStr argAlive expr =
+          let actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
+          in case stripCodegenWrappers expr of
+            NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
+            NeutralExpr (Local (Just (Ident n)) _) ->
+              let nSan = sanitizeIdent n
+                  localTy = fromMaybe Any (Map.lookup nSan bound)
+              in if unwrapType localTy == String then Tuple "" (nSan <> ".as_str()")
+                 else if codegenExprTypeWithValueEnums valueEnums currentMod false localTy == "crate::UnknownType" then Tuple "" (nSan <> ".unwrap_string_ref()")
+                 else Tuple ("let __mk_ks = " <> emitBoxed String argAlive expr <> "; ") "__mk_ks.as_str()"
+            _ ->
+              if unwrapType actualTy == String then
+                Tuple ("let __mk_ks = " <> emitBoxed String argAlive expr <> "; ") "__mk_ks.as_str()"
+              else
+                Tuple ("let __mk_ks = " <> emitBoxed Any argAlive expr <> "; ") "__mk_ks.unwrap_string_ref()"
+        valueCmpFor :: KeyOrd -> String
+        valueCmpFor OrdInt = "|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_int().cmp(&__b.unwrap_int())"
+        valueCmpFor OrdString = "|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_string_ref().cmp(__b.unwrap_string_ref())"
+        valueCmpFor OrdNumber = "|__a: &crate::UnknownType, __b: &crate::UnknownType| { let __x = __a.unwrap_number(); let __y = __b.unwrap_number(); if __x < __y { std::cmp::Ordering::Less } else if __x == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }"
+        valueCmpFor OrdTupleIntStr = "|__a: &crate::UnknownType, __b: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __a0, ref __a1) = *__a.unwrap_class::<" <> tupleRust <> ">(); let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__b.unwrap_class::<" <> tupleRust <> ">(); __a0.unwrap_int().cmp(&__b0.unwrap_int()).then_with(|| __a1.unwrap_string_ref().cmp(__b1.unwrap_string_ref())) }"
+        emitOrdValueCmp :: Maybe KeyOrd -> NeutralExpr -> Set.Set String -> { bind :: String, ref :: String, keepExisting :: String }
+        emitOrdValueCmp mbKind ordExpr restAlive = case mbKind of
+          Just kind -> { bind: "let __mk_cmp = " <> valueCmpFor kind <> "; ", ref: "&__mk_cmp", keepExisting: "true" }
+          Nothing ->
+            let ordCode = emitBoxed ordTy restAlive ordExpr
+            in { bind: "let __mk_ord = " <> ordCode <> "; let __mk_cmp = " <> mapPrefix <> "__purust_map_ord_cmp(&__mk_ord); ", ref: "&__mk_cmp", keepExisting: "false" }
+        emitFnValueCmp :: Maybe KeyOrd -> NeutralExpr -> Set.Set String -> { bind :: String, ref :: String, keepExisting :: String }
+        emitFnValueCmp mbKind cmpExpr restAlive = case mbKind of
+          Just kind -> { bind: "let __mk_cmp = " <> valueCmpFor kind <> "; ", ref: "&__mk_cmp", keepExisting: "true" }
+          Nothing ->
+            let cmpCode = emitBoxed cmpFnTy restAlive cmpExpr
+            in { bind: "let __mk_cmp = " <> mapPrefix <> "__purust_map_fn_cmp(" <> cmpCode <> "); ", ref: "&__mk_cmp", keepExisting: "false" }
+        emitBorrowedKeyAndCmp :: Maybe KeyOrd -> NeutralExpr -> NeutralExpr -> Set.Set String -> { bind :: String, cmpExpr :: String, keyRef :: String }
+        emitBorrowedKeyAndCmp mbKind ordExpr keyExpr afterKeyAlive = case mbKind of
+          Just OrdInt ->
+            let kCode = emitBoxed Int afterKeyAlive keyExpr
+            in { bind: "let __mk_k: i64 = " <> kCode <> "; ", cmpExpr: "|__k: &i64, __mk: &crate::UnknownType| __k.cmp(&__mk.unwrap_int())", keyRef: "&__mk_k" }
+          Just OrdString ->
+            let Tuple kBind kRef = emitBorrowedStr afterKeyAlive keyExpr
+            in { bind: kBind, cmpExpr: "|__k: &str, __mk: &crate::UnknownType| __k.cmp(__mk.unwrap_string_ref())", keyRef: kRef }
+          Just OrdNumber ->
+            let kCode = emitBoxed Number afterKeyAlive keyExpr
+            in { bind: "let __mk_k: f64 = " <> kCode <> "; ", cmpExpr: "|__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }", keyRef: "&__mk_k" }
+          Just OrdTupleIntStr ->
+            let kCode = emitBoxed tupleTy afterKeyAlive keyExpr
+            in { bind: "let __mk_kt = " <> kCode <> "; ", cmpExpr: "|__k: &" <> tupleRust <> ", __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __a0, ref __a1) = *__k; let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __a0.unwrap_int().cmp(&__b0.unwrap_int()).then_with(|| __a1.unwrap_string_ref().cmp(__b1.unwrap_string_ref())) }", keyRef: "__mk_kt.as_ref()" }
+          Nothing ->
+            let ordCode = emitBoxed ordTy (Set.union afterKeyAlive (freeVariables keyExpr)) ordExpr
+                kCode = emitBoxed Any afterKeyAlive keyExpr
+            in { bind: "let __mk_ord = " <> ordCode <> "; let __mk_cmp = " <> mapPrefix <> "__purust_map_ord_cmp(&__mk_ord); let __mk_k = " <> kCode <> "; ", cmpExpr: "__mk_cmp", keyRef: "&__mk_k" }
+        retMap code = Just (boxUnbox renames valueEnums globalClassFields currentMod appTy mapTy code)
+        retMaybe code = Just (boxUnbox renames valueEnums globalClassFields currentMod appTy maybeTy code)
+        retBool code = Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Boolean code)
+      in case call of
+        MapLookup { ord, keyKind, key, map: mp } ->
+          let kc = emitBorrowedKeyAndCmp keyKind ord key (Set.union alive (freeVariables mp))
+              Tuple mBind mRef = emitBorrowedMap alive mp
+          in retMaybe ("{ " <> kc.bind <> mBind <> mapPrefix <> "__purust_map_lookup_by(" <> kc.cmpExpr <> ", " <> kc.keyRef <> ", " <> mRef <> ") }")
+        MapMember { ord, keyKind, key, map: mp } ->
+          let kc = emitBorrowedKeyAndCmp keyKind ord key (Set.union alive (freeVariables mp))
+              Tuple mBind mRef = emitBorrowedMap alive mp
+          in retBool ("{ " <> kc.bind <> mBind <> mapPrefix <> "__purust_map_member_by(" <> kc.cmpExpr <> ", " <> kc.keyRef <> ", " <> mRef <> ") }")
+        MapDelete { ord, keyKind, key, map: mp } ->
+          let kc = emitBorrowedKeyAndCmp keyKind ord key (Set.union alive (freeVariables mp))
+              mCode = emitBoxed mapTy alive mp
+          in retMap ("{ " <> kc.bind <> "let __mk_cmp_del = " <> kc.cmpExpr <> "; " <> mapPrefix <> "__purust_map_delete_by(&__mk_cmp_del, " <> kc.keyRef <> ", " <> mCode <> ") }")
+        MapInsert { ord, keyKind, key, val, map: mp } ->
+          let restAfterOrd = Set.unions [ alive, freeVariables key, freeVariables val, freeVariables mp ]
+              cmp = emitOrdValueCmp keyKind ord restAfterOrd
+              kCode = emitBoxed Any (Set.unions [ alive, freeVariables val, freeVariables mp ]) key
+              vCode = emitBoxed Any (Set.union alive (freeVariables mp)) val
+              mCode = emitBoxed mapTy alive mp
+          in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_insert_by(" <> cmp.ref <> ", " <> kCode <> ", " <> vCode <> ", " <> mCode <> ") }")
+        MapInsertWith { ord, keyKind, combine, key, val, map: mp } ->
+          let restAfterOrd = Set.unions [ alive, freeVariables combine, freeVariables key, freeVariables val, freeVariables mp ]
+              cmp = emitOrdValueCmp keyKind ord restAfterOrd
+              fCode = emitBoxed combineTy (Set.unions [ alive, freeVariables key, freeVariables val, freeVariables mp ]) combine
+              kCode = emitBoxed Any (Set.unions [ alive, freeVariables val, freeVariables mp ]) key
+              vCode = emitBoxed Any (Set.union alive (freeVariables mp)) val
+              mCode = emitBoxed mapTy alive mp
+          in retMap ("{ " <> cmp.bind <> "let __mk_f = " <> fCode <> "; " <> mapPrefix <> "__purust_map_insert_with_by(" <> cmp.ref <> ", &|__a, __b| __mk_f(__a, __b), " <> kCode <> ", " <> vCode <> ", " <> mCode <> ") }")
+        MapAlter { ord, keyKind, alterFn, key, map: mp } ->
+          let restAfterOrd = Set.unions [ alive, freeVariables alterFn, freeVariables key, freeVariables mp ]
+              cmp = emitOrdValueCmp keyKind ord restAfterOrd
+              fCode = emitBoxed alterFnTy (Set.unions [ alive, freeVariables key, freeVariables mp ]) alterFn
+              kCode = emitBoxed Any (Set.union alive (freeVariables mp)) key
+              mCode = emitBoxed mapTy alive mp
+          in retMap ("{ " <> cmp.bind <> "let __mk_f = " <> fCode <> "; " <> mapPrefix <> "__purust_map_alter_by(" <> cmp.ref <> ", &|__a| __mk_f(__a), " <> kCode <> ", " <> mCode <> ") }")
+        MapUnion { ord, keyKind, left, right } ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
+              lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+              rCode = emitBoxed mapTy alive right
+          in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_union_by(" <> cmp.ref <> ", " <> cmp.keepExisting <> ", " <> lCode <> ", " <> rCode <> ") }")
+        MapUnionWith { ord, keyKind, combine, left, right } ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables combine, freeVariables left, freeVariables right ])
+              fCode = emitBoxed combineTy (Set.unions [ alive, freeVariables left, freeVariables right ]) combine
+              lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+              rCode = emitBoxed mapTy alive right
+          in retMap ("{ " <> cmp.bind <> "let __mk_f = " <> fCode <> "; " <> mapPrefix <> "__purust_map_union_with_by(" <> cmp.ref <> ", &|__a, __b| __mk_f(__a, __b), " <> cmp.keepExisting <> ", " <> lCode <> ", " <> rCode <> ") }")
+        MapUnsafeUnionWith { cmpFn, keyKind, combine, left, right } ->
+          let cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ alive, freeVariables combine, freeVariables left, freeVariables right ])
+              fCode = emitBoxed combineTy (Set.unions [ alive, freeVariables left, freeVariables right ]) combine
+              lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+              rCode = emitBoxed mapTy alive right
+          in retMap ("{ " <> cmp.bind <> "let __mk_f = " <> fCode <> "; " <> mapPrefix <> "__purust_map_union_with_by(" <> cmp.ref <> ", &|__a, __b| __mk_f(__a, __b), " <> cmp.keepExisting <> ", " <> lCode <> ", " <> rCode <> ") }")
+        MapIntersection { ord, keyKind, left, right } ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
+              lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+              rCode = emitBoxed mapTy alive right
+          in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_intersection_by(" <> cmp.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
+        MapIntersectionWith { ord, keyKind, combine, left, right } ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables combine, freeVariables left, freeVariables right ])
+              fCode = emitBoxed combineTy (Set.unions [ alive, freeVariables left, freeVariables right ]) combine
+              lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+              rCode = emitBoxed mapTy alive right
+          in retMap ("{ " <> cmp.bind <> "let __mk_f = " <> fCode <> "; " <> mapPrefix <> "__purust_map_intersection_with_by(" <> cmp.ref <> ", &|__a, __b| __mk_f(__a, __b), " <> lCode <> ", " <> rCode <> ") }")
+        MapUnsafeIntersectionWith { cmpFn, keyKind, combine, left, right } ->
+          let cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ alive, freeVariables combine, freeVariables left, freeVariables right ])
+              fCode = emitBoxed combineTy (Set.unions [ alive, freeVariables left, freeVariables right ]) combine
+              lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+              rCode = emitBoxed mapTy alive right
+          in retMap ("{ " <> cmp.bind <> "let __mk_f = " <> fCode <> "; " <> mapPrefix <> "__purust_map_intersection_with_by(" <> cmp.ref <> ", &|__a, __b| __mk_f(__a, __b), " <> lCode <> ", " <> rCode <> ") }")
+        MapDifference { ord, keyKind, left, right } ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables left, freeVariables right ])
+              lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+              rCode = emitBoxed mapTy alive right
+          in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_difference_by(" <> cmp.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
+        MapUnsafeDifference { cmpFn, keyKind, left, right } ->
+          let cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ alive, freeVariables left, freeVariables right ])
+              lCode = emitBoxed mapTy (Set.union alive (freeVariables right)) left
+              rCode = emitBoxed mapTy alive right
+          in retMap ("{ " <> cmp.bind <> mapPrefix <> "__purust_map_difference_by(" <> cmp.ref <> ", " <> lCode <> ", " <> rCode <> ") }")
+        MapFilterWithKey { pred, map: mp } ->
+          let pCode = emitBoxed predTy (Set.union alive (freeVariables mp)) pred
+              Tuple mBind mRef = emitBorrowedMap alive mp
+          in retMap ("{ let __mk_p = " <> pCode <> "; " <> mBind <> mapPrefix <> "__purust_map_filter_with_key_by(&|__k: &crate::UnknownType, __v: &crate::UnknownType| __mk_p(__k.clone(), __v.clone()), " <> mRef <> ") }")
+        MapFromFoldableArray { ord, keyKind, arr } ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.union alive (freeVariables arr))
+              aCode = emitBoxed Any alive arr
+          in retMap ("{ " <> cmp.bind <> "let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_from_array_by(" <> cmp.ref <> ", &__mk_arr) }")
+        MapFromFoldableWithArray { ord, keyKind, combine, arr } ->
+          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ alive, freeVariables combine, freeVariables arr ])
+              fCode = emitBoxed combineTy (Set.union alive (freeVariables arr)) combine
+              aCode = emitBoxed Any alive arr
+          in retMap ("{ " <> cmp.bind <> "let __mk_f = " <> fCode <> "; let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_from_array_with_by(" <> cmp.ref <> ", &|__a, __b| __mk_f(__a, __b), &__mk_arr) }")
+        SetFromFoldableArray { ord, keyKind, arr } -> case keyKind of
+          Just OrdInt ->
+            let aCode = emitBoxed Any alive arr
+            in retMap ("{ let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_set_from_array_int(&__mk_arr) }")
+          _ ->
+            let cmp = emitOrdValueCmp keyKind ord (Set.union alive (freeVariables arr))
+                aCode = emitBoxed Any alive arr
+            in retMap ("{ " <> cmp.bind <> "let __mk_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_set_from_array_by(" <> cmp.ref <> ", &__mk_arr) }")
+
+extractFoldStep2 :: NeutralExpr -> Maybe (Tuple (Array String) NeutralExpr)
+extractFoldStep2 fExpr = case extractAbsParams 2 fExpr of
+  Just res -> Just res
+  Nothing -> case extractAbsParams 1 fExpr of
+    Just (Tuple [ p0 ] body) -> case stripCodegenWrappers body of
+      NeutralExpr (App g args) ->
+        let eta = NeutralExpr (Local (Just (Ident "__fl_eta_1")) (Level (-1)))
+        in Just (Tuple [ p0, "__fl_eta_1" ] (NeutralExpr (App g (NonEmptyArray.snoc args eta))))
+      _ -> Nothing
+    _ -> case stripCodegenWrappers fExpr of
+      NeutralExpr (Var (Qualified _ _)) ->
+        let eta0 = NeutralExpr (Local (Just (Ident "__fl_eta_0")) (Level (-1)))
+            eta1 = NeutralExpr (Local (Just (Ident "__fl_eta_1")) (Level (-1)))
+        in Just (Tuple [ "__fl_eta_0", "__fl_eta_1" ] (NeutralExpr (App fExpr (NonEmptyArray.cons' eta0 [ eta1 ]))))
+      _ -> Nothing
+
+emitListIntrinsicCall
+  :: Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Maybe LoopContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> ExprType
+  -> NeutralExpr
+  -> Array NeutralExpr
+  -> Maybe String
+emitListIntrinsicCall renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr =
+  let
+    hasListTypes = Map.member "Data_List_Types_Cons" aritiesMap
+    hasListMod = hasListTypes && Map.member "Data_NonEmpty_NonEmpty" aritiesMap && Map.member "Data_List_length" aritiesMap
+  in case ListIntrinsics.matchListIntrinsicCall currentMod hasListTypes hasListMod fn argsArr of
+    Nothing -> Nothing
+    Just call ->
+      let
+        listTypesPrefix = if currentMod == "Data_List_Types" then "crate::" else "Purs_Data_List_Types::"
+        listModPrefix = if currentMod == "Data_List" then "crate::" else "Purs_Data_List::"
+        ordPrefix = if currentMod == "Data_Ordering" then "crate::" else "Purs_Data_Ordering::"
+        listTy = ADT "List" [ "Data", "List", "Types", "List" ] []
+        orderingTy = ADT "Ordering" [ "Data", "Ordering", "Ordering" ] []
+        listRustRepr = codegenExprTypeWithValueEnums valueEnums currentMod false listTy
+        emitBoxed expectedTy argAlive expr =
+          let raw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false expr
+              actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
+          in boxUnbox renames valueEnums globalClassFields currentMod expectedTy actualTy raw
+        emitBorrowedList tag argAlive expr = case stripCodegenWrappers expr of
+          NeutralExpr (Local (Just (Ident n)) _) ->
+            let nSan = sanitizeIdent n
+                localTy = fromMaybe Any (Map.lookup nSan bound)
+            in if codegenExprTypeWithValueEnums valueEnums currentMod false localTy == listRustRepr then
+                 Tuple "" (nSan <> ".as_ref()")
+               else
+                 Tuple ("let __lk_" <> tag <> " = " <> emitBoxed listTy argAlive expr <> "; ") ("__lk_" <> tag <> ".as_ref()")
+          _ -> Tuple ("let __lk_" <> tag <> " = " <> emitBoxed listTy argAlive expr <> "; ") ("__lk_" <> tag <> ".as_ref()")
+        unboxBorrowedVal ty refExpr = case unwrapType ty of
+          Int -> "(" <> refExpr <> ").unwrap_int()"
+          Number -> "(" <> refExpr <> ").unwrap_number()"
+          Boolean -> "(" <> refExpr <> ").unwrap_bool()"
+          _ -> boxUnbox renames valueEnums globalClassFields currentMod ty Any ("(" <> refExpr <> ").clone()")
+        retList code = Just (boxUnbox renames valueEnums globalClassFields currentMod appTy listTy code)
+      in case call of
+        ListLength { list } ->
+          let Tuple lBind lRef = emitBorrowedList "len" alive list
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("{ " <> lBind <> listModPrefix <> "__purust_list_length(" <> lRef <> ") }"))
+        ListSortBy { cmpKind, cmp, list } ->
+          let lCode = emitBoxed listTy alive list
+          in case cmpKind of
+            Just ListOrdInt ->
+              retList (listModPrefix <> "__purust_list_sort_by(|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_int().cmp(&__b.unwrap_int()), " <> lCode <> ")")
+            Just ListOrdString ->
+              retList (listModPrefix <> "__purust_list_sort_by(|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_string_ref().cmp(__b.unwrap_string_ref()), " <> lCode <> ")")
+            Nothing ->
+              let cmpCode = emitBoxed (Func [ Any, Any ] orderingTy) (Set.union alive (freeVariables list)) cmp
+              in retList ("{ let __lc = " <> cmpCode <> "; " <> listModPrefix <> "__purust_list_sort_by(|__a: &crate::UnknownType, __b: &crate::UnknownType| match __lc(__a.clone(), __b.clone()) { " <> ordPrefix <> "Ordering::LT => std::cmp::Ordering::Less, " <> ordPrefix <> "Ordering::EQ => std::cmp::Ordering::Equal, " <> ordPrefix <> "Ordering::GT => std::cmp::Ordering::Greater }, " <> lCode <> ") }")
+        ListGroupBy { eqKind, eq, list } ->
+          let Tuple lBind lRef = emitBorrowedList "grp" alive list
+          in case eqKind of
+            Just ListEqInt ->
+              retList ("{ " <> lBind <> listModPrefix <> "__purust_list_group_by(|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_int() == __b.unwrap_int(), " <> lRef <> ") }")
+            Just ListEqString ->
+              retList ("{ " <> lBind <> listModPrefix <> "__purust_list_group_by(|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_string_ref() == __b.unwrap_string_ref(), " <> lRef <> ") }")
+            Nothing ->
+              let eqCode = emitBoxed (Func [ Any, Any ] Boolean) (Set.union alive (freeVariables list)) eq
+              in retList ("{ let __le = " <> eqCode <> "; " <> lBind <> listModPrefix <> "__purust_list_group_by(|__a: &crate::UnknownType, __b: &crate::UnknownType| __le(__a.clone(), __b.clone()), " <> lRef <> ") }")
+        ListFoldl { foldFn, init, list } -> case extractAbsParams 2 foldFn of
+          Just (Tuple [ accP, elP ] body) ->
+            let fTy = inferTypeExpr currentMod aritiesMap globalClassFields bound foldFn
+                argTys = extractAllArgTypes fTy
+                accTy = fromMaybe Any (Array.index argTys 0)
+                elTy = fromMaybe Any (Array.index argTys 1)
+                accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+                initCode = emitBoxed accTy (Set.unions [ alive, freeVariables foldFn, freeVariables list ]) init
+                Tuple lBind lRef = emitBorrowedList "fl" (Set.union alive (freeVariables foldFn)) list
+                b0 = if accP /= "_" then Map.insert accP accTy bound else bound
+                loopBound = if elP /= "_" then Map.insert elP elTy b0 else b0
+                outerFree = Set.delete elP (Set.delete accP (freeVariables body))
+                loopAlive = Set.delete elP (Set.delete accP (Set.union alive outerFree))
+                bindAcc = if accP /= "_" then "let mut " <> accP <> ": " <> accTyStr <> " = __lf_acc; " else "drop(__lf_acc); "
+                bindEl = if elP /= "_" then "let mut " <> elP <> " = " <> unboxBorrowedVal elTy "__lf_h" <> "; " else ""
+                stepRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields loopBound loopAlive false body
+                stepTy = inferTypeExpr currentMod aritiesMap globalClassFields loopBound body
+                stepCode = boxUnbox renames valueEnums globalClassFields currentMod accTy stepTy stepRaw
+                loopCode = "{\n    let mut __lf_acc: " <> accTyStr <> " = " <> initCode <> ";\n    " <> lBind <>
+                  "let mut __lf_cur: &" <> listTypesPrefix <> "List = " <> lRef <> ";\n" <>
+                  "    while let " <> listTypesPrefix <> "List::Cons(ref __lf_h, ref __lf_t) = *__lf_cur {\n" <>
+                  "        " <> bindAcc <> bindEl <> "__lf_acc = " <> stepCode <> ";\n" <>
+                  "        __lf_cur = __lf_t.as_ref();\n    }\n    __lf_acc\n}"
+            in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy loopCode)
+          _ -> Nothing
+        ListFoldlZipReverseSelf { foldFn, init, zipFn, list } ->
+          case extractAbsParams 2 foldFn, extractAbsParams 2 zipFn of
+            Just (Tuple [ accP, elP ] fBody), Just (Tuple [ zaP, zbP ] zBody) ->
+              let fArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound foldFn)
+                  zTy = inferTypeExpr currentMod aritiesMap globalClassFields bound zipFn
+                  zArgTys = extractAllArgTypes zTy
+                  zRetTy = extractFinalRetType zTy
+                  accTy = fromMaybe Any (Array.index fArgTys 0)
+                  elTy = fromMaybe Any (Array.index fArgTys 1)
+                  zaTy = fromMaybe Any (Array.index zArgTys 0)
+                  zbTy = fromMaybe Any (Array.index zArgTys 1)
+                  accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+                  zRetTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true zRetTy
+                  initCode = emitBoxed accTy (Set.unions [ alive, freeVariables foldFn, freeVariables zipFn, freeVariables list ]) init
+                  Tuple lBind lRef = emitBorrowedList "flz" (Set.unions [ alive, freeVariables foldFn, freeVariables zipFn ]) list
+                  zb0 = if zaP /= "_" then Map.insert zaP zaTy bound else bound
+                  zBound = if zbP /= "_" then Map.insert zbP zbTy zb0 else zb0
+                  zOuterFree = Set.delete zbP (Set.delete zaP (freeVariables zBody))
+                  fOuterFree = Set.delete elP (Set.delete accP (freeVariables fBody))
+                  zAlive = Set.delete zbP (Set.delete zaP (Set.unions [ alive, zOuterFree, fOuterFree ]))
+                  fAlive = Set.delete elP (Set.delete accP (Set.unions [ alive, zOuterFree, fOuterFree ]))
+                  bindZa = if zaP /= "_" then "let mut " <> zaP <> " = " <> unboxBorrowedVal zaTy "__lf_a" <> "; " else ""
+                  bindZb = if zbP /= "_" then "let mut " <> zbP <> " = " <> unboxBorrowedVal zbTy "__lf_b" <> "; " else ""
+                  zRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields zBound zAlive false zBody
+                  zActualTy = inferTypeExpr currentMod aritiesMap globalClassFields zBound zBody
+                  zCode = boxUnbox renames valueEnums globalClassFields currentMod zRetTy zActualTy zRaw
+                  fb0 = if accP /= "_" then Map.insert accP accTy bound else bound
+                  fBound = if elP /= "_" then Map.insert elP elTy fb0 else fb0
+                  bindAcc = if accP /= "_" then "let mut " <> accP <> ": " <> accTyStr <> " = __lf_acc; " else "drop(__lf_acc); "
+                  bindEl = if elP /= "_" then "let mut " <> elP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy zRetTy "__lf_z" <> "; " else "drop(__lf_z); "
+                  fRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields fBound fAlive false fBody
+                  fActualTy = inferTypeExpr currentMod aritiesMap globalClassFields fBound fBody
+                  fCode = boxUnbox renames valueEnums globalClassFields currentMod accTy fActualTy fRaw
+                  loopCode = "{\n    let mut __lf_acc: " <> accTyStr <> " = " <> initCode <> ";\n    " <> lBind <>
+                    "let mut __lf_vec: Vec<&crate::UnknownType> = Vec::new();\n" <>
+                    "    let mut __lf_cur: &" <> listTypesPrefix <> "List = " <> lRef <> ";\n" <>
+                    "    while let " <> listTypesPrefix <> "List::Cons(ref __lf_h, ref __lf_t) = *__lf_cur { __lf_vec.push(__lf_h); __lf_cur = __lf_t.as_ref(); }\n" <>
+                    "    let __lf_n = __lf_vec.len();\n" <>
+                    "    for __lf_i in 0..__lf_n {\n" <>
+                    "        let __lf_a = __lf_vec[__lf_i];\n" <>
+                    "        let __lf_b = __lf_vec[__lf_n - 1 - __lf_i];\n" <>
+                    "        let __lf_z: " <> zRetTyStr <> " = { " <> bindZa <> bindZb <> zCode <> " };\n" <>
+                    "        " <> bindAcc <> bindEl <> "__lf_acc = " <> fCode <> ";\n" <>
+                    "    }\n    __lf_acc\n}"
+              in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy loopCode)
+            _, _ -> Nothing
+        ListFoldlZip { foldFn, init, zipFn, left, right } ->
+          case extractAbsParams 2 foldFn, extractAbsParams 2 zipFn of
+            Just (Tuple [ accP, elP ] fBody), Just (Tuple [ zaP, zbP ] zBody) ->
+              let fArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound foldFn)
+                  zTy = inferTypeExpr currentMod aritiesMap globalClassFields bound zipFn
+                  zArgTys = extractAllArgTypes zTy
+                  zRetTy = extractFinalRetType zTy
+                  accTy = fromMaybe Any (Array.index fArgTys 0)
+                  elTy = fromMaybe Any (Array.index fArgTys 1)
+                  zaTy = fromMaybe Any (Array.index zArgTys 0)
+                  zbTy = fromMaybe Any (Array.index zArgTys 1)
+                  accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+                  zRetTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true zRetTy
+                  initCode = emitBoxed accTy (Set.unions [ alive, freeVariables foldFn, freeVariables zipFn, freeVariables left, freeVariables right ]) init
+                  Tuple lBind lRef = emitBorrowedList "flzl" (Set.unions [ alive, freeVariables foldFn, freeVariables zipFn, freeVariables right ]) left
+                  Tuple rBind rRef = emitBorrowedList "flzr" (Set.unions [ alive, freeVariables foldFn, freeVariables zipFn ]) right
+                  zb0 = if zaP /= "_" then Map.insert zaP zaTy bound else bound
+                  zBound = if zbP /= "_" then Map.insert zbP zbTy zb0 else zb0
+                  zOuterFree = Set.delete zbP (Set.delete zaP (freeVariables zBody))
+                  fOuterFree = Set.delete elP (Set.delete accP (freeVariables fBody))
+                  zAlive = Set.delete zbP (Set.delete zaP (Set.unions [ alive, zOuterFree, fOuterFree ]))
+                  fAlive = Set.delete elP (Set.delete accP (Set.unions [ alive, zOuterFree, fOuterFree ]))
+                  bindZa = if zaP /= "_" then "let mut " <> zaP <> " = " <> unboxBorrowedVal zaTy "__lf_a" <> "; " else ""
+                  bindZb = if zbP /= "_" then "let mut " <> zbP <> " = " <> unboxBorrowedVal zbTy "__lf_b" <> "; " else ""
+                  zRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields zBound zAlive false zBody
+                  zActualTy = inferTypeExpr currentMod aritiesMap globalClassFields zBound zBody
+                  zCode = boxUnbox renames valueEnums globalClassFields currentMod zRetTy zActualTy zRaw
+                  fb0 = if accP /= "_" then Map.insert accP accTy bound else bound
+                  fBound = if elP /= "_" then Map.insert elP elTy fb0 else fb0
+                  bindAcc = if accP /= "_" then "let mut " <> accP <> ": " <> accTyStr <> " = __lf_acc; " else "drop(__lf_acc); "
+                  bindEl = if elP /= "_" then "let mut " <> elP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy zRetTy "__lf_z" <> "; " else "drop(__lf_z); "
+                  fRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields fBound fAlive false fBody
+                  fActualTy = inferTypeExpr currentMod aritiesMap globalClassFields fBound fBody
+                  fCode = boxUnbox renames valueEnums globalClassFields currentMod accTy fActualTy fRaw
+                  loopCode = "{\n    let mut __lf_acc: " <> accTyStr <> " = " <> initCode <> ";\n    " <> lBind <> rBind <>
+                    "let mut __lf_cl: &" <> listTypesPrefix <> "List = " <> lRef <> ";\n" <>
+                    "    let mut __lf_cr: &" <> listTypesPrefix <> "List = " <> rRef <> ";\n" <>
+                    "    while let (" <> listTypesPrefix <> "List::Cons(ref __lf_a, ref __lf_ta), " <> listTypesPrefix <> "List::Cons(ref __lf_b, ref __lf_tb)) = (__lf_cl, __lf_cr) {\n" <>
+                    "        let __lf_z: " <> zRetTyStr <> " = { " <> bindZa <> bindZb <> zCode <> " };\n" <>
+                    "        " <> bindAcc <> bindEl <> "__lf_acc = " <> fCode <> ";\n" <>
+                    "        __lf_cl = __lf_ta.as_ref();\n        __lf_cr = __lf_tb.as_ref();\n" <>
+                    "    }\n    __lf_acc\n}"
+              in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy loopCode)
+            _, _ -> Nothing
 
 -- | Replace whole identifiers only: `purs_local_6` must not match inside
 -- | `purs_local_6_rec_0`. Used when a rewritten closure body must reference a

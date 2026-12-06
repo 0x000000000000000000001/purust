@@ -1,5 +1,22 @@
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Thread-safe interior-mutable lock matching the single-threaded `RefCell` API.
+pub struct CellLock<T>(Mutex<T>);
+
+pub type CellLockGuard<'a, T> = MutexGuard<'a, T>;
+
+impl<T> CellLock<T> {
+    #[inline(always)]
+    pub fn new(value: T) -> Self {
+        Self(Mutex::new(value))
+    }
+
+    #[inline(always)]
+    pub fn lock(&self) -> CellLockGuard<'_, T> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
 
 /// Shared immutable data with copy-on-write updates in concurrent programs.
 pub struct PerceusPtr<T>(Arc<T>);
