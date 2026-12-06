@@ -1,7 +1,10 @@
 # Tests
 
-Build the JS compiler with `npm run build` before running tests that import
-`output/` or execute `bin/purust.js`. Run commands from the repository root.
+Build the compiler hosts before running tests (`npm run build` for suites that
+import `output/` or execute `bin/purust.js`, and `npm run build:native` for the
+autonomous native binary embedding `mu`). Standalone applications compile
+directly through embedded `mu` without `purs`; the `tast/` and `native/` suites
+below also exercise the TAST `purs` fork. Run commands from the repository root.
 
 | Suite | Command | Requirements |
 | --- | --- | --- |
