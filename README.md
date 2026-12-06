@@ -19,7 +19,7 @@
 ---
 
 > [!NOTE]
-> **Experimental.** Under active development (currently tested on macOS arm64). Prebuilt releases are not published yet — build from source below.
+> **Experimental.** Under active development (currently tested on macOS arm64). Prebuilt releases are not published yet; build from source below.
 
 `purust` is an **autonomous native binary** embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
 [`purescript-backend-optimizer`](https://github.com/aristanetworks/purescript-backend-optimizer), and Rust codegen.

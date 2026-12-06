@@ -1,5 +1,9 @@
-# Keep generated artifacts collapsed in reviews. Handwritten compiler sources,
-# host FFI and development tools remain visible as ordinary project code.
+# Show only Rust in GitHub's language statistics.
+* linguist-detectable=false
+*.rs linguist-detectable=true
+*.rs linguist-vendored=false
+
+# Keep generated artifacts collapsed in reviews.
 bin/purust.js linguist-generated=true
 src/Purust/Runtime.go linguist-generated=true
 docs/assets/*.svg linguist-generated=true
