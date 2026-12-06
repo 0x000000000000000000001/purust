@@ -13,12 +13,11 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Node.Encoding (Encoding(..))
 import Node.FS.Sync as FS
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Module(..))
 import Purust.CodeGen (codegenPreludeWithRenames)
 import Purust.Dependencies as Dependencies
-import Purust.Runtime (writeRuntime, runtimeDependency, microtasksSource)
+import Purust.Runtime (writeRuntime, writeTextFileIfChanged, runtimeDependency, microtasksSource)
 import Purust.Threading (threadedRust, threadedPrelude)
 
 type GeneratedModule = { code :: String, imports :: Array String, cargo :: String }
@@ -77,8 +76,8 @@ emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, allShapes, globalA
   let workspaceMembers = "\"perceus_ptr\", \"purust_core\", " <> String.joinWith ", " (map (\(Tuple k _) -> "\"Purs_" <> k <> "\"") (Map.toUnfoldable allModules :: Array (Tuple String GeneratedModule)))
   let runsAff = threaded && Map.member "Effect_Aff" allModules
   let affDependency = if runsAff then "Purs_Effect_Aff = { path = \"Purs_Effect_Aff\" }\n" else ""
-  let rootCargoToml = "[workspace]\nmembers = [\n  " <> workspaceMembers <> "\n]\n\n[package]\nname = \"purust_output\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[profile.release]\ndebug = true\nopt-level = 1\nlto = \"thin\"\n\n[dependencies]\nmimalloc = \"0.1.32\"\nPurs_" <> mainModuleSanitized <> " = { path = \"Purs_" <> mainModuleSanitized <> "\" }\npurust_core = { path = \"purust_core\" }\n" <> registrationDeps <> runtimeDependency threaded "perceus_ptr"
-  FS.writeTextFile UTF8 (outDir <> "/Cargo.toml") (configureThreading threaded (rootCargoToml <> affDependency))
+  let rootCargoToml = "[workspace]\nmembers = [\n  " <> workspaceMembers <> "\n]\n\n[package]\nname = \"purust_output\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[profile.release]\ndebug = false\nopt-level = 3\nlto = \"thin\"\n\n[dependencies]\nmimalloc = \"0.1.32\"\nPurs_" <> mainModuleSanitized <> " = { path = \"Purs_" <> mainModuleSanitized <> "\" }\npurust_core = { path = \"purust_core\" }\n" <> registrationDeps <> runtimeDependency threaded "perceus_ptr"
+  writeTextFileIfChanged (outDir <> "/Cargo.toml") (configureThreading threaded (rootCargoToml <> affDependency))
 
   -- `main :: Unit -> Unit` (an `Effect Unit` is opaque, but the tests of
   -- `prelude` use `Unit -> Unit` aliases) is generated as a native Rust
@@ -115,15 +114,15 @@ emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, allShapes, globalA
         <> "    }\n"
         <> "    purust_core::microtasks::finish_process();\n"
         <> "}\n"
-  FS.writeTextFile UTF8 (outDir <> "/src/main.rs") (if threaded then threadedRust mainEntry else mainEntry)
+  writeTextFileIfChanged (outDir <> "/src/main.rs") (if threaded then threadedRust mainEntry else mainEntry)
 
   let coreDir = outDir <> "/purust_core"
   coreExists <- FS.exists coreDir
   when (not coreExists) do
     FS.mkdir coreDir
     FS.mkdir (coreDir <> "/src")
-  FS.writeTextFile UTF8 (coreDir <> "/Cargo.toml") $ configureThreading threaded ("[package]\nname = \"purust_core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> runtimeDependency threaded "../perceus_ptr" <> "fancy-regex = \"0.13\"\n")
-  FS.writeTextFile UTF8 (coreDir <> "/src/lib.rs") (preludeRsContent <> "\npub mod microtasks {\n"
+  writeTextFileIfChanged (coreDir <> "/Cargo.toml") $ configureThreading threaded ("[package]\nname = \"purust_core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> runtimeDependency threaded "../perceus_ptr" <> "fancy-regex = \"0.13\"\n")
+  writeTextFileIfChanged (coreDir <> "/src/lib.rs") (preludeRsContent <> "\npub mod microtasks {\n"
     <> (if threaded then threadedRust microtasksSource else microtasksSource) <> "\n}\n")
 
   foldl (\eff (Tuple k { code: v, cargo }) -> eff *> do
@@ -140,11 +139,11 @@ emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, allShapes, globalA
         modDepList = Set.toUnfoldable modDepSet :: Array String
         modDeps = "purust_core = { path = \"../purust_core\" }\n" <> runtimeDependency threaded "../perceus_ptr" <> "fancy-regex = \"0.13\"\n" <> String.joinWith "\n" (map (\i -> "Purs_" <> i <> " = { path = \"../Purs_" <> i <> "\" }") modDepList)
     let modCargoToml = "[package]\nname = \"Purs_" <> k <> "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> modDeps
-    FS.writeTextFile UTF8 (modDir <> "/Cargo.toml") (configureThreading threaded (modCargoToml <> (if cargo == "" then "" else "\n" <> cargo)))
+    writeTextFileIfChanged (modDir <> "/Cargo.toml") (configureThreading threaded (modCargoToml <> (if cargo == "" then "" else "\n" <> cargo)))
     let transImps = modDepList
     let newImportsRust = String.joinWith "\n" (map (\i -> "use Purs_" <> i <> "::*;") transImps)
     let finalCode = String.replace (Pattern "use purust_core::*;\n") (Replacement ("use purust_core::*;\n" <> newImportsRust <> "\n")) v
-    FS.writeTextFile UTF8 (modDir <> "/src/lib.rs") ((if threaded then threadedRust else identity) finalCode)
+    writeTextFileIfChanged (modDir <> "/src/lib.rs") ((if threaded then threadedRust else identity) finalCode)
   ) (pure unit) (Map.toUnfoldable allModules :: Array (Tuple String GeneratedModule))
 
 configureThreading :: Boolean -> String -> String

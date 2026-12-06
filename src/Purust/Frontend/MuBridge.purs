@@ -190,7 +190,20 @@ convExpr convType curMod = go
       Pbo.ExprUpdate (convAnn convType curMod ann) (go expr)
         (map (\(Tuple k v) -> Pbo.Prop k (go v)) upds)
     Mu.Abs ann param body ->
-      Pbo.ExprAbs (convAnn convType curMod ann) (Pbo.Ident param) (go body)
+      let
+        -- Match purs's TAST representation for superclass thunks (`\$__unused -> superDict`),
+        -- which carry an empty-record (`{}`) argument type rather than `Unit`.
+        pboAnn = case param, ann.typ of
+          "$__unused", Just (Mu.CFFunc [ Mu.CFUnit ] ret) ->
+            Pbo.Ann
+              { span: Pbo.emptySpan
+              , meta: map convMeta ann.meta
+              , type: Just (Pbo.Func [ Pbo.Record (Pbo.Row [] Nothing) ] (convType ret))
+              , sourceUsage: ann.usage >>= convUsage curMod
+              }
+          _, _ -> convAnn convType curMod ann
+      in
+        Pbo.ExprAbs pboAnn (Pbo.Ident param) (go body)
     Mu.App ann fn arg ->
       Pbo.ExprApp (convAnn convType curMod ann) (go fn) (go arg)
     Mu.TypeApp ann expr ty ->

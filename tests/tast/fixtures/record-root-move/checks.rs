@@ -214,10 +214,10 @@ fn main() {
         RecordRootMove_callback(first, second, old.clone()))).is_err());
     assert_eq!(*calls.borrow(), [3, 4]); assert_eq!(values(&old), [3, 4]);
     assert_eq!(Rc::strong_count(&calls), 1);
-    let old = pair(i64::MAX, 0);
-    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-        RecordRootMove_bump(old.clone()))).is_err());
-    assert_eq!(values(&old), [i64::MAX, 0]);
+    let old = pair(i32::MAX as i64, 0);
+    let wrapped = RecordRootMove_bump(old.clone());
+    assert_eq!(values(&wrapped), [i32::MIN as i64, 2], "PureScript Int wraps at 32 bits");
+    assert_eq!(values(&old), [i32::MAX as i64, 0]);
 
     // A staged callback result must release its captures when a later RHS fails.
     let drops = Rc::new(()); let held = drops.clone();

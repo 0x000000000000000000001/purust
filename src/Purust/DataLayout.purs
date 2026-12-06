@@ -1,14 +1,16 @@
-module Purust.DataLayout (ValueEnums, isNullaryEnum, valueEnumsForModule, valueEnumsForModules, opaqueEmptyTypesForModules, isValueEnum, isOpaqueForeignType, opaqueForeignTypeKey, foreignHandleKey, isForeignHandle) where
+module Purust.DataLayout (ValueEnums, isNullaryEnum, valueEnumsForModule, valueEnumsForModules, opaqueEmptyTypesForModules, opaqueTypeSynonymsForSource, isValueEnum, isOpaqueForeignType, opaqueForeignTypeKey, foreignHandleKey, isForeignHandle) where
 
 import Prelude
 
 import Data.Array as Array
 import Data.Foldable (class Foldable, all, foldl)
 import Data.Map as Map
+import Data.Maybe (Maybe(..))
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
+import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (DataDecl, Module(..))
@@ -69,6 +71,32 @@ opaqueEmptyTypesForModule (Module mod) =
 
 opaqueEmptyTypesForModules :: forall f a. Foldable f => f (Module a) -> ValueEnums
 opaqueEmptyTypesForModules = foldl (\acc mod -> Set.union acc (opaqueEmptyTypesForModule mod)) Set.empty
+
+-- Poly-kinded or unexpanded type synonyms (`type Foo a = ...`) never emit a
+-- Rust enum or struct in their defining module. Mark them opaque so residual
+-- TAST references fall back to `crate::UnknownType` instead of emitting a
+-- missing Rust type path. Callers pass the real data/class names defined in
+-- the module so comments mentioning `type X` can never shadow a real type.
+opaqueTypeSynonymsForSource :: String -> Set String -> String -> ValueEnums
+opaqueTypeSynonymsForSource modName definedTypes source =
+  Set.fromFoldable $ Array.mapMaybe parseLine (String.split (Pattern "\n") source)
+  where
+  parseLine line = case String.stripPrefix (Pattern "type ") line of
+    Nothing -> Nothing
+    Just rest ->
+      let
+        name = SCU.takeWhile isIdentChar (String.trim rest)
+      in
+        case SCU.charAt 0 name of
+          Just first | first >= 'A' && first <= 'Z' && not (Set.member name definedTypes) ->
+            Just (opaqueForeignTypeKey modName name)
+          _ -> Nothing
+  isIdentChar c =
+    (c >= 'A' && c <= 'Z')
+      || (c >= 'a' && c <= 'z')
+      || (c >= '0' && c <= '9')
+      || c == '_'
+      || c == '\''
 
 opaqueForeignTypeMarker :: String
 opaqueForeignTypeMarker = "$opaque$"

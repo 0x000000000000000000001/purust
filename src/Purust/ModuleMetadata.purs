@@ -1,6 +1,7 @@
 module Purust.ModuleMetadata
   ( buildGlobalArities
   , buildGlobalClassFields
+  , buildGlobalUncurriedFns
   , chooseRecordShapes
   ) where
 
@@ -10,14 +11,15 @@ import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.List as List
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), isJust)
 import Data.Newtype (unwrap)
+import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binding(..), Expr(..), ExprType(..), Ident(..), Module(..))
 import Purust.ClassFields (superclassFields)
-import Purust.CodeGen (sanitizeIdent)
+import Purust.CodeGen (sanitizeIdent, uncurriedFnSignature)
 
 buildGlobalArities :: List.List (Module Ann) -> Map.Map String ExprType
 buildGlobalArities modules = foldl processModule Map.empty modules
@@ -77,6 +79,36 @@ buildGlobalArities modules = foldl processModule Map.empty modules
         ) acc2 mod.dataDecls
 
     in acc3
+
+buildGlobalUncurriedFns :: List.List (Module Ann) -> Set.Set String
+buildGlobalUncurriedFns modules = foldl processModule Set.empty modules
+  where
+  processModule acc (Module mod) =
+    let
+      modPrefix = String.replaceAll (Pattern ".") (Replacement "_") (unwrap mod.name) <> "_"
+      getTy (Ann ann) = ann.type
+      extractAnn = case _ of
+        ExprVar ann _ -> ann
+        ExprLit ann _ -> ann
+        ExprAbs ann _ _ -> ann
+        ExprApp ann _ _ -> ann
+        ExprTypeApp ann _ _ -> ann
+        ExprLet ann _ _ -> ann
+        ExprCase ann _ _ -> ann
+        ExprConstructor ann _ _ _ -> ann
+        ExprAccessor ann _ _ -> ann
+        ExprUpdate ann _ _ -> ann
+      insertIfFn a (Binding ann (Ident name) val) =
+        let tyMb = case getTy ann of
+                     Just t -> Just t
+                     Nothing -> getTy (extractAnn val)
+        in case tyMb of
+          Just ty | isJust (uncurriedFnSignature ty) -> Set.insert (modPrefix <> sanitizeIdent name) a
+          _ -> a
+      processBind a = case _ of
+        NonRec b -> insertIfFn a b
+        Rec binds -> foldl insertIfFn a binds
+    in foldl processBind acc mod.decls
 
 buildGlobalClassFields :: List.List (Module Ann) -> Map.Map String (Array (Tuple String ExprType))
 buildGlobalClassFields modules = foldl processModule Map.empty modules

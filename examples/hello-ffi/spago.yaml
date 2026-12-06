@@ -1,0 +1,12 @@
+package:
+  name: hello-ffi
+  dependencies:
+    - prelude
+    - effect
+
+workspace:
+  extraPackages:
+    prelude:
+      path: ../../../purust-prelude
+    effect:
+      path: ../../../purust-effect

@@ -4,6 +4,7 @@ module Purust.Frontend.MuHost
   , expandGlobs
   , fileExists
   , hasCorefnOutput
+  , mkdirAll
   , readTextFile
   , readTextFilesPar
   , writeTextFile

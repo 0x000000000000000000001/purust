@@ -1,0 +1,104 @@
+# Changelog
+
+All notable user-visible changes to `purust` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- **Project scaffolding (`purust init [dir] [--force]`)**: generates a runnable
+  zero-dependency PureScript + Rust starter project (`spago.yaml`,
+  `src/Main.purs`, `src/Main.rs`, `.gitignore`).
+- **One-command Cargo builds**: `-o <path>` / `--bin <path>` compiles the
+  emitted Rust workspace with Cargo and atomically installs the executable;
+  `--build` compiles to `<output>/app`.
+- **Build profiles**: `--dev` (fast unoptimized Cargo dev profile) and
+  `--release` (default, `opt-level = 3`, `lto = "thin"`, `debug = false`).
+- **Foreground watch mode (`--watch`)**: watches `.purs`, `.rs`,
+  `.rs.cargo.json`, `spago.yaml`, and `spago.lock` and triggers incremental
+  rebuilds on change.
+- **Verbosity & CLI ergonomics**: `-v` / `-V` / `--version`, `-q` / `--quiet`,
+  `--verbose`, `--rewrite-limit <n>`, `--ffi` alias, auto-enabling test sources
+  when `--main Test` / `--main Test.*` is passed, and automatic launcher
+  fallback (`bin/purust` -> `bin/purust.js`) when `bin/purust-native` is absent.
+- **Reachable `--main` module pruning**: skips emitting modules unreachable from
+  `--main` (automatically disabled when `Test.Spec.Discovery` is reachable or
+  `PURUST_NO_PRUNE=1` is set).
+- **Incremental Cargo mtime preservation**: avoids rewriting unchanged `.rs` /
+  `Cargo.toml` files so `cargo build` skips recompiling untouched crates.
+- **Installer & pinned bootstrap manifest**: `install.sh`,
+  `bootstrap-sources.json`, and `tools/bootstrap-checksums.mjs`.
+- **Documentation, examples, and verification suites**: full user & internals
+  documentation under `docs/`, runnable `examples/hello-world` and
+  `examples/hello-ffi`, `tools/check-docs.mjs`, `tools/check-package.mjs`,
+  `tests/cli.mjs`, `tests/launcher.mjs`, `tests/embed-runtime.mjs`, and
+  `.github/workflows/ci.yml`.
+- **Full 106/106 `altbak.pub` benchmark coverage**: all 14 core, 89 library, and
+  3 diagnostic benchmarks (`ArrayIndexing`, `JsonTypedAst`, `JsonDecoding`)
+  compile, execute, and pass exact oracle validation in Rust (`77.23 ms` total,
+  `3.25×` faster than `purs` JS).
+
+### Fixed
+
+- **Saturated and over-saturated polymorphic calls**: properly unboxes/reboxes
+  return values at monomorphic call sites (`CodeGen.purs`).
+- **32-bit PureScript `Int` arithmetic and bitwise semantics**: exact 32-bit
+  signed wrapping (`add`, `sub`, `negate`, `bitnot`, `and`, `or`, `xor`, `shl`,
+  `shr`, `zshr`), out-of-range `LitInt` normalization, and IEEE-754 `(a * b) | 0`
+  multiplication (`purust_core::int_mul`), fixing `ZeroFillShiftRight.purs`.
+- **Opaque type synonyms**: recognized opaque foreign type synonyms during data
+  layout analysis, fixing upstream fixture `4200.purs` (bringing upstream
+  passing fixtures to 356/356).
+- **Post-PBO synthesized record shapes**: collect synthesized `LitRecord` shapes
+  from optimized backend modules without altering existing CoreFn field order
+  (fixing `purust-spec*` `Record_helpUsage`).
+- **Local recursive effect capture (`directSelfCallsOnly`)**: prevented
+  local `fn` lowering across `isEffectNode` boundaries (`purust-random`).
+- **Spago lockfile dependency objects**: handled object-shaped `dependencies`
+  entries in `spago.lock` (`SpagoSources.purs`).
+- **Native UTF-16 lone surrogate decoding**: added WTF-8 surrogate decoding in
+  `src/Purust/Utf16.go` (`purust-strings`).
+- **`inferTypeExpr` `TypeApp` stripping**: matched `codegenExpr_`'s `stripTyped`
+  on `Syn.TypeApp` inside `Typed` wrappers (`purust-effect`).
+- **Embedded runtime sync**: `tools/embed-native-runtime.mjs` now synchronizes
+  both `.rs` and `.go` embedded runtime sources (`RecordFields`, `NativeArrays`,
+  `ModuleValues`).
+- **Superclass thunk ABI parity**: normalized `mu` superclass thunk argument
+  types to empty record `{}` matching typed `purs` TAST output.
+- **Threaded `perceus_ptr` unit tests**: expanded `runtime/perceus_ptr` tests
+  across single-threaded `Rc` and `--features threaded` `Arc` modes.
+
+### Performance
+
+- **2.17× faster `AppAll` (103 benchmarks)**: reduced total execution time from
+  `108.37 ms` to `49.92 ms` (`Core 14`: `8.59 ms`; `Library 89`: `41.33 ms`).
+- **Direct strictly-typed `__purust_fn` companions for top-level `FnN` bindings**:
+  eliminates boxing, `unwrap_class_shared`, and `unwrap_funcN` overhead on hot
+  uncurried functions such as `Data.Map.Internal` (3.8× speedup on
+  `map/union-with-asymmetric-2000`, 3.3× on `set/ops-1000`, 3.0× on
+  `map/composite-key-1000`).
+- **Inline `Effect`/`ST` execution**: execute `Branch` arms, `PrimEffect`, and
+  `Effect.Ref`/`STRef` `*_now` calls directly inside `EffectBind` blocks; hoist
+  `unwrap_func1()` outside `while`/`untilE` loops; avoid redundant `Rc` wrapper
+  closures on `Any` arguments and dynamic callees.
+- **Cached value-enum boxing (`__purust_box`) and owned `Value::into_string`**:
+  thread-local cached `Value` arrays for nullary value enums (`Ordering`, etc.)
+  and move-based string unboxing without extra clones.
+- **Indexed `RecordFields`**: lazy `HashMap` index (`>= 16` keys), O(1)
+  `len()` / `Foreign.Object.size`, and fast non-numeric `entries()`.
+- **Dead `LetRec` thunk elimination**: skip allocating recursive thunks when
+  direct self-calls never reference the thunk handle.
+- **Restored `decodeRecord` schema directive**: unlocked specialized typed JSON
+  record decoding (`JsonDecoding`: `1.13 ms`, `8.2×` faster than `purs` JS).
+
+## [0.1.0] - 2026-10-01
+
+### Added
+
+- Initial PureScript-to-Rust AOT compiler using typed CoreFn (`tcorefn`),
+  embedded `mu`, and `purescript-backend-optimizer`.
+- Standalone Cargo workspace generation with single-threaded (`Rc`) and
+  multi-threaded (`--threaded`, `Arc` / Tokio) modes, Perceus-inspired in-place
+  ADT reuse, and UTF-16 PureScript `String` / `Char` semantics.

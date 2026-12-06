@@ -31,11 +31,21 @@ func utf16EscapeScalar(code uint32) string {
 	}
 }
 
+// Decode one UTF-16 code unit from a Go string. PureScript strings may carry
+// isolated surrogates encoded in WTF-8 (`0xed 0xa0..0xbf 0x80..0xbf`), which
+// `utf8.DecodeRuneInString` would otherwise replace with U+FFFD.
+func purustDecodeUnitRune(s string) (rune, int) {
+	if len(s) >= 3 && s[0] == 0xed && s[1] >= 0xa0 && s[1] <= 0xbf && s[2]&0xc0 == 0x80 {
+		return rune(s[0]&0x0f)<<12 | rune(s[1]&0x3f)<<6 | rune(s[2]&0x3f), 3
+	}
+	return utf8.DecodeRuneInString(s)
+}
+
 func RustStrLiteral(value string) string {
 	var b strings.Builder
 	b.WriteByte('"')
 	for i := 0; i < len(value); {
-		r, size := utf8.DecodeRuneInString(value[i:])
+		r, size := purustDecodeUnitRune(value[i:])
 		i += size
 		if r > 0xFFFF {
 			r1, r2 := utf16.EncodeRune(r)
@@ -54,7 +64,7 @@ func RustStringLiteral(value string) string {
 }
 
 func RustCharLiteral(value string) string {
-	r, _ := utf8.DecodeRuneInString(value)
+	r, _ := purustDecodeUnitRune(value)
 	var unit uint16
 	if r > 0xFFFF {
 		r1, _ := utf16.EncodeRune(r)

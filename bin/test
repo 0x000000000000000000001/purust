@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Test runner for purust
-# Compiles and runs PureScript passing tests.
+# Compiles and runs PureScript compiler passing tests.
 
 set -uo pipefail
 
@@ -19,27 +19,67 @@ skipped=0
 TEST_FILES=()
 CLEAN_CACHE=0
 KEEP_GOING=0
+LIST_ONLY=0
+USE_MU=0
+SKIP_BEFORE=""
 
 usage() {
   cat <<'USAGE'
-Usage: ./bin/test [-c|--clean] [--keep-going] [test files or names...]
+Usage: ./bin/test [options] [test files or names...]
 With no names, run all passing fixtures from the sibling PureScript compiler.
--c rebuilds purust and clears the test workspace caches.
---keep-going runs the entire selection and writes tests/runner/failures.txt.
-PURUST_JS=1 selects the JavaScript compiler host.
+
+Options:
+  -c, --clean            Rebuild purust and clear the test workspace caches
+  --keep-going           Run the entire selection and write tests/runner/failures.txt
+  --list                 Print selected fixture names without running them
+  --skip-before NAME     Resume inclusively at fixture NAME (with or without .purs)
+  --mu                   Compile fixtures directly through embedded mu (--spago)
+  -h, --help             Show this help message
+
+Environment:
+  PURUST_JS=1            Select the JavaScript compiler host
+  PURUST_PURS=<path>     Override the typed PureScript compiler fork binary
 USAGE
 }
 
-if [ $# -gt 0 ]; then
-  for arg in "$@"; do
-    if [[ "$arg" == "-c" || "$arg" == "--clean" ]]; then
+while [ $# -gt 0 ]; do
+  arg="$1"
+  case "$arg" in
+    -c|--clean)
       CLEAN_CACHE=1
-    elif [[ "$arg" == "--keep-going" ]]; then
+      shift
+      ;;
+    --keep-going)
       KEEP_GOING=1
-    elif [[ "$arg" == "--help" || "$arg" == "-h" ]]; then
+      shift
+      ;;
+    --list)
+      LIST_ONLY=1
+      shift
+      ;;
+    --mu)
+      USE_MU=1
+      shift
+      ;;
+    --skip-before)
+      if [ $# -lt 2 ]; then echo "--skip-before requires a fixture name." >&2; exit 2; fi
+      SKIP_BEFORE="$2"
+      shift 2
+      ;;
+    --skip-before=*)
+      SKIP_BEFORE="${arg#--skip-before=}"
+      shift
+      ;;
+    -h|--help)
       usage
       exit 0
-    else
+      ;;
+    -*)
+      echo "Unknown option: $arg" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
       if [ -f "$ROOT_DIR/$arg" ]; then
         TEST_FILES+=("$ROOT_DIR/$arg")
       elif [ -f "$arg" ]; then
@@ -52,8 +92,69 @@ if [ $# -gt 0 ]; then
         echo "Test file $arg not found." >&2
         exit 2
       fi
+      shift
+      ;;
+  esac
+done
+
+# Prefer the local typed purs fork when running in --from-corefn mode.
+find_typed_purs() {
+  if [[ -n "${PURUST_PURS:-}" && -x "${PURUST_PURS}" ]]; then
+    echo "$PURUST_PURS"
+    return 0
+  fi
+  local candidate=""
+  candidate=$(find "$ROOT_DIR/../../purescript/.stack-work/dist" -type f -path '*/build/purs/purs' -perm -111 2>/dev/null | head -n 1 || true)
+  if [[ -n "$candidate" && -x "$candidate" ]]; then
+    echo "$candidate"
+    return 0
+  fi
+  if [[ -x "$HOME/.local/bin/purs" ]]; then
+    echo "$HOME/.local/bin/purs"
+    return 0
+  fi
+  return 1
+}
+
+if [ ${#TEST_FILES[@]} -eq 0 ]; then
+  TEST_FILES=("$PASSING_DIR"/*.purs)
+fi
+
+if [ ! -f "${TEST_FILES[0]}" ]; then
+  echo "No passing fixtures found in $PASSING_DIR." >&2
+  exit 2
+fi
+
+if [[ -n "$SKIP_BEFORE" ]]; then
+  resume_target="${SKIP_BEFORE%.purs}.purs"
+  filtered=()
+  found_resume=0
+  for f in "${TEST_FILES[@]}"; do
+    if [[ "$(basename "$f")" == "$resume_target" ]]; then
+      found_resume=1
+    fi
+    if [ "$found_resume" -eq 1 ]; then
+      filtered+=("$f")
     fi
   done
+  if [ "$found_resume" -eq 0 ]; then
+    echo "Resume target not found: $SKIP_BEFORE" >&2
+    exit 2
+  fi
+  TEST_FILES=("${filtered[@]}")
+fi
+
+if [ "$LIST_ONLY" -eq 1 ]; then
+  for f in "${TEST_FILES[@]}"; do
+    basename "$f"
+  done
+  exit 0
+fi
+
+if [ "$USE_MU" -eq 0 ]; then
+  if TYPED_PURS=$(find_typed_purs); then
+    export PATH="$(dirname "$TYPED_PURS"):$PATH"
+  fi
 fi
 
 mkdir -p "$RUNNER_DIR/src"
@@ -86,20 +187,11 @@ if [ ! -f spago.yaml ]; then
   done
 fi
 
-echo "Running tests from $PASSING_DIR..."
+echo "Running ${#TEST_FILES[@]} tests from $PASSING_DIR ($([ "$USE_MU" -eq 1 ] && echo "mu" || echo "purs TAST"))..."
 
 if [ $CLEAN_CACHE -eq 1 ]; then
   echo "=> Cleaning Spago and output cache..."
   rm -rf .spago/* output-es/* output/*
-fi
-
-if [ ${#TEST_FILES[@]} -eq 0 ]; then
-  TEST_FILES=("$PASSING_DIR"/*.purs)
-fi
-
-if [ ! -f "${TEST_FILES[0]}" ]; then
-  echo "No passing fixtures found in $PASSING_DIR." >&2
-  exit 2
 fi
 
 FAILED_LIST="$RUNNER_DIR/failures.txt"
@@ -108,7 +200,7 @@ FAILED_LIST="$RUNNER_DIR/failures.txt"
 record_failure() {
   echo -e "   \033[0;31m[FAILED]\033[0m $1"
   failed=$((failed+1))
-  echo "$test_name" >> "$FAILED_LIST"
+  echo "$test_name ($1)" >> "$FAILED_LIST"
 }
 
 build_fixture() {
@@ -121,20 +213,34 @@ build_fixture() {
 }
 
 run_fixture() {
-  if ! build_fixture; then
-    record_failure "PureScript Compilation error"
-    return 1
-  fi
-  if ! "$ROOT_DIR/bin/purust" --main Main; then
-    record_failure "Rust generation error"
-    return 1
+  if [ "$USE_MU" -eq 1 ]; then
+    if ! "$ROOT_DIR/bin/purust" --spago --dev --main Main -q; then
+      record_failure "Rust generation error (mu)"
+      return 1
+    fi
+  else
+    if ! build_fixture; then
+      record_failure "PureScript Compilation error"
+      return 1
+    fi
+    if ! "$ROOT_DIR/bin/purust" --from-corefn --dev --main Main -q; then
+      record_failure "Rust generation error"
+      return 1
+    fi
   fi
   if [ ! -f "output/purust_output/src/main.rs" ]; then
     record_failure "purust did not generate main.rs"
     return 1
   fi
-  if ! (cd output/purust_output && cargo run -q); then
+  local exec_out
+  if ! exec_out=$(cd output/purust_output && cargo run -q 2>&1); then
+    echo "$exec_out"
     record_failure "Rust Execution error"
+    return 1
+  fi
+  if printf '%s\n' "$exec_out" | grep -q "Fail"; then
+    echo "$exec_out"
+    record_failure "Execution output contains Fail"
     return 1
   fi
   echo -e "   \033[0;32m[OK]\033[0m"
@@ -143,7 +249,7 @@ run_fixture() {
 
 for test_file in "${TEST_FILES[@]}"; do
   test_name=$(basename "$test_file")
-  
+
   # Documented skips: nothing the Rust backend can exercise.
   case "$test_name" in
     DerivingContravariant.purs|DerivingFunctorFromBi.purs|DerivingFunctorFromPro.purs|DerivingProfunctor.purs|StringEdgeCases.purs|Coercible.purs)
@@ -156,9 +262,9 @@ for test_file in "${TEST_FILES[@]}"; do
       echo "SKIP $test_name (asserts a stack overflow; the program runs on a 1 GiB stack)"
       skipped=$((skipped+1)); continue;;
   esac
-  
+
   echo "=> Testing $test_name"
-  
+
   # Full audits accumulate Cargo artifacts across many fixture module sets.
   if [ "$KEEP_GOING" -eq 1 ]; then
     available_kb=$(df -Pk "$RUNNER_DIR" | awk 'NR==2 { print $4 }')
@@ -168,7 +274,7 @@ for test_file in "${TEST_FILES[@]}"; do
   fi
 
   rm -rf output/Main src/* output/app
-  
+
   cp "$test_file" "src/Main.purs" || exit 1
   if [ -f "${test_file%.purs}.js" ]; then
     cp "${test_file%.purs}.js" "src/Main.js" || exit 1
@@ -178,7 +284,7 @@ for test_file in "${TEST_FILES[@]}"; do
   if [ -d "${test_file%.purs}" ]; then
     cp -R "${test_file%.purs}/." src/ || exit 1
   fi
-  
+
   if ! run_fixture && [ "$KEEP_GOING" -eq 0 ]; then
     break
   fi
@@ -188,7 +294,7 @@ echo ""
 if [ $failed -eq 0 ]; then
   echo -e "Summary: \033[0;32m$passed passed\033[0m, 0 failed, $skipped skipped."
 else
-  echo -e "Summary: \033[0;32m$passed passed\033[0m, \033[0;31m$failed failed\033[0m."
+  echo -e "Summary: \033[0;32m$passed passed\033[0m, \033[0;31m$failed failed\033[0m, $skipped skipped."
   echo "Failures: $FAILED_LIST"
   exit 1
 fi

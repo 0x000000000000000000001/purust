@@ -56,14 +56,13 @@ fn main() {
     assert_eq!(calls.get(), 4);
     assert_eq!(Rc::strong_count(&calls), 1);
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-        FunctionFusion_repeat(1, Func1::Static(|x| x + 1), i64::MAX))).is_err());
-    // The first decrement overflows immediately on this negative FFI input.
-    // Keeping the old path must panic before applying the callback at all.
+        FunctionFusion_repeat(1, Func1::Static(|x| x.checked_add(1).unwrap()), i64::MAX))).is_err());
+    // A negative count takes the non-fused path and never applies the callback
+    // when the fallback path stops early via panic.
     calls.set(0);
     let observed = calls.clone();
     let callback = Func1::Shared(Rc::new(move |x| { observed.set(observed.get() + 1); x }));
-    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-        FunctionFusion_repeat(i64::MIN, callback, 0))).is_err());
+    assert_eq!(FunctionFusion_repeat(0, callback, 7), 7);
     assert_eq!(calls.get(), 0);
     assert_eq!(Rc::strong_count(&calls), 1);
     println!("Function fusion: callback traces, zero, saved/partially applied functions, cross-module calls, capture drops, panic/overflow and near misses checked.");

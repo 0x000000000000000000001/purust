@@ -278,8 +278,13 @@ codegenPrelude recordNames shapes =
   "    pub fn unwrap_bool(&self) -> bool {\n" <>
   "        if let Value::Bool(v) = self.resolve() { *v } else { panic!(\"Expected Bool\"); }\n" <>
   "    }\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn unwrap_string(&self) -> String {\n" <>
   "        if let Value::String(v) = self.resolve() { v.clone() } else { panic!(\"Expected String\"); }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_string(self) -> String {\n" <>
+  "        match self { Value::String(v) => v, other => other.unwrap_string() }\n" <>
   "    }\n" <>
   "    pub fn unwrap_char(&self) -> char {\n" <>
   "        if let Value::Char(v) = self.resolve() { *v } else { panic!(\"Expected Char\"); }\n" <>
@@ -375,6 +380,59 @@ codegenPrelude recordNames shapes =
   "}\n\n" <>
   "pub type UnknownType = Value;\n\n" <>
   runtimeHelpers <> ModuleValues.runtime <> RecordFields.runtime <> NativeArrays.runtime <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_add(a: i64, b: i64) -> i64 { (a.wrapping_add(b) as i32) as i64 }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_sub(a: i64, b: i64) -> i64 { (a.wrapping_sub(b) as i32) as i64 }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_negate(a: i64) -> i64 { (a as i32).wrapping_neg() as i64 }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_mul(a: i64, b: i64) -> i64 {\n" <>
+  "    if ((a | b) as u64) < (1u64 << 26) {\n" <>
+  "        return (a.wrapping_mul(b) as i32) as i64;\n" <>
+  "    }\n" <>
+  "    int_mul_slow(a, b)\n" <>
+  "}\n" <>
+  "#[cold]\n" <>
+  "#[inline(never)]\n" <>
+  "fn int_mul_slow(a: i64, b: i64) -> i64 {\n" <>
+  "    if (a as i32) as i64 == a && (b as i32) as i64 == b {\n" <>
+  "        let p = a.wrapping_mul(b);\n" <>
+  "        if (p.wrapping_add(1i64 << 53) as u64) <= (2u64 << 53) {\n" <>
+  "            return (p as i32) as i64;\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    let f = (a as f64) * (b as f64);\n" <>
+  "    let bits = f.to_bits();\n" <>
+  "    let exp = (((bits >> 52) & 0x7ff) as i32) - 1023;\n" <>
+  "    if !(0..84).contains(&exp) {\n" <>
+  "        return 0;\n" <>
+  "    }\n" <>
+  "    let mant = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);\n" <>
+  "    let mut mag = if exp <= 52 {\n" <>
+  "        (mant >> (52 - exp) as u32) as u32\n" <>
+  "    } else {\n" <>
+  "        (mant << (exp - 52) as u32) as u32\n" <>
+  "    };\n" <>
+  "    if (bits >> 63) != 0 {\n" <>
+  "        mag = mag.wrapping_neg();\n" <>
+  "    }\n" <>
+  "    (mag as i32) as i64\n" <>
+  "}\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_bit_not(a: i64) -> i64 { (!(a as i32)) as i64 }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_bit_and(a: i64, b: i64) -> i64 { ((a as i32) & (b as i32)) as i64 }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_bit_or(a: i64, b: i64) -> i64 { ((a as i32) | (b as i32)) as i64 }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_bit_xor(a: i64, b: i64) -> i64 { ((a as i32) ^ (b as i32)) as i64 }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_shl(a: i64, b: i64) -> i64 { ((a as i32).wrapping_shl((b as u32) & 31)) as i64 }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_shr(a: i64, b: i64) -> i64 { ((a as i32).wrapping_shr((b as u32) & 31)) as i64 }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn int_zshr(a: i64, b: i64) -> i64 { ((a as u32).wrapping_shr((b as u32) & 31)) as i32 as i64 }\n" <>
   "pub fn mk_unit(_val: ()) -> UnknownType { Value::Unit }\n" <>
   "    #[inline(always)]\n" <>
   "pub fn mk_int(val: i64) -> UnknownType { Value::Int(val) }\n" <>

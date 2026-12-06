@@ -33,6 +33,10 @@ if [[ ! -x "$GOPURS_BIN" ]]; then
   exit 1
 fi
 
+if command -v node >/dev/null 2>&1 && [[ -f "$ROOT/tools/embed-native-runtime.mjs" ]]; then
+  node "$ROOT/tools/embed-native-runtime.mjs"
+fi
+
 rm -rf "$WORK"
 mkdir -p "$WORK/output"
 ln -s "$ROOT/src" "$WORK/src"

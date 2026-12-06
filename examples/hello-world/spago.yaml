@@ -1,0 +1,15 @@
+package:
+  name: hello-world
+  dependencies:
+    - prelude
+    - effect
+    - console
+
+workspace:
+  extraPackages:
+    prelude:
+      path: ../../../purust-prelude
+    effect:
+      path: ../../../purust-effect
+    console:
+      path: ../../../purust-console

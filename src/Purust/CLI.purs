@@ -1,4 +1,9 @@
-module Purust.CLI (collectOptionValues, firstOptionValue, usageText) where
+module Purust.CLI
+  ( collectOptionValues
+  , firstOptionValue
+  , firstOptionValueOf
+  , usageText
+  ) where
 
 import Prelude
 
@@ -27,30 +32,57 @@ collectOptionValues flag args = go 0 []
 firstOptionValue :: String -> Array String -> Maybe String
 firstOptionValue flag args = Array.head (collectOptionValues flag args)
 
-usageText :: String
-usageText =
-  """purust — Autonomous PureScript-to-Rust compiler (embedded mu + PBO)
+firstOptionValueOf :: Array String -> Array String -> Maybe String
+firstOptionValueOf flags args =
+  Array.findMap (\flag -> firstOptionValue flag args) flags
 
-Usage:
-  purust [options]
-
-Options:
-  --main <Module>         Entry module name (default: Main)
-  --output <dir>          Build and cache directory (default: output)
-  --out <dir>             Rust output crate directory (default: <output>/purust_output)
-  --source <dir>          Alias of --output (TAST/cache directory)
-  --ffi-dir <dir>         Additional Rust FFI search directory (default: ../)
-  --threaded              Emit multi-threaded Arc/Tokio Rust code
-  --monomorphize          Enable PBO monomorphization pass
-  --spago                 Compile Spago project directly via embedded mu
-  --spago-test            Include test/**/*.purs when compiling a Spago project
-  --spago-package <name>  Select a workspace package from spago.lock
-  --sources <glob>        Compile explicit .purs file(s)/glob via mu (repeatable)
-  --from-corefn           Read pre-generated TAST corefn.json files from --source
-  --emit-tcorefn          Also emit corefn.json files when compiling via mu
-  --force                 Bypass .mu-cache and recompile all modules
-  --strict                Fail on compiler warnings
-  --censor-codes <csv>    Comma-separated warning codes to silence
-  --json-errors           Emit diagnostics as JSON
-  --trace-phases          Print per-module optimize/codegen progress
-  -h, --help              Show this help message"""
+usageText :: String -> String
+usageText version = String.joinWith "\n"
+  [ "purust " <> version <> " — Autonomous PureScript-to-Rust compiler (embedded mu + PBO + Rust codegen)"
+  , ""
+  , "Usage:"
+  , "  purust [options]              Compile PureScript to Rust (and optionally build executable)"
+  , "  purust init [dir] [--force]   Create a ready-to-run starter project"
+  , ""
+  , "Quick examples:"
+  , "  purust init hello && cd hello && purust --main Main -o hello && ./hello"
+  , "  purust --main Main -o app               Build a native Rust executable from a Spago project"
+  , "  purust --dev --watch --main Main -o app Fast incremental dev build + file watcher"
+  , "  purust --sources \"src/**/*.purs\" --main Main -o app"
+  , ""
+  , "Common options:"
+  , "  --main <Module>         Entry module (default: Main; prunes unreachable modules)"
+  , "  --output <dir>          Build and cache directory (default: output)"
+  , "  --out <dir>             Rust workspace output directory (default: <output>/purust_output)"
+  , "  -o, --bin <path>        Compile with Cargo and write the final executable to <path>"
+  , "  --build                 Compile with Cargo and write the executable to <output>/app"
+  , "  --dev                   Fast development profile (cargo debug build, no monomorphization)"
+  , "  --release               Optimized release profile (default: cargo --release)"
+  , "  --threaded              Emit multi-threaded Arc/Tokio Rust code"
+  , "  --monomorphize          Enable PBO monomorphization pass"
+  , "  --watch                 Foreground watch mode: rebuild incrementally on source changes"
+  , "  --force                 Bypass .mu-cache and recompile all modules"
+  , "  --ffi-dir, --ffi <dir>  Additional directory to search for .rs FFI files (default: ../)"
+  , ""
+  , "Frontend & input options:"
+  , "  --spago                 Discover sources from spago.yaml / spago.lock (auto-enabled)"
+  , "  --spago-test            Include test/**/*.purs and test dependencies"
+  , "  --spago-package <name>  Select one package in a multi-package Spago workspace"
+  , "  --sources <glob>        Compile explicit .purs file globs (repeatable)"
+  , "  --source <dir>          Alias of --output (TAST/cache directory)"
+  , "  --from-corefn           Read pre-generated <output>/*/corefn.json instead of running mu"
+  , "  --emit-tcorefn          Also write <output>/<Module>/corefn.json alongside in-memory IR"
+  , "  --json-errors           Emit compiler diagnostics as PureScript-compatible JSON"
+  , "  --censor-codes <codes>  Suppress comma-separated warning codes (repeatable)"
+  , "  --strict                Treat warnings as errors"
+  , "  --rewrite-limit <n>     Optimizer rewrite budget (default: 10000)"
+  , ""
+  , "Other options:"
+  , "  --trace-phases          Print per-module optimize/codegen progress"
+  , "  --verbose               Print detailed internal phase timing diagnostics"
+  , "  -q, --quiet             Suppress progress and timing lines (errors/warnings only)"
+  , "  -v, -V, --version       Print version and exit"
+  , "  -h, --help              Show this help and exit"
+  , ""
+  , "Docs: https://github.com/0x000000000000000000001/purust/blob/main/docs/cli.md"
+  ]

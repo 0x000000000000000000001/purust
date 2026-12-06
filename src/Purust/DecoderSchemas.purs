@@ -31,7 +31,7 @@ decoderSchemaDirectives :: Boolean -> Map.Map String CF.ExprType -> InlineDirect
 decoderSchemaDirectives enabled arities directives
   | not enabled || not (Map.member "Data_Argonaut_Decode_Internal_Record_schemaDecoderABI3" arities) = directives
   | otherwise = foldl preserve directives
-      [ "decodeFieldId", "decodeFieldMaybe", "decodeJsonMaybe", "decodeArray"
+      [ "decodeRecord", "decodeFieldId", "decodeFieldMaybe", "decodeJsonMaybe", "decodeArray"
       , "decodeForeignObject", "nativeFieldMaybe", "nativeFieldArray", "nativeFieldRecord"
       ]
   where

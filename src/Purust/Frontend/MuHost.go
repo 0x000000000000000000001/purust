@@ -351,7 +351,7 @@ func HasCorefnOutput(outputDir string) bool {
 			continue
 		}
 		name := ent.Name()
-		if strings.HasPrefix(name, ".") || name == "gopurs_runtime" || name == "purescript" || name == "main" {
+		if strings.HasPrefix(name, ".") || name == "gopurs_runtime" || name == "purescript" || name == "main" || name == "purust_output" {
 			continue
 		}
 		if isTastCorefnFile(filepath.Join(outputDir, name, "corefn.json")) {

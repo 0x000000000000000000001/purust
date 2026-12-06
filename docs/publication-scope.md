@@ -1,0 +1,59 @@
+# Publication scope and compatibility policy
+
+This page defines the supported interfaces, platforms, and toolchains for this
+checkout of `purust`. For practical gaps, see [Limitations](limitations.md). For
+dated verification evidence, see the [Quality record](quality.md).
+
+## Identity
+
+| Item | Value |
+| --- | --- |
+| Package | `purust` |
+| Source version | [`package.json`](../package.json) (`0.1.0`) |
+| License | MIT ([`LICENSE`](../LICENSE)) |
+| Pinned inputs | [`bootstrap-sources.json`](../bootstrap-sources.json) |
+
+## Supported CLI surface
+
+- `purust init [dir] [--force]` project scaffolder.
+- Core compilation and build flags: `--main`, `--output`, `--out`, `-o`/`--bin`,
+  `--build`, `--dev`, `--release`, `--threaded`, `--monomorphize`, `--watch`,
+  `--force`, `--ffi-dir`/`--ffi`, `--spago`, `--spago-test`, `--spago-package`,
+  `--sources`, `--from-corefn`, `--emit-tcorefn`, `--json-errors`,
+  `--censor-codes`, `--strict`, `--rewrite-limit`, `--trace-phases`, `--verbose`,
+  `-q`/`--quiet`, `-v`/`-V`/`--version`, `-h`/`--help`.
+- Launcher fallback: `bin/purust` executes `bin/purust-native` when present,
+  honors `PURUST_JS=1` / `PURUST_NATIVE`, and falls back to `bin/purust.js` with
+  a stderr notice when the native binary is absent.
+- Exit codes: `0` on success, `1` on CLI, frontend, codegen, or Cargo failure.
+
+## Experimental or internal surfaces
+
+- Exact generated crate structure, internal Rust identifiers, and inline comments
+  inside `output/purust_output/`.
+- Internal `.mu-cache` format and TAST/`tcorefn` JSON schema.
+- Internal `purust_core` / `perceus_ptr` APIs beyond the documented FFI helpers.
+- Experimental self-hosted Rust compiler host (`npm run build:native:rust`).
+
+## Supported platforms and toolchains
+
+| Target | Status |
+| --- | --- |
+| `darwin/arm64` (macOS Apple Silicon) | Primary qualified platform |
+| `linux/amd64`, `linux/arm64` | Supported via CI & source bootstrap |
+| Windows / 32-bit targets | Currently out of scope |
+
+| Tool | Required? | Reference |
+| --- | --- | --- |
+| Rust (`rustc` + `cargo`) | **Yes** | Stable 1.80+ |
+| PureScript frontend (`mu`) | **Embedded** | Bundled inside `purust` |
+| Node.js | Optional | 22+ (JS host and test runners) |
+| Go + `gopurs` | Optional | Native binary bootstrap (`npm run build:native`) |
+| Typed `purs` fork | Optional | `--from-corefn` fixture testing |
+
+## Licensing and third-party notices
+
+`purust` is licensed under the MIT License ([`LICENSE`](../LICENSE)). Third-party
+attributions and license texts are tracked in [`NOTICE`](../NOTICE) and
+[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md). Each `purust-*` Rust
+library port is a separate repository governed by its own upstream license.

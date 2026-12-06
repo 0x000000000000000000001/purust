@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main, edge]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Docs, package, runtime, codegen, and CLI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify documentation (source-only)
+        run: node tools/check-docs.mjs --source-only
+
+      - name: Verify runtime crates (local and threaded)
+        run: npm run test:runtime
+
+      - name: Verify embedded runtime generator
+        run: npm run test:embed
+
+      - name: Verify launcher fallback
+        run: npm run test:launcher
+
+      - name: Verify bootstrap manifest checksums
+        run: npm run checksums
+
+      - name: Install dependencies and build JS host
+        run: npm ci
+
+      - name: Verify documentation and npm package surface
+        run: |
+          npm run check:docs
+          npm run test:package
+
+      - name: Run codegen tests
+        run: npm run test:codegen
+
+      - name: Run CLI end-to-end tests (JS host)
+        env:
+          PURUST_JS: "1"
+        run: npm run test:cli

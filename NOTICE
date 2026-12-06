@@ -1,0 +1,26 @@
+purust
+======
+
+purust is licensed under the MIT License. See LICENSE.
+
+This distribution contains or is derived from the following third-party
+components:
+
+- The PureScript compiler fork (TAST / tcorefn), BSD-3-Clause.
+  Copyright (c) 2013-17 Phil Freeman, (c) 2014-2017 Gary Burgess, and other
+  contributors.
+
+- mu (embedded PureScript TAST micro-compiler), MIT.
+  Copyright (c) 2026 0x1.
+
+- purescript-backend-optimizer, MIT.
+  Copyright (c) 2022 Arista Networks, Inc.
+
+- PureScript packages bundled into bin/purust.js and the native compiler,
+  including pinned ports, under MIT, BSD-3-Clause, and Apache-2.0 licenses.
+
+The complete inventory and applicable license texts are in
+THIRD_PARTY_NOTICES.md.
+
+The purust-* Rust library ports are separate source repositories. The revisions
+used for qualification and bootstrap are pinned in bootstrap-sources.json.

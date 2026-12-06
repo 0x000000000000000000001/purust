@@ -221,6 +221,19 @@ decodeLockFile text = do
     pkgs <- traverse decodeLockPkg pkgsRaw
     pure { workspacePackages: wsPkgs, packages: pkgs }
 
+  decodeDepEntry json =
+    case (decodeJson json :: _ String) of
+      Right name -> pure [ name ]
+      Left _ -> do
+        obj <- decodeJson json :: _ (Object Json)
+        pure (Object.keys obj)
+
+  decodeDepsField obj fieldName = do
+    raw <- getFieldOptional obj fieldName :: _ (Maybe (Array Json))
+    case raw of
+      Nothing -> pure []
+      Just entries -> Array.concat <$> traverse decodeDepEntry entries
+
   decodeWsPkg json = do
     obj <- decodeJson json :: _ (Object Json)
     path <- fromMaybe "./" <$> (getFieldOptional obj "path" :: _ (Maybe String))
@@ -229,14 +242,14 @@ decodeLockFile text = do
       Nothing -> pure []
       Just co -> do
         bp <- fromMaybe [] <$> (getFieldOptional co "build_plan" :: _ (Maybe (Array String)))
-        ds <- fromMaybe [] <$> (getFieldOptional co "dependencies" :: _ (Maybe (Array String)))
+        ds <- decodeDepsField co "dependencies"
         pure (if Array.null bp then ds else bp)
     testObj <- getFieldOptional obj "test" :: _ (Maybe (Object Json))
     testDeps <- case testObj of
       Nothing -> pure []
       Just to -> do
         bp <- fromMaybe [] <$> (getFieldOptional to "build_plan" :: _ (Maybe (Array String)))
-        ds <- fromMaybe [] <$> (getFieldOptional to "dependencies" :: _ (Maybe (Array String)))
+        ds <- decodeDepsField to "dependencies"
         pure (if Array.null bp then ds else bp)
     pure { path, coreDeps, testDeps }
 
@@ -247,7 +260,7 @@ decodeLockFile text = do
     rev <- getFieldOptional obj "rev" :: _ (Maybe String)
     path <- getFieldOptional obj "path" :: _ (Maybe String)
     subdir <- getFieldOptional obj "subdir" :: _ (Maybe String)
-    dependencies <- fromMaybe [] <$> (getFieldOptional obj "dependencies" :: _ (Maybe (Array String)))
+    dependencies <- decodeDepsField obj "dependencies"
     pure { pkgType, version, rev, path, subdir, dependencies }
 
 -- | Minimal line-oriented extractor for `package.build.censorProjectWarnings` in `spago.yaml`.

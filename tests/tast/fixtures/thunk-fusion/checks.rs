@@ -43,10 +43,13 @@ fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
         ThunkFusion_opaqueSeed(17, Func1::Static(|_| panic!("seed failure")))));
-    let overflow = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-        ThunkFusion_opaqueSeed(1, Func1::Static(|_| i64::MAX))));
     std::panic::set_hook(hook);
     assert_eq!(failed.unwrap_err().downcast_ref::<&str>(), Some(&"seed failure"));
-    assert!(overflow.is_err(), "Opaque arithmetic retains its overflow checks");
+    // PureScript Int arithmetic wraps at 32 bits instead of trapping on i64 overflow.
+    assert_eq!(
+        ThunkFusion_opaqueSeed(1, Func1::Static(|_| i32::MAX as i64)),
+        (i32::MAX.wrapping_add(2)) as i64,
+        "Opaque arithmetic preserves 32-bit PureScript Int wrapping"
+    );
     println!("Thunk fusion: closed Int workers, polymorphic newtype wrappers, noncommuting updates, old parameter values, unknown inputs, repeated/unused/conditional/opaque seed demands checked.");
 }

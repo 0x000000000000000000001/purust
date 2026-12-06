@@ -8,6 +8,9 @@ import Data.Array as Array
 import Data.String as String
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (Module(..), Bind(..), Binding(..), Expr(..), Literal(..), Prop(..), CaseAlternative(..), CaseGuard(..), Guard(..), Binder(..), Qualified(..), ModuleName(..), ExprType(..), Ann(..))
+import PureScript.Backend.Optimizer.Convert (BackendModule)
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import PureScript.Backend.Optimizer.Syntax as Syn
 
 -- A record shape occurrence records the labels in the order the source wrote
 -- them, together with where that order comes from. A record literal enumerates
@@ -20,12 +23,17 @@ typeShape shape = { literal: false, shape }
 
 collectRecordShapesType :: ExprType -> Array ShapeOccurrence
 collectRecordShapesType = case _ of
-  Record (Row fields _) ->
+  Record (Row fields mbTail) ->
     -- A TAST row can repeat a label (record updates and row unions); the Rust
     -- struct must keep one field per label.
     let shape = Array.nub (map (\(Tuple k _) -> k) fields)
     in Array.cons (typeShape (String.joinWith "," shape))
-         (foldMap (\(Tuple _ v) -> collectRecordShapesType v) fields)
+         (foldMap (\(Tuple _ v) -> collectRecordShapesType v) fields <> foldMap collectRecordShapesType mbTail)
+  Row fields mbTail ->
+    foldMap (\(Tuple _ v) -> collectRecordShapesType v) fields <> foldMap collectRecordShapesType mbTail
+  ForAll _ body -> collectRecordShapesType body
+  ConstrainedType constraints body ->
+    foldMap (\(Tuple _ args) -> foldMap collectRecordShapesType args) constraints <> collectRecordShapesType body
   ADT _ _ args -> foldMap collectRecordShapesType args
   TypeApp fn args -> collectRecordShapesType fn <> foldMap collectRecordShapesType args
   Func args ret -> collectRecordShapesType ret <> foldMap collectRecordShapesType args
@@ -98,6 +106,25 @@ collectRecordShapesBind = case _ of
 
 collectRecordShapesModule :: Module Ann -> Array ShapeOccurrence
 collectRecordShapesModule (Module m) = foldMap collectRecordShapesBind m.decls
+
+-- PBO can synthesize new record literals (for example by specializing
+-- `Record.Unsafe.unsafeSet` inside `SemigroupRecord`/`MonoidRecord`). Collect
+-- those post-optimization literal shapes so `purust_core` always defines every
+-- `Record_*` carrier emitted by module codegen.
+collectRecordShapesBackendModule :: BackendModule -> Array ShapeOccurrence
+collectRecordShapesBackendModule mod =
+  foldMap (\group -> foldMap (\(Tuple _ expr) -> collectRecordShapesNeutral expr) group.bindings) mod.bindings
+
+collectRecordShapesNeutral :: NeutralExpr -> Array ShapeOccurrence
+collectRecordShapesNeutral (NeutralExpr syn) = case syn of
+  Syn.Lit (LitRecord props) ->
+    let
+      labels = Array.nub (map (\(Prop k _) -> k) props)
+      own = if Array.null labels then [] else [ { literal: true, shape: String.joinWith "," labels } ]
+    in own <> foldMap (\(Prop _ v) -> collectRecordShapesNeutral v) props
+  Syn.Typed ty inner ->
+    collectRecordShapesType ty <> collectRecordShapesNeutral inner
+  _ -> foldMap collectRecordShapesNeutral syn
 
 collectModulesModule :: forall a. Module a -> Set.Set String
 collectModulesModule (Module m) =

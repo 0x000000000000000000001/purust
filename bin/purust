@@ -10,12 +10,21 @@ while [[ -L "$SOURCE" ]]; do
 done
 DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 
-if [[ "${PURUST_JS:-0}" == "1" ]]; then
-  exec node --expose-gc --stack-size=65536 --max-old-space-size=16384 "$DIR/purust.js" "$@"
+# A source install builds the JavaScript compiler by default. Keep the
+# launcher usable when the native bootstrap has not been run, and make the
+# fallback explicit on stderr.
+if [[ "${PURUST_JS:-0}" != "1" && ! -x "$DIR/purust-native" ]]; then
+  export PURUST_JS=1
+  echo "[purust] Native compiler not found; using the JavaScript host. Run npm run build:native to build it." >&2
 fi
 
-if [[ ! -x "$DIR/purust-native" ]]; then
-  echo "Missing native compiler: run npm run build:native in $DIR/.." >&2
-  exit 1
+if [[ "${PURUST_JS:-0}" == "1" ]]; then
+  NODE_BIN="$(command -v node || true)"
+  if [[ -z "$NODE_BIN" ]]; then
+    echo "Error: 'node' is not installed or not in the PATH." >&2
+    exit 1
+  fi
+  exec "$NODE_BIN" --expose-gc --stack-size=65536 --max-old-space-size=16384 "$DIR/purust.js" "$@"
 fi
+
 exec "$DIR/purust-native" "$@"

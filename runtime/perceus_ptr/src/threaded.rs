@@ -37,3 +37,94 @@ impl<T> Deref for PerceusPtr<T> {
         &self.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    struct DropTracker(Arc<AtomicUsize>);
+
+    impl Drop for DropTracker {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn test_unique_and_drop() {
+        let drop_count = Arc::new(AtomicUsize::new(0));
+        {
+            let ptr = PerceusPtr::new(DropTracker(drop_count.clone()));
+            assert!(ptr.is_unique());
+            assert_eq!(ptr.count(), 1);
+            ptr.drop_explicit();
+        }
+        assert_eq!(drop_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_clone_sharing_and_cow() {
+        let mut ptr1 = PerceusPtr::new(vec![1_i64, 2, 3]);
+        let ptr2 = ptr1.clone();
+        assert!(!ptr1.is_unique());
+        assert_eq!(ptr1.count(), 2);
+        assert_eq!(ptr2.count(), 2);
+
+        // Copy-on-write when shared preserves ptr2 untouched.
+        PerceusPtr::make_mut(&mut ptr1).push(4);
+        assert_eq!(&*ptr1, &[1, 2, 3, 4]);
+        assert_eq!(&*ptr2, &[1, 2, 3]);
+        assert!(ptr1.is_unique());
+        assert!(ptr2.is_unique());
+
+        // Unique mutation updates in place without reallocating the Arc container.
+        let before = (&*ptr1) as *const Vec<i64>;
+        PerceusPtr::make_mut(&mut ptr1).push(5);
+        let after = (&*ptr1) as *const Vec<i64>;
+        assert_eq!(before, after);
+        assert_eq!(&*ptr1, &[1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn test_force_mut_before_sharing() {
+        let mut ptr = PerceusPtr::new(10_i64);
+        unsafe {
+            *PerceusPtr::force_mut(&mut ptr) = 42;
+        }
+        assert_eq!(*ptr, 42);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot initialize a published value")]
+    fn test_force_mut_panics_when_shared() {
+        let mut ptr = PerceusPtr::new(10_i64);
+        let _shared = ptr.clone();
+        unsafe {
+            let _ = PerceusPtr::force_mut(&mut ptr);
+        }
+    }
+
+    #[test]
+    fn test_send_sync_cross_thread() {
+        let drop_count = Arc::new(AtomicUsize::new(0));
+        let ptr = PerceusPtr::new((123_i64, DropTracker(drop_count.clone())));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let cloned = ptr.clone();
+            handles.push(thread::spawn(move || {
+                assert_eq!((*cloned).0, 123);
+                assert!(!cloned.is_unique());
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert!(ptr.is_unique());
+        assert_eq!(ptr.count(), 1);
+        assert_eq!(drop_count.load(Ordering::SeqCst), 0);
+        drop(ptr);
+        assert_eq!(drop_count.load(Ordering::SeqCst), 1);
+    }
+}

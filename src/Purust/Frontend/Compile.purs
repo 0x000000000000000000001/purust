@@ -14,7 +14,7 @@ import Data.List (List)
 import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), isJust)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
@@ -22,7 +22,6 @@ import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import Effect.Aff (Aff, throwError)
 import Effect.Class (liftEffect)
-import Effect.Console as Console
 import Effect.Exception (error)
 import Mu.Api as Mu
 import PureScript.Backend.Optimizer.CoreFn (Ann, Module)
@@ -30,6 +29,7 @@ import PureScript.Backend.Optimizer.CoreFn.Sort (sortModules)
 import Purust.Frontend.MuBridge (muModuleToCoreFn)
 import Purust.Frontend.MuHost as Host
 import Purust.Frontend.SpagoSources (discoverSpagoProject)
+import Purust.Metrics as Metrics
 
 type FrontendConfig =
   { workspaceDir :: String
@@ -124,8 +124,14 @@ runMuFrontend config = do
       throwError (error ("mu frontend failed with " <> show (Array.length diags) <> " error(s)"))
     Right res -> do
       let
+        isSpagoLibraryWarning :: Maybe String -> Boolean
+        isSpagoLibraryWarning = case _ of
+          Just fp ->
+            String.indexOf (Pattern ".spago/p/") fp == Just 0
+              || isJust (String.indexOf (Pattern "/.spago/p/") fp)
+          Nothing -> false
         filteredWarnings =
-          Array.filter (\w -> not (Set.member w.code censorSet)) res.warnings
+          Array.filter (\w -> not (Set.member w.code censorSet) && not (isSpagoLibraryWarning w.filename)) res.warnings
       liftEffect do
         if config.jsonErrors then
           Host.printLine (Mu.diagnosticsToPursJson filteredWarnings [])
@@ -169,8 +175,14 @@ runMuFrontend config = do
           compiledCount = Map.size compiledMap
           cachedCount = Array.length missingKeys
           totalCount = Array.length targetOrderedKeys
-        liftEffect $ Console.error
+          allTotalCount = Array.length res.moduleEntries
+          prunedNote =
+            if totalCount < allTotalCount then
+              " [pruned " <> show totalCount <> "/" <> show allTotalCount <> "]"
+            else ""
+        liftEffect $ Metrics.logSummary
           ("[purust] mu: " <> show compiledCount <> " compiled, " <> show cachedCount <> " cached (" <> show totalCount <> " total)"
+            <> prunedNote
             <> (if config.emitTcorefn then " [+tcorefn]" else " [in-memory]"))
 
       let
@@ -186,6 +198,7 @@ runMuFrontend config = do
 reachableNames :: String -> Array { name :: String, path :: String, depsCsv :: String } -> Set String
 reachableNames root nodes =
   let
+    allSet = Set.fromFoldable (map _.name nodes)
     depMap :: Map String (Array String)
     depMap =
       foldl
@@ -197,20 +210,29 @@ reachableNames root nodes =
         nodes
   in
     if not (Map.member root depMap) then
-      Set.fromFoldable (map _.name nodes)
+      allSet
     else
-      bfsDeps depMap Set.empty [ root ]
+      let
+        reached = bfsDeps depMap Set.empty [ root ]
+      in
+        -- AOT spec discovery registers every module exporting `spec` in the
+        -- workspace, so keep the full workspace when Test.Spec.Discovery is used.
+        if Set.member "Test.Spec.Discovery" reached then allSet else reached
 
 reachableFromEntries :: String -> Array Mu.ModuleManifestEntry -> Set String
 reachableFromEntries root entries =
   let
+    allSet = Set.fromFoldable (map _.name entries)
     depMap :: Map String (Array String)
     depMap = foldl (\acc e -> Map.insert e.name e.deps acc) Map.empty entries
   in
     if not (Map.member root depMap) then
-      Set.fromFoldable (map _.name entries)
+      allSet
     else
-      bfsDeps depMap Set.empty [ root ]
+      let
+        reached = bfsDeps depMap Set.empty [ root ]
+      in
+        if Set.member "Test.Spec.Discovery" reached then allSet else reached
 
 bfsDeps :: Map String (Array String) -> Set String -> Array String -> Set String
 bfsDeps depMap visited queue = case Array.uncons queue of
