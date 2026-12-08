@@ -1313,8 +1313,13 @@ codegenBindingGroup options valueEnums _ modNameStr allZeroArity reuseContext ar
                             i64Code = if continuesLoop modNameStr mbLoop body then bodyRaw
                                       else boxUnbox renames valueEnums globalClassFields modNameStr retType bodyTy bodyRaw
                             i32Names = if isSelfRecursive && hasTailSelfCall modNameStr mbLoop body then selectInt32LoopVars modNameStr identName paramPairs [] body else []
+                            cyclicSpec = if isSelfRecursive && Array.null ufnEntries && hasTailSelfCall modNameStr mbLoop body then extractCyclicLoopSpec modNameStr identName paramPairs [] body else Nothing
+                            wrapTopBlock isI32 lCtx normalCode = case cyclicSpec of
+                              Just spec -> emitCyclicStripMinedBlock renames valueEnums modNameStr allZeroArity ufnReuseContext lCtx mergedArities globalClassFields bound Set.empty paramPairs retType isI32 spec normalCode
+                              Nothing -> "loop {\n            break " <> normalCode <> ";\n        }"
                         in if Array.null i32Names then
-                             if Array.null ufnEntries then Tuple i64Code false
+                             if isJust cyclicSpec then Tuple (ufnDecls <> wrapTopBlock false mbLoop i64Code) true
+                             else if Array.null ufnEntries then Tuple i64Code false
                              else if isSelfRecursive then Tuple (ufnDecls <> "loop {\n            break " <> i64Code <> ";\n        }") true
                              else Tuple (ufnDecls <> i64Code) false
                            else
@@ -1322,7 +1327,7 @@ codegenBindingGroup options valueEnums _ modNameStr allZeroArity reuseContext ar
                                  i32Raw = codegenExpr_ renames valueEnums modNameStr allZeroArity ufnReuseContext i32Loop mergedArities globalClassFields bound Set.empty false body
                                  i32Code = if continuesLoop modNameStr i32Loop body then i32Raw
                                            else boxUnbox renames valueEnums globalClassFields modNameStr retType bodyTy i32Raw
-                             in Tuple (ufnDecls <> wrapInt32Loop i32Names i32Code i64Code) true
+                             in Tuple (ufnDecls <> wrapInt32LoopBodies i32Names (wrapTopBlock true i32Loop i32Code) (wrapTopBlock false mbLoop i64Code)) true
                 Nothing, Nothing
                   | isSelfRecursive
                   , prefixArity <- leadingAbsArity expr
@@ -1945,14 +1950,331 @@ selectInt32LoopVars currentMod loopName paramPairs capPairs body =
         hasIntParam = Array.any isCandidate paramPairs
     in if hasIntParam then allVars else []
 
-wrapInt32Loop :: Array String -> String -> String -> String
-wrapInt32Loop i32Names i32Body i64Body =
+wrapInt32LoopBodies :: Array String -> String -> String -> String
+wrapInt32LoopBodies i32Names i32Block i64Block =
   if Array.null i32Names then
-    "loop {\n            break " <> i64Body <> ";\n        }"
+    i64Block
   else
     let guardCond = String.joinWith " && " (map (\v -> "((" <> v <> " as i32) as i64) == " <> v) i32Names)
         narrowDecls = String.joinWith "\n            " (map (\v -> "let mut " <> v <> ": i32 = " <> v <> " as i32;") i32Names)
-    in "if " <> guardCond <> " {\n            " <> narrowDecls <> "\n            loop {\n                break " <> i32Body <> ";\n            }\n        } else {\n            loop {\n                break " <> i64Body <> ";\n            }\n        }"
+    in "if " <> guardCond <> " {\n            " <> narrowDecls <> "\n            " <> i32Block <> "\n        } else {\n            " <> i64Block <> "\n        }"
+
+data CyclicBound
+  = CyclicBoundVar String
+  | CyclicBoundLit Int
+
+type CyclicLoopSpec =
+  { remIdx :: Int
+  , remName :: String
+  , idxIdx :: Int
+  , idxName :: String
+  , bound :: CyclicBound
+  , exitExpr :: NeutralExpr
+  , keptLets :: Array { name :: String, val :: NeutralExpr }
+  , tailArgs :: Array NeutralExpr
+  , stepExpr :: NeutralExpr
+  }
+
+allViewReadsUseVar :: String -> String -> String -> NeutralExpr -> Boolean
+allViewReadsUseVar currentMod viewSource idxName = go
+  where
+  isViewSource e = case stripCodegenWrappers e of
+    NeutralExpr (Local (Just (Ident n)) _) -> sanitizeIdent n == viewSource
+    _ -> false
+  go expr@(NeutralExpr syn) =
+    let okOwn = case syn of
+          UncurriedApp producer args -> case directCallName currentMod producer, args of
+            Just "Data_Array_unsafeIndexImpl", [ xs, idxE ] | isViewSource xs -> localVarName idxE == Just idxName
+            _, _ -> true
+          PrimOp (Op2 OpArrayIndex xs idxE) | isViewSource xs -> localVarName idxE == Just idxName
+          Accessor xs (GetIndex _) | isViewSource xs -> false
+          _ -> true
+    in okOwn && Array.all go (exprChildren expr)
+
+-- Detect a countdown TCO loop paired with a cyclic +1 wrap-around induction
+-- variable (`if idx + 1 == bound then 0 else idx + 1`, or `(idx + 1) mod bound`)
+-- against a loop-invariant bound. Such loops split into non-wrapping sequential
+-- chunks so LLVM can hoist slice bounds checks and unroll/vectorize the inner run.
+extractCyclicLoopSpec
+  :: String
+  -> String
+  -> Array (Tuple String ExprType)
+  -> Array (Tuple String ExprType)
+  -> NeutralExpr
+  -> Maybe CyclicLoopSpec
+extractCyclicLoopSpec _ loopName paramPairs capPairs innerExpr =
+  if Array.length paramPairs < 2 then Nothing
+  else case stripCodegenWrappers innerExpr of
+    NeutralExpr (Branch branches def) | [ Pair cond thenE ] <- NonEmptyArray.toArray branches -> do
+      let intParams = Array.mapMaybe (\(Tuple i (Tuple p ty)) ->
+            let pSan = sanitizeIdent p
+            in if unwrapType ty == Int && pSan /= "_" then Just (Tuple i pSan) else Nothing
+          ) (Array.mapWithIndex Tuple paramPairs)
+          paramNames = Set.fromFoldable (map (\(Tuple p _) -> sanitizeIdent p) paramPairs)
+          capNames = Set.fromFoldable (map (\(Tuple c _) -> sanitizeIdent c) capPairs)
+          intCaptures = Set.fromFoldable (Array.mapMaybe (\(Tuple c ty) ->
+            let cSan = sanitizeIdent c
+            in if unwrapType ty == Int && cSan /= "_" then Just cSan else Nothing
+          ) capPairs)
+          isLitInt n e = case stripCodegenWrappers e of
+            NeutralExpr (Lit (LitInt k)) -> k == n
+            _ -> false
+          matchZeroExit nm c = case stripCodegenWrappers c of
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpEq) a b)) ->
+              (localVarName a == Just nm && isLitInt 0 b) || (isLitInt 0 a && localVarName b == Just nm)
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpLte) a b)) ->
+              localVarName a == Just nm && isLitInt 0 b
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpGte) a b)) ->
+              isLitInt 0 a && localVarName b == Just nm
+            _ -> false
+          matchPositiveStep nm c = case stripCodegenWrappers c of
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpNotEq) a b)) ->
+              (localVarName a == Just nm && isLitInt 0 b) || (isLitInt 0 a && localVarName b == Just nm)
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpGt) a b)) ->
+              localVarName a == Just nm && isLitInt 0 b
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpLt) a b)) ->
+              isLitInt 0 a && localVarName b == Just nm
+            _ -> false
+      exitMatch <- Array.findMap (\(Tuple rIdx rName) ->
+        if matchZeroExit rName cond then Just { remIdx: rIdx, remName: rName, exitExpr: thenE, stepExpr: def }
+        else if matchPositiveStep rName cond then Just { remIdx: rIdx, remName: rName, exitExpr: def, stepExpr: thenE }
+        else Nothing
+      ) intParams
+      let peelLets acc e = case stripCodegenWrappers e of
+            NeutralExpr (Let mbId lvl val rest) ->
+              let nm = case mbId of
+                    Just (Ident s) -> sanitizeIdent s
+                    Nothing -> "lvl_" <> show (unwrap lvl)
+              in peelLets (Array.snoc acc { name: nm, val }) rest
+            other -> Tuple acc other
+          Tuple rawLets tailExpr = peelLets [] exitMatch.stepExpr
+          arity = Array.length paramPairs
+      tailArgs <- case stripCodegenWrappers tailExpr of
+        NeutralExpr (App fn args)
+          | localVarName fn == Just loopName && NonEmptyArray.length args == arity ->
+              Just (NonEmptyArray.toArray args)
+        NeutralExpr (UncurriedApp fn args)
+          | localVarName fn == Just loopName && Array.length args == arity ->
+              Just args
+        _ -> Nothing
+      let isPureExpr e@(NeutralExpr syn) = case syn of
+            PrimEffect _ -> false
+            EffectBind _ _ _ _ -> false
+            EffectPure _ -> false
+            EffectDefer _ -> false
+            LetRec _ _ _ -> false
+            _ -> Array.all isPureExpr (exprChildren e)
+          letNamesArr = map _.name rawLets
+          letNamesSet = Set.fromFoldable letNamesArr
+          noShadowing =
+            Array.length letNamesArr == Set.size letNamesSet
+              && Set.isEmpty (Set.intersection letNamesSet paramNames)
+              && Set.isEmpty (Set.intersection letNamesSet capNames)
+          noNestedSelf =
+            Array.all (\l -> not (exprMentionsVar loopName l.val) && isPureExpr l.val) rawLets
+              && Array.all (\a -> not (exprMentionsVar loopName a)) tailArgs
+      if not (noShadowing && noNestedSelf) then Nothing
+      else do
+        let letMap = Array.foldl (\m l -> Map.insert l.name l.val m) Map.empty rawLets
+            resolve :: Int -> NeutralExpr -> NeutralExpr
+            resolve depth e =
+              let s = stripCodegenWrappers e
+              in if depth <= 0 then s
+                 else case localVarName s >>= \nm -> Map.lookup nm letMap of
+                   Just rhs -> resolve (depth - 1) rhs
+                   Nothing -> s
+            remArg = fromMaybe tailExpr (Array.index tailArgs exitMatch.remIdx)
+            remIsStepDown = case resolve 2 remArg of
+              NeutralExpr (PrimOp (Op2 (OpIntNum OpSubtract) a b)) ->
+                localVarName (resolve 1 a) == Just exitMatch.remName && isLitInt 1 (resolve 1 b)
+              NeutralExpr (PrimOp (Op2 (OpIntNum OpAdd) a b)) ->
+                (localVarName (resolve 1 a) == Just exitMatch.remName && isLitInt (-1) (resolve 1 b))
+                  || (isLitInt (-1) (resolve 1 a) && localVarName (resolve 1 b) == Just exitMatch.remName)
+              _ -> false
+            invariantIntParams = Set.fromFoldable $ Array.mapMaybe (\(Tuple i pName) ->
+              case Array.index tailArgs i of
+                Just a | localVarName a == Just pName -> Just pName
+                _ -> Nothing
+            ) intParams
+            invariantBounds = Set.union intCaptures invariantIntParams
+            isIdxPlusOne idxName e = case resolve 2 e of
+              NeutralExpr (PrimOp (Op2 (OpIntNum OpAdd) a b)) ->
+                (localVarName (resolve 1 a) == Just idxName && isLitInt 1 (resolve 1 b))
+                  || (isLitInt 1 (resolve 1 a) && localVarName (resolve 1 b) == Just idxName)
+              _ -> false
+            extractBound e = case resolve 2 e of
+              NeutralExpr (Lit (LitInt k)) | k > 0 && k <= top -> Just (CyclicBoundLit k)
+              other -> case localVarName other of
+                Just nm | Set.member nm invariantBounds -> Just (CyclicBoundVar nm)
+                _ -> Nothing
+            matchCyclicWrap idxName e = case resolve 2 e of
+              NeutralExpr (Branch bs d) | [ Pair c t ] <- NonEmptyArray.toArray bs ->
+                if isLitInt 0 (resolve 1 t) && isIdxPlusOne idxName d then
+                  case resolve 2 c of
+                    NeutralExpr (PrimOp (Op2 (OpIntOrd OpEq) a b)) ->
+                      if isIdxPlusOne idxName a then extractBound b
+                      else if isIdxPlusOne idxName b then extractBound a
+                      else Nothing
+                    NeutralExpr (PrimOp (Op2 (OpIntOrd OpGte) a b)) | isIdxPlusOne idxName a -> extractBound b
+                    NeutralExpr (PrimOp (Op2 (OpIntOrd OpLte) a b)) | isIdxPlusOne idxName b -> extractBound a
+                    _ -> Nothing
+                else if isLitInt 0 (resolve 1 d) && isIdxPlusOne idxName t then
+                  case resolve 2 c of
+                    NeutralExpr (PrimOp (Op2 (OpIntOrd OpLt) a b)) | isIdxPlusOne idxName a -> extractBound b
+                    NeutralExpr (PrimOp (Op2 (OpIntOrd OpGt) a b)) | isIdxPlusOne idxName b -> extractBound a
+                    NeutralExpr (PrimOp (Op2 (OpIntOrd OpNotEq) a b)) ->
+                      if isIdxPlusOne idxName a then extractBound b
+                      else if isIdxPlusOne idxName b then extractBound a
+                      else Nothing
+                    _ -> Nothing
+                else Nothing
+              NeutralExpr (PrimOp (Op2 (OpIntNum OpMod) a b)) | isIdxPlusOne idxName a ->
+                extractBound b
+              _ -> Nothing
+        if not remIsStepDown then Nothing
+        else do
+          idxMatch <- Array.findMap (\(Tuple iIdx iName) ->
+            if iIdx == exitMatch.remIdx then Nothing
+            else Array.index tailArgs iIdx >>= matchCyclicWrap iName >>= \b ->
+              Just { idxIdx: iIdx, idxName: iName, bound: b }
+          ) intParams
+          let otherTailArgs = Array.mapMaybe (\(Tuple i a) ->
+                if i == exitMatch.remIdx || i == idxMatch.idxIdx then Nothing else Just a
+              ) (Array.mapWithIndex Tuple tailArgs)
+              initLive = Array.foldl (\acc a -> Set.union acc (freeVariables a)) Set.empty otherTailArgs
+              Tuple _ keptRev = Array.foldr (\l (Tuple live acc) ->
+                if Set.member l.name live
+                  then Tuple (Set.union live (freeVariables l.val)) (Array.snoc acc l)
+                  else Tuple live acc
+              ) (Tuple initLive []) rawLets
+              keptLets = Array.reverse keptRev
+              remUsedElsewhere =
+                Array.any (\a -> exprMentionsVar exitMatch.remName a) otherTailArgs
+                  || Array.any (\l -> exprMentionsVar exitMatch.remName l.val) keptLets
+          if remUsedElsewhere then Nothing
+          else Just
+            { remIdx: exitMatch.remIdx
+            , remName: exitMatch.remName
+            , idxIdx: idxMatch.idxIdx
+            , idxName: idxMatch.idxName
+            , bound: idxMatch.bound
+            , exitExpr: exitMatch.exitExpr
+            , keptLets
+            , tailArgs
+            , stepExpr: exitMatch.stepExpr
+            }
+    _ -> Nothing
+
+emitCyclicStripMinedBlock
+  :: Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Maybe LoopContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array (Tuple String ExprType)
+  -> ExprType
+  -> Boolean
+  -> CyclicLoopSpec
+  -> String
+  -> String
+emitCyclicStripMinedBlock renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields innerBound loopBodyAlive paramPairs retType isI32 spec normalBody =
+  let fallbackLoop = "loop {\n                break " <> normalBody <> ";\n            }"
+      i32Set = loopInt32Vars mbLoop
+      widthOk = if isI32 then
+          Set.member spec.remName i32Set
+            && Set.member spec.idxName i32Set
+            && (case spec.bound of
+                  CyclicBoundVar bn -> Set.member bn i32Set
+                  CyclicBoundLit _ -> true)
+        else true
+  in if not widthOk then fallbackLoop
+     else
+       let tyStr = if isI32 then "i32" else "i64"
+           zeroLit = if isI32 then "0_i32" else "0_i64"
+           boundCode = case spec.bound of
+             CyclicBoundVar bn -> bn
+             CyclicBoundLit k -> show k <> (if isI32 then "_i32" else "_i64")
+           canSliceView = case mbLoop >>= _.view of
+             Just view -> allViewReadsUseVar currentMod view.source spec.idxName spec.stepExpr
+             Nothing -> false
+           sliceGuard = if canSliceView then " && ((" <> boundCode <> " as usize) <= __purust_view.len())" else ""
+           sliceShadow = if canSliceView then "let __purust_view = &__purust_view[..(" <> boundCode <> " as usize)];\n                " else ""
+           innerStepLoopCtx = map (\l -> l
+             { tco = false
+             , view = map (\v -> v { idxUsize = Just (Tuple spec.idxName "__sm_i") }) l.view
+             }) mbLoop
+           invariantParams = Set.fromFoldable $ Array.mapMaybe (\(Tuple i (Tuple p _)) ->
+             let pSan = sanitizeIdent p
+             in case Array.index spec.tailArgs i of
+               Just a | i /= spec.remIdx && i /= spec.idxIdx && localVarName a == Just pSan -> Just pSan
+               _ -> Nothing
+           ) (Array.mapWithIndex Tuple paramPairs)
+           updatedEntries = Array.mapMaybe (\(Tuple i (Tuple p ty)) ->
+             let pSan = sanitizeIdent p
+             in if i == spec.remIdx || i == spec.idxIdx then Nothing
+                else case Array.index spec.tailArgs i of
+                  Just a | localVarName a == Just pSan -> Nothing
+                  Just a -> Just { idx: i, name: pSan, ty, arg: a }
+                  Nothing -> Nothing
+           ) (Array.mapWithIndex Tuple paramPairs)
+           updFvs = map (\u -> freeVariables u.arg) updatedEntries
+           allUpdFvs = Array.foldl Set.union Set.empty updFvs
+           baseStepAlive = Set.union loopBodyAlive invariantParams
+           Tuple stepBound letStmts = Array.foldl (\(Tuple bnd stmts) (Tuple li l) ->
+             let restLetFvs = Array.foldl (\acc rl -> Set.union acc (freeVariables rl.val)) allUpdFvs (Array.drop (li + 1) spec.keptLets)
+                 lAlive = Set.union baseStepAlive restLetFvs
+                 lCode = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext innerStepLoopCtx aritiesMap globalClassFields bnd lAlive false l.val
+                 lTy = inferTypeExpr currentMod aritiesMap globalClassFields bnd l.val
+             in Tuple (Map.insert l.name lTy bnd) (Array.snoc stmts ("let " <> l.name <> " = " <> lCode <> ";"))
+           ) (Tuple innerBound []) (Array.mapWithIndex Tuple spec.keptLets)
+           tempStmts = Array.mapWithIndex (\ui u ->
+             let subFvs = Array.foldl Set.union Set.empty (Array.drop (ui + 1) updFvs)
+                 uAlive = Set.union baseStepAlive subFvs
+             in if isI32 && Set.member u.name i32Set then
+                  let i32Code = emitInt32Expr renames valueEnums currentMod allZeroArity reuseContext innerStepLoopCtx aritiesMap globalClassFields stepBound uAlive u.arg
+                  in "let _tco_temp_" <> show u.idx <> ": i32 = " <> i32Code <> ";"
+                else
+                  let aRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext innerStepLoopCtx aritiesMap globalClassFields stepBound uAlive false u.arg
+                      aTy = inferTypeExpr currentMod aritiesMap globalClassFields stepBound u.arg
+                      aConv = boxUnbox renames valueEnums globalClassFields currentMod u.ty aTy aRaw
+                  in "let _tco_temp_" <> show u.idx <> " = " <> aConv <> ";"
+           ) updatedEntries
+           assignStmts = map (\u -> u.name <> " = _tco_temp_" <> show u.idx <> ";") updatedEntries
+           stepBodyLines = letStmts <> tempStmts <> assignStmts
+           stepBodyJoined = String.joinWith "\n                        " stepBodyLines
+           idxShadow = if containsIdentifier spec.idxName stepBodyJoined
+             then "let " <> spec.idxName <> ": " <> tyStr <> " = __sm_i as " <> tyStr <> ";\n                        "
+             else ""
+           exitLoopCtx = argLoopContext mbLoop
+           exitRaw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext exitLoopCtx aritiesMap globalClassFields innerBound loopBodyAlive false spec.exitExpr
+           exitTy = inferTypeExpr currentMod aritiesMap globalClassFields innerBound spec.exitExpr
+           exitFinal = boxUnbox renames valueEnums globalClassFields currentMod retType exitTy exitRaw
+           guardCode = spec.remName <> " > " <> zeroLit
+             <> " && " <> boundCode <> " > " <> zeroLit
+             <> " && " <> spec.idxName <> " >= " <> zeroLit
+             <> " && " <> spec.idxName <> " < " <> boundCode
+             <> sliceGuard
+       in "if " <> guardCode <> " {\n                "
+            <> sliceShadow
+            <> "while " <> spec.remName <> " > " <> zeroLit <> " {\n"
+            <> "                    let __sm_chunk: " <> tyStr <> " = (" <> boundCode <> " - " <> spec.idxName <> ").min(" <> spec.remName <> ");\n"
+            <> "                    let __sm_start: usize = " <> spec.idxName <> " as usize;\n"
+            <> "                    let __sm_end: usize = __sm_start + (__sm_chunk as usize);\n"
+            <> "                    for __sm_i in __sm_start..__sm_end {\n"
+            <> "                        " <> idxShadow <> stepBodyJoined <> "\n"
+            <> "                    }\n"
+            <> "                    " <> spec.remName <> " -= __sm_chunk;\n"
+            <> "                    " <> spec.idxName <> " = if __sm_end == (" <> boundCode <> " as usize) { " <> zeroLit <> " } else { __sm_end as " <> tyStr <> " };\n"
+            <> "                }\n"
+            <> "                " <> exitFinal <> "\n"
+            <> "            } else {\n                "
+            <> fallbackLoop <> "\n"
+            <> "            }"
 
 isNativeInt32Expr :: Set.Set String -> NeutralExpr -> Boolean
 isNativeInt32Expr int32s e = case stripCodegenWrappers e of
@@ -2047,7 +2369,7 @@ emitInt32Expr renames valueEnums currentMod allZeroArity reuseContext mbLoop ari
 
 -- `arg` is the Rust parameter holding `&[i64]` (when `boxed == false`) or
 -- `&[purust_core::Value]` (when `boxed == true`) for `source`.
-type ArrayView = { source :: String, arg :: String, boxed :: Boolean }
+type ArrayView = { source :: String, arg :: String, boxed :: Boolean, idxUsize :: Maybe (Tuple String String) }
 
 -- Direct subexpressions, used by the conservative scans below. Unlisted
 -- constructors have no expression children.
@@ -2478,12 +2800,15 @@ typedTraversalCall renames valueEnums currentMod allZeroArity reuseContext mbLoo
           idxCode = if not (Set.isEmpty int32s) && isNativeInt32Expr int32s idxArg
             then emitInt32Expr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive idxArg
             else codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false idxArg
+          idxUsize = case view.idxUsize of
+            Just (Tuple v u) | localVarName idxArg == Just v -> u
+            _ -> "(" <> idxCode <> ") as usize"
       if not view.boxed then
-        pure (Tuple Int (view.arg <> "[(" <> idxCode <> ") as usize]"))
+        pure (Tuple Int (view.arg <> "[" <> idxUsize <> "]"))
       else if unwrapType (infer xsArg) == Array Int then
-        pure (Tuple Int ("match &" <> view.arg <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"))
+        pure (Tuple Int ("match &" <> view.arg <> "[" <> idxUsize <> "] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"))
       else
-        pure (Tuple Any (view.arg <> "[(" <> idxCode <> ") as usize].clone()"))
+        pure (Tuple Any (view.arg <> "[" <> idxUsize <> "].clone()"))
     Nothing ->
       if unwrapType (infer xsArg) == Array Int
         then do
@@ -5093,10 +5418,13 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
       OpBooleanOr -> "(" <> aStrBool <> " || " <> bStrBool <> ")"
       OpArrayIndex -> case viewSliceOf mbLoop a of
         Just view ->
-          if not view.boxed then view.arg <> "[(" <> idxExprCode <> ") as usize]"
+          let idxUsize = case view.idxUsize of
+                Just (Tuple v u) | localVarName b == Just v -> u
+                _ -> "(" <> idxExprCode <> ") as usize"
+          in if not view.boxed then view.arg <> "[" <> idxUsize <> "]"
           else case unwrapType aTy of
-            Array Int -> "match &" <> view.arg <> "[(" <> idxExprCode <> ") as usize] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
-            _ -> view.arg <> "[(" <> idxExprCode <> ") as usize].clone()"
+            Array Int -> "match &" <> view.arg <> "[" <> idxUsize <> "] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
+            _ -> view.arg <> "[" <> idxUsize <> "].clone()"
         Nothing ->
           let aStrRawBorrowed = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
               aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
@@ -6388,8 +6716,8 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                    -- over borrowed slices of that buffer (unboxed `&[i64]` when
                    -- all reads expect Int, plus boxed `&[Value]`).
                    viewCandidate = intViewCandidate valueEnums currentMod aritiesMap globalClassFields bound capturedArr innerExpr
-                   intViewContext = viewCandidate >>= \vc -> if vc.emitIntView then Just { source: vc.source, arg: "__purust_view", boxed: false } else Nothing
-                   boxedViewContext = map (\vc -> { source: vc.source, arg: "__purust_view", boxed: true }) viewCandidate
+                   intViewContext = viewCandidate >>= \vc -> if vc.emitIntView then Just { source: vc.source, arg: "__purust_view", boxed: false, idxUsize: Nothing } else Nothing
+                   boxedViewContext = map (\vc -> { source: vc.source, arg: "__purust_view", boxed: true, idxUsize: Nothing }) viewCandidate
 
                    -- Inner function definition
                    fnName = sanitizeIdent n <> "_impl"
@@ -6434,15 +6762,25 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                    selfBindingCode = if rebuildSelf && selfReferenced then
                      "let mut " <> sanitizeIdent n <> " = {\n        " <> capturedClones <> "\n        " <> finalBridgeCode <> "\n    };\n        "
                      else ""
-                   fnCode = "fn " <> fnName <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> linearMapInitCode <> wrapInt32Loop i32Names boxedBodyI32 boxedBody <> "\n    }"
+                   cyclicSpec = if isNothing linearMapParam && not rebuildSelf && hasTailSelfCall currentMod workerLoop innerExpr
+                     then extractCyclicLoopSpec currentMod (sanitizeIdent n) paramPairs capPairs innerExpr
+                     else Nothing
+                   wrapBridgeBlock lCtx isI32 normalCode = case cyclicSpec of
+                     Just spec -> emitCyclicStripMinedBlock renames valueEnums currentMod allZeroArity genWorkerReuse lCtx aritiesMap globalClassFields innerBound loopBodyAlive paramPairs retType isI32 spec normalCode
+                     Nothing -> "loop {\n            break " <> normalCode <> ";\n        }"
+                   wrapBridgeLoop lCtx bodyI32 bodyI64 =
+                     wrapInt32LoopBodies i32Names
+                       (if Array.null i32Names then "" else wrapBridgeBlock (map (\l -> l { int32Vars = i32Set }) lCtx) true bodyI32)
+                       (wrapBridgeBlock lCtx false bodyI64)
+                   fnCode = "fn " <> fnName <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> linearMapInitCode <> wrapBridgeLoop workerLoop boxedBodyI32 boxedBody <> "\n    }"
                    viewFnCode =
                      (case boxedViewBodyMb of
                        Just (Tuple boxedViewBody boxedViewBodyI32) ->
-                         "fn " <> fnName <> "_view(__purust_view: &[i64], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> wrapInt32Loop i32Names boxedViewBodyI32 boxedViewBody <> "\n    }\n        "
+                         "fn " <> fnName <> "_view(__purust_view: &[i64], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> wrapBridgeLoop viewLoop boxedViewBodyI32 boxedViewBody <> "\n    }\n        "
                        Nothing -> "")
                      <> (case boxedBViewBodyMb of
                        Just (Tuple boxedBViewBody boxedBViewBodyI32) ->
-                         "fn " <> fnName <> "_bview(__purust_view: &[purust_core::Value], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> wrapInt32Loop i32Names boxedBViewBodyI32 boxedBViewBody <> "\n    }"
+                         "fn " <> fnName <> "_bview(__purust_view: &[purust_core::Value], " <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> wrapBridgeLoop bviewLoop boxedBViewBodyI32 boxedBViewBody <> "\n    }"
                        Nothing -> "")
                    
                    -- Bridge closure
@@ -6625,8 +6963,8 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                                 finalRet = inferRetFor finalArgs
                             in Tuple finalArgs finalRet
                         viewCandidate = intViewCandidate valueEnums currentMod aritiesMap globalClassFields bound capturedArr innerExpr
-                        intViewContext = viewCandidate >>= \vc -> if vc.emitIntView then Just { source: vc.source, arg: "__purust_view", boxed: false } else Nothing
-                        boxedViewContext = map (\vc -> { source: vc.source, arg: "__purust_view", boxed: true }) viewCandidate
+                        intViewContext = viewCandidate >>= \vc -> if vc.emitIntView then Just { source: vc.source, arg: "__purust_view", boxed: false, idxUsize: Nothing } else Nothing
+                        boxedViewContext = map (\vc -> { source: vc.source, arg: "__purust_view", boxed: true, idxUsize: Nothing }) viewCandidate
                         fnName = nSan <> "_impl"
                         paramPairs = Array.zip dedupedParams refinedArgTypes
                         workerStrBorrowParams = Set.fromFoldable $ Array.mapMaybe (\(Tuple i (Tuple p ty)) ->
@@ -6788,14 +7126,26 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                               bTy = inferTypeExpr currentMod aritiesMap globalClassFields innerBound innerExpr
                           in if continuesLoop currentMod loopCtx innerExpr then raw
                              else boxUnbox renames valueEnums globalClassFields currentMod refinedRetType bTy raw
-                        boxedBody = renderLoopBody workerLoop
-                        boxedBodyI32 = if Array.null i32Names then "" else renderLoopBody (map (\l -> l { int32Vars = i32Set }) workerLoop)
+                        cyclicSpec =
+                          if isJust flatMapFoldSpec || isJust linearMapParam || not (Set.isEmpty workerStrBorrowParams) || isJust workerAdtBorrowParam
+                            then Nothing
+                            else if hasTailSelfCall currentMod workerLoop innerExpr
+                              then extractCyclicLoopSpec currentMod nSan paramPairs capPairs innerExpr
+                              else Nothing
+                        wrapDirectBlock lCtx isI32 normalCode = case cyclicSpec of
+                          Just spec -> emitCyclicStripMinedBlock renames valueEnums currentMod allZeroArity workerReuseContext lCtx aritiesMap globalClassFields innerBound loopBodyAlive paramPairs refinedRetType isI32 spec normalCode
+                          Nothing -> "loop {\n            break " <> normalCode <> ";\n        }"
+                        renderWrappedLoop lCtx =
+                          let b64 = wrapDirectBlock lCtx false (renderLoopBody lCtx)
+                              b32 = if Array.null i32Names then "" else wrapDirectBlock (map (\l -> l { int32Vars = i32Set }) lCtx) true (renderLoopBody (map (\l -> l { int32Vars = i32Set }) lCtx))
+                          in Tuple b64 b32
+                        Tuple boxedBody wrappedBodyI32 = renderWrappedLoop workerLoop
                         retTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true refinedRetType
                         boxedViewBodyMb = case intViewContext of
-                          Just _ -> Just (Tuple (renderLoopBody viewLoop) (if Array.null i32Names then "" else renderLoopBody (map (\l -> l { int32Vars = i32Set }) viewLoop)))
+                          Just _ -> Just (renderWrappedLoop viewLoop)
                           Nothing -> Nothing
                         boxedBViewBodyMb = case boxedViewContext of
-                          Just _ -> Just (Tuple (renderLoopBody bviewLoop) (if Array.null i32Names then "" else renderLoopBody (map (\l -> l { int32Vars = i32Set }) bviewLoop)))
+                          Just _ -> Just (renderWrappedLoop bviewLoop)
                           Nothing -> Nothing
                         dropViewSource = case viewCandidate of
                           Just vc ->
@@ -6864,13 +7214,13 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
                                   FlatTupleHashMap -> "for (__fm_k_ref, __fm_v_ref) in " <> mapPfx <> "__purust_tuplehm_sorted_refs(__fm_hm).into_iter() {"
                                   _ -> "for (__fm_k_ref, __fm_v_ref) in __fm_slice.iter() {"
                             in "fn " <> fnName <> "(" <> fmAllArgs <> ") -> " <> retTyStr <> " {\n        " <> iterHeader <> "\n            " <> kBind <> vBind <> fmSpec.accParam <> " = " <> stepFinal <> ";\n        }\n        " <> retFinal <> "\n    }"
-                          Nothing -> "fn " <> fnName <> ltDecl <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> linearMapInitCode <> wrapInt32Loop i32Names boxedBodyI32 boxedBody <> "\n    }"
+                          Nothing -> "fn " <> fnName <> ltDecl <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> linearMapInitCode <> wrapInt32LoopBodies i32Names wrappedBodyI32 boxedBody <> "\n    }"
                         viewFnCode =
                           (case boxedViewBodyMb of
-                            Just (Tuple boxedViewBody boxedViewBodyI32) -> "fn " <> fnName <> "_view" <> ltDecl <> "(__purust_view: &[i64], " <> viewAllArgsCode <> ") -> " <> retTyStr <> " {\n        " <> wrapInt32Loop i32Names boxedViewBodyI32 boxedViewBody <> "\n    }\n    "
+                            Just (Tuple boxedViewBody boxedViewBodyI32) -> "fn " <> fnName <> "_view" <> ltDecl <> "(__purust_view: &[i64], " <> viewAllArgsCode <> ") -> " <> retTyStr <> " {\n        " <> wrapInt32LoopBodies i32Names boxedViewBodyI32 boxedViewBody <> "\n    }\n    "
                             Nothing -> "")
                           <> (case boxedBViewBodyMb of
-                            Just (Tuple boxedBViewBody boxedBViewBodyI32) -> "fn " <> fnName <> "_bview" <> ltDecl <> "(__purust_view: &[purust_core::Value], " <> viewAllArgsCode <> ") -> " <> retTyStr <> " {\n        " <> wrapInt32Loop i32Names boxedBViewBodyI32 boxedBViewBody <> "\n    }"
+                            Just (Tuple boxedBViewBody boxedBViewBodyI32) -> "fn " <> fnName <> "_bview" <> ltDecl <> "(__purust_view: &[purust_core::Value], " <> viewAllArgsCode <> ") -> " <> retTyStr <> " {\n        " <> wrapInt32LoopBodies i32Names boxedBViewBodyI32 boxedBViewBody <> "\n    }"
                             Nothing -> "")
                         emitDirectCall callArgs aliveAfterCall =
                           let argsFree = map freeVariables callArgs
