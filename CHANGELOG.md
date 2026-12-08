@@ -36,9 +36,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `tests/cli.mjs`, `tests/launcher.mjs`, `tests/embed-runtime.mjs`, and
   `.github/workflows/ci.yml`.
 - **Full 106/106 `altbak.pub` benchmark coverage**: all 106 benchmarks
-  (`8 Stable` + `98 WIP`) compile, execute, and pass exact oracle validation
-  in Rust (`36.96 ms` total, `6.78×` faster than `purs` JS, `1.58×` vs C `-O3`
-  + `simdjson`; `Stable`: `13.61 ms`, `0.94×` vs C `-O3`).
+  (`84 Stable` + `22 WIP`) compile, execute, and pass exact oracle validation
+  in Rust (`22.96 ms` total, `10.91×` faster than `purs` JS, `0.98×` vs C `-O3`
+  + `simdjson`; `Stable` (84): `21.96 ms`, `0.94×` vs C `-O3`, `G/JS = 0.047×`;
+  `AppAll` (103): `3.79 ms`, `0.69×` vs C `-O3`).
 
 ### Fixed
 
@@ -72,21 +73,60 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Performance
 
-- **7.09× faster `AppAll` (103 in-process benchmarks)**: reduced total execution
+- **28.6× faster `AppAll` (103 in-process benchmarks)**: reduced total execution
   time from `108.37 ms` (initial unblocked baseline) to `49.92 ms` (pass 1) to
-  **`15.29 ms`**, bringing the full 106-benchmark total down to **`36.96 ms`**
-  (`0.15×` vs `purs` JS; `8 Stable`: `13.61 ms`, `0.94×` vs C `-O3`).
-- **General IR & codegen specialization passes**:
+  `15.29 ms` to `8.10 ms` to **`3.79 ms`** (`0.69×` vs C `-O3` `5.52 ms`, faster
+  than `gopurs`'s `4.07 ms`), bringing the full 106-benchmark total down to
+  **`22.96 ms`** (`0.092×` vs `purs` JS, **`0.98×` vs C `-O3`**; `84 Stable`:
+  `21.96 ms`, `0.94×` vs C `-O3`).
+- **General IR & codegen specialization passes (Waves 1–4F + `mu` parity)**:
+  - Compact 24-byte `Value` layout, zero-clone existential ADT borrows
+    (`unwrap_class::<T>()`), `alwaysDiverges` `!` coercion, and borrowed `&str`
+    / `&ADT` calling conventions (`__sborrow`, `__aborrow`).
+  - `Purust.EndoWorkers` & CPS defunctionalization (`tryEmitCpsDefunc`):
+    specialized strict endomorphism & CPS loops (`pure/ackermann-cps-3-3`:
+    `25.38 -> 1.36 μs`, `typeclass/polymorphic-dispatch-10000`:
+    `209.61 -> 13.87 μs`).
+  - Flat collection lowering (`FlatIntSet`, `FlatStrHashMap`, `FlatTupleHashMap`,
+    `FlatSortedMap`) including `Data.List.foldl` over `Data.Map.Internal.keys/values`
+    (`set/ops-1000`: `140.97 -> 26.28 μs`, `map/string-keys-1000`:
+    `156.42 -> 39.10 μs`).
+  - Fused `Option`/`Maybe` branches (`emitFusedOptBranch`, `emitFusedUnconsBranch`,
+    `emitFusedRegexMatchLenBranch` matching both `Data.Array.head` and
+    `Data.Array.indexImpl`, `string/regex-tokenize-1k`: `90.07 -> 9.51 μs`,
+    `0.10× /C`), single-use `Data.Lazy.defer` fusion (`lazy/chain-100`:
+    `187.99 -> 24.71 μs`), zero-arity self-recursive `Effect` TCO workers
+    (`tryCurriedEffectWorker` with `extraCount >= 0`), and `s.chars().count()`
+    SWAR UTF-16 code-unit counting.
+  - Compiler scalability fixes: eliminated exponential blowups in class
+    dictionary `LitRecord` codegen (`purust-prelude` `Test.Data.Generic.Rep`
+    from >13 min to `5.0 s`) and `inlineJoinThunk` / `inlineCtorBranchLet`
+    (`BigFunction.purs` 12 MB CoreFn passes cleanly).
+- **General IR & codegen specialization passes (Phases 1–6)**:
   - `Purust.BalancedLoop`: Perceus-safe mutable balancing loop lowering for
-    recursive balanced-tree updates (`Red-Black Tree 100k`: `8.19 ms -> 1.44 ms`).
-  - `Purust.MapIntrinsics`: native AVL `Data.Map.Internal` operations with
-    in-place Perceus reuse and borrowed-key call sites.
+    recursive balanced-tree updates (`Red-Black Tree 100k`: `8.19 ms -> 1.51 ms`).
+  - `Purust.MapIntrinsics`: native AVL `Data.Map.Internal` & `Data.Set`
+    operations (`unionWith`, `intersection`, `difference`, `delete`,
+    `fromFoldable`) with in-place Perceus reuse and borrowed-key call sites.
   - `Purust.ListIntrinsics`: specialized list pipelines (`sort`, `groupBy`,
-    `filter`/`map` fusion) and `LetRec` Perceus `Cons` reuse (`loopBodyAlive`).
+    stream-fused `map`/`filter` chains into `foldl` & `zip`) and `LetRec`
+    Perceus `Cons` reuse (`loopBodyAlive`).
   - `Purust.GenericFusion`: direct `Data.Generic.Rep` `Eq`/`Ord`/`Show` fusion.
-  - `Purust.StateIdentityOps`: specialized `StateT s Identity` `Functor`/`Apply`/
-    `Applicative`/`Bind`/`Monad` lowering without intermediate `Identity`
-    closure allocation.
+  - `Purust.StateIdentityOps` & transformer lowering: specialized
+    `StateT s Identity`, curried `Effect` worker lifting (`tryCurriedEffectWorker`),
+    branch-eta lifting (`tryBranchEtaLift`), record scalar replacement in
+    `TailRec` loops, and zero-clone borrowed ADT tag/field accessors
+    (`emitBorrowedAdt`).
+  - Inline `Array`/`Unfoldable`/`Record.Builder`/`Show` lowering, `i32` TCO
+    loops (`Tail Call Optimization`: `75.58 -> 15.91 μs`, `0.49× /C`), cold
+    unwrap slow paths (`#[cold] #[inline(never)]`), and `#[inline]` hints on
+    small/higher-order non-recursive functions.
+  - Fast-path `Effect.Exception` (`thread_local` error slot avoiding stack
+    unwinding on `throwException`/`catchException`: `812.45 -> 6.35 μs`,
+    `0.20× /C`), Perceus `std::mem::replace` move-out in `Effect.Ref`/`STRef`
+    `modify*`, cursor-based JSON decoding (`JSON Decoding`: `1.09 -> 0.99 ms`,
+    `JSON to Typed AST`: `11.95 -> 11.43 ms`), and optimized String/Regex/Lazy/
+    Foreign.Object/Number FFI (`Array Indexing`: `8.64 -> 6.34 ms`, `0.96× /C`).
 - **Zero-allocation `ST`, `Effect.Ref`, `TailRec`, and `Array` fast paths**:
   - Lock-free `perceus_ptr::CellLock<T>` (`UnsafeCell` in local `Rc` mode),
     inline `ST.run`, `Effect.Ref`/`ST`/`Data.Array.ST` `*_now`/`*_inline` calls,

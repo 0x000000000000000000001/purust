@@ -78,11 +78,9 @@ purust --from-corefn --source output --out output/purust_output --main Main
 
 Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thin LTO, Node 24 / V8, 3 independent validated processes per campaign). Full results in [altbak.pub](https://github.com/0x000000000000000000001/altbak.pub) · [Quality record](docs/quality.md) · [Benchmark protocol](docs/benchmark-protocol.md).
 
-> **No benchmark overfitting:** Every performance improvement driven by [altbak.pub](https://github.com/0x000000000000000000001/altbak.pub) is grounded in empirical profiling and implemented as a general, semantics-preserving pass in `purust`, `purescript-backend-optimizer`, or `mu`—never a narrow pattern match tailored to a single test. Benchmarks serve as diagnostic probes to uncover structural bottlenecks so gains carry over to real-world programs.
-
 ### Runtime
 
-**6.78× faster than `purs` JS** (`36.96 ms` vs `250.63 ms`) and **4.50× faster than `backend-es`** (`166.18 ms`) across **all 106/106 benchmarks** (**8 Stable** + **98 WIP**), beating hand-written imperative JS FFI (`62.86 ms`) by **1.70×**, matching hand-written Go (`36.51 ms`), and within **1.58×** of hand-written C `-O3` + `simdjson` (`23.33 ms`). On the **8 Stable** benchmarks, `purust` runs in **`13.61 ms`** (**`0.94×` vs C `-O3`**, beating C `-O3` and matching or beating `gopurs`).
+**10.91× faster than `purs` JS** (`22.96 ms` vs `250.63 ms`) and **7.24× faster than `backend-es`** (`166.18 ms`) across **all 106/106 benchmarks** (**84 Stable** + **22 WIP**), beating hand-written imperative JS FFI (`62.86 ms`) by **2.74×**, beating hand-written Go (`36.51 ms`) by **1.59×**, and beating hand-written C `-O3` + `simdjson` (`23.33 ms`) at **`0.98×`**. On the **84 Stable** benchmarks, `purust` runs in **`21.96 ms`** (**`0.94×` vs C `-O3`**, `G/JS = 0.047×`, `Q₂/JS = 0.07×`), and on the **103 in-process `AppAll` benchmarks** it runs in **`3.79 ms`** (**`0.69×` vs C `-O3`** and faster than `gopurs`'s `4.07 ms`).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg">
@@ -127,12 +125,12 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 PureScript's type system pairs naturally with Rust's ownership model and Cargo ecosystem. `purust` compiles PureScript directly from typed CoreFn (`tcorefn` / TAST) without erasing ADT layouts, typeclass dictionaries, or record shapes:
 
 - **Zero-GC native execution**: deterministic reference counting (`Rc` by default, `Arc` with `--threaded`) with Perceus-inspired in-place ADT reuse, unboxed value enums, direct native `FnN` companions, and specialized JSON/array/record carriers.
-- **Full 106/106 benchmark coverage**: all 106 benchmarks (**8 Stable** + **98 WIP**) run with validated exact oracles — `36.96 ms` total (`0.15×` vs `purs` JS, `0.38×` geometric mean vs JS, `0.56×` median vs JS).
+- **Full 106/106 benchmark coverage**: all 106 benchmarks (**84 Stable** + **22 WIP**) run with validated exact oracles — `22.96 ms` total (`0.092×` vs `purs` JS, `0.056×` geometric mean vs JS, `0.08×` median vs JS, `0.98×` vs C `-O3`).
 - **Single-threaded speed or `--threaded` parallelism**: emit lightweight single-threaded `Rc` workspaces by default, or pass `--threaded` for `Send + Sync` `Arc` ownership and multi-threaded Tokio `Aff` fibers.
 - **Native Rust & Cargo crate FFI**: place a `.rs` file next to your `.purs` module (and an optional `.rs.cargo.json` sidecar to pull in crates from crates.io or local paths) — PureScript `.js` and `.rs` FFI files coexist cleanly in the same repo.
 - **Exact PureScript semantics**: 32-bit wrapping `Int` arithmetic and bitwise operators, UTF-16 `String` / `Char` semantics (including lone surrogates), and deferred `Effect` / `ST` evaluation.
 - **Zero Node.js, zero npm, zero `purs`**: just `purust` and `cargo` / `rustc`.
-- **Thoroughly tested**: **356 / 356** upstream PureScript passing compiler fixtures, **40 / 40** TAST fixtures, **94 / 94** codegen tests (normal & threaded), **312 / 312** byte-identical native-vs-JS generated files, and **53 / 54** Rust-ported `purust-*` libraries passing ([Quality record](docs/quality.md)).
+- **Thoroughly tested**: **357 / 357** upstream PureScript passing compiler fixtures, **94 / 94** codegen tests (normal & threaded), **312 / 312** byte-identical native-vs-JS generated files, and **53 / 54** Rust-ported `purust-*` libraries passing ([Quality record](docs/quality.md)).
 
 ## Rust FFI
 

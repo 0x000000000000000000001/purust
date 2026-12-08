@@ -10,6 +10,7 @@
 -- | runs the same pass in production.
 module Purust.Monomorphization
   ( buildGlobalTypes
+  , monomorphizeLocalConstrained
   , monomorphizeModules
   ) where
 
@@ -89,6 +90,76 @@ getReturnType (ForAll _ ty) = getReturnType ty
 getReturnType (ConstrainedType _ ty) = getReturnType ty
 getReturnType (Func _ ret) = Just ret
 getReturnType _ = Nothing
+
+-- | Specialise same-module typeclass-constrained bindings at their concrete
+-- | call sites without rewriting cross-module stdlib intrinsics. Runs in
+-- | milliseconds, never introduces crate cycles, and preserves all backend
+-- | library intrinsics (`Data.Array`, `Data.List`, `Data.Map`, `Data.Set`, ...).
+monomorphizeLocalConstrained :: Map String ExprType -> List (Module Ann) -> List (Module Ann)
+monomorphizeLocalConstrained globalTypes inputModules =
+  let
+    foreignGlobals = collectForeignGlobals inputModules
+    foreignForwarders = collectForeignForwarders inputModules
+    isEligible name =
+      not (Set.member name foreignForwarders)
+        && not (isIntrinsicStdlibModule (definingModule name))
+        && shouldMonomorphize globalTypes foreignGlobals name
+        && case Map.lookup name globalTypes of
+             Just ty -> hasConstraints ty
+             Nothing -> false
+    eligibleAstMap = Map.filterKeys isEligible (buildGlobalAstMap inputModules)
+  in
+    if Map.isEmpty eligibleAstMap then inputModules
+    else
+      let
+        modules = map invalidateSourceUsageModule inputModules
+        rawInstantiations = foldl (collectInstantiations eligibleAstMap) Map.empty modules
+        knownModules = foldl (\acc (Module m) -> Set.insert (unwrap m.name) acc) Set.empty modules
+        directImports = foldl (\acc (Module m) ->
+          Map.insert (unwrap m.name) (Set.fromFoldable (map (\(Import _ mn) -> unwrap mn) m.imports)) acc
+        ) Map.empty modules
+        ancestorsMap = Dependencies.transitiveImports directImports
+        keepSameModule qualifiedName typeMap =
+          let defMod = definingModule qualifiedName
+              kept = Map.filterWithKey (\_ info ->
+                not (Set.isEmpty info.callers)
+                  && Array.all (_ == defMod) (Set.toUnfoldable info.callers :: Array String)
+                  && acyclicInstantiation knownModules ancestorsMap qualifiedName info
+              ) typeMap
+          in if Map.isEmpty kept then Nothing else Just kept
+        instantiations = Map.mapMaybeWithKey keepSameModule (Map.filterKeys isEligible rawInstantiations)
+        instantiatedMods = Set.fromFoldable (map definingModule (Array.fromFoldable (Map.keys instantiations)))
+      in
+        if Map.isEmpty instantiations then inputModules
+        else map (\mod@(Module m) ->
+          if Set.member (unwrap m.name) instantiatedMods
+            then monomorphize eligibleAstMap instantiations (invalidateSourceUsageModule mod)
+            else mod
+        ) inputModules
+
+hasConstraints :: ExprType -> Boolean
+hasConstraints = case _ of
+  ForAll _ body -> hasConstraints body
+  ConstrainedType cs _ -> not (Array.null cs)
+  Func _ ret -> hasConstraints ret
+  _ -> false
+
+isIntrinsicStdlibModule :: String -> Boolean
+isIntrinsicStdlibModule mn =
+  Array.elem mn
+    [ "Data.Array", "Data.List", "Data.Map", "Data.Map.Internal", "Data.Set"
+    , "Data.Enum", "Data.Foldable", "Data.FoldableWithIndex"
+    , "Data.Traversable", "Data.TraversableWithIndex"
+    , "Data.Eq", "Data.Ord", "Data.Semiring", "Data.Ring", "Data.EuclideanRing"
+    , "Data.HeytingAlgebra", "Data.Show", "Data.Int", "Data.Number", "Data.String"
+    , "Foreign.Object", "Control.Monad.Rec.Class", "Control.Monad.ST", "Control.Monad.ST.Internal"
+    , "Effect", "Effect.Ref", "Record", "Record.Builder"
+    ]
+    || Array.any (\p -> String.indexOf (Pattern p) mn == Just 0)
+         [ "Data.Array.", "Data.List.", "Data.Map.", "Data.Set."
+         , "Data.String.", "Data.Int.", "Data.Number.", "Foreign.Object."
+         , "Control.Monad.ST.", "Effect.", "Record."
+         ]
 
 -- | Specialise every polymorphic global at the types the program uses.
 monomorphizeModules :: Map String ExprType -> List (Module Ann) -> List (Module Ann)

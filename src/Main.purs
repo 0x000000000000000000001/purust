@@ -34,7 +34,7 @@ import Purust.ASTCollector as Purust.ASTCollector
 import Purust.Build (buildModulesInScope, buildConcurrency)
 import Purust.CLI (collectOptionValues, firstOptionValue, firstOptionValueOf, usageText)
 import Purust.ClassFields (superclassFields)
-import Purust.CodeGen (codegenModuleWithOptions, fieldRenames, sanitizeIdent, extractAllArgTypes, extractFinalRetType, codegenExprTypeWithValueEnums)
+import Purust.CodeGen (codegenModuleWithOptions, computeModuleStrBorrowFns, fieldRenames, sanitizeIdent, extractAllArgTypes, extractFinalRetType, codegenExprTypeWithValueEnums)
 import Purust.DataLayout (opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, foreignHandleKey, valueEnumsForModules)
 import Purust.DecoderSchemas (decoderSchemaDirectives)
 import Purust.Emission (withEmitter)
@@ -47,7 +47,7 @@ import Purust.Host.Cargo as Cargo
 import Purust.Metrics as Metrics
 import Purust.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns, chooseRecordShapes)
 import Purust.ModuleValues (eligibleValues)
-import Purust.Monomorphization (buildGlobalTypes, monomorphizeModules)
+import Purust.Monomorphization (buildGlobalTypes, monomorphizeLocalConstrained, monomorphizeModules)
 import Purust.Threading (rustModules)
 import Purust.Version (purustVersion)
 import Purust.Workspace (GeneratedModule, emitWorkspace)
@@ -201,7 +201,9 @@ runMain args devMode quiet rewriteLimit = do
 
   let finalModules = if monomorphize
         then monomorphizeModules (buildGlobalTypes (Array.fromFoldable loadedModules)) loadedModules
-        else loadedModules
+        else if not devMode
+          then monomorphizeLocalConstrained (buildGlobalTypes (Array.fromFoldable loadedModules)) loadedModules
+          else loadedModules
 
   -- Field spellings are resolved once for the whole compilation: record rows
   -- and class dictionaries must agree everywhere, including purust_core.
@@ -323,19 +325,20 @@ runMain args devMode quiet rewriteLimit = do
     let globalUncurriedFns = buildGlobalUncurriedFns finalModules
     modulesRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String GeneratedModule)
     extraShapesRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String (Array Purust.ASTCollector.ShapeOccurrence))
-    pure { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, moduleInputs }
+    strBorrowFnsRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String (Set.Set Int))
+    pure { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, moduleInputs }
 
-  let { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, moduleInputs } = prepared
+  let { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, moduleInputs } = prepared
 
   Metrics.measureVerbose "optimize + generate" \_ -> do
     let
-      generate (Tuple (Module coreFnMod) backendMod) = do
+      generate { coreFnMod: Module coreFnMod, backendMod, externalStrBorrowFns } = do
         let modNameStr = unwrap backendMod.name
         input <- case Map.lookup (unwrap coreFnMod.name) moduleInputs of
           Just value -> pure value
           Nothing -> liftEffect $ Exception.throw ("Missing prepared module inputs: " <> unwrap coreFnMod.name)
         when tracePhases $ liftEffect $ logProgress ("[purust] codegen " <> modNameStr)
-        let rsFile = codegenModuleWithOptions { threaded, moduleValues: eligibleValues (Module coreFnMod), fieldRenames: fieldRenameMap, jsonSchemas, jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args), uncurriedFns: globalUncurriedFns } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
+        let rsFile = codegenModuleWithOptions { threaded, moduleValues: eligibleValues (Module coreFnMod), moduleExports: Set.fromFoldable coreFnMod.exports, fieldRenames: fieldRenameMap, jsonSchemas, jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args), uncurriedFns: globalUncurriedFns, externalStrBorrowFns } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
 
         liftEffect do
           when tracePhases $ logProgress ("[purust] generated " <> modNameStr)
@@ -380,26 +383,58 @@ runMain args devMode quiet rewriteLimit = do
               ) (Map.toUnfoldable foreignArr)
           let
             nowHelpers =
-              if modName == "Effect_Ref" && not (String.contains (Pattern "Effect_Ref_modifyImpl_sv") ffiContentRaw) then
-                (if String.contains (Pattern "Effect_Ref_read_now") ffiContentRaw then "" else
-                  "\n#[inline] pub fn Effect_Ref__new_now(v: crate::UnknownType) -> crate::UnknownType { Effect_Ref__new(v).unwrap_func1()(crate::Value::Unit) }\n" <>
-                  "#[inline] pub fn Effect_Ref_read_now(r: crate::UnknownType) -> crate::UnknownType { Effect_Ref_read(r).unwrap_func1()(crate::Value::Unit) }\n" <>
-                  "#[inline] pub fn Effect_Ref_write_now(v: crate::UnknownType, r: crate::UnknownType) -> crate::UnknownType { Effect_Ref_write(v, r).unwrap_func1()(crate::Value::Unit) }\n" <>
-                  "#[inline] pub fn Effect_Ref_modifyImpl_now(f: purust_core::Func1<crate::UnknownType, crate::UnknownType>, r: crate::UnknownType) -> crate::UnknownType { Effect_Ref_modifyImpl(f, r).unwrap_func1()(crate::Value::Unit) }\n") <>
-                "#[inline] pub fn Effect_Ref_modifyImpl_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Effect_Ref_read_now(r.clone()); let res = f(cur); let state = res.get_state(); let val = res.get_value(); drop(Effect_Ref_write_now(state, r)); val }\n" <>
-                "#[inline] pub fn Effect_Ref_modifyImpl_sv<F: FnOnce(crate::UnknownType) -> (crate::UnknownType, crate::UnknownType)>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Effect_Ref_read_now(r.clone()); let (state, val) = f(cur); drop(Effect_Ref_write_now(state, r)); val }\n" <>
-                "#[inline] pub fn Effect_Ref_modify_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Effect_Ref_read_now(r.clone()); let next = f(cur); drop(Effect_Ref_write_now(next.clone(), r)); next }\n" <>
-                "#[inline] pub fn Effect_Ref_modify__inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Effect_Ref_read_now(r.clone()); let next = f(cur); drop(Effect_Ref_write_now(next, r)); crate::Value::Unit }\n"
-              else if modName == "Control_Monad_ST_Internal" && not (String.contains (Pattern "Control_Monad_ST_Internal_modifyImpl_sv") ffiContentRaw) then
-                (if String.contains (Pattern "Control_Monad_ST_Internal_read_now") ffiContentRaw then "" else
-                  "\n#[inline] pub fn Control_Monad_ST_Internal_new_now(v: crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_new(v).unwrap_func1()(crate::Value::Unit) }\n" <>
-                  "#[inline] pub fn Control_Monad_ST_Internal_read_now(r: crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_read(r).unwrap_func1()(crate::Value::Unit) }\n" <>
-                  "#[inline] pub fn Control_Monad_ST_Internal_write_now(v: crate::UnknownType, r: crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_write(v, r).unwrap_func1()(crate::Value::Unit) }\n" <>
-                  "#[inline] pub fn Control_Monad_ST_Internal_modifyImpl_now(f: purust_core::Func1<crate::UnknownType, crate::UnknownType>, r: crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_modifyImpl(f, r).unwrap_func1()(crate::Value::Unit) }\n") <>
-                "#[inline] pub fn Control_Monad_ST_Internal_modifyImpl_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Control_Monad_ST_Internal_read_now(r.clone()); let res = f(cur); let state = res.get_state(); let val = res.get_value(); drop(Control_Monad_ST_Internal_write_now(state, r)); val }\n" <>
-                "#[inline] pub fn Control_Monad_ST_Internal_modifyImpl_sv<F: FnOnce(crate::UnknownType) -> (crate::UnknownType, crate::UnknownType)>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Control_Monad_ST_Internal_read_now(r.clone()); let (state, val) = f(cur); drop(Control_Monad_ST_Internal_write_now(state, r)); val }\n" <>
-                "#[inline] pub fn Control_Monad_ST_Internal_modify_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Control_Monad_ST_Internal_read_now(r.clone()); let next = f(cur); drop(Control_Monad_ST_Internal_write_now(next.clone(), r)); next }\n" <>
-                "#[inline] pub fn Control_Monad_ST_Internal_modify__inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Control_Monad_ST_Internal_read_now(r.clone()); let next = f(cur); drop(Control_Monad_ST_Internal_write_now(next, r)); crate::Value::Unit }\n"
+              if modName == "Effect_Ref" then
+                (if String.contains (Pattern "Effect_Ref_modifyImpl_sv") ffiContentRaw then "" else
+                  (if String.contains (Pattern "Effect_Ref_read_now") ffiContentRaw then "" else
+                    "\n#[inline] pub fn Effect_Ref__new_now(v: crate::UnknownType) -> crate::UnknownType { Effect_Ref__new(v).unwrap_func1()(crate::Value::Unit) }\n" <>
+                    "#[inline] pub fn Effect_Ref_read_now(r: crate::UnknownType) -> crate::UnknownType { Effect_Ref_read(r).unwrap_func1()(crate::Value::Unit) }\n" <>
+                    "#[inline] pub fn Effect_Ref_write_now(v: crate::UnknownType, r: crate::UnknownType) -> crate::UnknownType { Effect_Ref_write(v, r).unwrap_func1()(crate::Value::Unit) }\n" <>
+                    "#[inline] pub fn Effect_Ref_modifyImpl_now(f: purust_core::Func1<crate::UnknownType, crate::UnknownType>, r: crate::UnknownType) -> crate::UnknownType { Effect_Ref_modifyImpl(f, r).unwrap_func1()(crate::Value::Unit) }\n") <>
+                  "#[inline] pub fn Effect_Ref_modifyImpl_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Effect_Ref_read_now(r.clone()); let res = f(cur); let state = res.get_state(); let val = res.get_value(); drop(Effect_Ref_write_now(state, r)); val }\n" <>
+                  "#[inline] pub fn Effect_Ref_modifyImpl_sv<F: FnOnce(crate::UnknownType) -> (crate::UnknownType, crate::UnknownType)>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Effect_Ref_read_now(r.clone()); let (state, val) = f(cur); drop(Effect_Ref_write_now(state, r)); val }\n" <>
+                  "#[inline] pub fn Effect_Ref_modify_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Effect_Ref_read_now(r.clone()); let next = f(cur); drop(Effect_Ref_write_now(next.clone(), r)); next }\n" <>
+                  "#[inline] pub fn Effect_Ref_modify__inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Effect_Ref_read_now(r.clone()); let next = f(cur); drop(Effect_Ref_write_now(next, r)); crate::Value::Unit }\n") <>
+                (if String.contains (Pattern "Effect_Ref_unwrap_cell") ffiContentRaw then "" else
+                  "\npub struct __PurustRefFallback(crate::UnknownType);\n" <>
+                  "#[inline] pub fn Effect_Ref_unwrap_cell(r: &crate::UnknownType) -> __PurustRefFallback { __PurustRefFallback(r.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_read_ref_now(r: &crate::UnknownType) -> crate::UnknownType { Effect_Ref_read_now(r.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_read_cell_now(c: &__PurustRefFallback) -> crate::UnknownType { Effect_Ref_read_now(c.0.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_write_ref_now(v: crate::UnknownType, r: &crate::UnknownType) -> crate::UnknownType { Effect_Ref_write_now(v, r.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_write_cell_now(v: crate::UnknownType, c: &__PurustRefFallback) -> crate::UnknownType { Effect_Ref_write_now(v, c.0.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_modifyImpl_ref_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Effect_Ref_modifyImpl_inline(f, r.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_modifyImpl_cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustRefFallback) -> crate::UnknownType { Effect_Ref_modifyImpl_inline(f, c.0.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_modifyImpl_ref_sv<F: FnOnce(crate::UnknownType) -> (crate::UnknownType, crate::UnknownType)>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Effect_Ref_modifyImpl_sv(f, r.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_modifyImpl_cell_sv<F: FnOnce(crate::UnknownType) -> (crate::UnknownType, crate::UnknownType)>(f: F, c: &__PurustRefFallback) -> crate::UnknownType { Effect_Ref_modifyImpl_sv(f, c.0.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_modify_ref_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Effect_Ref_modify_inline(f, r.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_modify_cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustRefFallback) -> crate::UnknownType { Effect_Ref_modify_inline(f, c.0.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_modify__ref_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Effect_Ref_modify__inline(f, r.clone()) }\n" <>
+                  "#[inline] pub fn Effect_Ref_modify__cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustRefFallback) -> crate::UnknownType { Effect_Ref_modify__inline(f, c.0.clone()) }\n")
+              else if modName == "Control_Monad_ST_Internal" then
+                (if String.contains (Pattern "Control_Monad_ST_Internal_modifyImpl_sv") ffiContentRaw then "" else
+                  (if String.contains (Pattern "Control_Monad_ST_Internal_read_now") ffiContentRaw then "" else
+                    "\n#[inline] pub fn Control_Monad_ST_Internal_new_now(v: crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_new(v).unwrap_func1()(crate::Value::Unit) }\n" <>
+                    "#[inline] pub fn Control_Monad_ST_Internal_read_now(r: crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_read(r).unwrap_func1()(crate::Value::Unit) }\n" <>
+                    "#[inline] pub fn Control_Monad_ST_Internal_write_now(v: crate::UnknownType, r: crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_write(v, r).unwrap_func1()(crate::Value::Unit) }\n" <>
+                    "#[inline] pub fn Control_Monad_ST_Internal_modifyImpl_now(f: purust_core::Func1<crate::UnknownType, crate::UnknownType>, r: crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_modifyImpl(f, r).unwrap_func1()(crate::Value::Unit) }\n") <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modifyImpl_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Control_Monad_ST_Internal_read_now(r.clone()); let res = f(cur); let state = res.get_state(); let val = res.get_value(); drop(Control_Monad_ST_Internal_write_now(state, r)); val }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modifyImpl_sv<F: FnOnce(crate::UnknownType) -> (crate::UnknownType, crate::UnknownType)>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Control_Monad_ST_Internal_read_now(r.clone()); let (state, val) = f(cur); drop(Control_Monad_ST_Internal_write_now(state, r)); val }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modify_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Control_Monad_ST_Internal_read_now(r.clone()); let next = f(cur); drop(Control_Monad_ST_Internal_write_now(next.clone(), r)); next }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modify__inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: crate::UnknownType) -> crate::UnknownType { let cur = Control_Monad_ST_Internal_read_now(r.clone()); let next = f(cur); drop(Control_Monad_ST_Internal_write_now(next, r)); crate::Value::Unit }\n") <>
+                (if String.contains (Pattern "Control_Monad_ST_Internal_unwrap_cell") ffiContentRaw then "" else
+                  "\npub struct __PurustSTRefFallback(crate::UnknownType);\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_unwrap_cell(r: &crate::UnknownType) -> __PurustSTRefFallback { __PurustSTRefFallback(r.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_read_ref_now(r: &crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_read_now(r.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_read_cell_now(c: &__PurustSTRefFallback) -> crate::UnknownType { Control_Monad_ST_Internal_read_now(c.0.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_write_ref_now(v: crate::UnknownType, r: &crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_write_now(v, r.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_write_cell_now(v: crate::UnknownType, c: &__PurustSTRefFallback) -> crate::UnknownType { Control_Monad_ST_Internal_write_now(v, c.0.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modifyImpl_ref_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_modifyImpl_inline(f, r.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modifyImpl_cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustSTRefFallback) -> crate::UnknownType { Control_Monad_ST_Internal_modifyImpl_inline(f, c.0.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modifyImpl_ref_sv<F: FnOnce(crate::UnknownType) -> (crate::UnknownType, crate::UnknownType)>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_modifyImpl_sv(f, r.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modifyImpl_cell_sv<F: FnOnce(crate::UnknownType) -> (crate::UnknownType, crate::UnknownType)>(f: F, c: &__PurustSTRefFallback) -> crate::UnknownType { Control_Monad_ST_Internal_modifyImpl_sv(f, c.0.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modify_ref_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_modify_inline(f, r.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modify_cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustSTRefFallback) -> crate::UnknownType { Control_Monad_ST_Internal_modify_inline(f, c.0.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modify__ref_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_modify__inline(f, r.clone()) }\n" <>
+                  "#[inline] pub fn Control_Monad_ST_Internal_modify__cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustSTRefFallback) -> crate::UnknownType { Control_Monad_ST_Internal_modify__inline(f, c.0.clone()) }\n")
               else if modName == "Data_Array_ST" then
                 (if String.contains (Pattern "Data_Array_ST_peek_now") ffiContentRaw then "" else
                   "\n#[inline] pub fn Data_Array_ST_new_now() -> crate::UnknownType { Data_Array_ST_new().unwrap_func1()(crate::Value::Unit) }\n" <>
@@ -414,6 +449,11 @@ runMain args devMode quiet rewriteLimit = do
                   "#[inline] pub fn Data_Array_ST_push_now(v: crate::UnknownType, a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_pushImpl().unwrap_func2()(v, a) }\n" <>
                   "#[inline] pub fn Data_Array_ST_pushAll_now(v: crate::UnknownType, a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_pushAllImpl().unwrap_func2()(v, a) }\n" <>
                   "#[inline] pub fn Data_Array_ST_splice_now(i: i64, c: i64, v: crate::UnknownType, a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_spliceImpl().unwrap_func4()(crate::mk_int(i), crate::mk_int(c), v, a) }\n") <>
+                (if String.contains (Pattern "Data_Array_ST_poke_ref_now") ffiContentRaw then "" else
+                  "\n#[inline] pub fn Data_Array_ST_poke_ref_now(i: i64, v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_poke_now(i, v, a.clone()) }\n" <>
+                  "#[inline] pub fn Data_Array_ST_push_ref_now(v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_push_now(v, a.clone()) }\n" <>
+                  "#[inline] pub fn Data_Array_ST_sort_ints_asc_now(a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_sort_by_inline(|l, r| l.unwrap_int().cmp(&r.unwrap_int()), a) }\n" <>
+                  "#[inline] pub fn Data_Array_ST_sort_ints_desc_now(a: crate::UnknownType) -> crate::UnknownType { Data_Array_ST_sort_by_inline(|l, r| r.unwrap_int().cmp(&l.unwrap_int()), a) }\n") <>
                 (if String.contains (Pattern "Data_Array_ST_sort_by_inline") ffiContentRaw then ""
                  else if String.contains (Pattern "fn purust_st_array") ffiContentRaw then
                   "\n#[inline] pub fn Data_Array_ST_sort_by_inline<F: FnMut(&crate::UnknownType, &crate::UnknownType) -> std::cmp::Ordering>(mut cmp: F, a: crate::UnknownType) -> crate::UnknownType { let cell = purust_st_array(&a); { let mut values = cell.lock(); std::rc::Rc::make_mut(&mut values).sort_by(|l, r| cmp(l, r)); } a }\n" <>
@@ -421,6 +461,58 @@ runMain args devMode quiet rewriteLimit = do
                  else
                   "\n#[inline] pub fn Data_Array_ST_sort_by_inline<F: FnMut(&crate::UnknownType, &crate::UnknownType) -> std::cmp::Ordering>(mut cmp: F, a: crate::UnknownType) -> crate::UnknownType { let mut v = Data_Array_ST_freeze_now(a.clone()).unwrap_array().as_ref().clone(); v.sort_by(|l, r| cmp(l, r)); let len = v.len() as i64; drop(Data_Array_ST_splice_now(0, len, crate::mk_array(v), a.clone())); a }\n" <>
                   "#[inline] pub fn Data_Array_ST_sort_with_inline<K, KF: FnMut(&crate::UnknownType) -> K, CF: FnMut(&K, &K) -> std::cmp::Ordering>(mut key_fn: KF, mut cmp: CF, a: crate::UnknownType) -> crate::UnknownType { let v = Data_Array_ST_freeze_now(a.clone()).unwrap_array(); let len = v.len(); let mut pairs: Vec<(K, usize)> = Vec::with_capacity(len); for (i, el) in v.iter().enumerate() { pairs.push((key_fn(el), i)); } pairs.sort_unstable_by(|x, y| cmp(&x.0, &y.0).then_with(|| x.1.cmp(&y.1))); let mut out = Vec::with_capacity(len); for (_, i) in pairs { out.push(v[i].clone()); } drop(Data_Array_ST_splice_now(0, len as i64, crate::mk_array(out), a.clone())); a }\n")
+              else if modName == "Effect_Exception" && not (String.contains (Pattern "purust_exception_try_fast") ffiContentRaw) then
+                (if String.contains (Pattern "fn purust_exception_try(") ffiContentRaw
+                 then "\n#[inline] pub fn purust_exception_try_fast(action: impl FnOnce() -> crate::UnknownType) -> std::result::Result<crate::UnknownType, crate::UnknownType> { purust_exception_try(action) }\n"
+                 else "") <>
+                (if String.contains (Pattern "fn Effect_Exception_throwException(") ffiContentRaw
+                 then "#[inline] pub fn Effect_Exception_throwException_now(err: crate::UnknownType) -> crate::UnknownType { Effect_Exception_throwException(err).unwrap_func1()(crate::Value::Unit) }\n"
+                 else "") <>
+                (if String.contains (Pattern "fn Effect_Exception_catchException(") ffiContentRaw
+                 then "#[inline] pub fn Effect_Exception_catchException_now(h: purust_core::Func1<crate::UnknownType, crate::UnknownType>, a: crate::UnknownType) -> crate::UnknownType { Effect_Exception_catchException(h, a).unwrap_func1()(crate::Value::Unit) }\n"
+                 else "")
+              else if modName == "Foreign_Object" && not (String.contains (Pattern "Foreign_Object_union_fast") ffiContentRaw) then
+                "\n#[inline] pub fn Foreign_Object__copyST_now(v: crate::UnknownType) -> crate::UnknownType { Foreign_Object__copyST(v).unwrap_func1()(crate::Value::Unit) }\n" <>
+                "#[inline] pub fn Foreign_Object_insert_fast(k: String, v: crate::UnknownType, mut obj: std::rc::Rc<Object>) -> std::rc::Rc<Object> { if let Some(u) = std::rc::Rc::get_mut(&mut obj) { u.insert(k, v); return obj; } let mut f = obj.snapshot_fields(); f.insert(k, v); std::rc::Rc::new(Object::from_fields(f)) }\n" <>
+                "#[inline] pub fn Foreign_Object_delete_fast(k: String, mut obj: std::rc::Rc<Object>) -> std::rc::Rc<Object> { if let Some(u) = std::rc::Rc::get_mut(&mut obj) { u.remove(&k); return obj; } let mut f = obj.snapshot_fields(); f.remove(&k); std::rc::Rc::new(Object::from_fields(f)) }\n" <>
+                "#[inline] pub fn Foreign_Object_lookup_opt(k: String, obj: std::rc::Rc<Object>) -> std::option::Option<crate::UnknownType> { obj.get(&k) }\n" <>
+                "#[inline] pub fn Foreign_Object_member_fast(k: String, obj: std::rc::Rc<Object>) -> bool { obj.get(&k).is_some() }\n" <>
+                "#[inline] pub fn Foreign_Object_union_fast(l: std::rc::Rc<Object>, r: std::rc::Rc<Object>) -> std::rc::Rc<Object> { std::rc::Rc::new(l.union_with(&r)) }\n" <>
+                "#[inline] pub fn Foreign_Object_unionWith_fast(c: purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, l: std::rc::Rc<Object>, r: std::rc::Rc<Object>) -> std::rc::Rc<Object> { let mut f = r.snapshot_fields(); for (k, v1) in l.entries_shared() { let v = match r.get(&k) { Some(v2) => c(v1, v2), None => v1 }; f.insert_shared(k, v); } std::rc::Rc::new(Object::from_fields(f)) }\n" <>
+                "#[inline] pub fn Foreign_Object_filterWithKey_fast(p: purust_core::Func2<String, crate::UnknownType, bool>, obj: std::rc::Rc<Object>) -> std::rc::Rc<Object> { let ha = obj.has_array_index(); let es = obj.entries_shared(); let mut kept = Vec::with_capacity(es.len()); for (k, v) in es { if p(k.to_string(), v.clone()) { kept.push((k, v)); } } std::rc::Rc::new(Object::from_fields(purust_core::RecordFields::from_unique_shared(kept, ha))) }\n" <>
+                "#[inline] pub fn Foreign_Object_filter_fast(p: purust_core::Func1<crate::UnknownType, bool>, obj: std::rc::Rc<Object>) -> std::rc::Rc<Object> { let ha = obj.has_array_index(); let es = obj.entries_shared(); let mut kept = Vec::with_capacity(es.len()); for (k, v) in es { if p(v.clone()) { kept.push((k, v)); } } std::rc::Rc::new(Object::from_fields(purust_core::RecordFields::from_unique_shared(kept, ha))) }\n" <>
+                "#[inline] pub fn Foreign_Object_fold_fast(cb: purust_core::Func3<crate::UnknownType, String, crate::UnknownType, crate::UnknownType>, init: crate::UnknownType, obj: std::rc::Rc<Object>) -> crate::UnknownType { let mut acc = init; for (k, v) in obj.entries_shared() { acc = cb(acc, k.to_string(), v); } acc }\n"
+              else if modName == "Foreign_Object_ST" && not (String.contains (Pattern "Foreign_Object_ST_poke_now") ffiContentRaw) then
+                "\n#[inline] pub fn Foreign_Object_ST_new_now() -> crate::UnknownType { Foreign_Object_ST_new().unwrap_func1()(crate::Value::Unit) }\n" <>
+                "#[inline] pub fn Foreign_Object_ST_poke_now(k: String, v: crate::UnknownType, o: std::rc::Rc<STObject>) -> crate::UnknownType { Foreign_Object_ST_poke(k, v, o).unwrap_func1()(crate::Value::Unit) }\n" <>
+                "#[inline] pub fn Foreign_Object_ST_delete_now(k: String, o: std::rc::Rc<STObject>) -> crate::UnknownType { Foreign_Object_ST_delete(k, o).unwrap_func1()(crate::Value::Unit) }\n" <>
+                "#[inline] pub fn Foreign_Object_ST_peekImpl_now(j: purust_core::Func1<crate::UnknownType, crate::UnknownType>, n: crate::UnknownType, k: String, o: std::rc::Rc<STObject>) -> crate::UnknownType { Foreign_Object_ST_peekImpl(j, n, k, o).unwrap_func1()(crate::Value::Unit) }\n"
+              else if modName == "Record_Builder" && not (String.contains (Pattern "Record_Builder_unsafeInsert_str") ffiContentRaw) then
+                "\n#[inline] pub fn Record_Builder_unsafeInsert_str(k: &'static str, v: crate::UnknownType, r: crate::UnknownType) -> crate::UnknownType { Record_Builder_unsafeInsert(k.to_owned(), v, r) }\n" <>
+                "#[inline] pub fn Record_Builder_unsafeDelete_str(k: &str, r: crate::UnknownType) -> crate::UnknownType { Record_Builder_unsafeDelete(k.to_owned(), r) }\n" <>
+                "#[inline] pub fn Record_Builder_unsafeRename_str(f: &str, t: &'static str, r: crate::UnknownType) -> crate::UnknownType { Record_Builder_unsafeRename(f.to_owned(), t.to_owned(), r) }\n" <>
+                "#[inline] pub fn Record_Builder_unsafeModify_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(k: &'static str, u: F, mut r: crate::UnknownType) -> crate::UnknownType { if matches!(r, crate::Value::Thunk(_)) { r = r.resolve().clone(); } if let crate::Value::DynamicRecord(ref mut ptr) = r { if !perceus_ptr::PerceusPtr::make_mut(ptr).modify_in_place(k, u) { panic!(\"Record.Builder.unsafeModify: missing field\"); } return r; } let mut f = r.__purust_record_fields().expect(\"expected record\"); if !f.modify_in_place(k, u) { panic!(\"Record.Builder.unsafeModify: missing field\"); } crate::Value::DynamicRecord(perceus_ptr::PerceusPtr::new(f)) }\n"
+              else if modName == "Record_Unsafe_Union" && not (String.contains (Pattern "Record_Unsafe_Union_merge_now") ffiContentRaw) then
+                "\n#[inline] pub fn Record_Unsafe_Union_merge_now(a: crate::UnknownType, b: crate::UnknownType) -> crate::UnknownType { Record_Unsafe_Union_unsafeUnionFn().unwrap_func2()(a, b) }\n"
+              else if modName == "Data_Number" && not (String.contains (Pattern "Data_Number_fromString_fast") ffiContentRaw) then
+                "\n#[inline] pub fn Data_Number_fromString_fast(s: &str) -> std::option::Option<f64> { match s.parse::<f64>() { Ok(n) if n.is_finite() => std::option::Option::Some(n), _ => std::option::Option::None } }\n"
+              else if modName == "Data_String_CodeUnits" then
+                (if String.contains (Pattern "Data_String_CodeUnits__charAt_fast") ffiContentRaw then "" else
+                  "\n#[inline] pub fn Data_String_CodeUnits__charAt_fast(index: i64, s: &str) -> std::option::Option<char> { if index < 0 { return std::option::Option::None; } let idx = index as usize; let b = s.as_bytes(); if idx >= b.len() { return std::option::Option::None; } if b[..=idx].is_ascii() { return std::option::Option::Some(b[idx] as char); } s.chars().nth(idx) }\n") <>
+                (if String.contains (Pattern "Data_String_CodeUnits_countPrefix_ref") ffiContentRaw || not (String.contains (Pattern "fn Data_String_CodeUnits_countPrefix(") ffiContentRaw) then "" else
+                  "\n#[inline] pub fn Data_String_CodeUnits_countPrefix_ref(predicate: purust_core::Func1<char, bool>, s: &str) -> i64 { let bytes = s.as_bytes(); let mut i = 0usize; while i < bytes.len() { let b = bytes[i]; if b < 0x80 { if !predicate(b as char) { return i as i64; } i += 1; } else { return i as i64 + s[i..].chars().take_while(|c| predicate(*c)).count() as i64; } } i as i64 }\n")
+              else if modName == "Data_Lazy" && not (String.contains (Pattern "Data_Lazy_force_ref") ffiContentRaw) && String.contains (Pattern "struct Lazy") ffiContentRaw then
+                "\n#[inline] pub fn Data_Lazy_force_ref(lazy: &Lazy) -> crate::UnknownType { lazy.0.force(|cb| cb(())) }\n"
+              else if modName == "Data_String_Regex" && String.contains (Pattern "struct Regex") ffiContentRaw then
+                (if String.contains (Pattern "Data_String_Regex_test_ref") ffiContentRaw then "" else
+                  "\n#[inline] pub fn Data_String_Regex_test_ref(r: &Regex, t: &str) -> bool { Data_String_Regex_test(std::rc::Rc::new(r.clone()), t.to_owned()) }\n" <>
+                  "#[inline] pub fn Data_String_Regex_replace_ref(r: &Regex, rep: &str, t: &str) -> String { Data_String_Regex_replace(std::rc::Rc::new(r.clone()), rep.to_owned(), t.to_owned()) }\n" <>
+                  "#[inline] pub fn Data_String_Regex__match_ref(j: purust_core::Func1<crate::UnknownType, std::rc::Rc<Purs_Data_Maybe::Maybe>>, n: std::rc::Rc<Purs_Data_Maybe::Maybe>, r: &Regex, t: &str) -> std::rc::Rc<Purs_Data_Maybe::Maybe> { Data_String_Regex__match(j, n, std::rc::Rc::new(r.clone()), t.to_owned()) }\n" <>
+                  "#[inline] pub fn Data_String_Regex__replaceBy_ref(j: purust_core::Func1<crate::UnknownType, std::rc::Rc<Purs_Data_Maybe::Maybe>>, n: std::rc::Rc<Purs_Data_Maybe::Maybe>, r: &Regex, rep: purust_core::Func2<String, crate::UnknownType, String>, t: &str) -> String { Data_String_Regex__replaceBy(j, n, std::rc::Rc::new(r.clone()), rep, t.to_owned()) }\n") <>
+                (if String.contains (Pattern "Data_String_Regex_match_first_len") ffiContentRaw then "" else
+                  "\n#[inline] pub fn Data_String_Regex_match_first_len(r: &Regex, t: &str) -> std::option::Option<i64> { let m = Data_String_Regex__match_ref(purust_core::Func1::Static(Purs_Data_Maybe::Data_Maybe_Just), std::rc::Rc::new(Purs_Data_Maybe::Maybe::Nothing), r, t); match m.as_ref() { Purs_Data_Maybe::Maybe::Just(arr) => arr.array_get_opt(0).and_then(|v| match v.unwrap_class::<Purs_Data_Maybe::Maybe>().as_ref() { Purs_Data_Maybe::Maybe::Just(s) => std::option::Option::Some(purust_core::str_cu_length(s.unwrap_string_ref())), _ => std::option::Option::None }), _ => std::option::Option::None } }\n") <>
+                (if String.contains (Pattern "Data_String_Regex_replaceBy_slices_ref") ffiContentRaw then "" else
+                  "\n#[inline] pub fn Data_String_Regex_replaceBy_slices_ref<F: FnMut(&str, &[std::option::Option<&str>], &mut String)>(r: &Regex, t: &str, mut write_rep: F) -> String { let mut out = String::new(); let _ = (r, t, &mut write_rep, &mut out); unimplemented!(\"Data_String_Regex_replaceBy_slices_ref requires purust-strings FFI\") }\n")
               else ""
             ffiContent = ffiContentRaw <> nowHelpers
 
@@ -455,7 +547,12 @@ runMain args devMode quiet rewriteLimit = do
             when tracePhases $ liftEffect $ logProgress ("[purust] optimize " <> unwrap m.name)
             pure mod
         , onSkipModule: \_ _ -> pure Nothing
-        , onCodegenModule: \_ coreFnMod backendMod _ -> enqueue (Tuple coreFnMod backendMod)
+        , onCodegenModule: \_ coreFnMod backendMod _ -> do
+            curBorrowFns <- liftEffect $ Ref.read strBorrowFnsRef
+            let modBorrowFns = computeModuleStrBorrowFns globalArities globalClassFields curBorrowFns coreFnMod backendMod
+            when (not (Map.isEmpty modBorrowFns)) $
+              liftEffect $ Ref.modify_ (Map.union modBorrowFns) strBorrowFnsRef
+            enqueue { coreFnMod, backendMod, externalStrBorrowFns: curBorrowFns }
         }
         finalModules
 

@@ -77,7 +77,7 @@ assert.match(code, /"final" => r\.r#final\.clone\(\)/);
 assert.match(code, /r\.r#final\.as_ref\(\)/);
 assert.match(code, /mut_r\.r#final = Some\(val\)/);
 assert.match(code, /make_mut\(r\)\.r#final = Some\(value\)/);
-assert.match(code, /fields\.insert\("final"\.to_owned\(\), value\.clone\(\)\)/);
+assert.match(code, /fields\.insert_static\("final", value\.clone\(\)\)/);
 assert.doesNotMatch(code, /\.final\b|\bpub final:|(?:Record_|get_|set_|__purust_borrow_)r#final/);
 for (const field of ['async', 'match', 'where']) {
   assert.equal(sanitizeIdent(field), field);

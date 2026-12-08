@@ -123,6 +123,13 @@ buildGlobalClassFields modules = foldl processModule Map.empty modules
          in Map.insert (modPrefix <> sanitizeIdent classDecl.name) allFields a
        ) acc mod.classDecls
 
+data ShapeOrder = NoOrder | SingleOrder String | ConflictOrder
+
+mergeShapeOrder :: ShapeOrder -> String -> ShapeOrder
+mergeShapeOrder NoOrder s = SingleOrder s
+mergeShapeOrder (SingleOrder s1) s2 = if s1 == s2 then SingleOrder s1 else ConflictOrder
+mergeShapeOrder ConflictOrder _ = ConflictOrder
+
 -- A record shape is shared by every record with the same labels, so its native
 -- Rust carrier has a single field order. Preserve the order the source wrote
 -- while every occurrence of a label set agrees; fall back to the canonical
@@ -138,23 +145,23 @@ chooseRecordShapes occurrences = map choose (Array.fromFoldable (Map.values (fol
          in case Map.lookup key acc of
            Nothing -> Map.insert key
              { key
-             , literals: if occurrence.literal then [ occurrence.shape ] else []
-             , types: if occurrence.literal then [] else [ occurrence.shape ]
+             , literals: if occurrence.literal then SingleOrder occurrence.shape else NoOrder
+             , types: if occurrence.literal then NoOrder else SingleOrder occurrence.shape
              }
              acc
            Just entry -> Map.insert key
              ( if occurrence.literal
-                 then entry { literals = Array.snoc entry.literals occurrence.shape }
-                 else entry { types = Array.snoc entry.types occurrence.shape }
+                 then entry { literals = mergeShapeOrder entry.literals occurrence.shape }
+                 else entry { types = mergeShapeOrder entry.types occurrence.shape }
              )
              acc
 
   -- Literal orders are what JavaScript enumerates, so they win over annotation
   -- orders; when either source disagrees with itself the canonical (sorted)
   -- order stays in place.
-  choose entry = case Array.nub entry.literals of
-    [ only ] -> only
-    [] -> case Array.nub entry.types of
-      [ only ] -> only
+  choose entry = case entry.literals of
+    SingleOrder only -> only
+    NoOrder -> case entry.types of
+      SingleOrder only -> only
       _ -> entry.key
-    _ -> entry.key
+    ConflictOrder -> entry.key

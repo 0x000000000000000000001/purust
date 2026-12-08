@@ -137,7 +137,8 @@ emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, allShapes, globalA
     -- narrower filter unsound, since symbols arrive unqualified.
     let modDepSet = Set.delete k (fromMaybe Set.empty (Map.lookup k finalTcMap))
         modDepList = Set.toUnfoldable modDepSet :: Array String
-        modDeps = "purust_core = { path = \"../purust_core\" }\n" <> runtimeDependency threaded "../perceus_ptr" <> "fancy-regex = \"0.13\"\n" <> String.joinWith "\n" (map (\i -> "Purs_" <> i <> " = { path = \"../Purs_" <> i <> "\" }") modDepList)
+        regexAutomataDep = if k == "Data_String_Regex" then "regex-automata = { version = \"0.4\", default-features = false, features = [\"alloc\", \"syntax\", \"meta\", \"nfa\", \"dfa\", \"hybrid\"] }\n" else ""
+        modDeps = "purust_core = { path = \"../purust_core\" }\n" <> runtimeDependency threaded "../perceus_ptr" <> "fancy-regex = \"0.13\"\n" <> regexAutomataDep <> String.joinWith "\n" (map (\i -> "Purs_" <> i <> " = { path = \"../Purs_" <> i <> "\" }") modDepList)
     let modCargoToml = "[package]\nname = \"Purs_" <> k <> "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> modDeps
     writeTextFileIfChanged (modDir <> "/Cargo.toml") (configureThreading threaded (modCargoToml <> (if cargo == "" then "" else "\n" <> cargo)))
     let transImps = modDepList

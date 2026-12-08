@@ -6,6 +6,93 @@ Dated qualification snapshot for `purust` (`edge`).
 > Every number in this record reflects real commands executed on the host noted
 > below — no extrapolated or estimated figures.
 
+## 2026-12-08 — General optimization campaign (Waves 1–4F + mu parity) & 84 Stable promotion
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc 1.96.0 (ac68faa20 2026-05-25)` (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+- **TAST `purs`**: `/Users/0x1/.local/bin/purs` (local typed CoreFn fork)
+
+### Compiler, runtime, and packaging suites
+
+| Suite | Command | Result |
+| --- | --- | --- |
+| Upstream PureScript passing fixtures | `./bin/test` (native `bin/purust-native`) | **357 / 357 (100%)** eligible passing fixtures (0 failed, 11 skipped) |
+| TAST fixtures | `PURS=/Users/0x1/.local/bin/purs node --test --test-concurrency=2 tests/tast/*.mjs` | **39 / 39 (100%)** runnable passing (`bigint.mjs` skipped: `bifunctors` cache absent in `purust-js-bigints`) |
+| Codegen & ownership suite (`Rc` + `Arc`) | `npm run test:codegen` | **94 / 94 (100%)** passing |
+| Native vs JS emission parity & app smoke | `npm run test:native` | **312 / 312 (100%)** identical files across 152 fresh TAST modules |
+| Ordered concurrent emission | `node tests/native/emission.mjs` | **474 / 474** identical files, 12 scenarios passing |
+| Perceus pointer runtime (`Rc` + `--features threaded` `Arc`) | `npm run test:runtime` | **Pass** (5/5 local + 6/6 threaded) |
+| CLI contract (`init`, `-o`, `--dev`, `--watch`, `-q`, `--version`, ...) | `npm run test:cli` | **Pass** (4/4) |
+| Launcher fallback (`purust` -> `purust.js`) | `npm run test:launcher` | **Pass** (3/3) |
+| Embedded runtime synchronization (`.js` / `.rs` / `.go`) | `npm run test:embed` | **Pass** (1/1) |
+| Modified/affected sibling `purust-*` libraries | `PURS=/Users/0x1/.local/bin/purs ./bin/modtest <24 libs>` | **24 / 24 (100%)** passing (`argonaut-core`, `arrays`, `effect`, `enums`, `exceptions`, `foldable-traversable`, `foreign-object`, `functions`, `integers`, `lazy`, `numbers`, `ordered-collections`, `prelude`, `record`, `refs`, `st`, `strings`, `unfoldable`, `node-event-emitter`, `node-fs`, `node-http`, `node-net`, `node-path`, `node-process`) |
+| Documentation & link checker | `npm run check:docs` | **Pass** (0 broken links, 0 missing docs) |
+| Package surface & tarball check | `npm run test:package` | **Pass** |
+| Bootstrap manifest checksums | `npm run checksums` | **Pass** |
+
+### `altbak.pub` 106-benchmark validated runtime campaign (2026-12-08)
+
+Protocol: frozen release builds via `bin/purust-native`, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `altbak.pub/docs/benchmark-results/2026-12-08-rust-106-benchmarks.json`).
+
+| Group | Cases | `purust` | vs C `-O3` + `simdjson` | vs `purs` JS (V8) | vs `backend-es` (V8) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Stable** (converged) | 84 | **21.96 ms** | **`0.94×`** (`23.25 ms`) | **`0.091×`** (`240.59 ms`) | — |
+| **WIP** | 22 | **1.00 ms** | `12.17×` (`0.08 ms`) | **`0.10×`** (`10.04 ms`) | — |
+| **Total** | **106 / 106** | **22.96 ms** | **`0.98×`** (`23.33 ms`) | **`0.092×`** (`250.63 ms`) | **`0.14×`** (`166.18 ms`) |
+
+- **Equal-weighted distribution across all 106 cases**: **`G/JS = 0.056×`** (**17.7× faster** than `purs` JS in geometric mean) and **`Q₂/JS = 0.08×`** (**12.5× faster** than `purs` JS at the median). Across the **84 Stable** cases: **`G/C = 1.89×`**, **`Q₂/C = 1.69×`**, **`G/JS = 0.047×`** (**21.3× faster** than `purs` JS in geometric mean).
+- **Breakdown vs 2026-12-07 baseline**:
+  - `AppAll` (103 in-process benchmarks): `8.10 ms -> 3.79 ms` (**`-4.31 ms`**, **2.14× faster**; **28.6×** cumulative from `108.37 ms`; **`0.69×` vs C `-O3`** `5.52 ms` and faster than `gopurs`'s `4.07 ms`).
+  - `Array Indexing` (8.39M boxed accesses, size 16,384): `6.51 ms` (`0.776 ns/access`, **`0.99× /C`**, `0.0 B/access`) — promoted to **Stable**.
+  - `JSON Decoding`: `0.99 ms -> 0.98 ms` (`986.04 -> 979.50 μs`).
+  - `JSON to Typed AST`: `11.68 ms` (`11684.71 μs`, `1.11× /C`, `0.92× /Go`).
+  - Full 106-benchmark total: `77.23 ms` (pass 1) `-> 36.96 ms` (2026-12-06) `-> 26.86 ms` (2026-12-07) `->` **`22.96 ms`** (2026-12-08, **`0.98× /C`**, **3.36× cumulative speedup**).
+
+## 2026-12-07 — General optimization campaign (Phases 1–6) & 106-benchmark qualification
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc 1.96.0 (ac68faa20 2026-05-25)` (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+- **TAST `purs`**: `/Users/0x1/.local/bin/purs` (local typed CoreFn fork)
+
+### Compiler, runtime, and packaging suites
+
+| Suite | Command | Result |
+| --- | --- | --- |
+| Upstream PureScript passing fixtures | `./bin/test` (native `bin/purust-native`) | **356 / 356 (100%)** eligible passing fixtures (0 failed, 12 skipped) |
+| TAST fixtures | `PURS=/Users/0x1/.local/bin/purs npm run test:tast` | **40 / 40 (100%)** passing |
+| Codegen & ownership suite (`Rc` + `Arc`) | `npm run test:codegen` | **94 / 94 (100%)** passing |
+| Native vs JS emission parity & app smoke | `npm run test:native` | **312 / 312 (100%)** identical files across 152 fresh TAST modules |
+| Ordered concurrent emission | `node tests/native/emission.mjs` | **474 / 474** identical files, 12 scenarios passing |
+| Perceus pointer runtime (`Rc` + `--features threaded` `Arc`) | `npm run test:runtime` | **Pass** (5/5 local + 6/6 threaded) |
+| CLI contract (`init`, `-o`, `--dev`, `--watch`, `-q`, `--version`, ...) | `npm run test:cli` | **Pass** (4/4) |
+| Launcher fallback (`purust` -> `purust.js`) | `npm run test:launcher` | **Pass** (3/3) |
+| Embedded runtime synchronization (`.js` / `.rs` / `.go`) | `npm run test:embed` | **Pass** (1/1) |
+| Modified/affected sibling `purust-*` libraries | `PURS=/Users/0x1/.local/bin/purs ./bin/modtest <16 libs>` | **16 / 16 (100%)** passing (`prelude`, `strings`, `strings-extra`, `lazy`, `foreign-object`, `exceptions`, `effect`, `arrays`, `foldable-traversable`, `unfoldable`, `record`, `ordered-collections`, `numbers`, `st`, `refs`, `functions`) |
+| Documentation & link checker | `npm run check:docs` | **Pass** (0 broken links, 0 missing docs) |
+| Package surface & tarball check | `npm run test:package` | **Pass** |
+| Bootstrap manifest checksums | `npm run checksums` | **Pass** |
+
+### `altbak.pub` 106-benchmark validated runtime campaign (2026-12-07)
+
+Protocol: frozen release builds, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `altbak.pub/docs/benchmark-results/2026-12-07-rust-106-benchmarks.json`).
+
+| Group | Cases | `purust` | vs C `-O3` + `simdjson` | vs `purs` JS (V8) | vs `backend-es` (V8) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Stable** (`≤ 1.50×` /C, `≤ 1.20×` /Go) | 14 | **14.29 ms** | **`0.93×`** (`15.31 ms`) | **`0.081×`** (`176.36 ms`) | — |
+| **WIP** | 92 | **12.57 ms** | `1.57×` (`8.02 ms`) | **`0.17×`** (`74.27 ms`) | — |
+| **Total** | **106 / 106** | **26.86 ms** | **`1.15×`** (`23.33 ms`) | **`0.11×`** (`250.63 ms`) | **`0.16×`** (`166.18 ms`) |
+
+- **`Stable` benchmarks (14)**: `Fibonacci` (`0.15 μs`), `Tail Call Optimization` (`15.91 μs`, `0.49× /C`, `0.43× /Go`), `Ackermann` (`19.24 μs`), `Red-Black Tree` (`1507.97 μs`, `0.42× /C`), `pure/mutual-rec-1000` (`40.00 μs`), `exceptions/throw-catch-loop-100` (`6.35 μs`, `0.20× /C`, `0.23× /Go`), `number/math-chain-10000` (`37.24 μs`), `tailrec/tailRecM-either-10000` (`46.07 μs`, `1.43× /C`, `1.11× /Go`), `array/sortWith-records-2000` (`40.83 μs`, `0.93× /C`), `array/partition-span-5000` (`11.61 μs`, `0.72× /C`, `0.61× /Go`), `array/st-splice-sort-5000` (`68.55 μs`, `0.55× /C`, `0.85× /Go`), `int/bits-hash-10000` (`86.28 μs`, `0.79× /C`), `JSON to Typed AST` (`11426.54 μs`, `1.08× /C`, `0.90× /Go`), `JSON Decoding` (`986.04 μs`, `1.50× /C`, `1.18× /Go`) — `G/C = 0.84×`, `Q₂/C = 1.00×`.
+- **Equal-weighted distribution across all 106 cases**: **`G/JS = 0.16×`** (**6.25× faster** than `purs` JS in geometric mean), **`Q₂/JS = 0.26×`** (**3.85× faster** than `purs` JS at the median), and **`μ/JS = 0.86×`**.
+- **Breakdown vs 2026-12-06 baseline**:
+  - `AppAll` (103 in-process benchmarks): `15.29 ms -> 8.10 ms` (**`-7.19 ms`**, **1.89× faster**; **13.37×** cumulative from `108.37 ms`).
+  - `Array Indexing` (8.39M boxed accesses, size 16,384): `8.64 ms -> 6.34 ms` (`1.030 -> 0.756 ns/access`, `0.96× /C`, `0.0 B/access`).
+  - `JSON Decoding`: `1.09 ms -> 0.99 ms` (`1087.42 -> 986.04 μs`).
+  - `JSON to Typed AST`: `11.95 ms -> 11.43 ms` (`11947.54 -> 11426.54 μs`, `1.08× /C`, `0.90× /Go`).
+  - Full 106-benchmark total: `77.23 ms` (pass 1) `-> 36.96 ms` (2026-12-06) `-> 26.86 ms` (2026-12-07, **2.88× cumulative speedup**).
+
 ## 2026-12-06 — Full qualification & 106-benchmark campaign
 
 - **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)

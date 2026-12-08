@@ -22,6 +22,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.DecoderSchemas`<br>`src/Purust/DecoderSchemas.purs` | Rewrite | Specializes typed JSON decoder schemas for fast object decoding. |
 | `Purust.Dependencies`<br>`src/Purust/Dependencies.purs` | Prepare | Computes transitive module import graphs for crates and pruning. |
 | `Purust.Emission`<br>`src/Purust/Emission.purs` | Emit | Parallel per-module Rust emission harness across compiler hosts. |
+| `Purust.EndoWorkers`<br>`src/Purust/EndoWorkers.purs` | Rewrite | Detects strict endomorphism/closure-chain producers and emits defunctionalized flat loop workers. |
 | `Purust.FfiCargo`<br>`src/Purust/FfiCargo.purs` | Host | Parses and validates pinned Cargo dependencies from `.rs.cargo.json` sidecars. |
 | `Purust.FieldPermutationPrinter`<br>`src/Purust/FieldPermutationPrinter.purs` | Emit | Emits Rust in-place ADT field permutation helpers (e.g. RBTree rotations). |
 | `Purust.FieldPermutations`<br>`src/Purust/FieldPermutations.purs` | Rewrite | Detects exclusive multi-node ADT rotations that can permute fields in place. |

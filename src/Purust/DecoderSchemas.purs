@@ -446,14 +446,14 @@ emit layouts arrays representation name schema =
       <> function (name <> "_value") (name <> "_Record") (body (ObjectSchema fields))
     Derived (Just ty) program | arrays ->
       function name "purust_core::Value" (name <> "_value(raw, absent).map(|value| " <> sharedBox (representation ty) "value" <> ")")
-      <> function (name <> "_value") (representation ty) (slots (keys program) <> programCode Set.empty (keys program) name program)
+      <> function (name <> "_value") (representation ty) (slots (keys program) <> programCode Set.empty Set.empty (keys program) name program)
     _ -> function name "purust_core::Value" (body schema))
     <> (case schema of
       ObjectSchema fields | layouts -> recordLayout name fields
       _ -> "")
-    <> foldMap (\(Tuple child value) -> emit layouts arrays representation child value) (children name schema)
+    <> foldMap (\(Tuple child value) -> emit layouts arrays representation child value) (emittedChildren layouts arrays name schema)
   where
-  function label ty code = "fn " <> label <> "<I: " <> runtime <> "SchemaInput>(raw: I, absent: &mut Option<purust_core::Value>) -> Option<" <> ty <> "> {\n" <> code <> "\n}\n"
+  function label ty code = "#[inline]\nfn " <> label <> "<I: " <> runtime <> "SchemaInput>(raw: I, absent: &mut Option<purust_core::Value>) -> Option<" <> ty <> "> {\n" <> code <> "\n}\n"
   -- Decoded shared ADTs are already owned Rc values. Erase the owner unsized
   -- (ClassShared) instead of nesting a second Rc around it at every crossing.
   sharedBox ty value =
@@ -468,8 +468,8 @@ emit layouts arrays representation name schema =
       let packed = case child of
             ObjectSchema _ | layouts && arrays -> Just (Tuple "NativeRecords" (name <> "_item_value(item, absent)?"))
             Derived (Just _) _ | arrays -> Just (Tuple "NativeClasses" (name <> "_item_value(item, absent)?"))
-            Scalar "Int" | arrays -> Just (Tuple "IntArray" (unboxField child (name <> "_item(item, absent)?")))
-            _ | arrays && isScalar child -> Just (Tuple "NativeScalars" (unboxField child (name <> "_item(item, absent)?")))
+            Scalar "Int" | arrays -> Just (Tuple "IntArray" "item.scalar_int()?")
+            Scalar tag | arrays -> map (\m -> Tuple "NativeScalars" ("item." <> m <> "()?")) (scalarMethod tag)
             _ -> Nothing
           Tuple container item = fromMaybe (Tuple "Array" (name <> "_item(item, absent)?")) packed
           wrap = if container == "Array" || container == "IntArray"
@@ -479,20 +479,35 @@ emit layouts arrays representation name schema =
     ObjectSchema fields ->
       slots (map (\(Tuple key _) -> key) fields)
       <> String.joinWith "\n" (Array.mapWithIndex (\i (Tuple _ child) ->
-        "let value" <> show i <> " = match input" <> show i <> " { Some(raw) => " <> name <> "_field" <> show i <> "(raw, absent)?, None => "
+        let directRead = if layouts then directScalarCall child "raw" else Nothing
+            readExpr = fromMaybe (name <> "_field" <> show i <> "(raw, absent)?") directRead
+        in "let value" <> show i <> " = match input" <> show i <> " { Some(raw) => " <> readExpr <> ", None => "
           <> (case child of
               Optional _ -> absentValue
               _ -> "return None") <> " };" ) fields)
       <> (if layouts then
         "\nSome(" <> name <> "_Record {"
-        <> String.joinWith "," (Array.mapWithIndex (\i (Tuple _ child) -> "field" <> show i <> ": " <> unboxField child ("value" <> show i)) fields)
+        <> String.joinWith "," (Array.mapWithIndex (\i (Tuple _ child) ->
+          "field" <> show i <> ": " <> (if isScalar child then "value" <> show i else unboxField child ("value" <> show i))) fields)
         <> "})"
       else "\nstd::thread_local! { static KEYS: [std::rc::Rc<str>; " <> show (Array.length fields) <> "] = ["
       <> String.joinWith "," (map (\(Tuple key _) -> "std::rc::Rc::from(" <> quote key <> ")") fields) <> "]; }\n"
       <> "KEYS.with(|keys| { let mut fields = purust_core::RecordFields::with_capacity(" <> show (Array.length fields) <> ");\n"
       <> String.joinWith "\n" (Array.mapWithIndex (\i _ -> "fields.push(keys[" <> show i <> "].clone(), value" <> show i <> ");") fields)
       <> "\nSome(purust_core::Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields))) })")
-    Derived _ program -> slots (keys program) <> programCode Set.empty (keys program) name program
+    Derived _ program -> slots (keys program) <> programCode Set.empty Set.empty (keys program) name program
+
+scalarMethod :: String -> Maybe String
+scalarMethod = case _ of
+  "Int" -> Just "scalar_int"
+  "Number" -> Just "scalar_number"
+  "Boolean" -> Just "scalar_bool"
+  "String" -> Just "scalar_string"
+  _ -> Nothing
+
+directScalarCall :: Schema -> String -> Maybe String
+directScalarCall (Scalar tag) target = map (\m -> target <> "." <> m <> "()?") (scalarMethod tag)
+directScalarCall _ _ = Nothing
 
 isScalar :: Schema -> Boolean
 isScalar schema = case fieldScalar schema of
@@ -559,27 +574,56 @@ choiceOnly level = case _ of
   ReturnValue value -> not (Array.any (\(Tuple used _) -> used == level) (parameters value))
   Reject -> true
 
-programCode :: Set.Set Level -> Array String -> String -> Program -> String
-programCode borrowed names name = case _ of
+programCode :: Set.Set Level -> Set.Set Level -> Array String -> String -> Program -> String
+programCode borrowed unboxed names name = case _ of
   ReadField level key optional nullable schema next ->
     let predicate = not optional && not nullable && choiceOnly level next && case schema of
           Scalar "String" -> true
           _ -> false
+        directScalar = if not predicate && not optional && not nullable then directScalarCall schema "raw" else Nothing
+        isUnboxed = case directScalar of
+          Just _ -> true
+          Nothing -> false
         cursor = "input" <> show (fromMaybe 0 (Array.elemIndex key names))
           <> (if Array.elem key (keys next) then ".clone()" else ".take()")
         read = if predicate then cursor <> "?;\nif !" <> local level <> ".is_string() { return None; }\n"
-          else "match " <> cursor <> " {\n"
-            <> (if optional then "None => " <> absentValue <> ",\n" else "None => return None,\n")
-            <> (if nullable then "Some(raw) if raw.is_null() => " <> absentValue <> ",\n" else "")
-            <> "Some(raw) => " <> (if optional then runtime <> "purust_maybe_just(" else "") <> name <> "_read(raw, absent)?"
-            <> (if optional then ")" else "") <> "\n};\n"
+          else case directScalar of
+            Just call -> "match " <> cursor <> " {\nNone => return None,\nSome(raw) => " <> call <> "\n};\n"
+            Nothing -> "match " <> cursor <> " {\n"
+              <> (if optional then "None => " <> absentValue <> ",\n" else "None => return None,\n")
+              <> (if nullable then "Some(raw) if raw.is_null() => " <> absentValue <> ",\n" else "")
+              <> "Some(raw) => " <> (if optional then runtime <> "purust_maybe_just(" else "") <> name <> "_read(raw, absent)?"
+              <> (if optional then ")" else "") <> "\n};\n"
     in "let " <> local level <> " = " <> read
-      <> programCode (if predicate then Set.insert level borrowed else borrowed) names (name <> "_next") next
+      <> programCode (if predicate then Set.insert level borrowed else borrowed) (if isUnboxed then Set.insert level unboxed else unboxed) names (name <> "_next") next
   Choice level literal yes no -> "if " <> (if Set.member level borrowed then local level <> ".string_eq(" <> quote literal <> ")?"
+      else if Set.member level unboxed then local level <> " == " <> quote literal
       else "matches!(&" <> local level <> ", purust_core::Value::String(value) if value == " <> quote literal <> ")") <> " {\n"
-    <> programCode borrowed names (name <> "_yes") yes <> "\n} else {\n" <> programCode borrowed names (name <> "_no") no <> "\n}"
-  ReturnValue value -> "Some(" <> name <> "_construct(" <> String.joinWith "," (map (\(Tuple level ty) -> moveArgument ty (local level)) (parameters value)) <> "))"
+    <> programCode borrowed unboxed names (name <> "_yes") yes <> "\n} else {\n" <> programCode borrowed unboxed names (name <> "_no") no <> "\n}"
+  ReturnValue value -> "Some(" <> name <> "_construct(" <> String.joinWith "," (map (\(Tuple level ty) ->
+    if Set.member level unboxed then local level else moveArgument ty (local level)) (parameters value)) <> "))"
   Reject -> "None"
+
+emittedChildren :: Boolean -> Boolean -> String -> Schema -> Array (Tuple String Schema)
+emittedChildren layouts arrays name = case _ of
+  Sequence inner | arrays && isScalar inner -> []
+  Sequence inner -> [ Tuple (name <> "_item") inner ]
+  Optional inner -> [ Tuple (name <> "_item") inner ]
+  ObjectSchema fields -> Array.catMaybes (Array.mapWithIndex (\i (Tuple _ child) ->
+    if layouts && isScalar child then Nothing else Just (Tuple (name <> "_field" <> show i) child)) fields)
+  Derived _ program -> reads name program
+  _ -> []
+  where
+  reads path = case _ of
+    ReadField level _ optional nullable schema next ->
+      let predicate = not optional && not nullable && choiceOnly level next && case schema of
+            Scalar "String" -> true
+            _ -> false
+          skip = predicate || (not optional && not nullable && isScalar schema)
+          head = if skip then [] else [ Tuple (path <> "_read") schema ]
+      in head <> reads (path <> "_next") next
+    Choice _ _ a b -> reads (path <> "_yes") a <> reads (path <> "_no") b
+    _ -> []
 
 children :: String -> Schema -> Array (Tuple String Schema)
 children name = case _ of

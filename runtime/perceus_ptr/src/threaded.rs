@@ -1,5 +1,6 @@
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
 
 /// Thread-safe interior-mutable lock matching the single-threaded `RefCell` API.
 pub struct CellLock<T>(Mutex<T>);
@@ -15,6 +16,87 @@ impl<T> CellLock<T> {
     #[inline(always)]
     pub fn lock(&self) -> CellLockGuard<'_, T> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+enum ThreadedLazyState<F, T> {
+    Pending(F),
+    Evaluating(ThreadId),
+    Ready(T),
+}
+
+/// Thread-safe lazy memoization cell matching the single-threaded `LazyCell` API.
+pub struct LazyCell<F, T> {
+    state: Mutex<ThreadedLazyState<F, T>>,
+    changed: Condvar,
+}
+
+impl<F, T> LazyCell<F, T> {
+    #[inline]
+    pub fn new(init: F) -> Self {
+        Self {
+            state: Mutex::new(ThreadedLazyState::Pending(init)),
+            changed: Condvar::new(),
+        }
+    }
+
+    pub fn force(&self, eval: impl FnOnce(&F) -> T) -> T
+    where
+        T: Clone,
+    {
+        let owner = thread::current().id();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            match &*state {
+                ThreadedLazyState::Ready(value) => return value.clone(),
+                ThreadedLazyState::Evaluating(evaluator) if *evaluator == owner => {
+                    drop(state);
+                    panic!("Data.Lazy.force: reentrant evaluation");
+                }
+                ThreadedLazyState::Evaluating(_) => {
+                    state = self
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                ThreadedLazyState::Pending(_) => {
+                    let ThreadedLazyState::Pending(callback) =
+                        std::mem::replace(&mut *state, ThreadedLazyState::Evaluating(owner))
+                    else {
+                        unreachable!()
+                    };
+                    drop(state);
+                    struct Restore<'a, F, T>(&'a LazyCell<F, T>, Option<F>);
+                    impl<F, T> Drop for Restore<'_, F, T> {
+                        fn drop(&mut self) {
+                            if let Some(cb) = self.1.take() {
+                                *self
+                                    .0
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                    ThreadedLazyState::Pending(cb);
+                                self.0.changed.notify_all();
+                            }
+                        }
+                    }
+                    let mut guard = Restore(self, Some(callback));
+                    let value = eval(guard.1.as_ref().unwrap());
+                    *self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        ThreadedLazyState::Ready(value.clone());
+                    let cb = guard.1.take();
+                    self.changed.notify_all();
+                    drop(cb);
+                    return value;
+                }
+            }
+        }
     }
 }
 
@@ -143,5 +225,28 @@ mod tests {
         assert_eq!(drop_count.load(Ordering::SeqCst), 0);
         drop(ptr);
         assert_eq!(drop_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_lazy_cell_single_eval_and_panic_recovery() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let lazy = Arc::new(LazyCell::new(move || {
+            let n = calls_ref.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                panic!("boom");
+            }
+            99_i64
+        }));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lazy.force(|f| f()))).is_err());
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let cloned = lazy.clone();
+            handles.push(thread::spawn(move || assert_eq!(cloned.force(|f| f()), 99)));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

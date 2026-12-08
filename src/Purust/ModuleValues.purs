@@ -6,21 +6,35 @@ import Data.Maybe (Maybe(..))
 import Data.Set (Set)
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binding(..), Expr(..), ExprType(..), Ident, Module(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binding(..), Expr(..), ExprType(..), Ident, Literal(..), Module(..), Prop(..))
 
 -- Eligibility comes from original typed declarations, not Rust's nullary ABI.
--- Recursive groups, functions, constructors and polymorphism are deliberately
--- outside this first module-sharing contract.
+-- Pure non-recursive values plus pure recursive class-dictionary records whose
+-- fields are all lambdas (so self-references are strictly lazy) are eligible
+-- for bounded module-level memoization.
 eligibleValues :: Module Ann -> Set Ident
-eligibleValues (Module m) = Set.fromFoldable (Array.mapMaybe eligible m.decls)
+eligibleValues (Module m) = Set.fromFoldable (Array.concatMap eligible m.decls)
   where
   eligible (NonRec (Binding (Ann ann) ident expr)) = case ann.type, expr of
-    _, ExprConstructor _ _ _ _ -> Nothing
-    _, ExprAbs _ _ _ -> Nothing
-    Just (Func _ _), _ -> Nothing
-    Just ty, _ | closed ty -> Just ident
+    _, ExprConstructor _ _ _ _ -> []
+    _, ExprAbs _ _ _ -> []
+    Just (Func _ _), _ -> []
+    Just ty, _ | closed ty -> [ ident ]
+    _, _ -> []
+  eligible (Rec bindings) = Array.mapMaybe eligibleRec bindings
+  eligibleRec (Binding (Ann ann) ident expr) = case ann.type, stripTypes expr of
+    Just ty@(ADT _ _ _), ExprLit _ (LitRecord props)
+      | closed ty
+      , not (Array.null props)
+      , Array.all (\(Prop _ v) -> isLambdaExpr v) props -> Just ident
     _, _ -> Nothing
-  eligible _ = Nothing
+  stripTypes = case _ of
+    ExprTypeApp _ inner _ -> stripTypes inner
+    other -> other
+  isLambdaExpr = case _ of
+    ExprAbs _ _ _ -> true
+    ExprTypeApp _ inner _ -> isLambdaExpr inner
+    _ -> false
 
 closed :: ExprType -> Boolean
 closed = case _ of

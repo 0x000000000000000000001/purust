@@ -55,6 +55,11 @@ mod purust_core {
             match self { Self::Static(f) => Self::Static(*f), Self::Shared(f) => Self::Shared(f.clone()) }
         }
     }
+    impl<A, B, R> Func2<A, B, R> {
+        pub fn invoke(&self, a: A, b: B) -> R {
+            match self { Self::Static(f) => f(a, b), Self::Shared(f) => f(a, b) }
+        }
+    }
     impl<A: 'static, B: 'static, R: 'static> Deref for Func2<A, B, R> {
         type Target = dyn Fn(A, B) -> R;
         fn deref(&self) -> &Self::Target {

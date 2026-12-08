@@ -32,7 +32,8 @@ try {
   function body(name) {
     const start = generated.indexOf(`pub fn ThunkFusion_${name}(`);
     assert.ok(start >= 0, name);
-    const end = generated.indexOf('\n\npub fn ', start + 1);
+    const next = generated.slice(start + 1).search(/\n\n(?:#\[[^\n]*\]\n)*(?:pub )?fn /);
+    const end = next < 0 ? -1 : start + 1 + next;
     return generated.slice(start, end < 0 ? undefined : end);
   }
   for (const name of ['fusedAdds', 'fusedOrder', 'fusedVary', 'fusedWrapped', 'fusedWrappedAlias']) {
