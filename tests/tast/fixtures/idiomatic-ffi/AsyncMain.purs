@@ -50,6 +50,24 @@ main = launchAff_ do
   coopDone <- liftEffect (A.readFlag coopFlag)
   check coopDone "coop CancelToken"
 
+  -- Leak-free cooperative async cleanup via tokio::sync::oneshot::Receiver<()>
+  oneshotFlag <- liftEffect A.newFlag
+  fOneshot <- forkAff (fromEffectFnAff (A.waitCoopOneshot oneshotFlag))
+  delay (Milliseconds 20.0)
+  killFiber (error "stop oneshot") fOneshot
+  delay (Milliseconds 30.0)
+  oneshotDone <- liftEffect (A.readFlag oneshotFlag)
+  check oneshotDone "coop oneshot::Receiver<()>"
+
+  -- Leak-free cooperative polling via pure Rust std Arc<AtomicBool>
+  atomicFlag <- liftEffect A.newFlag
+  fAtomic <- forkAff (fromEffectFnAff (A.waitCoopAtomic atomicFlag))
+  delay (Milliseconds 20.0)
+  killFiber (error "stop atomic") fAtomic
+  delay (Milliseconds 30.0)
+  atomicDone <- liftEffect (A.readFlag atomicFlag)
+  check atomicDone "coop Arc<AtomicBool>"
+
   -- Automatic cancellation via Tokio abort()
   abortFlag <- liftEffect A.newFlag
   fAbort <- forkAff (fromEffectFnAff (A.waitAutoAbort abortFlag))

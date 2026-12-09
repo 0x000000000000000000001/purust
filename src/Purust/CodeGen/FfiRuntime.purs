@@ -240,6 +240,10 @@ ffiRuntimeSource =
   "    pub fn is_cancelled(&self) -> bool {\n" <>
   "        self.flag.load(std::sync::atomic::Ordering::Acquire)\n" <>
   "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {\n" <>
+  "        self.flag.clone()\n" <>
+  "    }\n" <>
   "    pub fn cancel(&self) {\n" <>
   "        let (wakers, callbacks) = {\n" <>
   "            let mut state = self.state.lock().unwrap();\n" <>

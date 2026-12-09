@@ -65,6 +65,29 @@ pub async fn waitCoopCancel(token: CancelToken, flag: Arc<CancelFlag>) -> Result
     Err("coop-cancelled".to_owned())
 }
 
+// Leak-free cooperative async cleanup with standard tokio::sync::oneshot::Receiver<()>
+pub async fn waitCoopOneshot(
+    cancel: tokio::sync::oneshot::Receiver<()>,
+    flag: Arc<CancelFlag>,
+) -> Result<String, String> {
+    let _ = cancel.await;
+    tokio::task::yield_now().await;
+    flag.flag.store(true, Ordering::Release);
+    Err("oneshot-cancelled".to_owned())
+}
+
+// Leak-free cooperative polling with pure Rust std Arc<AtomicBool>
+pub async fn waitCoopAtomic(
+    cancelled: Arc<AtomicBool>,
+    flag: Arc<CancelFlag>,
+) -> Result<String, String> {
+    while !cancelled.load(Ordering::Acquire) {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    flag.flag.store(true, Ordering::Release);
+    Err("atomic-cancelled".to_owned())
+}
+
 // Automatic cancellation via Tokio abort() (Drop guard fires when aborted)
 pub async fn waitAutoAbort(flag: Arc<CancelFlag>) -> Result<String, String> {
     struct DropGuard(Arc<CancelFlag>);

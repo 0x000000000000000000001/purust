@@ -226,6 +226,12 @@ emitFnBridgeBody cfg parsed rawName fn argTypes abiArgTys retType abiRetTy =
 
 -- 1. EffectFnAff a
 
+data CancelParam
+  = CancelNone
+  | CancelTokenVal Boolean
+  | CancelOneshot
+  | CancelAtomicBool Boolean
+
 emitEffectFnAffBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
@@ -238,20 +244,40 @@ emitEffectFnAffBody
 emitEffectFnAffBody cfg parsed rawName fn argTypes abiArgTys affInner =
   let
     retTyResolved = resolveAlias parsed fn.retTy
-    Tuple mbCancelRef userParams = case Array.head fn.params of
-      Just { ty: RCancelToken isRef } -> Tuple (Just isRef) (Array.drop 1 fn.params)
-      _ -> Tuple Nothing fn.params
+    hasExtraParam = Array.length fn.params == Array.length argTypes + 1
+    Tuple cancelParam userParams = case Array.head fn.params of
+      Just { ty: RCancelToken isRef } ->
+        Tuple (CancelTokenVal isRef) (Array.drop 1 fn.params)
+      Just { ty: RNamed "Receiver" [RUnit] } | hasExtraParam ->
+        Tuple CancelOneshot (Array.drop 1 fn.params)
+      Just { ty: RSmartPtr { kind: "Arc", inner: RNamed "AtomicBool" [] } } | hasExtraParam ->
+        Tuple (CancelAtomicBool false) (Array.drop 1 fn.params)
+      Just { ty: RRef (RNamed "AtomicBool" []) } | hasExtraParam ->
+        Tuple (CancelAtomicBool true) (Array.drop 1 fn.params)
+      _ ->
+        Tuple CancelNone fn.params
   in if Array.length argTypes /= Array.length userParams then
     arityMismatchBody cfg.modName rawName fn.rustName (Array.length argTypes) (Array.length userParams)
   else
   let
-    abortOnCancel = case mbCancelRef of
-      Just _ -> "false"
-      Nothing -> "true"
-    cancelArg = case mbCancelRef of
-      Just true -> ["&__cancel"]
-      Just false -> ["__cancel"]
-      Nothing -> []
+    abortOnCancel = case cancelParam of
+      CancelNone -> "true"
+      _ -> "false"
+    cancelPre = case cancelParam of
+      CancelOneshot ->
+        [ "let (__cancel_tx, __cancel_rx) = tokio::sync::oneshot::channel::<()>();"
+        , "let __cancel_guard = __cancel.on_cancel(move || { let _ = __cancel_tx.send(()); });"
+        ]
+      CancelAtomicBool true ->
+        [ "let __cancel_flag = __cancel.flag();" ]
+      _ -> []
+    cancelArg = case cancelParam of
+      CancelNone -> []
+      CancelTokenVal true -> ["&__cancel"]
+      CancelTokenVal false -> ["__cancel"]
+      CancelOneshot -> ["__cancel_rx"]
+      CancelAtomicBool true -> ["&*__cancel_flag"]
+      CancelAtomicBool false -> ["__cancel.flag()"]
     clones = Array.mapWithIndex (\i _ -> "        let a" <> show i <> " = a" <> show i <> ".clone();") argTypes
     adapted = adaptParamList cfg parsed argTypes abiArgTys userParams (\i -> "a" <> show i) "__arg"
     callArgs = cancelArg <> adapted.exprs
@@ -263,7 +289,10 @@ emitEffectFnAffBody cfg parsed rawName fn argTypes abiArgTys affInner =
           RResult okT _ -> Tuple okT (rawCall <> ".await")
           other -> Tuple other ("std::result::Result::<_, purust_core::Error>::Ok(" <> rawCall <> ".await)")
         encodeBody = adaptReturn cfg parsed affInner true "crate::UnknownType" okTy "__res"
-        preLines = map (\l -> "            " <> l) adapted.pre
+        preLines = map (\l -> "                " <> l) (cancelPre <> adapted.pre)
+        guardKeep = case cancelParam of
+          CancelOneshot -> "                let _ = &__cancel_guard;\n"
+          _ -> ""
       in
         "    purust_core::aff::from_future_with(\n" <>
         "        " <> abortOnCancel <> ",\n" <>
@@ -271,6 +300,7 @@ emitEffectFnAffBody cfg parsed rawName fn argTypes abiArgTys affInner =
         joinLines clones <>
         "            async move {\n" <>
         joinLines preLines <>
+        guardKeep <>
         "                " <> callWithAwait <> "\n" <>
         "            }\n" <>
         "        },\n" <>
@@ -279,10 +309,16 @@ emitEffectFnAffBody cfg parsed rawName fn argTypes abiArgTys affInner =
     else case retTyResolved of
       RFuture futOut ->
         let
-          preLines = map (\l -> "            " <> l) adapted.pre
+          preLines = map (\l -> "            " <> l) (cancelPre <> adapted.pre)
+          keepGuardStmt = case cancelParam of
+            CancelOneshot -> "let __keep_cancel = __cancel_guard; "
+            _ -> ""
           Tuple okTy futExpr = case resolveAlias parsed futOut of
-            RResult okT _ -> Tuple okT rawCall
-            other -> Tuple other ("{ let __fut = " <> rawCall <> "; async move { std::result::Result::<_, purust_core::Error>::Ok(__fut.await) } }")
+            RResult okT _ ->
+              case cancelParam of
+                CancelOneshot -> Tuple okT ("{ let __fut = " <> rawCall <> "; async move { " <> keepGuardStmt <> "__fut.await } }")
+                _ -> Tuple okT rawCall
+            other -> Tuple other ("{ let __fut = " <> rawCall <> "; async move { " <> keepGuardStmt <> "std::result::Result::<_, purust_core::Error>::Ok(__fut.await) } }")
           encodeBody = adaptReturn cfg parsed affInner true "crate::UnknownType" okTy "__res"
         in
           "    purust_core::aff::from_future_with(\n" <>

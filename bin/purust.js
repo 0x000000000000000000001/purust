@@ -49104,6 +49104,10 @@ impl CancelToken {
     pub fn is_cancelled(&self) -> bool {
         self.flag.load(std::sync::atomic::Ordering::Acquire)
     }
+    #[inline]
+    pub fn flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.flag.clone()
+    }
     pub fn cancel(&self) {
         let (wakers, callbacks) = {
             let mut state = self.state.lock().unwrap();
@@ -194919,6 +194923,40 @@ var member227 = /* @__PURE__ */ member(ordString);
 var nub19 = /* @__PURE__ */ nub(ordString);
 var map550 = /* @__PURE__ */ map(functorArray);
 var map643 = /* @__PURE__ */ map(functorArray);
+var CancelNone = /* @__PURE__ */ (function() {
+  function CancelNone2() {
+  }
+  ;
+  CancelNone2.value = new CancelNone2();
+  return CancelNone2;
+})();
+var CancelTokenVal = /* @__PURE__ */ (function() {
+  function CancelTokenVal2(value0) {
+    this.value0 = value0;
+  }
+  ;
+  CancelTokenVal2.create = function(value0) {
+    return new CancelTokenVal2(value0);
+  };
+  return CancelTokenVal2;
+})();
+var CancelOneshot = /* @__PURE__ */ (function() {
+  function CancelOneshot2() {
+  }
+  ;
+  CancelOneshot2.value = new CancelOneshot2();
+  return CancelOneshot2;
+})();
+var CancelAtomicBool = /* @__PURE__ */ (function() {
+  function CancelAtomicBool2(value0) {
+    this.value0 = value0;
+  }
+  ;
+  CancelAtomicBool2.create = function(value0) {
+    return new CancelAtomicBool2(value0);
+  };
+  return CancelAtomicBool2;
+})();
 var stripSourceSpans = function(src) {
   return function(spans) {
     if ($$null(spans)) {
@@ -194928,8 +194966,8 @@ var stripSourceSpans = function(src) {
     if (otherwise) {
       var step2 = function(v) {
         return function(sp) {
-          var $66 = sp.start < v.pos;
-          if ($66) {
+          var $68 = sp.start < v.pos;
+          if ($68) {
             return {
               pos: v.pos,
               out: v.out
@@ -195045,8 +195083,8 @@ var lookupEither = function(k1) {
   };
 };
 var joinLines = function(ls) {
-  var $86 = $$null(ls);
-  if ($86) {
+  var $88 = $$null(ls);
+  if ($88) {
     return "";
   }
   ;
@@ -195094,8 +195132,8 @@ var emitEffectBody = function(cfg) {
         return function(argTypes) {
           return function(abiArgTys) {
             return function(effInner) {
-              var $90 = length(argTypes) !== length(fn.params);
-              if ($90) {
+              var $92 = length(argTypes) !== length(fn.params);
+              if ($92) {
                 return arityMismatchBody(cfg.modName)(rawName)(fn.rustName)(length(argTypes))(length(fn.params));
               }
               ;
@@ -195119,8 +195157,8 @@ var emitEffectBody = function(cfg) {
                 ;
                 return "        let __res = " + (rawCall + (";\n" + ("        " + adaptReturn(cfg)(parsed)(effInner)(true)("crate::UnknownType")(v)("__res"))));
               })();
-              var $94 = $$null(argTypes);
-              if ($94) {
+              var $96 = $$null(argTypes);
+              if ($96) {
                 return "    purust_core::Value::Func1(purust_core::Func1::Static(|_| {\n" + (joinLines(preLines) + (callLines + "\n    }))"));
               }
               ;
@@ -195140,16 +195178,29 @@ var emitEffectFnAffBody = function(cfg) {
           return function(abiArgTys) {
             return function(affInner) {
               var retTyResolved = resolveAlias(parsed)(fn.retTy);
+              var hasExtraParam = length(fn.params) === (length(argTypes) + 1 | 0);
               var v = (function() {
                 var v12 = head(fn.params);
                 if (v12 instanceof Just && v12.value0.ty instanceof RCancelToken) {
-                  return new Tuple(new Just(v12.value0.ty.value0), drop(1)(fn.params));
+                  return new Tuple(new CancelTokenVal(v12.value0.ty.value0), drop(1)(fn.params));
                 }
                 ;
-                return new Tuple(Nothing.value, fn.params);
+                if (v12 instanceof Just && (v12.value0.ty instanceof RNamed && (v12.value0.ty.value0 === "Receiver" && (v12.value0.ty.value1.length === 1 && (v12["value0"]["ty"]["value1"][0] instanceof RUnit && hasExtraParam))))) {
+                  return new Tuple(CancelOneshot.value, drop(1)(fn.params));
+                }
+                ;
+                if (v12 instanceof Just && (v12.value0.ty instanceof RSmartPtr && (v12.value0.ty.value0.kind === "Arc" && (v12.value0.ty.value0.inner instanceof RNamed && (v12.value0.ty.value0.inner.value0 === "AtomicBool" && (v12.value0.ty.value0.inner.value1.length === 0 && hasExtraParam)))))) {
+                  return new Tuple(new CancelAtomicBool(false), drop(1)(fn.params));
+                }
+                ;
+                if (v12 instanceof Just && (v12.value0.ty instanceof RRef && (v12.value0.ty.value0 instanceof RNamed && (v12.value0.ty.value0.value0 === "AtomicBool" && (v12.value0.ty.value0.value1.length === 0 && hasExtraParam))))) {
+                  return new Tuple(new CancelAtomicBool(true), drop(1)(fn.params));
+                }
+                ;
+                return new Tuple(CancelNone.value, fn.params);
               })();
-              var $100 = length(argTypes) !== length(v.value1);
-              if ($100) {
+              var $119 = length(argTypes) !== length(v.value1);
+              if ($119) {
                 return arityMismatchBody(cfg.modName)(rawName)(fn.rustName)(length(argTypes))(length(v.value1));
               }
               ;
@@ -195158,20 +195209,43 @@ var emitEffectFnAffBody = function(cfg) {
                   return "        let a" + (show55(i) + (" = a" + (show55(i) + ".clone();")));
                 };
               })(argTypes);
+              var cancelPre = (function() {
+                if (v.value0 instanceof CancelOneshot) {
+                  return ["let (__cancel_tx, __cancel_rx) = tokio::sync::oneshot::channel::<()>();", "let __cancel_guard = __cancel.on_cancel(move || { let _ = __cancel_tx.send(()); });"];
+                }
+                ;
+                if (v.value0 instanceof CancelAtomicBool && v.value0.value0) {
+                  return ["let __cancel_flag = __cancel.flag();"];
+                }
+                ;
+                return [];
+              })();
               var cancelArg = (function() {
-                if (v.value0 instanceof Just && v.value0.value0) {
-                  return ["&__cancel"];
-                }
-                ;
-                if (v.value0 instanceof Just && !v.value0.value0) {
-                  return ["__cancel"];
-                }
-                ;
-                if (v.value0 instanceof Nothing) {
+                if (v.value0 instanceof CancelNone) {
                   return [];
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.Ffi.Bridge (line 251, column 17 - line 254, column 20): " + [v.value0.constructor.name]);
+                if (v.value0 instanceof CancelTokenVal && v.value0.value0) {
+                  return ["&__cancel"];
+                }
+                ;
+                if (v.value0 instanceof CancelTokenVal && !v.value0.value0) {
+                  return ["__cancel"];
+                }
+                ;
+                if (v.value0 instanceof CancelOneshot) {
+                  return ["__cancel_rx"];
+                }
+                ;
+                if (v.value0 instanceof CancelAtomicBool && v.value0.value0) {
+                  return ["&*__cancel_flag"];
+                }
+                ;
+                if (v.value0 instanceof CancelAtomicBool && !v.value0.value0) {
+                  return ["__cancel.flag()"];
+                }
+                ;
+                throw new Error("Failed pattern match at Purust.Ffi.Bridge (line 274, column 17 - line 280, column 52): " + [v.value0.constructor.name]);
               })();
               var adapted = adaptParamList(cfg)(parsed)(argTypes)(abiArgTys)(v.value1)(function(i) {
                 return "a" + show55(i);
@@ -195179,15 +195253,11 @@ var emitEffectFnAffBody = function(cfg) {
               var callArgs = append139(cancelArg)(adapted.exprs);
               var rawCall = "__purust_ffi::" + (fn.rustName + ("(" + (joinWith(", ")(callArgs) + ")")));
               var abortOnCancel = (function() {
-                if (v.value0 instanceof Just) {
-                  return "false";
-                }
-                ;
-                if (v.value0 instanceof Nothing) {
+                if (v.value0 instanceof CancelNone) {
                   return "true";
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.Ffi.Bridge (line 248, column 21 - line 250, column 24): " + [v.value0.constructor.name]);
+                return "false";
               })();
               if (fn.isAsync) {
                 var v1 = (function() {
@@ -195198,23 +195268,41 @@ var emitEffectFnAffBody = function(cfg) {
                   return new Tuple(retTyResolved, "std::result::Result::<_, purust_core::Error>::Ok(" + (rawCall + ".await)"));
                 })();
                 var preLines = map1160(function(l) {
-                  return "            " + l;
-                })(adapted.pre);
+                  return "                " + l;
+                })(append139(cancelPre)(adapted.pre));
+                var guardKeep = (function() {
+                  if (v.value0 instanceof CancelOneshot) {
+                    return "                let _ = &__cancel_guard;\n";
+                  }
+                  ;
+                  return "";
+                })();
                 var encodeBody = adaptReturn(cfg)(parsed)(affInner)(true)("crate::UnknownType")(v1.value0)("__res");
-                return "    purust_core::aff::from_future_with(\n" + ("        " + (abortOnCancel + (",\n" + ("        move |__cancel| {\n" + (joinLines(clones) + ("            async move {\n" + (joinLines(preLines) + ("                " + (v1.value1 + ("\n" + ("            }\n" + ("        },\n" + ("        move |__res| " + (encodeBody + ",\n    )"))))))))))))));
+                return "    purust_core::aff::from_future_with(\n" + ("        " + (abortOnCancel + (",\n" + ("        move |__cancel| {\n" + (joinLines(clones) + ("            async move {\n" + (joinLines(preLines) + (guardKeep + ("                " + (v1.value1 + ("\n" + ("            }\n" + ("        },\n" + ("        move |__res| " + (encodeBody + ",\n    )")))))))))))))));
               }
               ;
               if (retTyResolved instanceof RFuture) {
                 var preLines = map1160(function(l) {
                   return "            " + l;
-                })(adapted.pre);
+                })(append139(cancelPre)(adapted.pre));
+                var keepGuardStmt = (function() {
+                  if (v.value0 instanceof CancelOneshot) {
+                    return "let __keep_cancel = __cancel_guard; ";
+                  }
+                  ;
+                  return "";
+                })();
                 var v1 = (function() {
                   var v2 = resolveAlias(parsed)(retTyResolved.value0);
                   if (v2 instanceof RResult) {
+                    if (v.value0 instanceof CancelOneshot) {
+                      return new Tuple(v2.value0, "{ let __fut = " + (rawCall + ("; async move { " + (keepGuardStmt + "__fut.await } }"))));
+                    }
+                    ;
                     return new Tuple(v2.value0, rawCall);
                   }
                   ;
-                  return new Tuple(v2, "{ let __fut = " + (rawCall + "; async move { std::result::Result::<_, purust_core::Error>::Ok(__fut.await) } }"));
+                  return new Tuple(v2, "{ let __fut = " + (rawCall + ("; async move { " + (keepGuardStmt + "std::result::Result::<_, purust_core::Error>::Ok(__fut.await) } }"))));
                 })();
                 var encodeBody = adaptReturn(cfg)(parsed)(affInner)(true)("crate::UnknownType")(v1.value0)("__res");
                 return "    purust_core::aff::from_future_with(\n" + ("        " + (abortOnCancel + (",\n" + ("        move |__cancel| {\n" + (joinLines(clones) + (joinLines(preLines) + ("            " + (v1.value1 + ("\n" + ("        },\n" + ("        move |__res| " + (encodeBody + ",\n    )"))))))))))));
@@ -195247,8 +195335,8 @@ var emitPureBody = function(cfg) {
           return function(abiArgTys) {
             return function(retType) {
               return function(abiRetTy) {
-                var $129 = length(argTypes) !== length(fn.params);
-                if ($129) {
+                var $154 = length(argTypes) !== length(fn.params);
+                if ($154) {
                   return arityMismatchBody(cfg.modName)(rawName)(fn.rustName)(length(argTypes))(length(fn.params));
                 }
                 ;
@@ -195266,8 +195354,8 @@ var emitPureBody = function(cfg) {
                   return "    " + l;
                 })(adapted.pre);
                 var rawCall = "__purust_ffi::" + (fn.rustName + (turbo + ("(" + (joinWith(", ")(adapted.exprs) + ")"))));
-                var $130 = $$null(argTypes) && $$null(fn.params);
-                if ($130) {
+                var $155 = $$null(argTypes) && $$null(fn.params);
+                if ($155) {
                   return "    thread_local! {\n" + ("        static __PURUST_VAL: std::cell::OnceCell<" + (abiRetTy + ("> = const { std::cell::OnceCell::new() };\n" + ("    }\n" + ("    __PURUST_VAL.with(|__cell| {\n" + ("        __cell.get_or_init(|| {\n" + ("            let __res = " + (rawCall + (";\n" + ("            " + (retExpr + "\n        }).clone()\n    })")))))))))));
                 }
                 ;
@@ -195291,8 +195379,8 @@ var emitUncurriedBody = function(cfg) {
                 return function(uncArgTys) {
                   return function(uncRet) {
                     var allPsTys = append231(outerArgTys)(uncArgTys);
-                    var $131 = length(allPsTys) !== length(fn.params);
-                    if ($131) {
+                    var $156 = length(allPsTys) !== length(fn.params);
+                    if ($156) {
                       return arityMismatchBody(cfg.modName)(rawName)(fn.rustName)(length(allPsTys))(length(fn.params));
                     }
                     ;
@@ -195304,8 +195392,8 @@ var emitUncurriedBody = function(cfg) {
                     var paramHeader = joinWith(", ")(uncParams);
                     var outerCount = length(outerArgTys);
                     var varName = function(i) {
-                      var $132 = i < outerCount;
-                      if ($132) {
+                      var $157 = i < outerCount;
+                      if ($157) {
                         return "a" + show55(i);
                       }
                       ;
@@ -195331,8 +195419,8 @@ var emitUncurriedBody = function(cfg) {
                       ;
                       return "        let __res = " + (rawCall + (";\n" + ("        " + adaptReturn(cfg)(parsed)(uncRet)(true)("crate::UnknownType")(v)("__res"))));
                     })();
-                    var $136 = $$null(outerArgTys);
-                    if ($136) {
+                    var $161 = $$null(outerArgTys);
+                    if ($161) {
                       return "    purust_core::Value::" + (funcN + ("(purust_core::" + (funcN + ("::Static(|" + (paramHeader + ("| {\n" + (joinLines(preLines) + (callLines + "\n    }))"))))))));
                     }
                     ;
@@ -195458,8 +195546,8 @@ var adaptFfi = function(cfg) {
       var hasLegacyQuick = any2(function(legacy) {
         return contains("fn " + legacy)(rustSource);
       })(legacyNameList);
-      var $159 = $$null(foreignList) || hasLegacyQuick;
-      if ($159) {
+      var $184 = $$null(foreignList) || hasLegacyQuick;
+      if ($184) {
         return {
           isIdiomatic: false,
           code: rustSource,
@@ -195497,8 +195585,8 @@ var adaptFfi = function(cfg) {
       var matchedAny = any2(function(v) {
         return member149(v.value0)(pubFnMap) || (member149(sanitizeIdent(v.value0))(pubFnMap) || (member227(v.value0)(pubConstMap) || member227(sanitizeIdent(v.value0))(pubConstMap)));
       })(foreignList);
-      var $166 = !matchedAny;
-      if ($166) {
+      var $191 = !matchedAny;
+      if ($191) {
         return {
           isIdiomatic: false,
           code: rustSource,
@@ -195508,16 +195596,16 @@ var adaptFfi = function(cfg) {
       ;
       var reexports = mapMaybe(function(rawDataName) {
         var $$native = replaceAll("'")("_prime")(rawDataName);
-        var $167 = member148($$native)(parsed.pubTypes);
-        if ($167) {
+        var $192 = member148($$native)(parsed.pubTypes);
+        if ($192) {
           return new Just("pub use __purust_ffi::" + ($$native + ";"));
         }
         ;
         return Nothing.value;
       })(nub19(cfg.foreignDataNames));
       var reexportCode = (function() {
-        var $168 = $$null(reexports);
-        if ($168) {
+        var $193 = $$null(reexports);
+        if ($193) {
           return "";
         }
         ;

@@ -22,7 +22,7 @@ Every idiomatic `foreign import` maps to one of **five contracts** based on its 
 | **Sync `Effect`** | `read :: Handle -> Effect String` | `pub fn read(h: &Handle) -> Result<String, io::Error>` | Automatically wrapped in a lazy, replayable `Effect` thunk; `Err(e)` raises a catchable PureScript `Error` |
 | **Uncurried `FnN` / `EffectFnN`** | `run :: EffectFn2 Int String Int` | `pub fn run(n: i64, s: &str) -> Result<i64, Error>` | Wrapped in `Value::FuncN`; `EffectFnN` propagates `Err(e)` |
 | **Async `EffectFnAff`** | `fetch :: String -> EffectFnAff String` | `pub async fn fetch(url: &str) -> Result<String, Error>` | Spawned on Tokio via `purust_core::aff`; `Err(e)` rejects `Aff` |
-| **Async `EffectFnAff` (cooperative cancel)** | `wait :: EffectFnAff String` | `pub async fn wait(token: CancelToken) -> Result<String, Error>` | Leading `CancelToken` / `&CancelToken` injected automatically (does not count toward PureScript arity) |
+| **Async `EffectFnAff` (cooperative cancel)** | `wait :: EffectFnAff String` | `pub async fn wait(cancel: tokio::sync::oneshot::Receiver<()>) -> Result<String, Error>` or `Arc<AtomicBool>` | Standard Tokio `oneshot::Receiver<()>` (awaitable in `tokio::select!`) or `std::sync::Arc<AtomicBool>` injected as optional 1st param with zero `purust_core` import (`purust_core::CancelToken` also supported) |
 | **Async `EffectFnAff` (sync pre-spawn)** | `query :: Handle -> String -> EffectFnAff Value` | `pub fn query(h: &Handle, sql: &str) -> impl Future<Output = Result<Value, Error>> + Send + 'static` | Runs pre-spawn setup synchronously in call order before spawning the returned future |
 | **Sync `EffectFnAff`** | `hash :: String -> EffectFnAff String` | `pub fn hash(input: &str) -> String` | Runs synchronously via `purust_core::aff::from_sync_with` (zero Tokio spawn) |
 
@@ -115,14 +115,26 @@ PureScript identifiers that collide with Rust keywords can be exported in three 
    pub fn ps_super(s: &str) -> String { s.to_owned() }
    ```
 
-## Cancellation and `Aff` runtime primitives (`purust_core`)
+## Cancellation and `Aff` runtime primitives
 
 When an `EffectFnAff` fiber is killed:
 
-- **Without `CancelToken`**: `purust` calls Tokio's `abort()` on the task and guarantees one winner (late results are ignored; Rust `Drop` guards run on abort).
-- **With leading `CancelToken` / `&CancelToken`**: `purust` triggers `token.cancel()` without hard-aborting the task, allowing cooperative async cleanup (`tokio::select!` with `token.cancelled().await`, `token.is_cancelled()`, or `token.on_cancel(...)`).
+- **Default (no extra parameter, recommended)**: `purust` calls Tokio's `abort()` on the task and guarantees one winner. Standard Rust `Drop` guards run on abort with zero `purust_core` imports.
+- **Cooperative async cleanup (`tokio::sync::oneshot::Receiver<()>`)**: add a leading `cancel: tokio::sync::oneshot::Receiver<()>` parameter (does not count toward PureScript arity). `purust` signals the channel instead of hard-aborting, letting you run async cleanup (`rollback().await`, `nack().await`) inside `tokio::select!` with zero `purust_core` imports:
+  ```rust
+  use tokio::sync::oneshot;
 
-For low-level event streams, message consumers, and custom callbacks, `purust_core` provides reusable primitives (requiring no `Purs_Effect_Aff` boilerplate):
+  pub async fn waitJob(cancel: oneshot::Receiver<()>, id: &str) -> Result<String, String> {
+      tokio::select! {
+          _ = cancel => Err("cancelled".into()),
+          res = run_job(id) => res,
+      }
+  }
+  ```
+- **Cooperative polling (`std::sync::Arc<std::sync::atomic::AtomicBool>` / `&AtomicBool`)**: pure Rust `std` opt-in for CPU or sync polling loops without importing `tokio` or `purust_core`.
+- **`purust_core::CancelToken` / `&CancelToken`**: also supported as a leading parameter when using lower-level `purust_core` callbacks (`on_cancel`, `cancelled().await`).
+
+For low-level event streams, message consumers, and custom callbacks, `purust_core` also provides reusable primitives (requiring no `Purs_Effect_Aff` boilerplate):
 
 - `purust_core::Error` (`PurustExceptionError`): canonical exception type shared with `Effect.Exception`, with `Error::new(msg)`, `Error::with_name(name, msg)`, `From<&str>`, `From<String>`, `From<std::io::Error>`, `From<Box<dyn Error + Send + Sync>>`, and `purust_core::try_catch`.
 - `purust_core::CancelToken` / `CancelGuard`: `Clone + Send + Sync` cancellation token with `cancelled().await`, `is_cancelled()`, and `on_cancel(...)`.

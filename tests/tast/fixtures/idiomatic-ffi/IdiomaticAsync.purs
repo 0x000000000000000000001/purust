@@ -15,6 +15,8 @@ foreign import asyncNoErr :: Int -> EffectFnAff Int
 foreign import fastSyncAff :: String -> EffectFnAff String
 foreign import orderedPush :: OrderedQueue -> String -> EffectFnAff String
 foreign import waitCoopCancel :: CancelFlag -> EffectFnAff String
+foreign import waitCoopOneshot :: CancelFlag -> EffectFnAff String
+foreign import waitCoopAtomic :: CancelFlag -> EffectFnAff String
 foreign import waitAutoAbort :: CancelFlag -> EffectFnAff String
 foreign import startStream :: Array String -> (String -> Effect Unit) -> EffectFnAff Unit
 foreign import startStreamCountAck :: Array String -> CancelFlag -> (String -> Effect Unit) -> EffectFnAff Unit

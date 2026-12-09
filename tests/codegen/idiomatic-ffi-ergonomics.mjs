@@ -94,3 +94,48 @@ pub fn printReport(greeting: &str, fib10: i32) {
   assert.match(res.code, /purust_core::Value::Func1\(purust_core::Func1::Shared/);
   assert.match(res.code, /__purust_ffi::printReport\(__arg0_cow\.as_ref\(\), \(a1\) as i32\)/);
 });
+
+test('EffectFnAff cooperative cancel accepts leak-free tokio::sync::oneshot::Receiver<()> and Arc<AtomicBool>', () => {
+  const affStr = new ADT('EffectFnAff', ['Effect', 'Aff', 'Compat', 'EffectFnAff'], [Str.value]);
+  const ty = new Func([Str.value], affStr);
+
+  const oneshotRust = `
+use tokio::sync::oneshot;
+pub async fn waitJob(cancel: oneshot::Receiver<()>, id: &str) -> Result<String, String> {
+    let _ = cancel;
+    Ok(id.to_owned())
+}
+`;
+  const r1 = adaptFfi(baseCfg)(mkForeigns([['waitJob', ty]]))(oneshotRust);
+  assert.equal(r1.isIdiomatic, true);
+  assert.match(r1.code, /from_future_with\(\s*false,/);
+  assert.match(r1.code, /tokio::sync::oneshot::channel::<>\(\)|tokio::sync::oneshot::channel::<\(\)>\(\)/);
+  assert.match(r1.code, /__purust_ffi::waitJob\(__cancel_rx, __arg0_cow\.as_ref\(\)\)\.await/);
+
+  const atomicRust = `
+use std::sync::{Arc, atomic::AtomicBool};
+pub async fn pollJob(cancelled: Arc<AtomicBool>, id: &str) -> Result<String, String> {
+    let _ = cancelled;
+    Ok(id.to_owned())
+}
+`;
+  const r2 = adaptFfi(baseCfg)(mkForeigns([['pollJob', ty]]))(atomicRust);
+  assert.equal(r2.isIdiomatic, true);
+  assert.match(r2.code, /from_future_with\(\s*false,/);
+  assert.match(r2.code, /__purust_ffi::pollJob\(__cancel\.flag\(\), __arg0_cow\.as_ref\(\)\)\.await/);
+
+  // Arity matches user arg count (no extra param) => do NOT hijack Arc<AtomicBool> as cancel token!
+  const handleTy = new ADT('MyFlag', ['Demo', 'MyFlag'], []);
+  const tyHandle = new Func([handleTy], affStr);
+  const userHandleRust = `
+use std::sync::{Arc, atomic::AtomicBool};
+pub async fn readOwnFlag(flag: Arc<AtomicBool>) -> Result<String, String> {
+    let _ = flag;
+    Ok("ok".to_owned())
+}
+`;
+  const r3 = adaptFfi(baseCfg)(mkForeigns([['readOwnFlag', tyHandle]]))(userHandleRust);
+  assert.equal(r3.isIdiomatic, true);
+  assert.match(r3.code, /from_future_with\(\s*true,/);
+  assert.doesNotMatch(r3.code, /__cancel\.flag\(\)/);
+});

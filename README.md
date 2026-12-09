@@ -135,8 +135,8 @@ PureScript's type system pairs naturally with Rust's ownership model and Cargo e
 
 - **Faster than C (`-O3`)**: `19.6×` faster than `purs` JS, and faster than hand-written C (`-O3`) and imperative Rust FFI.
 - **Zero-GC standalone binaries**: deterministic reference counting with in-place ADT reuse and unboxed data layouts, producing self-contained native executables with zero runtime dependencies.
-- **True multicore parallelism behind `Aff`**: synchronous code runs on zero-atomic `Rc`; whenever `Aff` or async FFI is reachable, `purust` automatically switches to multi-threaded `Arc` + Tokio with `CancelToken` cancellation ([`Parallelism` benchmark](https://github.com/0x000000000000000000001/altbak.pub#extended-results)).
-- **Ergonomic, idiomatic Rust and Cargo FFI**: bind ordinary Rust functions, `async fn`, generics, `Result`, and `CancelToken` directly, and pull in external crates via a `.rs.cargo.json` sidecar.
+- **True multicore parallelism behind `Aff`**: synchronous code runs on zero-atomic `Rc`; whenever `Aff` or async FFI is reachable, `purust` automatically switches to multi-threaded `Arc` + Tokio with native `Drop`/`abort` cancellation ([`Parallelism` benchmark](https://github.com/0x000000000000000000001/altbak.pub#extended-results)).
+- **Ergonomic, idiomatic Rust and Cargo FFI**: bind ordinary Rust functions, `async fn`, generics, `Result`, `Option`, and tuples directly with zero `purust_core` imports, and pull in external crates via a `.rs.cargo.json` sidecar.
 - **Exact PureScript semantics**: wrapping 32-bit `Int`, UTF-16 `String`/`Char`, and lazy, replayable `Effect` and `ST` evaluation.
 - **Zero Node.js, zero npm, zero `purs`**: just `purust` and Rust / Cargo.
 - **Thoroughly tested (`v1.0.0`)**: validated across the upstream PureScript fixture suite, `Rc` and `Arc` codegen suites, byte-identical native-vs-JS output parity, Rust-ported `purust-*` libraries, and CI regression guards ([Quality record](docs/quality.md)).
@@ -164,8 +164,6 @@ fetchName id = fromEffectFnAff (fetchNameImpl id)
 
 ```rust
 // src/Greet.rs
-use purust_core::CancelToken;
-
 pub fn greet(name: &str) -> String {
     format!("Hello from {name}")
 }
@@ -182,8 +180,8 @@ pub fn printLine(message: &str) {
     println!("{message}"); // purust wraps this as a lazy Effect automatically
 }
 
-pub async fn fetchNameImpl(cancel: CancelToken, id: &str) -> Result<String, String> {
-    if cancel.is_cancelled() { return Err("cancelled".into()); }
+pub async fn fetchNameImpl(id: &str) -> Result<String, String> {
+    if id.is_empty() { return Err("empty id".into()); }
     Ok(format!("user:{id}"))
 }
 ```
@@ -212,7 +210,7 @@ export const fetchNameImpl = id => (onError, onSuccess) => {
 - **Pure functions** stay unboxed and direct, with UTF-8 `&str` / `String` conversion handled automatically.
 - **Polymorphic functions** (`forall a.`) map straight to **Rust generics** (`<T>`).
 - **`Effect`** runs lazily with no manual thunk boilerplate, and `Result<T, E>` raises catchable PureScript errors.
-- **`EffectFnAff`** (lifted into `Aff` via `fromEffectFnAff`) runs on **Tokio**, maps `Result<T, E>` to `Aff`, and wires an optional leading **`CancelToken`** directly into `Aff` cancellation.
+- **`EffectFnAff`** (lifted into `Aff` via `fromEffectFnAff`) runs on **Tokio**, maps `Result<T, E>` to `Aff`, and cancels automatically via Tokio `abort()` / Rust `Drop` (or cooperatively via an optional leading `tokio::sync::oneshot::Receiver<()>` or `std::sync::Arc<AtomicBool>` with zero `purust_core` imports).
 - **External Cargo crates** can be declared in a `Module.rs.cargo.json` sidecar next to `Module.rs`, and legacy `<Module>_<ident>` `.rs` files remain backwards-compatible.
 
 **Built for multi-backend PureScript.** Because `Effect` and `EffectFnAff` are standard PureScript contracts, each backend maps them to its own native async and cancellation model: `() =>` thunks, callbacks, and a manual `AbortController` canceler in JS, versus `async fn` on Tokio and `CancelToken` in Rust.
