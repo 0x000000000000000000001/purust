@@ -112,8 +112,8 @@ func replaceStaticBounds(code string) string {
 		}
 		abs := pos + idx
 		b.WriteString(code[pos:abs])
-		hasSync := abs >= 4 && code[abs-4:abs] == "Sync" && (abs == 4 || !isWordByte(code[abs-5]))
-		if hasSync {
+		hasSyncOrSend := abs >= 4 && (code[abs-4:abs] == "Sync" || code[abs-4:abs] == "Send") && (abs == 4 || !isWordByte(code[abs-5]))
+		if hasSyncOrSend {
 			b.WriteString(needle)
 		} else {
 			b.WriteString(" + Send + Sync + 'static")

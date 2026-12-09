@@ -25,7 +25,7 @@ try {
   run(process.execPath, ['--stack-size=65536', join(root, 'bin/purust.js'),
     '--source', output, '--out', rust, '--main', 'ChildCallReuse']);
   const generated = readFileSync(join(rust, 'Purs_ChildCallReuse/src/lib.rs'), 'utf8');
-  const bodies = new Map(generated.split(/^pub fn /m).slice(1).map(body =>
+  const bodies = new Map(generated.split(/^(?:pub )?fn /m).slice(1).map(body =>
     [body.match(/^ChildCallReuse_(\w+)\(/)?.[1], body]));
   const childCallPath = /purust child call: retained fields/;
   for (const name of ['walkLeft', 'walkRight']) {

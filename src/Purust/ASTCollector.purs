@@ -105,7 +105,9 @@ collectRecordShapesBind = case _ of
   Rec bindings -> foldMap (\(Binding _ _ expr) -> collectRecordShapesExpr expr) bindings
 
 collectRecordShapesModule :: Module Ann -> Array ShapeOccurrence
-collectRecordShapesModule (Module m) = foldMap collectRecordShapesBind m.decls
+collectRecordShapesModule (Module m) =
+  foldMap collectRecordShapesBind m.decls
+    <> foldMap (foldMap collectRecordShapesType) m.foreign
 
 -- PBO can synthesize new record literals (for example by specializing
 -- `Record.Unsafe.unsafeSet` inside `SemigroupRecord`/`MonoidRecord`). Collect

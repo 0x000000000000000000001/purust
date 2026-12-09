@@ -85,10 +85,10 @@ fn purust_thread_ownership(code: &str, result: &mut String) {
     } else { code };
     let mut copied = 0;
     for (offset, _) in code.match_indices(" + 'static") {
-        // Equivalent to JS /(?<!\bSync) \+ 'static/g: its word boundary is
+        // Equivalent to JS /(?<!\b(?:Send|Sync)) \+ 'static/g: its word boundary is
         // ASCII, unlike the default Unicode boundary of Rust regex engines.
         let before = &code.as_bytes()[..offset];
-        let synced = before.ends_with(b"Sync")
+        let synced = (before.ends_with(b"Sync") || before.ends_with(b"Send"))
             && (before.len() == 4 || !purust_rust_word(before[before.len() - 5]));
         if !synced {
             result.push_str(&code[copied..offset]);

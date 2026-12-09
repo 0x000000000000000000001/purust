@@ -27,7 +27,7 @@ try {
   const generated = readFileSync(join(rust, 'Purs_RecordBorrows/src/lib.rs'), 'utf8');
   const bodies = new Map(generated.split(/^pub fn /m).slice(1).map(body =>
     [body.match(/^RecordBorrows_(\w+)\(/)?.[1], body]));
-  const borrowedScalar = /purust record: borrowed scalar/;
+  const borrowedScalar = /purust record: (?:borrowed|direct) scalar/;
   for (const name of ['readRoot', 'readMiddle', 'readDeep', 'readNumber', 'readBoolean', 'readChar', 'readCollision',
     'notFlag', 'negateTally', 'negateRatio', 'numberPlus', 'numberBefore', 'charBefore', 'andThen', 'orElse', 'branchRead']) {
     assert.match(bodies.get(name), borrowedScalar, `Borrow the scalar path in ${name}`);

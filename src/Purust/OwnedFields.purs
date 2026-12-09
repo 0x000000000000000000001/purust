@@ -3,6 +3,7 @@ module Purust.OwnedFields (OwnedFields, fieldSources, projectionChain, rewriteFi
 import Prelude
 
 import Data.Array as Array
+import Data.Array.NonEmpty as NonEmptyArray
 import Data.Maybe (Maybe(..))
 import Data.Set (Set)
 import Data.Set as Set
@@ -22,13 +23,15 @@ type OwnedFields =
   , types :: Array ExprType
   }
 
--- Only walk a strict projection chain: a let beginning with a call, branch or
--- closure does not establish that any constructor field will be read now.
+-- Only walk a strict projection chain: a let beginning with a branch or
+-- closure does not establish that any constructor field will be read now,
+-- whereas strict call arguments are always evaluated unconditionally.
 projectionChain :: NeutralExpr -> Array NeutralExpr
 projectionChain expr@(NeutralExpr syn) = case syn of
   Typed _ inner -> projectionChain inner
   TypeApp inner _ -> projectionChain inner
   Accessor base (GetCtorField _ _ _ _ _ _) -> [expr] <> projectionChain base
+  App _ args -> Array.concatMap projectionChain (NonEmptyArray.toArray args)
   _ -> []
 
 -- Candidates must be unconditional projections of native locals. The caller

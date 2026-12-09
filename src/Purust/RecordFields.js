@@ -17,14 +17,27 @@ pub trait NativeRecord: std::any::Any + 'static {
 #[derive(Clone)]
 pub enum FieldKey {
     Static(&'static str),
+    Inline(u8, [u8; 22]),
     Shared(std::rc::Rc<str>),
 }
 
 impl FieldKey {
     #[inline(always)]
+    pub fn from_str_inline(s: &str) -> Self {
+        let bytes = s.as_bytes();
+        if bytes.len() <= 22 {
+            let mut buf = [0u8; 22];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            FieldKey::Inline(bytes.len() as u8, buf)
+        } else {
+            FieldKey::Shared(std::rc::Rc::from(s))
+        }
+    }
+    #[inline(always)]
     pub fn as_str(&self) -> &str {
         match self {
             FieldKey::Static(s) => s,
+            FieldKey::Inline(len, buf) => unsafe { std::str::from_utf8_unchecked(&buf[..(*len as usize)]) },
             FieldKey::Shared(s) => s,
         }
     }
@@ -67,7 +80,13 @@ impl From<&'static str> for FieldKey {
 
 impl From<String> for FieldKey {
     #[inline(always)]
-    fn from(s: String) -> Self { FieldKey::Shared(std::rc::Rc::from(s)) }
+    fn from(s: String) -> Self {
+        if s.len() <= 22 {
+            FieldKey::from_str_inline(&s)
+        } else {
+            FieldKey::Shared(std::rc::Rc::from(s))
+        }
+    }
 }
 
 impl From<std::rc::Rc<str>> for FieldKey {
@@ -80,29 +99,78 @@ pub struct PurustFxHasher(u64);
 
 impl std::hash::Hasher for PurustFxHasher {
     #[inline]
-    fn write(&mut self, mut bytes: &[u8]) {
+    fn write(&mut self, bytes: &[u8]) {
         const K: u64 = 0x517cc1b727220a95;
-        let mut h = self.0;
-        while bytes.len() >= 8 {
-            let chunk = u64::from_ne_bytes([
+        let len = bytes.len();
+        let mut h = self.0 ^ (len as u64);
+        if len >= 8 {
+            let a = u64::from_ne_bytes([
                 bytes[0], bytes[1], bytes[2], bytes[3],
                 bytes[4], bytes[5], bytes[6], bytes[7],
             ]);
-            h = (h.rotate_left(5) ^ chunk).wrapping_mul(K);
-            bytes = &bytes[8..];
+            let b = u64::from_ne_bytes([
+                bytes[len - 8], bytes[len - 7], bytes[len - 6], bytes[len - 5],
+                bytes[len - 4], bytes[len - 3], bytes[len - 2], bytes[len - 1],
+            ]);
+            h = (h ^ a).wrapping_mul(K);
+            h = (h.rotate_left(27) ^ b).wrapping_mul(K);
+            if len > 16 {
+                let mut rest = &bytes[8..len - 8];
+                while rest.len() >= 8 {
+                    let c = u64::from_ne_bytes([
+                        rest[0], rest[1], rest[2], rest[3],
+                        rest[4], rest[5], rest[6], rest[7],
+                    ]);
+                    h = (h.rotate_left(5) ^ c).wrapping_mul(K);
+                    rest = &rest[8..];
+                }
+                for &x in rest {
+                    h = (h.rotate_left(5) ^ (x as u64)).wrapping_mul(K);
+                }
+            }
+        } else if len >= 4 {
+            let a = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
+            let b = u32::from_ne_bytes([bytes[len - 4], bytes[len - 3], bytes[len - 2], bytes[len - 1]]) as u64;
+            h = (h ^ (a | (b << 32))).wrapping_mul(K);
+        } else if len > 0 {
+            let x = (bytes[0] as u64) | ((bytes[len >> 1] as u64) << 8) | ((bytes[len - 1] as u64) << 16);
+            h = (h ^ x).wrapping_mul(K);
         }
-        if bytes.len() >= 4 {
-            let chunk = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
-            h = (h.rotate_left(5) ^ chunk).wrapping_mul(K);
-            bytes = &bytes[4..];
-        }
-        for &b in bytes {
-            h = (h.rotate_left(5) ^ (b as u64)).wrapping_mul(K);
-        }
-        self.0 = h;
+        self.0 = h ^ (h >> 32);
     }
 
-    #[inline]
+    #[inline(always)]
+    fn write_u8(&mut self, i: u8) {
+        const K: u64 = 0x517cc1b727220a95;
+        let h = (self.0 ^ (i as u64)).wrapping_mul(K);
+        self.0 = h ^ (h >> 32);
+    }
+
+    #[inline(always)]
+    fn write_u32(&mut self, i: u32) {
+        const K: u64 = 0x517cc1b727220a95;
+        let h = (self.0 ^ (i as u64)).wrapping_mul(K);
+        self.0 = h ^ (h >> 32);
+    }
+
+    #[inline(always)]
+    fn write_u64(&mut self, i: u64) {
+        const K: u64 = 0x517cc1b727220a95;
+        let h = (self.0 ^ i).wrapping_mul(K);
+        self.0 = h ^ (h >> 32);
+    }
+
+    #[inline(always)]
+    fn write_i64(&mut self, i: i64) {
+        self.write_u64(i as u64);
+    }
+
+    #[inline(always)]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+
+    #[inline(always)]
     fn finish(&self) -> u64 {
         self.0
     }
@@ -224,7 +292,26 @@ impl RecordFields {
     #[inline]
     pub fn insert(&mut self, name: String, value: Value) -> Option<Value> {
         self.ensure_index();
-        if let Some(ref map) = self.index {
+        if let Some(ref mut map) = self.index {
+            if name.len() <= 22 {
+                let key = FieldKey::from_str_inline(&name);
+                match map.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(e) => {
+                        let i = *e.get();
+                        return Some(std::mem::replace(&mut self.entries[i].1, value));
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        let key_copy = e.key().clone();
+                        if !self.has_array_index && Self::is_array_index_key(&name) {
+                            self.has_array_index = true;
+                        }
+                        let idx = self.entries.len();
+                        e.insert(idx);
+                        self.entries.push((key_copy, value));
+                        return None;
+                    }
+                }
+            }
             if let Some(&i) = map.get(name.as_str()) {
                 return Some(std::mem::replace(&mut self.entries[i].1, value));
             }
@@ -237,14 +324,33 @@ impl RecordFields {
     #[inline]
     pub fn insert_str(&mut self, name: &str, value: Value) -> Option<Value> {
         self.ensure_index();
-        if let Some(ref map) = self.index {
+        if let Some(ref mut map) = self.index {
+            if name.len() <= 22 {
+                let key = FieldKey::from_str_inline(name);
+                match map.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(e) => {
+                        let i = *e.get();
+                        return Some(std::mem::replace(&mut self.entries[i].1, value));
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        let key_copy = e.key().clone();
+                        if !self.has_array_index && Self::is_array_index_key(name) {
+                            self.has_array_index = true;
+                        }
+                        let idx = self.entries.len();
+                        e.insert(idx);
+                        self.entries.push((key_copy, value));
+                        return None;
+                    }
+                }
+            }
             if let Some(&i) = map.get(name) {
                 return Some(std::mem::replace(&mut self.entries[i].1, value));
             }
         } else if let Some((_, old)) = self.entries.iter_mut().find(|(key, _)| key.as_str() == name) {
             return Some(std::mem::replace(old, value));
         }
-        self.push(FieldKey::Shared(std::rc::Rc::from(name)), value);
+        self.push(FieldKey::from_str_inline(name), value);
         None
     }
     #[inline]
@@ -476,6 +582,31 @@ impl SharedRecord {
             for (k, v) in sorted {
                 if f(&k, &v) {
                     kept.push((k, v));
+                }
+            }
+            Self(perceus_ptr::CellLock::new(RecordFields::from_unique_shared(kept, true)))
+        }
+    }
+    #[inline]
+    pub fn filter_map_entries(&self, mut f: impl FnMut(&FieldKey, &Value) -> Option<Value>) -> Self {
+        let fields = self.lock();
+        let has_arr_idx = fields.has_array_index;
+        if !has_arr_idx {
+            let mut kept = Vec::with_capacity(fields.entries.len());
+            for (k, v) in &fields.entries {
+                if let Some(res) = f(k, v) {
+                    kept.push((k.clone(), res));
+                }
+            }
+            drop(fields);
+            Self(perceus_ptr::CellLock::new(RecordFields::from_unique_shared(kept, false)))
+        } else {
+            let sorted = fields.entries_shared();
+            drop(fields);
+            let mut kept = Vec::with_capacity(sorted.len());
+            for (k, v) in sorted {
+                if let Some(res) = f(&k, &v) {
+                    kept.push((k, res));
                 }
             }
             Self(perceus_ptr::CellLock::new(RecordFields::from_unique_shared(kept, true)))

@@ -1,0 +1,20 @@
+module IdiomaticAsync where
+
+import Prelude
+import Effect (Effect)
+import Effect.Aff.Compat (EffectFnAff)
+
+foreign import data CancelFlag :: Type
+foreign import data OrderedQueue :: Type
+
+foreign import newFlag :: Effect CancelFlag
+foreign import readFlag :: CancelFlag -> Effect Boolean
+foreign import newQueue :: Effect OrderedQueue
+foreign import greetAsync :: String -> EffectFnAff String
+foreign import asyncNoErr :: Int -> EffectFnAff Int
+foreign import fastSyncAff :: String -> EffectFnAff String
+foreign import orderedPush :: OrderedQueue -> String -> EffectFnAff String
+foreign import waitCoopCancel :: CancelFlag -> EffectFnAff String
+foreign import waitAutoAbort :: CancelFlag -> EffectFnAff String
+foreign import startStream :: Array String -> (String -> Effect Unit) -> EffectFnAff Unit
+foreign import startStreamCountAck :: Array String -> CancelFlag -> (String -> Effect Unit) -> EffectFnAff Unit

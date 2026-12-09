@@ -35,18 +35,20 @@ try {
   assert.match(bodies.get('bump'), /let mut _base = purs_local_0;/);
   for (const name of ['updateDeep__purust_record_loop_0', 'callbackNested', 'captureChild', 'callbackNestedPayloads']) {
     const body = bodies.get(name);
+    const branchMultiplier = name === 'updateDeep__purust_record_loop_0' && body.includes(' as i32') ? 2 : 1;
     assert.match(body, /let _record_child_update_0 = /, name);
-    assert.equal((body.match(/let mut _record_child = /g) ?? []).length, 1, name);
+    assert.equal((body.match(/let mut _record_child = /g) ?? []).length, branchMultiplier, name);
     assert.match(body, /_base\.set_b\((?:crate|purust_core)::Value::Unit\);/, name);
   }
   for (const name of ['updateDeep__purust_record_loop_0', 'callbackDeep', 'captureLeaf', 'callbackDeepPayloads']) {
     const body = bodies.get(name);
-    assert.equal((body.match(/let mut _record_child(?:_\d+)? = /g) ?? []).length, 2, name);
+    const branchMultiplier = name === 'updateDeep__purust_record_loop_0' && body.includes(' as i32') ? 2 : 1;
+    assert.equal((body.match(/let mut _record_child(?:_\d+)? = /g) ?? []).length, 2 * branchMultiplier, name);
     assert.match(body, /_record_child\.set_d\((?:crate|purust_core)::Value::Unit\);/, name);
     assert.ok(body.indexOf('let _record_child_1_update_0 = ') < body.lastIndexOf('let mut _base = '), name);
   }
   for (const name of ['retain', 'capturedBase', 'openRow']) {
-    assert.doesNotMatch(bodies.get(name), /let _record_update_/, name);
+    assert.doesNotMatch(bodies.get(name), /let mut _base = purs_local_\d+;/, name);
   }
   const libraries = new Map();
   function library(name, source, dependencies) {

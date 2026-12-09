@@ -438,9 +438,9 @@ fn purust_codegen_simple_coercion(
         ("i64", "f64") => ("(", " as i64)"),
         ("char", "crate::UnknownType" | "purust_core::Value") => ("(", ").unwrap_char()"),
         ("crate::UnknownType" | "purust_core::Value", "char") => ("crate::mk_char(", ")"),
-        ("String", "crate::UnknownType" | "purust_core::Value") => ("(", ").unwrap_string()"),
+        ("String", "crate::UnknownType" | "purust_core::Value") => ("(", ").into_string()"),
         ("crate::UnknownType" | "purust_core::Value", "String") => ("purust_core::Value::String(", ")"),
-        _ => ("", ""),
+        _ => return None,
     })
 }
 

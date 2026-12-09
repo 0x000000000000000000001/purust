@@ -13,6 +13,7 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    fn from_value(value: &Value) -> Self;\n" <>
   "    fn from_owned(value: Value) -> Self { Self::from_value(&value) }\n" <>
   "    fn from_int(value: i64) -> Self;\n" <>
+  "    fn from_number(value: f64) -> Self;\n" <>
   "    fn into_value(self) -> Value;\n" <>
   "}\n" <>
   "impl Repr for Value {\n" <>
@@ -22,6 +23,8 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    #[inline(always)]\n" <>
   "    fn from_int(value: i64) -> Value { Value::Int(value) }\n" <>
   "    #[inline(always)]\n" <>
+  "    fn from_number(value: f64) -> Value { Value::Number(value) }\n" <>
+  "    #[inline(always)]\n" <>
   "    fn into_value(self) -> Value { self }\n" <>
   "}\n" <>
   "impl Repr for i64 {\n" <>
@@ -29,6 +32,8 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    fn from_value(value: &Value) -> i64 { value.unwrap_int() }\n" <>
   "    #[inline(always)]\n" <>
   "    fn from_int(value: i64) -> i64 { value }\n" <>
+  "    #[inline(always)]\n" <>
+  "    fn from_number(value: f64) -> i64 { value as i64 }\n" <>
   "    #[inline(always)]\n" <>
   "    fn into_value(self) -> Value { mk_int(self) }\n" <>
   "}\n" <>
@@ -38,6 +43,8 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    #[inline(always)]\n" <>
   "    fn from_int(value: i64) -> f64 { value as f64 }\n" <>
   "    #[inline(always)]\n" <>
+  "    fn from_number(value: f64) -> f64 { value }\n" <>
+  "    #[inline(always)]\n" <>
   "    fn into_value(self) -> Value { mk_number(self) }\n" <>
   "}\n" <>
   "impl Repr for bool {\n" <>
@@ -45,6 +52,8 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    fn from_value(value: &Value) -> bool { value.unwrap_bool() }\n" <>
   "    #[inline(always)]\n" <>
   "    fn from_int(value: i64) -> bool { value != 0 }\n" <>
+  "    #[inline(always)]\n" <>
+  "    fn from_number(value: f64) -> bool { value != 0.0 }\n" <>
   "    #[inline(always)]\n" <>
   "    fn into_value(self) -> Value { mk_bool(self) }\n" <>
   "}\n" <>
@@ -54,11 +63,14 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    #[inline(always)]\n" <>
   "    fn from_int(value: i64) -> char { std::char::from_u32(value as u32).unwrap_or('\\0') }\n" <>
   "    #[inline(always)]\n" <>
+  "    fn from_number(value: f64) -> char { std::char::from_u32(value as u32).unwrap_or('\\0') }\n" <>
+  "    #[inline(always)]\n" <>
   "    fn into_value(self) -> Value { mk_char(self) }\n" <>
   "}\n\n" <>
   "pub enum IntItems {\n" <>
   "    Boxed(std::rc::Rc<Vec<UnknownType>>),\n" <>
   "    Ints(std::rc::Rc<Vec<i64>>),\n" <>
+  "    Numbers(std::rc::Rc<Vec<f64>>),\n" <>
   "    Native(std::rc::Rc<NativeArrayOwner>),\n" <>
   "}\n" <>
   "impl IntItems {\n" <>
@@ -67,23 +79,24 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "        match xs.resolve() {\n" <>
   "            Value::Array(v) => IntItems::Boxed(v.clone()),\n" <>
   "            Value::IntArray(v) => IntItems::Ints(v.clone()),\n" <>
+  "            Value::NumberArray(v) => IntItems::Numbers(v.clone()),\n" <>
   "            Value::NativeArray(v) => IntItems::Native(v.clone()),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn len(&self) -> usize {\n" <>
-  "        match self { IntItems::Boxed(v) => v.len(), IntItems::Ints(v) => v.len(), IntItems::Native(v) => v.len() }\n" <>
+  "        match self { IntItems::Boxed(v) => v.len(), IntItems::Ints(v) => v.len(), IntItems::Numbers(v) => v.len(), IntItems::Native(v) => v.len() }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn raw(&self, index: usize) -> UnknownType {\n" <>
-  "        match self { IntItems::Boxed(v) => v[index].clone(), IntItems::Ints(v) => Value::Int(v[index]), IntItems::Native(v) => native_array_item(v, index) }\n" <>
+  "        match self { IntItems::Boxed(v) => v[index].clone(), IntItems::Ints(v) => Value::Int(v[index]), IntItems::Numbers(v) => Value::Number(v[index]), IntItems::Native(v) => native_array_item(v, index) }\n" <>
   "    }\n" <>
   "    pub fn item<A: Repr>(&self, index: usize) -> A {\n" <>
-  "        match self { IntItems::Boxed(v) => A::from_value(&v[index]), IntItems::Ints(v) => A::from_int(v[index]), IntItems::Native(v) => A::from_owned(native_array_item(v, index)) }\n" <>
+  "        match self { IntItems::Boxed(v) => A::from_value(&v[index]), IntItems::Ints(v) => A::from_int(v[index]), IntItems::Numbers(v) => A::from_number(v[index]), IntItems::Native(v) => A::from_owned(native_array_item(v, index)) }\n" <>
   "    }\n" <>
   "    pub fn int_at(&self, index: usize) -> i64 {\n" <>
-  "        match self { IntItems::Boxed(v) => v[index].unwrap_int(), IntItems::Ints(v) => v[index], IntItems::Native(v) => native_array_item(v, index).unwrap_int() }\n" <>
+  "        match self { IntItems::Boxed(v) => v[index].unwrap_int(), IntItems::Ints(v) => v[index], IntItems::Numbers(v) => v[index] as i64, IntItems::Native(v) => native_array_item(v, index).unwrap_int() }\n" <>
   "    }\n" <>
   "}\n\n"
 

@@ -44,7 +44,7 @@ function mapCode(source, transform) {
 function ownership(code) {
   return code.replaceAll("use std::rc::Rc;", "use std::sync::Arc as Rc;")
     .replaceAll("std::rc::Rc", "std::sync::Arc")
-    .replace(/(?<!\bSync) \+ 'static/g, " + Send + Sync + 'static");
+    .replace(/(?<!\b(?:Send|Sync)) \+ 'static/g, " + Send + Sync + 'static");
 }
 
 export const threadedRust = source => mapCode(source, ownership);

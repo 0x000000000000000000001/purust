@@ -6,6 +6,47 @@ Dated qualification snapshot for `purust` (`edge`).
 > Every number in this record reflects real commands executed on the host noted
 > below — no extrapolated or estimated figures.
 
+## 2026-12-08 (v2) — General optimization campaign (106/106 Stable convergence)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc 1.96.0 (ac68faa20 2026-05-25)` (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+- **TAST `purs`**: `/Users/0x1/Documents/htdocs/purescript/.stack-work/dist/aarch64-osx/ghc-9.8.4/build/purs/purs` (local typed CoreFn fork)
+
+### Compiler, runtime, and packaging suites
+
+| Suite | Command | Result |
+| --- | --- | --- |
+| Upstream PureScript passing fixtures | `./bin/test` (native `bin/purust-native`) | **356 / 356 (100%)** eligible passing fixtures (0 failed, 12 skipped) |
+| TAST fixtures | `PURS=<local-purs> node --test --test-concurrency=2 tests/tast/*.mjs` | **40 / 40 (100%)** runnable passing (`bigint.mjs` skipped: `bifunctors` cache absent in `purust-js-bigints`) |
+| Codegen & ownership suite (`Rc` + `Arc`) | `npm run test:codegen` | **95 / 95 (100%)** passing (incl. `general-opt-passes.mjs`) |
+| Native vs JS emission parity & app smoke | `npm run test:native` | **312 / 312 (100%)** identical files across 152 fresh TAST modules |
+| Ordered concurrent emission | `node tests/native/emission.mjs` | **474 / 474** identical files, 12 scenarios passing |
+| Perceus pointer runtime (`Rc` + `--features threaded` `Arc`) | `npm run test:runtime` | **Pass** (5/5 local + 6/6 threaded) |
+| CLI contract (`init`, `-o`, `--dev`, `--watch`, `-q`, `--version`, ...) | `npm run test:cli` | **Pass** (4/4) |
+| Launcher fallback (`purust` -> `purust.js`) | `npm run test:launcher` | **Pass** (3/3) |
+| Embedded runtime synchronization (`.js` / `.rs` / `.go`) | `npm run test:embed` | **Pass** (1/1) |
+| Documentation & link checker | `npm run check:docs` | **Pass** (0 broken links, 0 missing docs) |
+| Package surface & tarball check | `npm run test:package` | **Pass** |
+| Bootstrap manifest checksums | `npm run checksums` | **Pass** |
+
+### `altbak.pub` 106-benchmark validated runtime campaign (2026-12-08 v2)
+
+Protocol: frozen release builds via `bin/purust-native`, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `altbak.pub/docs/benchmark-results/2026-12-08-rust-106-benchmarks-v2.json`).
+
+| Group | Cases | `purust` | vs C `-O3` + `simdjson` | vs `purs` JS (V8) | vs `backend-es` (V8) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Stable** (all converged) | **106 / 106** | **18.58 ms** | **`0.80×`** (`23.33 ms`) | **`0.074×`** (`250.63 ms`) | **`0.11×`** (`166.18 ms`) |
+
+- **Equal-weighted distribution across all 106/106 Stable cases**: **`G/JS = 0.035×`** (**28.6× faster** than `purs` JS in geometric mean), **`Q₂/JS = 0.059×`** (**16.9× faster** at the median), **`G/C = 2.56×`**, **`Q₂/C = 1.99×`**.
+- **Breakdown vs 2026-12-08 v1 baseline (`22.96 ms`)**:
+  - `AppAll` (103 in-process benchmarks): `3.79 ms -> 3.06 ms` (**`-0.73 ms`**, **1.24× faster**; **35.4×** cumulative from `108.37 ms`; **`0.55×` vs C `-O3`** `5.52 ms` and faster than `gopurs`'s `3.36 ms`).
+  - Former 22 WIP benchmarks summed: `1001.78 μs -> 294.90 μs` (**3.40× faster**) — all 22 promoted to **Stable** (106/106 Stable, 0 WIP).
+  - `Array Indexing` (8.39M boxed accesses, size 16,384): `6.51 ms -> 6.41 ms` (`0.764 ns/access`, **`0.97× /C`**, `0.0 B/access`).
+  - `JSON to Typed AST`: `11.68 ms -> 8.35 ms` (`8353.42 μs`, **`0.79× /C`**, **`0.63× /Go`**).
+  - `JSON Decoding`: `0.98 ms -> 0.76 ms` (`758.04 μs`, `1.15× /C`, **`0.84× /Go`**).
+  - Full 106-benchmark total: `77.23 ms` (pass 1) `-> 36.96 ms` (2026-12-06) `-> 26.86 ms` (2026-12-07) `-> 22.96 ms` (2026-12-08 v1) `->` **`18.58 ms`** (2026-12-08 v2, **`0.80× /C`**, **`0.83× /Go`**, **4.16× cumulative speedup**).
+
 ## 2026-12-08 — General optimization campaign (Waves 1–4F + mu parity) & 84 Stable promotion
 
 - **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)

@@ -80,7 +80,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 ### Runtime
 
-**10.91× faster than `purs` JS** (`22.96 ms` vs `250.63 ms`) and **7.24× faster than `backend-es`** (`166.18 ms`) across **all 106/106 benchmarks** (**84 Stable** + **22 WIP**), beating hand-written imperative JS FFI (`62.86 ms`) by **2.74×**, beating hand-written Go (`36.51 ms`) by **1.59×**, and beating hand-written C `-O3` + `simdjson` (`23.33 ms`) at **`0.98×`**. On the **84 Stable** benchmarks, `purust` runs in **`21.96 ms`** (**`0.94×` vs C `-O3`**, `G/JS = 0.047×`, `Q₂/JS = 0.07×`), and on the **103 in-process `AppAll` benchmarks** it runs in **`3.79 ms`** (**`0.69×` vs C `-O3`** and faster than `gopurs`'s `4.07 ms`).
+**13.49× faster than `purs` JS** (`18.58 ms` vs `250.63 ms`) and **8.94× faster than `backend-es`** (`166.18 ms`) across **all 106/106 Stable benchmarks**, beating hand-written imperative JS FFI (`62.86 ms`) by **3.38×**, beating hand-written Go (`36.51 ms`) by **1.96×**, beating `gopurs` (`22.42 ms`) by **1.21×**, and beating hand-written C `-O3` + `simdjson` (`23.33 ms`) at **`0.80×`** (`G/JS = 0.035×`, `Q₂/JS = 0.059×`). On the **103 in-process `AppAll` benchmarks** `purust` runs in **`3.06 ms`** (**`0.55×` vs C `-O3`** `5.52 ms` and faster than `gopurs`'s `3.36 ms`).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg">
@@ -125,16 +125,16 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 PureScript's type system pairs naturally with Rust's ownership model and Cargo ecosystem. `purust` compiles PureScript directly from typed CoreFn (`tcorefn` / TAST) without erasing ADT layouts, typeclass dictionaries, or record shapes:
 
 - **Zero-GC native execution**: deterministic reference counting (`Rc` by default, `Arc` with `--threaded`) with Perceus-inspired in-place ADT reuse, unboxed value enums, direct native `FnN` companions, and specialized JSON/array/record carriers.
-- **Full 106/106 benchmark coverage**: all 106 benchmarks (**84 Stable** + **22 WIP**) run with validated exact oracles — `22.96 ms` total (`0.092×` vs `purs` JS, `0.056×` geometric mean vs JS, `0.08×` median vs JS, `0.98×` vs C `-O3`).
+- **Full 106/106 Stable benchmark coverage**: all 106 benchmarks (**106 Stable**, **0 WIP**) run with validated exact oracles — `18.58 ms` total (`0.074×` vs `purs` JS, `0.035×` geometric mean vs JS, `0.059×` median vs JS, `0.80×` vs C `-O3`).
 - **Single-threaded speed or `--threaded` parallelism**: emit lightweight single-threaded `Rc` workspaces by default, or pass `--threaded` for `Send + Sync` `Arc` ownership and multi-threaded Tokio `Aff` fibers.
 - **Native Rust & Cargo crate FFI**: place a `.rs` file next to your `.purs` module (and an optional `.rs.cargo.json` sidecar to pull in crates from crates.io or local paths) — PureScript `.js` and `.rs` FFI files coexist cleanly in the same repo.
 - **Exact PureScript semantics**: 32-bit wrapping `Int` arithmetic and bitwise operators, UTF-16 `String` / `Char` semantics (including lone surrogates), and deferred `Effect` / `ST` evaluation.
 - **Zero Node.js, zero npm, zero `purs`**: just `purust` and `cargo` / `rustc`.
-- **Thoroughly tested**: **357 / 357** upstream PureScript passing compiler fixtures, **94 / 94** codegen tests (normal & threaded), **312 / 312** byte-identical native-vs-JS generated files, and **53 / 54** Rust-ported `purust-*` libraries passing ([Quality record](docs/quality.md)).
+- **Thoroughly tested**: **356 / 356** upstream PureScript passing compiler fixtures, **95 / 95** codegen tests (normal & threaded), **312 / 312** byte-identical native-vs-JS generated files, and **53 / 54** Rust-ported `purust-*` libraries passing ([Quality record](docs/quality.md)).
 
 ## Rust FFI
 
-Implement a PureScript `foreign import` in a `.rs` file beside your `.purs` module. Pure functions receive unboxed native Rust types (`i64`, `f64`, `bool`, `char`, `String`, native ADTs), and `Effect` functions return a lazy `Value::Func1` thunk:
+Implement a PureScript `foreign import` directly with idiomatic Rust (`pub fn`, `pub async fn`, `pub const`, `Result<T, E>`, `Option<T>`, UTF-8 `&str`/`String`, and local structs) in a `.rs` file beside your `.purs` module — no module prefixes, manual `Effect` thunks, or `EffectFnAff` boilerplate:
 
 ```purescript
 -- src/Main.purs
@@ -155,25 +155,20 @@ main = do
 
 ```rust
 // src/Main.rs
-use std::rc::Rc;
-
-pub fn Main_greet(name: String) -> String {
-    format!("Hello from {}", name)
+pub fn greet(name: &str) -> String {
+    format!("Hello from {name}")
 }
 
-pub fn Main_addInts(a: i64, b: i64) -> i64 {
-    ((a as i32).wrapping_add(b as i32)) as i64
+pub fn addInts(a: i32, b: i32) -> i32 {
+    a.wrapping_add(b)
 }
 
-pub fn Main_printLine(message: String) -> crate::UnknownType {
-    crate::Value::Func1(purust_core::Func1::Shared(Rc::new(move |_| {
-        println!("{}", purust_core::purust_string_to_utf8_lossy(&message));
-        crate::Value::Unit
-    })))
+pub fn printLine(message: &str) {
+    println!("{message}");
 }
 ```
 
-Need external Cargo crates? Place a `Module.rs.cargo.json` sidecar next to `Module.rs` and `purust` wires the crate dependencies into the generated workspace `Cargo.toml` automatically. See the [Rust FFI guide](docs/ffi.md), [Hello FFI](examples/hello-ffi/README.md), and [FFI session example](examples/ffi-session/README.md).
+Need external Cargo crates? Place a `Module.rs.cargo.json` sidecar next to `Module.rs` and `purust` wires the crate dependencies into the generated workspace `Cargo.toml` automatically. See the [Idiomatic Rust FFI guide](docs/ffi-idiomatic.md), [Low-level FFI & Cargo reference](docs/ffi.md), [Hello FFI](examples/hello-ffi/README.md), and [FFI session example](examples/ffi-session/README.md).
 
 ## Guides
 
@@ -181,7 +176,7 @@ Need external Cargo crates? Place a `Module.rs.cargo.json` sidecar next to `Modu
 | --- | --- |
 | Build my first app (`purust init` and with libraries) | [Quickstart](docs/quickstart.md) |
 | Migrate an existing JS PureScript project | [Migration guide](docs/migration.md) |
-| Call Rust functions & Cargo crates from PureScript | [Rust FFI guide](docs/ffi.md) |
+| Call Rust functions & Cargo crates from PureScript | [Idiomatic Rust FFI](docs/ffi-idiomatic.md) · [Low-level FFI reference](docs/ffi.md) |
 | Browse runnable examples | [Hello World](examples/hello-world/README.md) · [Hello FFI](examples/hello-ffi/README.md) · [FFI session](examples/ffi-session/README.md) · [Linearity lab](examples/linearity-lab/README.md) ([all](examples/README.md)) |
 | Look up CLI flags (`-o`, `--dev`, `--watch`, `--threaded`, …) | [CLI reference](docs/cli.md) |
 | Check limitations or diagnose an error | [Limitations](docs/limitations.md) · [Troubleshooting & FAQ](docs/troubleshooting.md) |

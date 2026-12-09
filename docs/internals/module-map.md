@@ -16,6 +16,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.ChildUpdates`<br>`src/Purust/ChildUpdates.purs` | Rewrite | Plans in-place child-slot field updates on uniquely owned ADT nodes. |
 | `Purust.ClassFields`<br>`src/Purust/ClassFields.purs` | Prepare | Resolves superclass dictionary field layouts from TAST `classDecls`. |
 | `Purust.CodeGen`<br>`src/Purust/CodeGen.purs` | Emit | Core PureScript-to-Rust expression, declaration, and module code generator. |
+| `Purust.CodeGen.FfiRuntime`<br>`src/Purust/CodeGen/FfiRuntime.purs` | Runtime | Generates Level-B idiomatic FFI primitives in `purust_core` (`PurustExceptionError`, `Value` helpers, `CancelToken`, `purust_core::aff`). |
 | `Purust.CodeGen.Prelude`<br>`src/Purust/CodeGen/Prelude.purs` | Runtime | Generates the `purust_core` crate (`Value`, `Func1`..`Func10`, `int_mul`, `Record_*` structs). |
 | `Purust.CodeGen.Traversals`<br>`src/Purust/CodeGen/Traversals.purs` | Runtime | Generates monomorphic typed array/range traversal kernels in `purust_core::typed`. |
 | `Purust.DataLayout`<br>`src/Purust/DataLayout.purs` | Prepare | Classifies nullary value enums, boxed ADTs, and opaque foreign handle types. |
@@ -36,6 +37,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.GenericFusion`<br>`src/Purust/GenericFusion.purs` | Rewrite | Deforests `genericEq`, `genericCompare`, and `genericShow` directly into native ADT switches and module workers. |
 | `Purust.Host.Cargo`<br>`src/Purust/Host/Cargo.purs` | Host | Invokes `cargo build` and atomically installs compiled executables for `-o` / `--build`. |
 | `Purust.Host.Watch`<br>`src/Purust/Host/Watch.purs` | Host | Host file-watching primitive polling source directories for `.purs`/`.rs`/Spago changes. |
+| `Purust.IdiomaticFfi`<br>`src/Purust/IdiomaticFfi.purs` | Emit | Parses idiomatic `.rs` FFI modules and generates typed crate-root bridges (`Effect`, `EffectFnAff`, records, handles, callbacks) while keeping legacy `.rs` files verbatim. |
 | `Purust.ListFusion`<br>`src/Purust/ListFusion.purs` | Rewrite | Fuses intermediate `Data.List` pipelines into direct loops. |
 | `Purust.ListIntrinsics`<br>`src/Purust/ListIntrinsics.purs` | Emit | Emits ABI-compatible native `Data.List` runtime helpers and fused call-site loops (`length`, `reverse`, `map`, `filter`, `sortBy`, `groupBy`, `zipWith`). |
 | `Purust.LocalNames`<br>`src/Purust/LocalNames.purs` | Prepare | Assigns deterministic collision-free local Rust variable names across nested scopes. |

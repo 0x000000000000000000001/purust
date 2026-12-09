@@ -8,6 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Idiomatic Rust FFI & `purust_core` FFI primitives**
+  ([`docs/ffi-idiomatic.md`](docs/ffi-idiomatic.md)): write plain `pub fn`,
+  `pub async fn`, `pub const`, `Result<T, E>`, `Option<T>` (`Maybe` /
+  `Nullable`), `Vec<T>` / `&[T]`, UTF-8 `&str` / `String` (with `RawString`
+  lossless UTF-16 opt-out), local structs for closed records, opaque handles,
+  `impl Fn` callbacks, and `r#<kw>` / `// purust:export` keyword exports with
+  zero module prefixes or manual `Effect`/`EffectFnAff` boilerplate, while
+  remaining 100% backwards-compatible with legacy prefixed `.rs` files. Adds
+  `purust_core::Error` (`PurustExceptionError`), `try_catch`, `CancelToken`,
+  `purust_core::aff` (`from_future_with`, `from_sync_with`, `from_callback`,
+  `spawn_background`, `run_on_microtask`), and `Value` record/UTF-8 helpers.
 - **Project scaffolding (`purust init [dir] [--force]`)**: generates a runnable
   zero-dependency PureScript + Rust starter project (`spago.yaml`,
   `src/Main.purs`, `src/Main.rs`, `.gitignore`).
@@ -35,11 +46,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `examples/hello-ffi`, `tools/check-docs.mjs`, `tools/check-package.mjs`,
   `tests/cli.mjs`, `tests/launcher.mjs`, `tests/embed-runtime.mjs`, and
   `.github/workflows/ci.yml`.
-- **Full 106/106 `altbak.pub` benchmark coverage**: all 106 benchmarks
-  (`84 Stable` + `22 WIP`) compile, execute, and pass exact oracle validation
-  in Rust (`22.96 ms` total, `10.91×` faster than `purs` JS, `0.98×` vs C `-O3`
-  + `simdjson`; `Stable` (84): `21.96 ms`, `0.94×` vs C `-O3`, `G/JS = 0.047×`;
-  `AppAll` (103): `3.79 ms`, `0.69×` vs C `-O3`).
+- **Full 106/106 Stable `altbak.pub` benchmark coverage**: all 106 benchmarks
+  (**106 Stable**, **0 WIP**) compile, execute, and pass exact oracle validation
+  in Rust (`18.58 ms` total, `13.49×` faster than `purs` JS, `0.80×` vs C `-O3`
+  + `simdjson`, `G/JS = 0.035×`, `Q₂/JS = 0.059×`; `AppAll` (103): `3.06 ms`,
+  `0.55×` vs C `-O3`).
 
 ### Fixed
 
@@ -73,12 +84,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Performance
 
-- **28.6× faster `AppAll` (103 in-process benchmarks)**: reduced total execution
+- **35.4× faster `AppAll` (103 in-process benchmarks)**: reduced total execution
   time from `108.37 ms` (initial unblocked baseline) to `49.92 ms` (pass 1) to
-  `15.29 ms` to `8.10 ms` to **`3.79 ms`** (`0.69×` vs C `-O3` `5.52 ms`, faster
-  than `gopurs`'s `4.07 ms`), bringing the full 106-benchmark total down to
-  **`22.96 ms`** (`0.092×` vs `purs` JS, **`0.98×` vs C `-O3`**; `84 Stable`:
-  `21.96 ms`, `0.94×` vs C `-O3`).
+  `15.29 ms` to `8.10 ms` to `3.79 ms` to **`3.06 ms`** (`0.55×` vs C `-O3`
+  `5.52 ms`, faster than `gopurs`'s `3.36 ms`), bringing the full 106-benchmark
+  total down to **`18.58 ms`** (`0.074×` vs `purs` JS, **`0.80×` vs C `-O3`**,
+  **106/106 Stable**, 0 WIP).
+- **General optimization campaign (106/106 Stable convergence)**:
+  - **Scalar loop specialization & arithmetic**: invariant record-field hoisting,
+    TCO scalarized record parameters, and fast unsigned 32-bit `OpMod` (`u32 % u32`).
+  - **JSON & record key infrastructure**: inline SSO `FieldKey::Inline` (<= 22 B)
+    + `PurustFxHasher`, direct UTF-8 slice parsing and specialized `Json`
+    decoding (`JSON to Typed AST`: `11.68 -> 8.35 ms`, `0.79× /C`;
+    `JSON Decoding`: `0.98 -> 0.76 ms`).
+  - **Unboxed returns, higher-order specialization, and `StateT` fusion**:
+    `UnboxedRetKind` (`Tuple`, `Either`, `Either Tuple`, `Record`), `&Rc<T>`
+    borrow convention, `__ho` monomorphization, single-use `Branch`-of-`Abs`
+    pushing, single-use `Tuple`-of-partial-call unboxing, and direct `StateT`
+    `traversableArray.traverse` lowering (`ast/traverse-state-2000`:
+    `205.01 -> 58.31 μs`; `parser/combinator-expr-100`: `92.19 -> 25.70 μs`;
+    `State Monad`: `9.23 -> 1.25 μs`; `Church Numerals`: `111.81 -> 0.025 μs`).
+  - **Linear & flat collections + list deforestation**: two-mode dense/sparse
+    `__PurustIntSet`, general `__PurustLinearIntMap<'a>` + borrowed guard paths,
+    `FlatStrIntBorrowedHashMap`, `FlatTupleBorrowedIntHashMap`, `FlatForeignObject`,
+    `Endo` & `RevAccListBuilder` deforestation, `StackListParam`, and 0-alloc
+    in-place `Rc::get_mut` TRMC `List` filter loops (`list/sort-guard-struct-1000`:
+    `200.00 -> 55.10 μs`; `graph/bfs-topo-500`: `49.49 -> 35.90 μs`;
+    `Prime Sieve`: `36.12 -> 11.81 μs`; `set/ops-1000`: `26.28 -> 6.39 μs`;
+    `foreign-object/fromFoldable-1000`: `22.99 -> 6.79 μs`).
+  - **Shadowing & `UnboxedEither` correctness fixes**: unified `shadowReuseVars`
+    across `Abs` / `EffectBind`, cleared `targetUnboxedRet` inside
+    `emitBorrowedAdt` / `LitRecord` / `LetRec`, and handled `unboxedVars`
+    directly in `strOrdOperand`.
 - **General IR & codegen specialization passes (Waves 1–4F + `mu` parity)**:
   - Compact 24-byte `Value` layout, zero-clone existential ADT borrows
     (`unwrap_class::<T>()`), `alwaysDiverges` `!` coercion, and borrowed `&str`

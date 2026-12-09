@@ -25,7 +25,7 @@ const generated = generate('Foreign.Object');
 assert.match(generated, /__purust_foreign_object/);
 const unrelated = generate('Other.Object');
 assert.ok(!unrelated.includes('__purust_foreign_object'));
-assert.match(unrelated, /unwrap_class/);
+assert.match(unrelated, /(?:unwrap|into)_class/);
 const prelude = codegenPrelude(emptySet);
 const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const checks = `

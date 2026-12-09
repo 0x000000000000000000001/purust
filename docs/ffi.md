@@ -1,5 +1,7 @@
 # Rust FFI guide
 
+> **Recommended:** For new FFI modules, see the [Idiomatic Rust FFI guide](ffi-idiomatic.md) — write plain `pub fn`, `pub async fn`, `pub const`, `Result<T, E>`, `Option<T>`, UTF-8 `&str`/`String`, and local structs with zero module prefixes or manual `Effect`/`EffectFnAff` boilerplate. This page documents the low-level prefixed ABI (still 100% supported) and `.rs.cargo.json` Cargo dependencies.
+
 Place a `.rs` file next to your PureScript module (e.g. `src/Greet.purs` +
 `src/Greet.rs`) to implement `foreign import` declarations directly in Rust.
 `purust` injects the `.rs` file into the generated `Purs_<Module>` crate, so it

@@ -8,7 +8,8 @@ Choose a guide for your task. These pages describe this checkout of `purust`.
 | --- | --- |
 | Build `purust` and compile your first executable | [Quickstart](quickstart.md) |
 | Move an existing JS or Go PureScript project to Rust | [Migration](migration.md#from-a-javascript-project) |
-| Write Rust FFI modules and bind Cargo crates | [Rust FFI](ffi.md) |
+| Write idiomatic Rust FFI modules (`pub fn`, `pub async fn`, structs, `CancelToken`) | [Idiomatic Rust FFI](ffi-idiomatic.md) |
+| Low-level prefixed Rust FFI ABI and `.rs.cargo.json` Cargo crates | [Rust FFI reference](ffi.md) |
 | Understand UTF-16 PureScript strings and chars in Rust | [String representation](string-representation.md) |
 | Browse minimal and FFI examples | [Hello World](../examples/hello-world/README.md) · [Hello FFI](../examples/hello-ffi/README.md) · [FFI session](../examples/ffi-session/README.md) ([all examples](../examples/README.md)) |
 | Look up CLI commands, flags, or environment variables | [CLI reference](cli.md) |

@@ -48,7 +48,7 @@ const generated = codegenModuleWithValueEnums(layouts)(emptyMap)(emptyMap)({
 })({ name, bindings: [{ recursive: false, bindings }] });
 
 assert.match(generated, /Value::ClassShared\(/, 'shared ADT boxing must reuse the owner');
-assert.match(generated, /unwrap_class_shared::<crate::Payload>/, 'shared ADT unboxing must return the owner');
+assert.match(generated, /(?:unwrap|into)_class_shared::<crate::Payload>/, 'shared ADT unboxing must return the owner');
 assert.match(generated, /Value::Class\(std::rc::Rc::new\(/,
   'primed native handles must retain the nested FFI carrier');
 

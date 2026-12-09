@@ -18,6 +18,8 @@ assert.equal(threadedRust("fn f(x: impl Fn() + 'static) {}"),
   "fn f(x: impl Fn() + Send + Sync + 'static) {}");
 assert.equal(threadedRust("fn f(x: impl Fn() + Send + Sync + 'static) {}"),
   "fn f(x: impl Fn() + Send + Sync + 'static) {}");
+assert.equal(threadedRust("fn f(x: impl Future<Output = ()> + Send + 'static) {}"),
+  "fn f(x: impl Future<Output = ()> + Send + 'static) {}");
 assert.deepEqual(rustModules(`
 use Purs_Data_Maybe::*;
 let template = "Purs_Test_Spec_Discovery::register()";

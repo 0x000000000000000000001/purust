@@ -44,6 +44,7 @@ import Purust.Frontend.Compile (runMuFrontend)
 import Purust.Frontend.MuHost as MuHost
 import Purust.Frontend.Watch as Watch
 import Purust.Host.Cargo as Cargo
+import Purust.IdiomaticFfi (adaptFfi)
 import Purust.Metrics as Metrics
 import Purust.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns, chooseRecordShapes)
 import Purust.ModuleValues (eligibleValues)
@@ -222,6 +223,9 @@ runMain args devMode quiet rewriteLimit = do
         Set.union a (Set.fromFoldable (map (\(Tuple n _) -> n)
           (Array.concat [ superclassFields classDecl, classDecl.methods ])))) acc mod.classDecls) Set.empty finalModules
   let fieldRenameMap = fieldRenames (Set.union shapeLabels classLabels)
+  let knownRecordShapes = Set.fromFoldable $ map (\shape ->
+        String.joinWith "," (Array.nub (Array.sortBy compare (Array.filter (not <<< String.null) (String.split (Pattern ",") shape))))
+      ) allShapes
 
   prepared <- Metrics.measureVerbose "prepare" \_ -> do
     let globalArities = buildGlobalArities finalModules
@@ -312,6 +316,9 @@ runMain args devMode quiet rewriteLimit = do
           , Tuple "Data.Map.Internal" "filterWithKey"
           , Tuple "Data.Map.Internal" "fromFoldable"
           , Tuple "Data.Map.Internal" "fromFoldableWith"
+          , Tuple "Data.Map.Internal" "toUnfoldable"
+          , Tuple "Data.Map.Internal" "toUnfoldableUnordered"
+          , Tuple "Data.Map.Internal" "eqMap"
           , Tuple "Data.Set" "fromFoldable"
           , Tuple "Data.List" "length"
           , Tuple "Data.List" "reverse"
@@ -338,7 +345,7 @@ runMain args devMode quiet rewriteLimit = do
           Just value -> pure value
           Nothing -> liftEffect $ Exception.throw ("Missing prepared module inputs: " <> unwrap coreFnMod.name)
         when tracePhases $ liftEffect $ logProgress ("[purust] codegen " <> modNameStr)
-        let rsFile = codegenModuleWithOptions { threaded, moduleValues: eligibleValues (Module coreFnMod), moduleExports: Set.fromFoldable coreFnMod.exports, fieldRenames: fieldRenameMap, jsonSchemas, jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args), uncurriedFns: globalUncurriedFns, externalStrBorrowFns } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
+        let rsFile = codegenModuleWithOptions { threaded, moduleValues: eligibleValues (Module coreFnMod), moduleExports: Set.fromFoldable coreFnMod.exports, fieldRenames: fieldRenameMap, knownRecordShapes, jsonSchemas, jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args), uncurriedFns: globalUncurriedFns, externalStrBorrowFns } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
 
         liftEffect do
           when tracePhases $ logProgress ("[purust] generated " <> modNameStr)
@@ -367,10 +374,22 @@ runMain args devMode quiet rewriteLimit = do
 
           ffiContentRaw <- case ffiPathMb of
             Just _ -> do
-              let content = input.ffiContent
+              let adapted = adaptFfi
+                    { modName
+                    , modPrefix
+                    , threaded
+                    , valueEnums: globalValueEnums
+                    , fieldRenames: fieldRenameMap
+                    , knownRecordShapes
+                    , foreignDataNames: foreignUnboundTypes source ""
+                    }
+                    foreignArr
+                    input.ffiContent
+              let content = adapted.code
               let missingStubs = Array.foldMap (\tup -> case tup of
                     Tuple name (Just ty) ->
-                      if String.contains (Pattern ("fn " <> modPrefix <> sanitizeIdent (unwrap name))) content then
+                      if Set.member (unwrap name) adapted.handledForeigns
+                        || String.contains (Pattern ("fn " <> modPrefix <> sanitizeIdent (unwrap name))) content then
                         ""
                       else
                         genFallback name ty
@@ -464,6 +483,8 @@ runMain args devMode quiet rewriteLimit = do
               else if modName == "Effect_Exception" && not (String.contains (Pattern "purust_exception_try_fast") ffiContentRaw) then
                 (if String.contains (Pattern "fn purust_exception_try(") ffiContentRaw
                  then "\n#[inline] pub fn purust_exception_try_fast(action: impl FnOnce() -> crate::UnknownType) -> std::result::Result<crate::UnknownType, crate::UnknownType> { purust_exception_try(action) }\n"
+                 else if String.contains (Pattern "fn Effect_Exception_catchException(") ffiContentRaw
+                 then "\n#[inline] pub fn purust_exception_try_fast(_action: impl FnOnce() -> crate::UnknownType) -> std::result::Result<crate::UnknownType, crate::UnknownType> { unimplemented!() }\n"
                  else "") <>
                 (if String.contains (Pattern "fn Effect_Exception_throwException(") ffiContentRaw
                  then "#[inline] pub fn Effect_Exception_throwException_now(err: crate::UnknownType) -> crate::UnknownType { Effect_Exception_throwException(err).unwrap_func1()(crate::Value::Unit) }\n"
@@ -499,8 +520,14 @@ runMain args devMode quiet rewriteLimit = do
               else if modName == "Data_String_CodeUnits" then
                 (if String.contains (Pattern "Data_String_CodeUnits__charAt_fast") ffiContentRaw then "" else
                   "\n#[inline] pub fn Data_String_CodeUnits__charAt_fast(index: i64, s: &str) -> std::option::Option<char> { if index < 0 { return std::option::Option::None; } let idx = index as usize; let b = s.as_bytes(); if idx >= b.len() { return std::option::Option::None; } if b[..=idx].is_ascii() { return std::option::Option::Some(b[idx] as char); } s.chars().nth(idx) }\n") <>
+                (if String.contains (Pattern "Data_String_CodeUnits__charAt_fast_ascii") ffiContentRaw then "" else
+                  "\n#[inline(always)] pub fn Data_String_CodeUnits__charAt_fast_ascii(index: i64, s: &str, is_ascii: bool) -> std::option::Option<char> { if index < 0 { return std::option::Option::None; } let idx = index as usize; let b = s.as_bytes(); if idx >= b.len() { return std::option::Option::None; } if is_ascii { return std::option::Option::Some(b[idx] as char); } s.chars().nth(idx) }\n") <>
                 (if String.contains (Pattern "Data_String_CodeUnits_countPrefix_ref") ffiContentRaw || not (String.contains (Pattern "fn Data_String_CodeUnits_countPrefix(") ffiContentRaw) then "" else
-                  "\n#[inline] pub fn Data_String_CodeUnits_countPrefix_ref(predicate: purust_core::Func1<char, bool>, s: &str) -> i64 { let bytes = s.as_bytes(); let mut i = 0usize; while i < bytes.len() { let b = bytes[i]; if b < 0x80 { if !predicate(b as char) { return i as i64; } i += 1; } else { return i as i64 + s[i..].chars().take_while(|c| predicate(*c)).count() as i64; } } i as i64 }\n")
+                  "\n#[inline] pub fn Data_String_CodeUnits_countPrefix_ref(predicate: purust_core::Func1<char, bool>, s: &str) -> i64 { let bytes = s.as_bytes(); let mut i = 0usize; while i < bytes.len() { let b = bytes[i]; if b < 0x80 { if !predicate(b as char) { return i as i64; } i += 1; } else { return i as i64 + s[i..].chars().take_while(|c| predicate(*c)).count() as i64; } } i as i64 }\n") <>
+                (if String.contains (Pattern "Data_String_CodeUnits_slice_ref_ascii") ffiContentRaw || not (String.contains (Pattern "fn Data_String_CodeUnits_slice_ref(") ffiContentRaw) then "" else
+                  "\n#[inline] pub fn Data_String_CodeUnits_slice_ref_ascii(begin: i64, end: i64, s: &str, is_ascii: bool) -> String { if is_ascii { let length = s.len() as i64; let start = if begin < 0 { (length + begin).max(0) } else { begin.min(length) } as usize; let stop = if end < 0 { (length + end).max(0) } else { end.min(length) } as usize; if stop <= start { return String::new(); } return s[start..stop].to_owned(); } Data_String_CodeUnits_slice_ref(begin, end, s) }\n") <>
+                (if String.contains (Pattern "Data_String_CodeUnits_slice_eq_ascii") ffiContentRaw || not (String.contains (Pattern "fn Data_String_CodeUnits_slice_eq(") ffiContentRaw) then "" else
+                  "\n#[inline] pub fn Data_String_CodeUnits_slice_eq_ascii(begin: i64, end: i64, s: &str, needle: &str, is_ascii: bool) -> bool { if is_ascii { let length = s.len() as i64; let start = if begin < 0 { (length + begin).max(0) } else { begin.min(length) } as usize; let stop = if end < 0 { (length + end).max(0) } else { end.min(length) } as usize; if stop <= start { return needle.is_empty(); } return &s[start..stop] == needle; } Data_String_CodeUnits_slice_eq(begin, end, s, needle) }\n")
               else if modName == "Data_Lazy" && not (String.contains (Pattern "Data_Lazy_force_ref") ffiContentRaw) && String.contains (Pattern "struct Lazy") ffiContentRaw then
                 "\n#[inline] pub fn Data_Lazy_force_ref(lazy: &Lazy) -> crate::UnknownType { lazy.0.force(|cb| cb(())) }\n"
               else if modName == "Data_String_Regex" && String.contains (Pattern "struct Regex") ffiContentRaw then

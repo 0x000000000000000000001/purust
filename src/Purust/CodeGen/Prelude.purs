@@ -6,6 +6,7 @@ import Data.Array as Array
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
+import Purust.CodeGen.FfiRuntime (ffiRuntimeSource)
 import Purust.CodeGen.Traversals (reprItemsSource, typedTraversalsSource)
 import Purust.ModuleValues as ModuleValues
 import Purust.NativeArrays as NativeArrays
@@ -51,6 +52,11 @@ codegenPrelude recordNames shapes =
     recordVariants = Array.foldMap (\shape ->
       let structName = shapeToStructName shape
       in "    " <> structName <> "(perceus_ptr::PerceusPtr<" <> structName <> ">),\n"
+    ) validShapes
+
+    recordCloneArms = Array.foldMap (\shape ->
+      let structName = shapeToStructName shape
+      in "            Value::" <> structName <> "(v) => Value::" <> structName <> "(v.clone()),\n"
     ) validShapes
 
     getMethods = Array.foldMap (\f ->
@@ -267,6 +273,10 @@ codegenPrelude recordNames shapes =
       in "    Func" <> show arity <> "(Func" <> show arity <> "<" <> typeParams <> ">),\n"
     ) (Array.range 1 maxNativeFunctionArity)
 
+    funcCloneArms = Array.foldMap (\arity ->
+      "            Value::Func" <> show arity <> "(v) => Value::Func" <> show arity <> "(v.clone()),\n"
+    ) (Array.range 1 maxNativeFunctionArity)
+
     funcUnwraps = Array.foldMap (\arity ->
       let typeParams = String.joinWith ", " (Array.replicate (arity + 1) "UnknownType")
           callParams = String.joinWith ", " (map (\i -> "a" <> show i <> ": UnknownType") (Array.range 1 arity))
@@ -308,24 +318,24 @@ codegenPrelude recordNames shapes =
   "    pub dynamic: Value,\n" <>
   "    pub typed: Box<dyn std::any::Any>,\n" <>
   "}\n\n" <>
-  "#[derive(Clone)]\n" <>
   "pub enum Value {\n" <>
   "    Unit,\n" <>
   "    Null,\n" <>
   "    Int(i64),\n" <>
   "    Number(f64),\n" <>
   "    Bool(bool),\n" <>
-  "    String(String),\n" <>
   "    Char(char),\n" <>
-  "    Array(std::rc::Rc<Vec<UnknownType>>),\n" <>
-  "    IntArray(std::rc::Rc<Vec<i64>>),\n" <>
-  funcVariants <>
-  "    TypedFunc(std::rc::Rc<TypedFuncBox>),\n" <>
-  "    Class(std::rc::Rc<dyn std::any::Any>),\n" <>
   -- An Arc/Rc-owned payload (a native ADT or class dictionary) is erased
   -- unsized. Boxing keeps the existing allocation instead of nesting a second
   -- Rc around the owner; unwrapping hands the owner back with one refcount.
   "    ClassShared(std::rc::Rc<dyn std::any::Any>),\n" <>
+  "    Class(std::rc::Rc<dyn std::any::Any>),\n" <>
+  "    Array(std::rc::Rc<Vec<UnknownType>>),\n" <>
+  "    IntArray(std::rc::Rc<Vec<i64>>),\n" <>
+  "    NumberArray(std::rc::Rc<Vec<f64>>),\n" <>
+  "    String(String),\n" <>
+  funcVariants <>
+  "    TypedFunc(std::rc::Rc<TypedFuncBox>),\n" <>
   "    Thunk(perceus_ptr::PerceusPtr<Thunk>),\n" <>
   "    Record_a(perceus_ptr::PerceusPtr<Record_a>),\n" <>
   "    DynamicRecord(perceus_ptr::PerceusPtr<RecordFields>),\n" <>
@@ -334,7 +344,42 @@ codegenPrelude recordNames shapes =
   "    NativeElement(std::rc::Rc<NativeArrayOwner>, usize),\n" <>
   recordVariants <>
   "}\n\n" <>
+  "impl Clone for Value {\n" <>
+  "    #[inline(always)]\n" <>
+  "    fn clone(&self) -> Self {\n" <>
+  "        match self {\n" <>
+  "            Value::Unit => Value::Unit,\n" <>
+  "            Value::Null => Value::Null,\n" <>
+  "            Value::Int(v) => Value::Int(*v),\n" <>
+  "            Value::Number(v) => Value::Number(*v),\n" <>
+  "            Value::Bool(v) => Value::Bool(*v),\n" <>
+  "            Value::Char(v) => Value::Char(*v),\n" <>
+  "            Value::ClassShared(v) => Value::ClassShared(std::rc::Rc::clone(v)),\n" <>
+  "            Value::Class(v) => Value::Class(std::rc::Rc::clone(v)),\n" <>
+  "            Value::Array(v) => Value::Array(std::rc::Rc::clone(v)),\n" <>
+  "            Value::IntArray(v) => Value::IntArray(std::rc::Rc::clone(v)),\n" <>
+  "            Value::NumberArray(v) => Value::NumberArray(std::rc::Rc::clone(v)),\n" <>
+  "            _ => self.clone_slow(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "}\n\n" <>
   "impl Value {\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn clone_slow(&self) -> Self {\n" <>
+  "        match self {\n" <>
+  "            Value::String(v) => Value::String(v.clone()),\n" <>
+  funcCloneArms <>
+  "            Value::TypedFunc(v) => Value::TypedFunc(std::rc::Rc::clone(v)),\n" <>
+  "            Value::Thunk(v) => Value::Thunk(v.clone()),\n" <>
+  "            Value::Record_a(v) => Value::Record_a(v.clone()),\n" <>
+  "            Value::DynamicRecord(v) => Value::DynamicRecord(v.clone()),\n" <>
+  "            Value::NativeRecord(v) => Value::NativeRecord(std::rc::Rc::clone(v)),\n" <>
+  "            Value::NativeArray(v) => Value::NativeArray(std::rc::Rc::clone(v)),\n" <>
+  "            Value::NativeElement(v, idx) => Value::NativeElement(std::rc::Rc::clone(v), *idx),\n" <>
+  recordCloneArms <>
+  "            _ => unreachable!(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn mk_typed_func<F: Clone + 'static>(dynamic: Value, typed: F) -> Value {\n" <>
   "        Value::TypedFunc(std::rc::Rc::new(TypedFuncBox { dynamic, typed: Box::new(typed) }))\n" <>
@@ -434,13 +479,14 @@ codegenPrelude recordNames shapes =
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => v.clone(),\n" <>
   "            Value::IntArray(v) => std::rc::Rc::new(v.iter().map(|x| Value::Int(*x)).collect()),\n" <>
+  "            Value::NumberArray(v) => std::rc::Rc::new(v.iter().map(|x| Value::Number(*x)).collect()),\n" <>
   "            Value::NativeArray(v) => std::rc::Rc::new((0..v.len()).map(|index| native_array_item(v, index)).collect()),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn is_array(&self) -> bool {\n" <>
-  "        matches!(self.resolve(), Value::Array(_) | Value::IntArray(_) | Value::NativeArray(_))\n" <>
+  "        matches!(self.resolve(), Value::Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::NativeArray(_))\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn int_array(&self) -> Option<std::rc::Rc<Vec<i64>>> {\n" <>
@@ -457,6 +503,18 @@ codegenPrelude recordNames shapes =
   "        match self { Value::IntArray(v) => Some(v.as_slice()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub fn number_array(&self) -> Option<std::rc::Rc<Vec<f64>>> {\n" <>
+  "        match self.resolve() { Value::NumberArray(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn number_array_now(&self) -> Option<std::rc::Rc<Vec<f64>>> {\n" <>
+  "        match self { Value::NumberArray(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn number_array_slice_now(&self) -> Option<&[f64]> {\n" <>
+  "        match self { Value::NumberArray(v) => Some(v.as_slice()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn boxed_array_now(&self) -> Option<std::rc::Rc<Vec<UnknownType>>> {\n" <>
   "        match self { Value::Array(v) => Some(v.clone()), _ => None }\n" <>
   "    }\n" <>
@@ -471,6 +529,7 @@ codegenPrelude recordNames shapes =
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => Some(v.clone()),\n" <>
   "            Value::IntArray(v) => Some(std::rc::Rc::new(v.iter().map(|x| Value::Int(*x)).collect())),\n" <>
+  "            Value::NumberArray(v) => Some(std::rc::Rc::new(v.iter().map(|x| Value::Number(*x)).collect())),\n" <>
   "            Value::NativeArray(_) => Some(self.unwrap_array()),\n" <>
   "            _ => None,\n" <>
   "        }\n" <>
@@ -479,13 +538,14 @@ codegenPrelude recordNames shapes =
   -- buffer reference, which would touch the refcount on every access.
   "    #[inline(always)]\n" <>
   "    pub fn array_len(&self) -> usize {\n" <>
-  "        match self.resolve() { Value::Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
+  "        match self.resolve() { Value::Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn array_get(&self, index: usize) -> UnknownType {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => v[index].clone(),\n" <>
   "            Value::IntArray(v) => Value::Int(v[index]),\n" <>
+  "            Value::NumberArray(v) => Value::Number(v[index]),\n" <>
   "            Value::NativeArray(v) => native_array_item(v, index),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
@@ -497,7 +557,18 @@ codegenPrelude recordNames shapes =
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => v.get(idx).cloned(),\n" <>
   "            Value::IntArray(v) => v.get(idx).map(|&n| Value::Int(n)),\n" <>
+  "            Value::NumberArray(v) => v.get(idx).map(|&n| Value::Number(n)),\n" <>
   "            Value::NativeArray(v) => if idx < v.len() { Some(native_array_item(v, idx)) } else { None },\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn array_get_str_cow(&self, index: i64) -> Option<std::borrow::Cow<'_, str>> {\n" <>
+  "        if index < 0 { return None; }\n" <>
+  "        let idx = index as usize;\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => v.get(idx).map(|el| std::borrow::Cow::Borrowed(el.unwrap_string_ref())),\n" <>
+  "            Value::NativeArray(v) => if idx < v.len() { Some(std::borrow::Cow::Owned(native_array_item(v, idx).into_string())) } else { None },\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -508,7 +579,18 @@ codegenPrelude recordNames shapes =
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => if let Value::Int(x) = &v[index] { *x } else { panic!(\"Expected Int element\"); },\n" <>
   "            Value::IntArray(v) => v[index],\n" <>
+  "            Value::NumberArray(v) => v[index] as i64,\n" <>
   "            Value::NativeArray(v) => native_array_item(v, index).unwrap_int(),\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn array_get_number(&self, index: usize) -> f64 {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => v[index].unwrap_number(),\n" <>
+  "            Value::NumberArray(v) => v[index],\n" <>
+  "            Value::IntArray(v) => v[index] as f64,\n" <>
+  "            Value::NativeArray(v) => native_array_item(v, index).unwrap_number(),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -539,6 +621,16 @@ codegenPrelude recordNames shapes =
   "    pub fn unwrap_class_shared<T: std::any::Any + 'static>(&self) -> std::rc::Rc<T> {\n" <>
   "        if let Value::ClassShared(v) = self {\n" <>
   "            if let Ok(r) = v.clone().downcast::<T>() { return r; }\n" <>
+  "        }\n" <>
+  "        self.unwrap_class_shared_slow::<T>()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_class_shared<T: std::any::Any + 'static>(self) -> std::rc::Rc<T> {\n" <>
+  "        if let Value::ClassShared(v) = self {\n" <>
+  "            match v.downcast::<T>() {\n" <>
+  "                Ok(r) => return r,\n" <>
+  "                Err(v) => return Value::ClassShared(v).unwrap_class_shared_slow::<T>(),\n" <>
+  "            }\n" <>
   "        }\n" <>
   "        self.unwrap_class_shared_slow::<T>()\n" <>
   "    }\n" <>
@@ -615,21 +707,75 @@ codegenPrelude recordNames shapes =
   "        fn drop(&mut self) { DEPTH.with(|d| d.set(self.prev)); }\n" <>
   "    }\n" <>
   "}\n\n" <>
-  runtimeHelpers <> ModuleValues.runtime <> RecordFields.runtime <> NativeArrays.runtime <>
+  runtimeHelpers <> ModuleValues.runtime <> RecordFields.runtime <> NativeArrays.runtime <> ffiRuntimeSource <>
   "    #[inline(always)]\n" <>
   "pub fn str_cu_length(s: &str) -> i64 {\n" <>
   "    if s.is_ascii() { return s.len() as i64; }\n" <>
   "    s.chars().count() as i64\n" <>
   "}\n" <>
   "    #[inline]\n" <>
+  "pub fn str_cu_take_slice(n: i64, s: &str) -> &str {\n" <>
+  "    if n <= 0 { return \"\"; }\n" <>
+  "    let idx = n as usize;\n" <>
+  "    let bytes = s.as_bytes();\n" <>
+  "    if idx >= bytes.len() { return s; }\n" <>
+  "    if bytes[..idx].is_ascii() { return &s[..idx]; }\n" <>
+  "    match s.char_indices().nth(idx) {\n" <>
+  "        Some((off, _)) => &s[..off],\n" <>
+  "        None => s,\n" <>
+  "    }\n" <>
+  "}\n" <>
+  "    #[inline]\n" <>
+  "pub fn str_cu_drop_slice(n: i64, s: &str) -> &str {\n" <>
+  "    if n <= 0 { return s; }\n" <>
+  "    let idx = n as usize;\n" <>
+  "    let bytes = s.as_bytes();\n" <>
+  "    if idx >= bytes.len() { return \"\"; }\n" <>
+  "    if bytes[..idx].is_ascii() { return &s[idx..]; }\n" <>
+  "    match s.char_indices().nth(idx) {\n" <>
+  "        Some((off, _)) => &s[off..],\n" <>
+  "        None => \"\",\n" <>
+  "    }\n" <>
+  "}\n" <>
+  "    #[inline]\n" <>
   "pub fn str_cp_length(s: &str) -> i64 {\n" <>
   "    if s.is_ascii() { return s.len() as i64; }\n" <>
   "    let bytes = s.as_bytes();\n" <>
-  "    let cu = s.chars().count();\n" <>
-  "    let pairs = if bytes.len() >= 6 {\n" <>
-  "        bytes.windows(6).filter(|w| w[0] == 0xEE && (w[1] & 0xF0) == 0x80 && w[3] == 0xEE && (w[4] & 0xF0) == 0x90).count()\n" <>
-  "    } else { 0 };\n" <>
-  "    (cu - pairs) as i64\n" <>
+  "    let len = bytes.len();\n" <>
+  "    if len < 6 {\n" <>
+  "        let mut cu = 0usize;\n" <>
+  "        for &b in bytes { cu += ((b as i8) >= -64) as usize; }\n" <>
+  "        return cu as i64;\n" <>
+  "    }\n" <>
+  "    let end = len - 5;\n" <>
+  "    let mut total = 0usize;\n" <>
+  "    let mut pos = 0usize;\n" <>
+  "    while pos + 128 <= end {\n" <>
+  "        let b0 = &bytes[pos..pos + 128];\n" <>
+  "        let b1 = &bytes[pos + 1..pos + 129];\n" <>
+  "        let b3 = &bytes[pos + 3..pos + 131];\n" <>
+  "        let b4 = &bytes[pos + 4..pos + 132];\n" <>
+  "        let mut cu: u8 = 0;\n" <>
+  "        let mut pairs: u8 = 0;\n" <>
+  "        for i in 0..128 {\n" <>
+  "            let c = b0[i];\n" <>
+  "            cu += ((c as i8) >= -64) as u8;\n" <>
+  "            pairs += ((c == 0xEE) & ((b1[i] & 0xF0) == 0x80) & (b3[i] == 0xEE) & ((b4[i] & 0xF0) == 0x90)) as u8;\n" <>
+  "        }\n" <>
+  "        total += (cu - pairs) as usize;\n" <>
+  "        pos += 128;\n" <>
+  "    }\n" <>
+  "    let mut cu = 0usize;\n" <>
+  "    let mut pairs = 0usize;\n" <>
+  "    for i in pos..end {\n" <>
+  "        let c = bytes[i];\n" <>
+  "        cu += ((c as i8) >= -64) as usize;\n" <>
+  "        pairs += ((c == 0xEE) & ((bytes[i + 1] & 0xF0) == 0x80) & (bytes[i + 3] == 0xEE) & ((bytes[i + 4] & 0xF0) == 0x90)) as usize;\n" <>
+  "    }\n" <>
+  "    for &b in &bytes[end..] {\n" <>
+  "        cu += ((b as i8) >= -64) as usize;\n" <>
+  "    }\n" <>
+  "    (total + cu - pairs) as i64\n" <>
   "}\n" <>
   "    #[inline]\n" <>
   "pub fn str_cp_take_slice(count: i64, s: &str) -> &str {\n" <>
@@ -638,8 +784,42 @@ codegenPrelude recordNames shapes =
   "    let bytes = s.as_bytes();\n" <>
   "    let len = bytes.len();\n" <>
   "    if limit >= len { return s; }\n" <>
+  "    if bytes[..limit].is_ascii() { return &s[..limit]; }\n" <>
   "    let mut pos = 0usize;\n" <>
   "    let mut taken = 0usize;\n" <>
+  "    while taken + 64 <= limit && pos + 69 <= len {\n" <>
+  "        let b0 = &bytes[pos..pos + 64];\n" <>
+  "        let b1 = &bytes[pos + 1..pos + 65];\n" <>
+  "        let b3 = &bytes[pos + 3..pos + 67];\n" <>
+  "        let b4 = &bytes[pos + 4..pos + 68];\n" <>
+  "        let mut cu: u8 = 0;\n" <>
+  "        let mut pairs: u8 = 0;\n" <>
+  "        let mut has_ee: u8 = 0;\n" <>
+  "        for i in 0..64 {\n" <>
+  "            let c = b0[i];\n" <>
+  "            cu += ((c as i8) >= -64) as u8;\n" <>
+  "            has_ee |= (c == 0xEE) as u8;\n" <>
+  "            pairs += ((c == 0xEE) & ((b1[i] & 0xF0) == 0x80) & (b3[i] == 0xEE) & ((b4[i] & 0xF0) == 0x90)) as u8;\n" <>
+  "        }\n" <>
+  "        let mut extra_pairs = 0usize;\n" <>
+  "        if has_ee != 0 {\n" <>
+  "            for off in (pos + 61)..(pos + 64) {\n" <>
+  "                extra_pairs += ((bytes[off] == 0xEE) & ((bytes[off + 1] & 0xF0) == 0x80) & (bytes[off + 3] == 0xEE) & ((bytes[off + 4] & 0xF0) == 0x90)) as usize;\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        let mut next_pos = pos + 64;\n" <>
+  "        while next_pos < len && (bytes[next_pos] as i8) < -64 {\n" <>
+  "            next_pos += 1;\n" <>
+  "        }\n" <>
+  "        if has_ee != 0 && next_pos >= 3 && next_pos + 2 < len\n" <>
+  "            && bytes[next_pos - 3] == 0xEE && (bytes[next_pos - 2] & 0xF0) == 0x80\n" <>
+  "            && bytes[next_pos] == 0xEE && (bytes[next_pos + 1] & 0xF0) == 0x90\n" <>
+  "        {\n" <>
+  "            next_pos += 3;\n" <>
+  "        }\n" <>
+  "        pos = next_pos;\n" <>
+  "        taken += (cu as usize) - ((pairs as usize) - extra_pairs);\n" <>
+  "    }\n" <>
   "    while taken < limit && pos < len {\n" <>
   "        let b = bytes[pos];\n" <>
   "        if b < 0x80 {\n" <>
@@ -710,36 +890,126 @@ codegenPrelude recordNames shapes =
   "pub fn int_negate(a: i64) -> i64 { (a as i32).wrapping_neg() as i64 }\n" <>
   "    #[inline(always)]\n" <>
   "pub fn int_mul(a: i64, b: i64) -> i64 {\n" <>
-  "    if ((a.wrapping_add(1i64 << 25) | b.wrapping_add(1i64 << 25)) as u64) < (1u64 << 26) {\n" <>
-  "        return (a.wrapping_mul(b) as i32) as i64;\n" <>
+  "    let p = (a as i32 as i64).wrapping_mul(b as i32 as i64);\n" <>
+  "    if (p.wrapping_add(1i64 << 53) as u64) <= (2u64 << 53) {\n" <>
+  "        return (p as i32) as i64;\n" <>
   "    }\n" <>
   "    int_mul_slow(a, b)\n" <>
   "}\n" <>
   "#[cold]\n" <>
   "#[inline(never)]\n" <>
   "fn int_mul_slow(a: i64, b: i64) -> i64 {\n" <>
-  "    if (a as i32) as i64 == a && (b as i32) as i64 == b {\n" <>
-  "        let p = a.wrapping_mul(b);\n" <>
-  "        if (p.wrapping_add(1i64 << 53) as u64) <= (2u64 << 53) {\n" <>
-  "            return (p as i32) as i64;\n" <>
+  "    (((a as i32 as f64) * (b as i32 as f64)) as i64) as i32 as i64\n" <>
+  "}\n" <>
+  "#[cold]\n" <>
+  "#[inline(never)]\n" <>
+  "pub fn rem_euclid_i32_slow(x: i32, k: i32) -> i32 {\n" <>
+  "    x.rem_euclid(k)\n" <>
+  "}\n" <>
+  "#[inline]\n" <>
+  "fn is_sorted_asc_i64(s: &[i64]) -> bool {\n" <>
+  "    let n = s.len();\n" <>
+  "    let mut i = 1usize;\n" <>
+  "    while i + 4 <= n {\n" <>
+  "        if (s[i - 1] > s[i]) | (s[i] > s[i + 1]) | (s[i + 1] > s[i + 2]) | (s[i + 2] > s[i + 3]) {\n" <>
+  "            return false;\n" <>
   "        }\n" <>
+  "        i += 4;\n" <>
   "    }\n" <>
-  "    let f = (a as f64) * (b as f64);\n" <>
-  "    let bits = f.to_bits();\n" <>
-  "    let exp = (((bits >> 52) & 0x7ff) as i32) - 1023;\n" <>
-  "    if !(0..84).contains(&exp) {\n" <>
-  "        return 0;\n" <>
+  "    while i < n {\n" <>
+  "        if s[i - 1] > s[i] { return false; }\n" <>
+  "        i += 1;\n" <>
   "    }\n" <>
-  "    let mant = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);\n" <>
-  "    let mut mag = if exp <= 52 {\n" <>
-  "        (mant >> (52 - exp) as u32) as u32\n" <>
-  "    } else {\n" <>
-  "        (mant << (exp - 52) as u32) as u32\n" <>
-  "    };\n" <>
-  "    if (bits >> 63) != 0 {\n" <>
-  "        mag = mag.wrapping_neg();\n" <>
+  "    true\n" <>
+  "}\n" <>
+  "#[inline]\n" <>
+  "fn is_sorted_desc_i64(s: &[i64]) -> bool {\n" <>
+  "    let n = s.len();\n" <>
+  "    let mut i = 1usize;\n" <>
+  "    while i + 4 <= n {\n" <>
+  "        if (s[i - 1] < s[i]) | (s[i] < s[i + 1]) | (s[i + 1] < s[i + 2]) | (s[i + 2] < s[i + 3]) {\n" <>
+  "            return false;\n" <>
+  "        }\n" <>
+  "        i += 4;\n" <>
   "    }\n" <>
-  "    (mag as i32) as i64\n" <>
+  "    while i < n {\n" <>
+  "        if s[i - 1] < s[i] { return false; }\n" <>
+  "        i += 1;\n" <>
+  "    }\n" <>
+  "    true\n" <>
+  "}\n" <>
+  "#[inline]\n" <>
+  "fn rev_copy_vec<T: Copy>(s: &[T]) -> Vec<T> {\n" <>
+  "    let n = s.len();\n" <>
+  "    let mut out: Vec<T> = Vec::with_capacity(n);\n" <>
+  "    unsafe {\n" <>
+  "        let src = s.as_ptr();\n" <>
+  "        let dst: *mut T = out.as_mut_ptr();\n" <>
+  "        let mut k = 0usize;\n" <>
+  "        while k < n {\n" <>
+  "            *dst.add(k) = *src.add(n - 1 - k);\n" <>
+  "            k += 1;\n" <>
+  "        }\n" <>
+  "        out.set_len(n);\n" <>
+  "    }\n" <>
+  "    out\n" <>
+  "}\n" <>
+  "#[inline]\n" <>
+  "pub fn sort_int_array_asc(ints: std::rc::Rc<Vec<i64>>, xs: Value) -> Value {\n" <>
+  "    let s = ints.as_slice();\n" <>
+  "    if s.len() <= 1 || (s[0] <= s[1] && is_sorted_asc_i64(s)) {\n" <>
+  "        return Value::IntArray(ints);\n" <>
+  "    }\n" <>
+  "    if s[0] >= s[1] && is_sorted_desc_i64(s) {\n" <>
+  "        drop(xs);\n" <>
+  "        let out = match std::rc::Rc::try_unwrap(ints) {\n" <>
+  "            Ok(mut v) => { v.reverse(); v }\n" <>
+  "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
+  "        };\n" <>
+  "        return Value::IntArray(std::rc::Rc::new(out));\n" <>
+  "    }\n" <>
+  "    drop(xs);\n" <>
+  "    let mut out = std::rc::Rc::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
+  "    out.sort_unstable();\n" <>
+  "    Value::IntArray(std::rc::Rc::new(out))\n" <>
+  "}\n" <>
+  "#[inline]\n" <>
+  "pub fn sort_int_array_desc(ints: std::rc::Rc<Vec<i64>>, xs: Value) -> Value {\n" <>
+  "    let s = ints.as_slice();\n" <>
+  "    if s.len() <= 1 || (s[0] >= s[1] && is_sorted_desc_i64(s)) {\n" <>
+  "        return Value::IntArray(ints);\n" <>
+  "    }\n" <>
+  "    if s[0] <= s[1] && is_sorted_asc_i64(s) {\n" <>
+  "        drop(xs);\n" <>
+  "        let out = match std::rc::Rc::try_unwrap(ints) {\n" <>
+  "            Ok(mut v) => { v.reverse(); v }\n" <>
+  "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
+  "        };\n" <>
+  "        return Value::IntArray(std::rc::Rc::new(out));\n" <>
+  "    }\n" <>
+  "    drop(xs);\n" <>
+  "    let mut out = std::rc::Rc::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
+  "    out.sort_unstable_by(|a, b| b.cmp(a));\n" <>
+  "    Value::IntArray(std::rc::Rc::new(out))\n" <>
+  "}\n" <>
+  "#[inline]\n" <>
+  "pub fn sort_number_array_asc(nums: std::rc::Rc<Vec<f64>>, xs: Value) -> Value {\n" <>
+  "    let s = nums.as_slice();\n" <>
+  "    if s.len() <= 1 || (s[0] <= s[1] && s.windows(2).all(|w| w[0] <= w[1])) {\n" <>
+  "        return Value::NumberArray(nums);\n" <>
+  "    }\n" <>
+  "    if s[0] >= s[1] && s.windows(2).all(|w| w[0] >= w[1]) {\n" <>
+  "        drop(xs);\n" <>
+  "        let out = match std::rc::Rc::try_unwrap(nums) {\n" <>
+  "            Ok(mut v) => { v.reverse(); v }\n" <>
+  "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
+  "        };\n" <>
+  "        return Value::NumberArray(std::rc::Rc::new(out));\n" <>
+  "    }\n" <>
+  "    drop(xs);\n" <>
+  "    let mut out = std::rc::Rc::try_unwrap(nums).unwrap_or_else(|rc| (*rc).clone());\n" <>
+  "    out.sort_unstable_by(|a, b| if *a < *b { std::cmp::Ordering::Less } else if *a > *b { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });\n" <>
+  "    Value::NumberArray(std::rc::Rc::new(out))\n" <>
   "}\n" <>
   "    #[inline(always)]\n" <>
   "pub fn int_bit_not(a: i64) -> i64 { (!(a as i32)) as i64 }\n" <>
@@ -771,6 +1041,8 @@ codegenPrelude recordNames shapes =
   "pub fn mk_array(val: Vec<UnknownType>) -> UnknownType { Value::Array(std::rc::Rc::new(val)) }\n\n" <>
   "    #[inline(always)]\n" <>
   "pub fn mk_int_array(val: Vec<i64>) -> UnknownType { Value::IntArray(std::rc::Rc::new(val)) }\n\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn mk_number_array(val: Vec<f64>) -> UnknownType { Value::NumberArray(std::rc::Rc::new(val)) }\n\n" <>
   "#[inline]\npub fn purust_show_int_into(out: &mut String, mut n: i64) {\n" <>
   "    if n == 0 { out.push('0'); return; }\n" <>
   "    let mut buf = [0u8; 24];\n" <>
@@ -791,29 +1063,88 @@ codegenPrelude recordNames shapes =
   "        13 => Some(\"\\\\r\"), _ => None,\n" <>
   "    }\n" <>
   "}\n\n" <>
-  "#[inline]\npub fn purust_show_string_into(out: &mut String, s: &str) {\n" <>
-  "    out.push('\"');\n" <>
-  "    if s.bytes().all(|b| b >= 0x20 && b != b'\"' && b != b'\\\\' && b != 0x7f) {\n" <>
-  "        out.push_str(s);\n" <>
-  "        out.push('\"');\n" <>
-  "        return;\n" <>
-  "    }\n" <>
-  "    let mut chars = s.chars().peekable();\n" <>
-  "    while let Some(character) = chars.next() {\n" <>
-  "        let code = purust_char_to_code_unit(character);\n" <>
-  "        if character == '\"' || character == '\\\\' {\n" <>
-  "            out.push('\\\\');\n" <>
-  "            out.push(character);\n" <>
+  "const PURUST_SHOW_ESC_LUT: [u8; 256] = {\n" <>
+  "    let mut t = [0u8; 256];\n" <>
+  "    let mut i = 0usize;\n" <>
+  "    while i < 0x20 { t[i] = 0xFF; i += 1; }\n" <>
+  "    t[7] = b'a'; t[8] = b'b'; t[9] = b't'; t[10] = b'n';\n" <>
+  "    t[11] = b'v'; t[12] = b'f'; t[13] = b'r';\n" <>
+  "    t[b'\"' as usize] = b'\"';\n" <>
+  "    t[b'\\\\' as usize] = b'\\\\';\n" <>
+  "    t[0x7f] = 0xFF;\n" <>
+  "    let mut j = 0x80usize;\n" <>
+  "    while j < 256 { t[j] = 0xFE; j += 1; }\n" <>
+  "    t\n" <>
+  "};\n\n" <>
+  "#[cold]\n#[inline(never)]\nfn purust_show_string_slow(out: &mut String, s: &str, bytes: &[u8], i: &mut usize, tag: u8) {\n" <>
+  "    let idx = *i;\n" <>
+  "    if tag == 0xFE {\n" <>
+  "        let ch = s[idx..].chars().next().unwrap();\n" <>
+  "        let ch_len = ch.len_utf8();\n" <>
+  "        let code = purust_char_to_code_unit(ch);\n" <>
+  "        if code >= 0x20 && code != 0x7f {\n" <>
+  "            out.push_str(&s[idx..idx + ch_len]);\n" <>
   "        } else if let Some(escape) = purust_show_escape_code(code) {\n" <>
   "            out.push_str(escape);\n" <>
-  "        } else if code < 0x20 || code == 0x7f {\n" <>
+  "        } else {\n" <>
   "            out.push('\\\\');\n" <>
   "            purust_show_int_into(out, code as i64);\n" <>
-  "            if chars.peek().is_some_and(|next| next.is_ascii_digit()) {\n" <>
+  "            if idx + ch_len < bytes.len() && bytes[idx + ch_len].is_ascii_digit() {\n" <>
   "                out.push_str(\"\\\\&\");\n" <>
   "            }\n" <>
-  "        } else {\n" <>
-  "            out.push(character);\n" <>
+  "        }\n" <>
+  "        *i = idx + ch_len;\n" <>
+  "    } else {\n" <>
+  "        let b = bytes[idx];\n" <>
+  "        out.push('\\\\');\n" <>
+  "        purust_show_int_into(out, b as i64);\n" <>
+  "        if idx + 1 < bytes.len() && bytes[idx + 1].is_ascii_digit() {\n" <>
+  "            out.push_str(\"\\\\&\");\n" <>
+  "        }\n" <>
+  "        *i = idx + 1;\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_show_string_into(out: &mut String, s: &str) {\n" <>
+  "    let bytes = s.as_bytes();\n" <>
+  "    let len = bytes.len();\n" <>
+  "    let init_res = if len <= 4096 { len * 2 + 2 } else { len + (len >> 2) + 16 };\n" <>
+  "    out.reserve(init_res);\n" <>
+  "    out.push('\"');\n" <>
+  "    let mut i = 0usize;\n" <>
+  "    while i < len {\n" <>
+  "        let chunk = (len - i).min(2048);\n" <>
+  "        out.reserve(chunk * 2 + 2);\n" <>
+  "        let end = i + chunk;\n" <>
+  "        let mut hit_slow = false;\n" <>
+  "        unsafe {\n" <>
+  "            let buf = out.as_mut_vec();\n" <>
+  "            let base = buf.as_mut_ptr();\n" <>
+  "            let mut dst = base.add(buf.len());\n" <>
+  "            while i < end {\n" <>
+  "                let b = *bytes.get_unchecked(i);\n" <>
+  "                let tag = *PURUST_SHOW_ESC_LUT.get_unchecked(b as usize);\n" <>
+  "                if tag == 0 {\n" <>
+  "                    *dst = b;\n" <>
+  "                    dst = dst.add(1);\n" <>
+  "                    i += 1;\n" <>
+  "                } else if tag < 0x80 {\n" <>
+  "                    *dst = b'\\\\';\n" <>
+  "                    *dst.add(1) = tag;\n" <>
+  "                    dst = dst.add(2);\n" <>
+  "                    i += 1;\n" <>
+  "                } else {\n" <>
+  "                    buf.set_len(dst.offset_from(base) as usize);\n" <>
+  "                    hit_slow = true;\n" <>
+  "                    break;\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            if !hit_slow {\n" <>
+  "                buf.set_len(dst.offset_from(base) as usize);\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        if hit_slow {\n" <>
+  "            let tag = PURUST_SHOW_ESC_LUT[bytes[i] as usize];\n" <>
+  "            purust_show_string_slow(out, s, bytes, &mut i, tag);\n" <>
   "        }\n" <>
   "    }\n" <>
   "    out.push('\"');\n" <>
@@ -924,50 +1255,86 @@ codegenPrelude recordNames shapes =
   "        purust_show_int_into(out, exp.unsigned_abs() as i64);\n" <>
   "    }\n" <>
   "}\n\n" <>
+  "#[cold]\n#[inline(never)]\nfn purust_show_number_len_slow(abs_n: f64, sign_len: i64) -> i64 {\n" <>
+  "    let mut out = String::with_capacity(24);\n" <>
+  "    purust_show_number_into(&mut out, abs_n);\n" <>
+  "    sign_len + out.len() as i64\n" <>
+  "}\n\n" <>
   "#[inline]\npub fn purust_show_number_len(n: f64) -> i64 {\n" <>
-  "    if n.is_nan() { return 3; }\n" <>
+  "    if !n.is_finite() {\n" <>
+  "        return if n.is_nan() { 3 } else if n < 0.0 { 9 } else { 8 };\n" <>
+  "    }\n" <>
   "    if n == 0.0 { return 3; }\n" <>
-  "    let sign_len = if n < 0.0 { 1i64 } else { 0i64 };\n" <>
-  "    let abs_n = if n < 0.0 { -n } else { n };\n" <>
-  "    if abs_n.is_infinite() { return sign_len + 8; }\n" <>
-  "    if abs_n < 9_007_199_254_740_992.0 && abs_n.fract() == 0.0 {\n" <>
+  "    let sign_len = (n < 0.0) as i64;\n" <>
+  "    let abs_n = n.abs();\n" <>
+  "    if abs_n < 140_737_488_355_328.0 {\n" <>
+  "        let q = abs_n * 4.0;\n" <>
+  "        if q.trunc() == q {\n" <>
+  "            let qi = q as u64;\n" <>
+  "            let frac_len = if (qi & 1) != 0 { 3i64 } else { 2i64 };\n" <>
+  "            return sign_len + purust_show_int_len((qi >> 2) as i64) + frac_len;\n" <>
+  "        }\n" <>
+  "    } else if abs_n < 9_007_199_254_740_992.0 && abs_n.trunc() == abs_n {\n" <>
   "        return sign_len + purust_show_int_len(abs_n as i64) + 2;\n" <>
   "    }\n" <>
   "    if abs_n >= 1e-6 && abs_n < 1e8 {\n" <>
   "        let d = (abs_n * 1_000_000.0).round() as u64;\n" <>
   "        if d > 0 && (d as f64) / 1_000_000.0 == abs_n {\n" <>
-  "            let int_part = d / 1_000_000;\n" <>
-  "            let mut frac = d % 1_000_000;\n" <>
+  "            let int_part = (d / 1_000_000) as i64;\n" <>
+  "            let mut frac = (d % 1_000_000) as u32;\n" <>
   "            if frac == 0 {\n" <>
-  "                return sign_len + purust_show_int_len(int_part as i64) + 2;\n" <>
+  "                return sign_len + purust_show_int_len(int_part) + 2;\n" <>
   "            }\n" <>
   "            let mut frac_digits = 6i64;\n" <>
-  "            while frac % 10 == 0 { frac /= 10; frac_digits -= 1; }\n" <>
-  "            return sign_len + purust_show_int_len(int_part as i64) + 1 + frac_digits;\n" <>
+  "            if frac % 1000 == 0 { frac /= 1000; frac_digits -= 3; }\n" <>
+  "            if frac % 100 == 0 { frac /= 100; frac_digits -= 2; }\n" <>
+  "            if frac % 10 == 0 { frac_digits -= 1; }\n" <>
+  "            return sign_len + purust_show_int_len(int_part) + 1 + frac_digits;\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    let mut out = String::with_capacity(24);\n" <>
-  "    purust_show_number_into(&mut out, abs_n);\n" <>
-  "    sign_len + out.len() as i64\n" <>
+  "    purust_show_number_len_slow(abs_n, sign_len)\n" <>
+  "}\n\n" <>
+  "#[inline(always)]\npub fn purust_decode_code_point_bytes(bytes: &[u8], pos: &mut usize) -> Option<i64> {\n" <>
+  "    let p = *pos;\n" <>
+  "    if p >= bytes.len() { return None; }\n" <>
+  "    let rem = &bytes[p..];\n" <>
+  "    let b0 = rem[0];\n" <>
+  "    if b0 < 0x80 {\n" <>
+  "        *pos = p + 1;\n" <>
+  "        return Some(b0 as i64);\n" <>
+  "    }\n" <>
+  "    if b0 < 0xE0 {\n" <>
+  "        if rem.len() < 2 { return None; }\n" <>
+  "        *pos = p + 2;\n" <>
+  "        return Some((((b0 & 0x1F) as i64) << 6) | ((rem[1] & 0x3F) as i64));\n" <>
+  "    }\n" <>
+  "    if b0 < 0xF0 {\n" <>
+  "        if rem.len() < 3 { return None; }\n" <>
+  "        let b1 = rem[1];\n" <>
+  "        let b2 = rem[2];\n" <>
+  "        if b0 == 0xEE && (b1 & 0xF0) == 0x80 {\n" <>
+  "            let hi = (((b1 & 0x0F) as i64) << 6) | ((b2 & 0x3F) as i64);\n" <>
+  "            if rem.len() >= 6 && rem[3] == 0xEE && (rem[4] & 0xF0) == 0x90 {\n" <>
+  "                let lo = (((rem[4] & 0x0F) as i64) << 6) | ((rem[5] & 0x3F) as i64);\n" <>
+  "                *pos = p + 6;\n" <>
+  "                return Some(0x10000 + (hi << 10) + lo);\n" <>
+  "            }\n" <>
+  "            *pos = p + 3;\n" <>
+  "            return Some(0xD800 + hi);\n" <>
+  "        }\n" <>
+  "        let c = (((b0 & 0x0F) as u32) << 12) | (((b1 & 0x3F) as u32) << 6) | ((b2 & 0x3F) as u32);\n" <>
+  "        *pos = p + 3;\n" <>
+  "        return Some((if c < 0xD800 { c } else { c - 0x800 }) as i64);\n" <>
+  "    }\n" <>
+  "    if rem.len() < 4 { return None; }\n" <>
+  "    let c = (((b0 & 0x07) as u32) << 18) | (((rem[1] & 0x3F) as u32) << 12) | (((rem[2] & 0x3F) as u32) << 6) | ((rem[3] & 0x3F) as u32);\n" <>
+  "    *pos = p + 4;\n" <>
+  "    Some((c - 0x800) as i64)\n" <>
   "}\n\n" <>
   "#[inline]\npub fn purust_decode_code_point_at(s: &str) -> Option<(i64, usize)> {\n" <>
-  "    let bytes = s.as_bytes();\n" <>
-  "    let b0 = *bytes.first()?;\n" <>
-  "    if b0 < 0x80 { return Some((b0 as i64, 1)); }\n" <>
-  "    let mut chars = s.chars();\n" <>
-  "    let c1 = chars.next()?;\n" <>
-  "    let len1 = c1.len_utf8();\n" <>
-  "    let u1 = purust_char_to_code_unit(c1);\n" <>
-  "    if (0xd800..=0xdbff).contains(&u1) {\n" <>
-  "        if let Some(c2) = chars.next() {\n" <>
-  "            let u2 = purust_char_to_code_unit(c2);\n" <>
-  "            if (0xdc00..=0xdfff).contains(&u2) {\n" <>
-  "                let cp = 0x10000 + (((u1 as i64) - 0xd800) << 10) + ((u2 as i64) - 0xdc00);\n" <>
-  "                return Some((cp, len1 + c2.len_utf8()));\n" <>
-  "            }\n" <>
-  "        }\n" <>
-  "    }\n" <>
-  "    Some((u1 as i64, len1))\n" <>
+  "    let mut pos = 0usize;\n" <>
+  "    let cp = purust_decode_code_point_bytes(s.as_bytes(), &mut pos)?;\n" <>
+  "    Some((cp, pos))\n" <>
   "}\n\n" <>
   "#[inline]\npub fn purust_str_cu_drop_ref(count: i64, s: &str) -> &str {\n" <>
   "    if count <= 0 { return s; }\n" <>
@@ -983,6 +1350,55 @@ codegenPrelude recordNames shapes =
   "}\n\n" <>
   "#[inline]\npub fn purust_char_to_enum_opt(n: i64) -> Option<char> {\n" <>
   "    if (0..=65535).contains(&n) { Some(purust_char_from_code_unit(n as u16)) } else { None }\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_slice_eq_i64(a: &[i64], b: &[i64]) -> bool {\n" <>
+  "    if a.len() != b.len() { return false; }\n" <>
+  "    let n = a.len();\n" <>
+  "    let mut i = 0usize;\n" <>
+  "    while i + 4 <= n {\n" <>
+  "        let d = (a[i] ^ b[i]) | (a[i + 1] ^ b[i + 1]) | (a[i + 2] ^ b[i + 2]) | (a[i + 3] ^ b[i + 3]);\n" <>
+  "        if d != 0 { return false; }\n" <>
+  "        i += 4;\n" <>
+  "    }\n" <>
+  "    while i < n {\n" <>
+  "        if a[i] != b[i] { return false; }\n" <>
+  "        i += 1;\n" <>
+  "    }\n" <>
+  "    true\n" <>
+  "}\n\n" <>
+  "#[inline(always)]\npub fn purust_str_count_prefix<F: FnMut(char) -> bool>(s: &str, mut pred: F) -> i64 {\n" <>
+  "    let bytes = s.as_bytes();\n" <>
+  "    let mut i = 0usize;\n" <>
+  "    while i < bytes.len() {\n" <>
+  "        let b = bytes[i];\n" <>
+  "        if b < 0x80 {\n" <>
+  "            if !pred(b as char) { return i as i64; }\n" <>
+  "            i += 1;\n" <>
+  "        } else {\n" <>
+  "            return i as i64 + s[i..].chars().take_while(|c| pred(*c)).count() as i64;\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    i as i64\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_concat_string_slice(out: &mut String, items: &[Value]) {\n" <>
+  "    let mut add = 0usize;\n" <>
+  "    for item in items {\n" <>
+  "        add += item.unwrap_string_ref().len();\n" <>
+  "    }\n" <>
+  "    out.reserve(add);\n" <>
+  "    unsafe {\n" <>
+  "        let buf = out.as_mut_vec();\n" <>
+  "        let mut dst = buf.as_mut_ptr().add(buf.len());\n" <>
+  "        for item in items {\n" <>
+  "            let b = item.unwrap_string_ref().as_bytes();\n" <>
+  "            let n = b.len();\n" <>
+  "            if n > 0 {\n" <>
+  "                std::ptr::copy_nonoverlapping(b.as_ptr(), dst, n);\n" <>
+  "                dst = dst.add(n);\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        buf.set_len(dst.offset_from(buf.as_ptr()) as usize);\n" <>
+  "    }\n" <>
   "}\n\n" <>
   reprItemsSource <>
   "#[derive(Clone, Default)]\npub struct Thunk {\n" <>

@@ -59,8 +59,8 @@ const CHARTS = [
     maxVal: 300,
     ticks: [0, 50, 100, 150, 200, 250, 300],
     rows: [
-      { label: "gopurs", value: 22.34, color: "green", bold: false },
-      { label: "purust", value: 22.96, color: "green", bold: true },
+      { label: "purust", value: 18.58, color: "green", bold: true },
+      { label: "gopurs", value: 22.42, color: "green", bold: false },
       { label: "C -O3", value: 23.33, color: "green", bold: false },
       { label: "JS FFI (imp.)", value: 62.86, color: "lime", bold: false },
       { label: "JS FFI (FP)", value: 86.89, color: "yellow", bold: false },
@@ -79,8 +79,8 @@ const CHARTS = [
     maxVal: 13,
     ticks: [0, 2, 4, 6, 8, 10, 12, 13],
     rows: [
+      { label: "purust", value: 0.80, display: "0.80x", color: "green", bold: true },
       { label: "gopurs", value: 0.96, display: "0.96x", color: "green", bold: false },
-      { label: "purust", value: 0.98, display: "0.98x", color: "green", bold: true },
       { label: "C -O3", value: 1.0, display: "1.00x", color: "green", bold: false },
       { label: "JS FFI (imp.)", value: 2.69, display: "2.69x", color: "lime", bold: false },
       { label: "JS FFI (FP)", value: 3.72, display: "3.72x", color: "yellow", bold: false },
@@ -99,8 +99,8 @@ const CHARTS = [
     maxVal: 1.2,
     ticks: [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2],
     rows: [
+      { label: "purust", value: 0.074, display: "0.074x", color: "green", bold: true },
       { label: "gopurs", value: 0.089, display: "0.089x", color: "green", bold: false },
-      { label: "purust", value: 0.092, display: "0.092x", color: "green", bold: true },
       { label: "C -O3", value: 0.093, display: "0.093x", color: "green", bold: false },
       { label: "JS FFI (imp.)", value: 0.25, display: "0.25x", color: "lime", bold: false },
       { label: "JS FFI (FP)", value: 0.35, display: "0.35x", color: "yellow", bold: false },
