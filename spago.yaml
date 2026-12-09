@@ -29,9 +29,9 @@ workspace:
     registry: 77.10.1
   extraPackages:
     backend-optimizer:
-      path: "../../purescript-backend-optimizer"
+      path: "../../purescript-backend-optimizer-purust"
     mu:
-      path: "../../mu"
+      path: "../../mu-purust"
     st:
       path: "../../gopurs/gopurs-st"
     unsafe-coerce:

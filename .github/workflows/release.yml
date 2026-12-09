@@ -1,0 +1,196 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version to build and smoke-test (for example 1.0.0)
+        type: string
+        required: true
+      publish_github_release:
+        description: Create a draft GitHub Release for tag v<version>
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            os: ubuntu-24.04
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+          - target: darwin-arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        working-directory: purust/purust
+    steps:
+      - name: Checkout purust
+        uses: actions/checkout@v4
+        with:
+          path: purust/purust
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          else
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+            TAG="v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Verify version, docs sync, and conventions
+        run: |
+          pkg_ver="$(node -p "require('./package.json').version")"
+          test "$pkg_ver" = "${{ steps.ver.outputs.version }}"
+          node tools/sync-docs.mjs --check
+          node tools/check-conventions.mjs
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "^1.24.0"
+          cache: false
+
+      - name: Checkout pinned mu, PBO, gopurs native host, and support libs
+        run: |
+          pbo_url="$(node -p "require('./bootstrap-sources.json').optimizer.url")"
+          pbo_rev="$(node -p "require('./bootstrap-sources.json').optimizer.rev")"
+          mu_url="$(node -p "require('./bootstrap-sources.json').frontend.url")"
+          mu_rev="$(node -p "require('./bootstrap-sources.json').frontend.rev")"
+          gopurs_ver="$(node -p "require('./bootstrap-sources.json').nativeHost.gopurs.version")"
+          gopurs_rev="$(node -p "require('./bootstrap-sources.json').nativeHost.gopurs.rev")"
+
+          git clone --depth 1 "$pbo_url" ../../purescript-backend-optimizer
+          git -C ../../purescript-backend-optimizer fetch --depth 1 origin "$pbo_rev"
+          git -C ../../purescript-backend-optimizer checkout -q FETCH_HEAD
+          ln -sfn purescript-backend-optimizer ../../purescript-backend-optimizer-purust
+
+          git clone --depth 1 "$mu_url" ../../mu
+          git -C ../../mu fetch --depth 1 origin "$mu_rev"
+          git -C ../../mu checkout -q FETCH_HEAD
+          ln -sfn mu ../../mu-purust
+
+          curl -fsSL "https://raw.githubusercontent.com/0x000000000000000000001/gopurs/${gopurs_rev}/install.sh" \
+            | GOPURS_VERSION="${gopurs_ver}" GOPURS_INSTALL_DIR="$RUNNER_TEMP/bin" sh
+
+          mkdir -p "$RUNNER_TEMP/gopurs-src"
+          git -C "$RUNNER_TEMP/gopurs-src" init -q
+          git -C "$RUNNER_TEMP/gopurs-src" remote add origin https://github.com/0x000000000000000000001/gopurs.git
+          git -C "$RUNNER_TEMP/gopurs-src" fetch --depth 1 origin "$gopurs_rev"
+          git -C "$RUNNER_TEMP/gopurs-src" checkout -q FETCH_HEAD
+          node tools/fetch-native-deps.mjs \
+            --manifest "$RUNNER_TEMP/gopurs-src/bootstrap-sources.json" \
+            --dest ../../gopurs
+
+          node tools/fetch-purust-libs.mjs \
+            --dest .. \
+            --only prelude,effect,console
+
+      - name: Populate Spago dependencies
+        run: |
+          npm ci --ignore-scripts
+          mkdir -p "$RUNNER_TEMP/purs-shim"
+          printf '#!/bin/sh\necho 0.15.17\n' > "$RUNNER_TEMP/purs-shim/purs"
+          chmod +x "$RUNNER_TEMP/purs-shim/purs"
+          PATH="$RUNNER_TEMP/purs-shim:$PATH" ./node_modules/.bin/spago fetch
+
+      - name: Build native binary (${{ matrix.target }})
+        env:
+          GOPURS_BIN: ${{ runner.temp }}/bin/gopurs
+          GOPURS_LIBRARY_ROOT: ${{ github.workspace }}/gopurs
+          PURUST_PBO_DIR: ${{ github.workspace }}/purescript-backend-optimizer
+          PURUST_MU_DIR: ${{ github.workspace }}/mu
+          PURUST_GOPROXY: https://proxy.golang.org,direct
+        run: |
+          mkdir -p dist
+          asset="purust-${{ steps.ver.outputs.version }}-${{ matrix.target }}"
+          bash tools/build-native.sh --target "${{ matrix.target }}" --output "dist/${asset}"
+          (
+            cd dist
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${asset}" > "${asset}-SHA256SUMS"
+            else
+              shasum -a 256 "${asset}" > "${asset}-SHA256SUMS"
+            fi
+          )
+
+      - name: Smoke test native binary (${{ matrix.target }})
+        run: |
+          asset="purust-${{ steps.ver.outputs.version }}-${{ matrix.target }}"
+          node tools/release-smoke.mjs --bin "dist/${asset}" --require-examples --lib-root ..
+
+      - name: Attest build provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            purust/purust/dist/purust-${{ steps.ver.outputs.version }}-${{ matrix.target }}
+            purust/purust/dist/purust-${{ steps.ver.outputs.version }}-${{ matrix.target }}-SHA256SUMS
+
+      - name: Upload release asset (${{ matrix.target }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: purust/purust/dist/*
+
+  publish-draft:
+    needs: build-native
+    if: github.event_name == 'push' || inputs.publish_github_release == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout purust
+        uses: actions/checkout@v4
+
+      - name: Download all release assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VER="${{ inputs.version }}"
+            TAG="v${VER#v}"
+          fi
+          gh release create "$TAG" dist/* \
+            --draft \
+            --title "purust ${TAG}" \
+            --generate-notes

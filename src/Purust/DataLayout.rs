@@ -16,10 +16,10 @@ pub fn Purust_DataLayout_memberLayoutImpl(
         // nested Class form is still accepted by the same helper.
         let key = key.unwrap_class_shared::<Tuple>();
         let Tuple::Tuple(module, name) = key.as_ref();
-        let Value::String(module) = module.resolve() else { panic!("Expected layout module name") };
-        let Value::String(name) = name.resolve() else { panic!("Expected layout type name") };
+        let Some(module) = module.as_str() else { panic!("Expected layout module name") };
+        let Some(name) = name.as_str() else { panic!("Expected layout type name") };
         // Runtime string encoding preserves UTF-16 code-unit order.
-        node = match module_name.cmp(module).then_with(|| type_name.cmp(name)) {
+        node = match module_name.as_str().cmp(module).then_with(|| type_name.as_str().cmp(name)) {
             Ordering::Less => left,
             Ordering::Greater => right,
             Ordering::Equal => return true,

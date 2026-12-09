@@ -31,7 +31,8 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), Expr(..), ExprType(..), Guard(..), Ident(..), Import(..), Module(..), ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.CoreFn.Usage (invalidateSourceUsageModule)
 import PureScript.Backend.Optimizer.FfiSupport (hashString)
-import PureScript.Backend.Optimizer.Monomorphize (Instantiation, collectInstantiations, getExprAnn, monomorphize, transitiveCollect)
+import PureScript.Backend.Optimizer.Monomorphize (Instantiation, collectInstantiations, getExprAnn, isStatic, monomorphize, transitiveCollect)
+import Purust.AdtMonomorph (eligiblePolyAdtKeys)
 import Purust.Dependencies as Dependencies
 
 type GlobalAstMap = Map String (Binding Ann)
@@ -91,29 +92,49 @@ getReturnType (ConstrainedType _ ty) = getReturnType ty
 getReturnType (Func _ ret) = Just ret
 getReturnType _ = Nothing
 
--- | Specialise same-module typeclass-constrained bindings at their concrete
--- | call sites without rewriting cross-module stdlib intrinsics. Runs in
--- | milliseconds, never introduces crate cycles, and preserves all backend
+-- | Specialise same-module typeclass-constrained bindings (and same-module
+-- | polymorphic helpers operating on eligible polymorphic ADTs) at their
+-- | concrete call sites without rewriting cross-module stdlib intrinsics. Runs
+-- | in milliseconds, never introduces crate cycles, and preserves all backend
 -- | library intrinsics (`Data.Array`, `Data.List`, `Data.Map`, `Data.Set`, ...).
 monomorphizeLocalConstrained :: Map String ExprType -> List (Module Ann) -> List (Module Ann)
 monomorphizeLocalConstrained globalTypes inputModules =
   let
     foreignGlobals = collectForeignGlobals inputModules
     foreignForwarders = collectForeignForwarders inputModules
+    polyAdtKeys = eligiblePolyAdtKeys inputModules
+    isCtorBinding = case _ of
+      Binding _ _ (ExprConstructor _ _ _ _) -> true
+      _ -> false
+    recBindingNames = foldl (\acc (Module m) ->
+      let mn = unwrap m.name
+      in Array.foldl (\a bn -> case bn of
+        Rec bs -> Array.foldl (\a2 (Binding _ (Ident nm) _) -> Set.insert (mn <> "." <> nm) a2) a bs
+        NonRec (Binding _ (Ident nm) rhs) ->
+          if exprHasRecLet rhs then Set.insert (mn <> "." <> nm) a else a
+      ) acc m.decls
+    ) Set.empty inputModules
+    isConstrainedName name = case Map.lookup name globalTypes of
+      Just ty -> hasConstraints ty
+      Nothing -> false
+    isPolyAdtName name = case Map.lookup name globalTypes of
+      Just ty -> not (hasConstraints ty) && Set.member name recBindingNames && hasPolyAdtArg polyAdtKeys ty
+      Nothing -> false
     isEligible name =
       not (Set.member name foreignForwarders)
         && not (isIntrinsicStdlibModule (definingModule name))
         && shouldMonomorphize globalTypes foreignGlobals name
-        && case Map.lookup name globalTypes of
-             Just ty -> hasConstraints ty
-             Nothing -> false
-    eligibleAstMap = Map.filterKeys isEligible (buildGlobalAstMap inputModules)
+        && (isConstrainedName name || isPolyAdtName name)
+    eligibleAstMap = Map.filter (not <<< isCtorBinding) (Map.filterKeys isEligible (buildGlobalAstMap inputModules))
+    polyAstMap = Map.filterKeys isPolyAdtName eligibleAstMap
   in
     if Map.isEmpty eligibleAstMap then inputModules
     else
       let
         modules = map invalidateSourceUsageModule inputModules
         rawInstantiations = foldl (collectInstantiations eligibleAstMap) Map.empty modules
+        polyTrans = transitiveCollect polyAstMap (Map.filterKeys isPolyAdtName rawInstantiations)
+        transInstantiations = Map.unionWith Map.union (Map.filterKeys isConstrainedName rawInstantiations) polyTrans
         knownModules = foldl (\acc (Module m) -> Set.insert (unwrap m.name) acc) Set.empty modules
         directImports = foldl (\acc (Module m) ->
           Map.insert (unwrap m.name) (Set.fromFoldable (map (\(Import _ mn) -> unwrap mn) m.imports)) acc
@@ -121,13 +142,17 @@ monomorphizeLocalConstrained globalTypes inputModules =
         ancestorsMap = Dependencies.transitiveImports directImports
         keepSameModule qualifiedName typeMap =
           let defMod = definingModule qualifiedName
+              isConstrained = case Map.lookup qualifiedName globalTypes of
+                Just ty -> hasConstraints ty
+                Nothing -> false
               kept = Map.filterWithKey (\_ info ->
                 not (Set.isEmpty info.callers)
                   && Array.all (_ == defMod) (Set.toUnfoldable info.callers :: Array String)
+                  && (isConstrained || (Array.all (not <<< isStatic) info.normalArgs && Array.all (not <<< containsFuncType) (Array.fromFoldable (Map.values info.subst))))
                   && acyclicInstantiation knownModules ancestorsMap qualifiedName info
               ) typeMap
           in if Map.isEmpty kept then Nothing else Just kept
-        instantiations = Map.mapMaybeWithKey keepSameModule (Map.filterKeys isEligible rawInstantiations)
+        instantiations = Map.mapMaybeWithKey keepSameModule (Map.filterKeys (\k -> Map.member k eligibleAstMap) transInstantiations)
         instantiatedMods = Set.fromFoldable (map definingModule (Array.fromFoldable (Map.keys instantiations)))
       in
         if Map.isEmpty instantiations then inputModules
@@ -142,6 +167,54 @@ hasConstraints = case _ of
   ForAll _ body -> hasConstraints body
   ConstrainedType cs _ -> not (Array.null cs)
   Func _ ret -> hasConstraints ret
+  _ -> false
+
+containsFuncType :: ExprType -> Boolean
+containsFuncType = case _ of
+  Func _ _ -> true
+  Array t -> containsFuncType t
+  ADT _ _ args -> Array.any containsFuncType args
+  Record row -> containsFuncType row
+  Row props tail -> Array.any (\(Tuple _ v) -> containsFuncType v) props || fromMaybe false (map containsFuncType tail)
+  TypeApp c args -> containsFuncType c || Array.any containsFuncType args
+  ForAll _ body -> containsFuncType body
+  ConstrainedType cs body -> Array.any (\(Tuple _ as) -> Array.any containsFuncType as) cs || containsFuncType body
+  _ -> false
+
+hasPolyAdtArg :: Set String -> ExprType -> Boolean
+hasPolyAdtArg polyAdtKeys = go
+  where
+  go = case _ of
+    ADT nm fqn args ->
+      let key = if Array.length fqn >= 2 then String.joinWith "." fqn else nm
+      in (Set.member key polyAdtKeys && Array.any hasTypeVariables args) || Array.any go args
+    Func args ret -> Array.any go args || go ret
+    Array t -> go t
+    Record row -> go row
+    Row props tail -> Array.any (\(Tuple _ v) -> go v) props || fromMaybe false (map go tail)
+    TypeApp c args -> go c || Array.any go args
+    ForAll _ body -> go body
+    ConstrainedType cs body -> Array.any (\(Tuple _ as) -> Array.any go as) cs || go body
+    _ -> false
+
+exprHasRecLet :: Expr Ann -> Boolean
+exprHasRecLet = case _ of
+  ExprLet _ binds body ->
+    Array.any (\b -> case b of
+      Rec _ -> true
+      NonRec (Binding _ _ e) -> exprHasRecLet e
+    ) binds || exprHasRecLet body
+  ExprAbs _ _ body -> exprHasRecLet body
+  ExprApp _ f a -> exprHasRecLet f || exprHasRecLet a
+  ExprTypeApp _ inner _ -> exprHasRecLet inner
+  ExprCase _ scruts alts ->
+    Array.any exprHasRecLet scruts || Array.any (\(CaseAlternative _ g) -> case g of
+      Unconditional e -> exprHasRecLet e
+      Guarded gs -> Array.any (\(Guard c b) -> exprHasRecLet c || exprHasRecLet b) gs
+    ) alts
+  ExprAccessor _ b _ -> exprHasRecLet b
+  ExprUpdate _ b ps -> exprHasRecLet b || Array.any (\(Prop _ v) -> exprHasRecLet v) ps
+  ExprLit _ lit -> foldl (\a e -> a || exprHasRecLet e) false lit
   _ -> false
 
 isIntrinsicStdlibModule :: String -> Boolean

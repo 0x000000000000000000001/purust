@@ -7,6 +7,7 @@ import Data.Function.Uncurried (runFn2)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Nullable (notNull, null, toMaybe)
 import Data.String.CodeUnits as SCU
+import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Console (log)
 import Effect.Exception (message, try)
@@ -50,6 +51,14 @@ main = do
   check (I.loop 10 == 17) "r#loop"
   check (I.self 6 == 18) "purust:export self"
   check (I.super "ok" == "super:ok") "purust_export super"
+  check (I.crate 23 == 123) "purust(name = crate)"
+  -- Polymorphic generics & Tuple bridging
+  check (I.firstOr 99 [7, 8, 9] == 7) "firstOr Int non-empty"
+  check (I.firstOr 99 [] == 99) "firstOr Int empty"
+  check (I.firstOr "fallback" ["alpha", "beta"] == "alpha") "firstOr String"
+  check (I.swapPair (Tuple "hello" 42) == Tuple 42 "hello") "swapPair"
+  check (I.mapItems (_ * 3) [1, 2, 4] == [3, 6, 12]) "mapItems Int"
+  check (I.splitLabel (Tuple "tag" 21) == Tuple 42 "[tag]") "splitLabel"
   -- Lazy & replayable Effect
   let tickAction = I.nextTick
   t1 <- tickAction

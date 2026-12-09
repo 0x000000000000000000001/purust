@@ -12,8 +12,8 @@ const directory = mkdtempSync(join(tmpdir(), 'purust-ident-native-'));
 // This standalone ABI fixture exercises the sanitizer, which has no compiler
 // tree dependencies. The remaining CodeGen FFI is tested with real generated
 // crates by tests/native/compiler/{type-render,box-unbox,field-names,record-names}.mjs.
-const native = readFileSync(new URL('../../src/Purust/CodeGen.rs', import.meta.url), 'utf8');
-const sanitizer = native.match(/^[\s\S]*?^pub fn Purust_CodeGen_sanitizeIdentImpl\([\s\S]*?^\}/m)?.[0];
+const native = readFileSync(new URL('../../src/Purust/CodeGen/TypeRepr.rs', import.meta.url), 'utf8');
+const sanitizer = native.match(/^[\s\S]*?^pub fn Purust_CodeGen_TypeRepr_sanitizeIdentImpl\([\s\S]*?^\}/m)?.[0];
 assert(sanitizer, 'Native sanitizer and its helper must be present');
 try {
   const cases = ['', '_', 'normal_123', '123', 'type', 'fn', 'break', 'mod', 'as', 'gen',
@@ -59,13 +59,13 @@ fn main() {
         let units = field(&mut bytes).chunks_exact(2).map(|u| u16::from_le_bytes([u[0], u[1]])).collect::<Vec<_>>();
         let expected = std::str::from_utf8(field(&mut bytes)).unwrap();
         let input = purust_string_from_utf16(&units);
-        let actual = Purust_CodeGen_sanitizeIdentImpl(|_| panic!("native fallback must not run"), input);
+        let actual = Purust_CodeGen_TypeRepr_sanitizeIdentImpl(|_| panic!("native fallback must not run"), input);
         assert_eq!(actual, expected, "UTF-16 units: {units:?}");
         count += 1;
     }
     let input = String::from("an_ordinary_identifier_42");
     let pointer = input.as_ptr();
-    let output = Purust_CodeGen_sanitizeIdentImpl(|_| unreachable!(), input);
+    let output = Purust_CodeGen_TypeRepr_sanitizeIdentImpl(|_| unreachable!(), input);
     assert_eq!(pointer, output.as_ptr(), "ordinary identifiers reuse their buffer");
     println!("native sanitizeIdent: {count} PureScript differential cases passed");
 }

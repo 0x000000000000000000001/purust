@@ -4,13 +4,15 @@
 
 | Location | Responsibility |
 | --- | --- |
-| `src/Main.purs` | Coordinate frontend loading, metadata preparation, optimization and emission. |
+| `src/Main.purs`, `src/Main/Init.purs` | Coordinate CLI, `purust init`, frontend loading, metadata preparation, optimization, and emission. |
 | `src/Purust/CLI.purs` | Command-line option helpers and help text. |
-| `src/Purust/Frontend/` | Embedded mu frontend, Spago sources and host adapters. |
-| `src/Purust/ModuleMetadata.purs` | Global binding types, class fields and shared record shapes. |
-| `src/Purust/CodeGen.purs` | Translate optimized expressions, bindings and declarations to Rust. |
-| `src/Purust/CodeGen/` | Rust prelude and typed array traversal generation. |
-| `src/Purust/Workspace.purs` | Write the Cargo workspace, crate dependencies and executable entry point. |
+| `src/Purust/Frontend/` | Embedded `mu` frontend, Spago sources, `--watch`, and host adapters. |
+| `src/Purust/Ffi/` | Idiomatic Rust FFI lexer, parser, and typed bridge generator (`Purust.IdiomaticFfi`). |
+| `src/Purust/ModuleMetadata.purs` | Global binding types, class fields, and shared record shapes. |
+| `src/Purust/CodeGen.purs` | Thin top-level Rust codegen orchestrator (`<= 750` lines). |
+| `src/Purust/CodeGen/` | Acyclic IR analysis, specialized emitters (`Array`, `List`, `Map`, `Effect`, `Abs`, `App`, `Prim`), `Expr/*`, `Bindings`, and `Prelude/*`. |
+| `src/Purust/MapIntrinsics/` | Native AVL, linear, and flat `Data.Map`/`Data.Set` runtime emitters. |
+| `src/Purust/Workspace.purs` | Write the Cargo workspace, crate dependencies, and executable entry point. |
 | `src/Purust/*Fusion.purs`, `*Fields.purs`, `Record*.purs`, `Child*.purs` | Focused analyses, transformations and printers used by code generation. |
 | `runtime/perceus_ptr/` | Production Rust pointer runtime, including its unit tests. |
 | `src/Purust/Runtime.*`, `Microtasks.rs` | Embed and emit runtime sources, and run application microtasks. |
@@ -38,12 +40,18 @@ paths can be overridden with the environment variables in
 ```bash
 npm ci                    # Includes the JS build via prepare
 npm run build             # Rebuild after source changes
+npm run check             # Conventions, docs, links, and version sync
 npm test                  # Code generation and FFI checks
 npm run test:runtime      # Pointer runtime, local and threaded builds
 npm run test:tast         # Fresh TAST through generated Rust
 npm run build:native      # Rebuild the default native compiler
 npm run test:native       # Compare JS/native output, then run a native application
+npm run test:smoke        # Release smoke test (init, hello-world, hello-ffi)
+npm run test:bench-guard  # 3-layer altbak.pub compile-time & runtime guardrail
 ```
+
+See [Codebase conventions](conventions.md) for module layering and size rules,
+and [Release process](release.md) for release qualification.
 
 Use the custom TAST compiler fork for `test:tast` (`PURS=/path/to/purs`).
 The typed input preserves `ann.type`, `dataDecls`, `classDecls` and type

@@ -70,11 +70,12 @@ No. The native `purust` binary embeds `mu` (PureScript frontend),
 required to compile the emitted workspace into a standalone executable, and the
 resulting executable has zero runtime dependencies.
 
-**When should I pass `--threaded`?**
-Only when your program uses multi-threaded concurrency (such as Tokio-backed
-`Aff` or sharing values across OS threads). Single-threaded mode uses `Rc`
-(non-atomic reference counting), which avoids atomic refcount overhead for
-CPU-bound single-threaded workloads.
+**How does `purust` handle single-threaded vs. multi-threaded concurrency?**
+Automatically. Pure synchronous programs compile to non-atomic `Rc` reference
+counting (zero atomic refcount overhead for CPU-bound workloads). As soon as
+`Effect.Aff`, `Effect.AVar`, async Node I/O, or async/threaded Rust FFI
+(`pub async fn`, `CancelToken`, `tokio::`, `thread::spawn`, `rayon::`) is
+reachable from `--main`, `purust` automatically switches to `Arc` + Tokio.
 
 **Can I inspect or customize the generated Cargo workspace?**
 Yes. Run `purust --main Main` (without `-o` / `--build`) and inspect

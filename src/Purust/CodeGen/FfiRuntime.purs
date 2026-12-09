@@ -128,6 +128,7 @@ ffiRuntimeSource =
   "    pub fn as_utf8(&self) -> Option<std::borrow::Cow<'_, str>> {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::String(s) => Some(purust_string_to_utf8_cow(s)),\n" <>
+  "            Value::SharedString(s) => Some(purust_string_to_utf8_cow(s.as_str())),\n" <>
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>

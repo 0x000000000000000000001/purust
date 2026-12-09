@@ -1,1 +1,0 @@
-../tests/native/compiler/record-names.mjs

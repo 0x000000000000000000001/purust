@@ -115,16 +115,17 @@ try {
     console.log(`idiomatic sync (${mode}): passed + cargo test passed`);
   }
 
-  // 3. Test AsyncMain in threaded (Arc + Aff + Tokio) mode
+  // 3. Test AsyncMain WITHOUT --threaded (verifies automatic --threaded detection on Effect.Aff / async FFI!)
   const asyncOut = join(directory, 'async-threaded');
   mkdirSync(asyncOut, { recursive: true });
-  run(process.execPath, [
+  const asyncCompile = run(process.execPath, [
     '--stack-size=65536', bundle,
-    '--source', tast, '--out', asyncOut, '--main', 'AsyncMain', '--threaded',
+    '--source', tast, '--out', asyncOut, '--main', 'AsyncMain',
   ]);
+  assert.match(asyncCompile.stderr, /auto-enabled --threaded/, 'AsyncMain must auto-enable --threaded without explicit flag');
   const asyncRes = run('cargo', ['run', '--offline', '--quiet'], asyncOut);
   assert.equal(asyncRes.stdout, 'IDIOMATIC_ASYNC_OK\n', `async output mismatch:\n${asyncRes.stdout}`);
-  console.log('idiomatic async (threaded Aff + CancelToken + abort + microtask stream): passed');
+  console.log('idiomatic async (auto-detected threaded Aff + CancelToken + abort + microtask stream): passed');
 } finally {
   if (process.env.PURUST_IDIOMATIC_FFI_KEEP) console.log(`Retained: ${directory}`);
   else rmSync(directory, { recursive: true, force: true });

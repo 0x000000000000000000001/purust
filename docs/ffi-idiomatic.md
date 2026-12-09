@@ -78,11 +78,19 @@ pub async fn fetchName(id: &str) -> Result<String, String> {
 | `Maybe a` | `Option<T>` | `Option<T>` | Supports `Option<&str>`, `Option<&[T]>`, `Option<&T>` |
 | `Nullable a` | `Option<T>` | `Option<T>` | Bridges `Data.Nullable.Nullable` automatically |
 | `Either l r` | `Result<R, L>` | `Result<R, L>` | `Ok` ↔ `Right`, `Err` ↔ `Left` |
+| `Tuple a b` | `(A, B)` | `(A, B)` | Bridges `Data.Tuple.Tuple` automatically (supports borrowed elements such as `(&str, i32)`) |
 | `Array a` | `Vec<T>`, `&[T]` | `Vec<T>` | Fast `IntArray` path for `Vec<i64>` / `&[i64]` |
 | Closed `{ ... }` record | `MyStruct`, `&MyStruct` | `MyStruct` | Local `pub struct`; matches exact `camelCase` or unambiguous `snake_case` fields, including nested structs |
 | `foreign import data H` | `&H`, `Arc<H>`, `Rc<H>`, `H` | `H`, `Arc<H>`, `Rc<H>` | Works for monomorphic, parameterized (`Handle s t`), and type-synonym handles |
 | `a -> Effect b`, `EffectFnN`, `a -> b` | `impl Fn(...) -> ...` | — | Automatically converts UTF-8 args and runs returned `Effect` thunks |
-| Polymorphic / `Foreign` | `purust_core::Value`, `&Value` | `purust_core::Value` | Direct access to runtime `Value` |
+| Polymorphic `forall a. ...` | Generic `<T>` / `<T: Clone>`, `purust_core::Value`, `&Value` | `T`, `purust_core::Value` | Generic Rust type parameters (e.g. `pub fn firstOr<T: Clone>(fallback: T, xs: &[T]) -> T`, `swapPair<A, B>`) automatically instantiate to `purust_core::Value` |
+
+## Compile-time diagnostics
+
+When an idiomatic Rust function's parameter count disagrees with its PureScript
+`foreign import` declaration (excluding an optional leading `CancelToken` on
+`EffectFnAff`), `purust` emits an explicit Rust `compile_error!` naming both
+sides (`Mod.ident` and `pub fn ...`) so mismatches fail cleanly at compile time.
 
 ## Reserved Rust keywords
 
@@ -100,6 +108,9 @@ PureScript identifiers that collide with Rust keywords can be exported in three 
    ```
 3. **Export attribute** (stripped before compilation):
    ```rust
+   #[purust(name = "crate")]
+   pub fn ps_crate(n: i32) -> i32 { n + 100 }
+
    #[purust_export("super")]
    pub fn ps_super(s: &str) -> String { s.to_owned() }
    ```

@@ -47,16 +47,15 @@ purust --main Main -o hello
 Output:
 
 ```text
-Hello from purust!
-fib(35) = 9227465
+Hello from purust, PureScript! fib(10) = 55
 ```
 
 Inspect what `purust init` created:
 
 - `spago.yaml`: minimal workspace manifest so `purust` auto-discovers `src/**/*.purs`.
 - `src/Main.purs`: a PureScript ADT (`data Greeting = Hello String`), a tail-recursive `fib` loop compiled to unboxed `i64` Rust, and three `foreign import` bindings (`addInt`, `subInt`, `printReport`).
-- `src/Main.rs`: Rust FFI implementations (`Main_addInt`, `Main_subInt`, `Main_printReport`) compiled directly into the generated `Purs_Main` crate.
-- `.gitignore`: ignores `output/`, `.spago/`, `target/`, and local build artifacts.
+- `src/Main.rs`: idiomatic Rust FFI functions (`pub fn addInt`, `pub fn subInt`, `pub fn printReport`) bridged automatically into the generated `Purs_Main` crate.
+- `.gitignore`: ignores `output/`, `.spago/`, and the compiled executable.
 
 ### Fast development loop
 
@@ -80,12 +79,8 @@ purust --main Main
 cargo run --release --manifest-path output/purust_output/Cargo.toml
 ```
 
-Add `--threaded` when your application uses multi-threaded `Arc` ownership and
-Tokio `Aff`:
-
-```bash
-purust --main Main --threaded -o hello
-```
+Projects that use `Effect.Aff` or `pub async fn` Rust FFI automatically switch
+to multi-threaded `Arc` ownership and Tokio with no extra flags.
 
 ## 3. Add PureScript libraries
 
@@ -154,7 +149,7 @@ purust --sources "src/**/*.purs" --main Main -o hello && ./hello
 
 ## Next steps
 
-- Write Rust FFI functions and add external Cargo crates: [Rust FFI guide](ffi.md)
+- Write idiomatic Rust FFI functions and add external Cargo crates: [Idiomatic Rust FFI](ffi-idiomatic.md) · [Low-level FFI & Cargo](ffi.md)
 - Migrate an existing PureScript JS project: [Migration guide](migration.md#from-a-javascript-project)
 - Browse runnable examples: [Hello World](../examples/hello-world/README.md) · [Hello FFI](../examples/hello-ffi/README.md) · [FFI session](../examples/ffi-session/README.md)
 - Look up every flag and environment variable: [CLI reference](cli.md)

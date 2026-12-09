@@ -7,12 +7,22 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HTDOCS="$(cd "$ROOT/../.." && pwd)"
 GOPURS_BIN="${GOPURS_BIN:-$HTDOCS/gopurs/gopurs/bin/gopurs}"
-PBO_DIR="${PURUST_PBO_DIR:-$HTDOCS/purescript-backend-optimizer}"
-MU_DIR="${PURUST_MU_DIR:-$HTDOCS/mu}"
+if [[ -z "${PURUST_PBO_DIR:-}" && -d "$HTDOCS/purescript-backend-optimizer-purust" ]]; then
+  PBO_DIR="$HTDOCS/purescript-backend-optimizer-purust"
+else
+  PBO_DIR="${PURUST_PBO_DIR:-$HTDOCS/purescript-backend-optimizer}"
+fi
+if [[ -z "${PURUST_MU_DIR:-}" && -d "$HTDOCS/mu-purust" ]]; then
+  MU_DIR="$HTDOCS/mu-purust"
+else
+  MU_DIR="${PURUST_MU_DIR:-$HTDOCS/mu}"
+fi
 LIB_ROOT="${GOPURS_LIBRARY_ROOT:-$HTDOCS/gopurs}"
 SPAGO_CACHE="${PURUST_SPAGO_CACHE:-$ROOT/.spago}"
 WORK="${PURUST_NATIVE_WORK:-/tmp/purust-native-build}"
 OUT_BIN="${PURUST_NATIVE_OUTPUT:-$ROOT/bin/purust-native}"
+GOPROXY_VAL="${PURUST_GOPROXY:-off}"
+TARGET=""
 PROFILE_FLAG=""
 KEEP_WORKSPACE=0
 
@@ -20,8 +30,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --dev) PROFILE_FLAG="--dev"; shift ;;
     --keep-workspace) KEEP_WORKSPACE=1; shift ;;
+    --output) OUT_BIN="$2"; shift 2 ;;
+    --target) TARGET="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: build-native.sh [--dev] [--keep-workspace]"
+      echo "Usage: build-native.sh [--dev] [--keep-workspace] [--target <os-arch>] [--output <path>]"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -109,14 +121,21 @@ if [[ "$cf_count" -ne 0 ]]; then
 fi
 
 mkdir -p "$(dirname "$OUT_BIN")"
-tmp_bin="$(mktemp "$(dirname "$OUT_BIN")/.purust-native.XXXXXX")"
+OUT_BIN_ABS="$(cd "$(dirname "$OUT_BIN")" && pwd)/$(basename "$OUT_BIN")"
+tmp_bin="$(mktemp "$(dirname "$OUT_BIN_ABS")/.purust-native.XXXXXX")"
+GO_ENV=(GOWORK=off "GOPROXY=$GOPROXY_VAL" GOTOOLCHAIN=local)
+if [[ -n "$TARGET" ]]; then
+  GOOS_VAL="${TARGET%%-*}"
+  GOARCH_VAL="${TARGET#*-}"
+  GO_ENV+=("GOOS=$GOOS_VAL" "GOARCH=$GOARCH_VAL")
+fi
 (
   cd "$WORK/output"
-  GOWORK=off GOPROXY=off GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o "$tmp_bin" ./main
+  env "${GO_ENV[@]}" go build -trimpath -ldflags="-s -w" -o "$tmp_bin" ./main
 )
 chmod 0755 "$tmp_bin"
-mv -f "$tmp_bin" "$OUT_BIN"
-echo "=== Built $OUT_BIN ($(du -h "$OUT_BIN" | awk '{print $1}')) ==="
+mv -f "$tmp_bin" "$OUT_BIN_ABS"
+echo "=== Built $OUT_BIN_ABS ($(du -h "$OUT_BIN_ABS" | awk '{print $1}')) ==="
 
 if [[ "$KEEP_WORKSPACE" != "1" ]]; then
   rm -rf "$WORK"

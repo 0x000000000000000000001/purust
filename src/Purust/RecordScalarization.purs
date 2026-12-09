@@ -22,9 +22,9 @@ import Purust.RecordScalarCalls as Calls
 type Groups = Array (BackendBindingGroup Ident NeutralExpr)
 type Ref = Tuple (Maybe Ident) Level
 type Path = Array String
-type Scalar = { expr :: NeutralExpr, ty :: ExprType }
-type RecordState = { values :: Map.Map Path NeutralExpr, written :: Set.Set Path }
-type Tail = { expr :: NeutralExpr, written :: Set.Set Path, recursive :: Boolean, base :: Boolean }
+type Scalar = { expr :: NeutralExpr, ty :: ExprType, read :: Set.Set Path }
+type RecordState = { values :: Map.Map Path NeutralExpr, written :: Set.Set Path, read :: Set.Set Path }
+type Tail = { expr :: NeutralExpr, written :: Set.Set Path, read :: Set.Set Path, recursive :: Boolean, base :: Boolean }
 type Environment =
   { moduleName :: ModuleName
   , original :: Ident
@@ -152,7 +152,7 @@ leafPaths depth path ty
         guard (Array.length (Array.nub (map fst fields)) == Array.length fields)
         children <- traverse (\(Tuple label child) -> leafPaths (depth + 1) (Array.snoc path label) child) fields
         let leaves = Array.concat children
-        guard (Array.length leaves <= 16)
+        guard (Array.length leaves <= 32)
         pure leaves
       _ -> Nothing
 
@@ -198,20 +198,25 @@ recognize summaries moduleName original worker expr = do
           , recordRef, recordType: signature.result, scalarLocals, fields, changed, written: Set.empty, summaries }
   proof <- tailTerm env lambda.body
   guard (proof.recursive && proof.base && not (Set.isEmpty proof.written))
-  body <- tailTerm (env { written = proof.written }) lambda.body
-  workerParams <- NEA.fromArray (lambda.args <> map _.ref fields <> [ changed ])
-  initial <- traverse (\field -> projection recordRef signature.result field.path) fields
-  wrapperBody <- call moduleName worker workerType signature.result
-    (Array.zipWith local signature.args lambda.args <> map (local Int <<< _.ref) fields <> [ boolean false ])
+  let
+    usedPaths = Set.union proof.read proof.written
+    usedFields = Array.filter (\f -> Set.member f.path usedPaths) fields
+    usedWorkerType = Func (signature.args <> map (const Int) usedFields <> [ Boolean ]) signature.result
+    prunedEnv = env { fields = usedFields, workerType = usedWorkerType, written = proof.written }
+  body <- tailTerm prunedEnv lambda.body
+  workerParams <- NEA.fromArray (lambda.args <> map _.ref usedFields <> [ changed ])
+  initial <- traverse (\field -> projection recordRef signature.result field.path) usedFields
+  wrapperBody <- call moduleName worker usedWorkerType signature.result
+    (Array.zipWith local signature.args lambda.args <> map (local Int <<< _.ref) usedFields <> [ boolean false ])
   -- Read fields before moving the anchor. Passing projections as later call
   -- arguments would keep the wrapper's record alive and force a clone for the
   -- worker's earlier anchor argument, defeating unique-input reconstruction.
   let initialized = Array.foldr (\(Tuple field value) continuation ->
         case field.ref of
           Tuple name level -> typed signature.result (NeutralExpr (Let name level value continuation)))
-        wrapperBody (Array.zip fields initial)
+        wrapperBody (Array.zip usedFields initial)
   pure
-    { worker: typed workerType (NeutralExpr (Abs workerParams body.expr))
+    { worker: typed usedWorkerType (NeutralExpr (Abs workerParams body.expr))
     , wrapper: typed originalType (NeutralExpr (Abs parameters initialized))
     }
 
@@ -249,15 +254,15 @@ scalarTerm env expr = case expr of
     guard (result.ty == ty)
     pure result
   NeutralExpr (Syn.TypeApp inner _) -> scalarTerm env inner
-  NeutralExpr (Lit value@(LitInt _)) -> Just { expr: typed Int (NeutralExpr (Lit value)), ty: Int }
-  NeutralExpr (Lit value@(LitBoolean _)) -> Just { expr: typed Boolean (NeutralExpr (Lit value)), ty: Boolean }
+  NeutralExpr (Lit value@(LitInt _)) -> Just { expr: typed Int (NeutralExpr (Lit value)), ty: Int, read: Set.empty }
+  NeutralExpr (Lit value@(LitBoolean _)) -> Just { expr: typed Boolean (NeutralExpr (Lit value)), ty: Boolean, read: Set.empty }
   NeutralExpr (Local ident level) -> do
     ty <- Map.lookup level env.scalarLocals
-    pure { expr: local ty (Tuple ident level), ty }
+    pure { expr: local ty (Tuple ident level), ty, read: Set.empty }
   NeutralExpr (Accessor _ _) -> do
     path <- projectedPath env.recordRef env.recordType expr
     field <- Array.find (\field -> field.path == path) env.fields
-    pure { expr: local Int field.ref, ty: Int }
+    pure { expr: local Int field.ref, ty: Int, read: Set.singleton field.path }
   NeutralExpr (PrimOp (Op1 op value)) -> do
     input <- scalarTerm env value
     ty <- case op of
@@ -265,7 +270,7 @@ scalarTerm env expr = case expr of
       OpIntBitNot | input.ty == Int -> Just Int
       OpBooleanNot | input.ty == Boolean -> Just Boolean
       _ -> Nothing
-    pure { expr: typed ty (NeutralExpr (PrimOp (Op1 op input.expr))), ty }
+    pure { expr: typed ty (NeutralExpr (PrimOp (Op1 op input.expr))), ty, read: input.read }
   NeutralExpr (PrimOp (Op2 op left right)) -> do
     lhs <- scalarTerm env left
     rhs <- scalarTerm env right
@@ -283,7 +288,7 @@ scalarTerm env expr = case expr of
       OpBooleanOr | lhs.ty == Boolean -> Just Boolean
       OpBooleanOrd _ | lhs.ty == Boolean -> Just Boolean
       _ -> Nothing
-    pure { expr: typed ty (NeutralExpr (PrimOp (Op2 op lhs.expr rhs.expr))), ty }
+    pure { expr: typed ty (NeutralExpr (PrimOp (Op2 op lhs.expr rhs.expr))), ty, read: Set.union lhs.read rhs.read }
   NeutralExpr (Branch branches fallback) -> do
     other <- scalarTerm env fallback
     arms <- traverse (\(Pair condition body) -> do
@@ -291,8 +296,8 @@ scalarTerm env expr = case expr of
       guard (test.ty == Boolean)
       result <- scalarTerm env body
       guard (result.ty == other.ty)
-      pure (Pair test.expr result.expr)) branches
-    pure { expr: typed other.ty (NeutralExpr (Branch arms other.expr)), ty: other.ty }
+      pure { pair: Pair test.expr result.expr, read: Set.union test.read result.read }) branches
+    pure { expr: typed other.ty (NeutralExpr (Branch (map _.pair arms) other.expr)), ty: other.ty, read: Set.union other.read (foldMap _.read arms) }
   _ -> Nothing
 
 currentValues :: Environment -> Path -> Map.Map Path NeutralExpr
@@ -324,18 +329,25 @@ recordState env path ty expr = case expr of
         -- ordered argument lets, admit only already evaluated scalar values.
         -- A typed record projection becomes such a worker-local scalar too.
         case strip scalar.expr of
-          Local _ _ -> pure (Just scalar.expr)
-          Lit (LitInt _) -> pure (Just scalar.expr)
+          Local _ _ -> pure (Just scalar)
+          Lit (LitInt _) -> pure (Just scalar)
           _ -> Nothing) (Array.mapWithIndex Tuple applied.args)
     let values = currentValues env path
-        resolve (Parameter index) = Array.index args index >>= identity
+        resolve (Parameter index) = Array.index args index >>= identity <#> _.expr
         resolve (RecordField relative) = Map.lookup (path <> relative) values
+        argReads = foldMap (\mb -> case mb of
+          Just s -> s.read
+          Nothing -> Set.empty) args
+        depReads = foldMap (\field -> foldMap (\dep -> case dep of
+          RecordField relative -> Set.singleton (path <> relative)
+          Parameter _ -> Set.empty) field.dependencies) applied.summary.fields
     replacements <- traverse (\field -> do
       value <- Calls.applyFieldWorker field resolve
       pure (Tuple (path <> field.path) value)) applied.summary.fields
     pure
       { values: Map.union (Map.fromFoldable replacements) values
       , written: Set.fromFoldable (map fst replacements)
+      , read: Set.union argReads depReads
       }
   NeutralExpr (Update base props) -> do
     guard (projectedPath env.recordRef env.recordType base == Just path)
@@ -350,15 +362,16 @@ recordState env path ty expr = case expr of
         Int -> do
           scalar <- scalarTerm env value
           guard (scalar.ty == Int)
-          pure { values: Map.singleton childPath scalar.expr, written: Set.singleton childPath }
+          pure { values: Map.singleton childPath scalar.expr, written: Set.singleton childPath, read: scalar.read }
         _ -> recordState env childPath childType value) props
     pure
       { values: foldl (\values replacement -> Map.union replacement.values values) (currentValues env path) replacements
       , written: foldMap _.written replacements
+      , read: foldMap _.read replacements
       }
   _ -> do
     guard (projectedPath env.recordRef env.recordType expr == Just path)
-    pure { values: currentValues env path, written: Set.empty }
+    pure { values: currentValues env path, written: Set.empty, read: Set.empty }
 
 reconstruct :: Environment -> Path -> ExprType -> Maybe NeutralExpr
 reconstruct env path ty = do
@@ -388,24 +401,26 @@ tailTerm env expr = case expr of
     rebuilt <- reconstruct env [] env.recordType
     arms <- NEA.fromArray [ Pair (local Boolean env.changed) rebuilt ]
     pure { expr: typed env.recordType (NeutralExpr (Branch arms (local env.recordType env.recordRef)))
-         , written: Set.empty, recursive: false, base: true }
+         , written: Set.empty, read: Set.empty, recursive: false, base: true }
   NeutralExpr (Let ident level value body) -> do
     scalar <- scalarTerm env value
     -- Levels are lexical identities; accepting a shadow of a worker parameter
     -- would conflate its field provenance with the original record.
     guard (level /= snd env.recordRef && not (Map.member level env.scalarLocals))
     result <- tailTerm (env { scalarLocals = Map.insert level scalar.ty env.scalarLocals }) body
-    pure (result { expr = typed env.recordType (NeutralExpr (Let ident level scalar.expr result.expr)) })
+    pure (result { expr = typed env.recordType (NeutralExpr (Let ident level scalar.expr result.expr))
+                 , read = Set.union scalar.read result.read })
   NeutralExpr (Branch branches fallback) -> do
     other <- tailTerm env fallback
     arms <- traverse (\(Pair condition body) -> do
       test <- scalarTerm env condition
       guard (test.ty == Boolean)
       result <- tailTerm env body
-      pure { condition: test.expr, result }) branches
+      pure { condition: test.expr, condRead: test.read, result }) branches
     pure
       { expr: typed env.recordType (NeutralExpr (Branch (map (\arm -> Pair arm.condition arm.result.expr) arms) other.expr))
       , written: other.written <> foldMap (_.written <<< _.result) arms
+      , read: other.read <> foldMap (\arm -> Set.union arm.condRead arm.result.read) arms
       , recursive: other.recursive || Array.any (_.recursive <<< _.result) (NEA.toArray arms)
       , base: other.base || Array.any (_.base <<< _.result) (NEA.toArray arms)
       }
@@ -419,13 +434,13 @@ tailTerm env expr = case expr of
     recordArg <- Array.index applied.args env.recordIndex
     state <- recordState env [] env.recordType recordArg
     args <- traverse (\(Tuple i arg) -> if i == env.recordIndex
-      then pure (local env.recordType env.recordRef)
+      then pure { expr: local env.recordType env.recordRef, read: Set.empty }
       else do
         scalar <- scalarTerm env arg
         guard (Array.index env.argTypes i == Just scalar.ty)
-        pure scalar.expr) (Array.mapWithIndex Tuple applied.args)
+        pure { expr: scalar.expr, read: scalar.read }) (Array.mapWithIndex Tuple applied.args)
     values <- traverse (\field -> Map.lookup field.path state.values) env.fields
     let changed = if Set.isEmpty state.written then local Boolean env.changed else boolean true
-    result <- call env.moduleName env.worker env.workerType env.recordType (args <> values <> [ changed ])
-    pure { expr: result, written: state.written, recursive: true, base: false }
+    result <- call env.moduleName env.worker env.workerType env.recordType (map _.expr args <> values <> [ changed ])
+    pure { expr: result, written: state.written, read: Set.union state.read (foldMap _.read args), recursive: true, base: false }
   _ -> Nothing

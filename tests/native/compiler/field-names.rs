@@ -2,9 +2,9 @@
 // Differential test for the native field-name transforms.
 //
 // Public generated symbols under test (threaded build):
-//   Purust_CodeGen_fieldBaseReference        (Map) -> String -> String  pure PS oracle
-//   Purust_CodeGen_fieldBase                 (Map) -> String -> String  production wrapper
-//   Purust_CodeGen_fieldBaseImpl             Func2<Map, String, String> -> Map -> String -> String
+//   Purust_CodeGen_TypeRepr_fieldBaseReference        (Map) -> String -> String  pure PS oracle
+//   Purust_CodeGen_TypeRepr_fieldBase                 (Map) -> String -> String  production wrapper
+//   Purust_CodeGen_TypeRepr_fieldBaseImpl             Func2<Map, String, String> -> Map -> String -> String
 // and the recordFieldIdent triple.
 //
 // Any delegation of the generated `...Impl` fast path on a well-formed
@@ -14,10 +14,10 @@ use purust_core::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc as Rc;
 use Purs_Data_Map_Internal::Map;
-use Purs_Purust_CodeGen::{
-    Purust_CodeGen_fieldBase, Purust_CodeGen_fieldBaseImpl, Purust_CodeGen_fieldBaseReference,
-    Purust_CodeGen_recordFieldIdent, Purust_CodeGen_recordFieldIdentImpl,
-    Purust_CodeGen_recordFieldIdentReference,
+use Purs_Purust_CodeGen_TypeRepr_TypeRepr::{
+    Purust_CodeGen_TypeRepr_fieldBase, Purust_CodeGen_TypeRepr_fieldBaseImpl, Purust_CodeGen_TypeRepr_fieldBaseReference,
+    Purust_CodeGen_TypeRepr_recordFieldIdent, Purust_CodeGen_TypeRepr_recordFieldIdentImpl,
+    Purust_CodeGen_TypeRepr_recordFieldIdentReference,
 };
 
 // CodeGen.purs `rawFieldKeywords` (35 entries).
@@ -59,15 +59,15 @@ fn map_from(entries: &[(&str, &str)]) -> Rc<Map> {
 }
 
 fn base_reference(renames: &Rc<Map>, name: &str) -> String {
-    Purust_CodeGen_fieldBaseReference(renames.clone(), field(name))
+    Purust_CodeGen_TypeRepr_fieldBaseReference(renames.clone(), field(name))
 }
 
 fn base_wrapper(renames: &Rc<Map>, name: &str) -> String {
-    Purust_CodeGen_fieldBase(renames.clone(), field(name))
+    Purust_CodeGen_TypeRepr_fieldBase(renames.clone(), field(name))
 }
 
 fn base_native(renames: &Rc<Map>, name: &str) -> String {
-    Purust_CodeGen_fieldBaseImpl(
+    Purust_CodeGen_TypeRepr_fieldBaseImpl(
         Func2::Static(|_: Rc<Map>, name: String| -> String {
             panic!("fieldBase delegated to fallback for {name:?}")
         }),
@@ -77,15 +77,15 @@ fn base_native(renames: &Rc<Map>, name: &str) -> String {
 }
 
 fn ident_reference(renames: &Rc<Map>, name: &str) -> String {
-    Purust_CodeGen_recordFieldIdentReference(renames.clone(), field(name))
+    Purust_CodeGen_TypeRepr_recordFieldIdentReference(renames.clone(), field(name))
 }
 
 fn ident_wrapper(renames: &Rc<Map>, name: &str) -> String {
-    Purust_CodeGen_recordFieldIdent(renames.clone(), field(name))
+    Purust_CodeGen_TypeRepr_recordFieldIdent(renames.clone(), field(name))
 }
 
 fn ident_native(renames: &Rc<Map>, name: &str) -> String {
-    Purust_CodeGen_recordFieldIdentImpl(
+    Purust_CodeGen_TypeRepr_recordFieldIdentImpl(
         Func2::Static(|_: Rc<Map>, name: String| -> String {
             panic!("recordFieldIdent delegated to fallback for {name:?}")
         }),
@@ -200,12 +200,12 @@ fn fallback_probe(cases: &[String], renames: &Rc<Map>) -> usize {
     }));
     for name in cases {
         let expected = base_reference(renames, name);
-        let actual = Purust_CodeGen_fieldBaseImpl(base_fallback.clone(), renames.clone(), field(name));
+        let actual = Purust_CodeGen_TypeRepr_fieldBaseImpl(base_fallback.clone(), renames.clone(), field(name));
         if actual != expected {
             assert_eq!(actual, format!("__fallback__{}", field(name)), "fieldBase fallback arguments changed");
         }
         let expected = ident_reference(renames, name);
-        let actual = Purust_CodeGen_recordFieldIdentImpl(ident_fallback.clone(), renames.clone(), field(name));
+        let actual = Purust_CodeGen_TypeRepr_recordFieldIdentImpl(ident_fallback.clone(), renames.clone(), field(name));
         if actual != expected {
             assert_eq!(actual, format!("__fallback__{}", field(name)), "recordFieldIdent fallback arguments changed");
         }

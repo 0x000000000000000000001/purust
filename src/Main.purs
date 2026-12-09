@@ -6,6 +6,7 @@ import Data.Array as Array
 import Data.Char (toCharCode)
 import Data.Either (Either(..))
 import Data.Foldable (foldl)
+import Data.Int as Int
 import Data.List as List
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
@@ -26,15 +27,17 @@ import Node.Encoding (Encoding(..))
 import Node.FS.Sync as FS
 import Node.Process as Process
 import PureScript.Backend.Optimizer.App (coreFnModulesFromOutput, loadDirectives)
-import PureScript.Backend.Optimizer.CoreFn (Module(..), ModuleName(..), Ident(..), Qualified(..), ExprType, Ann)
+import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType, Ident(..), Module(..), ModuleName(..), Qualified(..), importName)
 import PureScript.Backend.Optimizer.FfiSupport (findFfiFile)
 import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), InlineDirective(..), insertDirective)
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.ASTCollector as Purust.ASTCollector
+import Purust.AdtMonomorph (monomorphizeAdts)
 import Purust.Build (buildModulesInScope, buildConcurrency)
 import Purust.CLI (collectOptionValues, firstOptionValue, firstOptionValueOf, usageText)
 import Purust.ClassFields (superclassFields)
-import Purust.CodeGen (codegenModuleWithOptions, computeModuleStrBorrowFns, fieldRenames, sanitizeIdent, extractAllArgTypes, extractFinalRetType, codegenExprTypeWithValueEnums)
+import Purust.CodeGen (codegenModuleWithLayouts, computeModuleStrBorrowFns, fieldRenames, recordStructName, sanitizeIdent, extractAllArgTypes, extractFinalRetType, codegenExprTypeWithValueEnums)
+import Purust.RecordLayouts (computeTypedRecordLayouts)
 import Purust.DataLayout (opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, foreignHandleKey, valueEnumsForModules)
 import Purust.DecoderSchemas (decoderSchemaDirectives)
 import Purust.Emission (withEmitter)
@@ -49,9 +52,10 @@ import Purust.Metrics as Metrics
 import Purust.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns, chooseRecordShapes)
 import Purust.ModuleValues (eligibleValues)
 import Purust.Monomorphization (buildGlobalTypes, monomorphizeLocalConstrained, monomorphizeModules)
-import Purust.Threading (rustModules)
+import Purust.Threading (detectThreadedReason, rustModules)
 import Purust.Version (purustVersion)
 import Purust.Workspace (GeneratedModule, emitWorkspace)
+import Main.Init (runInit)
 
 foreign import cliArgs :: Effect (Array String)
 foreign import exitFailure :: Effect Unit
@@ -65,7 +69,7 @@ main = do
     MuHost.printLine ("purust " <> purustVersion)
   else case Array.uncons args of
     Just { head: "init", tail } ->
-      runInit tail
+      runInit exitFailure tail
     _ ->
       runAff_ onComplete $ runCli args
   where
@@ -81,6 +85,11 @@ runCli args = do
   let releaseFlag = Array.elem "--release" args
   when (devFlag && releaseFlag) $
     throwError (Exception.error "--dev and --release cannot be used together")
+
+  let threadedFlag = Array.elem "--threaded" args
+  let singleThreadedFlag = Array.elem "--single-threaded" args
+  when (threadedFlag && singleThreadedFlag) $
+    throwError (Exception.error "--threaded and --single-threaded cannot be used together")
 
   let quietFlag = Array.elem "--quiet" args || Array.elem "-q" args
   let verboseFlag = Array.elem "--verbose" args
@@ -126,9 +135,13 @@ runCli args = do
 
 runMain :: Array String -> Boolean -> Boolean -> Int -> Aff Unit
 runMain args devMode quiet rewriteLimit = do
-  let threaded = Array.elem "--threaded" args
+  let threadedFlag = Array.elem "--threaded" args
+  let singleThreadedFlag = Array.elem "--single-threaded" args
   let monomorphize = not devMode && Array.elem "--monomorphize" args
   let tracePhases = Array.elem "--trace-phases" args
+  let profileBuild = Array.elem "--profile-build" args
+  tRunStart <- liftEffect Metrics.now
+  modTimingsRef <- liftEffect $ Ref.new ([] :: Array { name :: String, ms :: Int })
   let jsonSchemas = not (Array.elem "--no-json-schemas" args)
   let ffiDir = case firstOptionValueOf [ "--ffi-dir", "--ffi" ] args of
         Just d -> Just d
@@ -173,6 +186,7 @@ runMain args devMode quiet rewriteLimit = do
         hasCorefn <- MuHost.hasCorefnOutput sourceDir
         pure (not hasCorefn)
 
+  tFeStart <- liftEffect Metrics.now
   loadedModules <-
     if useMu then Metrics.measureVerbose "mu frontend" \_ -> do
       let spagoMode = explicitSpago || Array.null sources
@@ -199,12 +213,16 @@ runMain args devMode quiet rewriteLimit = do
         throwError (Exception.error
           ("no spago.yaml, --sources, or prebuilt '" <> sourceDir <> "/' directory found. Run 'purust init' to create a starter project or 'purust --help' for usage."))
       Metrics.measureVerbose "load TAST + sort" \_ -> coreFnModulesFromOutput sourceDir
+  tFeEnd <- liftEffect Metrics.now
 
-  let finalModules = if monomorphize
+  let monoModules = if monomorphize
         then monomorphizeModules (buildGlobalTypes (Array.fromFoldable loadedModules)) loadedModules
         else if not devMode
           then monomorphizeLocalConstrained (buildGlobalTypes (Array.fromFoldable loadedModules)) loadedModules
           else loadedModules
+  let finalModules = if not devMode
+        then monomorphizeAdts (buildGlobalTypes (Array.fromFoldable monoModules)) monoModules
+        else monoModules
 
   -- Field spellings are resolved once for the whole compilation: record rows
   -- and class dictionaries must agree everywhere, including purust_core.
@@ -252,6 +270,15 @@ runMain args devMode quiet rewriteLimit = do
         pure $ Tuple dotted { source, ffiPath: ffiPathMb, ffiContent }
     inputs <- liftEffect $ traverse readModuleInputs (List.toUnfoldable finalModules :: Array (Module Ann))
     let moduleInputs = Map.fromFoldable inputs
+    let allFfiContent = String.joinWith "\n" (map (\(Tuple _ inp) -> inp.ffiContent) inputs)
+    let classStructs = Set.fromFoldable (map (\occ -> recordStructName fieldRenameMap (String.split (Pattern ",") occ.shape)) classShapeOccurrences)
+    let renamedStructs = Set.fromFoldable $ Array.mapMaybe (\shape ->
+          let labels = String.split (Pattern ",") shape
+          in if Array.any (\l -> fromMaybe l (Map.lookup l fieldRenameMap) /= l) labels
+             then Just (recordStructName fieldRenameMap labels)
+             else Nothing
+        ) (Array.fromFoldable knownRecordShapes)
+    let typedRecordLayouts = computeTypedRecordLayouts (recordStructName fieldRenameMap) (Set.union classStructs renamedStructs) allFfiContent (List.toUnfoldable finalModules)
     let opaqueForeignTypes = Set.fromFoldable $ Array.concatMap
           (\(Tuple dotted input) ->
             let modName = String.replaceAll (Pattern ".") (Replacement "_") dotted
@@ -333,21 +360,43 @@ runMain args devMode quiet rewriteLimit = do
     modulesRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String GeneratedModule)
     extraShapesRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String (Array Purust.ASTCollector.ShapeOccurrence))
     strBorrowFnsRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String (Set.Set Int))
-    pure { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, moduleInputs }
+    pure { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, moduleInputs, typedRecordLayouts }
 
-  let { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, moduleInputs } = prepared
+  let { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, moduleInputs, typedRecordLayouts } = prepared
+  let
+    autoThreadedReason =
+      if threadedFlag || singleThreadedFlag then Nothing
+      else detectThreadedReason mainModule $ map (\(Module m) ->
+        let
+          dotted = unwrap m.name
+          ffiContent = fromMaybe "" (map _.ffiContent (Map.lookup dotted moduleInputs))
+        in
+          { name: dotted
+          , imports: map (unwrap <<< importName) m.imports
+          , ffiContent
+          }) (List.toUnfoldable finalModules :: Array (Module Ann))
+    threaded = threadedFlag || (not singleThreadedFlag && isJust autoThreadedReason)
+  case autoThreadedReason of
+    Just reason -> liftEffect $ logProgress ("[purust] auto-enabled --threaded (" <> reason <> " detected)")
+    Nothing -> pure unit
+  tPrepEnd <- liftEffect Metrics.now
 
   Metrics.measureVerbose "optimize + generate" \_ -> do
     let
       generate { coreFnMod: Module coreFnMod, backendMod, externalStrBorrowFns } = do
+        tModStart <- if profileBuild then liftEffect Metrics.now else pure 0.0
         let modNameStr = unwrap backendMod.name
         input <- case Map.lookup (unwrap coreFnMod.name) moduleInputs of
           Just value -> pure value
           Nothing -> liftEffect $ Exception.throw ("Missing prepared module inputs: " <> unwrap coreFnMod.name)
         when tracePhases $ liftEffect $ logProgress ("[purust] codegen " <> modNameStr)
-        let rsFile = codegenModuleWithOptions { threaded, moduleValues: eligibleValues (Module coreFnMod), moduleExports: Set.fromFoldable coreFnMod.exports, fieldRenames: fieldRenameMap, knownRecordShapes, jsonSchemas, jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args), uncurriedFns: globalUncurriedFns, externalStrBorrowFns } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
+        let rsFile = codegenModuleWithLayouts typedRecordLayouts { threaded, moduleValues: eligibleValues (Module coreFnMod), moduleExports: Set.fromFoldable coreFnMod.exports, fieldRenames: fieldRenameMap, knownRecordShapes, jsonSchemas, jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args), uncurriedFns: globalUncurriedFns, externalStrBorrowFns } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
 
         liftEffect do
+          when profileBuild do
+            tModEnd <- Metrics.now
+            let elapsed = Int.round (tModEnd - tModStart)
+            Ref.modify_ (\xs -> Array.snoc xs { name: modNameStr, ms: elapsed }) modTimingsRef
           when tracePhases $ logProgress ("[purust] generated " <> modNameStr)
           let foreignArr = coreFnMod.foreign
           let modName = String.replaceAll (Pattern ".") (Replacement "_") (unwrap coreFnMod.name)
@@ -583,6 +632,7 @@ runMain args devMode quiet rewriteLimit = do
         }
         finalModules
 
+  tOptEnd <- liftEffect Metrics.now
   Metrics.measureVerbose "finalize + emit" \_ -> liftEffect do
     allModules <- Ref.read modulesRef
     extraShapesMap <- Ref.read extraShapesRef
@@ -599,11 +649,34 @@ runMain args devMode quiet rewriteLimit = do
       , threaded
       , mainModule
       , fieldRenameMap
+      , typedRecordLayouts
       , allShapes: finalShapes
       , globalArities
       , finalModules
       , allModules
       }
+  tWsEnd <- liftEffect Metrics.now
+
+  when profileBuild $ liftEffect do
+    modCount <- map Map.size (Ref.read modulesRef)
+    timings <- Ref.read modTimingsRef
+    let
+      topSlow = Array.take 10 (Array.sortBy (\a b -> compare b.ms a.ms) timings)
+      slowJson = "[" <> String.joinWith "," (map (\r -> "{\"name\":" <> show r.name <> ",\"ms\":" <> show r.ms <> "}") topSlow) <> "]"
+      modeStr = if devMode then "dev" else "release"
+      profJson =
+        "{\"status\":\"completed\""
+          <> ",\"mode\":" <> show modeStr
+          <> ",\"threaded\":" <> (if threaded then "true" else "false")
+          <> ",\"modules\":" <> show modCount
+          <> ",\"frontend_ms\":" <> show (Int.round (tFeEnd - tFeStart))
+          <> ",\"prepare_ms\":" <> show (Int.round (tPrepEnd - tFeEnd))
+          <> ",\"optimize_emit_ms\":" <> show (Int.round (tOptEnd - tPrepEnd))
+          <> ",\"workspace_ms\":" <> show (Int.round (tWsEnd - tOptEnd))
+          <> ",\"total_ms\":" <> show (Int.round (tWsEnd - tRunStart))
+          <> ",\"slowest_modules\":" <> slowJson
+          <> "}"
+    error ("[purust] build-profile: " <> profJson)
 
   case buildBinary of
     Just binPath -> do
@@ -637,182 +710,3 @@ parsePositiveInt raw =
            go (acc * 10 + (code - 48)) (idx + 1) chars
          else
            Nothing
-
-runInit :: Array String -> Effect Unit
-runInit initArgs = do
-  let
-    force = Array.elem "--force" initArgs
-    unknownFlags = Array.filter (\a -> a /= "--force" && SCU.take 1 a == "-") initArgs
-    positionals = Array.filter (\a -> SCU.take 1 a /= "-") initArgs
-  case Array.head unknownFlags of
-    Just bad -> do
-      error ("[purust] error: unknown option for init: " <> bad <> " (expected: purust init [dir] [--force])")
-      exitFailure
-    Nothing ->
-      if Array.length positionals > 1 then do
-        error "[purust] error: purust init accepts at most one directory argument"
-        exitFailure
-      else do
-        cwd <- Process.cwd
-        let
-          rawDir = fromMaybe "." (Array.head positionals)
-          dir = trimTrailingSlashes rawDir
-          inCurrent = dir == "" || dir == "."
-          joinDir rel = if inCurrent then rel else dir <> "/" <> rel
-          pkgName = sanitizePackageName (baseName (if inCurrent then cwd else dir))
-          srcDir = joinDir "src"
-          files =
-            [ { path: joinDir "spago.yaml", content: starterSpagoYaml pkgName }
-            , { path: joinDir "src/Main.purs", content: starterMainPurs }
-            , { path: joinDir "src/Main.rs", content: starterMainRs }
-            , { path: joinDir ".gitignore", content: starterGitignore pkgName }
-            ]
-        conflict <-
-          if force then pure Nothing
-          else findFirstExisting (map _.path files)
-        case conflict of
-          Just existing -> do
-            error ("[purust] error: " <> existing <> " already exists (pass --force to overwrite)")
-            exitFailure
-          Nothing -> do
-            mkRes <- MuHost.mkdirAll srcDir
-            if not mkRes.ok then do
-              error ("[purust] error: failed to create " <> srcDir <> ": " <> mkRes.error)
-              exitFailure
-            else do
-              writeErr <- writeAllFiles files
-              case writeErr of
-                Just err -> do
-                  error ("[purust] error: " <> err)
-                  exitFailure
-                Nothing -> do
-                  let
-                    locLabel = if inCurrent then "current directory" else dir <> "/"
-                    cdStep = if inCurrent then [] else [ "  cd " <> dir ]
-                  MuHost.printLine $ String.joinWith "\n" $
-                    [ "Initialized purust project in " <> locLabel
-                    , "  " <> joinDir "spago.yaml"
-                    , "  " <> joinDir "src/Main.purs"
-                    , "  " <> joinDir "src/Main.rs"
-                    , "  " <> joinDir ".gitignore"
-                    , ""
-                    , "Next steps:"
-                    ] <> cdStep <>
-                    [ "  purust --main Main -o " <> pkgName
-                    , "  ./" <> pkgName
-                    , ""
-                    , "Fast dev loop:"
-                    , "  purust --dev --watch --main Main -o " <> pkgName
-                    ]
-
-findFirstExisting :: Array String -> Effect (Maybe String)
-findFirstExisting paths = go 0
-  where
-  go i = case Array.index paths i of
-    Nothing -> pure Nothing
-    Just p -> do
-      ex <- MuHost.fileExists p
-      if ex then pure (Just p) else go (i + 1)
-
-writeAllFiles :: Array { path :: String, content :: String } -> Effect (Maybe String)
-writeAllFiles files = go 0
-  where
-  go i = case Array.index files i of
-    Nothing -> pure Nothing
-    Just f -> do
-      res <- MuHost.writeTextFile f.path f.content
-      if not res.ok then pure (Just ("failed to write " <> f.path <> ": " <> res.error))
-      else go (i + 1)
-
-trimTrailingSlashes :: String -> String
-trimTrailingSlashes s =
-  if SCU.length s > 1 && SCU.takeRight 1 s == "/" then
-    trimTrailingSlashes (SCU.dropRight 1 s)
-  else s
-
-baseName :: String -> String
-baseName p =
-  let parts = Array.filter (_ /= "") (String.split (Pattern "/") p)
-  in fromMaybe "hello" (Array.last parts)
-
-sanitizePackageName :: String -> String
-sanitizePackageName raw =
-  let
-    lower = String.toLower raw
-    chars = SCU.toCharArray lower
-    keep c =
-      (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
-    cleaned = SCU.fromCharArray (map (\c -> if keep c then c else '-') chars)
-    trimmed = trimHyphens cleaned
-  in
-    if trimmed == "" then "hello" else trimmed
-  where
-  trimHyphens s =
-    let
-      s1 = if SCU.take 1 s == "-" then trimHyphens (SCU.drop 1 s) else s
-    in
-      if SCU.takeRight 1 s1 == "-" then trimHyphens (SCU.dropRight 1 s1) else s1
-
-starterSpagoYaml :: String -> String
-starterSpagoYaml name = String.joinWith "\n"
-  [ "package:"
-  , "  name: " <> name
-  , "  dependencies: []"
-  , ""
-  ]
-
-starterMainPurs :: String
-starterMainPurs = String.joinWith "\n"
-  [ "module Main where"
-  , ""
-  , "foreign import data Effect :: Type -> Type"
-  , "data Unit = Unit"
-  , ""
-  , "-- Pure PureScript ADT and tail-recursive loop (compiled to native Rust)"
-  , "data Greeting = Hello String"
-  , ""
-  , "message :: Greeting -> String"
-  , "message (Hello target) = target"
-  , ""
-  , "fib :: Int -> Int"
-  , "fib n = go n 0 1"
-  , "  where"
-  , "  go 0 a _ = a"
-  , "  go k a b = go (subInt k 1) b (addInt a b)"
-  , ""
-  , "-- Native Rust FFI implemented in src/Main.rs"
-  , "foreign import addInt :: Int -> Int -> Int"
-  , "foreign import subInt :: Int -> Int -> Int"
-  , "foreign import printReport :: String -> Int -> Effect Unit"
-  , ""
-  , "main :: Effect Unit"
-  , "main = printReport (message (Hello \"PureScript\")) (fib 10)"
-  , ""
-  ]
-
-starterMainRs :: String
-starterMainRs = String.joinWith "\n"
-  [ "pub fn Main_addInt(a: i64, b: i64) -> i64 {"
-  , "    ((a as i32).wrapping_add(b as i32)) as i64"
-  , "}"
-  , ""
-  , "pub fn Main_subInt(a: i64, b: i64) -> i64 {"
-  , "    ((a as i32).wrapping_sub(b as i32)) as i64"
-  , "}"
-  , ""
-  , "pub fn Main_printReport(greeting: String, fib10: i64) -> crate::UnknownType {"
-  , "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |_| {"
-  , "        println!(\"Hello from purust, {}! fib(10) = {}\", greeting, fib10);"
-  , "        purust_core::Value::Unit"
-  , "    })))"
-  , "}"
-  , ""
-  ]
-
-starterGitignore :: String -> String
-starterGitignore binName = String.joinWith "\n"
-  [ "output/"
-  , ".spago/"
-  , binName
-  , ""
-  ]

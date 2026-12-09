@@ -85,6 +85,27 @@ pub fn ps_super(s: &str) -> String {
     format!("super:{s}")
 }
 
+#[purust(name = "crate")]
+pub fn ps_crate(n: i32) -> i32 {
+    n + 100
+}
+
+pub fn firstOr<T: Clone>(fallback: T, xs: &[T]) -> T {
+    xs.first().cloned().unwrap_or(fallback)
+}
+
+pub fn swapPair<A, B>(pair: (A, B)) -> (B, A) {
+    (pair.1, pair.0)
+}
+
+pub fn mapItems<A, B>(f: impl Fn(A) -> B, xs: Vec<A>) -> Vec<B> {
+    xs.into_iter().map(f).collect()
+}
+
+pub fn splitLabel(pair: (&str, i32)) -> (i32, String) {
+    (pair.1 * 2, format!("[{}]", pair.0))
+}
+
 static TICK: AtomicI64 = AtomicI64::new(0);
 
 pub fn nextTick() -> i64 {

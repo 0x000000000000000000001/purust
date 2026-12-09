@@ -6,11 +6,24 @@
   },
   "frontend": {
     "url": "https://github.com/0x000000000000000000001/mu.git",
-    "rev": "501355c636fcbdde5065417f8fc7f6d10651de00"
+    "rev": "b30ef7114fafd6c39be1f984e203472560ad8952"
   },
   "optimizer": {
     "url": "https://github.com/0x000000000000000000001/purescript-backend-optimizer.git",
-    "rev": "f9f9c343efc23835af52eb49bdef5fc0240ea999"
+    "rev": "b6d12048ea0be3da1b4a38fb83f2ee98d40bc4d9"
+  },
+  "nativeHost": {
+    "gopurs": {
+      "version": "1.3.0",
+      "url": "https://github.com/0x000000000000000000001/gopurs.git",
+      "rev": "8ea228e629ba50814ddfe95a8b44fc5c3121ecc3"
+    }
+  },
+  "benchmark": {
+    "altbak": {
+      "url": "https://github.com/0x000000000000000000001/altbak.pub.git",
+      "rev": "05f235e33ddadad7183ff1339de0425eb1587442"
+    }
   },
   "libraries": {
     "aff": {

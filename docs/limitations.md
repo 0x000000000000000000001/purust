@@ -1,7 +1,6 @@
 # Known limitations
 
-`purust` is under active development. The following limitations reflect the
-current implementation:
+The following platform and feature boundaries apply to `purust 1.0.0`:
 
 ## Target platforms and toolchains
 
@@ -24,17 +23,18 @@ current implementation:
 
 ## Rust FFI and Cargo integration
 
-- **Manual Rust FFI signatures**: Unlike `gopurs`'s automatic Go bridge
-  generator, `purust` FFI modules currently implement the `Module_ident` functions
-  directly in `.rs` files (see [Rust FFI guide](ffi.md)).
 - **Pinned Cargo dependencies only**: `<Module>.rs.cargo.json` supports exact
   semver crates.io dependencies (`=major.minor.patch`) with `features` and
   `default-features`; git/path dependencies and custom Cargo build scripts are
   not declared through schema 1.
-- **`--threaded` source rewriting**: `--threaded` rewrites `Rc` -> `Arc` across
-  generated modules; FFI code that relies on non-`Send`/`Sync` types (such as
-  raw `RefCell` inside captured closures) must use `Mutex` or thread-safe
-  wrappers to compile under `--threaded`.
+- **Arity and type alignment**: idiomatic `.rs` bridges check PureScript vs.
+  Rust parameter counts and emit a `compile_error!` when they disagree; exotic
+  higher-rank or non-closed row types can always drop down to `purust_core::Value`
+  or legacy `<Module>_<ident>` functions (see [Idiomatic Rust FFI](ffi-idiomatic.md)).
+- **Multi-threaded (`Arc`) `Send + Sync` requirements**: when `Aff` or async
+  FFI is reachable, `purust` rewrites `Rc` -> `Arc` across generated modules;
+  custom FFI code that relies on non-`Send`/`Sync` types (such as raw `RefCell`
+  inside captured closures) must use `Mutex` or thread-safe wrappers.
 
 ## Compilation speed and Cargo workspace layout
 

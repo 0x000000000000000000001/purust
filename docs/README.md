@@ -22,10 +22,10 @@ For contributors working on the compiler, runtime crates, or `purust-*` library 
 | Task | Guide |
 | --- | --- |
 | Build native, JS, and self-hosted Rust hosts | [Bootstrap](bootstrap.md) |
-| Repository layout and development workflow | [Development](development.md) |
+| Repository layout and development workflow | [Development](development.md) · [Conventions](conventions.md) |
 | Choose and run compiler, runtime, and library tests | [Testing](testing.md) |
-| Measure and publish runtime/compile benchmarks | [Benchmark protocol](benchmark-protocol.md) |
-| Review supported interfaces and toolchains | [Publication scope](publication-scope.md) |
+| Measure benchmarks and CI regression guardrails | [Benchmark protocol](benchmark-protocol.md) |
+| Review supported interfaces and release process | [Publication scope](publication-scope.md) · [Release process](release.md) |
 | Inspect dated qualification results | [Quality record](quality.md) |
 
 ## Compiler internals

@@ -15,8 +15,9 @@ import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Node.FS.Sync as FS
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Module(..))
-import Purust.CodeGen (codegenPreludeWithRenames)
+import Purust.CodeGen (codegenPreludeWithRenamesAndLayouts)
 import Purust.Dependencies as Dependencies
+import Purust.RecordLayouts (TypedRecordLayouts)
 import Purust.Runtime (writeRuntime, writeTextFileIfChanged, runtimeDependency, microtasksSource)
 import Purust.Threading (threadedRust, threadedPrelude)
 
@@ -27,12 +28,13 @@ emitWorkspace ::
   , threaded :: Boolean
   , mainModule :: String
   , fieldRenameMap :: Map.Map String String
+  , typedRecordLayouts :: TypedRecordLayouts
   , allShapes :: Array String
   , globalArities :: Map.Map String ExprType
   , finalModules :: List.List (Module Ann)
   , allModules :: Map.Map String GeneratedModule
   } -> Effect Unit
-emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, allShapes, globalArities, finalModules, allModules } = do
+emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, finalModules, allModules } = do
   outExists <- FS.exists outDir
   when (not outExists) (FS.mkdir outDir)
   srcExists <- FS.exists (outDir <> "/src")
@@ -42,7 +44,7 @@ emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, allShapes, globalA
   let finalTcMap = Dependencies.transitiveImports
         (map (\generated -> Set.fromFoldable generated.imports) allModules)
 
-  let preludeRsContent = (if threaded then threadedPrelude else identity) (codegenPreludeWithRenames fieldRenameMap allShapes)
+  let preludeRsContent = (if threaded then threadedPrelude else identity) (codegenPreludeWithRenamesAndLayouts fieldRenameMap typedRecordLayouts allShapes)
 
   let mainModuleSanitized = String.replaceAll (Pattern ".") (Replacement "_") mainModule
   -- AOT spec discovery: when the discovery module is part of the program,

@@ -11,8 +11,8 @@ use Purs_Data_Maybe::Maybe;
 use Purs_Data_Tuple::Tuple;
 use Purs_PureScript_Backend_Optimizer_CoreFn::ExprType;
 use Purs_Data_Either::Either;
-use Purs_Purust_CodeGen::{Purust_CodeGen_codegenExprTypeWithValueEnumsPure,
-    Purust_CodeGen_codegenExprTypeWithValueEnums};
+use Purs_Purust_CodeGen_TypeRepr_TypeRepr::{Purust_CodeGen_TypeRepr_codegenExprTypeWithValueEnumsPure,
+    Purust_CodeGen_TypeRepr_codegenExprTypeWithValueEnums};
 // NATIVE_FFI
 
 fn tr_arc(ty: ExprType) -> Rc<ExprType> {
@@ -52,7 +52,7 @@ fn tr_insert(enums: Rc<Map>, module: &str, name: &str) -> Rc<Map> {
 }
 
 fn tr_reference(enums: &Rc<Map>, module: &str, is_ret: bool, ty: &Rc<ExprType>) -> String {
-    Purust_CodeGen_codegenExprTypeWithValueEnumsPure(
+    Purust_CodeGen_TypeRepr_codegenExprTypeWithValueEnumsPure(
         enums.clone(),
         module.to_owned(),
         is_ret,
@@ -64,7 +64,7 @@ fn tr_native(enums: &Rc<Map>, module: &str, is_ret: bool, ty: &Rc<ExprType>) -> 
     let fallback = Func4::Static(|_: Rc<Map>, _: String, _: bool, _: Rc<ExprType>| -> String {
         panic!("unexpected fallback")
     });
-    Purust_CodeGen_codegenExprTypeWithValueEnumsImpl(
+    Purust_CodeGen_TypeRepr_codegenExprTypeWithValueEnumsImpl(
         fallback,
         enums.clone(),
         module.to_owned(),
@@ -74,7 +74,7 @@ fn tr_native(enums: &Rc<Map>, module: &str, is_ret: bool, ty: &Rc<ExprType>) -> 
 }
 
 fn tr_production(enums: &Rc<Map>, module: &str, is_ret: bool, ty: &Rc<ExprType>) -> String {
-    Purust_CodeGen_codegenExprTypeWithValueEnums(
+    Purust_CodeGen_TypeRepr_codegenExprTypeWithValueEnums(
         enums.clone(),
         module.to_owned(),
         is_ret,
@@ -329,7 +329,7 @@ fn tr_run_delegations() -> usize {
         let fallback = Func4::Static(|_: Rc<Map>, _: String, _: bool, _: Rc<ExprType>| -> String {
             "DELEGATED".to_owned()
         });
-        let actual = Purust_CodeGen_codegenExprTypeWithValueEnumsImpl(
+        let actual = Purust_CodeGen_TypeRepr_codegenExprTypeWithValueEnumsImpl(
             fallback,
             tr_empty_enums(),
             "M".to_owned(),

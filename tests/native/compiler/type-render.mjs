@@ -63,16 +63,16 @@ writeFileSync(join(directory, 'layouts.ndjson'), [...layoutKeys].join('\n') + '\
 const modules = ['purust_core', 'perceus_ptr', 'Purs_Data_Argonaut_Core', 'Purs_Data_Argonaut_Decode_Error',
   'Purs_Data_Either', 'Purs_Data_Map_Internal', 'Purs_Data_Maybe', 'Purs_Data_Ord', 'Purs_Data_Set',
   'Purs_Data_Tuple', 'Purs_Foreign_Object', 'Purs_PureScript_Backend_Optimizer_CoreFn',
-  'Purs_PureScript_Backend_Optimizer_CoreFn_TypeTable', 'Purs_Purust_CodeGen'];
-const generated = readFileSync(join(rust, 'Purs_Purust_CodeGen/src/lib.rs'), 'utf8');
-assert(generated.includes('Purust_CodeGen_codegenExprTypeWithValueEnumsPure'),
+  'Purs_PureScript_Backend_Optimizer_CoreFn_TypeTable', 'Purs_Purust_CodeGen_TypeRepr_TypeRepr'];
+const generated = readFileSync(join(rust, 'Purs_Purust_CodeGen_TypeRepr_TypeRepr/src/lib.rs'), 'utf8');
+assert(generated.includes('Purust_CodeGen_TypeRepr_codegenExprTypeWithValueEnumsPure'),
   'GENERATED_COMPILER_RUST is stale: regenerate it from the updated CodeGen.purs first');
-assert(generated.includes('Purust_CodeGen_codegenExprTypeWithValueEnumsImpl'),
+assert(generated.includes('Purust_CodeGen_TypeRepr_codegenExprTypeWithValueEnumsImpl'),
   'GENERATED_COMPILER_RUST is stale: regenerate it so CodeGen.rs is embedded first');
 writeFileSync(join(directory, 'Cargo.toml'), '[package]\nname = "purust_native_type_render_test"\nversion = "0.0.0"\nedition = "2021"\n' +
   '[profile.release]\nopt-level = 3\ndebug = true\nlto = false\n[dependencies]\n' +
   modules.map(name => `${name} = { path = ${JSON.stringify(join(rust, name))} }\n`).join(''));
-const ffi = threadedRust(readFileSync(new URL('../../../src/Purust/CodeGen.rs', import.meta.url), 'utf8'));
+const ffi = threadedRust(readFileSync(new URL('../../../src/Purust/CodeGen/TypeRepr.rs', import.meta.url), 'utf8'));
 writeFileSync(join(directory, 'src/main.rs'), readFileSync(new URL('./type-render.rs', import.meta.url), 'utf8').replace(/^\/\/ NATIVE_FFI$/m, () => ffi));
 console.log(`Retained type-render test workspace: ${directory}; ${corpusModules} corpus modules / ${corpusTypes} types / ${layoutKeys.size} layout keys`);
 for (const [stage, executable, args] of [

@@ -6,21 +6,59 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-09
+
+First official stable release of `purust` — autonomous PureScript-to-Rust AOT compiler.
+
 ### Added
 
+- **Full 146/146 Stable `altbak.pub` benchmark suite (all 5 Rust columns)**:
+  all 146 benchmarks (14 core + 129 library & algorithmic macro benchmarks + 3
+  diagnostics) run with exact oracle validation (**146/146 Stable**, 0 WIP):
+  **`16.34 ms`** total (**`0.66×` vs C `-O3`**, **`0.051×` vs `purs` JS** /
+  **19.6× faster**, `G/JS = 0.025×`, `Q₂/JS = 0.028×`, `G/C = 1.76×`,
+  `Q₂/C = 1.58×`), #1 overall ahead of `gopurs` (`23.61 ms`) and `C -O3`
+  (`24.69 ms`).
 - **Idiomatic Rust FFI & `purust_core` FFI primitives**
   ([`docs/ffi-idiomatic.md`](docs/ffi-idiomatic.md)): write plain `pub fn`,
-  `pub async fn`, `pub const`, `Result<T, E>`, `Option<T>` (`Maybe` /
+  `pub async fn`, `pub const`, polymorphic generics (`<T: Clone>`, `<A, B>`),
+  `Tuple` (`(A, B)` ↔ `Data.Tuple.Tuple`), `Result<T, E>`, `Option<T>` (`Maybe` /
   `Nullable`), `Vec<T>` / `&[T]`, UTF-8 `&str` / `String` (with `RawString`
   lossless UTF-16 opt-out), local structs for closed records, opaque handles,
-  `impl Fn` callbacks, and `r#<kw>` / `// purust:export` keyword exports with
+  `impl Fn` callbacks, `r#<kw>` / `// purust:export` / `#[purust(name = "...")]`
+  keyword exports, and compile-time `compile_error!` arity diagnostics — with
   zero module prefixes or manual `Effect`/`EffectFnAff` boilerplate, while
   remaining 100% backwards-compatible with legacy prefixed `.rs` files. Adds
   `purust_core::Error` (`PurustExceptionError`), `try_catch`, `CancelToken`,
   `purust_core::aff` (`from_future_with`, `from_sync_with`, `from_callback`,
   `spawn_background`, `run_on_microtask`), and `Value` record/UTF-8 helpers.
+- **3-layer CI `altbak.pub` compile-time & runtime guardrail**
+  (`tools/ci-benchmark-guard.mjs`, `tools/ci-benchmark-baseline.json`,
+  `--profile-build`, `.github/workflows/ci.yml`): blocks regressions on module
+  completeness, rewrite-limit warnings, incremental mtime preservation, emitted
+  Rust code size, structural codegen sentinels, 143/143 exact oracles, compile
+  time ceilings, same-runner C11 `-O3` macro-40 ratio, and calibrated 143-case
+  runtime.
+- **Automated multi-platform release pipeline** (`.github/workflows/release.yml`,
+  `tools/release-smoke.mjs`, `tools/sync-docs.mjs`, `docs/release.md`): builds
+  checksummed native binaries for `linux-amd64`, `linux-arm64`, and
+  `darwin-arm64` with build provenance attestations.
+- **Maintainable modular compiler architecture & convention checker**
+  (`tools/check-conventions.mjs`, `docs/conventions.md`): decomposed
+  `CodeGen.purs` (`39,137 -> 666` lines across acyclic `Purust.CodeGen.*` and
+  `Purust.CodeGen.Expr.*` layers), `MapIntrinsics.purs` (`4,006 -> 348` lines
+  + `Purust.MapIntrinsics.*`), `IdiomaticFfi.purs` (`Purust.Ffi.*`), and
+  `Main.purs` (`Main.Init`) with verified 598/598 byte-for-byte `AppAll` parity
+  and zero performance loss.
+- **Automatic concurrency selection (`Purust.Threading.detectThreadedReason`)**:
+  automatically switches from zero-atomic single-threaded `Rc` to multi-threaded
+  `Arc` + Tokio whenever `Effect.Aff`, `Effect.AVar`, async Node I/O, or
+  async/threaded Rust FFI (`pub async fn`, `CancelToken`, `purust_core::aff`,
+  `tokio::`, `thread::spawn`, `rayon::`) is reachable from `--main`, removing
+  the need for manual concurrency flags in everyday usage (`--threaded` /
+  `--single-threaded` remain accepted as internal overrides).
 - **Project scaffolding (`purust init [dir] [--force]`)**: generates a runnable
-  zero-dependency PureScript + Rust starter project (`spago.yaml`,
+  zero-dependency PureScript + idiomatic Rust starter project (`spago.yaml`,
   `src/Main.purs`, `src/Main.rs`, `.gitignore`).
 - **One-command Cargo builds**: `-o <path>` / `--bin <path>` compiles the
   emitted Rust workspace with Cargo and atomically installs the executable;
@@ -31,9 +69,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `.rs.cargo.json`, `spago.yaml`, and `spago.lock` and triggers incremental
   rebuilds on change.
 - **Verbosity & CLI ergonomics**: `-v` / `-V` / `--version`, `-q` / `--quiet`,
-  `--verbose`, `--rewrite-limit <n>`, `--ffi` alias, auto-enabling test sources
-  when `--main Test` / `--main Test.*` is passed, and automatic launcher
-  fallback (`bin/purust` -> `bin/purust.js`) when `bin/purust-native` is absent.
+  `--verbose`, `--profile-build`, `--rewrite-limit <n>`, `--ffi` alias,
+  auto-enabling test sources when `--main Test` / `--main Test.*` is passed,
+  and automatic launcher fallback (`bin/purust` -> `bin/purust.js`) when
+  `bin/purust-native` is absent.
 - **Reachable `--main` module pruning**: skips emitting modules unreachable from
   `--main` (automatically disabled when `Test.Spec.Discovery` is reachable or
   `PURUST_NO_PRUNE=1` is set).
@@ -42,15 +81,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Installer & pinned bootstrap manifest**: `install.sh`,
   `bootstrap-sources.json`, and `tools/bootstrap-checksums.mjs`.
 - **Documentation, examples, and verification suites**: full user & internals
-  documentation under `docs/`, runnable `examples/hello-world` and
-  `examples/hello-ffi`, `tools/check-docs.mjs`, `tools/check-package.mjs`,
-  `tests/cli.mjs`, `tests/launcher.mjs`, `tests/embed-runtime.mjs`, and
-  `.github/workflows/ci.yml`.
-- **Full 106/106 Stable `altbak.pub` benchmark coverage**: all 106 benchmarks
-  (**106 Stable**, **0 WIP**) compile, execute, and pass exact oracle validation
-  in Rust (`18.58 ms` total, `13.49×` faster than `purs` JS, `0.80×` vs C `-O3`
-  + `simdjson`, `G/JS = 0.035×`, `Q₂/JS = 0.059×`; `AppAll` (103): `3.06 ms`,
-  `0.55×` vs C `-O3`).
+  documentation under `docs/`, runnable `examples/hello-world` and idiomatic
+  `examples/hello-ffi`, `tools/check-docs.mjs`, `tools/check-conventions.mjs`,
+  `tools/check-package.mjs`, `tests/cli.mjs`, `tests/launcher.mjs`,
+  `tests/embed-runtime.mjs`, and `.github/workflows/{ci,release}.yml`.
 
 ### Fixed
 

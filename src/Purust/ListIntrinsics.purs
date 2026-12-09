@@ -55,6 +55,9 @@ data ListCall
 --   `f s0 .. s_{k-1} acc = if cond then acc else f s0' .. s_{k-1}' (Cons elem acc)`
 type TcoListProducer =
   { fullName :: String
+  , adtMod :: String
+  , adtType :: String
+  , consCtor :: String
   , stateParams :: Array String
   , stateIndices :: Array Int
   , accIndex :: Int
@@ -70,6 +73,10 @@ type TcoListProducer =
 --   `g a0 .. a_{m-1} (Cons h t) = g a0' .. a_{m-1}' t`
 type TcoListConsumer =
   { fullName :: String
+  , adtMod :: String
+  , adtType :: String
+  , nilCtor :: String
+  , consCtor :: String
   , accParams :: Array String
   , accIndices :: Array Int
   , listIndex :: Int
@@ -81,6 +88,7 @@ type TcoListConsumer =
 
 type MatchedListProducer =
   { producer :: TcoListProducer
+  , nilCtor :: String
   , initStates :: Array NeutralExpr
   , seedElems :: Array NeutralExpr
   , skipCond :: Maybe { cond :: NeutralExpr, skipWhenTrue :: Boolean }
@@ -239,37 +247,34 @@ peelListTransforms currentMod localMapAliases localFilterAliases = go
 
     _ -> { source: expr, transforms: [] }
 
-isStdListNil :: String -> NeutralExpr -> Boolean
-isStdListNil currentMod expr = case stripWrappers expr of
-  NeutralExpr (CtorSaturated (Qualified mbMod _) _ (ProperName "List") (Ident "Nil") []) ->
-    case mbMod of
-      Just (ModuleName "Data.List.Types") -> true
-      Nothing -> currentMod == "Data_List_Types"
-      _ -> false
-  NeutralExpr (Var (Qualified mbMod (Ident "Nil"))) ->
-    case mbMod of
-      Just (ModuleName "Data.List.Types") -> true
-      Nothing -> currentMod == "Data_List_Types"
-      _ -> false
-  _ -> false
+resolveModUnder :: String -> Maybe ModuleName -> String
+resolveModUnder currentMod = case _ of
+  Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+  Nothing -> currentMod
 
-matchStdListCons :: String -> NeutralExpr -> Maybe { head :: NeutralExpr, tail :: NeutralExpr }
-matchStdListCons currentMod expr = case stripWrappers expr of
-  NeutralExpr (CtorSaturated (Qualified mbMod _) _ (ProperName "List") (Ident "Cons") [ Tuple _ head, Tuple _ tail ]) ->
-    case mbMod of
-      Just (ModuleName "Data.List.Types") -> Just { head, tail }
-      Nothing | currentMod == "Data_List_Types" -> Just { head, tail }
-      _ -> Nothing
+matchAnyListCons :: String -> NeutralExpr -> Maybe { adtMod :: String, adtType :: String, consCtor :: String, head :: NeutralExpr, tail :: NeutralExpr }
+matchAnyListCons currentMod expr = case stripWrappers expr of
+  NeutralExpr (CtorSaturated (Qualified mbMod _) _ (ProperName tyNm) (Ident consNm) [ Tuple _ head, Tuple _ tail ]) ->
+    Just { adtMod: resolveModUnder currentMod mbMod, adtType: tyNm, consCtor: consNm, head, tail }
   _ -> Nothing
 
-peelConsSeed :: String -> NeutralExpr -> Maybe (Array NeutralExpr)
-peelConsSeed currentMod = go []
+matchAnyListNil :: String -> String -> String -> NeutralExpr -> Maybe String
+matchAnyListNil currentMod adtMod adtType expr = case stripWrappers expr of
+  NeutralExpr (CtorSaturated (Qualified mbMod _) _ (ProperName tyNm) (Ident nilNm) [])
+    | resolveModUnder currentMod mbMod == adtMod && tyNm == adtType -> Just nilNm
+  NeutralExpr (Var (Qualified mbMod (Ident nilNm)))
+    | resolveModUnder currentMod mbMod == adtMod && adtMod == "Data_List_Types" && adtType == "List" && nilNm == "Nil" -> Just nilNm
+  _ -> Nothing
+
+peelConsSeedFor :: String -> String -> String -> String -> NeutralExpr -> Maybe { nilCtor :: String, elems :: Array NeutralExpr }
+peelConsSeedFor currentMod adtMod adtType consCtor = go []
   where
-  go acc expr
-    | isStdListNil currentMod expr = Just (Array.reverse acc)
-    | Just { head, tail } <- matchStdListCons currentMod expr
-    , Array.length acc < 8 = go (Array.snoc acc head) tail
-    | otherwise = Nothing
+  go acc expr = case matchAnyListNil currentMod adtMod adtType expr of
+    Just nilCtor -> Just { nilCtor, elems: Array.reverse acc }
+    Nothing -> case matchAnyListCons currentMod expr of
+      Just c | c.adtMod == adtMod && c.adtType == adtType && c.consCtor == consCtor && Array.length acc < 8 ->
+        go (Array.snoc acc c.head) c.tail
+      _ -> Nothing
 
 extractAllLeadingParams :: NeutralExpr -> Tuple (Array String) NeutralExpr
 extractAllLeadingParams = go []
@@ -356,8 +361,8 @@ analyzeTcoListProducer currentMod rawName expr =
                accIndex <- Array.findIndex (_ == accParam) params
                recArgs <- matchDirectSelfCall currentMod rawName arity recArm
                accNext <- Array.index recArgs accIndex
-               { head: elemExpr, tail: accTail } <- matchStdListCons currentMod accNext
-               if localRawName accTail /= Just accParam then Nothing
+               cInfo <- matchAnyListCons currentMod accNext
+               if localRawName cInfo.tail /= Just accParam then Nothing
                else
                  let
                    statePairs = Array.mapMaybe (\(Tuple idx p) -> if idx == accIndex then Nothing else Just (Tuple idx p)) (Array.mapWithIndex Tuple params)
@@ -366,10 +371,10 @@ analyzeTcoListProducer currentMod rawName expr =
                    nextStates = Array.mapMaybe (\idx -> Array.index recArgs idx) stateIndices
                  in if Array.length nextStates /= Array.length stateParams
                      || exprMentionsLocal accParam cond
-                     || exprMentionsLocal accParam elemExpr
+                     || exprMentionsLocal accParam cInfo.head
                      || Array.any (exprMentionsLocal accParam) nextStates
                     then Nothing
-                    else Just { fullName, stateParams, stateIndices, accIndex, accParam, cond, stopWhenTrue, elemExpr, nextStates }
+                    else Just { fullName, adtMod: cInfo.adtMod, adtType: cInfo.adtType, consCtor: cInfo.consCtor, stateParams, stateIndices, accIndex, accParam, cond, stopWhenTrue, elemExpr: cInfo.head, nextStates }
            in case tryArm true arm1 def of
              Just p -> Just p
              Nothing -> tryArm false def arm1
@@ -382,37 +387,28 @@ analyzeTcoListConsumer currentMod rawName expr =
     Tuple params body = extractAllLeadingParams expr
     arity = Array.length params
     fullName = currentMod <> "_" <> rawName
-    isTag ctor target expr' = case stripWrappers expr' of
-      NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified mbMod (Ident c))) t))
-        | c == ctor && localRawName t == Just target -> case mbMod of
-            Just (ModuleName "Data.List.Types") -> true
-            Nothing -> currentMod == "Data_List_Types"
-            _ -> false
-      _ -> false
-    extractTagTarget ctor expr' = case stripWrappers expr' of
-      NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified mbMod (Ident c))) t))
-        | c == ctor -> case mbMod of
-            Just (ModuleName "Data.List.Types") -> localRawName t
-            Nothing | currentMod == "Data_List_Types" -> localRawName t
-            _ -> Nothing
+    extractTag expr' = case stripWrappers expr' of
+      NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified mbMod (Ident c))) t)) ->
+        localRawName t <#> \target -> { adtMod: resolveModUnder currentMod mbMod, ctor: c, target }
       _ -> Nothing
-    isListField fi target expr' = case stripWrappers expr' of
-      NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName "List") (Ident "Cons") _ idx))
-        | idx == fi && localRawName base == Just target -> case mbMod of
-            Just (ModuleName "Data.List.Types") -> true
-            Nothing -> currentMod == "Data_List_Types"
-            _ -> false
-      _ -> false
+    extractListField fi target expr' = case stripWrappers expr' of
+      NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNm) (Ident cNm) _ idx))
+        | idx == fi && localRawName base == Just target ->
+            Just { adtMod: resolveModUnder currentMod mbMod, adtType: tyNm, consCtor: cNm }
+      _ -> Nothing
+    isListField adtMod adtType consCtor fi target expr' = case extractListField fi target expr' of
+      Just f -> f.adtMod == adtMod && f.adtType == adtType && f.consCtor == consCtor
+      Nothing -> false
     headVar = "__defor_hd"
-    rewriteHead target = go
+    rewriteHead adtMod adtType consCtor target = go
       where
       go e@(NeutralExpr syn) = case syn of
         Typed ty inner
-          | isListField 0 target inner -> NeutralExpr (Typed ty (NeutralExpr (Local (Just (Ident headVar)) (Level (-1)))))
+          | isListField adtMod adtType consCtor 0 target inner -> NeutralExpr (Typed ty (NeutralExpr (Local (Just (Ident headVar)) (Level (-1)))))
           | otherwise -> NeutralExpr (Typed ty (go inner))
         TypeApp inner ty -> NeutralExpr (TypeApp (go inner) ty)
         Accessor _ (GetCtorField _ _ _ _ _ _)
-          | isListField 0 target e -> NeutralExpr (Local (Just (Ident headVar)) (Level (-1)))
+          | isListField adtMod adtType consCtor 0 target e -> NeutralExpr (Local (Just (Ident headVar)) (Level (-1)))
         App f args -> NeutralExpr (App (go f) (map go args))
         UncurriedApp f args -> NeutralExpr (UncurriedApp (go f) (map go args))
         PrimOp (Op1 op a) -> NeutralExpr (PrimOp (Op1 op (go a)))
@@ -433,23 +429,26 @@ analyzeTcoListConsumer currentMod rawName expr =
          [ Pair c1 b1, Pair c2 b2 ] ->
            let
              tryOrder nilCond nilArm consCond consArm = do
-               listParam <- extractTagTarget "Nil" nilCond
-               if not (isTag "Cons" listParam consCond) then Nothing else do
+               nilTag <- extractTag nilCond
+               consTag <- extractTag consCond
+               if nilTag.target /= consTag.target || nilTag.adtMod /= consTag.adtMod || nilTag.ctor == consTag.ctor then Nothing else do
+                 let listParam = nilTag.target
                  listIndex <- Array.findIndex (_ == listParam) params
                  if exprMentionsLocal listParam nilArm then Nothing else do
                    recArgs <- matchDirectSelfCall currentMod rawName arity consArm
                    tailArg <- Array.index recArgs listIndex
-                   if not (isListField 1 listParam tailArg) then Nothing else
+                   tailField <- extractListField 1 listParam tailArg
+                   if tailField.adtMod /= consTag.adtMod || tailField.consCtor /= consTag.ctor then Nothing else
                      let
                        accPairs = Array.mapMaybe (\(Tuple idx p) -> if idx == listIndex then Nothing else Just (Tuple idx p)) (Array.mapWithIndex Tuple params)
                        accIndices = map (\(Tuple idx _) -> idx) accPairs
                        accParams = map (\(Tuple _ p) -> p) accPairs
                        rawNextAccs = Array.mapMaybe (\idx -> Array.index recArgs idx) accIndices
-                       nextAccs = map (rewriteHead listParam) rawNextAccs
+                       nextAccs = map (rewriteHead tailField.adtMod tailField.adtType tailField.consCtor listParam) rawNextAccs
                      in if Array.length nextAccs /= Array.length accParams
                          || Array.any (exprMentionsLocal listParam) nextAccs
                         then Nothing
-                        else Just { fullName, accParams, accIndices, listIndex, listParam, nilExpr: nilArm, headVar, nextAccs }
+                        else Just { fullName, adtMod: tailField.adtMod, adtType: tailField.adtType, nilCtor: nilTag.ctor, consCtor: tailField.consCtor, accParams, accIndices, listIndex, listParam, nilExpr: nilArm, headVar, nextAccs }
            in case tryOrder c1 b1 c2 b2 of
              Just c -> Just c
              Nothing -> tryOrder c2 b2 c1 b1
@@ -463,19 +462,17 @@ matchListProducerExpr currentMod producers = go
     NeutralExpr (App fn args) -> case stripWrappers fn of
       NeutralExpr (Var (Qualified mbMod (Ident nm))) ->
         let
-          modUnder = case mbMod of
-            Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
-            Nothing -> currentMod
+          modUnder = resolveModUnder currentMod mbMod
           fullName = modUnder <> "_" <> nm
           argsArr = NEA.toArray args
         in do
           prod <- Map.lookup fullName producers
           if Array.length argsArr /= Array.length prod.stateParams + 1 then Nothing else do
             accArg <- Array.index argsArr prod.accIndex
-            seedElems <- peelConsSeed currentMod accArg
+            seed <- peelConsSeedFor currentMod prod.adtMod prod.adtType prod.consCtor accArg
             let initStates = Array.mapMaybe (\idx -> Array.index argsArr idx) prod.stateIndices
             if Array.length initStates /= Array.length prod.stateParams then Nothing
-            else Just { producer: prod, initStates, seedElems, skipCond: Nothing }
+            else Just { producer: prod, nilCtor: seed.nilCtor, initStates, seedElems: seed.elems, skipCond: Nothing }
       _ -> Nothing
     _ -> Nothing
   go expr = case matchCall expr of
@@ -483,9 +480,11 @@ matchListProducerExpr currentMod producers = go
     Nothing -> case stripWrappers expr of
       NeutralExpr (Branch brs def) -> case NEA.toArray brs of
         [ Pair cond arm1 ]
-          | isStdListNil currentMod arm1, Just m <- matchCall def ->
+          | Just m <- matchCall def
+          , matchAnyListNil currentMod m.producer.adtMod m.producer.adtType arm1 == Just m.nilCtor ->
               Just (m { skipCond = Just { cond, skipWhenTrue: true } })
-          | isStdListNil currentMod def, Just m <- matchCall arm1 ->
+          | Just m <- matchCall arm1
+          , matchAnyListNil currentMod m.producer.adtMod m.producer.adtType def == Just m.nilCtor ->
               Just (m { skipCond = Just { cond, skipWhenTrue: false } })
         _ -> Nothing
       _ -> Nothing

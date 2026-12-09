@@ -5,6 +5,7 @@ import Data.Either (Either)
 import Data.Function.Uncurried (Fn2)
 import Data.Maybe (Maybe)
 import Data.Nullable (Nullable)
+import Data.Tuple (Tuple)
 import Effect (Effect)
 import Effect.Uncurried (EffectFn1, EffectFn2)
 
@@ -40,6 +41,11 @@ foreign import match :: String -> String
 foreign import loop :: Int -> Int
 foreign import self :: Int -> Int
 foreign import super :: String -> String
+foreign import crate :: Int -> Int
+foreign import firstOr :: forall a. a -> Array a -> a
+foreign import swapPair :: forall a b. Tuple a b -> Tuple b a
+foreign import mapItems :: forall a b. (a -> b) -> Array a -> Array b
+foreign import splitLabel :: Tuple String Int -> Tuple Int String
 foreign import nextTick :: Effect Int
 foreign import newHandle :: Int -> Effect CounterHandle
 foreign import bumpHandle :: CounterHandle -> Int -> Effect Int

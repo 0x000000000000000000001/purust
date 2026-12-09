@@ -2,7 +2,7 @@
 use purust_core::*;
 use std::sync::Arc;
 use Purs_Data_Map_Internal::Map;
-use Purs_Purust_CodeGen as cg;
+use Purs_Purust_CodeGen_TypeRepr_TypeRepr as cg;
 
 fn empty() -> Arc<Map> { Arc::new(Map::Leaf) }
 fn strings(xs: &[&str]) -> Value { mk_array(xs.iter().map(|s| Value::String(purust_string_from_utf8(s))).collect()) }
@@ -12,11 +12,11 @@ fn insert(map: Arc<Map>, key: &str, value: &str) -> Arc<Map> {
 }
 fn check(map: &Arc<Map>, names: &[&str]) -> String {
     let fields = strings(names);
-    let reference = cg::Purust_CodeGen_recordStructNameReference(map.clone(), fields.clone());
-    let native = cg::Purust_CodeGen_recordStructNameImpl(Func2::Static(|_: Arc<Map>, _: Value| -> String {
+    let reference = cg::Purust_CodeGen_TypeRepr_recordStructNameReference(map.clone(), fields.clone());
+    let native = cg::Purust_CodeGen_TypeRepr_recordStructNameImpl(Func2::Static(|_: Arc<Map>, _: Value| -> String {
         panic!("valid field names delegated")
     }), map.clone(), fields.clone());
-    let wrapped = cg::Purust_CodeGen_recordStructName(map.clone(), fields);
+    let wrapped = cg::Purust_CodeGen_TypeRepr_recordStructName(map.clone(), fields);
     assert_eq!(native, reference, "native {names:?}");
     assert_eq!(wrapped, reference, "wrapper {names:?}");
     reference
@@ -50,7 +50,7 @@ fn main() {
         check(&empty_map, &names); check(&map, &names); checks += 2;
     }
     for bad in [Value::Int(1), mk_array(vec![Value::Int(2)])] {
-        let result = cg::Purust_CodeGen_recordStructNameImpl(Func2::Static(|_: Arc<Map>, _: Value| "delegated".into()), empty(), bad);
+        let result = cg::Purust_CodeGen_TypeRepr_recordStructNameImpl(Func2::Static(|_: Arc<Map>, _: Value| "delegated".into()), empty(), bad);
         assert_eq!(result, "delegated");
     }
     println!("Native record names: {checks} exact canonicalization/renaming cases / two fallback probes passed");

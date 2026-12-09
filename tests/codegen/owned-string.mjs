@@ -26,7 +26,7 @@ const generated = codegenModule(arities)(emptyMap)({ name: 'OwnedString', dataDe
     new Tuple('alias', new Typed(echo, new Var(new Qualified(new Just('OwnedString'), 'echo')))),
   ] }],
 });
-assert.ok(generated.includes('purust_core::Value::String('));
+assert.ok(generated.includes('purust_core::mk_shared_string(') || generated.includes('purust_core::Value::String('));
 const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const directory = mkdtempSync(join(tmpdir(), 'purust-owned-string-'));
 const source = join(directory, 'main.rs'), binary = join(directory, 'main');

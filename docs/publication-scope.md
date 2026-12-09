@@ -9,7 +9,8 @@ dated verification evidence, see the [Quality record](quality.md).
 | Item | Value |
 | --- | --- |
 | Package | `purust` |
-| Source version | [`package.json`](../package.json) (`0.1.0`) |
+| Source version | [`package.json`](../package.json) (`1.0.0`) |
+| Compatibility | SemVer `1.x` (CLI flags, idiomatic & legacy `.rs` FFI contracts, `.rs.cargo.json` schema 1) |
 | License | MIT ([`LICENSE`](../LICENSE)) |
 | Pinned inputs | [`bootstrap-sources.json`](../bootstrap-sources.json) |
 
@@ -17,11 +18,13 @@ dated verification evidence, see the [Quality record](quality.md).
 
 - `purust init [dir] [--force]` project scaffolder.
 - Core compilation and build flags: `--main`, `--output`, `--out`, `-o`/`--bin`,
-  `--build`, `--dev`, `--release`, `--threaded`, `--monomorphize`, `--watch`,
+  `--build`, `--dev`, `--release`, `--threaded`, `--single-threaded`,
+  `--monomorphize`, `--watch`,
   `--force`, `--ffi-dir`/`--ffi`, `--spago`, `--spago-test`, `--spago-package`,
   `--sources`, `--from-corefn`, `--emit-tcorefn`, `--json-errors`,
-  `--censor-codes`, `--strict`, `--rewrite-limit`, `--trace-phases`, `--verbose`,
-  `-q`/`--quiet`, `-v`/`-V`/`--version`, `-h`/`--help`.
+  `--censor-codes`, `--strict`, `--rewrite-limit`, `--profile-build`,
+  `--trace-phases`, `--verbose`, `-q`/`--quiet`, `-v`/`-V`/`--version`,
+  `-h`/`--help`.
 - Launcher fallback: `bin/purust` executes `bin/purust-native` when present,
   honors `PURUST_JS=1` / `PURUST_NATIVE`, and falls back to `bin/purust.js` with
   a stderr notice when the native binary is absent.

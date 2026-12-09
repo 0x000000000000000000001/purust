@@ -1,10 +1,11 @@
-# Hello FFI (PureScript + Rust FFI)
+# Hello FFI (PureScript + Idiomatic Rust FFI)
 
-**PureScript calling handwritten Rust functions directly, with no `console` port required.**
+**PureScript calling ordinary Rust functions directly, with automatic bridge generation.**
 
 This example prints the same output as [Hello World](../hello-world/README.md)
 (`Hello from purust` and `2 + 2 = 4`), implementing string formatting, integer
-addition, and console output in [src/Main.rs](src/Main.rs).
+addition, and console output in plain Rust in [src/Main.rs](src/Main.rs) — no
+module prefixes, no manual `Effect` thunks, and no UTF-16 conversions.
 
 ## Build and run
 
@@ -24,11 +25,10 @@ Hello from purust
 2 + 2 = 4
 ```
 
-Use `--dev` for fast Cargo debug builds, or add `--threaded` to test
-multi-threaded `Arc` compilation:
+Use `--dev` for fast Cargo debug builds:
 
 ```bash
-../../bin/purust --dev --threaded --main Main -o .build/hello-ffi
+../../bin/purust --dev --main Main -o .build/hello-ffi
 ./.build/hello-ffi
 ```
 
@@ -53,26 +53,22 @@ main = do
   printLine ("2 + 2 = " <> show (addInts 2 2))
 ```
 
-Implement them directly in [src/Main.rs](src/Main.rs):
+Implement them as ordinary Rust in [src/Main.rs](src/Main.rs):
 
 ```rust
-use std::rc::Rc;
-
-pub fn Main_greet(name: String) -> String {
-    format!("Hello from {}", name)
+pub fn greet(name: &str) -> String {
+    format!("Hello from {name}")
 }
 
-pub fn Main_addInts(a: i64, b: i64) -> i64 {
-    ((a as i32).wrapping_add(b as i32)) as i64
+pub fn addInts(a: i32, b: i32) -> i32 {
+    a.wrapping_add(b)
 }
 
-pub fn Main_printLine(message: String) -> crate::UnknownType {
-    crate::Value::Func1(purust_core::Func1::Shared(Rc::new(move |_| {
-        println!("{}", purust_core::purust_string_to_utf8_lossy(&message));
-        crate::Value::Unit
-    })))
+pub fn printLine(message: &str) {
+    println!("{message}");
 }
 ```
 
-See the [Rust FFI guide](../../docs/ffi.md) for type mappings, UTF-16 string
-boundary helpers, and external Cargo crate dependencies (`.rs.cargo.json`).
+See the [Idiomatic Rust FFI guide](../../docs/ffi-idiomatic.md) for generics,
+`Option`/`Result`/`Tuple`, records, handles, `EffectFnAff` with `CancelToken`,
+and [docs/ffi.md](../../docs/ffi.md) for `.rs.cargo.json` Crate sidecars.

@@ -67,6 +67,10 @@ test("CLI rejects conflicting flags and invalid --rewrite-limit", () => {
       assert.notEqual(devRel.status, 0);
       assert.match(devRel.stderr, /\[purust\] error:.*--dev and --release/);
 
+      const thrConflict = run(launcher, ["--threaded", "--single-threaded"], work, host.env);
+      assert.notEqual(thrConflict.status, 0);
+      assert.match(thrConflict.stderr, /\[purust\] error:.*--threaded and --single-threaded/);
+
       const qv = run(launcher, ["--quiet", "--verbose"], work, host.env);
       assert.notEqual(qv.status, 0);
       assert.match(qv.stderr, /\[purust\] error:.*--quiet and --verbose/);

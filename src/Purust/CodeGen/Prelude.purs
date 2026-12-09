@@ -1,8 +1,10 @@
-module Purust.CodeGen.Prelude (RecordNames, codegenPrelude, maxNativeFunctionArity) where
+module Purust.CodeGen.Prelude (RecordNames, codegenPrelude, codegenPreludeWithLayouts, maxNativeFunctionArity) where
 
 import Prelude
 
 import Data.Array as Array
+import Data.Map as Map
+import Data.Maybe (Maybe(..), isJust)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
@@ -11,7 +13,9 @@ import Purust.CodeGen.Traversals (reprItemsSource, typedTraversalsSource)
 import Purust.ModuleValues as ModuleValues
 import Purust.NativeArrays as NativeArrays
 import Purust.RecordFields as RecordFields
+import Purust.RecordLayouts (TypedRecordLayouts, fieldKindRustType, fieldKindValueVariant, lookupRecordFieldKind)
 import Purust.Utf16 (runtimeHelpers)
+import Purust.CodeGen.Prelude.Primitives (primitivesRuntimeSource)
 
 -- Keep the Value variants and generated function signatures in agreement.
 -- Includes the twelve arguments in the observed VariantF traversal path.
@@ -27,7 +31,10 @@ type RecordNames =
   }
 
 codegenPrelude :: RecordNames -> Array String -> String
-codegenPrelude recordNames shapes =
+codegenPrelude recordNames shapes = codegenPreludeWithLayouts recordNames Map.empty shapes
+
+codegenPreludeWithLayouts :: RecordNames -> TypedRecordLayouts -> Array String -> String
+codegenPreludeWithLayouts recordNames typedLayouts shapes =
   let
 
     uniqueFields = Array.fromFoldable (Set.fromFoldable (Array.concatMap (\shape -> String.split (Pattern ",") shape) shapes))
@@ -41,11 +48,20 @@ codegenPrelude recordNames shapes =
 
     shapeToStructName = recordNames.struct <<< String.split (Pattern ",")
 
+    fieldKindOf shape f = lookupRecordFieldKind typedLayouts (shapeToStructName shape) f
+
     recordStructs = Array.foldMap (\shape ->
       let structName = shapeToStructName shape
           structFields = Array.filter (\f -> not (String.null f)) (String.split (Pattern ",") shape)
-      in "#[derive(Clone, Default)]\npub struct " <> structName <> " {\n" <>
-         Array.foldMap (\f -> "    pub " <> recordNames.field f <> ": Option<UnknownType>,\n") structFields <>
+          allCopy = not (Array.null structFields) && Array.all (\f -> isJust (lookupRecordFieldKind typedLayouts structName f)) structFields
+          deriveAttr = if allCopy then "#[derive(Clone, Copy, Default)]" else "#[derive(Clone, Default)]"
+      in deriveAttr <> "\npub struct " <> structName <> " {\n" <>
+         Array.foldMap (\f ->
+           let rustTy = case lookupRecordFieldKind typedLayouts structName f of
+                 Just fk -> fieldKindRustType fk
+                 Nothing -> "Option<UnknownType>"
+           in "    pub " <> recordNames.field f <> ": " <> rustTy <> ",\n"
+         ) structFields <>
          "}\n\n"
     ) validShapes
 
@@ -64,7 +80,10 @@ codegenPrelude recordNames shapes =
           field = recordNames.field f
           matchingShapes = Array.filter (\shape -> Array.elem f (String.split (Pattern ",") shape)) validShapes
           matchArms = Array.foldMap (\shape ->
-            "            Value::" <> shapeToStructName shape <> "(r) => r." <> field <> ".clone().unwrap(),\n"
+            let expr = case fieldKindOf shape f of
+                  Just fk -> fieldKindValueVariant fk <> "(r." <> field <> ")"
+                  Nothing -> "r." <> field <> ".clone().unwrap()"
+            in "            Value::" <> shapeToStructName shape <> "(r) => " <> expr <> ",\n"
           ) matchingShapes
           slowBody =
             "        match self.resolve() {\n" <> matchArms <>
@@ -89,8 +108,12 @@ codegenPrelude recordNames shapes =
       "        match self.resolve() {\n" <>
       Array.foldMap (\shape ->
         "            Value::" <> shapeToStructName shape <> "(r) => match name {\n" <>
-        Array.foldMap (\f -> "                " <> show f <> " => r." <> recordNames.field f <> ".clone(),\n")
-          (String.split (Pattern ",") shape) <>
+        Array.foldMap (\f ->
+          let rhs = case fieldKindOf shape f of
+                Just fk -> "Some(" <> fieldKindValueVariant fk <> "(r." <> recordNames.field f <> "))"
+                Nothing -> "r." <> recordNames.field f <> ".clone()"
+          in "                " <> show f <> " => " <> rhs <> ",\n"
+        ) (String.split (Pattern ",") shape) <>
         "                _ => None,\n            },\n") validShapes <>
       "            Value::Record_a(r) => r.get_field(name).cloned(),\n" <>
        "            Value::DynamicRecord(r) => r.get(name).cloned(),\n" <>
@@ -102,9 +125,15 @@ codegenPrelude recordNames shapes =
     -- Foreign insertion can extend a closed shape or use a runtime-only key.
     -- Keep existing native shapes for replacements; only widen when necessary.
     -- All updates use COW and retain the other values without evaluating them.
-    setKnownFields names = "match name {\n" <>
-      Array.foldMap (\f -> "                " <> show f <> " => { perceus_ptr::PerceusPtr::make_mut(r)." <>
-        recordNames.field f <> " = Some(value); return self; },\n") names <>
+    setKnownFields shape names = "match name {\n" <>
+      Array.foldMap (\f -> case fieldKindOf shape f of
+        Just fk ->
+          "                " <> show f <> " => { if let " <> fieldKindValueVariant fk <> "(__sv) = value { perceus_ptr::PerceusPtr::make_mut(r)." <>
+          recordNames.field f <> " = __sv; return self; } },\n"
+        Nothing ->
+          "                " <> show f <> " => { perceus_ptr::PerceusPtr::make_mut(r)." <>
+          recordNames.field f <> " = Some(value); return self; },\n"
+      ) names <>
       "                _ => {},\n            }"
     setSparseFields names = "match name {\n" <>
       Array.foldMap (\f -> "                " <> show f <> " => { perceus_ptr::PerceusPtr::make_mut(r).set_field(" <>
@@ -115,8 +144,12 @@ codegenPrelude recordNames shapes =
       "        match self.resolve() {\n" <>
       Array.foldMap (\shape ->
         "            Value::" <> shapeToStructName shape <> "(r) => match name {\n" <>
-        Array.foldMap (\f -> "                " <> show f <> " => r." <> recordNames.field f <> ".as_ref().map(std::borrow::Cow::Borrowed),\n")
-          (String.split (Pattern ",") shape) <>
+        Array.foldMap (\f ->
+          let rhs = case fieldKindOf shape f of
+                Just fk -> "Some(std::borrow::Cow::Owned(" <> fieldKindValueVariant fk <> "(r." <> recordNames.field f <> ")))"
+                Nothing -> "r." <> recordNames.field f <> ".as_ref().map(std::borrow::Cow::Borrowed)"
+          in "                " <> show f <> " => " <> rhs <> ",\n"
+        ) (String.split (Pattern ",") shape) <>
         "                _ => None,\n            },\n") validShapes <>
       "            Value::Record_a(r) => r.get_field(name).map(std::borrow::Cow::Borrowed),\n" <>
       "            Value::DynamicRecord(r) => r.get(name).map(std::borrow::Cow::Borrowed),\n" <>
@@ -125,18 +158,20 @@ codegenPrelude recordNames shapes =
       "            _ => panic!(\"Expected record\"),\n" <>
       "        }\n    }\n"
 
-    copyFields names = Array.foldMap (\f ->
-      "                if let Some(value) = &r." <> recordNames.field f <>
-      " { fields.push(" <> show f <> ", value.clone()); }\n") names
-    mergeFields names = Array.foldMap (\f ->
-      "                if let Some(value) = &r." <> recordNames.field f <>
-      " { fields.insert_static(" <> show f <> ", value.clone()); }\n") names
+    copyFields shape names = Array.foldMap (\f -> case fieldKindOf shape f of
+      Just fk -> "                fields.push(" <> show f <> ", " <> fieldKindValueVariant fk <> "(r." <> recordNames.field f <> "));\n"
+      Nothing -> "                if let Some(value) = &r." <> recordNames.field f <> " { fields.push(" <> show f <> ", value.clone()); }\n"
+    ) names
+    mergeFields shape names = Array.foldMap (\f -> case fieldKindOf shape f of
+      Just fk -> "                fields.insert_static(" <> show f <> ", " <> fieldKindValueVariant fk <> "(r." <> recordNames.field f <> "));\n"
+      Nothing -> "                if let Some(value) = &r." <> recordNames.field f <> " { fields.insert_static(" <> show f <> ", value.clone()); }\n"
+    ) names
     dynamicSetMethod =
       "    pub fn __purust_set_field(mut self, name: &str, value: Value) -> Value {\n" <>
       "        if matches!(self, Value::Thunk(_)) { self = self.resolve().clone(); }\n" <>
       "        match &mut self {\n" <>
       Array.foldMap (\shape -> "            Value::" <> shapeToStructName shape <>
-        "(r) => " <> setKnownFields (String.split (Pattern ",") shape) <> ",\n") validShapes <>
+        "(r) => " <> setKnownFields shape (String.split (Pattern ",") shape) <> ",\n") validShapes <>
       "            Value::Record_a(r) => " <> setSparseFields genericFields <> ",\n" <>
        "            Value::DynamicRecord(r) => { perceus_ptr::PerceusPtr::make_mut(r).insert(name.to_owned(), value); return self; },\n" <>
        "            Value::NativeRecord(r) => { let mut fields = r.fields(); fields.insert(name.to_owned(), value); return Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields)); },\n" <>
@@ -145,7 +180,7 @@ codegenPrelude recordNames shapes =
       "        let mut fields = RecordFields::new();\n" <>
       "        match &self {\n" <>
       Array.foldMap (\shape -> "            Value::" <> shapeToStructName shape <>
-        "(r) => {\n" <> copyFields (String.split (Pattern ",") shape) <> "            },\n") validShapes <>
+        "(r) => {\n" <> copyFields shape (String.split (Pattern ",") shape) <> "            },\n") validShapes <>
       "            Value::Record_a(r) => { for (key, value) in &r.fields { fields.insert(key.clone(), value.clone()); } },\n" <>
       "            _ => unreachable!(),\n        }\n" <>
       "        fields.insert(name.to_owned(), value);\n" <>
@@ -157,7 +192,7 @@ codegenPrelude recordNames shapes =
       Array.foldMap (\shape ->
         let fs = String.split (Pattern ",") shape
         in "            Value::" <> shapeToStructName shape <>
-           "(r) => {\n                let mut fields = RecordFields::with_capacity(" <> show (Array.length fs) <> ");\n" <> copyFields fs <> "                Some(fields)\n            },\n") validShapes <>
+           "(r) => {\n                let mut fields = RecordFields::with_capacity(" <> show (Array.length fs) <> ");\n" <> copyFields shape fs <> "                Some(fields)\n            },\n") validShapes <>
       "            Value::Record_a(r) => { let mut fields = RecordFields::with_capacity(r.fields.len()); for (key, value) in &r.fields { fields.insert(key.clone(), value.clone()); } Some(fields) },\n" <>
        "            Value::DynamicRecord(r) => Some((**r).clone()),\n" <>
        "            Value::NativeRecord(r) => Some(r.fields()),\n" <>
@@ -167,7 +202,7 @@ codegenPrelude recordNames shapes =
       "        match self.resolve() {\n" <>
       Array.foldMap (\shape ->
         "            Value::" <> shapeToStructName shape <>
-        "(r) => {\n" <> mergeFields (String.split (Pattern ",") shape) <> "                true\n            },\n") validShapes <>
+        "(r) => {\n" <> mergeFields shape (String.split (Pattern ",") shape) <> "                true\n            },\n") validShapes <>
       "            Value::Record_a(r) => { for (key, value) in &r.fields { fields.insert(key.clone(), value.clone()); } true },\n" <>
       "            Value::DynamicRecord(r) => { fields.extend_from(r); true },\n" <>
       "            Value::NativeRecord(r) => { for &key in r.keys() { fields.insert_static(key, r.get(key).expect(\"native record key\").into_owned()); } true },\n" <>
@@ -180,11 +215,13 @@ codegenPrelude recordNames shapes =
       let sf = recordNames.method f
           field = recordNames.field f
           matchingShapes = Array.filter (\shape -> Array.elem f (String.split (Pattern ",") shape)) validShapes
-          matchArms = Array.foldMap (\shape ->
-            "            Value::" <> shapeToStructName shape <> "(r) => r." <> field <> ".as_ref().unwrap(),\n"
+          matchArms = Array.foldMap (\shape -> case fieldKindOf shape f of
+            Just fk -> "            Value::" <> shapeToStructName shape <> "(r) => return std::borrow::Cow::Owned(" <> fieldKindValueVariant fk <> "(r." <> field <> ")),\n"
+            Nothing -> "            Value::" <> shapeToStructName shape <> "(r) => r." <> field <> ".as_ref().unwrap(),\n"
           ) matchingShapes
-          fastArms = Array.foldMap (\shape ->
-            "            Value::" <> shapeToStructName shape <> "(r) => std::borrow::Cow::Borrowed(r." <> field <> ".as_ref().unwrap()),\n"
+          fastArms = Array.foldMap (\shape -> case fieldKindOf shape f of
+            Just fk -> "            Value::" <> shapeToStructName shape <> "(r) => std::borrow::Cow::Owned(" <> fieldKindValueVariant fk <> "(r." <> field <> ")),\n"
+            Nothing -> "            Value::" <> shapeToStructName shape <> "(r) => std::borrow::Cow::Borrowed(r." <> field <> ".as_ref().unwrap()),\n"
           ) matchingShapes
           slowBody =
             "        std::borrow::Cow::Borrowed(match self.resolve() {\n" <> matchArms <>
@@ -208,11 +245,20 @@ codegenPrelude recordNames shapes =
       let sf = recordNames.method f
           field = recordNames.field f
           matchingShapes = Array.filter (\shape -> Array.elem f (String.split (Pattern ",") shape)) validShapes
-          matchArms = Array.foldMap (\shape ->
-            "            Value::" <> shapeToStructName shape <> "(r) => {\n" <>
-            "                let mut mut_r = perceus_ptr::PerceusPtr::make_mut(r);\n" <>
-            "                mut_r." <> field <> " = Some(val);\n" <>
-            "            },\n"
+          matchArms = Array.foldMap (\shape -> case fieldKindOf shape f of
+            Just fk ->
+              "            Value::" <> shapeToStructName shape <> "(r) => {\n" <>
+              "                if let " <> fieldKindValueVariant fk <> "(__sv) = val {\n" <>
+              "                    perceus_ptr::PerceusPtr::make_mut(r)." <> field <> " = __sv;\n" <>
+              "                } else {\n" <>
+              "                    *self = self.clone().__purust_set_field(" <> show f <> ", val);\n" <>
+              "                }\n" <>
+              "            },\n"
+            Nothing ->
+              "            Value::" <> shapeToStructName shape <> "(r) => {\n" <>
+              "                let mut mut_r = perceus_ptr::PerceusPtr::make_mut(r);\n" <>
+              "                mut_r." <> field <> " = Some(val);\n" <>
+              "            },\n"
           ) matchingShapes
           slowBody =
             "        if matches!(self, Value::Thunk(_)) { *self = self.resolve().clone(); }\n" <>
@@ -314,6 +360,37 @@ codegenPrelude recordNames shapes =
   "use perceus_ptr::PerceusPtr;\n" <>
   "pub use perceus_ptr::LazyCell;\n\n" <>
   "#[derive(Clone)]\npub enum Void {}\n\n" <>
+  "pub struct PurustStr {\n" <>
+  "    pub text: String,\n" <>
+  "    cu_len: std::sync::atomic::AtomicU32,\n" <>
+  "}\n" <>
+  "impl PurustStr {\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn from_string(s: String) -> Self {\n" <>
+  "        Self { text: s, cu_len: std::sync::atomic::AtomicU32::new(u32::MAX) }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn from_str_slice(s: &str) -> Self {\n" <>
+  "        Self { text: s.to_owned(), cu_len: std::sync::atomic::AtomicU32::new(u32::MAX) }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn as_str(&self) -> &str { self.text.as_str() }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn cu_len(&self) -> i64 {\n" <>
+  "        let cached = self.cu_len.load(std::sync::atomic::Ordering::Relaxed);\n" <>
+  "        if cached != u32::MAX { return cached as i64; }\n" <>
+  "        self.cu_len_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn cu_len_slow(&self) -> i64 {\n" <>
+  "        let len = str_cu_length(&self.text);\n" <>
+  "        if len >= 0 && (len as u64) < (u32::MAX as u64) {\n" <>
+  "            self.cu_len.store(len as u32, std::sync::atomic::Ordering::Relaxed);\n" <>
+  "        }\n" <>
+  "        len\n" <>
+  "    }\n" <>
+  "}\n\n" <>
   "pub struct TypedFuncBox {\n" <>
   "    pub dynamic: Value,\n" <>
   "    pub typed: Box<dyn std::any::Any>,\n" <>
@@ -331,8 +408,10 @@ codegenPrelude recordNames shapes =
   "    ClassShared(std::rc::Rc<dyn std::any::Any>),\n" <>
   "    Class(std::rc::Rc<dyn std::any::Any>),\n" <>
   "    Array(std::rc::Rc<Vec<UnknownType>>),\n" <>
+  "    Int32Array(std::rc::Rc<Vec<i32>>),\n" <>
   "    IntArray(std::rc::Rc<Vec<i64>>),\n" <>
   "    NumberArray(std::rc::Rc<Vec<f64>>),\n" <>
+  "    SharedString(std::rc::Rc<PurustStr>),\n" <>
   "    String(String),\n" <>
   funcVariants <>
   "    TypedFunc(std::rc::Rc<TypedFuncBox>),\n" <>
@@ -357,8 +436,10 @@ codegenPrelude recordNames shapes =
   "            Value::ClassShared(v) => Value::ClassShared(std::rc::Rc::clone(v)),\n" <>
   "            Value::Class(v) => Value::Class(std::rc::Rc::clone(v)),\n" <>
   "            Value::Array(v) => Value::Array(std::rc::Rc::clone(v)),\n" <>
+  "            Value::Int32Array(v) => Value::Int32Array(std::rc::Rc::clone(v)),\n" <>
   "            Value::IntArray(v) => Value::IntArray(std::rc::Rc::clone(v)),\n" <>
   "            Value::NumberArray(v) => Value::NumberArray(std::rc::Rc::clone(v)),\n" <>
+  "            Value::SharedString(v) => Value::SharedString(std::rc::Rc::clone(v)),\n" <>
   "            _ => self.clone_slow(),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -442,26 +523,79 @@ codegenPrelude recordNames shapes =
   "        if let Value::Bool(v) = self.resolve() { *v } else { panic!(\"Expected Bool\"); }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub fn as_str(&self) -> Option<&str> {\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => Some(v.as_str()),\n" <>
+  "            Value::String(v) => Some(v.as_str()),\n" <>
+  "            Value::Thunk(_) => match self.resolve() {\n" <>
+  "                Value::SharedString(v) => Some(v.as_str()),\n" <>
+  "                Value::String(v) => Some(v.as_str()),\n" <>
+  "                _ => None,\n" <>
+  "            },\n" <>
+  "            _ => None,\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn str_cu_length(&self) -> i64 {\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => v.cu_len(),\n" <>
+  "            Value::String(v) => str_cu_length(v.as_str()),\n" <>
+  "            _ => self.str_cu_length_slow(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn str_cu_length_slow(&self) -> i64 {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::SharedString(v) => v.cu_len(),\n" <>
+  "            Value::String(v) => str_cu_length(v.as_str()),\n" <>
+  "            _ => panic!(\"Expected String\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn unwrap_string(&self) -> String {\n" <>
-  "        if let Value::String(v) = self { v.clone() } else { self.unwrap_string_slow() }\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => v.as_str().to_owned(),\n" <>
+  "            Value::String(v) => v.clone(),\n" <>
+  "            _ => self.unwrap_string_slow(),\n" <>
+  "        }\n" <>
   "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
   "    fn unwrap_string_slow(&self) -> String {\n" <>
-  "        if let Value::String(v) = self.resolve() { v.clone() } else { panic!(\"Expected String\"); }\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::SharedString(v) => v.as_str().to_owned(),\n" <>
+  "            Value::String(v) => v.clone(),\n" <>
+  "            _ => panic!(\"Expected String\"),\n" <>
+  "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn unwrap_string_ref(&self) -> &str {\n" <>
-  "        if let Value::String(v) = self { v.as_str() } else { self.unwrap_string_ref_slow() }\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => v.as_str(),\n" <>
+  "            Value::String(v) => v.as_str(),\n" <>
+  "            _ => self.unwrap_string_ref_slow(),\n" <>
+  "        }\n" <>
   "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
   "    fn unwrap_string_ref_slow(&self) -> &str {\n" <>
-  "        if let Value::String(v) = self.resolve() { v.as_str() } else { panic!(\"Expected String\"); }\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::SharedString(v) => v.as_str(),\n" <>
+  "            Value::String(v) => v.as_str(),\n" <>
+  "            _ => panic!(\"Expected String\"),\n" <>
+  "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn into_string(self) -> String {\n" <>
-  "        match self { Value::String(v) => v, other => other.unwrap_string() }\n" <>
+  "        match self {\n" <>
+  "            Value::String(v) => v,\n" <>
+  "            Value::SharedString(v) => match std::rc::Rc::try_unwrap(v) {\n" <>
+  "                Ok(p) => p.text,\n" <>
+  "                Err(rc) => rc.as_str().to_owned(),\n" <>
+  "            },\n" <>
+  "            other => other.unwrap_string(),\n" <>
+  "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn unwrap_char(&self) -> char {\n" <>
@@ -478,6 +612,7 @@ codegenPrelude recordNames shapes =
   "    pub fn unwrap_array(&self) -> std::rc::Rc<Vec<UnknownType>> {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => v.clone(),\n" <>
+  "            Value::Int32Array(v) => std::rc::Rc::new(v.iter().map(|&x| Value::Int(x as i64)).collect()),\n" <>
   "            Value::IntArray(v) => std::rc::Rc::new(v.iter().map(|x| Value::Int(*x)).collect()),\n" <>
   "            Value::NumberArray(v) => std::rc::Rc::new(v.iter().map(|x| Value::Number(*x)).collect()),\n" <>
   "            Value::NativeArray(v) => std::rc::Rc::new((0..v.len()).map(|index| native_array_item(v, index)).collect()),\n" <>
@@ -486,7 +621,19 @@ codegenPrelude recordNames shapes =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn is_array(&self) -> bool {\n" <>
-  "        matches!(self.resolve(), Value::Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::NativeArray(_))\n" <>
+  "        matches!(self.resolve(), Value::Array(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::NativeArray(_))\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn int32_array(&self) -> Option<std::rc::Rc<Vec<i32>>> {\n" <>
+  "        match self.resolve() { Value::Int32Array(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn int32_array_now(&self) -> Option<std::rc::Rc<Vec<i32>>> {\n" <>
+  "        match self { Value::Int32Array(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn int32_array_slice_now(&self) -> Option<&[i32]> {\n" <>
+  "        match self { Value::Int32Array(v) => Some(v.as_slice()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn int_array(&self) -> Option<std::rc::Rc<Vec<i64>>> {\n" <>
@@ -528,6 +675,7 @@ codegenPrelude recordNames shapes =
   "    pub fn boxed_array_view(&self) -> Option<std::rc::Rc<Vec<UnknownType>>> {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => Some(v.clone()),\n" <>
+  "            Value::Int32Array(v) => Some(std::rc::Rc::new(v.iter().map(|&x| Value::Int(x as i64)).collect())),\n" <>
   "            Value::IntArray(v) => Some(std::rc::Rc::new(v.iter().map(|x| Value::Int(*x)).collect())),\n" <>
   "            Value::NumberArray(v) => Some(std::rc::Rc::new(v.iter().map(|x| Value::Number(*x)).collect())),\n" <>
   "            Value::NativeArray(_) => Some(self.unwrap_array()),\n" <>
@@ -538,12 +686,13 @@ codegenPrelude recordNames shapes =
   -- buffer reference, which would touch the refcount on every access.
   "    #[inline(always)]\n" <>
   "    pub fn array_len(&self) -> usize {\n" <>
-  "        match self.resolve() { Value::Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
+  "        match self.resolve() { Value::Array(v) => v.len(), Value::Int32Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn array_get(&self, index: usize) -> UnknownType {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => v[index].clone(),\n" <>
+  "            Value::Int32Array(v) => Value::Int(v[index] as i64),\n" <>
   "            Value::IntArray(v) => Value::Int(v[index]),\n" <>
   "            Value::NumberArray(v) => Value::Number(v[index]),\n" <>
   "            Value::NativeArray(v) => native_array_item(v, index),\n" <>
@@ -556,6 +705,7 @@ codegenPrelude recordNames shapes =
   "        let idx = index as usize;\n" <>
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => v.get(idx).cloned(),\n" <>
+  "            Value::Int32Array(v) => v.get(idx).map(|&n| Value::Int(n as i64)),\n" <>
   "            Value::IntArray(v) => v.get(idx).map(|&n| Value::Int(n)),\n" <>
   "            Value::NumberArray(v) => v.get(idx).map(|&n| Value::Number(n)),\n" <>
   "            Value::NativeArray(v) => if idx < v.len() { Some(native_array_item(v, idx)) } else { None },\n" <>
@@ -578,6 +728,7 @@ codegenPrelude recordNames shapes =
   "    pub fn array_get_int(&self, index: usize) -> i64 {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => if let Value::Int(x) = &v[index] { *x } else { panic!(\"Expected Int element\"); },\n" <>
+  "            Value::Int32Array(v) => v[index] as i64,\n" <>
   "            Value::IntArray(v) => v[index],\n" <>
   "            Value::NumberArray(v) => v[index] as i64,\n" <>
   "            Value::NativeArray(v) => native_array_item(v, index).unwrap_int(),\n" <>
@@ -589,6 +740,7 @@ codegenPrelude recordNames shapes =
   "        match self.resolve() {\n" <>
   "            Value::Array(v) => v[index].unwrap_number(),\n" <>
   "            Value::NumberArray(v) => v[index],\n" <>
+  "            Value::Int32Array(v) => v[index] as f64,\n" <>
   "            Value::IntArray(v) => v[index] as f64,\n" <>
   "            Value::NativeArray(v) => native_array_item(v, index).unwrap_number(),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
@@ -661,25 +813,53 @@ codegenPrelude recordNames shapes =
   "pub mod fast_exn {\n" <>
   "    use std::any::Any;\n" <>
   "    use std::cell::{Cell, RefCell};\n" <>
+  "    use std::sync::atomic::{AtomicU32, Ordering};\n" <>
   "    use std::sync::Arc;\n" <>
+  "    static DEPTH_ANY: AtomicU32 = AtomicU32::new(0);\n" <>
+  "    static PENDING_ANY: AtomicU32 = AtomicU32::new(0);\n" <>
   "    thread_local! {\n" <>
   "        static DEPTH: Cell<u32> = const { Cell::new(0) };\n" <>
   "        static HAS_PENDING: Cell<bool> = const { Cell::new(false) };\n" <>
   "        static PENDING: RefCell<Option<Arc<dyn Any + Send + Sync>>> = const { RefCell::new(None) };\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
-  "    pub fn is_active() -> bool { DEPTH.with(|d| d.get() > 0) }\n" <>
+  "    pub fn is_active() -> bool {\n" <>
+  "        if DEPTH_ANY.load(Ordering::Relaxed) == 0 { return false; }\n" <>
+  "        is_active_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn is_active_slow() -> bool { DEPTH.with(|d| d.get() > 0) }\n" <>
   "    #[inline(always)]\n" <>
-  "    pub fn has_pending() -> bool { HAS_PENDING.with(|h| h.get()) }\n" <>
+  "    pub fn has_pending() -> bool {\n" <>
+  "        if PENDING_ANY.load(Ordering::Relaxed) == 0 { return false; }\n" <>
+  "        has_pending_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn has_pending_slow() -> bool { HAS_PENDING.with(|h| h.get()) }\n" <>
   "    #[inline(never)]\n" <>
   "    pub fn set_pending(payload: Arc<dyn Any + Send + Sync>) {\n" <>
   "        PENDING.with(|p| *p.borrow_mut() = Some(payload));\n" <>
-  "        HAS_PENDING.with(|h| h.set(true));\n" <>
+  "        HAS_PENDING.with(|h| {\n" <>
+  "            if !h.replace(true) {\n" <>
+  "                PENDING_ANY.fetch_add(1, Ordering::Relaxed);\n" <>
+  "            }\n" <>
+  "        });\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn take_pending() -> Option<Arc<dyn Any + Send + Sync>> {\n" <>
   "        if !has_pending() { return None; }\n" <>
-  "        HAS_PENDING.with(|h| h.set(false));\n" <>
+  "        take_pending_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn take_pending_slow() -> Option<Arc<dyn Any + Send + Sync>> {\n" <>
+  "        HAS_PENDING.with(|h| {\n" <>
+  "            if h.replace(false) {\n" <>
+  "                PENDING_ANY.fetch_sub(1, Ordering::Relaxed);\n" <>
+  "            }\n" <>
+  "        });\n" <>
   "        PENDING.with(|p| p.borrow_mut().take())\n" <>
   "    }\n" <>
   "    pub struct CatchGuard { prev: u32 }\n" <>
@@ -687,362 +867,104 @@ codegenPrelude recordNames shapes =
   "        #[inline(always)]\n" <>
   "        pub fn enter() -> Self {\n" <>
   "            let prev = DEPTH.with(|d| { let v = d.get(); d.set(v + 1); v });\n" <>
+  "            if prev == 0 { DEPTH_ANY.fetch_add(1, Ordering::Relaxed); }\n" <>
   "            Self { prev }\n" <>
   "        }\n" <>
   "    }\n" <>
   "    impl Drop for CatchGuard {\n" <>
   "        #[inline(always)]\n" <>
-  "        fn drop(&mut self) { DEPTH.with(|d| d.set(self.prev)); }\n" <>
+  "        fn drop(&mut self) {\n" <>
+  "            DEPTH.with(|d| d.set(self.prev));\n" <>
+  "            if self.prev == 0 { DEPTH_ANY.fetch_sub(1, Ordering::Relaxed); }\n" <>
+  "        }\n" <>
   "    }\n" <>
   "    pub struct PureBoundaryGuard { prev: u32 }\n" <>
   "    impl PureBoundaryGuard {\n" <>
   "        #[inline(always)]\n" <>
   "        pub fn enter() -> Self {\n" <>
+  "            if DEPTH_ANY.load(Ordering::Relaxed) == 0 { return Self { prev: 0 }; }\n" <>
   "            let prev = DEPTH.with(|d| { let v = d.get(); d.set(0); v });\n" <>
+  "            if prev > 0 { DEPTH_ANY.fetch_sub(1, Ordering::Relaxed); }\n" <>
   "            Self { prev }\n" <>
   "        }\n" <>
   "    }\n" <>
   "    impl Drop for PureBoundaryGuard {\n" <>
   "        #[inline(always)]\n" <>
-  "        fn drop(&mut self) { DEPTH.with(|d| d.set(self.prev)); }\n" <>
+  "        fn drop(&mut self) {\n" <>
+  "            if self.prev > 0 {\n" <>
+  "                DEPTH.with(|d| d.set(self.prev));\n" <>
+  "                DEPTH_ANY.fetch_add(1, Ordering::Relaxed);\n" <>
+  "            }\n" <>
+  "        }\n" <>
   "    }\n" <>
   "}\n\n" <>
   runtimeHelpers <> ModuleValues.runtime <> RecordFields.runtime <> NativeArrays.runtime <> ffiRuntimeSource <>
-  "    #[inline(always)]\n" <>
-  "pub fn str_cu_length(s: &str) -> i64 {\n" <>
-  "    if s.is_ascii() { return s.len() as i64; }\n" <>
-  "    s.chars().count() as i64\n" <>
-  "}\n" <>
-  "    #[inline]\n" <>
-  "pub fn str_cu_take_slice(n: i64, s: &str) -> &str {\n" <>
-  "    if n <= 0 { return \"\"; }\n" <>
-  "    let idx = n as usize;\n" <>
-  "    let bytes = s.as_bytes();\n" <>
-  "    if idx >= bytes.len() { return s; }\n" <>
-  "    if bytes[..idx].is_ascii() { return &s[..idx]; }\n" <>
-  "    match s.char_indices().nth(idx) {\n" <>
-  "        Some((off, _)) => &s[..off],\n" <>
-  "        None => s,\n" <>
-  "    }\n" <>
-  "}\n" <>
-  "    #[inline]\n" <>
-  "pub fn str_cu_drop_slice(n: i64, s: &str) -> &str {\n" <>
-  "    if n <= 0 { return s; }\n" <>
-  "    let idx = n as usize;\n" <>
-  "    let bytes = s.as_bytes();\n" <>
-  "    if idx >= bytes.len() { return \"\"; }\n" <>
-  "    if bytes[..idx].is_ascii() { return &s[idx..]; }\n" <>
-  "    match s.char_indices().nth(idx) {\n" <>
-  "        Some((off, _)) => &s[off..],\n" <>
-  "        None => \"\",\n" <>
-  "    }\n" <>
-  "}\n" <>
-  "    #[inline]\n" <>
-  "pub fn str_cp_length(s: &str) -> i64 {\n" <>
-  "    if s.is_ascii() { return s.len() as i64; }\n" <>
-  "    let bytes = s.as_bytes();\n" <>
-  "    let len = bytes.len();\n" <>
-  "    if len < 6 {\n" <>
-  "        let mut cu = 0usize;\n" <>
-  "        for &b in bytes { cu += ((b as i8) >= -64) as usize; }\n" <>
-  "        return cu as i64;\n" <>
-  "    }\n" <>
-  "    let end = len - 5;\n" <>
-  "    let mut total = 0usize;\n" <>
-  "    let mut pos = 0usize;\n" <>
-  "    while pos + 128 <= end {\n" <>
-  "        let b0 = &bytes[pos..pos + 128];\n" <>
-  "        let b1 = &bytes[pos + 1..pos + 129];\n" <>
-  "        let b3 = &bytes[pos + 3..pos + 131];\n" <>
-  "        let b4 = &bytes[pos + 4..pos + 132];\n" <>
-  "        let mut cu: u8 = 0;\n" <>
-  "        let mut pairs: u8 = 0;\n" <>
-  "        for i in 0..128 {\n" <>
-  "            let c = b0[i];\n" <>
-  "            cu += ((c as i8) >= -64) as u8;\n" <>
-  "            pairs += ((c == 0xEE) & ((b1[i] & 0xF0) == 0x80) & (b3[i] == 0xEE) & ((b4[i] & 0xF0) == 0x90)) as u8;\n" <>
-  "        }\n" <>
-  "        total += (cu - pairs) as usize;\n" <>
-  "        pos += 128;\n" <>
-  "    }\n" <>
-  "    let mut cu = 0usize;\n" <>
-  "    let mut pairs = 0usize;\n" <>
-  "    for i in pos..end {\n" <>
-  "        let c = bytes[i];\n" <>
-  "        cu += ((c as i8) >= -64) as usize;\n" <>
-  "        pairs += ((c == 0xEE) & ((bytes[i + 1] & 0xF0) == 0x80) & (bytes[i + 3] == 0xEE) & ((bytes[i + 4] & 0xF0) == 0x90)) as usize;\n" <>
-  "    }\n" <>
-  "    for &b in &bytes[end..] {\n" <>
-  "        cu += ((b as i8) >= -64) as usize;\n" <>
-  "    }\n" <>
-  "    (total + cu - pairs) as i64\n" <>
-  "}\n" <>
-  "    #[inline]\n" <>
-  "pub fn str_cp_take_slice(count: i64, s: &str) -> &str {\n" <>
-  "    if count <= 0 { return \"\"; }\n" <>
-  "    let limit = count as usize;\n" <>
-  "    let bytes = s.as_bytes();\n" <>
-  "    let len = bytes.len();\n" <>
-  "    if limit >= len { return s; }\n" <>
-  "    if bytes[..limit].is_ascii() { return &s[..limit]; }\n" <>
-  "    let mut pos = 0usize;\n" <>
-  "    let mut taken = 0usize;\n" <>
-  "    while taken + 64 <= limit && pos + 69 <= len {\n" <>
-  "        let b0 = &bytes[pos..pos + 64];\n" <>
-  "        let b1 = &bytes[pos + 1..pos + 65];\n" <>
-  "        let b3 = &bytes[pos + 3..pos + 67];\n" <>
-  "        let b4 = &bytes[pos + 4..pos + 68];\n" <>
-  "        let mut cu: u8 = 0;\n" <>
-  "        let mut pairs: u8 = 0;\n" <>
-  "        let mut has_ee: u8 = 0;\n" <>
-  "        for i in 0..64 {\n" <>
-  "            let c = b0[i];\n" <>
-  "            cu += ((c as i8) >= -64) as u8;\n" <>
-  "            has_ee |= (c == 0xEE) as u8;\n" <>
-  "            pairs += ((c == 0xEE) & ((b1[i] & 0xF0) == 0x80) & (b3[i] == 0xEE) & ((b4[i] & 0xF0) == 0x90)) as u8;\n" <>
-  "        }\n" <>
-  "        let mut extra_pairs = 0usize;\n" <>
-  "        if has_ee != 0 {\n" <>
-  "            for off in (pos + 61)..(pos + 64) {\n" <>
-  "                extra_pairs += ((bytes[off] == 0xEE) & ((bytes[off + 1] & 0xF0) == 0x80) & (bytes[off + 3] == 0xEE) & ((bytes[off + 4] & 0xF0) == 0x90)) as usize;\n" <>
+  primitivesRuntimeSource <>
+  "#[inline]\npub fn purust_array_snoc(arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
+  "    match arr {\n" <>
+  "        Value::Int32Array(mut v) => match item {\n" <>
+  "            Value::Int(n) => {\n" <>
+  "                if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) {\n" <>
+  "                    std::rc::Rc::make_mut(&mut v).push(n as i32);\n" <>
+  "                    Value::Int32Array(v)\n" <>
+  "                } else {\n" <>
+  "                    let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                    out.extend(v.iter().map(|&x| x as i64));\n" <>
+  "                    out.push(n);\n" <>
+  "                    Value::IntArray(std::rc::Rc::new(out))\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            other => {\n" <>
+  "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                out.extend(v.iter().map(|&x| Value::Int(x as i64)));\n" <>
+  "                out.push(other);\n" <>
+  "                Value::Array(std::rc::Rc::new(out))\n" <>
   "            }\n" <>
   "        }\n" <>
-  "        let mut next_pos = pos + 64;\n" <>
-  "        while next_pos < len && (bytes[next_pos] as i8) < -64 {\n" <>
-  "            next_pos += 1;\n" <>
+  "        Value::IntArray(mut v) => match item {\n" <>
+  "            Value::Int(n) => {\n" <>
+  "                std::rc::Rc::make_mut(&mut v).push(n);\n" <>
+  "                Value::IntArray(v)\n" <>
+  "            }\n" <>
+  "            other => {\n" <>
+  "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                out.extend(v.iter().map(|&x| Value::Int(x)));\n" <>
+  "                out.push(other);\n" <>
+  "                Value::Array(std::rc::Rc::new(out))\n" <>
+  "            }\n" <>
   "        }\n" <>
-  "        if has_ee != 0 && next_pos >= 3 && next_pos + 2 < len\n" <>
-  "            && bytes[next_pos - 3] == 0xEE && (bytes[next_pos - 2] & 0xF0) == 0x80\n" <>
-  "            && bytes[next_pos] == 0xEE && (bytes[next_pos + 1] & 0xF0) == 0x90\n" <>
-  "        {\n" <>
-  "            next_pos += 3;\n" <>
+  "        Value::NumberArray(mut v) => match item {\n" <>
+  "            Value::Number(f) => {\n" <>
+  "                std::rc::Rc::make_mut(&mut v).push(f);\n" <>
+  "                Value::NumberArray(v)\n" <>
+  "            }\n" <>
+  "            other => {\n" <>
+  "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                out.extend(v.iter().map(|&x| Value::Number(x)));\n" <>
+  "                out.push(other);\n" <>
+  "                Value::Array(std::rc::Rc::new(out))\n" <>
+  "            }\n" <>
   "        }\n" <>
-  "        pos = next_pos;\n" <>
-  "        taken += (cu as usize) - ((pairs as usize) - extra_pairs);\n" <>
-  "    }\n" <>
-  "    while taken < limit && pos < len {\n" <>
-  "        let b = bytes[pos];\n" <>
-  "        if b < 0x80 {\n" <>
-  "            pos += 1;\n" <>
-  "        } else if b < 0xE0 {\n" <>
-  "            pos += 2;\n" <>
-  "        } else if b < 0xF0 {\n" <>
-  "            if b == 0xEE && (bytes[pos + 1] & 0xF0) == 0x80 && pos + 5 < len && bytes[pos + 3] == 0xEE && (bytes[pos + 4] & 0xF0) == 0x90 {\n" <>
-  "                pos += 6;\n" <>
+  "        Value::Array(mut v) => {\n" <>
+  "            if v.is_empty() {\n" <>
+  "                match item {\n" <>
+  "                    Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(std::rc::Rc::new(vec![n as i32])) } else { Value::IntArray(std::rc::Rc::new(vec![n])) },\n" <>
+  "                    Value::Number(f) => Value::NumberArray(std::rc::Rc::new(vec![f])),\n" <>
+  "                    other => { std::rc::Rc::make_mut(&mut v).push(other); Value::Array(v) }\n" <>
+  "                }\n" <>
   "            } else {\n" <>
-  "                pos += 3;\n" <>
+  "                std::rc::Rc::make_mut(&mut v).push(item);\n" <>
+  "                Value::Array(v)\n" <>
   "            }\n" <>
-  "        } else {\n" <>
-  "            pos += 4;\n" <>
   "        }\n" <>
-  "        taken += 1;\n" <>
-  "    }\n" <>
-  "    &s[..pos]\n" <>
-  "}\n" <>
-  "    #[inline]\n" <>
-  "pub fn str_cp_take_owned(count: i64, mut s: String) -> String {\n" <>
-  "    let pos = str_cp_take_slice(count, s.as_str()).len();\n" <>
-  "    s.truncate(pos);\n" <>
-  "    s\n" <>
-  "}\n" <>
-  "#[cfg(not(target_arch = \"wasm32\"))]\n" <>
-  "#[inline]\n" <>
-  "pub fn purust_str_find_bytes(hay: &[u8], pat: &[u8]) -> Option<usize> {\n" <>
-  "    unsafe extern \"C\" { fn memchr(s: *const u8, c: i32, n: usize) -> *const u8; }\n" <>
-  "    let plen = pat.len();\n" <>
-  "    if plen == 0 { return Some(0); }\n" <>
-  "    if plen > hay.len() { return None; }\n" <>
-  "    if plen == 1 {\n" <>
-  "        let p = unsafe { memchr(hay.as_ptr(), pat[0] as i32, hay.len()) };\n" <>
-  "        return if p.is_null() { None } else { Some(unsafe { p.offset_from(hay.as_ptr()) as usize }) };\n" <>
-  "    }\n" <>
-  "    let last = pat[plen - 1];\n" <>
-  "    let first = pat[0];\n" <>
-  "    let tail = &hay[plen - 1..];\n" <>
-  "    let mut off = 0usize;\n" <>
-  "    while off < tail.len() {\n" <>
-  "        let p = unsafe { memchr(tail.as_ptr().add(off), last as i32, tail.len() - off) };\n" <>
-  "        if p.is_null() { return None; }\n" <>
-  "        let pos = unsafe { p.offset_from(tail.as_ptr()) as usize };\n" <>
-  "        if hay[pos] == first && &hay[pos..pos + plen] == pat {\n" <>
-  "            return Some(pos);\n" <>
+  "        other => {\n" <>
+  "            let mut out = Vec::with_capacity(other.array_len() + 1);\n" <>
+  "            out.extend(other.array_iter());\n" <>
+  "            out.push(item);\n" <>
+  "            Value::Array(std::rc::Rc::new(out))\n" <>
   "        }\n" <>
-  "        off = pos + 1;\n" <>
   "    }\n" <>
-  "    None\n" <>
-  "}\n" <>
-  "#[cfg(target_arch = \"wasm32\")]\n" <>
-  "#[inline]\n" <>
-  "pub fn purust_str_find_bytes(hay: &[u8], pat: &[u8]) -> Option<usize> {\n" <>
-  "    std::str::from_utf8(hay).ok()?.find(std::str::from_utf8(pat).ok()?)\n" <>
-  "}\n" <>
-  "#[inline]\n" <>
-  "pub fn purust_str_index_of_opt(pat: &str, s: &str) -> Option<i64> {\n" <>
-  "    let found = purust_str_find_bytes(s.as_bytes(), pat.as_bytes())?;\n" <>
-  "    let prefix = &s[..found];\n" <>
-  "    Some(if prefix.is_ascii() { found as i64 } else { prefix.chars().count() as i64 })\n" <>
-  "}\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_add(a: i64, b: i64) -> i64 { (a.wrapping_add(b) as i32) as i64 }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_sub(a: i64, b: i64) -> i64 { (a.wrapping_sub(b) as i32) as i64 }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_negate(a: i64) -> i64 { (a as i32).wrapping_neg() as i64 }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_mul(a: i64, b: i64) -> i64 {\n" <>
-  "    let p = (a as i32 as i64).wrapping_mul(b as i32 as i64);\n" <>
-  "    if (p.wrapping_add(1i64 << 53) as u64) <= (2u64 << 53) {\n" <>
-  "        return (p as i32) as i64;\n" <>
-  "    }\n" <>
-  "    int_mul_slow(a, b)\n" <>
-  "}\n" <>
-  "#[cold]\n" <>
-  "#[inline(never)]\n" <>
-  "fn int_mul_slow(a: i64, b: i64) -> i64 {\n" <>
-  "    (((a as i32 as f64) * (b as i32 as f64)) as i64) as i32 as i64\n" <>
-  "}\n" <>
-  "#[cold]\n" <>
-  "#[inline(never)]\n" <>
-  "pub fn rem_euclid_i32_slow(x: i32, k: i32) -> i32 {\n" <>
-  "    x.rem_euclid(k)\n" <>
-  "}\n" <>
-  "#[inline]\n" <>
-  "fn is_sorted_asc_i64(s: &[i64]) -> bool {\n" <>
-  "    let n = s.len();\n" <>
-  "    let mut i = 1usize;\n" <>
-  "    while i + 4 <= n {\n" <>
-  "        if (s[i - 1] > s[i]) | (s[i] > s[i + 1]) | (s[i + 1] > s[i + 2]) | (s[i + 2] > s[i + 3]) {\n" <>
-  "            return false;\n" <>
-  "        }\n" <>
-  "        i += 4;\n" <>
-  "    }\n" <>
-  "    while i < n {\n" <>
-  "        if s[i - 1] > s[i] { return false; }\n" <>
-  "        i += 1;\n" <>
-  "    }\n" <>
-  "    true\n" <>
-  "}\n" <>
-  "#[inline]\n" <>
-  "fn is_sorted_desc_i64(s: &[i64]) -> bool {\n" <>
-  "    let n = s.len();\n" <>
-  "    let mut i = 1usize;\n" <>
-  "    while i + 4 <= n {\n" <>
-  "        if (s[i - 1] < s[i]) | (s[i] < s[i + 1]) | (s[i + 1] < s[i + 2]) | (s[i + 2] < s[i + 3]) {\n" <>
-  "            return false;\n" <>
-  "        }\n" <>
-  "        i += 4;\n" <>
-  "    }\n" <>
-  "    while i < n {\n" <>
-  "        if s[i - 1] < s[i] { return false; }\n" <>
-  "        i += 1;\n" <>
-  "    }\n" <>
-  "    true\n" <>
-  "}\n" <>
-  "#[inline]\n" <>
-  "fn rev_copy_vec<T: Copy>(s: &[T]) -> Vec<T> {\n" <>
-  "    let n = s.len();\n" <>
-  "    let mut out: Vec<T> = Vec::with_capacity(n);\n" <>
-  "    unsafe {\n" <>
-  "        let src = s.as_ptr();\n" <>
-  "        let dst: *mut T = out.as_mut_ptr();\n" <>
-  "        let mut k = 0usize;\n" <>
-  "        while k < n {\n" <>
-  "            *dst.add(k) = *src.add(n - 1 - k);\n" <>
-  "            k += 1;\n" <>
-  "        }\n" <>
-  "        out.set_len(n);\n" <>
-  "    }\n" <>
-  "    out\n" <>
-  "}\n" <>
-  "#[inline]\n" <>
-  "pub fn sort_int_array_asc(ints: std::rc::Rc<Vec<i64>>, xs: Value) -> Value {\n" <>
-  "    let s = ints.as_slice();\n" <>
-  "    if s.len() <= 1 || (s[0] <= s[1] && is_sorted_asc_i64(s)) {\n" <>
-  "        return Value::IntArray(ints);\n" <>
-  "    }\n" <>
-  "    if s[0] >= s[1] && is_sorted_desc_i64(s) {\n" <>
-  "        drop(xs);\n" <>
-  "        let out = match std::rc::Rc::try_unwrap(ints) {\n" <>
-  "            Ok(mut v) => { v.reverse(); v }\n" <>
-  "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
-  "        };\n" <>
-  "        return Value::IntArray(std::rc::Rc::new(out));\n" <>
-  "    }\n" <>
-  "    drop(xs);\n" <>
-  "    let mut out = std::rc::Rc::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
-  "    out.sort_unstable();\n" <>
-  "    Value::IntArray(std::rc::Rc::new(out))\n" <>
-  "}\n" <>
-  "#[inline]\n" <>
-  "pub fn sort_int_array_desc(ints: std::rc::Rc<Vec<i64>>, xs: Value) -> Value {\n" <>
-  "    let s = ints.as_slice();\n" <>
-  "    if s.len() <= 1 || (s[0] >= s[1] && is_sorted_desc_i64(s)) {\n" <>
-  "        return Value::IntArray(ints);\n" <>
-  "    }\n" <>
-  "    if s[0] <= s[1] && is_sorted_asc_i64(s) {\n" <>
-  "        drop(xs);\n" <>
-  "        let out = match std::rc::Rc::try_unwrap(ints) {\n" <>
-  "            Ok(mut v) => { v.reverse(); v }\n" <>
-  "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
-  "        };\n" <>
-  "        return Value::IntArray(std::rc::Rc::new(out));\n" <>
-  "    }\n" <>
-  "    drop(xs);\n" <>
-  "    let mut out = std::rc::Rc::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
-  "    out.sort_unstable_by(|a, b| b.cmp(a));\n" <>
-  "    Value::IntArray(std::rc::Rc::new(out))\n" <>
-  "}\n" <>
-  "#[inline]\n" <>
-  "pub fn sort_number_array_asc(nums: std::rc::Rc<Vec<f64>>, xs: Value) -> Value {\n" <>
-  "    let s = nums.as_slice();\n" <>
-  "    if s.len() <= 1 || (s[0] <= s[1] && s.windows(2).all(|w| w[0] <= w[1])) {\n" <>
-  "        return Value::NumberArray(nums);\n" <>
-  "    }\n" <>
-  "    if s[0] >= s[1] && s.windows(2).all(|w| w[0] >= w[1]) {\n" <>
-  "        drop(xs);\n" <>
-  "        let out = match std::rc::Rc::try_unwrap(nums) {\n" <>
-  "            Ok(mut v) => { v.reverse(); v }\n" <>
-  "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
-  "        };\n" <>
-  "        return Value::NumberArray(std::rc::Rc::new(out));\n" <>
-  "    }\n" <>
-  "    drop(xs);\n" <>
-  "    let mut out = std::rc::Rc::try_unwrap(nums).unwrap_or_else(|rc| (*rc).clone());\n" <>
-  "    out.sort_unstable_by(|a, b| if *a < *b { std::cmp::Ordering::Less } else if *a > *b { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });\n" <>
-  "    Value::NumberArray(std::rc::Rc::new(out))\n" <>
-  "}\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_bit_not(a: i64) -> i64 { (!(a as i32)) as i64 }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_bit_and(a: i64, b: i64) -> i64 { ((a as i32) & (b as i32)) as i64 }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_bit_or(a: i64, b: i64) -> i64 { ((a as i32) | (b as i32)) as i64 }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_bit_xor(a: i64, b: i64) -> i64 { ((a as i32) ^ (b as i32)) as i64 }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_shl(a: i64, b: i64) -> i64 { ((a as i32).wrapping_shl((b as u32) & 31)) as i64 }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_shr(a: i64, b: i64) -> i64 { ((a as i32).wrapping_shr((b as u32) & 31)) as i64 }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn int_zshr(a: i64, b: i64) -> i64 { ((a as u32).wrapping_shr((b as u32) & 31)) as i32 as i64 }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn mk_unit(_val: ()) -> UnknownType { Value::Unit }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn mk_int(val: i64) -> UnknownType { Value::Int(val) }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn mk_bool(val: bool) -> UnknownType { Value::Bool(val) }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn mk_number(val: f64) -> UnknownType { Value::Number(val) }\n" <>
-  "    #[inline]\n" <>
-  "pub fn mk_string(val: &str) -> UnknownType { Value::String(val.to_string()) }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn mk_char(val: char) -> UnknownType { Value::Char(val) }\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn mk_array(val: Vec<UnknownType>) -> UnknownType { Value::Array(std::rc::Rc::new(val)) }\n\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn mk_int_array(val: Vec<i64>) -> UnknownType { Value::IntArray(std::rc::Rc::new(val)) }\n\n" <>
-  "    #[inline(always)]\n" <>
-  "pub fn mk_number_array(val: Vec<f64>) -> UnknownType { Value::NumberArray(std::rc::Rc::new(val)) }\n\n" <>
+  "}\n\n" <>
   "#[inline]\npub fn purust_show_int_into(out: &mut String, mut n: i64) {\n" <>
   "    if n == 0 { out.push('0'); return; }\n" <>
   "    let mut buf = [0u8; 24];\n" <>

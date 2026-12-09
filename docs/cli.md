@@ -35,7 +35,6 @@ Refuses to overwrite existing files unless `--force` is passed.
 | `--build` | — | Run `cargo build` and install the binary to `<output>/app`. |
 | `--dev` | — | Fast development profile: Cargo debug build, monomorphization disabled. Mutually exclusive with `--release`. |
 | `--release` | *(default)* | Optimized release profile: Cargo `--release` (`opt-level = 3`, `lto = "thin"`, `debug = false`). Mutually exclusive with `--dev`. |
-| `--threaded` | off | Rewrite generated Rust and runtime from single-threaded `Rc` to multi-threaded `Arc` + Tokio `Aff`. |
 | `--monomorphize` | off | Enable the PBO global monomorphization pass (disabled automatically under `--dev`). |
 | `--watch` | off | Foreground watch loop: rebuild incrementally whenever `.purs`, `.rs`, `.rs.cargo.json`, `spago.yaml`, or `spago.lock` changes. |
 | `--force` | off | Bypass `<output>/.mu-cache` and recompile every module from source. |
@@ -61,11 +60,28 @@ Refuses to overwrite existing files unless `--force` is passed.
 
 | Option | Description |
 | --- | --- |
+| `--profile-build` | Emit a single structured JSON build-profile summary line (`[purust] build-profile: {...}`) to stderr with phase timings, module count, and slowest modules. |
 | `--trace-phases` | Print per-module optimize and codegen progress lines. |
 | `--verbose` | Print detailed per-phase timing breakdown. Mutually exclusive with `-q` / `--quiet`. |
 | `-q`, `--quiet` | Suppress progress and summary lines (errors and warnings still print). Mutually exclusive with `--verbose`. |
 | `-v`, `-V`, `--version` | Print `purust <version>` and exit `0`. |
 | `-h`, `--help` | Print usage help and exit `0`. |
+
+### Advanced concurrency overrides
+
+`purust` automatically compiles pure synchronous programs in single-threaded
+`Rc` mode and switches to multi-threaded `Arc` + Tokio whenever `Effect.Aff`,
+`Effect.AVar`, async Node I/O, or async/threaded Rust FFI (`pub async fn`,
+`CancelToken`, `purust_core::aff`, `tokio::`, `thread::spawn`, `rayon::`) is
+reachable from `--main`. Most projects never need manual concurrency flags.
+
+For compiler testing or unusual custom FFI setups, two internal override flags
+remain accepted:
+
+| Option | Description |
+| --- | --- |
+| `--threaded` | Force multi-threaded `Arc` + Tokio code generation even on pure synchronous modules. Mutually exclusive with `--single-threaded`. |
+| `--single-threaded` | Force single-threaded `Rc` code generation and disable auto-detection. Mutually exclusive with `--threaded`. |
 
 ## Environment variables
 

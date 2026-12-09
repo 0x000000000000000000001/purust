@@ -1,10 +1,34 @@
 # Quality record
 
-Dated qualification snapshot for `purust` (`edge`).
+Dated qualification snapshot for `purust` (`1.0.0`).
 
 > [!NOTE]
 > Every number in this record reflects real commands executed on the host noted
 > below — no extrapolated or estimated figures.
+
+## 2026-12-09 — v1.0.0 Official Release Qualification (146/146 Stable + Maintainability Refactor)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc 1.96.0 (ac68faa20 2026-05-25)` (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+- **TAST `purs`**: local typed CoreFn fork (`purs 0.15.17`)
+
+### `altbak.pub` 146-benchmark full-5-column validated runtime campaign (2026-12-09)
+
+Protocol: frozen release builds via `bin/purust-native`, 3 independent sequential OS processes per column on quiet CPU, exact oracle + SHA-256 validation across all **730 / 730** runs (5 Rust columns × 146 benchmarks, 0 `—` cells, 146/146 **Stable**, 0 WIP; archived in `altbak.pub/docs/benchmark-results/2026-12-09-rust-146-benchmarks-full5.json`).
+
+| Column | Cases | Total | `/C (-O3)` | `/JS (purs)` | `G/C` | `Q₂/C` | `G/JS` | `Q₂/JS` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`purust`** (Col 0) | **146 / 146** | **16.34 ms** | **`0.66×`** | **`0.051×`** | **1.76×** | **1.58×** | **`0.025×`** | **`0.028×`** |
+| `Rust FFI (imp.)` (Col 4) | 146 / 146 | 50.78 ms | `2.06×` | `0.16×` | 1.88× | 1.13× | `0.026×` | `0.026×` |
+| `Rust FFI (FP)` (Col 3) | 146 / 146 | 101.04 ms | `4.09×` | `0.31×` | 6.42× | 3.50× | `0.090×` | `0.12×` |
+| `Rust (no-opt)` (Col 2) | 146 / 146 | 180.95 ms | `7.33×` | `0.56×` | 20.63× | 12.66× | `0.29×` | `0.40×` |
+| `gopurs` (ref) | 146 / 146 | 23.61 ms | `0.96×` | `0.074×` | 1.32× | 1.39× | `0.018×` | `0.032×` |
+| `C -O3` + `simdjson` (ref) | 146 / 146 | 24.69 ms | `1.00×` | `0.077×` | 1.00× | 1.00× | — | — |
+| `purs JS` (V8 ref) | 146 / 146 | 320.80 ms | `12.99×` | `1.00×` | 71.54× | 49.48× | `1.00×` | `1.00×` |
+
+- **Maintainability refactor zero-loss verification**: decomposing `src/Purust/CodeGen.purs` (`39,137 -> 666` lines across acyclic `Purust.CodeGen.*` layers), `MapIntrinsics.purs` (`4,006 -> 348` lines), `IdiomaticFfi.purs` (`1,892 -> 10`-line facade + `Purust.Ffi.*`), and `Main.purs` (`833 -> 655` lines + `Main.Init`) produced **598 / 598 byte-for-byte identical** `AppAll` `.rs`/`.toml` files and identical `AppAll` 143-case runtime (`5.61 ms`, `G/C macro40 = 3.04×`, 143/143 exact oracles via `tools/ci-benchmark-guard.mjs`).
+- **Idiomatic FFI 1.0.0 qualification**: verified polymorphic generics (`<T: Clone>`, `<A, B>`), `Tuple` (`(A, B)` ↔ `Data.Tuple.Tuple`), `#[purust(name = "...")]`, `compile_error!` arity diagnostics, `purust init`, `examples/hello-ffi`, and `tests/tast/idiomatic-ffi.mjs` across normal (`Rc`), `--threaded` (`Arc`), `cargo test`, and async `Aff` + `CancelToken`.
 
 ## 2026-12-08 (v2) — General optimization campaign (106/106 Stable convergence)
 

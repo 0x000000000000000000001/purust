@@ -1,0 +1,557 @@
+-- | Shared data structures, loop specs, and reuse context types for Rust codegen.
+module Purust.CodeGen.Types
+  ( FlatMapKind(..)
+  , LinearLoopMapKind(..)
+  , LinearLoopMapInfo
+  , StackUnboxedCtor
+  , StackUnboxedAdt
+  , StackAdtSpec
+  , StackListInfo
+  , StackListUpdate(..)
+  , QueueElemKind(..)
+  , TwoListQueueInfo
+  , TwoListQueueUpdate(..)
+  , UnboxedRetKind(..)
+  , STArrElemKind(..)
+  , STWorkerRetKind(..)
+  , STWorkerParam
+  , STWorkerSpec
+  , CountedOffset
+  , CountedLoopBounds
+  , DirectEffFnInfo
+  , AltFailJoin
+  , ReuseContext
+  , LoopContext
+  , ArrayView
+  , CyclicViewLoopSpec
+  , InlineEffectLoop(..)
+  , ArrayMonadKind(..)
+  , SortOrdKind(..)
+  , EqElemKind(..)
+  , PayloadGuess(..)
+  , ArrayIntrinsic(..)
+  , PureTailRecKind(..)
+  , ScalarFieldInfo
+  , FusedOptCall(..)
+  , CpsTree(..)
+  , VirtualRecOp(..)
+  , VirtualField(..)
+  , ClosedLoopCell(..)
+  , LinearStrMapOp(..)
+  , TupleMapBatchStep(..)
+  , TupleMapBatchPipeline
+  , FlatMapSource(..)
+  , LinearMapUpdate(..)
+  , TrmcListFilterSpec
+  , RevAccListBuilder
+  , EmitExprFn
+  , ExprCtx
+  ) where
+
+import Prelude
+import PureScript.Backend.Optimizer.Syntax (Level)
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
+import Purust.ChildCalls as ChildCalls
+import Purust.RecordLayouts (TypedRecordLayouts)
+import Purust.DataLayout (ValueEnums)
+import Purust.BalancedLoop (BalancedSlabPair)
+import Purust.ListIntrinsics as ListIntrinsics
+import Purust.MapIntrinsics (KeyOrd)
+import PureScript.Backend.Optimizer.CoreFn (ExprType, Ident, Qualified)
+import Data.Tuple (Tuple)
+import Data.Set (Set)
+import Data.Set as Set
+import Data.Map (Map)
+import Data.Maybe (Maybe)
+
+data FlatMapKind
+  = FlatIntSet
+  | FlatIntHashMap
+  | FlatSortedMap
+  | FlatStrHashMap
+  | FlatStrBorrowedHashMap
+  | FlatStrIntBorrowedHashMap
+  | FlatTupleHashMap
+  | FlatTupleBorrowedIntHashMap
+  | FlatForeignObject
+
+derive instance eqFlatMapKind :: Eq FlatMapKind
+
+data LinearLoopMapKind
+  = LinearIntSet
+  | LinearIntMap
+  | LinearIntFlagMap
+  | LinearStringMap
+  | LinearTupleIntStrMap
+  | LinearTupleIntStrMapFlat
+  | LinearTupleIntStrMapBorrowedInt
+  | LinearRoDenseIntMap
+  | LinearRoStrHashMap
+
+derive instance eqLinearLoopMapKind :: Eq LinearLoopMapKind
+
+type LinearLoopMapInfo =
+  { kind :: LinearLoopMapKind
+  , varName :: String
+  }
+
+type StackUnboxedCtor =
+  { ctorFqn :: String
+  , rustCtor :: String
+  , arity :: Int
+  , tag :: Int
+  , isInt :: Boolean
+  }
+
+type StackUnboxedAdt =
+  { adtRepr :: String
+  , ctors :: Array StackUnboxedCtor
+  , hasIntPayload :: Boolean
+  }
+
+type StackAdtSpec =
+  { adtMod :: String
+  , adtModDotted :: String
+  , adtTypeName :: String
+  , nilCtorName :: String
+  , consCtorName :: String
+  , payloadTy :: ExprType
+  , payloadRepr :: String
+  , payloadIsValue :: Boolean
+  , payloadIsCopy :: Boolean
+  }
+
+type StackListInfo =
+  { paramIdx :: Int
+  , paramName :: String
+  , spec :: StackAdtSpec
+  , baseVar :: String
+  , ovVar :: String
+  , neVar :: String
+  , tagVar :: String
+  , valVar :: String
+  , intValVar :: String
+  , elEnumName :: String
+  , hasSame :: Boolean
+  , unboxedAdt :: Maybe StackUnboxedAdt
+  }
+
+data StackListUpdate
+  = StackTail
+  | StackSame
+  | StackCons NeutralExpr StackListUpdate
+  | StackFoldrCons NeutralExpr NeutralExpr String NeutralExpr StackListUpdate
+
+data QueueElemKind
+  = QueueValue
+  | QueueInt
+  | QueueTupleIntInt
+
+derive instance eqQueueElemKind :: Eq QueueElemKind
+
+type TwoListQueueInfo =
+  { paramIdx :: Int
+  , paramName :: String
+  , varName :: String
+  , frontField :: String
+  , backField :: String
+  , elemKind :: QueueElemKind
+  }
+
+data TwoListQueueUpdate
+  = QueueUpdSame
+  | QueueUpdPush NeutralExpr
+
+data UnboxedRetKind
+  = UnboxedTuple ExprType ExprType
+  | UnboxedEither ExprType ExprType
+  | UnboxedEitherTuple ExprType ExprType ExprType
+  | UnboxedRightTupleUnpacked String ExprType ExprType
+  | UnboxedMaybe ExprType
+  | UnboxedMaybeRef
+  | UnboxedMaybeAdtRef String
+  | UnboxedRecord (Array (Tuple String ExprType))
+
+derive instance eqUnboxedRetKind :: Eq UnboxedRetKind
+
+data STArrElemKind
+  = STArrInt
+  | STArrNumber
+  | STArrBool
+  | STArrBoxed
+
+derive instance eqSTArrElemKind :: Eq STArrElemKind
+derive instance ordSTArrElemKind :: Ord STArrElemKind
+
+data STWorkerRetKind
+  = STRetBoxed
+  | STRetScalar ExprType
+  | STRetRecord (Array (Tuple String ExprType))
+
+derive instance eqSTWorkerRetKind :: Eq STWorkerRetKind
+
+type STWorkerParam = { paramIdx :: Int, elemKind :: STArrElemKind, readOnly :: Boolean }
+
+type STWorkerSpec = { workerName :: String, arity :: Int, captures :: Array String, borrowedRefCaps :: Set String, stParams :: Array STWorkerParam, retKind :: STWorkerRetKind }
+
+-- Generated builder metadata is separate from ordinary signatures, so a
+-- foreign function with a similar spelling can never become a cell helper.
+type CountedOffset =
+  { base :: Maybe String
+  , off :: Int
+  }
+
+type CountedLoopBounds =
+  { idxVar :: String
+  , usizeVar :: String
+  , invariantIntVars :: Set String
+  , idxAliases :: Map String CountedOffset
+  , provenIntSlices :: Map String { sliceVar :: String, base :: Maybe String, minOff :: Int, maxOff :: Int }
+  , provenNumSlices :: Map String { sliceVar :: String, base :: Maybe String, minOff :: Int, maxOff :: Int }
+  , provenSTArrs :: Map String { sliceVar :: String, base :: Maybe String, elemKind :: STArrElemKind, readOnly :: Boolean, minOff :: Int, maxOff :: Int }
+  }
+
+type DirectEffFnInfo =
+  { effName :: String
+  , argTypes :: Array ExprType
+  , isST :: Boolean
+  , inlineSpec :: Maybe { params :: Array String, body :: NeutralExpr }
+  , tailRecSpec :: Maybe { params :: Array String, body :: NeutralExpr }
+  }
+
+type AltFailJoin =
+  { failCtor :: String
+  , okCtor :: String
+  , label :: String
+  , loopLabel :: String
+  , fbAlive :: Set String
+  , okRetTy :: Maybe ExprType
+  }
+
+type ReuseContext =
+  { workers :: Set String
+  , privateWorkers :: Set String
+  , functionIterators :: Set String
+  , childCases :: Map String (Array ChildCalls.ConstructorCase)
+  , postChildCases :: Map String { branch :: ChildCalls.ConstructorCase, name :: String, permutation :: Maybe String }
+  , closedCalls :: Set String
+  , plainTrees :: Set String
+  , constructors :: Map String
+      { name :: Qualified Ident, resultType :: ExprType, typeName :: String }
+  , uncurriedFns :: Map String { argTypes :: Array ExprType, retType :: ExprType }
+  , balancedSlabPairs :: Array BalancedSlabPair
+  , localOrdKinds :: Map String KeyOrd
+  , localListMapAliases :: Set String
+  , localListFilterAliases :: Set String
+  , tcoListProducers :: Map String ListIntrinsics.TcoListProducer
+  , tcoListConsumers :: Map String ListIntrinsics.TcoListConsumer
+  , hasStandardMap :: Boolean
+  , hasStandardListTypes :: Boolean
+  , hasStandardListMod :: Boolean
+  , hoistedRefs :: Map String { cellVar :: String, isST :: Boolean }
+  , intRefVars :: Map String { valVar :: String, isST :: Boolean, trackWritten :: Maybe String }
+  , intSTArrVars :: Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
+  , intArraySliceVars :: Map String String
+  , int32SliceVars :: Set String
+  , numArraySliceVars :: Map String String
+  , boxedArraySliceVars :: Map String String
+  , adtArraySliceVars :: Map String { sliceVar :: String, innerAdt :: String, isScalarAdt :: Boolean }
+  , plainScalarAdts :: Set String
+  , countedLoopBounds :: Maybe CountedLoopBounds
+  , downcastAdtVars :: Map String { refVar :: String, innerAdt :: String }
+  , downcastMaybeAdtVars :: Map String { refVar :: String, innerAdt :: String }
+  , hoistedCtorFields :: Map String { baseVar :: String, varName :: String, fieldTy :: ExprType }
+  , scalarizedRecExitVars :: Map String { dirtyVar :: String, structName :: Maybe String, fields :: Array { prop :: String, varName :: String, ty :: ExprType } }
+  , localEqWorkers :: Map String { workerName :: String, enumName :: String, adtTy :: ExprType, param0 :: String, param1 :: String, body :: NeutralExpr, reflexive :: Boolean }
+  , localEqAliases :: Map String String
+  , borrowedAdtVars :: Set String
+  , borrowedRcAdtVars :: Set String
+  , borrowedRefValVars :: Set String
+  , directRecPtrVars :: Map String { structName :: String, fieldSet :: Set String, ptrVar :: String, isMut :: Boolean, stSlot :: Maybe { arrNm :: String, idxExpr :: NeutralExpr } }
+  , borrowedTupleVars :: Map String { kVar :: String, vVar :: String }
+  , borrowedFlagTupleVars :: Map String { flagVar :: String, sndVar :: String }
+  , borrowedStrVars :: Set String
+  , stackStrVars :: Set String
+  , knownRecordShapes :: Set String
+  , typedRecordLayouts :: TypedRecordLayouts
+  , strBorrowFns :: Map String (Set Int)
+  , roStrMapFns :: Map String { paramIdx :: Int }
+  , localStrBorrowLoops :: Map String (Set Int)
+  , localAdtBorrowLoops :: Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
+  , flatMapVars :: Map String FlatMapKind
+  , flatMapFoldLoops :: Map String { mapIdx :: Int, flatKind :: FlatMapKind }
+  , linearLoopMaps :: Map String LinearLoopMapInfo
+  , stackListParams :: Map String StackListInfo
+  , localStackAdts :: Map String StackAdtSpec
+  , twoListQueues :: Map String TwoListQueueInfo
+  , adtBorrowFns :: Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+  , localStateIdApps :: Set String
+  , localTraversables :: Map String { appParam :: String, fParam :: String, xParam :: String, xTy :: ExprType, body :: NeutralExpr }
+  , localCtorHelpers :: Map String { params :: Array String, argTypes :: Array ExprType, body :: NeutralExpr }
+  , localFoldStepFns :: Map String { params :: Array String, argTypes :: Array ExprType, body :: NeutralExpr }
+  , localRecordHelpers :: Map String { params :: Array String, argTypes :: Array ExprType, props :: Map String NeutralExpr }
+  , endoListBuilders :: Map String { params :: Array (Tuple String ExprType), accParam :: String, body :: NeutralExpr }
+  , revAccListBuilders :: Map String RevAccListBuilder
+  , unwrappedUncurriedVars :: Map String { varName :: String, argTypes :: Array ExprType, retType :: ExprType }
+  , unboxedRetFns :: Map String UnboxedRetKind
+  , unboxedAsciiFns :: Map String (Array Int)
+  , sborrowAsciiFns :: Map String (Array Int)
+  , localStrAsciiLoops :: Map String (Array Int)
+  , localCapAsciiLoops :: Map String (Array String)
+  , knownAsciiStrVars :: Map String String
+  , unboxedVars :: Map String UnboxedRetKind
+  , unboxedLocalRecs :: Map String UnboxedRetKind
+  , targetUnboxedRet :: Maybe UnboxedRetKind
+  , targetUnboxedEffScalar :: Maybe ExprType
+  , localTakeDummies :: Map String String
+  , hoSpecFns :: Map String { hoParams :: Map Int { argTys :: Array ExprType, retTy :: ExprType }, isCountedIter :: Boolean }
+  , hoParamVars :: Map String { argTys :: Array ExprType, retTy :: ExprType }
+  , directEffFns :: Map String DirectEffFnInfo
+  , localDirectFns :: Map String { fnName :: String, captures :: Array String, paramTypes :: Array ExprType, retType :: ExprType, isEffect :: Boolean, isST :: Boolean }
+  , stWorkerSpecs :: Map String STWorkerSpec
+  , deadCellCandidates :: Map String String
+  , knownValPayloadTys :: Map String ExprType
+  , targetArrayPush :: Maybe String
+  , provenIntCtorVars :: Map (Tuple String Int) { varName :: String, isBorrowedRc :: Boolean }
+  , loopAlwaysOkCtor :: Map String String
+  , altFailJoin :: Maybe AltFailJoin
+  }
+
+-- A self-recursive loop under tail-call compilation. `view` records a captured
+-- `Array Int` that the body reads by index: the loop is then also generated
+-- over a borrowed slice, so the runtime representation is dispatched once per
+-- call instead of on every read.
+type LoopContext =
+  { name :: String
+  , params :: Array String
+  , view :: Maybe ArrayView
+  -- False while rendering a tail-call argument or a let-bound value: those are
+  -- evaluated before the jump, so they must not emit `continue`.
+  , tco :: Boolean
+  -- Rust worker `fn` emitted for a local recursive binding, with its leading
+  -- captured arguments. A non-tail self-call then lowers to a direct call
+  -- instead of allocating a closure for every element.
+  , impl :: Maybe { name :: String, result :: ExprType, paramTypes :: Array ExprType }
+  , captures :: Array String
+  -- Loop-carried or invariant `Int` bindings narrowed to native `i32` inside a
+  -- guarded TCO loop body. Every other site widens them back via `(x as i64)`.
+  , int32Vars :: Set.Set String
+  }
+
+-- `arg` is the Rust parameter holding `&[i32]` (when `int32 == true`), `&[i64]`
+-- (when `boxed == false && not int32`), or `&[purust_core::Value]` (when `boxed == true`)
+-- for `source`. When `elemVar` is set inside a cyclic-index slice-chunked loop,
+-- reads of `source[idxVar]` read `*elVar` / `elVar` directly from the slice iterator.
+type ArrayView =
+  { source :: String
+  , arg :: String
+  , boxed :: Boolean
+  , int32 :: Boolean
+  , elemVar :: Maybe { idxVar :: String, elVar :: String }
+  }
+
+type CyclicViewLoopSpec =
+  { remIdx :: Int
+  , remVar :: String
+  , idxIdx :: Int
+  , idxVar :: String
+  , boundVar :: String
+  , exitExpr :: NeutralExpr
+  , keptLets :: Array { name :: String, val :: NeutralExpr }
+  , accUpdates :: Array { paramName :: String, paramTy :: ExprType, argExpr :: NeutralExpr }
+  }
+
+data InlineEffectLoop
+  = InlineForLoop Boolean NeutralExpr NeutralExpr NeutralExpr
+  | InlineWhileLoop Boolean NeutralExpr NeutralExpr
+  | InlineUntilLoop Boolean NeutralExpr
+  | InlineForeachLoop Boolean NeutralExpr NeutralExpr
+
+data ArrayMonadKind = ArrayMonadMaybe | ArrayMonadEither | ArrayMonadEffect
+
+data SortOrdKind = SortIntAsc | SortIntDesc | SortStrAsc | SortNumAsc
+
+data EqElemKind = EqInt | EqString | EqNumber | EqBool | EqChar
+
+data PayloadGuess = PayloadEmpty | PayloadType ExprType | PayloadOpaque
+
+data ArrayIntrinsic
+  = EnumFromToIntArray NeutralExpr NeutralExpr
+  | UnzipArray NeutralExpr
+  | MapArray { withIndex :: Boolean, fn :: NeutralExpr, arr :: NeutralExpr }
+  | FilterArray { pred :: NeutralExpr, arr :: NeutralExpr }
+  | MapMaybeArray { fn :: NeutralExpr, arr :: NeutralExpr }
+  | ArrayBindArray { fn :: NeutralExpr, arr :: NeutralExpr }
+  | PartitionArray { pred :: NeutralExpr, arr :: NeutralExpr }
+  | SpanArray { pred :: NeutralExpr, arr :: NeutralExpr }
+  | ZipWithArray { fn :: NeutralExpr, xs :: NeutralExpr, ys :: NeutralExpr }
+  | NubArray { ordKind :: SortOrdKind, arr :: NeutralExpr }
+  | EqArray { elemKind :: EqElemKind, xs :: NeutralExpr, ys :: NeutralExpr }
+  | FromFoldableIdentityArray NeutralExpr
+  | FromFoldableMapValuesArray NeutralExpr
+  | UnfoldrArray { step :: NeutralExpr, init :: NeutralExpr }
+  | TraverseArray { kind :: ArrayMonadKind, withIndex :: Boolean, fn :: NeutralExpr, arr :: NeutralExpr }
+  | FoldMArray { kind :: ArrayMonadKind, fn :: NeutralExpr, init :: NeutralExpr, arr :: NeutralExpr }
+  | FoldWithIndexArray { isRight :: Boolean, fn :: NeutralExpr, init :: NeutralExpr, arr :: NeutralExpr }
+  | FoldWithIndexArrayPartial { isRight :: Boolean, fn :: NeutralExpr, init :: NeutralExpr }
+  | FoldArray { isRight :: Boolean, fn :: NeutralExpr, init :: NeutralExpr, arr :: NeutralExpr }
+  | FoldMapStringArray { fn :: NeutralExpr, arr :: NeutralExpr }
+  | SortArray { isST :: Boolean, ordKind :: Maybe SortOrdKind, cmp :: Maybe NeutralExpr, ordDict :: Maybe NeutralExpr, arr :: NeutralExpr }
+  | SortWithArray { isST :: Boolean, ordKind :: Maybe SortOrdKind, ordDict :: NeutralExpr, keyFn :: NeutralExpr, arr :: NeutralExpr }
+  | SnocArray { arr :: NeutralExpr, item :: NeutralExpr }
+
+data PureTailRecKind = TailRecEither | TailRecMaybe
+
+type ScalarFieldInfo =
+  { key :: String
+  , varName :: String
+  , ty :: ExprType
+  , initExpr :: NeutralExpr
+  }
+
+data FusedOptCall
+  = OptFromString NeutralExpr
+  | OptIntFromString NeutralExpr NeutralExpr
+  | OptStrIndexOf NeutralExpr NeutralExpr
+  | OptCharToEnum NeutralExpr
+  | OptCharAt NeutralExpr NeutralExpr
+  | OptArrayIndex NeutralExpr NeutralExpr
+  | OptForeignObjectLookup NeutralExpr NeutralExpr
+
+-- | General CPS continuation-stack defunctionalization for self-recursive
+-- | functions taking a `Func1<Res, Ret>` continuation parameter. When every use
+-- | of the continuation is either a tail return `k(val)`, a tail self-call
+-- | forwarding `k`, or a tail self-call wrapping `k` with `|r| self(..., k)`,
+-- | replace heap-allocated `Rc<dyn Fn>` continuations with an explicit local
+-- | frame stack (inline `[MaybeUninit<Frame>; 128]` for Copy frames).
+data CpsTree
+  = CpsReturn NeutralExpr
+  | CpsTail (Array NeutralExpr)
+  | CpsPush
+      { frameIdx :: Int
+      , callArgs :: Array NeutralExpr
+      , resParam :: String
+      , nextArgs :: Array NeutralExpr
+      , captures :: Array (Tuple String ExprType)
+      }
+  | CpsBranch (Array (Tuple NeutralExpr CpsTree)) CpsTree
+  | CpsLet String ExprType NeutralExpr CpsTree
+
+-- | General Scalar Replacement of Aggregates (SRA) for non-escaping virtual
+-- | records (`Record.Builder` chains, `Update`, `Record.Unsafe.Union` with
+-- | literal left) in `Let`. When the bound record variable is ONLY ever read
+-- | via `GetProp` in `body`, bind each computed/modified field directly and
+-- | rewrite `x.k` to the local binding or `base.origK` — zero heap allocations.
+data VirtualRecOp
+  = VOpInsert String NeutralExpr
+  | VOpDelete String
+  | VOpRename String String
+  | VOpModify String (Maybe Ident) Level NeutralExpr
+
+data VirtualField
+  = VFExpr NeutralExpr
+  | VFBaseProp String
+
+data ClosedLoopCell
+  = ClosedIntRef { varName :: String, isST :: Boolean, reads :: Boolean, writes :: Boolean }
+  | ClosedSTArrs (Array { varName :: String, elemKind :: STArrElemKind, readOnly :: Boolean })
+
+data LinearStrMapOp
+  = LsmInsert NeutralExpr NeutralExpr
+  | LsmDelete NeutralExpr
+  | LsmAlter NeutralExpr NeutralExpr
+  | LsmInsertWith NeutralExpr NeutralExpr NeutralExpr
+
+data TupleMapBatchStep
+  = BatchAlterTuple
+      { accParam :: String
+      , elParam :: String
+      , arr :: NeutralExpr
+      , fieldVar :: String
+      , someArm :: Maybe NeutralExpr
+      , noneArm :: Maybe NeutralExpr
+      , stepBody :: NeutralExpr
+      }
+  | BatchCondDeleteTuple
+      { accParam :: String
+      , elParam :: String
+      , arr :: NeutralExpr
+      , cond :: NeutralExpr
+      , deleteOnTrue :: Boolean
+      , stepBody :: NeutralExpr
+      }
+
+type TupleMapBatchPipeline =
+  { init :: NeutralExpr
+  , steps :: Array TupleMapBatchStep
+  }
+
+data FlatMapSource
+  = FlatMapCall { fn :: NeutralExpr, args :: Array NeutralExpr }
+  | FlatMapTupleBatch TupleMapBatchPipeline
+  | FlatMapStrUnionFold { init :: NeutralExpr, arr :: NeutralExpr, combine :: NeutralExpr }
+  | FlatMapIntInsertFold { accParam :: String, elParam :: String, arr :: NeutralExpr, keyExpr :: NeutralExpr, valExpr :: NeutralExpr }
+  | FlatMapForeignObjectFromArray { arr :: NeutralExpr }
+
+data LinearMapUpdate
+  = LinearUpdSame
+  | LinearUpdInsert NeutralExpr NeutralExpr
+  | LinearUpdDelete NeutralExpr
+
+type TrmcListFilterSpec =
+  { paramName :: String
+  , innerAdt :: String
+  , nilRust :: String
+  , consRust :: String
+  , headRustTy :: String
+  , predExpr :: NeutralExpr
+  , invertPred :: Boolean
+  , hoistedIntCaps :: Array String
+  }
+
+type RevAccListBuilder =
+  { outerParams :: Array (Tuple String ExprType)
+  , lrName :: String
+  , lrParams :: Array (Tuple String ExprType)
+  , lrIsUncurried :: Boolean
+  , accIdx :: Int
+  , accParam :: String
+  , lrBody :: NeutralExpr
+  , entryArgs :: Array NeutralExpr
+  }
+
+-- | Recursive callback for expression emission passed into specialized emitter
+-- | submodules so the CodeGen module graph stays strictly acyclic.
+type EmitExprFn =
+  Map String String
+  -> ValueEnums
+  -> String
+  -> Set String
+  -> ReuseContext
+  -> Maybe LoopContext
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Map String ExprType
+  -> Set String
+  -> Boolean
+  -> NeutralExpr
+  -> String
+
+-- | Bundled expression-emission environment passed from `Purust.CodeGen.Expr`
+-- | into per-construct expression submodules (`Expr.Let`, `Expr.LetRec`, etc.).
+type ExprCtx =
+  { emitExpr :: EmitExprFn
+  , renames :: Map String String
+  , valueEnums :: ValueEnums
+  , currentMod :: String
+  , allZeroArity :: Set String
+  , reuseContext :: ReuseContext
+  , boxCtx :: ReuseContext
+  , mbLoop :: Maybe LoopContext
+  , aritiesMap :: Map String ExprType
+  , globalClassFields :: Map String (Array (Tuple String ExprType))
+  , bound :: Map String ExprType
+  , alive :: Set String
+  , inEffectBlock :: Boolean
+  , expr :: NeutralExpr
+  }

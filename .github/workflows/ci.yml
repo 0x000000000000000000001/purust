@@ -15,15 +15,21 @@ permissions:
 
 jobs:
   checks:
-    name: Docs, package, runtime, codegen, and CLI (${{ matrix.os }})
+    name: Docs, conventions, runtime, codegen, and CLI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: purust/purust
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout purust
+        uses: actions/checkout@v4
+        with:
+          path: purust/purust
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -33,8 +39,38 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Verify documentation (source-only)
-        run: node tools/check-docs.mjs --source-only
+      - name: Checkout pinned mu, PBO, and bootstrap support libs
+        run: |
+          pbo_url="$(node -p "require('./bootstrap-sources.json').optimizer.url")"
+          pbo_rev="$(node -p "require('./bootstrap-sources.json').optimizer.rev")"
+          mu_url="$(node -p "require('./bootstrap-sources.json').frontend.url")"
+          mu_rev="$(node -p "require('./bootstrap-sources.json').frontend.rev")"
+          gopurs_rev="$(node -p "require('./bootstrap-sources.json').nativeHost.gopurs.rev")"
+
+          git clone --depth 1 "$pbo_url" ../../purescript-backend-optimizer
+          git -C ../../purescript-backend-optimizer fetch --depth 1 origin "$pbo_rev"
+          git -C ../../purescript-backend-optimizer checkout -q FETCH_HEAD
+          ln -sfn purescript-backend-optimizer ../../purescript-backend-optimizer-purust
+
+          git clone --depth 1 "$mu_url" ../../mu
+          git -C ../../mu fetch --depth 1 origin "$mu_rev"
+          git -C ../../mu checkout -q FETCH_HEAD
+          ln -sfn mu ../../mu-purust
+
+          mkdir -p "$RUNNER_TEMP/gopurs-src"
+          git -C "$RUNNER_TEMP/gopurs-src" init -q
+          git -C "$RUNNER_TEMP/gopurs-src" remote add origin https://github.com/0x000000000000000000001/gopurs.git
+          git -C "$RUNNER_TEMP/gopurs-src" fetch --depth 1 origin "$gopurs_rev"
+          git -C "$RUNNER_TEMP/gopurs-src" checkout -q FETCH_HEAD
+          node tools/fetch-native-deps.mjs \
+            --manifest "$RUNNER_TEMP/gopurs-src/bootstrap-sources.json" \
+            --dest ../../gopurs
+
+      - name: Verify documentation and conventions (source-only)
+        run: |
+          node tools/check-docs.mjs --source-only
+          node tools/check-conventions.mjs
+          node tools/sync-docs.mjs --check
 
       - name: Verify runtime crates (local and threaded)
         run: npm run test:runtime
@@ -45,14 +81,12 @@ jobs:
       - name: Verify launcher fallback
         run: npm run test:launcher
 
-      - name: Verify bootstrap manifest checksums
-        run: npm run checksums
-
       - name: Install dependencies and build JS host
         run: npm ci
 
-      - name: Verify documentation and npm package surface
+      - name: Verify documentation, checksums, and npm package surface
         run: |
+          npm run checksums
           npm run check:docs
           npm run test:package
 
@@ -63,3 +97,174 @@ jobs:
         env:
           PURUST_JS: "1"
         run: npm run test:cli
+
+  native-build:
+    name: Autonomous native binary, parity, and smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: purust/purust
+    steps:
+      - name: Checkout purust
+        uses: actions/checkout@v4
+        with:
+          path: purust/purust
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "^1.24.0"
+          cache: false
+
+      - name: Checkout pinned mu, PBO, gopurs native host, and support libs
+        run: |
+          pbo_url="$(node -p "require('./bootstrap-sources.json').optimizer.url")"
+          pbo_rev="$(node -p "require('./bootstrap-sources.json').optimizer.rev")"
+          mu_url="$(node -p "require('./bootstrap-sources.json').frontend.url")"
+          mu_rev="$(node -p "require('./bootstrap-sources.json').frontend.rev")"
+          gopurs_ver="$(node -p "require('./bootstrap-sources.json').nativeHost.gopurs.version")"
+          gopurs_rev="$(node -p "require('./bootstrap-sources.json').nativeHost.gopurs.rev")"
+
+          git clone --depth 1 "$pbo_url" ../../purescript-backend-optimizer
+          git -C ../../purescript-backend-optimizer fetch --depth 1 origin "$pbo_rev"
+          git -C ../../purescript-backend-optimizer checkout -q FETCH_HEAD
+          ln -sfn purescript-backend-optimizer ../../purescript-backend-optimizer-purust
+
+          git clone --depth 1 "$mu_url" ../../mu
+          git -C ../../mu fetch --depth 1 origin "$mu_rev"
+          git -C ../../mu checkout -q FETCH_HEAD
+          ln -sfn mu ../../mu-purust
+
+          curl -fsSL "https://raw.githubusercontent.com/0x000000000000000000001/gopurs/${gopurs_rev}/install.sh" \
+            | GOPURS_VERSION="${gopurs_ver}" GOPURS_INSTALL_DIR="$RUNNER_TEMP/bin" sh
+
+          mkdir -p "$RUNNER_TEMP/gopurs-src"
+          git -C "$RUNNER_TEMP/gopurs-src" init -q
+          git -C "$RUNNER_TEMP/gopurs-src" remote add origin https://github.com/0x000000000000000000001/gopurs.git
+          git -C "$RUNNER_TEMP/gopurs-src" fetch --depth 1 origin "$gopurs_rev"
+          git -C "$RUNNER_TEMP/gopurs-src" checkout -q FETCH_HEAD
+          node tools/fetch-native-deps.mjs \
+            --manifest "$RUNNER_TEMP/gopurs-src/bootstrap-sources.json" \
+            --dest ../../gopurs
+
+          node tools/fetch-purust-libs.mjs \
+            --dest .. \
+            --only prelude,effect,console
+
+      - name: Install dependencies and build JS host
+        run: npm ci
+
+      - name: Build purust-native
+        env:
+          GOPURS_BIN: ${{ runner.temp }}/bin/gopurs
+          GOPURS_LIBRARY_ROOT: ${{ github.workspace }}/gopurs
+          PURUST_PBO_DIR: ${{ github.workspace }}/purescript-backend-optimizer
+          PURUST_MU_DIR: ${{ github.workspace }}/mu
+          PURUST_GOPROXY: https://proxy.golang.org,direct
+        run: npm run build:native
+
+      - name: Run release smoke test on purust-native
+        run: node tools/release-smoke.mjs --bin bin/purust-native --require-examples --lib-root ..
+
+      - name: Run CLI end-to-end tests across JS and native hosts (including byte parity)
+        run: npm run test:cli
+
+  benchmark-guard:
+    name: altbak.pub compile-time & runtime guardrail (143 cases)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: purust/purust
+    steps:
+      - name: Checkout purust
+        uses: actions/checkout@v4
+        with:
+          path: purust/purust
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "^1.24.0"
+          cache: false
+
+      - name: Checkout pinned mu, PBO, gopurs, altbak.pub, and purust libraries
+        run: |
+          pbo_url="$(node -p "require('./bootstrap-sources.json').optimizer.url")"
+          pbo_rev="$(node -p "require('./bootstrap-sources.json').optimizer.rev")"
+          mu_url="$(node -p "require('./bootstrap-sources.json').frontend.url")"
+          mu_rev="$(node -p "require('./bootstrap-sources.json').frontend.rev")"
+          gopurs_ver="$(node -p "require('./bootstrap-sources.json').nativeHost.gopurs.version")"
+          gopurs_rev="$(node -p "require('./bootstrap-sources.json').nativeHost.gopurs.rev")"
+          altbak_url="$(node -p "require('./bootstrap-sources.json').benchmark.altbak.url")"
+          altbak_rev="$(node -p "require('./bootstrap-sources.json').benchmark.altbak.rev")"
+
+          git clone --depth 1 "$pbo_url" ../../purescript-backend-optimizer
+          git -C ../../purescript-backend-optimizer fetch --depth 1 origin "$pbo_rev"
+          git -C ../../purescript-backend-optimizer checkout -q FETCH_HEAD
+          ln -sfn purescript-backend-optimizer ../../purescript-backend-optimizer-purust
+
+          git clone --depth 1 "$mu_url" ../../mu
+          git -C ../../mu fetch --depth 1 origin "$mu_rev"
+          git -C ../../mu checkout -q FETCH_HEAD
+          ln -sfn mu ../../mu-purust
+
+          git clone --depth 1 "$altbak_url" ../../altbak.pub
+          git -C ../../altbak.pub fetch --depth 1 origin "$altbak_rev"
+          git -C ../../altbak.pub checkout -q FETCH_HEAD
+
+          curl -fsSL "https://raw.githubusercontent.com/0x000000000000000000001/gopurs/${gopurs_rev}/install.sh" \
+            | GOPURS_VERSION="${gopurs_ver}" GOPURS_INSTALL_DIR="$RUNNER_TEMP/bin" sh
+
+          mkdir -p "$RUNNER_TEMP/gopurs-src"
+          git -C "$RUNNER_TEMP/gopurs-src" init -q
+          git -C "$RUNNER_TEMP/gopurs-src" remote add origin https://github.com/0x000000000000000000001/gopurs.git
+          git -C "$RUNNER_TEMP/gopurs-src" fetch --depth 1 origin "$gopurs_rev"
+          git -C "$RUNNER_TEMP/gopurs-src" checkout -q FETCH_HEAD
+          node tools/fetch-native-deps.mjs \
+            --manifest "$RUNNER_TEMP/gopurs-src/bootstrap-sources.json" \
+            --dest ../../gopurs
+
+          node tools/fetch-purust-libs.mjs \
+            --dest .. \
+            --only prelude,effect,console,aff,now,datetime,exceptions,foldable-traversable,st,refs,unsafe-coerce,functions,partial,arrays,strings,integers,enums,foreign-object,numbers,record,assert,lazy,unfoldable,ordered-collections
+
+      - name: Populate Spago dependencies and build purust-native
+        env:
+          GOPURS_BIN: ${{ runner.temp }}/bin/gopurs
+          GOPURS_LIBRARY_ROOT: ${{ github.workspace }}/gopurs
+          PURUST_PBO_DIR: ${{ github.workspace }}/purescript-backend-optimizer
+          PURUST_MU_DIR: ${{ github.workspace }}/mu
+          PURUST_GOPROXY: https://proxy.golang.org,direct
+        run: |
+          npm ci --ignore-scripts
+          mkdir -p "$RUNNER_TEMP/purs-shim"
+          printf '#!/bin/sh\necho 0.15.17\n' > "$RUNNER_TEMP/purs-shim/purs"
+          chmod +x "$RUNNER_TEMP/purs-shim/purs"
+          PATH="$RUNNER_TEMP/purs-shim:$PATH" ./node_modules/.bin/spago fetch
+          npm run build:native
+
+      - name: Run 3-layer altbak.pub compile-time & runtime guardrail
+        run: |
+          node tools/ci-benchmark-guard.mjs \
+            --bin bin/purust-native \
+            --altbak ../../altbak.pub \
+            --lib-root .. \
+            --json "$RUNNER_TEMP/bench-guard.json"

@@ -684,10 +684,10 @@
         "path": "../../gopurs/gopurs-assert"
       },
       "backend-optimizer": {
-        "path": "../../purescript-backend-optimizer"
+        "path": "../../purescript-backend-optimizer-purust"
       },
       "mu": {
-        "path": "../../mu"
+        "path": "../../mu-purust"
       },
       "st": {
         "path": "../../gopurs/gopurs-st"
@@ -847,7 +847,7 @@
     },
     "backend-optimizer": {
       "type": "local",
-      "path": "../../purescript-backend-optimizer",
+      "path": "../../purescript-backend-optimizer-purust",
       "dependencies": [
         "argonaut",
         "arrays",
@@ -1307,7 +1307,7 @@
     },
     "mu": {
       "type": "local",
-      "path": "../../mu",
+      "path": "../../mu-purust",
       "dependencies": [
         "arrays",
         "effect",

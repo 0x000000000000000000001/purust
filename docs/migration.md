@@ -44,8 +44,11 @@ After updating `spago.yaml`, run `spago fetch` once to populate `.spago/` and
 For any application module with `foreign import` declarations:
 
 1. Create `<Module>.rs` beside `<Module>.purs`.
-2. Implement `pub fn <Module_With_Underscores>_<ident>(...)` following the
-   [Rust FFI guide](ffi.md).
+2. Implement ordinary Rust `pub fn`, `pub async fn`, or `pub const` items matching
+   the PureScript `foreign import` names — `purust` generates the typed bridge
+   automatically (see the [Idiomatic Rust FFI guide](ffi-idiomatic.md); legacy
+   `<Module>_<ident>` functions remain 100% supported as documented in
+   [Rust FFI reference](ffi.md)).
 3. If the FFI needs external Cargo crates, declare exact versions in
    `<Module>.rs.cargo.json`.
 4. Keep your existing `.js` files if you still build for JavaScript, or remove
@@ -61,8 +64,7 @@ For any application module with `foreign import` declarations:
   `purust`'s internal encoding ([String representation](string-representation.md)).
 - **`Foreign.Object`**: Implemented as an own-property map (`SharedRecord`), not
   a JS prototype chain.
-- **Concurrency (`Aff`)**: Single-threaded mode executes on a local microtask
-  queue; pass `--threaded` when using multi-threaded `Arc` + Tokio `Aff`.
+- **Concurrency (`Aff`)**: Pure synchronous programs compile to fast single-threaded `Rc` code automatically; when `Effect.Aff`, `Effect.AVar`, async Node I/O, or async/threaded Rust FFI is reachable from `--main`, `purust` automatically emits multi-threaded `Arc` + Tokio code with no flags needed.
 
 ## From a `gopurs` project
 
@@ -76,4 +78,4 @@ discovery, and core CLI workflow as `gopurs`:
 | `gopurs --dev --watch --main Main -o app` | `purust --dev --watch --main Main -o app` |
 | `gopurs-*` library ports | `purust-*` library ports |
 | `src/Foo.go` | `src/Foo.rs` (+ optional `src/Foo.rs.cargo.json`) |
-| Goroutines (`--threaded` always on in Go) | Single-threaded `Rc` by default; add `--threaded` for `Arc` + Tokio |
+| Goroutines (GC-managed) | Automatic: single-threaded `Rc` for sync code, multi-threaded `Arc` + Tokio when `Aff` or async FFI is reachable |

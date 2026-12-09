@@ -607,11 +607,15 @@ matchFilterReverse lvl ident worker = do
 matchReverseBase :: Level -> Ident -> Level -> Level -> NeutralExpr -> Maybe Unit
 matchReverseBase _ _ _ filterAcc expr = case strip expr of
   LetRec revLevel revBindings revBody -> do
-    Tuple revIdent revExpr <- singleBinding (NEA.toArray revBindings)
-    guard (isReverseWorker revLevel revIdent revExpr)
     applied <- case strip revBody of
       App head args -> Just { head, args: NEA.toArray args }
       _ -> Nothing
+    let revArr = NEA.toArray revBindings
+    Tuple revIdent revExpr <- case strip applied.head of
+      Local (Just targetIdent) l | l == revLevel ->
+        Array.find (\(Tuple id _) -> id == targetIdent) revArr
+      _ -> singleBinding revArr
+    guard (isReverseWorker revLevel revIdent revExpr)
     guard (isLocalOf revLevel revIdent applied.head)
     accArg <- Array.index applied.args 0
     seed <- Array.index applied.args 1

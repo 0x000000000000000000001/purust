@@ -6,14 +6,14 @@ import { spawnSync } from 'node:child_process';
 
 assert(process.argv[2], 'Usage: node tests/native/compiler/field-names.mjs GENERATED_COMPILER_RUST');
 const rust = resolve(process.argv[2]);
-const source = readFileSync(join(rust, 'Purs_Purust_CodeGen/src/lib.rs'), 'utf8');
+const source = readFileSync(join(rust, 'Purs_Purust_CodeGen_TypeRepr_TypeRepr/src/lib.rs'), 'utf8');
 for (const symbol of [
-  'Purust_CodeGen_fieldBaseReference',
-  'Purust_CodeGen_fieldBaseImpl',
-  'Purust_CodeGen_fieldBase(',
-  'Purust_CodeGen_recordFieldIdentReference',
-  'Purust_CodeGen_recordFieldIdentImpl',
-  'Purust_CodeGen_recordFieldIdent(',
+  'Purust_CodeGen_TypeRepr_fieldBaseReference',
+  'Purust_CodeGen_TypeRepr_fieldBaseImpl',
+  'Purust_CodeGen_TypeRepr_fieldBase(',
+  'Purust_CodeGen_TypeRepr_recordFieldIdentReference',
+  'Purust_CodeGen_TypeRepr_recordFieldIdentImpl',
+  'Purust_CodeGen_TypeRepr_recordFieldIdent(',
 ]) {
   assert(source.includes(symbol),
     `GENERATED_COMPILER_RUST is stale: missing ${symbol}; regenerate it from the updated CodeGen sources first`);
@@ -21,7 +21,7 @@ for (const symbol of [
 const directory = mkdtempSync(join(process.env.PURUST_NATIVE_TMPDIR ?? tmpdir(), 'purust-field-names-'));
 mkdirSync(join(directory, 'src'));
 const modules = ['purust_core', 'perceus_ptr', 'Purs_Data_Map_Internal', 'Purs_Data_Ord',
-  'Purs_Purust_CodeGen'];
+  'Purs_Purust_CodeGen_TypeRepr_TypeRepr'];
 writeFileSync(join(directory, 'Cargo.toml'), '[package]\nname = "purust_native_field_names_test"\nversion = "0.0.0"\nedition = "2021"\n' +
   '[profile.release]\nopt-level = 3\ndebug = true\nlto = false\n[dependencies]\n' +
   modules.map(name => `${name} = { path = ${JSON.stringify(join(rust, name))} }\n`).join(''));

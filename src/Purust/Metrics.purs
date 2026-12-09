@@ -1,5 +1,6 @@
 module Purust.Metrics
-  ( measure
+  ( now
+  , measure
   , measureVerbose
   , setVerbosity
   , isQuiet
