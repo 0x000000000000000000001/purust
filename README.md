@@ -20,7 +20,7 @@
 
 `purust` is an **autonomous native binary** embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
 [`purescript-backend-optimizer`](https://github.com/aristanetworks/purescript-backend-optimizer), and typed Rust codegen.
-It emits a standalone Cargo workspace (automatically selecting zero-atomic `Rc` for synchronous code or multi-threaded `Arc` + Tokio for `Aff` and async FFI) and invokes your **Rust / Cargo** toolchain (`cargo build`) to produce standalone zero-GC native executables.
+It emits a standalone Cargo workspace and invokes your **Rust / Cargo** toolchain (`cargo build`) to produce standalone zero-GC native executables.
 Targets **Linux amd64**, **Linux arm64**, and **macOS arm64**.
 
 ## Quick start
@@ -68,20 +68,14 @@ git clone https://github.com/0x000000000000000000001/purust.git && cd purust && 
 <!-- purust:install:end -->
 
 ```bash
-# Build the native binary from source (requires gopurs + Go)
-npm run build:native         # Builds bin/purust-native (add bin/ to your PATH)
-
-# Experimental self-hosted Rust compiler binary (add -- --self-host for 2-stage check)
-npm run build:native:rust
-
-# Optional Node.js host fallback (bin/purust automatically falls back if bin/purust-native is absent)
-npm ci && npm run build && PURUST_JS=1 ./bin/purust --help
-
 # Isolate caches and generated Cargo workspace in custom directories
 purust --output build --out build/crate --main Main -o build/app
 
 # Compile from pre-generated TAST CoreFn instead of embedded mu
 purust --from-corefn --source output --out output/purust_output --main Main
+
+# Optional Node.js host fallback
+PURUST_JS=1 ./bin/purust --help
 ```
 
 - **Adding PureScript libraries (`prelude`, `effect`, `console`, …):** see the [Quickstart](docs/quickstart.md).
@@ -137,15 +131,15 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 ## Why purust?
 
-PureScript's type system pairs naturally with Rust's ownership model and Cargo ecosystem. `purust` compiles PureScript directly from typed CoreFn (`tcorefn` / TAST) without erasing ADT layouts, typeclass dictionaries, or record shapes:
+PureScript's type system pairs naturally with Rust's ownership model and Cargo ecosystem, letting you write purely functional code that compiles to zero-GC native binaries without paying a runtime tax. `purust` brings PureScript to native Rust without giving up iteration speed:
 
-- **Faster than C (`-O3`)**: `19.6×` faster than `purs` JS (`0.66×` vs C `-O3`) with full `146 / 146` validated Stable benchmark coverage.
-- **Zero-GC native execution**: deterministic reference counting (`Rc` for synchronous code, automatic `Arc` + Tokio when `Aff` or async FFI is reachable) with Perceus-inspired in-place ADT reuse, ADT monomorphization, unboxed value enums, direct native `FnN` companions, and uniform scalar record structs.
-- **Automatic concurrency selection**: pure synchronous programs run on zero-atomic single-threaded `Rc`; whenever `Effect.Aff`, `Effect.AVar`, async Node I/O, or async/threaded Rust FFI is reachable from `--main`, `purust` automatically emits `Send + Sync` `Arc` + Tokio with no flags to remember.
-- **Ergonomic, idiomatic Rust & Cargo crate FFI**: bind ordinary Rust (`pub fn`, `pub async fn`, generics `<T>`, `Option`, `Result`, `Tuple`, UTF-8 `&str`/`String`, local structs, `CancelToken`) directly with automatic bridge generation, and drop a `.rs.cargo.json` sidecar to pull in external crates.
-- **Exact PureScript semantics**: 32-bit wrapping `Int` arithmetic and bitwise operators, UTF-16 `String` / `Char` semantics (including lone surrogates), and lazy, replayable `Effect` / `ST` evaluation.
-- **Zero Node.js, zero npm, zero `purs`**: just `purust` and `cargo` / `rustc`.
-- **Thoroughly tested (`v1.0.0`)**: 356/356 upstream PureScript passing fixtures, 106/106 codegen tests (`Rc` + `Arc`), 312/312 byte-identical native-vs-JS files, 53/54 Rust-ported `purust-*` libraries, plus a 3-layer CI compile-time & runtime regression guard ([Quality record](docs/quality.md)).
+- **Faster than C (`-O3`)**: `19.6×` faster than `purs` JS, and faster than hand-written C (`-O3`) and imperative Rust FFI.
+- **Zero-GC standalone binaries**: deterministic reference counting with in-place ADT reuse and unboxed data layouts, producing self-contained native executables with zero runtime dependencies.
+- **True multicore parallelism behind `Aff`**: synchronous code runs on zero-atomic `Rc`; whenever `Aff` or async FFI is reachable, `purust` automatically switches to multi-threaded `Arc` + Tokio with `CancelToken` cancellation ([`Parallelism` benchmark](https://github.com/0x000000000000000000001/altbak.pub#extended-results)).
+- **Ergonomic, idiomatic Rust and Cargo FFI**: bind ordinary Rust functions, `async fn`, generics, `Result`, and `CancelToken` directly, and pull in external crates via a `.rs.cargo.json` sidecar.
+- **Exact PureScript semantics**: wrapping 32-bit `Int`, UTF-16 `String`/`Char`, and lazy, replayable `Effect` and `ST` evaluation.
+- **Zero Node.js, zero npm, zero `purs`**: just `purust` and Rust / Cargo.
+- **Thoroughly tested (`v1.0.0`)**: validated across the upstream PureScript fixture suite, `Rc` and `Arc` codegen suites, byte-identical native-vs-JS output parity, Rust-ported `purust-*` libraries, and CI regression guards ([Quality record](docs/quality.md)).
 
 ## Idiomatic Rust FFI
 
@@ -219,7 +213,7 @@ export const fetchNameImpl = id => (onError, onSuccess) => {
 - **Polymorphic functions** (`forall a.`) map straight to **Rust generics** (`<T>`).
 - **`Effect`** runs lazily with no manual thunk boilerplate, and `Result<T, E>` raises catchable PureScript errors.
 - **`EffectFnAff`** (lifted into `Aff` via `fromEffectFnAff`) runs on **Tokio**, maps `Result<T, E>` to `Aff`, and wires an optional leading **`CancelToken`** directly into `Aff` cancellation.
-- **External Cargo crates** can be declared in a `Module.rs.cargo.json` sidecar next to `Module.rs`, and legacy `<Module>_<ident>` `.rs` files remain 100% backwards-compatible.
+- **External Cargo crates** can be declared in a `Module.rs.cargo.json` sidecar next to `Module.rs`, and legacy `<Module>_<ident>` `.rs` files remain backwards-compatible.
 
 **Built for multi-backend PureScript.** Because `Effect` and `EffectFnAff` are standard PureScript contracts, each backend maps them to its own native async and cancellation model: `() =>` thunks, callbacks, and a manual `AbortController` canceler in JS, versus `async fn` on Tokio and `CancelToken` in Rust.
 
@@ -234,9 +228,8 @@ Your `.rs` and `.js` files can live side by side next to the exact same `.purs` 
 | Call Rust functions & Cargo crates from PureScript | [Idiomatic Rust FFI](docs/ffi-idiomatic.md) · [Low-level FFI reference](docs/ffi.md) |
 | Browse runnable examples | [Hello World](examples/hello-world/README.md) · [Hello FFI](examples/hello-ffi/README.md) · [FFI session](examples/ffi-session/README.md) · [Linearity lab](examples/linearity-lab/README.md) ([all](examples/README.md)) |
 | Look up CLI flags (`-o`, `--dev`, `--watch`, `--profile-build`) | [CLI reference](docs/cli.md) |
-| Check limitations or diagnose an error | [Limitations](docs/limitations.md) · [Troubleshooting & FAQ](docs/troubleshooting.md) |
-| Understand UTF-16 strings & chars in Rust | [String representation](docs/string-representation.md) |
-| Inspect quality, conventions, releases, or internals | [Quality record](docs/quality.md) · [Benchmark protocol](docs/benchmark-protocol.md) · [Publication scope](docs/publication-scope.md) · [Conventions](docs/conventions.md) · [Release process](docs/release.md) · [Architecture](docs/architecture-overview.md) · [All docs](docs/README.md) |
+| Check limitations, UTF-16 strings, or diagnose an error | [Limitations](docs/limitations.md) · [String representation](docs/string-representation.md) · [Troubleshooting & FAQ](docs/troubleshooting.md) |
+| Understand quality, releases, or compiler internals | [Quality record](docs/quality.md) · [Architecture](docs/architecture-overview.md) · [All docs](docs/README.md) |
 
 ## Editor and LSP
 
@@ -256,13 +249,10 @@ Your `.rs` and `.js` files can live side by side next to the exact same `.purs` 
 
 ```bash
 git clone https://github.com/0x000000000000000000001/purust.git && cd purust
-# git checkout <tag-or-commit>  # Optional: pin a specific version
-npm run build:native            # Rebuild the native binary (mu + PBO + purust via gopurs)
+npm run build:native            # Native binary (mu + PBO + purust via gopurs)
 npm run build:native:rust       # Experimental self-hosted Rust binary
 npm run build                   # Or build the JS host (bin/purust.js)
-npm run check                   # Verify conventions, docs, links, and version sync
-npm test                        # Run codegen tests (Rc + Arc)
-npm run test:all                # Full verification suite (docs, runtime, codegen, CLI, TAST, native)
+npm run check && npm test       # Verify docs/conventions and run codegen tests
 ```
 
 Contributions are very welcome (**AI-assisted contributions accepted**). See [development](docs/development.md), [contributing](CONTRIBUTING.md), [conventions](docs/conventions.md), [testing](docs/testing.md), [bootstrap](docs/bootstrap.md), and [changelog](CHANGELOG.md).
