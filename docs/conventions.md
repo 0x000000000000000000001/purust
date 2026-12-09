@@ -39,7 +39,7 @@ and `npm run check:docs` (`tools/check-docs.mjs`).
 5. **1:1 module map**: every `src/**/*.purs` file has exactly one row in
    [`docs/internals/module-map.md`](internals/module-map.md).
 6. **Clean tests and tools**:
-   - Name tests after the compiler pass or language feature they verify — never
+   - Name tests after the compiler pass or language feature they verify, never
      ephemeral iteration numbers (`wave*`).
    - Keep `tools/` free of legacy symlinks and one-off scratch scripts.
 7. **General optimizations only**: every performance pass must be a general,

@@ -45,7 +45,7 @@ For any application module with `foreign import` declarations:
 
 1. Create `<Module>.rs` beside `<Module>.purs`.
 2. Implement ordinary Rust `pub fn`, `pub async fn`, or `pub const` items matching
-   the PureScript `foreign import` names — `purust` generates the typed bridge
+   the PureScript `foreign import` names; `purust` generates the typed bridge
    automatically (see the [Idiomatic Rust FFI guide](ffi-idiomatic.md); legacy
    `<Module>_<ident>` functions remain 100% supported as documented in
    [Rust FFI reference](ffi.md)).

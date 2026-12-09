@@ -82,7 +82,7 @@ pub async fn fetchName(id: &str) -> Result<String, String> {
 | `Array a` | `Vec<T>`, `&[T]` | `Vec<T>` | Fast `IntArray` path for `Vec<i64>` / `&[i64]` |
 | Closed `{ ... }` record | `MyStruct`, `&MyStruct` | `MyStruct` | Local `pub struct`; matches exact `camelCase` or unambiguous `snake_case` fields, including nested structs |
 | `foreign import data H` | `&H`, `Arc<H>`, `Rc<H>`, `H` | `H`, `Arc<H>`, `Rc<H>` | Works for monomorphic, parameterized (`Handle s t`), and type-synonym handles |
-| `a -> Effect b`, `EffectFnN`, `a -> b` | `impl Fn(...) -> ...` | — | Automatically converts UTF-8 args and runs returned `Effect` thunks |
+| `a -> Effect b`, `EffectFnN`, `a -> b` | `impl Fn(...) -> ...` | - | Automatically converts UTF-8 args and runs returned `Effect` thunks |
 | Polymorphic `forall a. ...` | Generic `<T>` / `<T: Clone>`, `purust_core::Value`, `&Value` | `T`, `purust_core::Value` | Generic Rust type parameters (e.g. `pub fn firstOr<T: Clone>(fallback: T, xs: &[T]) -> T`, `swapPair<A, B>`) automatically instantiate to `purust_core::Value` |
 
 ## Compile-time diagnostics
@@ -124,12 +124,12 @@ When an `EffectFnAff` fiber is killed:
 
 For low-level event streams, message consumers, and custom callbacks, `purust_core` provides reusable primitives (requiring no `Purs_Effect_Aff` boilerplate):
 
-- `purust_core::Error` (`PurustExceptionError`) — canonical exception type shared with `Effect.Exception`, with `Error::new(msg)`, `Error::with_name(name, msg)`, `From<&str>`, `From<String>`, `From<std::io::Error>`, `From<Box<dyn Error + Send + Sync>>`, and `purust_core::try_catch`.
-- `purust_core::CancelToken` / `CancelGuard` — `Clone + Send + Sync` cancellation token with `cancelled().await`, `is_cancelled()`, and `on_cancel(...)`.
-- `purust_core::aff::spawn_background(future)` — spawns a long-lived background task tracked by the `Aff` runtime (errors surface on the microtask queue).
-- `purust_core::aff::run_on_microtask(action).await` — runs a PureScript `Effect` callback serially on the `Aff` microtask checkpoint and returns `Result<R, Arc<PurustExceptionError>>` so exceptions can abort before acknowledging a message (e.g. RabbitMQ `delivery.ack()`).
-- `purust_core::aff::from_future_with`, `from_future`, `from_sync_with`, `from_sync`, `from_callback` — low-level `EffectFnAff` constructors.
-- `purust_core::RawString` — lossless UTF-16 string opt-out wrapper.
-- `Value` helpers — `Value::from_utf8(&str)`, `val.as_utf8()`, `val.is_null()`, `val.is_unit()`, `Value::record(...)`, `val.any_record_fields()`, `val.with_record_field(key, value)`.
+- `purust_core::Error` (`PurustExceptionError`): canonical exception type shared with `Effect.Exception`, with `Error::new(msg)`, `Error::with_name(name, msg)`, `From<&str>`, `From<String>`, `From<std::io::Error>`, `From<Box<dyn Error + Send + Sync>>`, and `purust_core::try_catch`.
+- `purust_core::CancelToken` / `CancelGuard`: `Clone + Send + Sync` cancellation token with `cancelled().await`, `is_cancelled()`, and `on_cancel(...)`.
+- `purust_core::aff::spawn_background(future)`: spawns a long-lived background task tracked by the `Aff` runtime (errors surface on the microtask queue).
+- `purust_core::aff::run_on_microtask(action).await`: runs a PureScript `Effect` callback serially on the `Aff` microtask checkpoint and returns `Result<R, Arc<PurustExceptionError>>` so exceptions can abort before acknowledging a message (e.g. RabbitMQ `delivery.ack()`).
+- `purust_core::aff::from_future_with`, `from_future`, `from_sync_with`, `from_sync`, `from_callback`: low-level `EffectFnAff` constructors.
+- `purust_core::RawString`: lossless UTF-16 string opt-out wrapper.
+- `Value` helpers: `Value::from_utf8(&str)`, `val.as_utf8()`, `val.is_null()`, `val.is_unit()`, `Value::record(...)`, `val.any_record_fields()`, `val.with_record_field(key, value)`.
 
 See [Rust FFI (legacy & Cargo sidecars)](ffi.md) for `.rs.cargo.json` dependency declarations and low-level ABI details.

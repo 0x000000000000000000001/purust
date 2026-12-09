@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.0.0] - 2026-12-09
 
-First official stable release of `purust` — autonomous PureScript-to-Rust AOT compiler.
+First official stable release of `purust`, the autonomous PureScript-to-Rust AOT compiler.
 
 ### Added
 
@@ -26,7 +26,7 @@ First official stable release of `purust` — autonomous PureScript-to-Rust AOT 
   `Nullable`), `Vec<T>` / `&[T]`, UTF-8 `&str` / `String` (with `RawString`
   lossless UTF-16 opt-out), local structs for closed records, opaque handles,
   `impl Fn` callbacks, `r#<kw>` / `// purust:export` / `#[purust(name = "...")]`
-  keyword exports, and compile-time `compile_error!` arity diagnostics — with
+  keyword exports, and compile-time `compile_error!` arity diagnostics, with
   zero module prefixes or manual `Effect`/`EffectFnAff` boilerplate, while
   remaining 100% backwards-compatible with legacy prefixed `.rs` files. Adds
   `purust_core::Error` (`PurustExceptionError`), `try_catch`, `CancelToken`,

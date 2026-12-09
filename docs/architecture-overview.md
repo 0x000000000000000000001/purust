@@ -2,7 +2,7 @@
 
 `purust` is an ahead-of-time PureScript-to-Rust compiler built on a typed
 abstract syntax tree (`tcorefn` / TAST) pipeline. Unlike standard PureScript
-CoreFn — which erases types at call sites — `purust` retains structural types,
+CoreFn (which erases types at call sites), `purust` retains structural types,
 ADT memory layouts, type-class dictionaries, row layouts, and polymorphic
 instantiations all the way into Rust code generation.
 

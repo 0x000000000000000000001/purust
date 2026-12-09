@@ -3,12 +3,12 @@
 `purust` is written in PureScript and supports three compiler hosts from the
 same `src/` tree:
 
-1. **Default native binary (`bin/purust-native`)** — PureScript + embedded `mu`
+1. **Default native binary (`bin/purust-native`)**: PureScript + embedded `mu`
    + `purescript-backend-optimizer` compiled to a standalone native executable
    via [`gopurs`](https://github.com/0x000000000000000000001/gopurs) + Go.
-2. **JavaScript host (`bin/purust.js`)** — bundled via Spago + esbuild for
+2. **JavaScript host (`bin/purust.js`)**: bundled via Spago + esbuild for
    Node.js (`PURUST_JS=1`).
-3. **Experimental self-hosted Rust binary (`bin/purust-rust`)** — `purust`
+3. **Experimental self-hosted Rust binary (`bin/purust-rust`)**: `purust`
    compiling itself to Rust (`npm run build:native:rust`, with `--self-host` for
    2-stage fixed-point verification).
 

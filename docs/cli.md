@@ -31,9 +31,9 @@ Refuses to overwrite existing files unless `--force` is passed.
 | `--main <Module>` | `Main` | Entry PureScript module. Prunes unreachable modules automatically (unless `Test.Spec.Discovery` is reachable or `PURUST_NO_PRUNE=1`). |
 | `--output <dir>` | `output` | Build and cache directory (`.mu-cache`, optional `corefn.json`). |
 | `--out <dir>` | `<output>/purust_output` | Generated Rust Cargo workspace directory. |
-| `-o <path>`, `--bin <path>` | — | Run `cargo build` on the emitted workspace and atomically install the binary to `<path>`. |
-| `--build` | — | Run `cargo build` and install the binary to `<output>/app`. |
-| `--dev` | — | Fast development profile: Cargo debug build, monomorphization disabled. Mutually exclusive with `--release`. |
+| `-o <path>`, `--bin <path>` | - | Run `cargo build` on the emitted workspace and atomically install the binary to `<path>`. |
+| `--build` | - | Run `cargo build` and install the binary to `<output>/app`. |
+| `--dev` | - | Fast development profile: Cargo debug build, monomorphization disabled. Mutually exclusive with `--release`. |
 | `--release` | *(default)* | Optimized release profile: Cargo `--release` (`opt-level = 3`, `lto = "thin"`, `debug = false`). Mutually exclusive with `--dev`. |
 | `--monomorphize` | off | Enable the PBO global monomorphization pass (disabled automatically under `--dev`). |
 | `--watch` | off | Foreground watch loop: rebuild incrementally whenever `.purs`, `.rs`, `.rs.cargo.json`, `spago.yaml`, or `spago.lock` changes. |
@@ -46,13 +46,13 @@ Refuses to overwrite existing files unless `--force` is passed.
 | --- | --- | --- |
 | `--spago` | auto | Discover sources from `spago.yaml` / `spago.lock` (enabled automatically when `spago.yaml` is present and `--sources` / `--from-corefn` are not given). |
 | `--spago-test` | off | Include `test/**/*.purs` and test dependencies from `spago.yaml`. |
-| `--spago-package <name>` | — | Select a specific package in a multi-package Spago workspace. |
-| `--sources <glob>` | — | Compile explicit `.purs` file globs (repeatable, e.g. `--sources "src/**/*.purs"`). |
-| `--source <dir>` | — | Alias for `--output` (TAST / cache directory). |
+| `--spago-package <name>` | - | Select a specific package in a multi-package Spago workspace. |
+| `--sources <glob>` | - | Compile explicit `.purs` file globs (repeatable, e.g. `--sources "src/**/*.purs"`). |
+| `--source <dir>` | - | Alias for `--output` (TAST / cache directory). |
 | `--from-corefn` | off | Read pre-generated `<output>/<Module>/corefn.json` produced by the typed `purs` fork instead of running embedded `mu`. |
 | `--emit-tcorefn` | off | Also serialize `<output>/<Module>/corefn.json` alongside in-memory IR compilation. |
 | `--json-errors` | off | Emit frontend diagnostics as `purs`-compatible JSON (for IDE / LSP integration). |
-| `--censor-codes <codes>` | — | Suppress comma-separated warning codes (repeatable). |
+| `--censor-codes <codes>` | - | Suppress comma-separated warning codes (repeatable). |
 | `--strict` | off | Promote compiler warnings to errors. |
 | `--rewrite-limit <n>` | `10000` | Optimizer rewrite step budget per module. |
 

@@ -4,7 +4,7 @@
 
 This example prints the same output as [Hello World](../hello-world/README.md)
 (`Hello from purust` and `2 + 2 = 4`), implementing string formatting, integer
-addition, and console output in plain Rust in [src/Main.rs](src/Main.rs) — no
+addition, and console output in plain Rust in [src/Main.rs](src/Main.rs), with no
 module prefixes, no manual `Effect` thunks, and no UTF-16 conversions.
 
 ## Build and run

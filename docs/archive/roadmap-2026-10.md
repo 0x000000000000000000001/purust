@@ -1,9 +1,9 @@
-# Purust — rejoindre les performances du compilateur Go
+# Purust : rejoindre les performances du compilateur Go
 
 Plan du **2 octobre 2026**. Priorité : réduire le travail PBO rejeté, puis
 les allocations des passes dominantes du compilateur natif.
 
-## Compilateur natif par défaut dans b8x — 5 octobre 2026
+## Compilateur natif par défaut dans b8x (5 octobre 2026)
 
 - [x] Nettoyer les seuls dépôts `purust` / `purust-*` avant reconstruction :
   **3 916 836 734 octets** de caches régénérables libérés, avec inventaires SHA-256
@@ -43,7 +43,7 @@ les allocations des passes dominantes du compilateur natif.
   octets** dans b8x après autorisation explicite. Les anciens échecs restent
   archivés ; `../logs/native-default-20261005/completion.json` clôt la qualification.
 
-## Exécution b8x en Rust optimisé — 5 octobre 2026
+## Exécution b8x en Rust optimisé (5 octobre 2026)
 
 - [x] Identifier le profil `dev` non optimisé du driver b8x et relever les
   durées des groupes : le coût est concentré dans les 27 intégrations.
@@ -74,7 +74,7 @@ les allocations des passes dominantes du compilateur natif.
   rehashés, puis nouvel export réussi. Cargo optimisé : **6 min 46 s**.
 - Preuves : `../../b8x/run/bak/rust/output/release-qualification-20261005/`.
 
-## Nettoyage des avertissements Purust — 5 octobre 2026
+## Nettoyage des avertissements Purust (5 octobre 2026)
 
 - [x] Corriger les 66 avertissements de `Main`, `Purust.CodeGen`,
   `Purust.Monomorphization` et de `Semantics` dans le fork PBO Purust : imports
@@ -90,7 +90,7 @@ les allocations des passes dominantes du compilateur natif.
   octet par octet avant/après nettoyage, puis entre le nouveau JS et l'hôte natif.
 - Archive : `../../altbak.pub/var/benchmark/purust-warnings-20261005/`.
 
-## Nouvelle campagne de saturation gopurs Rust — nuit du 4 au 5 octobre 2026
+## Nouvelle campagne de saturation gopurs Rust (nuit du 4 au 5 octobre 2026)
 
 - [x] Libérer les caches Purust régénérables avec inventaire et contrôle des
   sources, exécutables et preuves conservés.
@@ -217,7 +217,7 @@ les allocations des passes dominantes du compilateur natif.
 - Seuils de travail : au moins 1 % sur le total, ou 3 % sur un cas important
   sans régression significative globale ; vérifier également le bruit apparié.
 
-## Campagne nocturne gopurs contre Go — 4 octobre 2026
+## Campagne nocturne gopurs contre Go (4 octobre 2026)
 
 ### Extension demandée du tableau aux autres bibliothèques
 
@@ -246,7 +246,7 @@ les allocations des passes dominantes du compilateur natif.
   et la backtrace de Prelude sont conservées dans l'archive et `followups/`.
 - Rapport : `../../altbak.pub/docs/benchmark-results/2026-10-04-gopurs-packages-rust.{md,json}`.
 
-### Correction des quatre diagnostics — 4 octobre 2026
+### Correction des quatre diagnostics (4 octobre 2026)
 
 - Archive de reprise : `../../altbak.pub/var/benchmark/gopurs-packages-fixes-20261004/`.
   Les échecs et les qualifications des campagnes précédentes restent archivés.
@@ -316,7 +316,7 @@ les allocations des passes dominantes du compilateur natif.
   **61,99 s pour 50/50 paquets**, somme des médianes affichées. Rapport final :
   `../../altbak.pub/docs/benchmark-results/2026-10-04-gopurs-packages-fixes.{md,json}`.
 
-### Actualisation complète des tableaux — 4 octobre 2026
+### Actualisation complète des tableaux (4 octobre 2026)
 
 - [x] Remesurer les trois hôtes gopurs sur les 50 bibliothèques et b8x, puis
   les deux hôtes Purust sur `purust-aff` : une chauffe et cinq mesures par
@@ -360,7 +360,7 @@ les allocations des passes dominantes du compilateur natif.
   de totaux et les deux cellules Purust Aff sont publiées dans le README.
   Rapport : `../../altbak.pub/docs/benchmark-results/2026-10-04-compilation-refresh.{md,json}`.
 
-### Tableau complet Purust — 4 octobre 2026
+### Tableau complet Purust (4 octobre 2026)
 
 - [x] Ajouter les 57 bibliothèques locales et le profil b8x Rust à la dernière
   table, avec médianes JS/Rust, ratios `/JS` et totaux.
@@ -733,7 +733,7 @@ Premières sélections (candidats expérimentaux, pas encore production) :
 
 Rapport : `../../altbak.pub/docs/benchmark-results/2026-10-04-gopurs-rust-night.{md,json}`.
 
-## Nouvelle passe allocations gopurs — 3 octobre 2026
+## Nouvelle passe allocations gopurs (3 octobre 2026)
 
 - [x] Figer la référence corrigée `cf7a0660…`, ses sources, les trois hôtes,
   les bootstraps Purust et le frontend dans
@@ -846,7 +846,7 @@ persistantes plutôt qu'une propriété plus forte que l'oracle.
 
 Rapport : `../../altbak.pub/docs/benchmark-results/2026-10-03-gopurs-rust-allocation.{md,json}`.
 
-## Correction des valeurs par défaut de gopurs — 3 octobre 2026
+## Correction des valeurs par défaut de gopurs (3 octobre 2026)
 
 L'utilisateur observe **Go 2 251 / Rust 6 030 ms** avec les commandes publiques.
 Cause confirmée : la branche Rust du launcher lançait l'exécutable avant le
@@ -888,7 +888,7 @@ Rapport : `../../altbak.pub/docs/benchmark-results/2026-10-03-gopurs-host-defaul
 
 Archive : `../../altbak.pub/var/benchmark/gopurs-host-defaults-20261003/`.
 
-## Optimisation de gopurs hébergé en Rust — 3 octobre 2026
+## Optimisation de gopurs hébergé en Rust (3 octobre 2026)
 
 **Terminé, qualifié et installé : −39,0 % sur le véritable gopurs hébergé en
 Rust, générant du Go.** Confirmation principale : **5 886 → 3 592 ms** sur
@@ -980,7 +980,7 @@ Journal de sélection gopurs (chaque témoin est remesuré dans sa campagne) :
 - Une coupure réseau a interrompu deux audits délégués ; la campagne du cache
   a fini localement, ses résultats ont été repris depuis les logs conservés.
 
-## Résultat historique de Purust — 3 octobre 2026
+## Résultat historique de Purust (3 octobre 2026)
 
 **Correction de périmètre, 3 octobre :** les mesures ci-dessous comparent
 gopurs générant du Go à Purust générant du Rust. Elles restent les résultats de
@@ -1074,7 +1074,7 @@ explicitement JavaScript.
 - [x] Conserver tous les échantillons, empreintes, artefacts et diagnostics
       d'échec dans une nouvelle archive sous `altbak.pub/var/benchmark/`.
 
-## Lot 1 — Réduire le travail PBO rejeté
+## Lot 1 : Réduire le travail PBO rejeté
 
 **Premier lot à réaliser.** Les campagnes précédentes ont observé environ
 65 à 73 tentatives différées pour 238 modules. Une conversion qui rencontre
@@ -1118,7 +1118,7 @@ ne représente ni du temps CPU ni un gain récupérable directement sur le total
 - [x] Retenir chaque candidat sur son gain de compilation complète, puis mesurer
       CPU/RSS et allocations du lot et effectuer la qualification commune.
 
-## Lot 2 — Réduire les allocations de PBO et de la génération
+## Lot 2 : Réduire les allocations de PBO et de la génération
 
 Le diagnostic complet du lot précédent, sur les **244 modules**, comptait
 encore **660 millions de requêtes / 29,04 Go cumulés**, dont **540,5 millions
@@ -1144,7 +1144,7 @@ Cibles : les passes PBO, leurs FFI natives et
 - [x] Comparer les candidats un par un sur le backend complet, réattribuer les
       allocations aux étapes utiles, puis qualifier l'ensemble retenu.
 
-## Lot 3 — Compléter le décodage natif du TAST
+## Lot 3 : Compléter le décodage natif du TAST
 
 Le parsing JSON isolé Rust était déjà comparable au Go. Le dernier lot a
 spécialisé les tableaux et annotations ; le module complet, la validation
@@ -1170,7 +1170,7 @@ Fichiers principaux dans le fork PBO Purust :
 - [x] Confirmer le gain sur le chargement et sur le compilateur complet, puis
       effectuer la qualification commune.
 
-## Lot 4 — Recaler le parallélisme
+## Lot 4 : Recaler le parallélisme
 
 À réaliser après réduction du travail et des allocations : la meilleure
 répartition peut changer lorsque le coût des passes évolue.
