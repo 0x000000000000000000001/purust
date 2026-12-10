@@ -2,7 +2,7 @@
 // Three-layer CI benchmark & compile-time guardrail powered by altbak.pub.
 //
 // Layer 1 (deterministic, zero timing noise, blocking):
-//   - Zero-purs compilation of altbak.pub AppAll (143 benchmarks) in cold Release,
+//   - Zero-purs compilation of altbak.pub full benchmark suite (AppWip, or legacy AppAll; 143 benchmarks) in cold Release,
 //     warm incremental no-op (mtime preservation), and --dev
 //   - --profile-build JSON integrity: status === "completed", >= 200 emitted modules,
 //     0 rewrite-limit warnings
@@ -18,7 +18,7 @@
 // Layer 3 (noise-resistant runtime guardrails, blocking):
 //   - Same-runner C11 -O3 normalization on the 40 macro benchmarks (macro40.c):
 //     G(purust / C) <= 1.50x baseline + per-macro anti-explosion cap
-//   - Calibrated Rust micro-loop across all 143 AppAll benchmarks:
+//   - Calibrated Rust micro-loop across all 143 benchmarks:
 //     total <= 3.0x calibrated baseline + per-case anti-explosion cap (baseline >= 150 us)
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -171,6 +171,12 @@ const runMacro40CReference = (altbakDir, workDir) => {
 };
 
 const prepareWorkspace = (altbakDir, libRoot) => {
+  const isUnified = fs.existsSync(path.join(altbakDir, "bin/benchmark/cases.json"));
+  const hasLegacyAppAll = fs.existsSync(path.join(altbakDir, "src/AppAll.purs"));
+  if (!isUnified && !hasLegacyAppAll) {
+    throw new Error(`Invalid --altbak checkout (missing bin/benchmark/cases.json and src/AppAll.purs): ${altbakDir}`);
+  }
+  const entryModule = isUnified ? "AppWip" : "AppAll";
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "purust-bench-guard-"));
   const srcOut = path.join(work, "src");
   fs.cpSync(path.join(altbakDir, "src"), srcOut, {
@@ -185,6 +191,22 @@ const prepareWorkspace = (altbakDir, libRoot) => {
       );
     },
   });
+
+  if (isUnified) {
+    const genScript = `
+import pathlib, sys
+sys.path.insert(0, ${JSON.stringify(path.join(altbakDir, "bin/benchmark"))})
+from status_suite import generate_suite_module, suite_plan
+plan = suite_plan("rust", include_wip=True, mode="pure")
+pathlib.Path(${JSON.stringify(path.join(srcOut, "AppWip.purs"))}).write_text(
+    generate_suite_module(plan["cases"], module_name="AppWip", mode="pure")
+)
+`;
+    const genRes = runCmd("python3", ["-B", "-c", genScript], { cwd: altbakDir, timeout: 30000 });
+    if (genRes.status !== 0) {
+      throw new Error(`Failed to generate AppWip.purs:\n${genRes.stderr || genRes.stdout}`);
+    }
+  }
 
   const yamlTemplate = fs.readFileSync(path.join(altbakDir, "run/bak/rust/spago.rust.yaml"), "utf8");
   let yaml = yamlTemplate.replace(/^(\s*path:\s*)"([^"\n]+)"/gm, (_m, prefix, rel) => {
@@ -208,12 +230,12 @@ const prepareWorkspace = (altbakDir, libRoot) => {
   fs.writeFileSync(path.join(work, "spago.yaml"), yaml, "utf8");
 
   // Reuse cached .spago + spago.lock from altbak locally when available; otherwise run `spago fetch`.
-  const cachedDir = path.join(altbakDir, "run/bak/rust/modes/pure-wip-included");
-  const cachedSpago = path.join(cachedDir, ".spago");
-  const cachedLock = path.join(cachedDir, "spago.lock");
-  if (fs.existsSync(cachedSpago) && fs.existsSync(cachedLock)) {
-    fs.symlinkSync(cachedSpago, path.join(work, ".spago"));
-    fs.copyFileSync(cachedLock, path.join(work, "spago.lock"));
+  const cachedDir = ["pure-wip-included", "pure-stable"]
+    .map((name) => path.join(altbakDir, "run/bak/rust/modes", name))
+    .find((dir) => fs.existsSync(path.join(dir, ".spago")) && fs.existsSync(path.join(dir, "spago.lock")));
+  if (cachedDir) {
+    fs.symlinkSync(path.join(cachedDir, ".spago"), path.join(work, ".spago"));
+    fs.copyFileSync(path.join(cachedDir, "spago.lock"), path.join(work, "spago.lock"));
   } else {
     const spagoBin = fs.existsSync(path.join(ROOT, "node_modules/.bin/spago"))
       ? path.join(ROOT, "node_modules/.bin/spago")
@@ -231,7 +253,7 @@ const prepareWorkspace = (altbakDir, libRoot) => {
       throw new Error(`spago fetch failed:\n${fetched.stderr || fetched.stdout}`);
     }
   }
-  return work;
+  return { work, entryModule, isUnified };
 };
 
 const parseCompileOutput = (raw) => {
@@ -313,13 +335,18 @@ const checkStructuralSentinels = (outDir) => {
   return failures;
 };
 
+const canonicalLabel = (label) =>
+  String(label)
+    .replace(/\s*\([^)]*\)\s*:?\s*$/, "")
+    .replace(/:$/, "");
+
 const parseBenchmarks = (stdout) => {
   const rowRe =
     /\(Test\)\s*\n\s*([^\n]+)\s*\n\s*\(Output & Warm-up\)\s*\n([\s\S]*?)\(Execution time - best of 10\)\s*\n\s*(\S+)\s+μs/g;
   const rows = [];
   for (const m of stdout.matchAll(rowRe)) {
     rows.push({
-      label: m[1].trim(),
+      label: canonicalLabel(m[1].trim()),
       us: Number(m[3]),
     });
   }
@@ -335,17 +362,17 @@ const geoMean = (ratios) => {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const failures = [];
-  const work = prepareWorkspace(opts.altbak, opts.libRoot);
+  const { work, entryModule, isUnified } = prepareWorkspace(opts.altbak, opts.libRoot);
 
   try {
     console.log(`[bench-guard] purust: ${opts.bin}`);
-    console.log(`[bench-guard] altbak: ${opts.altbak}`);
+    console.log(`[bench-guard] altbak: ${opts.altbak} (entry: ${entryModule})`);
 
-    // 1. Cold Release compile (AppAll, 143 benchmarks) with --profile-build
+    // 1. Cold Release compile (143 benchmarks) with --profile-build
     const relOut = path.join(work, "out-release");
     const relRes = invokePurust(
       opts.bin,
-      ["--spago", "--main", "AppAll", "--out", relOut, "--force", "--profile-build"],
+      ["--spago", "--main", entryModule, "--out", relOut, "--force", "--profile-build"],
       work,
       180000,
     );
@@ -361,7 +388,7 @@ function main() {
       failures.push(`Layer 1: ${relParsed.rewriteWarnings} rewrite-limit warning(s) emitted`);
     }
     if (relProf && relProf.modules < 200) {
-      failures.push(`Layer 1: expected >= 200 emitted modules for AppAll, got ${relProf.modules}`);
+      failures.push(`Layer 1: expected >= 200 emitted modules for ${entryModule}, got ${relProf.modules}`);
     }
 
     const relCompileMs = Math.round(relProf?.total_ms ?? relRes.wallMs);
@@ -380,7 +407,7 @@ function main() {
     const mtimeBefore = fs.statSync(sampleFile).mtimeMs;
     const warmRes = invokePurust(
       opts.bin,
-      ["--spago", "--main", "AppAll", "--out", relOut, "--profile-build"],
+      ["--spago", "--main", entryModule, "--out", relOut, "--profile-build"],
       work,
       120000,
     );
@@ -404,7 +431,7 @@ function main() {
       const devOut = path.join(work, "out-dev");
       const devRes = invokePurust(
         opts.bin,
-        ["--dev", "--spago", "--main", "AppAll", "--out", devOut, "--output", path.join(work, "out-dev-cache"), "--profile-build"],
+        ["--dev", "--spago", "--main", entryModule, "--out", devOut, "--output", path.join(work, "out-dev-cache"), "--profile-build"],
         work,
         180000,
       );
@@ -440,7 +467,7 @@ function main() {
     const binPath = path.join(relOut, "target/release/purust_output");
     const runRes = runCmd(binPath, [], { cwd: work, timeout: 180000 });
     if (runRes.status !== 0) {
-      throw new Error(`AppAll binary failed (exit ${runRes.status}):\n${runRes.stderr}`);
+      throw new Error(`${entryModule} binary failed (exit ${runRes.status}):\n${runRes.stderr}`);
     }
 
     const validatePy = path.join(opts.altbak, "bin/benchmark/validate.py");
@@ -451,6 +478,10 @@ function main() {
     });
     if (valRes.status !== 0) {
       failures.push(`Layer 1: oracle validation failed:\n${valRes.stderr}`);
+    } else if (isUnified) {
+      if (!/\b143 expected \S+ results and timings verified\b/.test(valRes.stderr)) {
+        failures.push(`Layer 1: incomplete oracle validation output:\n${valRes.stderr}`);
+      }
     } else if (!valRes.stderr.includes("14 expected core results") || !valRes.stderr.includes("129 excluded WIP results")) {
       failures.push(`Layer 1: incomplete oracle validation output:\n${valRes.stderr}`);
     }
@@ -545,11 +576,20 @@ function main() {
       const totalCapMs = baseline.all143_total_ms * scale * opts.totalMultiplier;
       if (all143TotalMs > totalCapMs) {
         failures.push(
-          `Layer 3 (AppAll 143): total ${all143TotalMs.toFixed(2)} ms > cap ${totalCapMs.toFixed(2)} ms (baseline ${baseline.all143_total_ms} ms * scale ${scale.toFixed(2)} * ${opts.totalMultiplier})`,
+          `Layer 3 (${entryModule} 143): total ${all143TotalMs.toFixed(2)} ms > cap ${totalCapMs.toFixed(2)} ms (baseline ${baseline.all143_total_ms} ms * scale ${scale.toFixed(2)} * ${opts.totalMultiplier})`,
+        );
+      }
+      const baseCasesUs = Object.fromEntries(
+        Object.entries(baseline.cases_us || {}).map(([k, v]) => [canonicalLabel(k), v]),
+      );
+      const missingBaseCases = rows.filter((r) => typeof baseCasesUs[r.label] !== "number").map((r) => r.label);
+      if (baseline.cases_us && missingBaseCases.length > 0) {
+        failures.push(
+          `Layer 1 (baseline coverage): missing ${missingBaseCases.length} benchmark(s) in baseline.cases_us (${missingBaseCases.slice(0, 5).join(", ")})`,
         );
       }
       for (const r of rows) {
-        const baseUs = baseline.cases_us?.[r.label];
+        const baseUs = baseCasesUs[r.label];
         if (typeof baseUs !== "number" || baseUs < opts.caseMinBaselineUs) continue;
         const scaledBase = baseUs * scale;
         if (r.us > scaledBase * opts.caseMultiplier && r.us - scaledBase > opts.caseMinDeltaUs) {
@@ -582,7 +622,7 @@ function main() {
       "",
       "| Metric | Measured | Cap / Baseline |",
       "| --- | ---: | ---: |",
-      `| Modules compiled (\`AppAll\`) | ${report.modules} | >= 200 |`,
+      `| Modules compiled (\`${entryModule}\`) | ${report.modules} | >= 200 |`,
       `| Cold Release \`purust\` compile | ${report.compile_release_ms} ms | <= ${opts.maxCompileReleaseMs} ms |`,
       `| Slowest single module (\`${slowestMod.name}\`) | ${slowestMod.ms} ms | <= ${opts.maxSingleModuleMs} ms |`,
       `| Warm incremental no-op | ${report.compile_warm_ms} ms | <= ${opts.maxCompileWarmMs} ms (mtime preserved) |`,
@@ -590,7 +630,7 @@ function main() {
       `| \`cargo build --release\` | ${report.cargo_build_release_ms} ms | <= ${opts.maxCargoBuildMs} ms |`,
       `| Emitted Rust size | ${(codeSize.totalBytes / 1024).toFixed(1)} KiB (${codeSize.fileCount} files) | ${baseline ? `<= ${((baseline.code_size.totalBytes * opts.codeSizeTotalMultiplier) / 1024).toFixed(1)} KiB` : "baseline written"} |`,
       `| Exact oracle validation | ${rows.length}/143 | 143/143 |`,
-      `| \`AppAll\` 143 total runtime | ${all143TotalMs.toFixed(2)} ms | ${baseline ? `baseline ${baseline.all143_total_ms} ms (scale ${scale.toFixed(2)}x)` : "baseline written"} |`,
+      `| \`${entryModule}\` 143 total runtime | ${all143TotalMs.toFixed(2)} ms | ${baseline ? `baseline ${baseline.all143_total_ms} ms (scale ${scale.toFixed(2)}x)` : "baseline written"} |`,
       ...(macro40GeomeanVsC !== null
         ? [`| Macro-40 same-runner \`G(purust/C -O3)\` | ${macro40GeomeanVsC}x | ${baseline?.macro40_geomean_vs_c ? `baseline ${baseline.macro40_geomean_vs_c}x (cap ${(baseline.macro40_geomean_vs_c * opts.macroGeomeanMultiplier).toFixed(2)}x)` : "baseline written"} |`]
         : []),
