@@ -1,0 +1,340 @@
+-- | Runtime array snoc and Show formatting helpers embedded into `purust_core`.
+module Purust.CodeGen.Prelude.ArrayShow
+  ( arrayAndShowRuntimeSource
+  , thunkAndRecordASource
+  ) where
+
+import Prelude
+
+arrayAndShowRuntimeSource :: String
+arrayAndShowRuntimeSource =
+  "#[inline]\npub fn empty_array() -> UnknownType {\n" <>
+  "    std::thread_local! { static EMPTY: UnknownType = Value::Array(std::rc::Rc::new(Vec::new())); }\n" <>
+  "    EMPTY.with(|v| v.clone())\n" <>
+  "}\n\n" <>
+  "#[inline(always)]\npub fn purust_array_snoc(arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
+  "    match arr {\n" <>
+  "        Value::Array(mut v) => {\n" <>
+  "            if !v.is_empty() {\n" <>
+  "                if let Some(vec) = std::rc::Rc::get_mut(&mut v) {\n" <>
+  "                    vec.push(item);\n" <>
+  "                    return Value::Array(v);\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            purust_array_snoc_slow(Value::Array(v), item)\n" <>
+  "        }\n" <>
+  "        Value::Int32Array(mut v) => {\n" <>
+  "            if let Value::Int(n) = item {\n" <>
+  "                if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) {\n" <>
+  "                    if let Some(vec) = std::rc::Rc::get_mut(&mut v) {\n" <>
+  "                        vec.push(n as i32);\n" <>
+  "                        return Value::Int32Array(v);\n" <>
+  "                    }\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            purust_array_snoc_slow(Value::Int32Array(v), item)\n" <>
+  "        }\n" <>
+  "        other => purust_array_snoc_slow(other, item),\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[cold]\n#[inline(never)]\nfn purust_array_snoc_slow(arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
+  "    match arr {\n" <>
+  "        Value::Int32Array(mut v) => match item {\n" <>
+  "            Value::Int(n) => {\n" <>
+  "                if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) {\n" <>
+  "                    std::rc::Rc::make_mut(&mut v).push(n as i32);\n" <>
+  "                    Value::Int32Array(v)\n" <>
+  "                } else {\n" <>
+  "                    let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                    out.extend(v.iter().map(|&x| x as i64));\n" <>
+  "                    out.push(n);\n" <>
+  "                    Value::IntArray(std::rc::Rc::new(out))\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            other => {\n" <>
+  "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                out.extend(v.iter().map(|&x| Value::Int(x as i64)));\n" <>
+  "                out.push(other);\n" <>
+  "                Value::Array(std::rc::Rc::new(out))\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        Value::IntArray(mut v) => match item {\n" <>
+  "            Value::Int(n) => { std::rc::Rc::make_mut(&mut v).push(n); Value::IntArray(v) }\n" <>
+  "            other => {\n" <>
+  "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                out.extend(v.iter().map(|&x| Value::Int(x)));\n" <>
+  "                out.push(other);\n" <>
+  "                Value::Array(std::rc::Rc::new(out))\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        Value::NumberArray(mut v) => match item {\n" <>
+  "            Value::Number(f) => { std::rc::Rc::make_mut(&mut v).push(f); Value::NumberArray(v) }\n" <>
+  "            other => {\n" <>
+  "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                out.extend(v.iter().map(|&x| Value::Number(x)));\n" <>
+  "                out.push(other);\n" <>
+  "                Value::Array(std::rc::Rc::new(out))\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        Value::Array(mut v) => {\n" <>
+  "            if v.is_empty() {\n" <>
+  "                match item {\n" <>
+  "                    Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(std::rc::Rc::new(vec![n as i32])) } else { Value::IntArray(std::rc::Rc::new(vec![n])) },\n" <>
+  "                    Value::Number(f) => Value::NumberArray(std::rc::Rc::new(vec![f])),\n" <>
+  "                    other => { std::rc::Rc::make_mut(&mut v).push(other); Value::Array(v) }\n" <>
+  "                }\n" <>
+  "            } else { std::rc::Rc::make_mut(&mut v).push(item); Value::Array(v) }\n" <>
+  "        }\n" <>
+  "        other => {\n" <>
+  "            let mut out = Vec::with_capacity(other.array_len() + 1);\n" <>
+  "            out.extend(other.array_iter());\n" <>
+  "            out.push(item);\n" <>
+  "            Value::Array(std::rc::Rc::new(out))\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_show_int_into(out: &mut String, mut n: i64) {\n" <>
+  "    if n == 0 { out.push('0'); return; }\n" <>
+  "    let mut buf = [0u8; 24];\n" <>
+  "    let mut i = buf.len();\n" <>
+  "    let neg = n < 0;\n" <>
+  "    let mut u = if neg { n.wrapping_neg() as u64 } else { n as u64 };\n" <>
+  "    while u > 0 { i -= 1; buf[i] = b'0' + (u % 10) as u8; u /= 10; }\n" <>
+  "    if neg { i -= 1; buf[i] = b'-'; }\n" <>
+  "    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_show_bool_into(out: &mut String, b: bool) {\n" <>
+  "    out.push_str(if b { \"true\" } else { \"false\" });\n" <>
+  "}\n\n" <>
+  "#[inline]\nfn purust_show_escape_code(code: u16) -> Option<&'static str> {\n" <>
+  "    match code {\n" <>
+  "        7 => Some(\"\\\\a\"), 8 => Some(\"\\\\b\"), 9 => Some(\"\\\\t\"),\n" <>
+  "        10 => Some(\"\\\\n\"), 11 => Some(\"\\\\v\"), 12 => Some(\"\\\\f\"),\n" <>
+  "        13 => Some(\"\\\\r\"), _ => None,\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "const PURUST_SHOW_ESC_LUT: [u8; 256] = {\n" <>
+  "    let mut t = [0u8; 256];\n" <>
+  "    let mut i = 0usize;\n" <>
+  "    while i < 0x20 { t[i] = 0xFF; i += 1; }\n" <>
+  "    t[7] = b'a'; t[8] = b'b'; t[9] = b't'; t[10] = b'n';\n" <>
+  "    t[11] = b'v'; t[12] = b'f'; t[13] = b'r';\n" <>
+  "    t[b'\"' as usize] = b'\"';\n" <>
+  "    t[b'\\\\' as usize] = b'\\\\';\n" <>
+  "    t[0x7f] = 0xFF;\n" <>
+  "    let mut j = 0x80usize;\n" <>
+  "    while j < 256 { t[j] = 0xFE; j += 1; }\n" <>
+  "    t\n" <>
+  "};\n\n" <>
+  "#[cold]\n#[inline(never)]\nfn purust_show_string_slow(out: &mut String, s: &str, bytes: &[u8], i: &mut usize, tag: u8) {\n" <>
+  "    let idx = *i;\n" <>
+  "    if tag == 0xFE {\n" <>
+  "        let ch = s[idx..].chars().next().unwrap();\n" <>
+  "        let ch_len = ch.len_utf8();\n" <>
+  "        let code = purust_char_to_code_unit(ch);\n" <>
+  "        if code >= 0x20 && code != 0x7f {\n" <>
+  "            out.push_str(&s[idx..idx + ch_len]);\n" <>
+  "        } else if let Some(escape) = purust_show_escape_code(code) {\n" <>
+  "            out.push_str(escape);\n" <>
+  "        } else {\n" <>
+  "            out.push('\\\\');\n" <>
+  "            purust_show_int_into(out, code as i64);\n" <>
+  "            if idx + ch_len < bytes.len() && bytes[idx + ch_len].is_ascii_digit() {\n" <>
+  "                out.push_str(\"\\\\&\");\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        *i = idx + ch_len;\n" <>
+  "    } else {\n" <>
+  "        let b = bytes[idx];\n" <>
+  "        out.push('\\\\');\n" <>
+  "        purust_show_int_into(out, b as i64);\n" <>
+  "        if idx + 1 < bytes.len() && bytes[idx + 1].is_ascii_digit() {\n" <>
+  "            out.push_str(\"\\\\&\");\n" <>
+  "        }\n" <>
+  "        *i = idx + 1;\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_show_string_into(out: &mut String, s: &str) {\n" <>
+  "    let bytes = s.as_bytes();\n" <>
+  "    let len = bytes.len();\n" <>
+  "    let init_res = if len <= 4096 { len * 2 + 2 } else { len + (len >> 2) + 16 };\n" <>
+  "    out.reserve(init_res);\n" <>
+  "    out.push('\"');\n" <>
+  "    let mut i = 0usize;\n" <>
+  "    while i < len {\n" <>
+  "        let chunk = (len - i).min(2048);\n" <>
+  "        out.reserve(chunk * 2 + 2);\n" <>
+  "        let end = i + chunk;\n" <>
+  "        let mut hit_slow = false;\n" <>
+  "        unsafe {\n" <>
+  "            let buf = out.as_mut_vec();\n" <>
+  "            let base = buf.as_mut_ptr();\n" <>
+  "            let mut dst = base.add(buf.len());\n" <>
+  "            while i < end {\n" <>
+  "                let b = *bytes.get_unchecked(i);\n" <>
+  "                let tag = *PURUST_SHOW_ESC_LUT.get_unchecked(b as usize);\n" <>
+  "                if tag == 0 {\n" <>
+  "                    *dst = b;\n" <>
+  "                    dst = dst.add(1);\n" <>
+  "                    i += 1;\n" <>
+  "                } else if tag < 0x80 {\n" <>
+  "                    *dst = b'\\\\';\n" <>
+  "                    *dst.add(1) = tag;\n" <>
+  "                    dst = dst.add(2);\n" <>
+  "                    i += 1;\n" <>
+  "                } else {\n" <>
+  "                    buf.set_len(dst.offset_from(base) as usize);\n" <>
+  "                    hit_slow = true;\n" <>
+  "                    break;\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            if !hit_slow {\n" <>
+  "                buf.set_len(dst.offset_from(base) as usize);\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        if hit_slow {\n" <>
+  "            let tag = PURUST_SHOW_ESC_LUT[bytes[i] as usize];\n" <>
+  "            purust_show_string_slow(out, s, bytes, &mut i, tag);\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    out.push('\"');\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_show_char_into(out: &mut String, character: char) {\n" <>
+  "    out.push('\\'');\n" <>
+  "    let code = purust_char_to_code_unit(character);\n" <>
+  "    if let Some(escape) = purust_show_escape_code(code) {\n" <>
+  "        out.push_str(escape);\n" <>
+  "    } else if code < 0x20 || code == 0x7f {\n" <>
+  "        out.push('\\\\');\n" <>
+  "        purust_show_int_into(out, code as i64);\n" <>
+  "    } else if character == '\\'' || character == '\\\\' {\n" <>
+  "        out.push('\\\\');\n" <>
+  "        out.push(character);\n" <>
+  "    } else {\n" <>
+  "        out.push(character);\n" <>
+  "    }\n" <>
+  "    out.push('\\'');\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_show_int_len(n: i64) -> i64 {\n" <>
+  "    let mut len = if n < 0 { 1i64 } else { 0i64 };\n" <>
+  "    let mut u = if n < 0 { n.wrapping_neg() as u64 } else { n as u64 };\n" <>
+  "    loop {\n" <>
+  "        len += 1;\n" <>
+  "        u /= 10;\n" <>
+  "        if u == 0 { break; }\n" <>
+  "    }\n" <>
+  "    len\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_show_number_into(out: &mut String, n: f64) {\n" <>
+  "    if n.is_nan() { out.push_str(\"NaN\"); return; }\n" <>
+  "    if n == 0.0 { out.push_str(\"0.0\"); return; }\n" <>
+  "    let abs_n = if n < 0.0 { out.push('-'); -n } else { n };\n" <>
+  "    if abs_n.is_infinite() { out.push_str(\"Infinity\"); return; }\n" <>
+  "    if abs_n < 9_007_199_254_740_992.0 && abs_n.fract() == 0.0 {\n" <>
+  "        purust_show_int_into(out, abs_n as i64);\n" <>
+  "        out.push_str(\".0\");\n" <>
+  "        return;\n" <>
+  "    }\n" <>
+  "    if abs_n >= 1e-6 && abs_n < 1e8 {\n" <>
+  "        let d = (abs_n * 1_000_000.0).round() as u64;\n" <>
+  "        if d > 0 && (d as f64) / 1_000_000.0 == abs_n {\n" <>
+  "            let int_part = d / 1_000_000;\n" <>
+  "            let mut frac = d % 1_000_000;\n" <>
+  "            if frac == 0 {\n" <>
+  "                purust_show_int_into(out, int_part as i64);\n" <>
+  "                out.push_str(\".0\");\n" <>
+  "                return;\n" <>
+  "            }\n" <>
+  "            let mut frac_digits = 6usize;\n" <>
+  "            while frac % 10 == 0 { frac /= 10; frac_digits -= 1; }\n" <>
+  "            purust_show_int_into(out, int_part as i64);\n" <>
+  "            out.push('.');\n" <>
+  "            let mut buf = [b'0'; 6];\n" <>
+  "            let mut idx = frac_digits;\n" <>
+  "            while idx > 0 { idx -= 1; buf[idx] = b'0' + (frac % 10) as u8; frac /= 10; }\n" <>
+  "            out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[..frac_digits]) });\n" <>
+  "            return;\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    struct StackBuf { buf: [u8; 64], len: usize }\n" <>
+  "    impl std::fmt::Write for StackBuf {\n" <>
+  "        #[inline]\n" <>
+  "        fn write_str(&mut self, s: &str) -> std::fmt::Result {\n" <>
+  "            let b = s.as_bytes();\n" <>
+  "            self.buf[self.len..self.len + b.len()].copy_from_slice(b);\n" <>
+  "            self.len += b.len();\n" <>
+  "            Ok(())\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    let mut sb = StackBuf { buf: [0u8; 64], len: 0 };\n" <>
+  "    let _ = std::fmt::Write::write_fmt(&mut sb, format_args!(\"{:e}\", abs_n));\n" <>
+  "    let formatted = &sb.buf[..sb.len];\n" <>
+  "    let e_pos = formatted.iter().position(|&b| b == b'e').expect(\"exponent\");\n" <>
+  "    let exp_bytes = &formatted[e_pos + 1..];\n" <>
+  "    let mut exp_neg = false;\n" <>
+  "    let mut exp_idx = 0usize;\n" <>
+  "    if exp_bytes[0] == b'-' { exp_neg = true; exp_idx = 1; } else if exp_bytes[0] == b'+' { exp_idx = 1; }\n" <>
+  "    let mut exp_val: i32 = 0;\n" <>
+  "    while exp_idx < exp_bytes.len() { exp_val = exp_val * 10 + (exp_bytes[exp_idx] - b'0') as i32; exp_idx += 1; }\n" <>
+  "    let exponent = if exp_neg { -exp_val } else { exp_val };\n" <>
+  "    let mut digits = [0u8; 32];\n" <>
+  "    let mut k = 0usize;\n" <>
+  "    for &b in &formatted[..e_pos] { if b != b'.' { digits[k] = b; k += 1; } }\n" <>
+  "    let d_str = unsafe { std::str::from_utf8_unchecked(&digits[..k]) };\n" <>
+  "    let ki = k as i32;\n" <>
+  "    let point = exponent + 1;\n" <>
+  "    if ki <= point && point <= 21 {\n" <>
+  "        out.push_str(d_str);\n" <>
+  "        for _ in 0..(point - ki) { out.push('0'); }\n" <>
+  "        out.push_str(\".0\");\n" <>
+  "    } else if 0 < point && point <= 21 {\n" <>
+  "        let split = point as usize;\n" <>
+  "        out.push_str(&d_str[..split]);\n" <>
+  "        out.push('.');\n" <>
+  "        out.push_str(&d_str[split..]);\n" <>
+  "    } else if -6 < point && point <= 0 {\n" <>
+  "        out.push_str(\"0.\");\n" <>
+  "        for _ in 0..(-point) { out.push('0'); }\n" <>
+  "        out.push_str(d_str);\n" <>
+  "    } else {\n" <>
+  "        let exp = point - 1;\n" <>
+  "        out.push(digits[0] as char);\n" <>
+  "        if k > 1 { out.push('.'); out.push_str(&d_str[1..]); }\n" <>
+  "        out.push('e');\n" <>
+  "        out.push(if exp >= 0 { '+' } else { '-' });\n" <>
+  "        purust_show_int_into(out, exp.unsigned_abs() as i64);\n" <>
+  "    }\n" <>
+  "}\n\n"
+
+thunkAndRecordASource :: String
+thunkAndRecordASource =
+  "#[derive(Clone, Default)]\npub struct Thunk {\n" <>
+  "    pub value: std::sync::OnceLock<Value>,\n" <>
+  "}\n\n" <>
+  "#[derive(Clone, Default)]\npub struct Record_a {\n" <>
+  "    pub tag: &'static str,\n" <>
+  "    pub vals: Option<std::rc::Rc<Vec<UnknownType>>>,\n" <>
+  "    pub call: Option<Func1<UnknownType, UnknownType>>,\n" <>
+  "    pub fields: Vec<(String, UnknownType)>,\n" <>
+  "}\n\n" <>
+  "impl Record_a {\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn get_field(&self, name: &str) -> Option<&UnknownType> {\n" <>
+  "        self.fields.iter().find(|(key, _)| key == name).map(|(_, value)| value)\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn set_field(&mut self, name: &str, value: UnknownType) {\n" <>
+  "        match self.fields.iter_mut().find(|(key, _)| key == name) {\n" <>
+  "            Some(slot) => slot.1 = value,\n" <>
+  "            None => self.fields.push((name.to_owned(), value)),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn from_fields(fields: Vec<(&str, UnknownType)>) -> Self {\n" <>
+  "        let mut record = Self::default();\n" <>
+  "        for (name, value) in fields {\n" <>
+  "            record.set_field(name, value);\n" <>
+  "        }\n" <>
+  "        record\n" <>
+  "    }\n" <>
+  "}\n\n"

@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fieldPermutation, ScalarConstructor, ScalarPath }
-  from '../../output/Purust.FieldPermutations/index.js';
-import { permutationFunction } from '../../output/Purust.FieldPermutationPrinter/index.js';
-import { Constant, If, IsTag } from '../../output/Purust.ChildBranches/index.js';
+  from '../../output/Purust.Analysis.FieldPermutations/index.js';
+import { permutationFunction } from '../../output/Purust.Analysis.FieldPermutationPrinter/index.js';
+import { Constant, If, IsTag } from '../../output/Purust.Analysis.ChildBranches/index.js';
 import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
 import { ADT, Any, Boolean as BooleanType, Int, LitBoolean, LitInt, Qualified, SumType }

@@ -1,0 +1,373 @@
+-- | Array index-read view candidates, cyclic view loops, and loop-invariant array slice hoisting.
+module Purust.CodeGen.Array.ViewLoopAnalysis
+  ( indexReadArrays
+  , intViewCandidate
+  , analyzeCyclicViewLoop
+  , collectHoistableLoopArrays
+  , wrapHoistedLoopArraySlices
+  ) where
+
+import Prelude
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendOperatorOrd(..), BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax as Syn
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import Purust.DataLayout (ValueEnums)
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..))
+import Data.Array as Array
+import Data.Array.NonEmpty as NonEmptyArray
+import Data.Foldable (foldMap)
+import Data.Newtype (unwrap)
+import Data.Tuple (Tuple(..))
+import Data.Set as Set
+import Data.Map as Map
+import Data.Maybe (Maybe(..))
+import Purust.CodeGen.Types (CyclicViewLoopSpec, FusedOptCall(..), ReuseContext)
+import Purust.CodeGen.TypeRepr (boundNames, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, localVarName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Ir.Core (inferTypeExpr)
+import Purust.CodeGen.Ir.Analysis (matchFusedOptCall)
+
+-- Array operands of direct index reads, in no particular order.
+indexReadArrays :: String -> NeutralExpr -> Array NeutralExpr
+indexReadArrays currentMod = go
+  where
+  go expr@(NeutralExpr syn) = own syn <> foldMap go (exprChildren expr)
+  own syn = case syn of
+    UncurriedApp producer args -> case directCallName currentMod producer, args of
+      Just "Data_Array_unsafeIndexImpl", [ xs, _ ] -> [ xs ]
+      _, _ -> []
+    PrimOp (Op2 OpArrayIndex xs _) -> [ xs ]
+    Accessor xs (GetIndex _) -> [ xs ]
+    _ -> []
+
+-- A captured array read by index inside a loop. When every index read expects
+-- `Array Int`, we emit both `&[i64]` (`_view`) and `&[Value]` (`_bview`) fast
+-- paths; for polymorphic or opaque boxed arrays we emit `&[Value]` (`_bview`).
+intViewCandidate
+  :: ValueEnums
+  -> String
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Array String
+  -> NeutralExpr
+  -> Maybe { source :: String, emitIntView :: Boolean }
+intViewCandidate valueEnums currentMod aritiesMap globalClassFields bound capturedArr body =
+  Array.findMap tryVar capturedArr
+  where
+  reads = indexReadArrays currentMod body
+  shadowed = boundNames body
+  isLocal name e = case stripCodegenWrappers e of
+    NeutralExpr (Local (Just (Ident n)) _) -> sanitizeIdent n == name
+    _ -> false
+  tryVar name =
+    if Set.member name shadowed then Nothing
+    else
+      let matching = Array.filter (isLocal name) reads
+      in if Array.null matching then Nothing
+      else case Map.lookup name bound of
+        Just ty | codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType" ->
+          let allIntReads = Array.all (\r -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound r) == Array Int) matching
+          in Just { source: name, emitIntView: allIntReads }
+        _ -> Nothing
+
+-- | Detect a general cyclic-index slice-view TCO loop:
+-- |   go rem idx accs...
+-- |     | rem == 0 = exitExpr    (or rem <= 0)
+-- |     | otherwise = ... go (rem - 1) (if idx + 1 == bound then 0 else idx + 1) nextAccs...
+-- | where `idx` only indexes the borrowed slice `viewSource` inside `nextAccs`.
+-- | Splitting the loop into contiguous slice chunks `for __cyc_el in &__purust_view[idx..idx+chunk]`
+-- | eliminates per-iteration bounds checks, wrap branches, and multiply-by-stride addressing
+-- | while preserving exact evaluation order and panicking behavior via a guarded fallback.
+analyzeCyclicViewLoop
+  :: String
+  -> String
+  -> Array (Tuple String ExprType)
+  -> Array (Tuple String ExprType)
+  -> Set.Set String
+  -> String
+  -> NeutralExpr
+  -> Maybe CyclicViewLoopSpec
+analyzeCyclicViewLoop currentMod fnName paramPairs capPairs i32Set viewSource body =
+  let
+    isLitInt n e = case stripCodegenWrappers e of
+      NeutralExpr (Lit (LitInt k)) -> k == n
+      _ -> false
+    isVar v e = localVarName e == Just v
+    matchExitCond e = case stripCodegenWrappers e of
+      NeutralExpr (PrimOp (Op2 (OpIntOrd OpEq) a b))
+        | isLitInt 0 b -> localVarName a
+        | isLitInt 0 a -> localVarName b
+      NeutralExpr (PrimOp (Op2 (OpIntOrd OpLte) a b))
+        | isLitInt 0 b -> localVarName a
+      NeutralExpr (PrimOp (Op2 (OpIntOrd OpGte) a b))
+        | isLitInt 0 a -> localVarName b
+      _ -> Nothing
+    matchSubOne v e = case stripCodegenWrappers e of
+      NeutralExpr (PrimOp (Op2 (OpIntNum OpSubtract) a b)) -> isVar v a && isLitInt 1 b
+      _ -> false
+    matchAddOne v e = case stripCodegenWrappers e of
+      NeutralExpr (PrimOp (Op2 (OpIntNum OpAdd) a b)) ->
+        (isVar v a && isLitInt 1 b) || (isLitInt 1 a && isVar v b)
+      _ -> false
+    matchCyclicNext idxVar invI32s e = case stripCodegenWrappers e of
+      NeutralExpr (Branch brs elseE) | [ Pair cond thenE ] <- NonEmptyArray.toArray brs ->
+        if isLitInt 0 thenE && matchAddOne idxVar elseE then
+          case stripCodegenWrappers cond of
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpEq) a b))
+              | matchAddOne idxVar a, Just bv <- localVarName b, Set.member bv invI32s -> Just bv
+              | matchAddOne idxVar b, Just bv <- localVarName a, Set.member bv invI32s -> Just bv
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpGte) a b))
+              | matchAddOne idxVar a, Just bv <- localVarName b, Set.member bv invI32s -> Just bv
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpLte) a b))
+              | matchAddOne idxVar b, Just bv <- localVarName a, Set.member bv invI32s -> Just bv
+            _ -> Nothing
+        else if isLitInt 0 elseE && matchAddOne idxVar thenE then
+          case stripCodegenWrappers cond of
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpLt) a b))
+              | matchAddOne idxVar a, Just bv <- localVarName b, Set.member bv invI32s -> Just bv
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpGt) a b))
+              | matchAddOne idxVar b, Just bv <- localVarName a, Set.member bv invI32s -> Just bv
+            NeutralExpr (PrimOp (Op2 (OpIntOrd OpNotEq) a b))
+              | matchAddOne idxVar a, Just bv <- localVarName b, Set.member bv invI32s -> Just bv
+              | matchAddOne idxVar b, Just bv <- localVarName a, Set.member bv invI32s -> Just bv
+            _ -> Nothing
+        else Nothing
+      NeutralExpr (PrimOp (Op2 (OpIntNum OpMod) a b))
+        | matchAddOne idxVar a, Just bv <- localVarName b, Set.member bv invI32s -> Just bv
+      _ -> Nothing
+    unwrapLets acc e = case stripCodegenWrappers e of
+      NeutralExpr (Let mbId lvl val rest) ->
+        let nm = case mbId of
+              Just (Ident s) -> sanitizeIdent s
+              Nothing -> "lvl_" <> show (unwrap lvl)
+        in unwrapLets (Array.snoc acc { name: nm, val }) rest
+      other -> { lets: acc, tail: other }
+    resolveLet letMap e = case localVarName e >>= \nm -> Map.lookup nm letMap of
+      Just v -> v
+      Nothing -> e
+    onlyViewReads idxVar e = case stripCodegenWrappers e of
+      NeutralExpr (UncurriedApp fn [ xsA, ixA ])
+        | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl"
+        , localVarName xsA == Just viewSource
+        , localVarName ixA == Just idxVar -> Tuple true true
+      NeutralExpr (App fn args)
+        | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl"
+        , [ xsA, ixA ] <- NonEmptyArray.toArray args
+        , localVarName xsA == Just viewSource
+        , localVarName ixA == Just idxVar -> Tuple true true
+      NeutralExpr (PrimOp (Op2 OpArrayIndex xsA ixA))
+        | localVarName xsA == Just viewSource
+        , localVarName ixA == Just idxVar -> Tuple true true
+      NeutralExpr (Local _ _) ->
+        if localVarName e == Just idxVar then Tuple false false else Tuple true false
+      NeutralExpr (Typed _ inner) -> onlyViewReads idxVar inner
+      NeutralExpr (Syn.TypeApp inner _) -> onlyViewReads idxVar inner
+      _ ->
+        Array.foldl (\(Tuple ok hr) ch ->
+          let Tuple ok2 hr2 = onlyViewReads idxVar ch
+          in Tuple (ok && ok2) (hr || hr2)
+        ) (Tuple true false) (exprChildren e)
+  in case stripCodegenWrappers body of
+    NeutralExpr (Branch brs stepExpr) | [ Pair exitCond exitExpr ] <- NonEmptyArray.toArray brs -> do
+      remVar <- matchExitCond exitCond
+      if not (Set.member remVar i32Set) then Nothing else pure unit
+      remIdx <- Array.findIndex (\(Tuple p _) -> sanitizeIdent p == remVar) paramPairs
+      let unwrapped = unwrapLets [] stepExpr
+          letMap = Map.fromFoldable (map (\l -> Tuple l.name l.val) unwrapped.lets)
+      callArgs <- case stripCodegenWrappers unwrapped.tail of
+        NeutralExpr (App fn args)
+          | (localVarName fn == Just fnName || directCallName currentMod fn == Just fnName)
+          , Array.length (NonEmptyArray.toArray args) == Array.length paramPairs -> Just (NonEmptyArray.toArray args)
+        _ -> Nothing
+      remArg <- Array.index callArgs remIdx
+      if not (matchSubOne remVar (resolveLet letMap remArg)) then Nothing else pure unit
+      let capInvI32s = Set.fromFoldable (Array.mapMaybe (\(Tuple c _) -> let cs = sanitizeIdent c in if Set.member cs i32Set then Just cs else Nothing) capPairs)
+          paramInvI32s = Set.fromFoldable (Array.mapMaybe (\(Tuple i (Tuple p _)) ->
+            let ps = sanitizeIdent p
+            in if i /= remIdx && Set.member ps i32Set && (Array.index callArgs i >>= localVarName) == Just ps then Just ps else Nothing
+          ) (Array.mapWithIndex Tuple paramPairs))
+          invI32s = Set.union capInvI32s paramInvI32s
+      foundIdx <- Array.findMap (\(Tuple i (Tuple p _)) ->
+        let ps = sanitizeIdent p
+        in if i == remIdx || not (Set.member ps i32Set) then Nothing
+           else do
+             argE <- Array.index callArgs i
+             bv <- matchCyclicNext ps invI32s (resolveLet letMap argE)
+             pure { idxIdx: i, idxVar: ps, boundVar: bv }
+      ) (Array.mapWithIndex Tuple paramPairs)
+      let accUpdates = Array.mapMaybe (\(Tuple i (Tuple p ty)) ->
+            let ps = sanitizeIdent p
+            in if i == remIdx || i == foundIdx.idxIdx then Nothing
+               else case Array.index callArgs i of
+                 Just argE | localVarName argE /= Just ps ->
+                   Just { paramName: ps, paramTy: ty, argExpr: argE }
+                 _ -> Nothing
+          ) (Array.mapWithIndex Tuple paramPairs)
+      if Array.null accUpdates then Nothing else pure unit
+      let neededFromAccs = Array.foldl (\s u -> Set.union s (freeVariables u.argExpr)) Set.empty accUpdates
+          keptLetsRev = Array.foldr (\l st ->
+            if Set.member l.name st.needed
+            then { needed: Set.union (Set.delete l.name st.needed) (freeVariables l.val), kept: Array.cons l st.kept }
+            else st
+          ) { needed: neededFromAccs, kept: [] } unwrapped.lets
+          keptLets = keptLetsRev.kept
+          allAccExprs = map _.val keptLets <> map _.argExpr accUpdates
+          usesRem = Array.any (\e -> Set.member remVar (freeVariables e)) allAccExprs
+          Tuple allIdxSafe hasViewRead = Array.foldl (\(Tuple ok hr) e ->
+            let Tuple ok2 hr2 = onlyViewReads foundIdx.idxVar e
+            in Tuple (ok && ok2) (hr || hr2)
+          ) (Tuple true false) allAccExprs
+      if usesRem || not allIdxSafe || not hasViewRead then Nothing
+      else Just
+        { remIdx
+        , remVar
+        , idxIdx: foundIdx.idxIdx
+        , idxVar: foundIdx.idxVar
+        , boundVar: foundIdx.boundVar
+        , exitExpr
+        , keptLets
+        , accUpdates
+        }
+    _ -> Nothing
+
+collectHoistableLoopArrays
+  :: ValueEnums
+  -> String
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> NeutralExpr
+  -> Array { varName :: String, kind :: String, adtInner :: Maybe { innerAdt :: String, isScalarAdt :: Boolean } }
+collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody =
+  let
+    identOf mbId lvl = case mbId of
+      Just (Ident n) -> sanitizeIdent n
+      Nothing -> "lvl_" <> show (unwrap lvl)
+    collect e@(NeutralExpr syn) =
+      let fromSelf = case matchFusedOptCall currentMod e of
+            Just (OptArrayIndex arrExpr _) -> case localVarName arrExpr of
+              Just nm -> { arrs: Set.singleton nm, optArrs: Set.singleton nm, rawIdxArrs: Set.empty, shadowed: Set.empty }
+              Nothing -> { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, shadowed: Set.empty }
+            _ -> case syn of
+              PrimOp (Op2 OpArrayIndex arrExpr _) -> case localVarName arrExpr of
+                Just nm -> { arrs: Set.singleton nm, optArrs: Set.empty, rawIdxArrs: Set.singleton nm, shadowed: Set.empty }
+                Nothing -> { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, shadowed: Set.empty }
+              _ -> { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, shadowed: Set.empty }
+          merge a b = { arrs: Set.union a.arrs b.arrs, optArrs: Set.union a.optArrs b.optArrs, rawIdxArrs: Set.union a.rawIdxArrs b.rawIdxArrs, shadowed: Set.union a.shadowed b.shadowed }
+          childRes = case syn of
+            Let mbId lvl v b ->
+              let r = merge (collect v) (collect b)
+              in r { shadowed = Set.insert (identOf mbId lvl) r.shadowed }
+            EffectBind mbId lvl v b ->
+              let r = merge (collect v) (collect b)
+              in r { shadowed = Set.insert (identOf mbId lvl) r.shadowed }
+            LetRec _ bs b ->
+              Array.foldl (\acc (Tuple (Ident n) v) ->
+                let r = merge acc (collect v)
+                in r { shadowed = Set.insert (sanitizeIdent n) r.shadowed }) (collect b) (NonEmptyArray.toArray bs)
+            Abs ps b ->
+              let r = collect b
+                  psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) (NonEmptyArray.toArray ps))
+              in r { shadowed = Set.union psSet r.shadowed }
+            UncurriedAbs ps b ->
+              let r = collect b
+                  psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)
+              in r { shadowed = Set.union psSet r.shadowed }
+            UncurriedEffectAbs ps b ->
+              let r = collect b
+                  psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)
+              in r { shadowed = Set.union psSet r.shadowed }
+            _ -> Array.foldl (\acc ch -> merge acc (collect ch)) { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, shadowed: Set.empty } (exprChildren e)
+      in merge fromSelf childRes
+    info = collect rootBody
+    eligible = Array.mapMaybe (\nm ->
+      if Set.member nm varyingVars
+        || Set.member nm info.shadowed
+        || Map.member nm reuseContext.intArraySliceVars
+        || Map.member nm reuseContext.numArraySliceVars
+        || Map.member nm reuseContext.boxedArraySliceVars
+        || Map.member nm reuseContext.adtArraySliceVars
+        || Map.member nm reuseContext.unboxedVars
+        || Map.member nm reuseContext.intSTArrVars
+        || Map.member nm reuseContext.intRefVars then Nothing
+      else case Map.lookup nm loopBound of
+        Just ty | codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType" ->
+          let kind = case unwrapType ty of
+                Array Int -> "int"
+                Array Number -> "num"
+                _ -> "boxed"
+              adtInner = case unwrapType ty of
+                Array elTy
+                  | kind == "boxed"
+                  , Set.member nm info.optArrs
+                  , not (Set.member nm info.rawIdxArrs) ->
+                      sharedAdtUnboxInner valueEnums currentMod globalClassFields elTy >>= \innerAdt ->
+                        if Set.member innerAdt reuseContext.plainScalarAdts then
+                          Just { innerAdt, isScalarAdt: true }
+                        else Nothing
+                _ -> Nothing
+          in Just { varName: nm, kind, adtInner }
+        _ -> Nothing
+    ) (Array.fromFoldable info.arrs)
+  in Array.take 2 eligible
+
+wrapHoistedLoopArraySlices
+  :: ValueEnums
+  -> String
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> NeutralExpr
+  -> (ReuseContext -> String)
+  -> String
+wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody emitLoop =
+  let specs = collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody
+      sliceVarFor s = (if s.kind == "int" then "__purust_isl_" else if s.kind == "num" then "__purust_nsl_" else "__purust_bsl_") <> s.varName
+      sliceMethodFor isI32 s = if s.kind == "int" then (if isI32 then "int32_array_slice_now" else "int_array_slice_now") else if s.kind == "num" then "number_array_slice_now" else "boxed_array_slice_now"
+      adtSliceVarFor s = "__purust_tsl_" <> s.varName
+      addSlice isI32 r s sv =
+        if s.kind == "int" then r { intArraySliceVars = Map.insert s.varName sv r.intArraySliceVars, int32SliceVars = if isI32 then Set.insert s.varName r.int32SliceVars else Set.delete s.varName r.int32SliceVars }
+        else if s.kind == "num" then r { numArraySliceVars = Map.insert s.varName sv r.numArraySliceVars }
+        else r { boxedArraySliceVars = Map.insert s.varName sv r.boxedArraySliceVars }
+      wrapAdtVec s sv innerEmit r = case s.adtInner of
+        Nothing -> innerEmit r
+        Just ai ->
+          let tsv = adtSliceVarFor s
+              rAdt = r { adtArraySliceVars = Map.insert s.varName { sliceVar: tsv, innerAdt: ai.innerAdt, isScalarAdt: ai.isScalarAdt } r.adtArraySliceVars }
+              vecBind =
+                if ai.isScalarAdt then
+                  "let " <> tsv <> ": std::vec::Vec<" <> ai.innerAdt <> "> = " <> sv <> ".iter().map(|__v| __v.unwrap_class::<" <> ai.innerAdt <> ">().clone()).collect();"
+                else
+                  "let " <> tsv <> ": std::vec::Vec<&" <> ai.innerAdt <> "> = " <> sv <> ".iter().map(|__v| __v.unwrap_class::<" <> ai.innerAdt <> ">()).collect();"
+          in "if " <> sv <> ".len() <= 4096 {\n            " <> vecBind <> "\n            " <> innerEmit rAdt <> "\n        } else {\n            " <> innerEmit r <> "\n        }"
+  in case specs of
+    [] -> emitLoop reuseContext
+    [ s0 ] ->
+      let sv0 = sliceVarFor s0
+      in if s0.kind == "int" then
+           let r32 = addSlice true reuseContext s0 sv0
+               r64 = addSlice false reuseContext s0 sv0
+           in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ").int32_array_slice_now() {\n        " <> wrapAdtVec s0 sv0 emitLoop r32 <> "\n    } else if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ").int_array_slice_now() {\n        " <> wrapAdtVec s0 sv0 emitLoop r64 <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+         else
+           let m0 = sliceMethodFor false s0
+               fastReuse = addSlice false reuseContext s0 sv0
+           in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ")." <> m0 <> "() {\n        " <> wrapAdtVec s0 sv0 emitLoop fastReuse <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+    [ s0, s1 ] ->
+      let sv0 = sliceVarFor s0
+          sv1 = sliceVarFor s1
+      in if s0.kind == "int" || s1.kind == "int" then
+           let m0_32 = sliceMethodFor true s0
+               m1_32 = sliceMethodFor true s1
+               m0_64 = sliceMethodFor false s0
+               m1_64 = sliceMethodFor false s1
+               r32 = addSlice true (addSlice true reuseContext s0 sv0) s1 sv1
+               r64 = addSlice false (addSlice false reuseContext s0 sv0) s1 sv1
+           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0_32 <> "(), (" <> s1.varName <> ")." <> m1_32 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) r32 <> "\n    } else if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0_64 <> "(), (" <> s1.varName <> ")." <> m1_64 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) r64 <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+         else
+           let m0 = sliceMethodFor false s0
+               m1 = sliceMethodFor false s1
+               fastReuse = addSlice false (addSlice false reuseContext s0 sv0) s1 sv1
+           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0 <> "(), (" <> s1.varName <> ")." <> m1 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) fastReuse <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+    _ -> emitLoop reuseContext

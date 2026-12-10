@@ -1,3 +1,4 @@
+-- | Command-line option parsing helpers and CLI usage text.
 module Purust.CLI
   ( collectOptionValues
   , firstOptionValue
@@ -38,7 +39,7 @@ firstOptionValueOf flags args =
 
 usageText :: String -> String
 usageText version = String.joinWith "\n"
-  [ "purust " <> version <> " — Autonomous PureScript-to-Rust compiler (embedded mu + PBO + Rust codegen)"
+  [ "purust " <> version <> ": Autonomous PureScript-to-Rust compiler (embedded mu + PBO + Rust codegen)"
   , ""
   , "Usage:"
   , "  purust [options]              Compile PureScript to Rust (and optionally build executable)"

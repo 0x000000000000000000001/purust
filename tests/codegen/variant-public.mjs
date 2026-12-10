@@ -48,7 +48,7 @@ const generated=codegenModule(empty)(fields)({name,classDecls:[{name:'Variant',v
 assert.doesNotMatch(generated,/Purs_Data_Variant::Variant\b/);
 assert.match(generated,/Rc::new\(crate::Variant \{/);
 assert.match(generated,/\.value\.clone\(\)/);
-assert.match(generated,/\.get_value\(\)\)\.unwrap_int\(\)/);
+assert.match(generated,/\.get_value\(\)\)\.into_int\(\)/);
 const runtime=fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs',import.meta.url));
 const main=`
 fn main() {

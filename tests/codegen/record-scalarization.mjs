@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { optimizeRecordLoops } from '../../output/Purust.RecordScalarization/index.js';
+import { optimizeRecordLoops } from '../../output/Purust.Opt.RecordScalarization/index.js';
 import { codegenModule, codegenPrelude, sanitizeIdent } from '../../output/Purust.CodeGen/index.js';
 import { empty as emptyMap } from '../../output/Data.Map/index.js';
 import { empty as emptySet, fromFoldable, size } from '../../output/Data.Set/index.js';
@@ -140,7 +140,7 @@ const wide = [{ recursive: true, bindings: [new Tuple('wideLoop', typed(new Func
 accepts(wide);
 
 const groups = [...fixture(), ...withLet, ...withCall, ...withLetCall, ...withConstantCall, ...intermittent, ...wide];
-const generated = codegenModule(emptyMap)(emptyMap)({ name: moduleName, dataDecls: [], classDecls: [] })({ name: moduleName, bindings: groups });
+const generated = codegenModule(emptyMap)(emptyMap)({ name: moduleName, dataDecls: [], classDecls: [] })({ name: moduleName, foreign: emptyMap, dataDecls: [], bindings: groups });
 assert.match(generated, /fn ScalarRecords_\w+__purust_/, 'actual codegen integrates the transformation');
 const transformed = accepts(fixture());
 const workerNames = transformed.bindings.flatMap(g => g.bindings.map(b => b.value0)).filter(n => n !== 'rotateFields');

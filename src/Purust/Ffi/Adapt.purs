@@ -421,7 +421,7 @@ boxAbiToValue cfg psTy abiTy expr = case abiTy of
         Nothing -> false
     in if isValEnum then "(" <> expr <> ").__purust_box()"
        else if isHandle then "purust_core::Value::Class(std::rc::Rc::new(" <> expr <> "))"
-       else if startsWith "std::rc::Rc<" abiTy then "purust_core::Value::ClassShared(" <> expr <> ")"
+       else if startsWith "std::rc::Rc<" abiTy then "purust_core::Value::box_shared(" <> expr <> ")"
        else "purust_core::Value::Class(std::rc::Rc::new(" <> expr <> "))"
 
 --------------------------------------------------------------------------------
@@ -503,7 +503,7 @@ adaptReturn cfg parsed psTy targetIsBoxed targetAbiTy rawRustTy expr = case reso
           maybePath = if cfg.modName == "Data_Maybe" then "crate::Maybe" else "Purs_Data_Maybe::Maybe"
           someExpr = adaptReturn cfg parsed innerPs true "crate::UnknownType" innerRust "__v"
           rcExpr = "match " <> expr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePath <> "::Just(" <> someExpr <> ")), std::option::Option::None => std::rc::Rc::new(" <> maybePath <> "::Nothing) }"
-        in if targetIsBoxed then "purust_core::Value::ClassShared(" <> rcExpr <> ")" else rcExpr
+        in if targetIsBoxed then "purust_core::Value::box_shared(" <> rcExpr <> ")" else rcExpr
 
   RResult okRust errRust ->
     let
@@ -512,7 +512,7 @@ adaptReturn cfg parsed psTy targetIsBoxed targetAbiTy rawRustTy expr = case reso
       okExpr = adaptReturn cfg parsed right true "crate::UnknownType" okRust "__v"
       errExpr = adaptReturn cfg parsed left true "crate::UnknownType" errRust "__e"
       rcExpr = "match " <> expr <> " { std::result::Result::Ok(__v) => std::rc::Rc::new(" <> eitherPath <> "::Right(" <> okExpr <> ")), std::result::Result::Err(__e) => std::rc::Rc::new(" <> eitherPath <> "::Left(" <> errExpr <> ")) }"
-    in if targetIsBoxed then "purust_core::Value::ClassShared(" <> rcExpr <> ")" else rcExpr
+    in if targetIsBoxed then "purust_core::Value::box_shared(" <> rcExpr <> ")" else rcExpr
 
   RVec elemRust ->
     let elemPs = fromMaybe Any (asArrayElem psTy)
@@ -531,7 +531,7 @@ adaptReturn cfg parsed psTy targetIsBoxed targetAbiTy rawRustTy expr = case reso
       aExpr = adaptReturn cfg parsed fst true "crate::UnknownType" aRust "__t0"
       bExpr = adaptReturn cfg parsed snd true "crate::UnknownType" bRust "__t1"
       rcExpr = "{ let (__t0, __t1) = " <> expr <> "; std::rc::Rc::new(" <> tuplePath <> "::Tuple(" <> aExpr <> ", " <> bExpr <> ")) }"
-    in if targetIsBoxed then "purust_core::Value::ClassShared(" <> rcExpr <> ")" else rcExpr
+    in if targetIsBoxed then "purust_core::Value::box_shared(" <> rcExpr <> ")" else rcExpr
 
   RSmartPtr { kind, inner } ->
     case inner of
@@ -542,7 +542,7 @@ adaptReturn cfg parsed psTy targetIsBoxed targetAbiTy rawRustTy expr = case reso
            else rcVal
       _ ->
         let _ = kind
-        in if targetIsBoxed then "purust_core::Value::ClassShared(" <> expr <> ")" else expr
+        in if targetIsBoxed then "purust_core::Value::box_shared(" <> expr <> ")" else expr
 
   RNamed name _ ->
     -- First check closed Record <-> local pub struct

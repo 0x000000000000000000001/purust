@@ -1,0 +1,301 @@
+-- | Scalar tail-rec record analysis, pure tail-rec recognition, LetRec abstraction extraction, and top-level beta application.
+module Purust.CodeGen.Loop.ScalarRec
+  ( analyzeScalarTailRecRecord
+  , tailRecPureCall
+  , extractLetRecAbs
+  , betaApplyTopLetRec
+  ) where
+
+import Prelude
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax as Syn
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..), ProperName(..))
+import Data.Array as Array
+import Data.Array.NonEmpty as NonEmptyArray
+import Data.Traversable (traverse)
+import Data.Newtype (unwrap)
+import Data.Tuple (Tuple(..))
+import Data.Set as Set
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe)
+import Purust.CodeGen.Types (PureTailRecKind(..), ScalarFieldInfo)
+import Purust.CodeGen.TypeRepr (directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, inlineLeadingJoins, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Ir.Core (directSelfCallsOnly, inferTypeExpr)
+
+analyzeScalarTailRecRecord
+  :: String
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> String
+  -> NeutralExpr
+  -> NeutralExpr
+  -> Boolean
+  -> Maybe { fields :: Array ScalarFieldInfo, fieldMap :: Map.Map String ScalarFieldInfo, rewrittenBody :: NeutralExpr }
+analyzeScalarTailRecRecord currentMod aritiesMap globalClassFields bound trParamName seed stepBody isEffect =
+  case stripCodegenWrappers seed of
+    NeutralExpr (Lit (LitRecord seedProps))
+      | not (Array.null seedProps) && Array.length seedProps <= 16 ->
+          let
+            keys = map (\(Prop k _) -> k) seedProps
+            distinct = Array.length (Array.nub keys) == Array.length keys
+          in if not distinct then Nothing
+             else
+               let
+                 scalarTyOf v = case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound v) of
+                   Int -> Int
+                   Number -> Number
+                   Boolean -> Boolean
+                   Char -> Char
+                   _ -> Any
+                 fields = map (\(Prop k v) ->
+                   { key: k
+                   , varName: "__trf_" <> trParamName <> "_" <> sanitizeIdent k
+                   , ty: scalarTyOf v
+                   , initExpr: v
+                   }) seedProps
+                 fieldMap = Map.fromFoldable (map (\f -> Tuple f.key f) fields)
+                 keySet = Set.fromFoldable keys
+                 nameOf mbId lvl = case mbId of
+                   Just (Ident n) -> sanitizeIdent n
+                   Nothing -> "lvl_" <> show (unwrap lvl)
+
+                 rewriteExpr :: NeutralExpr -> Maybe NeutralExpr
+                 rewriteExpr e@(NeutralExpr syn)
+                   | not (Set.member trParamName (freeVariables e)) = Just e
+                   | otherwise = case syn of
+                       Accessor base (GetProp k)
+                         | localVarName base == Just trParamName ->
+                             map (\f -> NeutralExpr (Local (Just (Ident f.varName)) (Level (-1)))) (Map.lookup k fieldMap)
+                       Local mbId lvl
+                         | nameOf mbId lvl == trParamName -> Nothing
+                         | otherwise -> Just e
+                       Typed ty inner -> case stripCodegenWrappers inner of
+                         NeutralExpr (Accessor base (GetProp k))
+                           | localVarName base == Just trParamName
+                           , Just f <- Map.lookup k fieldMap
+                           , unwrapType ty == Any && f.ty /= Any ->
+                               Just (NeutralExpr (Typed f.ty (NeutralExpr (Local (Just (Ident f.varName)) (Level (-1))))))
+                         _ -> map (NeutralExpr <<< Typed ty) (rewriteExpr inner)
+                       Syn.TypeApp inner t -> map (\i -> NeutralExpr (Syn.TypeApp i t)) (rewriteExpr inner)
+                       Accessor base acc -> map (\b -> NeutralExpr (Accessor b acc)) (rewriteExpr base)
+                       Update base props -> do
+                         b' <- rewriteExpr base
+                         ps' <- traverse (\(Prop k v) -> map (Prop k) (rewriteExpr v)) props
+                         pure (NeutralExpr (Update b' ps'))
+                       App fn args -> do
+                         fn' <- rewriteExpr fn
+                         args' <- traverse rewriteExpr args
+                         pure (NeutralExpr (App fn' args'))
+                       UncurriedApp fn args -> do
+                         fn' <- rewriteExpr fn
+                         args' <- traverse rewriteExpr args
+                         pure (NeutralExpr (UncurriedApp fn' args'))
+                       UncurriedEffectApp fn args -> do
+                         fn' <- rewriteExpr fn
+                         args' <- traverse rewriteExpr args
+                         pure (NeutralExpr (UncurriedEffectApp fn' args'))
+                       Branch bs def -> do
+                         bs' <- traverse (\(Pair c b) -> Pair <$> rewriteExpr c <*> rewriteExpr b) bs
+                         def' <- rewriteExpr def
+                         pure (NeutralExpr (Branch bs' def'))
+                       Let mbId lvl v b
+                         | nameOf mbId lvl == trParamName -> Nothing
+                         | otherwise -> NeutralExpr <$> (Let mbId lvl <$> rewriteExpr v <*> rewriteExpr b)
+                       EffectBind mbId lvl v b
+                         | nameOf mbId lvl == trParamName -> Nothing
+                         | otherwise -> NeutralExpr <$> (EffectBind mbId lvl <$> rewriteExpr v <*> rewriteExpr b)
+                       EffectPure v -> map (NeutralExpr <<< EffectPure) (rewriteExpr v)
+                       EffectDefer v -> map (NeutralExpr <<< EffectDefer) (rewriteExpr v)
+                       Abs ps b ->
+                         if Array.any (\(Tuple m l) -> nameOf m l == trParamName) (NonEmptyArray.toArray ps) then Just e
+                         else map (NeutralExpr <<< Abs ps) (rewriteExpr b)
+                       PrimOp (Op1 op a) -> map (\a' -> NeutralExpr (PrimOp (Op1 op a'))) (rewriteExpr a)
+                       PrimOp (Op2 op a b) -> (\a' b' -> NeutralExpr (PrimOp (Op2 op a' b'))) <$> rewriteExpr a <*> rewriteExpr b
+                       PrimEffect pe -> map (NeutralExpr <<< PrimEffect) (traverse rewriteExpr pe)
+                       Lit (LitArray xs) -> map (NeutralExpr <<< Lit <<< LitArray) (traverse rewriteExpr xs)
+                       Lit (LitRecord ps) -> map (NeutralExpr <<< Lit <<< LitRecord) (traverse (\(Prop k v) -> map (Prop k) (rewriteExpr v)) ps)
+                       CtorSaturated q t tn cn fs ->
+                         map (NeutralExpr <<< CtorSaturated q t tn cn) (traverse (\(Tuple nm v) -> map (Tuple nm) (rewriteExpr v)) fs)
+                       _ -> Nothing
+
+                 rewriteLoopNext :: NeutralExpr -> Maybe NeutralExpr
+                 rewriteLoopNext nextExpr = case stripCodegenWrappers nextExpr of
+                   NeutralExpr (Lit (LitRecord ps))
+                     | Array.length ps == Array.length fields
+                     , Array.all (\(Prop k _) -> Set.member k keySet) ps
+                     , Array.length (Array.nub (map (\(Prop k _) -> k) ps)) == Array.length ps ->
+                         map (NeutralExpr <<< Lit <<< LitRecord) (traverse (\(Prop k v) -> map (Prop k) (rewriteExpr v)) ps)
+                   NeutralExpr (Update base ps)
+                     | localVarName base == Just trParamName
+                     , Array.all (\(Prop k _) -> Set.member k keySet) ps
+                     , Array.length (Array.nub (map (\(Prop k _) -> k) ps)) == Array.length ps ->
+                         map (NeutralExpr <<< Update base) (traverse (\(Prop k v) -> map (Prop k) (rewriteExpr v)) ps)
+                   _ -> Nothing
+
+                 rewriteStep :: NeutralExpr -> Maybe NeutralExpr
+                 rewriteStep e = case stripCodegenWrappers e of
+                   NeutralExpr (EffectDefer inner) | isEffect -> map (NeutralExpr <<< EffectDefer) (rewriteStep inner)
+                   NeutralExpr (Branch bs def) -> do
+                     bs' <- traverse (\(Pair c b) -> Pair <$> rewriteExpr c <*> rewriteStep b) bs
+                     def' <- rewriteStep def
+                     pure (NeutralExpr (Branch bs' def'))
+                   NeutralExpr (Let mbId lvl v b)
+                     | nameOf mbId lvl == trParamName -> Nothing
+                     | isEffect
+                     , NeutralExpr (EffectPure inner) <- stripCodegenWrappers b
+                     , localVarName inner == Just (nameOf mbId lvl)
+                     , not (Set.member (nameOf mbId lvl) (freeVariables v)) ->
+                         rewriteStep (NeutralExpr (EffectPure v))
+                     | not isEffect
+                     , localVarName b == Just (nameOf mbId lvl)
+                     , not (Set.member (nameOf mbId lvl) (freeVariables v)) ->
+                         rewriteStep v
+                     | otherwise -> NeutralExpr <$> (Let mbId lvl <$> rewriteExpr v <*> rewriteStep b)
+                   NeutralExpr (EffectBind mbId lvl v b)
+                     | isEffect
+                     , nameOf mbId lvl /= trParamName ->
+                         NeutralExpr <$> (EffectBind mbId lvl <$> rewriteExpr v <*> rewriteStep b)
+                   NeutralExpr (Fail msg) -> Just (NeutralExpr (Fail msg))
+                   NeutralExpr (EffectPure stepVal) | isEffect -> case stripCodegenWrappers stepVal of
+                     NeutralExpr (CtorSaturated q t tn (Ident "Loop") [ Tuple fn nextExpr ]) -> do
+                       next' <- rewriteLoopNext nextExpr
+                       pure (NeutralExpr (EffectPure (NeutralExpr (CtorSaturated q t tn (Ident "Loop") [ Tuple fn next' ]))))
+                     NeutralExpr (CtorSaturated q t tn (Ident "Done") [ Tuple fn doneExpr ]) -> do
+                       done' <- rewriteExpr doneExpr
+                       pure (NeutralExpr (EffectPure (NeutralExpr (CtorSaturated q t tn (Ident "Done") [ Tuple fn done' ]))))
+                     _ -> Nothing
+                   NeutralExpr (CtorSaturated q t (ProperName "Either") (Ident "Left") [ Tuple fn errExpr ]) | not isEffect ->
+                     map (\err' -> NeutralExpr (CtorSaturated q t (ProperName "Either") (Ident "Left") [ Tuple fn err' ])) (rewriteExpr errExpr)
+                   NeutralExpr (CtorSaturated q t (ProperName "Either") (Ident "Right") [ Tuple fn stepVal ]) | not isEffect ->
+                     case stripCodegenWrappers stepVal of
+                       NeutralExpr (CtorSaturated q2 t2 tn2 (Ident "Loop") [ Tuple fn2 nextExpr ]) ->
+                         map (\next' -> NeutralExpr (CtorSaturated q t (ProperName "Either") (Ident "Right") [ Tuple fn (NeutralExpr (CtorSaturated q2 t2 tn2 (Ident "Loop") [ Tuple fn2 next' ])) ])) (rewriteLoopNext nextExpr)
+                       NeutralExpr (CtorSaturated q2 t2 tn2 (Ident "Done") [ Tuple fn2 doneExpr ]) ->
+                         map (\done' -> NeutralExpr (CtorSaturated q t (ProperName "Either") (Ident "Right") [ Tuple fn (NeutralExpr (CtorSaturated q2 t2 tn2 (Ident "Done") [ Tuple fn2 done' ])) ])) (rewriteExpr doneExpr)
+                       _ -> Nothing
+                   NeutralExpr (CtorSaturated q t (ProperName "Maybe") (Ident "Nothing") []) | not isEffect ->
+                     Just (NeutralExpr (CtorSaturated q t (ProperName "Maybe") (Ident "Nothing") []))
+                   NeutralExpr (CtorSaturated q t (ProperName "Maybe") (Ident "Just") [ Tuple fn stepVal ]) | not isEffect ->
+                     case stripCodegenWrappers stepVal of
+                       NeutralExpr (CtorSaturated q2 t2 tn2 (Ident "Loop") [ Tuple fn2 nextExpr ]) ->
+                         map (\next' -> NeutralExpr (CtorSaturated q t (ProperName "Maybe") (Ident "Just") [ Tuple fn (NeutralExpr (CtorSaturated q2 t2 tn2 (Ident "Loop") [ Tuple fn2 next' ])) ])) (rewriteLoopNext nextExpr)
+                       NeutralExpr (CtorSaturated q2 t2 tn2 (Ident "Done") [ Tuple fn2 doneExpr ]) ->
+                         map (\done' -> NeutralExpr (CtorSaturated q t (ProperName "Maybe") (Ident "Just") [ Tuple fn (NeutralExpr (CtorSaturated q2 t2 tn2 (Ident "Done") [ Tuple fn2 done' ])) ])) (rewriteExpr doneExpr)
+                       _ -> Nothing
+                   _ -> Nothing
+               in map (\rewrittenBody -> { fields, fieldMap, rewrittenBody }) (rewriteStep stepBody)
+    _ -> Nothing
+
+tailRecPureCall :: String -> NeutralExpr -> Array NeutralExpr -> Maybe { kind :: PureTailRecKind, callback :: NeutralExpr, seed :: NeutralExpr }
+tailRecPureCall currentMod fn args =
+  let kindOf dict = case directCallName currentMod dict of
+        Just "Control_Monad_Rec_Class_monadRecEither" -> Just TailRecEither
+        Just "Control_Monad_Rec_Class_monadRecMaybe" -> Just TailRecMaybe
+        _ -> Nothing
+  in case stripCodegenWrappers fn, args of
+    NeutralExpr (Accessor dict (GetProp "tailRecM")), [ callback, seed ]
+      | Just kind <- kindOf dict -> Just { kind, callback, seed }
+    _, [ dict, callback, seed ]
+      | directCallName currentMod fn == Just "Control_Monad_Rec_Class_tailRecM"
+      , Just kind <- kindOf dict -> Just { kind, callback, seed }
+    _, _ -> Nothing
+
+extractLetRecAbs :: ExprType -> NeutralExpr -> Maybe { params :: Array String, argTypes :: Array ExprType, retType :: ExprType, body :: NeutralExpr, isUncurried :: Boolean }
+extractLetRecAbs valTy val =
+  let allArgTypes = extractAllArgTypes valTy
+      retType = extractFinalRetType valTy
+  in case stripCodegenWrappers val of
+       NeutralExpr (UncurriedAbs params body) | not (Array.null params) ->
+         let pNames = map (\(Tuple mbId lvl) -> case mbId of
+               Just (Ident x) -> sanitizeIdent x
+               Nothing -> "lvl_" <> show (unwrap lvl)) params
+             uArgTys = if Array.length allArgTypes == Array.length pNames then allArgTypes else map (\_ -> Any) pNames
+             uRetTy = if Array.length allArgTypes == Array.length pNames then retType else Any
+         in Just { params: pNames, argTypes: uArgTys, retType: uRetTy, body, isUncurried: true }
+       _ ->
+         if Array.length allArgTypes > 0 then
+           map (\(Tuple params body) -> { params, argTypes: allArgTypes, retType, body, isUncurried: false })
+             (extractAbsParams (Array.length allArgTypes) val)
+         else Nothing
+
+betaApplyTopLetRec
+  :: String
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> ExprType
+  -> Array String
+  -> Array ExprType
+  -> NeutralExpr
+  -> Maybe NeutralExpr
+betaApplyTopLetRec currentMod aritiesMap globalClassFields baseBound retType argNames remTypes body =
+  case stripCodegenWrappers body of
+    NeutralExpr (LetRec lrLvl lrBinds lrBody) -> case NonEmptyArray.toArray lrBinds of
+      [ Tuple (Ident lrName) lrVal ] ->
+        let lrSan = sanitizeIdent lrName
+            lrValTy = inferTypeExpr currentMod aritiesMap globalClassFields baseBound lrVal
+            remLen = Array.length remTypes
+            argExprs = Array.zipWith (\nm ty -> NeutralExpr (Typed ty (NeutralExpr (Local (Just (Ident nm)) (Level (-1)))))) argNames remTypes
+        in case extractLetRecAbs lrValTy lrVal of
+          Just lrInfo
+            | lrArity <- Array.length lrInfo.argTypes
+            , Set.member lrSan (freeVariables lrVal)
+            , directSelfCallsOnly lrSan lrArity (inlineLeadingJoins lrInfo.body) ->
+                let applyToBody curBound e =
+                      let e' = inlineLeadingJoins e
+                      in case stripCodegenWrappers e' of
+                        inner | localVarName inner == Just lrSan && lrArity == remLen ->
+                          if lrInfo.isUncurried then Just (NeutralExpr (UncurriedApp inner argExprs))
+                          else case NonEmptyArray.fromArray argExprs of
+                            Just nea -> Just (NeutralExpr (App inner nea))
+                            Nothing -> Just inner
+                        NeutralExpr (App fn partialArgs)
+                          | not lrInfo.isUncurried
+                          , localVarName fn == Just lrSan
+                          , partialArr <- NonEmptyArray.toArray partialArgs
+                          , Array.length partialArr + remLen == lrArity
+                          , not (Array.any (\a -> Set.member lrSan (freeVariables a)) partialArr) ->
+                              map (\nea -> NeutralExpr (App fn nea)) (NonEmptyArray.fromArray (partialArr <> argExprs))
+                        NeutralExpr (Let mbId lvl val inner)
+                          | lName <- case mbId of
+                              Just (Ident n) -> sanitizeIdent n
+                              Nothing -> "lvl_" <> show (unwrap lvl)
+                          , lName /= lrSan
+                          , not (Array.elem lName argNames)
+                          , not (Set.member lrSan (freeVariables val)) ->
+                              let vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
+                              in map (\b -> NeutralExpr (Let mbId lvl val b)) (applyToBody (Map.insert lName vTy curBound) inner)
+                        _ -> case extractAbsParams remLen e' of
+                          Just (Tuple leafParams leafInner)
+                            | not (Array.any (\p -> p == lrSan || Array.elem p argNames) leafParams) ->
+                                let eTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound e'
+                                    leafArgTys = extractAllArgTypes eTy
+                                    typedArgs = Array.mapWithIndex (\i nm ->
+                                      let targetTy = fromMaybe (fromMaybe Any (Array.index remTypes i)) (Array.index leafArgTys i)
+                                      in NeutralExpr (Typed targetTy (NeutralExpr (Local (Just (Ident nm)) (Level (-1)))))
+                                    ) argNames
+                                    boundLeaf = Array.foldr (\(Tuple p argE) acc ->
+                                      if p == "_" then acc
+                                      else NeutralExpr (Let (Just (Ident p)) (Level (-1)) argE acc)
+                                    ) leafInner (Array.zip leafParams typedArgs)
+                                in if directSelfCallsOnly lrSan lrArity (inlineLeadingJoins boundLeaf) then Just boundLeaf else Nothing
+                          _ -> Nothing
+                in map (\newBody -> NeutralExpr (LetRec lrLvl lrBinds (NeutralExpr (Typed retType newBody))))
+                     (applyToBody (Map.insert lrSan lrValTy baseBound) lrBody)
+          _ -> Nothing
+      _ -> Nothing
+    NeutralExpr (App fn partialArgs)
+      | Just fnNm <- directCallName currentMod fn
+      , Just fnTy <- Map.lookup fnNm aritiesMap
+      , partialArr <- NonEmptyArray.toArray partialArgs
+      , Array.length partialArr + Array.length remTypes == Array.length (extractAllArgTypes fnTy) ->
+          let argExprs = Array.zipWith (\nm ty -> NeutralExpr (Typed ty (NeutralExpr (Local (Just (Ident nm)) (Level (-1)))))) argNames remTypes
+          in map (\nea -> NeutralExpr (App fn nea)) (NonEmptyArray.fromArray (partialArr <> argExprs))
+    _ -> Nothing
+
+-- | Greatest-fixed-point analysis finding same-module and exported functions
+-- | with read-only `String` parameters that can be passed by `&str` via a
+-- | `pub fn <fn>__sborrow` companion (eliminating heap `String::clone`s across
+-- | parsers, scanners, and cross-module helpers).

@@ -6,6 +6,40 @@ Dated qualification snapshot for `purust` (`1.0.0`).
 > Every number in this record reflects real commands executed on the host noted
 > below, with no extrapolated or estimated figures.
 
+## 2026-12-10: General Optimization Campaign (146/146 Stable, `G/C = 1.15×`, `Q₄/JS = 0.98×`)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc 1.96.0 (ac68faa20 2026-05-25)` (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+- **TAST `purs`**: local typed CoreFn fork (`purs 0.15.17`)
+
+### `altbak.pub` 146-benchmark validated runtime campaign (2026-12-10)
+
+Protocol: frozen release builds via `bin/purust-native`, 3 independent sequential OS processes on quiet CPU, exact oracle + SHA-256 validation across all **146 / 146 Stable** benchmarks (0 WIP, 0 missing cells, all 5 Rust columns complete; archived in `altbak.pub/docs/benchmark-results/2026-12-10-rust-146-benchmarks.json`).
+
+| Column | Cases | Total | `/C (-O3)` | `/JS (purs)` | `μ/C` | `G/C` | `Q₂/C` | `Q₄/C` | `G/JS` | `Q₄/JS` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`purust`** (Col 0) | **146 / 146** | **16.27 ms** | **`0.66×`** | **`0.051×`** | **`1.64×`** | **`1.15×`** | **`1.36×`** | **`7.67×`** | **`0.016×`** | **`0.98×`** |
+| `Rust FFI (imp.)` (Col 4) | 146 / 146 | 50.78 ms | `2.06×` | `0.16×` | `128.72×` | `1.88×` | `1.13×` | `4048.56×` | `0.026×` | `161.65×` |
+| `Rust FFI (FP)` (Col 3) | 146 / 146 | 101.04 ms | `4.09×` | `0.31×` | `141645.95×` | `6.42×` | `3.50×` | `19669734.55×` | `0.090×` | `156.06×` |
+| `F#→Fable` (Col 2) | 146 / 146 | 180.95 ms | `7.33×` | `0.56×` | `278349.58×` | `20.63×` | `12.66×` | `32349129.09×` | `0.29×` | `197.06×` |
+| `gopurs` (ref) | 146 / 146 | 23.51 ms | `0.95×` | `0.073×` | - | - | - | - | - | - |
+| `C -O3` + `simdjson` (ref) | 146 / 146 | 24.69 ms | `1.00×` | `0.077×` | `1.00×` | `1.00×` | `1.00×` | `1.00×` | - | - |
+| `purs JS` (V8 ref) | 146 / 146 | 320.80 ms | `12.99×` | `1.00×` | - | - | - | - | `1.00×` | `1.00×` |
+
+- **Distribution highlights across all 146/146 benchmarks**:
+  - **53 / 146** benchmarks match or beat hand-written C `-O3` (`<= 1.0× /C`), **94 / 146** are `<= 2.0× /C`, and **135 / 146** (92.5%) are `<= 3.0× /C`.
+  - Faster than Node.js / V8 JS on **every single one of the 146 benchmarks** (`Q₄/JS = 0.98×`, `μ/JS = 0.080×`, `Q₂/JS = 0.025×`, `G/JS = 0.016×`).
+  - `AppStable` 143-case suite dropped `5.56 ms -> 4.79 ms` (`-13.8%`); `μ/C` dropped `3.47× -> 1.64×` (**2.12× lower**); `G/C` dropped `1.59× -> 1.15×`; `Q₄/C` dropped `14.40× -> 7.67×`.
+- **Verification suites (all passing with 0 Spago warnings, 0 errors, 0 convention violations)**:
+  - `npm run check`: 147 PureScript modules checked, CodeGen hub=745 lines, 42 docs checked, 147 module rows synced.
+  - `npm run test:runtime`: 5/5 local + 6/6 threaded PASS.
+  - `npm run test:codegen`: **115 / 115** PASS (Rc + Arc, including `optimizer-passes-rc-arc.mjs` and JS-vs-native prelude parity).
+  - `npm run test:cli`: **4 / 4** PASS.
+  - `npm run test:native`: **312 / 312** byte-identical generated files across 152 fresh TAST modules.
+  - `node tests/tast/idiomatic-ffi.mjs`: PASS (Rc, Arc, `cargo test`, async `Aff` + `CancelToken`).
+  - `node tools/release-smoke.mjs --bin bin/purust-native --require-examples`: PASS.
+
 ## 2026-12-09: v1.0.0 Official Release Qualification (146/146 Stable + Maintainability Refactor)
 
 - **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)

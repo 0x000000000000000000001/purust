@@ -1,0 +1,446 @@
+-- | Function body emission for top-level bindings (TCO loops, curried effect workers, partial eta, fallback).
+module Purust.CodeGen.Bindings.FnBody
+  ( FnBodyInput
+  , emitFunctionBody
+  ) where
+
+import Prelude
+import Data.Array as Array
+import Data.Array.NonEmpty as NonEmptyArray
+import Data.Foldable (foldMap)
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Set as Set
+import Data.String as String
+import Data.String.Pattern (Pattern(..))
+import Data.Tuple (Tuple(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Qualified(..))
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.CodeGen.Array.Analysis (collectHoistableLoopArrays, wrapHoistedLoopArraySlices)
+import Purust.CodeGen.Array.IntSliceCaps (collectTopLevelIntSliceParams)
+import Purust.CodeGen.Expr.CpsDefuncEmit (tryEmitCpsDefunc)
+import Purust.CodeGen.Expr.CtorHelperExpand (analyzeInvariantIntArrayParam, expandLocalCtorHelpers)
+import Purust.CodeGen.Ir.Analysis (continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapInt32LoopBodies)
+import Purust.CodeGen.Ir.Core (buildCallBindingGroupAt, dedupArgs, hasDirectUncurriedVarCall, hasTailSelfCall, inferTypeExpr, shapeFunctionType)
+import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, tryCurriedEffectWorker)
+import Purust.CodeGen.List.TrmcEmit (tryEmitTopTrmcSpine)
+import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec, wrapClosedLoopCellWithSelf)
+import Purust.CodeGen.Loop.InvariantRecHoist (hoistInvariantRecordFields)
+import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
+import Purust.CodeGen.Prelude (maxNativeFunctionArity)
+import Purust.CodeGen.ReuseContextOps (firstLazy, firstLazyOr)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, leadingAbsArity, sanitizeIdent, uncurriedFnSignature)
+import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind)
+import Purust.DataLayout (ValueEnums)
+
+type FnBodyInput =
+  { emitExpr :: EmitExprFn
+  , renames :: Map.Map String String
+  , valueEnums :: ValueEnums
+  , modNameStr :: String
+  , allZeroArity :: Set.Set String
+  , reuseContext :: ReuseContext
+  , fnReuseContext :: ReuseContext
+  , mergedArities :: Map.Map String ExprType
+  , globalClassFields :: Map.Map String (Array (Tuple String ExprType))
+  , bound :: Map.Map String ExprType
+  , rawIdentName :: String
+  , identName :: String
+  , inferredType :: ExprType
+  , expr :: NeutralExpr
+  , isSelfRecursive :: Boolean
+  , mbLoop :: Maybe LoopContext
+  , deduped :: Array String
+  , argTypes :: Array ExprType
+  , paramPairs :: Array (Tuple String ExprType)
+  , retType :: ExprType
+  , extracted :: Maybe (Tuple (Array String) NeutralExpr)
+  , nativeOverride :: Maybe String
+  , mbDirectEffName :: Maybe String
+  , mbStrBorrow :: Maybe (Set.Set Int)
+  , mbAdtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+  , mbUnboxedRet :: Maybe UnboxedRetKind
+  , mbFnAscii :: Maybe (Array Int)
+  }
+
+emitFunctionBody :: FnBodyInput -> Tuple String Boolean
+emitFunctionBody inp = case inp.mbDirectEffName, inp.nativeOverride, inp.extracted of
+  Just effName, _, _ ->
+    let wrapCallArgs = Array.mapWithIndex (\i _ -> "__eff_a_" <> show i <> ".clone()") inp.argTypes
+        wrapperExpr =
+          "purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
+          "    drop(_u);\n    " <> effName <> "(" <> String.joinWith ", " wrapCallArgs <> ")\n})))"
+    in Tuple wrapperExpr true
+  Nothing, Just nativeMapBody, _ -> Tuple nativeMapBody false
+  Nothing, Nothing, Just (Tuple _ body) -> emitExtractedFnBody inp body
+  Nothing, Nothing, Nothing -> emitUnextractedFnBody inp
+
+emitExtractedFnBody :: FnBodyInput -> NeutralExpr -> Tuple String Boolean
+emitExtractedFnBody inp body =
+  let
+    specialized = firstLazy
+      [ \_ -> if inp.isSelfRecursive then map (emitCurriedEffWorker inp) (tryCurriedEffectWorker inp.modNameStr inp.identName inp.rawIdentName inp.mergedArities inp.globalClassFields inp.bound inp.deduped inp.argTypes inp.retType body) else Nothing
+      , \_ -> if inp.isSelfRecursive && isNothing inp.mbStrBorrow && isNothing inp.mbAdtBorrow && isNothing inp.mbUnboxedRet then map (\c -> Tuple c true) (tryEmitTopTrmcSpine inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext inp.mergedArities inp.globalClassFields inp.bound inp.identName inp.deduped inp.argTypes inp.retType body) else Nothing
+      , \_ -> if inp.isSelfRecursive && isNothing inp.mbUnboxedRet then map (\c -> Tuple c true) (tryEmitCpsDefunc inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext inp.mergedArities inp.globalClassFields inp.bound inp.identName inp.deduped inp.argTypes inp.retType body) else Nothing
+      ]
+  in case specialized of
+    Just res -> res
+    Nothing -> emitStandardFnBody inp body
+
+emitCurriedEffWorker
+  :: FnBodyInput
+  -> { extraParams :: Array String, extraTypes :: Array ExprType, extraCount :: Int, workerBody :: NeutralExpr }
+  -> Tuple String Boolean
+emitCurriedEffWorker { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fnReuseContext, mergedArities, globalClassFields, bound, identName, deduped, argTypes, retType } ew =
+  let
+    extraTypes = ew.extraTypes
+    workerParams = deduped <> ew.extraParams
+    workerTypes = argTypes <> extraTypes
+    workerParamPairs = Array.zip workerParams workerTypes
+    workerArities = Map.insert identName (Func workerTypes Any) mergedArities
+    workerBound0 = Array.foldl (\b (Tuple nm ty) -> if nm == "_" then b else Map.insert (sanitizeIdent nm) ty b) bound workerParamPairs
+    expandedWorkerBody = expandLocalCtorHelpers modNameStr fnReuseContext.localCtorHelpers fnReuseContext.localRecordHelpers ew.workerBody
+    hoisted = hoistInvariantRecordFields renames modNameStr workerArities globalClassFields fnReuseContext.strBorrowFns workerBound0 identName workerParamPairs expandedWorkerBody
+    workerBound = Array.foldl (\b d -> Map.insert d.varName d.ty b) workerBound0 hoisted.decls
+    hoistReuse = fnReuseContext
+      { borrowedStrVars = Array.foldl (\s d -> if d.isBorrowStr then Set.insert d.varName s else s) fnReuseContext.borrowedStrVars hoisted.decls
+      }
+    workerLoop = Just { name: identName, params: workerParams, view: Nothing, tco: true, impl: Just { name: "__purust_eff_worker", paramTypes: workerTypes, result: Any }, captures: [], int32Vars: Set.empty }
+    emitEffLoopBody curReuse _ =
+      let raw = emitExpr renames valueEnums modNameStr allZeroArity curReuse workerLoop workerArities globalClassFields workerBound Set.empty true hoisted.body
+      in "loop {\n        break " <> raw <> ";\n    }"
+    workerParamSet = Set.fromFoldable (map sanitizeIdent workerParams)
+    wrappedEffLoop = wrapClosedLoopCellWithSelf (Just identName) valueEnums modNameStr hoistReuse workerArities globalClassFields workerBound workerParamSet hoisted.body emitEffLoopBody
+    workerBodyCode =
+      if Array.null hoisted.decls then wrappedEffLoop
+      else case hoisted.peelExit of
+        Just pe ->
+          let cRaw = emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext Nothing workerArities globalClassFields workerBound0 Set.empty false pe.exitCond
+              cTy = inferTypeExpr modNameStr workerArities globalClassFields workerBound0 pe.exitCond
+              cCode = boxUnbox renames valueEnums globalClassFields modNameStr Boolean cTy cRaw
+              eCode = emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext Nothing workerArities globalClassFields workerBound0 Set.empty true pe.exitArm
+          in "if " <> cCode <> " {\n        " <> eCode <> "\n    } else {\n        " <> hoisted.declsCode <> wrappedEffLoop <> "\n    }"
+        Nothing -> hoisted.declsCode <> wrappedEffLoop
+    workerArgsDecl = String.joinWith ", " $ Array.zipWith
+      (\nm ty -> (if nm == "_" then "" else "mut ") <> sanitizeIdent nm <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty)
+      workerParams workerTypes
+    workerFn =
+      "fn __purust_eff_worker(" <> workerArgsDecl <> ") -> crate::UnknownType {\n" <>
+      "    " <> workerBodyCode <> "\n}\n"
+    callArgs = String.joinWith ", " $ Array.zipWith (\nm ty ->
+      if Array.elem nm ew.extraParams then
+        boxUnbox renames valueEnums globalClassFields modNameStr ty Any (sanitizeIdent nm <> ".clone()")
+      else sanitizeIdent nm <> ".clone()"
+    ) workerParams workerTypes
+    innermostEff =
+      "purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
+      "    drop(_u);\n    __purust_eff_worker(" <> callArgs <> ")\n})))"
+    wrapClosures idx outerVars = case Array.index ew.extraParams idx of
+      Nothing -> innermostEff
+      Just ep ->
+        let clones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") outerVars)
+            inner = wrapClosures (idx + 1) (Array.snoc outerVars ep)
+            fnExpr = "purust_core::Func1::Shared(std::rc::Rc::new(move |mut " <> ep <> ": crate::UnknownType| -> crate::UnknownType {\n" <> clones <> "    " <> inner <> "\n}))"
+        in if idx == 0 then fnExpr else "purust_core::Value::Func1(" <> fnExpr <> ")"
+    closureChain = wrapClosures 0 (Array.filter (_ /= "_") deduped)
+    wrappedRet =
+      if ew.extraCount == 0 then
+        boxUnbox renames valueEnums globalClassFields modNameStr retType Any closureChain
+      else
+        boxUnbox renames valueEnums globalClassFields modNameStr retType (Func [ Any ] Any) closureChain
+  in Tuple ("{\n" <> workerFn <> wrappedRet <> "\n}") true
+
+emitStandardFnBody :: FnBodyInput -> NeutralExpr -> Tuple String Boolean
+emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fnReuseContext, mergedArities, globalClassFields, bound, identName, isSelfRecursive, mbLoop, deduped, argTypes, paramPairs, retType, mbDirectEffName, mbUnboxedRet } body =
+  let
+    ufnShadowed = boundNames body
+    ufnEntries = Array.catMaybes $ Array.mapWithIndex (\pIdx (Tuple pName pTy) ->
+      let p = sanitizeIdent pName
+      in if p == "_" || Set.member p ufnShadowed then Nothing
+         else case uncurriedFnSignature pTy of
+           Just sig ->
+             let n = Array.length sig.argTypes
+                 argStrs = map (codegenExprTypeWithValueEnums valueEnums modNameStr false) sig.argTypes
+                 retS = codegenExprTypeWithValueEnums valueEnums modNameStr true sig.retType
+                 allAny = Array.all (_ == "crate::UnknownType") argStrs && retS == "crate::UnknownType"
+                 invariant = not isSelfRecursive || paramIsInvariantInSelfCalls modNameStr identName pIdx p body
+             in if not allAny && n >= 1 && n <= maxNativeFunctionArity && invariant && hasDirectUncurriedVarCall p n body then
+                  let funcTyStr = "purust_core::Func" <> show n <> "<" <> String.joinWith ", " (argStrs <> [ retS ]) <> ">"
+                      vName = "__purust_ufn_" <> p
+                  in Just { param: p, varName: vName, funcTyStr, argTypes: sig.argTypes, retType: sig.retType }
+                else Nothing
+           Nothing -> Nothing
+    ) paramPairs
+    ufnReuseContext =
+      if Array.null ufnEntries then fnReuseContext
+      else fnReuseContext { unwrappedUncurriedVars = Map.union (Map.fromFoldable (map (\e -> Tuple e.param { varName: e.varName, argTypes: e.argTypes, retType: e.retType }) ufnEntries)) fnReuseContext.unwrappedUncurriedVars }
+    ufnDecls = String.joinWith "" (map (\e -> "let " <> e.varName <> ": std::option::Option<" <> e.funcTyStr <> "> = " <> e.param <> ".try_unwrap_typed_func();\n") ufnEntries)
+    expandedTopBody =
+      if isSelfRecursive && Array.null ufnEntries then
+        expandLocalCtorHelpers modNameStr ufnReuseContext.localCtorHelpers ufnReuseContext.localRecordHelpers body
+      else body
+    topInvRec =
+      if isSelfRecursive && Array.null ufnEntries && hasTailSelfCall modNameStr mbLoop expandedTopBody then
+        hoistInvariantRecordFields renames modNameStr mergedArities globalClassFields ufnReuseContext.strBorrowFns bound identName paramPairs expandedTopBody
+      else { decls: [], declsCode: "", body: expandedTopBody, peelExit: Nothing }
+    topBoundAfterInv = Array.foldl (\b d -> Map.insert d.varName d.ty b) bound topInvRec.decls
+    topScalarRecMb =
+      if isSelfRecursive && Array.null ufnEntries && hasTailSelfCall modNameStr mbLoop topInvRec.body then
+        analyzeTcoScalarRecordParam ufnReuseContext.typedRecordLayouts renames modNameStr ufnReuseContext.knownRecordShapes mergedArities globalClassFields topBoundAfterInv identName paramPairs topInvRec.body
+      else Nothing
+    effTopBody = case topScalarRecMb of
+      Just sr -> sr.body
+      Nothing -> topInvRec.body
+    effDeduped = case topScalarRecMb of
+      Just sr -> deduped <> sr.extraParams
+      Nothing -> deduped
+    effParamPairs = case topScalarRecMb of
+      Just sr -> paramPairs <> sr.extraParamPairs
+      Nothing -> paramPairs
+    effBound = case topScalarRecMb of
+      Just sr -> Array.foldl (\b (Tuple nm ty) -> Map.insert nm ty b) topBoundAfterInv (sr.readOnlyBound <> sr.extraParamPairs)
+      Nothing -> topBoundAfterInv
+    effArities = case topScalarRecMb of
+      Just sr -> Map.insert identName (Func (argTypes <> map (\(Tuple _ ty) -> ty) sr.extraParamPairs) retType) mergedArities
+      Nothing -> mergedArities
+    effMbLoop = case mbLoop, topScalarRecMb of
+      Just l, Just sr -> Just (l { params = deduped <> sr.extraParams })
+      _, _ -> mbLoop
+    topInvIntArrMb =
+      if isSelfRecursive && Array.null ufnEntries && hasTailSelfCall modNameStr effMbLoop effTopBody then
+        analyzeInvariantIntArrayParam modNameStr identName effParamPairs effTopBody
+      else Nothing
+    reuseWorkerDeadCells =
+      if not isSelfRecursive && String.contains (Pattern "__purust_reuse") identName then
+        case Array.last effParamPairs of
+          Just (Tuple "__purust_cell" cellTy) ->
+            let cellRepr = codegenExprTypeWithValueEnums valueEnums modNameStr false cellTy
+            in if (String.contains (Pattern "std::rc::Rc<crate::") cellRepr || String.contains (Pattern "std::rc::Rc<Purs_") cellRepr)
+                  && not (Set.member "__purust_cell" (boundNames effTopBody))
+               then Map.singleton cellRepr "__purust_cell"
+               else Map.empty
+          _ -> Map.empty
+      else Map.empty
+    topLoopReuse0 = ufnReuseContext
+      { borrowedStrVars = Array.foldl (\s d -> if d.isBorrowStr then Set.insert d.varName s else s) ufnReuseContext.borrowedStrVars topInvRec.decls
+      , deadCellCandidates = Map.union reuseWorkerDeadCells ufnReuseContext.deadCellCandidates
+      , scalarizedRecExitVars = case topScalarRecMb of
+          Just sr -> Map.insert sr.param { dirtyVar: sr.dirtyVar, structName: sr.structName, fields: sr.exitFields } ufnReuseContext.scalarizedRecExitVars
+          Nothing -> ufnReuseContext.scalarizedRecExitVars
+      }
+    topAsciiHoist =
+      if isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody then
+        hoistLoopAsciiStrs modNameStr topLoopReuse0 effBound (varyingLoopParams modNameStr identName effDeduped effTopBody) effTopBody
+      else { decls: "", reuse: topLoopReuse0 }
+    topLoopReuse = topAsciiHoist.reuse
+    topSrInitCode = topAsciiHoist.decls <> case topScalarRecMb of
+      Just sr -> sr.initCode
+      Nothing -> ""
+    renderTopBodyWith curReuse lCtx =
+      let raw = emitExpr renames valueEnums modNameStr allZeroArity curReuse lCtx effArities globalClassFields effBound Set.empty false effTopBody
+          bTy = inferTypeExpr modNameStr effArities globalClassFields effBound effTopBody
+      in if continuesLoop modNameStr lCtx effTopBody || isJust mbUnboxedRet then raw
+         else boxUnbox renames valueEnums globalClassFields modNameStr retType bTy raw
+    i64Code = renderTopBodyWith topLoopReuse effMbLoop
+    i32Names = if isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody then selectInt32LoopVars modNameStr identName effParamPairs [] effTopBody else []
+    wrapLoop normalCode = "loop {\n            break " <> normalCode <> ";\n        }"
+    wrapIntArrSlice emitCore = case topInvIntArrMb of
+      Just ia ->
+        let fastReuse32 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, int32SliceVars = Set.insert ia.param topLoopReuse.int32SliceVars }
+            fastReuse64 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, int32SliceVars = Set.delete ia.param topLoopReuse.int32SliceVars }
+        in "if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").int32_array_slice_now() {\n        " <> emitCore fastReuse32 <> "\n    } else if let std::option::Option::Some(" <> ia.sliceVar <> ") = (" <> ia.param <> ").int_array_slice_now() {\n        " <> emitCore fastReuse64 <> "\n    } else {\n        " <> emitCore topLoopReuse <> "\n    }"
+      Nothing ->
+        if isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody then
+          wrapHoistedLoopArraySlices valueEnums modNameStr globalClassFields topLoopReuse effBound (varyingLoopParams modNameStr identName effDeduped effTopBody) effTopBody emitCore
+        else emitCore topLoopReuse
+    wrapInvPeel loopCore =
+      let inner = topInvRec.declsCode <> topSrInitCode <> loopCore
+      in case topInvRec.peelExit of
+        Just pe | not (Array.null topInvRec.decls) ->
+          let cRaw = emitExpr renames valueEnums modNameStr allZeroArity ufnReuseContext Nothing mergedArities globalClassFields bound Set.empty false pe.exitCond
+              cTy = inferTypeExpr modNameStr mergedArities globalClassFields bound pe.exitCond
+              cCode = boxUnbox renames valueEnums globalClassFields modNameStr Boolean cTy cRaw
+              eRaw = emitExpr renames valueEnums modNameStr allZeroArity ufnReuseContext Nothing mergedArities globalClassFields bound Set.empty false pe.exitArm
+              eTy = inferTypeExpr modNameStr mergedArities globalClassFields bound pe.exitArm
+              eCode = if isJust mbUnboxedRet then eRaw else boxUnbox renames valueEnums globalClassFields modNameStr retType eTy eRaw
+          in "if " <> cCode <> " {\n        " <> eCode <> "\n    } else {\n        " <> inner <> "\n    }"
+        _ -> inner
+    topNonRecIntSlices =
+      if isSelfRecursive || isJust mbDirectEffName || not (Array.null ufnEntries) then []
+      else collectTopLevelIntSliceParams valueEnums modNameStr effParamPairs effTopBody
+    wrapNonRecIntSlices slices curReuse emitCore = case slices of
+      [] -> emitCore curReuse
+      [ s0 ] ->
+        let r32 = curReuse { intArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars, int32SliceVars = Set.insert s0.varName curReuse.int32SliceVars }
+            r64 = curReuse { intArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars, int32SliceVars = Set.delete s0.varName curReuse.int32SliceVars }
+        in "if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").int32_array_slice_now() {\n        " <> emitCore r32 <> "\n    } else if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").int_array_slice_now() {\n        " <> emitCore r64 <> "\n    } else {\n        " <> emitCore curReuse <> "\n    }"
+      [ s0, s1 ] ->
+        let r32 = curReuse { intArraySliceVars = Map.insert s1.varName s1.sliceVar (Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars), int32SliceVars = Set.insert s1.varName (Set.insert s0.varName curReuse.int32SliceVars) }
+            r64 = curReuse { intArraySliceVars = Map.insert s1.varName s1.sliceVar (Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars), int32SliceVars = Set.delete s1.varName (Set.delete s0.varName curReuse.int32SliceVars) }
+        in "if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int32_array_slice_now(), (" <> s1.varName <> ").int32_array_slice_now()) {\n        " <> emitCore r32 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int_array_slice_now(), (" <> s1.varName <> ").int_array_slice_now()) {\n        " <> emitCore r64 <> "\n    } else {\n        " <> emitCore curReuse <> "\n    }"
+      _ -> emitCore curReuse
+    hasTopWrapper = not (Array.null topInvRec.decls) || isJust topScalarRecMb || isJust topInvIntArrMb || topAsciiHoist.decls /= "" || (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody && not (Array.null (collectHoistableLoopArrays valueEnums modNameStr globalClassFields topLoopReuse effBound (varyingLoopParams modNameStr identName effDeduped effTopBody) effTopBody)))
+  in if Array.null i32Names then
+    if hasTopWrapper then
+      Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice (\curReuse -> wrapLoop (renderTopBodyWith curReuse effMbLoop)))) true
+    else if not (Array.null topNonRecIntSlices) then
+      Tuple (ufnDecls <> wrapNonRecIntSlices topNonRecIntSlices topLoopReuse (\curReuse -> renderTopBodyWith curReuse effMbLoop)) false
+    else if Array.null ufnEntries then Tuple i64Code false
+    else if isSelfRecursive then Tuple (ufnDecls <> "loop {\n            break " <> i64Code <> ";\n        }") true
+    else Tuple (ufnDecls <> i64Code) false
+  else
+    let i32Loop = Just { name: identName, params: effDeduped, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.fromFoldable i32Names }
+        emitBoth curReuse = wrapInt32LoopBodies i32Names (wrapLoop (renderTopBodyWith curReuse i32Loop)) (wrapLoop (renderTopBodyWith curReuse effMbLoop))
+    in Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice emitBoth)) true
+
+emitUnextractedFnBody :: FnBodyInput -> Tuple String Boolean
+emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound, identName, inferredType, expr, isSelfRecursive, deduped, argTypes, retType, mbStrBorrow, mbUnboxedRet, mbFnAscii } =
+  let
+    prefixArity = leadingAbsArity expr
+    remainingTypes = Array.drop prefixArity argTypes
+    ownsEtaArgs (NeutralExpr syntax) = case syntax of
+      Typed _ inner -> ownsEtaArgs inner
+      Syn.TypeApp inner _ -> ownsEtaArgs inner
+      CtorDef _ _ _ _ -> true
+      Var (Qualified (Just _) _) -> true
+      _ -> false
+    trySelfRecPrefix _ =
+      if isSelfRecursive && prefixArity > 0 && not (Array.null remainingTypes) && Array.length remainingTypes <= maxNativeFunctionArity then
+        map (\(Tuple prefixParams body) ->
+          -- Preserve the public ABI. Within this wrapper, the same name resolves
+          -- to a worker returning the actual function value. Recursive calls use its native arity.
+          let workerParams = dedupArgs prefixParams
+              workerTypes = Array.take prefixArity argTypes
+              workerReturn = Func remainingTypes retType
+              workerType = Func workerTypes workerReturn
+              workerArities = Map.insert identName workerType mergedArities
+              workerBound = Map.fromFoldable (Array.zip workerParams workerTypes)
+              workerLoop = Just { name: identName, params: workerParams, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.empty }
+              workerBody = emitExpr renames valueEnums modNameStr allZeroArity reuseContext workerLoop workerArities globalClassFields workerBound Set.empty false body
+              workerBodyType = inferTypeExpr modNameStr workerArities globalClassFields workerBound body
+              workerCode = if continuesLoop modNameStr workerLoop body then workerBody
+                else boxUnbox renames valueEnums globalClassFields modNameStr workerReturn workerBodyType workerBody
+              workerArgs = String.joinWith ", " $ Array.zipWith
+                (\name ty -> (if name == "_" then "" else "mut ") <> name <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr false ty)
+                workerParams workerTypes
+              passedArgs = map (\name -> name <> ".clone()") deduped
+              call = identName <> "(" <> String.joinWith ", " (Array.take prefixArity passedArgs) <> ")"
+              fallback =
+                "{\nfn " <> identName <> "(" <> workerArgs <> ") -> "
+                <> codegenExprTypeWithValueEnums valueEnums modNameStr true workerReturn <> " {\n"
+                <> "    loop {\n        break " <> workerCode <> ";\n    }\n}\n"
+                <> "(" <> call <> ")(" <> String.joinWith ", " (Array.drop prefixArity passedArgs) <> ")\n}"
+          in case deduped, argTypes, retType of
+            [ count, callback, seed ], [ Int, Func [ Int ] Int, Int ], Int
+              | Set.member identName reuseContext.functionIterators ->
+                Tuple ("if " <> count <> " >= 0 { let mut _function_count = " <> count <>
+                "; let mut _function_result = " <> seed <> "; while _function_count > 0 { " <>
+                "_function_result = (" <> callback <> ").invoke(_function_result); _function_count -= 1; } " <>
+                "_function_result } else " <> fallback) true
+            _, _, _ -> Tuple fallback false
+        ) (extractAbsParams prefixArity expr)
+      else Nothing
+    -- Partial eta expansion: the binding body is a lambda with fewer parameters
+    -- than the public arity (class accessors such as `\dict -> dict.add`).
+    tryPartialEta _ =
+      if not isSelfRecursive && prefixArity > 0 && prefixArity < Array.length argTypes then
+        map (\(Tuple prefixParams body) ->
+          let prefixTypes = Array.take prefixArity argTypes
+              prefixNames = prefixParams
+              prefixBound = Map.fromFoldable (Array.filter (\(Tuple name _) -> name /= "_") (Array.zip prefixNames prefixTypes))
+              aliases = Array.mapWithIndex (\i name -> if name == "_" then "" else "    let " <> name <> " = a" <> show i <> ";\n") prefixNames
+              argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) remainingTypes
+              sIdxSet = fromMaybe Set.empty mbStrBorrow
+              asciiIdxSet = Set.fromFoldable (fromMaybe [] mbFnAscii)
+              prefixBorrowed = Array.foldl (\s (Tuple i name) -> if name /= "_" && Set.member i sIdxSet then Set.insert (sanitizeIdent name) s else s) fnReuseContext.borrowedStrVars (Array.mapWithIndex Tuple prefixNames)
+              prefixAscii = Array.foldl (\mp (Tuple i name) -> if name /= "_" && Set.member i asciiIdxSet then Map.insert (sanitizeIdent name) ("__purust_ascii_" <> show i) mp else mp) fnReuseContext.knownAsciiStrVars (Array.mapWithIndex Tuple prefixNames)
+              lrAscii = Array.foldl (\mp i -> if Set.member (prefixArity + i) asciiIdxSet then Map.insert ("__purust_arg_" <> show i) ("__purust_ascii_" <> show (prefixArity + i)) mp else mp) prefixAscii (Array.range 0 (Array.length remainingTypes - 1))
+              lrReuse = fnReuseContext
+                { borrowedStrVars = Array.foldl (\s i -> if Set.member (prefixArity + i) sIdxSet then Set.insert ("__purust_arg_" <> show i) s else s) prefixBorrowed (Array.range 0 (Array.length remainingTypes - 1))
+                , knownAsciiStrVars = lrAscii
+                }
+          in case betaApplyTopLetRec modNameStr mergedArities globalClassFields prefixBound retType argNames remainingTypes body of
+            Just appliedLetRec ->
+              let extBound = Array.foldl (\b (Tuple nm ty) -> Map.insert nm ty b) prefixBound (Array.zip argNames remainingTypes)
+                  moveArgs = Array.mapWithIndex (\i ty ->
+                    let isBS = Set.member (prefixArity + i) sIdxSet
+                        tyStr = if isBS then "&str" else codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+                    in "    let mut __purust_arg_" <> show i <> ": " <> tyStr <> " = a" <> show (prefixArity + i) <> ";\n") remainingTypes
+                  bodyCode = emitExpr renames valueEnums modNameStr allZeroArity lrReuse Nothing mergedArities globalClassFields extBound Set.empty false appliedLetRec
+                  actualTy = inferTypeExpr modNameStr mergedArities globalClassFields extBound appliedLetRec
+                  finalBody = if isJust mbUnboxedRet then bodyCode else boxUnbox renames valueEnums globalClassFields modNameStr retType actualTy bodyCode
+              in Tuple (foldMap identity moveArgs <> foldMap identity aliases <> finalBody) false
+            Nothing ->
+              let captures = Array.mapWithIndex (\i ty -> "    let __purust_arg_" <> show i <> ": " <>
+                    codegenExprTypeWithValueEnums valueEnums modNameStr true ty <> " = a" <> show (prefixArity + i) <> ";\n") remainingTypes
+                  bodyCode = emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields prefixBound Set.empty false body
+                  bodyBaseTy = if Array.length remainingTypes > 0 then Func remainingTypes retType else retType
+                  bodyExpectedTy = shapeFunctionType modNameStr mergedArities globalClassFields prefixBound bodyBaseTy body
+                  remainingArgs = Array.mapWithIndex (\i ty -> Tuple ty ("__purust_arg_" <> show i)) remainingTypes
+                  Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr remainingArgs bodyExpectedTy bodyCode 0
+              in Tuple (foldMap identity captures <> foldMap identity aliases <> boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode) false
+        ) (extractAbsParams prefixArity expr)
+      else Nothing
+    tryZeroPrefixLetRec _ =
+      if isSelfRecursive then Nothing
+      else
+        let argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) argTypes
+            sIdxSet = fromMaybe Set.empty mbStrBorrow
+            asciiIdxSet = Set.fromFoldable (fromMaybe [] mbFnAscii)
+            lrReuse = fnReuseContext
+              { borrowedStrVars = Array.foldl (\s i -> if Set.member i sIdxSet then Set.insert ("__purust_arg_" <> show i) s else s) fnReuseContext.borrowedStrVars (Array.range 0 (Array.length argTypes - 1))
+              , knownAsciiStrVars = Array.foldl (\mp i -> if Set.member i asciiIdxSet then Map.insert ("__purust_arg_" <> show i) ("__purust_ascii_" <> show i) mp else mp) fnReuseContext.knownAsciiStrVars (Array.range 0 (Array.length argTypes - 1))
+              }
+        in map (\appliedLetRec ->
+          let extBound = Map.fromFoldable (Array.zip argNames argTypes)
+              moveArgs = Array.mapWithIndex (\i ty ->
+                let isBS = Set.member i sIdxSet
+                    tyStr = if isBS then "&str" else codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+                in "    let mut __purust_arg_" <> show i <> ": " <> tyStr <> " = " <> sanitizeIdent (fromMaybe ("a" <> show i) (Array.index deduped i)) <> ";\n") argTypes
+              bodyCode = emitExpr renames valueEnums modNameStr allZeroArity lrReuse Nothing mergedArities globalClassFields extBound Set.empty false appliedLetRec
+              actualTy = inferTypeExpr modNameStr mergedArities globalClassFields extBound appliedLetRec
+              finalBody = if isJust mbUnboxedRet then bodyCode else boxUnbox renames valueEnums globalClassFields modNameStr retType actualTy bodyCode
+          in Tuple (foldMap identity moveArgs <> finalBody) false
+        ) (betaApplyTopLetRec modNameStr mergedArities globalClassFields Map.empty retType argNames argTypes expr)
+    tryEqAlias _ = case Map.lookup identName reuseContext.localEqAliases >>= \d -> Map.lookup d reuseContext.localEqWorkers, deduped of
+      Just eqW, [ p0, p1 ]
+        | Array.length argTypes == 2
+        , codegenExprTypeWithValueEnums valueEnums modNameStr false (fromMaybe Any (Array.index argTypes 0)) == "std::rc::Rc<" <> eqW.enumName <> ">"
+        , codegenExprTypeWithValueEnums valueEnums modNameStr false (fromMaybe Any (Array.index argTypes 1)) == "std::rc::Rc<" <> eqW.enumName <> ">" ->
+            let eqFn = if eqW.reflexive then eqW.workerName <> "__fast" else eqW.workerName
+                eqCall = eqFn <> "(" <> sanitizeIdent p0 <> ".as_ref(), " <> sanitizeIdent p1 <> ".as_ref())"
+            in Just (Tuple (boxUnbox renames valueEnums globalClassFields modNameStr retType Boolean eqCall) false)
+      _, _ -> Nothing
+    emitGeneralEta _ =
+      let shapeTypeToAST :: ExprType -> NeutralExpr -> ExprType
+          shapeTypeToAST _ typed@(NeutralExpr (Typed _ _)) =
+            inferTypeExpr modNameStr mergedArities globalClassFields bound typed
+          shapeTypeToAST _ typed@(NeutralExpr (Syn.TypeApp _ _)) =
+            inferTypeExpr modNameStr mergedArities globalClassFields bound typed
+          shapeTypeToAST currentTy (NeutralExpr (Abs params body)) =
+            let expectedArgs = extractAllArgTypes currentTy
+                arity = NonEmptyArray.length params
+                paramTys = Array.take arity expectedArgs
+                restArgs = Array.drop arity expectedArgs
+                retTy = extractFinalRetType currentTy
+                bodyExpectedTy = if Array.length restArgs > 0 then Func restArgs retTy else retTy
+            in Func paramTys (shapeTypeToAST bodyExpectedTy body)
+          shapeTypeToAST currentTy (NeutralExpr (UncurriedAbs params body)) =
+            let expectedArgs = extractAllArgTypes currentTy
+                arity = Array.length params
+                paramTys = Array.take arity expectedArgs
+                restArgs = Array.drop arity expectedArgs
+                retTy = extractFinalRetType currentTy
+                bodyExpectedTy = if Array.length restArgs > 0 then Func restArgs retTy else retTy
+            in Func paramTys (shapeTypeToAST bodyExpectedTy body)
+          shapeTypeToAST currentTy _ = currentTy
+          fnCode = emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields bound Set.empty false expr
+          fnTy = shapeTypeToAST inferredType expr
+          exprFvs = freeVariables expr
+          argsCodeAndType = Array.mapWithIndex (\i p -> let ty = fromMaybe Any (Array.index argTypes i) in Tuple ty
+            (sanitizeIdent p <> if not isSelfRecursive && not (Set.member (sanitizeIdent p) exprFvs) then "" else if ownsEtaArgs expr then "" else ".clone()")) deduped
+          Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr argsCodeAndType fnTy fnCode 0
+      in Tuple (boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode) false
+  in firstLazyOr [ trySelfRecPrefix, tryPartialEta, tryZeroPrefixLetRec, tryEqAlias ] emitGeneralEta

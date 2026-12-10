@@ -23,8 +23,7 @@ Options:
   -h, --help       Show this help.
 
 With no files, checks README.md, CONTRIBUTING.md, CHANGELOG.md, SECURITY.md,
-CODE_OF_CONDUCT.md, todo.md when present, plus every Markdown document under
-docs/ and examples/.`);
+CODE_OF_CONDUCT.md, plus every Markdown document under docs/ and examples/.`);
 };
 
 const toPosix = (path) => path.split(sep).join("/");
@@ -45,7 +44,7 @@ const walk = (directory, predicate) => {
 };
 
 const defaultDocuments = (root) => {
-  const candidates = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "todo.md"]
+  const candidates = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md", "CODE_OF_CONDUCT.md"]
     .map((name) => join(root, name))
     .filter(existsSync);
   for (const dir of ["docs", "examples"]) {

@@ -104,6 +104,8 @@ fn main() {
     assert!(matches!(captured(()), Color::R));
     assert!(matches!(captured(()), Color::R));
     let empty = ValueEnums_empty();
+    let base_count = Rc::strong_count(&empty);
+    assert!(Rc::ptr_eq(&empty, &ValueEnums_empty()), "nullary ADT constructor reuses shared singleton");
     let red = ValueEnums_red();
     let before = ALLOCS.load(Ordering::Relaxed);
     let old = ValueEnums_node(red, empty.clone(), 42, empty.clone());
@@ -115,11 +117,11 @@ fn main() {
     assert!(matches!(color, Color::R));
     assert_eq!(*key, 42);
     assert!(Rc::ptr_eq(left, &empty) && Rc::ptr_eq(right, &empty));
-    assert_eq!(Rc::strong_count(&empty), 5);
+    assert_eq!(Rc::strong_count(&empty), base_count + 4);
     drop(other);
     let survivor = ValueEnums_color(old);
     assert!(matches!(survivor, Color::R));
-    assert_eq!(Rc::strong_count(&empty), 1);
+    assert_eq!(Rc::strong_count(&empty), base_count);
     println!("Color: {} byte(s); 1000 native iterations: 0 allocations; one tree node: 1 allocation", std::mem::size_of::<Color>());
 }
 `;

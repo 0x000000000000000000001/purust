@@ -1,3 +1,4 @@
+-- | Emits the Cargo workspace manifest, per-module crates, and `src/main.rs` entrypoint.
 module Purust.Workspace (GeneratedModule, emitWorkspace) where
 
 import Prelude
@@ -17,7 +18,7 @@ import Node.FS.Sync as FS
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Module(..))
 import Purust.CodeGen (codegenPreludeWithRenamesAndLayouts)
 import Purust.Dependencies as Dependencies
-import Purust.RecordLayouts (TypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.Runtime (writeRuntime, writeTextFileIfChanged, runtimeDependency, microtasksSource)
 import Purust.Threading (threadedRust, threadedPrelude)
 

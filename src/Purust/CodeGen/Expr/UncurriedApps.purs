@@ -1,0 +1,295 @@
+-- | Uncurried and uncurried-effect application arms for expression emission.
+module Purust.CodeGen.Expr.UncurriedApps
+  ( emitUncurriedAppArm
+  , emitUncurriedEffectAppArm
+  ) where
+
+import Prelude
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(..))
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Qualified(..))
+import Data.String as String
+import Data.Array as Array
+import Data.Tuple (Tuple(..))
+import Data.Set as Set
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), UnboxedRetKind(..), STArrElemKind(..), FusedOptCall(..), ExprCtx)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, freeVariables, localVarName, stArrBoxElem, stArrElemRustType, stArrElemType, stArrGetOpt, stArrStoreVal)
+import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, extractPeekImplCall, extractPopImplCall, inferTypeExpr, unboxRet)
+import Purust.CodeGen.Ir.Analysis (argLoopContext, directUncurriedEffectCall, loopInt32Vars, matchFusedOptCall)
+import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
+import Purust.CodeGen.Expr.PrimEmit (emitForeignObjectIntrinsicCall, emitFusedOptExpr, emitRecordIntrinsicCall)
+import Purust.CodeGen.Map.Emit (emitMapIntrinsicCall)
+import Purust.CodeGen.Array.Emit (emitArrayIntrinsic)
+import Purust.CodeGen.Effect.Emit (emitSTArrPokeExpr, tryEmitSTWorkerCall)
+import Purust.CodeGen.Expr.AppEmit (genApp)
+
+emitUncurriedAppArm :: ExprCtx -> NeutralExpr -> Array NeutralExpr -> String
+emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } fn args =
+    let appTy = inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr (UncurriedApp fn args))
+        wrapUa code = case reuseContext.targetUnboxedRet of
+          Just uk -> unboxRet renames valueEnums globalClassFields currentMod uk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed uk) appTy code)
+          Nothing -> code
+        uaArrSpecMb = arrayIntrinsicCall currentMod inEffectBlock fn args
+        uaArrDirectUnboxed = case uaArrSpecMb, reuseContext.targetUnboxedRet of
+          Just (TraverseArray { kind: ArrayMonadMaybe }), Just (UnboxedMaybe Any) -> true
+          Just (TraverseArray { kind: ArrayMonadEither }), Just (UnboxedEither Any Any) -> true
+          Just (SnocArray { arr }), Just UnboxedStrArray
+            | isJust (localVarName arr >>= \nm -> Map.lookup nm reuseContext.snocStrParams) -> true
+          _, _ -> false
+        uaArrReuse =
+          if uaArrDirectUnboxed then boxCtx { targetArrayPush = reuseContext.targetArrayPush, targetUnboxedRet = reuseContext.targetUnboxedRet }
+          else boxCtx { targetArrayPush = reuseContext.targetArrayPush }
+        mbArrCode = map (\arrSpec -> emitArrayIntrinsic emitExpr renames valueEnums currentMod allZeroArity uaArrReuse mbLoop aritiesMap globalClassFields bound alive appTy arrSpec) uaArrSpecMb
+        mbRecCode = emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args
+        mbFoCode = emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args
+        mbOptCode = case matchFusedOptCall currentMod (NeutralExpr (UncurriedApp fn args)) of
+          Just optCall | Map.member "Data_Maybe_Just" aritiesMap ->
+            let maybePrefix = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
+                maybeTy = ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
+                Tuple optBind optExpr = emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive optCall
+                optToMaybe = case optCall of
+                  OptFromString _ -> "match " <> optExpr <> " { std::option::Option::Some(__n) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_number(__n))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                  OptIntFromString _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                  OptStrIndexOf _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                  OptCharToEnum _ -> "match " <> optExpr <> " { std::option::Option::Some(__c) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::Char(__c))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                  OptCharAt _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__c) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::Char(__c))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                  OptArrayIndex _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                  OptForeignObjectLookup _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                rawOpt = if optBind == "" then optToMaybe else "{ " <> optBind <> optToMaybe <> " }"
+            in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy maybeTy rawOpt)
+          _ -> Nothing
+        isUaSelfTco = case mbLoop of
+          Just { name: ln, params: lp, tco: true } ->
+            Array.length args == Array.length lp && localVarName fn == Just ln
+          _ -> false
+        mbLocalDirectUa =
+          if isUaSelfTco then Nothing
+          else do
+            lNm <- localVarName fn
+            lInfo <- Map.lookup lNm reuseContext.localDirectFns
+            if Array.length args /= Array.length lInfo.paramTypes then Nothing
+            else
+              let argsFree = map freeVariables args
+                  capCodes = map (\c ->
+                    if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
+                    else if Set.member c (loopInt32Vars mbLoop) then "(" <> c <> " as i64)"
+                    else if Set.member c reuseContext.borrowedStrVars then c
+                    else c <> ".clone()"
+                  ) lInfo.captures
+                  mbStCall =
+                    if lInfo.isEffect && inEffectBlock then
+                      Map.lookup lNm reuseContext.stWorkerSpecs >>= \stSpec ->
+                        let stCapCodes = map (\c ->
+                              if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
+                              else if Set.member c stSpec.borrowedRefCaps then
+                                if Set.member c reuseContext.borrowedRefValVars then c else "&" <> c
+                              else if Set.member c (loopInt32Vars mbLoop) then "(" <> c <> " as i64)"
+                              else if Set.member c reuseContext.borrowedStrVars then c
+                              else c <> ".clone()"
+                            ) lInfo.captures
+                        in tryEmitSTWorkerCall emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive stSpec stCapCodes lInfo.paramTypes args
+                    else Nothing
+              in case mbStCall of
+                Just stRes -> Just stRes
+                Nothing ->
+                  let argCodes = Array.mapWithIndex (\i arg ->
+                        let subsequent = Array.drop (i + 1) argsFree
+                            aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                            argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
+                            argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
+                            expectedArgTy = fromMaybe Any (Array.index lInfo.paramTypes i)
+                        in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
+                      ) args
+                      directCall = lInfo.fnName <> "(" <> String.joinWith ", " (capCodes <> argCodes) <> ")"
+                  in if not lInfo.isEffect then
+                       case lInfo.unboxedRet, reuseContext.targetUnboxedRet of
+                         Just lk, Just tk ->
+                           Just { code: convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod lk tk directCall, alreadyUnboxed: true }
+                         Just lk, Nothing ->
+                           Just { code: boxUnbox renames valueEnums globalClassFields currentMod appTy lInfo.retType (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod lk directCall), alreadyUnboxed: false }
+                         Nothing, _ ->
+                           Just { code: boxUnbox renames valueEnums globalClassFields currentMod appTy lInfo.retType directCall, alreadyUnboxed: false }
+                     else if inEffectBlock then
+                       Just { code: directCall, alreadyUnboxed: false }
+                     else
+                       let capBinds = Array.mapWithIndex (\i c ->
+                             "let mut __ldf_c_" <> show i <> " = " <>
+                             (if Set.member c (loopInt32Vars mbLoop) then "(" <> c <> " as i64)"
+                              else if Set.member c reuseContext.borrowedStrVars then c <> ".to_owned()"
+                              else c <> ".clone()") <> ";") lInfo.captures
+                           argBinds = Array.mapWithIndex (\i a -> "let mut __ldf_a_" <> show i <> " = " <> a <> ";") argCodes
+                           thunkCallArgs =
+                             Array.mapWithIndex (\i _ -> "__ldf_c_" <> show i <> ".clone()") lInfo.captures
+                               <> Array.mapWithIndex (\i _ -> "__ldf_a_" <> show i <> ".clone()") argCodes
+                       in Just { code: "{\n    " <> String.joinWith "\n    " (capBinds <> argBinds) <>
+                                "\n    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n        drop(_u);\n        " <>
+                                lInfo.fnName <> "(" <> String.joinWith ", " thunkCallArgs <> ")\n    })))\n}", alreadyUnboxed: false }
+    in case mbLocalDirectUa, emitMapIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args, mbArrCode, mbFoCode, mbRecCode, mbOptCode, directCallName currentMod fn of
+      Just ldRes, _, _, _, _, _, _ -> if ldRes.alreadyUnboxed then ldRes.code else wrapUa ldRes.code
+      Nothing, Just mapCode, _, _, _, _, _ -> wrapUa mapCode
+      Nothing, Nothing, Just arrCode, _, _, _, _ -> if uaArrDirectUnboxed then arrCode else wrapUa arrCode
+      Nothing, Nothing, Nothing, Just foCode, _, _, _ -> wrapUa foCode
+      Nothing, Nothing, Nothing, Nothing, Just recCode, _, _ -> wrapUa recCode
+      Nothing, Nothing, Nothing, Nothing, Nothing, Just optCode, _ -> wrapUa optCode
+      Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Just fullName
+        | Just sig <- Map.lookup fullName reuseContext.uncurriedFns
+        , Array.length args == Array.length sig.argTypes ->
+            let argsFree = map freeVariables args
+                argCodes = Array.mapWithIndex (\i arg ->
+                  let subsequent = Array.drop (i + 1) argsFree
+                      aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                      argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
+                      argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
+                      expectedArgTy = fromMaybe Any (Array.index sig.argTypes i)
+                  in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
+                ) args
+                callCode = fullName <> "__purust_fn(" <> String.joinWith ", " argCodes <> ")"
+            in wrapUa (boxUnbox renames valueEnums globalClassFields currentMod appTy sig.retType callCode)
+      Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, _ ->
+        case localVarName fn >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unwrappedUncurriedVars) of
+          Just (Tuple fnNm ufn) | Array.length args == Array.length ufn.argTypes ->
+            let n = Array.length args
+                argsFree = map freeVariables args
+                argBinds = Array.mapWithIndex (\i arg ->
+                  let subsequent = Array.drop (i + 1) argsFree
+                      aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                      argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
+                      argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
+                      expectedArgTy = fromMaybe Any (Array.index ufn.argTypes i)
+                      expectedArgTyStr = codegenExprTypeWithValueEnums valueEnums currentMod false expectedArgTy
+                  in "let __ua_" <> show i <> ": " <> expectedArgTyStr <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode <> "; "
+                ) args
+                fastArgs = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__ua_" <> show i) args)
+                slowArgs = String.joinWith ", " (Array.mapWithIndex (\i expectedArgTy -> boxUnbox renames valueEnums globalClassFields currentMod Any expectedArgTy ("__ua_" <> show i)) ufn.argTypes)
+                slowCall = boxUnbox renames valueEnums globalClassFields currentMod ufn.retType Any ("(" <> fnNm <> ").call_func" <> show n <> "(" <> slowArgs <> ")")
+                callCode = "{ " <> String.joinWith "" argBinds <> "if let std::option::Option::Some(ref __ufn) = " <> ufn.varName <> " { __ufn.invoke(" <> fastArgs <> ") } else { " <> slowCall <> " } }"
+            in wrapUa (boxUnbox renames valueEnums globalClassFields currentMod appTy ufn.retType callCode)
+          _ -> genApp emitExpr true renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn args
+
+emitUncurriedEffectAppArm :: ExprCtx -> NeutralExpr -> Array NeutralExpr -> String
+emitUncurriedEffectAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive } fn args =
+    case fn of
+      NeutralExpr (Typed _ (NeutralExpr (Accessor _ (GetProp "logRecord")))) -> 
+        let arg0 = Array.head args
+        in case arg0 of
+             Just a0 -> "println!(\"{}\", " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false a0 <> ".a);"
+             Nothing -> "// Unsupported UncurriedEffectApp without args\n"
+      NeutralExpr (Accessor _ (GetProp "logRecord")) -> 
+        let arg0 = Array.head args
+        in case arg0 of
+             Just a0 -> "println!(\"{}\", " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false a0 <> ".a);"
+             Nothing -> "// Unsupported UncurriedEffectApp without args\n"
+      NeutralExpr (Typed _ (NeutralExpr (Var (Qualified _ (Ident "logRecord"))))) -> 
+        let arg0 = Array.head args
+        in case arg0 of
+             Just a0 -> "println!(\"{}\", " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false a0 <> ".a);"
+             Nothing -> "// Unsupported UncurriedEffectApp without args\n"
+      NeutralExpr (Var (Qualified _ (Ident "logRecord"))) -> 
+        let arg0 = Array.head args
+        in case arg0 of
+             Just a0 -> "println!(\"{}\", " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false a0 <> ".a);"
+             Nothing -> "// Unsupported UncurriedEffectApp without args\n"
+      _ -> 
+        let appTy = inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr (UncurriedEffectApp fn args))
+            intSTArrCode = case directCallName currentMod fn, args of
+              Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]
+                | Just nm <- localVarName arrE
+                , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
+                , not stInfo.readOnly ->
+                    Just (emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive true stInfo nm idxE valE)
+              Just "Data_Array_ST_pushImpl", [ valE, arrE ]
+                | Just nm <- localVarName arrE
+                , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
+                , not stInfo.readOnly ->
+                    let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
+                        valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType stInfo.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
+                    in Just ("{ let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; " <> stInfo.vecVar <> ".push(__st_v); crate::mk_int(" <> stInfo.vecVar <> ".len() as i64) }")
+              Just "Data_Array_ST_lengthImpl", [ arrE ]
+                | Just nm <- localVarName arrE
+                , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars ->
+                    Just ("crate::mk_int(" <> stInfo.vecVar <> ".len() as i64)")
+              Just fnNm, [ arrE ]
+                | (fnNm == "Data_Array_ST_unsafeFreezeImpl" || fnNm == "Data_Array_ST_freezeImpl")
+                , Just nm <- localVarName arrE
+                , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars ->
+                    let canMove = not stInfo.readOnly && not (Set.member nm alive)
+                        vecExpr = if canMove then "std::mem::take(&mut *" <> stInfo.vecVar <> ")" else stInfo.vecVar <> ".clone()"
+                    in Just $ case stInfo.elemKind of
+                      STArrInt -> "crate::mk_int32_array(" <> vecExpr <> ")"
+                      STArrNumber -> "crate::mk_number_array(" <> vecExpr <> ")"
+                      STArrBool -> "crate::mk_array(" <> stInfo.vecVar <> ".iter().map(|&__b| crate::mk_bool(__b)).collect())"
+                      STArrAdt _ _ _ ->
+                        if canMove then "crate::mk_array(std::mem::take(&mut *" <> stInfo.vecVar <> ").into_iter().map(purust_core::Value::box_shared).collect())"
+                        else "crate::mk_array(" <> stInfo.vecVar <> ".iter().map(|__x| purust_core::Value::box_shared(__x.clone())).collect())"
+                      STArrBoxed -> "crate::mk_array(" <> vecExpr <> ")"
+              _, _ -> Nothing
+            directOptSTCode =
+              let arrStPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
+                  maybePrefix = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
+                  hasMaybe = Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap
+                  emitArrRef arrE arrAlive = case localVarName arrE of
+                    Just arrVar -> "&" <> arrVar
+                    Nothing ->
+                      let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound arrAlive false arrE
+                          ty = inferTypeExpr currentMod aritiesMap globalClassFields bound arrE
+                      in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any ty raw <> ")"
+                  wrapOptResult optExpr elemKind = case reuseContext.targetUnboxedRet of
+                    Just uk ->
+                      convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod (UnboxedMaybe (stArrElemType elemKind)) uk optExpr
+                    Nothing ->
+                      let valArm = stArrBoxElem elemKind "__v"
+                          mbBoxed = "{ match " <> optExpr <> " { std::option::Option::Some(__v) => purust_core::Value::box_shared(std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> valArm <> "))), std::option::Option::None => purust_core::Value::box_shared(std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing)) } }"
+                      in boxUnbox renames valueEnums globalClassFields currentMod appTy Any mbBoxed
+              in if not hasMaybe then Nothing
+                 else case extractPeekImplCall currentMod (NeutralExpr (UncurriedEffectApp fn args)) of
+                   Just pc ->
+                     let idxAlive = Set.union alive (freeVariables pc.arr)
+                         idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound idxAlive false pc.idx
+                         idxInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound pc.idx) idxRaw
+                     in case localVarName pc.arr >>= \nm -> Map.lookup nm reuseContext.intSTArrVars of
+                       Just stInfo | stInfo.elemKind == STArrBoxed && reuseContext.targetUnboxedRet == Just UnboxedMaybeRef ->
+                         Just ("usize::try_from(" <> idxInt <> ").ok().and_then(|__i| " <> stInfo.vecVar <> ".get(__i))")
+                       Just stInfo | STArrAdt _ _ inner <- stInfo.elemKind, reuseContext.targetUnboxedRet == Just (UnboxedMaybeAdtRef inner) ->
+                         Just ("usize::try_from(" <> idxInt <> ").ok().and_then(|__i| " <> stInfo.vecVar <> ".get(__i).map(|__r| __r.as_ref()))")
+                       Just stInfo ->
+                         Just (wrapOptResult (stArrGetOpt stInfo idxInt) stInfo.elemKind)
+                       Nothing ->
+                         Just (wrapOptResult (arrStPrefix <> "Data_Array_ST_peek_now(" <> idxInt <> ", " <> emitArrRef pc.arr alive <> ")") STArrBoxed)
+                   Nothing -> case extractPopImplCall currentMod (NeutralExpr (UncurriedEffectApp fn args)) of
+                     Just popc ->
+                       case localVarName popc.arr >>= \nm -> Map.lookup nm reuseContext.intSTArrVars of
+                         Just stInfo | not stInfo.readOnly ->
+                           Just (wrapOptResult (stInfo.vecVar <> ".pop()" <> (if stInfo.elemKind == STArrInt then ".map(|__x| __x as i64)" else "")) stInfo.elemKind)
+                         _ ->
+                           Just (wrapOptResult (arrStPrefix <> "Data_Array_ST_pop_now(" <> emitArrRef popc.arr alive <> ")") STArrBoxed)
+                     Nothing -> Nothing
+        in case intSTArrCode, directOptSTCode of
+          Just code, _ -> boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
+          Nothing, Just optCode -> optCode
+          Nothing, Nothing -> case directUncurriedEffectCall currentMod fn args of
+            Just nowFn ->
+              let argsFree = map freeVariables args
+                  lastIdx = Array.length args - 1
+                  argCodes = Array.mapWithIndex (\i arg ->
+                    if nowFn.borrowLast && i == lastIdx then
+                      case localVarName arg of
+                        Just arrVar -> "&" <> arrVar
+                        Nothing ->
+                          let argCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false arg
+                              argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
+                          in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any argTy argCode <> ")"
+                    else
+                      let subsequent = Array.drop (i + 1) argsFree
+                          aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                          argCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForArg false arg
+                          argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
+                          expectedArgTy = case nowFn.paramTypes of
+                            Just tys -> fromMaybe Any (Array.index tys i)
+                            Nothing -> Any
+                      in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
+                  ) args
+                  callCode = nowFn.target <> "(" <> String.joinWith ", " argCodes <> ")"
+              in boxUnbox renames valueEnums globalClassFields currentMod appTy Any callCode
+            Nothing -> genApp emitExpr true renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn args

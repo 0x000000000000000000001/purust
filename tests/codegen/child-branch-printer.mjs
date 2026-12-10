@@ -5,8 +5,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { predicateFunction } from '../../output/Purust.ChildBranchPrinter/index.js';
-import { Constant, If, IsTag } from '../../output/Purust.ChildBranches/index.js';
+import { predicateFunction } from '../../output/Purust.Analysis.ChildBranchPrinter/index.js';
+import { Constant, If, IsTag } from '../../output/Purust.Analysis.ChildBranches/index.js';
 import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { ADT, Int, Qualified } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 

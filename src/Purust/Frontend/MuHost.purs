@@ -1,3 +1,4 @@
+-- | PureScript interface to host-accelerated `mu` filesystem, cache, and DAG primitives.
 module Purust.Frontend.MuHost
   ( muHost
   , perfOps

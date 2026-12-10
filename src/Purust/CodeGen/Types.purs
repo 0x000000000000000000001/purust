@@ -17,11 +17,15 @@ module Purust.CodeGen.Types
   , STWorkerParam
   , STWorkerSpec
   , CountedOffset
+  , CountedAffineIdx(..)
   , CountedLoopBounds
   , DirectEffFnInfo
   , AltFailJoin
+  , HeadPeelListFn
+  , RangeListFn
   , ReuseContext
   , LoopContext
+  , ArrayPushTarget(..)
   , ArrayView
   , CyclicViewLoopSpec
   , InlineEffectLoop(..)
@@ -33,6 +37,14 @@ module Purust.CodeGen.Types
   , PureTailRecKind(..)
   , ScalarFieldInfo
   , FusedOptCall(..)
+  , InPlaceCompactSpec
+  , FusedInlineStrSpec
+  , UnboxedRecField
+  , UnboxedRecStateVar
+  , UnboxedRecStateFnSpec
+  , SpineProducerInfo
+  , SpineConsumerInfo
+  , SpineInitVec
   , CpsTree(..)
   , VirtualRecOp(..)
   , VirtualField(..)
@@ -51,10 +63,10 @@ module Purust.CodeGen.Types
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (Level)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
-import Purust.ChildCalls as ChildCalls
-import Purust.RecordLayouts (TypedRecordLayouts)
+import Purust.Analysis.ChildCalls as ChildCalls
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.DataLayout (ValueEnums)
-import Purust.BalancedLoop (BalancedSlabPair)
+import Purust.Opt.BalancedLoop (BalancedSlabPair)
 import Purust.ListIntrinsics as ListIntrinsics
 import Purust.MapIntrinsics (KeyOrd)
 import PureScript.Backend.Optimizer.CoreFn (ExprType, Ident, Qualified)
@@ -87,6 +99,7 @@ data LinearLoopMapKind
   | LinearTupleIntStrMapBorrowedInt
   | LinearRoDenseIntMap
   | LinearRoStrHashMap
+  | LinearPairIntHashMap
 
 derive instance eqLinearLoopMapKind :: Eq LinearLoopMapKind
 
@@ -107,6 +120,7 @@ type StackUnboxedAdt =
   { adtRepr :: String
   , ctors :: Array StackUnboxedCtor
   , hasIntPayload :: Boolean
+  , valIsRef :: Boolean
   }
 
 type StackAdtSpec =
@@ -133,6 +147,7 @@ type StackListInfo =
   , intValVar :: String
   , elEnumName :: String
   , hasSame :: Boolean
+  , lazyUnpopped :: Boolean
   , unboxedAdt :: Maybe StackUnboxedAdt
   }
 
@@ -171,6 +186,9 @@ data UnboxedRetKind
   | UnboxedMaybeRef
   | UnboxedMaybeAdtRef String
   | UnboxedRecord (Array (Tuple String ExprType))
+  | UnboxedClosedRecord String
+  | UnboxedScalarDelta (Array (Tuple String ExprType))
+  | UnboxedStrArray
 
 derive instance eqUnboxedRetKind :: Eq UnboxedRetKind
 
@@ -178,6 +196,7 @@ data STArrElemKind
   = STArrInt
   | STArrNumber
   | STArrBool
+  | STArrAdt String (Array String) String
   | STArrBoxed
 
 derive instance eqSTArrElemKind :: Eq STArrElemKind
@@ -192,7 +211,15 @@ derive instance eqSTWorkerRetKind :: Eq STWorkerRetKind
 
 type STWorkerParam = { paramIdx :: Int, elemKind :: STArrElemKind, readOnly :: Boolean }
 
-type STWorkerSpec = { workerName :: String, arity :: Int, captures :: Array String, borrowedRefCaps :: Set String, stParams :: Array STWorkerParam, retKind :: STWorkerRetKind }
+type STWorkerSpec =
+  { workerName :: String
+  , arity :: Int
+  , captures :: Array String
+  , borrowedRefCaps :: Set String
+  , stParams :: Array STWorkerParam
+  , borrowedAdtParam :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
+  , retKind :: STWorkerRetKind
+  }
 
 -- Generated builder metadata is separate from ordinary signatures, so a
 -- foreign function with a similar spelling can never become a cell helper.
@@ -201,14 +228,25 @@ type CountedOffset =
   , off :: Int
   }
 
+data CountedAffineIdx
+  = AffRowMajor { rowVar :: String, strideVar :: String, off :: Int }
+  | AffColMajor { strideVar :: String, colVar :: String, off :: Int }
+
+derive instance eqCountedAffineIdx :: Eq CountedAffineIdx
+derive instance ordCountedAffineIdx :: Ord CountedAffineIdx
+
 type CountedLoopBounds =
   { idxVar :: String
   , usizeVar :: String
   , invariantIntVars :: Set String
   , idxAliases :: Map String CountedOffset
+  , affineAliases :: Map String CountedAffineIdx
   , provenIntSlices :: Map String { sliceVar :: String, base :: Maybe String, minOff :: Int, maxOff :: Int }
   , provenNumSlices :: Map String { sliceVar :: String, base :: Maybe String, minOff :: Int, maxOff :: Int }
   , provenSTArrs :: Map String { sliceVar :: String, base :: Maybe String, elemKind :: STArrElemKind, readOnly :: Boolean, minOff :: Int, maxOff :: Int }
+  , provenSTAffine :: Map (Tuple String CountedAffineIdx) { sliceVar :: String, elemKind :: STArrElemKind, indexExpr :: String }
+  , provenInvIntReads :: Map (Tuple String (Tuple String Int)) String
+  , provenInvNumReads :: Map (Tuple String (Tuple String Int)) String
   }
 
 type DirectEffFnInfo =
@@ -217,6 +255,7 @@ type DirectEffFnInfo =
   , isST :: Boolean
   , inlineSpec :: Maybe { params :: Array String, body :: NeutralExpr }
   , tailRecSpec :: Maybe { params :: Array String, body :: NeutralExpr }
+  , intRefParam :: Maybe { paramIdx :: Int, isST :: Boolean }
   }
 
 type AltFailJoin =
@@ -226,6 +265,98 @@ type AltFailJoin =
   , loopLabel :: String
   , fbAlive :: Set String
   , okRetTy :: Maybe ExprType
+  }
+
+type HeadPeelListFn =
+  { listRepr :: String
+  , nilMod :: String
+  , nilCn :: String
+  , consCn :: String
+  , headVar :: String
+  , elemListVar :: String
+  , headOutExpr :: NeutralExpr
+  , headOutIsId :: Boolean
+  , predExpr :: NeutralExpr
+  , isDivisibility :: Boolean
+  }
+
+type RangeListFn =
+  { listRepr :: String
+  , nilMod :: String
+  , nilCn :: String
+  , consCn :: String
+  , loIdx :: Int
+  , hiIdx :: Int
+  }
+
+type InPlaceCompactSpec =
+  { arrVar :: String
+  , svParam :: String
+  , svIdx :: Int
+  , idxParam :: String
+  , idxIdx :: Int
+  , vecVar :: String
+  , rcVar :: String
+  , writeVar :: String
+  , exitExpr :: Maybe NeutralExpr
+  }
+
+type FusedInlineStrSpec =
+  { curParam :: String
+  , accParam :: String
+  , spillLabel :: String
+  , shadowParams :: Array String
+  }
+
+type UnboxedRecField =
+  { prop :: String
+  , varName :: String
+  , ty :: ExprType
+  }
+
+type UnboxedRecStateVar =
+  { structName :: String
+  , fields :: Array UnboxedRecField
+  , movableFields :: Set String
+  }
+
+type UnboxedRecStateFnSpec =
+  { urecName :: String
+  , arity :: Int
+  , stateParamIdx :: Int
+  , stateStructName :: String
+  , stateFields :: Array UnboxedRecField
+  , borrowedRefParamIdxs :: Set Int
+  }
+
+type SpineProducerInfo =
+  { fullName :: String
+  , adtMod :: String
+  , adtType :: String
+  , ctorName :: String
+  , recFieldIdx :: Int
+  , elemFieldIdx :: Int
+  , accIdx :: Int
+  , elemTy :: ExprType
+  , elemRepr :: String
+  }
+
+type SpineConsumerInfo =
+  { fullName :: String
+  , progIdx :: Int
+  , adtMod :: String
+  , adtType :: String
+  , ctorName :: String
+  , recFieldIdx :: Int
+  , elemFieldIdx :: Int
+  , elemRepr :: String
+  , slParamName :: String
+  }
+
+type SpineInitVec =
+  { slParamName :: String
+  , vecVar :: String
+  , elemRepr :: String
   }
 
 type ReuseContext =
@@ -253,6 +384,7 @@ type ReuseContext =
   , intSTArrVars :: Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
   , intArraySliceVars :: Map String String
   , int32SliceVars :: Set String
+  , sliceOnlyIntVars :: Set String
   , numArraySliceVars :: Map String String
   , boxedArraySliceVars :: Map String String
   , adtArraySliceVars :: Map String { sliceVar :: String, innerAdt :: String, isScalarAdt :: Boolean }
@@ -268,21 +400,37 @@ type ReuseContext =
   , borrowedRcAdtVars :: Set String
   , borrowedRefValVars :: Set String
   , directRecPtrVars :: Map String { structName :: String, fieldSet :: Set String, ptrVar :: String, isMut :: Boolean, stSlot :: Maybe { arrNm :: String, idxExpr :: NeutralExpr } }
-  , borrowedTupleVars :: Map String { kVar :: String, vVar :: String }
+  , borrowedTupleVars :: Map String { kVar :: String, vVar :: String, kIsStr :: Boolean }
   , borrowedFlagTupleVars :: Map String { flagVar :: String, sndVar :: String }
+  , unboxedStrIntTupleVars :: Map String { sVar :: String, iVar :: String }
   , borrowedStrVars :: Set String
   , stackStrVars :: Set String
+  , packedStr7Vars :: Map String String
   , knownRecordShapes :: Set String
   , typedRecordLayouts :: TypedRecordLayouts
   , strBorrowFns :: Map String (Set Int)
   , roStrMapFns :: Map String { paramIdx :: Int }
+  , roStrMapForeachStrFns :: Set String
+  , constCharArrays :: Map String (Array Char)
+  , snocVecParams :: Map String String
+  , inPlaceCompact :: Maybe InPlaceCompactSpec
+  , suffixCopySpec :: Maybe InPlaceCompactSpec
+  , snocStrParams :: Map String String
+  , stackStrAccParams :: Set String
+  , fusedInlineStr :: Maybe FusedInlineStrSpec
+  , worklistStrIntParams :: Map String { paramIdx :: Int, curVar :: String, nextVar :: String, snocFieldKey :: String }
+  , worklistNextVars :: Map String String
   , localStrBorrowLoops :: Map String (Set Int)
   , localAdtBorrowLoops :: Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
   , flatMapVars :: Map String FlatMapKind
+  , hoistedForeignObjVars :: Map String String
   , flatMapFoldLoops :: Map String { mapIdx :: Int, flatKind :: FlatMapKind }
   , linearLoopMaps :: Map String LinearLoopMapInfo
   , stackListParams :: Map String StackListInfo
   , localStackAdts :: Map String StackAdtSpec
+  , spineProducers :: Map String SpineProducerInfo
+  , spineConsumers :: Map String SpineConsumerInfo
+  , spineInitVec :: Maybe SpineInitVec
   , twoListQueues :: Map String TwoListQueueInfo
   , adtBorrowFns :: Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
   , localStateIdApps :: Set String
@@ -300,6 +448,9 @@ type ReuseContext =
   , localCapAsciiLoops :: Map String (Array String)
   , knownAsciiStrVars :: Map String String
   , unboxedVars :: Map String UnboxedRetKind
+  , unboxedRecStateVars :: Map String UnboxedRecStateVar
+  , unboxedRecStateFns :: Map String UnboxedRecStateFnSpec
+  , tcoRecValFns :: Map String { structName :: Maybe String, recIdx :: Int, arity :: Int, deltaFields :: Maybe (Array (Tuple String ExprType)) }
   , unboxedLocalRecs :: Map String UnboxedRetKind
   , targetUnboxedRet :: Maybe UnboxedRetKind
   , targetUnboxedEffScalar :: Maybe ExprType
@@ -307,14 +458,17 @@ type ReuseContext =
   , hoSpecFns :: Map String { hoParams :: Map Int { argTys :: Array ExprType, retTy :: ExprType }, isCountedIter :: Boolean }
   , hoParamVars :: Map String { argTys :: Array ExprType, retTy :: ExprType }
   , directEffFns :: Map String DirectEffFnInfo
-  , localDirectFns :: Map String { fnName :: String, captures :: Array String, paramTypes :: Array ExprType, retType :: ExprType, isEffect :: Boolean, isST :: Boolean }
+  , deferredDirectEffVars :: Map String { effName :: String, arity :: Int, isST :: Boolean }
+  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
   , stWorkerSpecs :: Map String STWorkerSpec
   , deadCellCandidates :: Map String String
   , knownValPayloadTys :: Map String ExprType
-  , targetArrayPush :: Maybe String
+  , targetArrayPush :: Maybe ArrayPushTarget
   , provenIntCtorVars :: Map (Tuple String Int) { varName :: String, isBorrowedRc :: Boolean }
   , loopAlwaysOkCtor :: Map String String
   , altFailJoin :: Maybe AltFailJoin
+  , headPeelListFns :: Map String HeadPeelListFn
+  , rangeListFns :: Map String RangeListFn
   }
 
 -- A self-recursive loop under tail-call compilation. `view` records a captured
@@ -342,6 +496,12 @@ type LoopContext =
 -- (when `boxed == false && not int32`), or `&[purust_core::Value]` (when `boxed == true`)
 -- for `source`. When `elemVar` is set inside a cyclic-index slice-chunked loop,
 -- reads of `source[idxVar]` read `*elVar` / `elVar` directly from the slice iterator.
+data ArrayPushTarget
+  = PushVec String
+  | YieldStr String
+
+derive instance Eq ArrayPushTarget
+
 type ArrayView =
   { source :: String
   , arg :: String
@@ -441,7 +601,7 @@ data CpsTree
 -- | records (`Record.Builder` chains, `Update`, `Record.Unsafe.Union` with
 -- | literal left) in `Let`. When the bound record variable is ONLY ever read
 -- | via `GetProp` in `body`, bind each computed/modified field directly and
--- | rewrite `x.k` to the local binding or `base.origK` — zero heap allocations.
+-- | rewrite `x.k` to the local binding or `base.origK` (zero heap allocations).
 data VirtualRecOp
   = VOpInsert String NeutralExpr
   | VOpDelete String

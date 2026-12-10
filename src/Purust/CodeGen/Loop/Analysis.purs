@@ -1,0 +1,14 @@
+-- | Loop borrowing, ownership, scalar-rec, closed-cell, and unboxed-return analysis facade.
+module Purust.CodeGen.Loop.Analysis
+  ( module OwnershipReExport
+  , module ScalarRecReExport
+  , module BorrowFnsReExport
+  , module ClosedCellReExport
+  , module UnboxedRetReExport
+  ) where
+
+import Purust.CodeGen.Loop.Ownership (borrowedReadVars, canDirectSlotMutate, canScalarizeLocalIntRef, computeDirectEffFns, consumedConstructorSource, extractFusedRegexMatchFirstLenBranch, isBorrowableLocal, onlyBorrowedRefPropUses, ownedFieldSources, reuseTestedNullaries, rewriteOwnedFields) as OwnershipReExport
+import Purust.CodeGen.Loop.ScalarRec (analyzeScalarTailRecRecord, betaApplyTopLetRec, extractLetRecAbs, tailRecPureCall) as ScalarRecReExport
+import Purust.CodeGen.Loop.BorrowFns (computeAdtBorrowFns, computeModuleStrBorrowFns, computeStrBorrowFns) as BorrowFnsReExport
+import Purust.CodeGen.Loop.ClosedCell (analyzeClosedLoopCellWithSelf, wrapClosedLoopCell, wrapClosedLoopCellWithSelf, wrapClosedLoopCellWithSelfParams) as ClosedCellReExport
+import Purust.CodeGen.Loop.UnboxedRet (computeUnboxedRetFns, convertUnboxedRet, detectUnboxedLetKind, emitUnboxedVarAs, matchUnboxedVarBorrowedAdt, matchUnboxedVarField, matchUnboxedVarTagTest) as UnboxedRetReExport

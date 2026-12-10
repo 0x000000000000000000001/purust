@@ -1,0 +1,184 @@
+-- | ReuseContext shadowing, lazy fallback dispatch, pure-nullary detection, and local variable substitution.
+module Purust.CodeGen.ReuseContextOps
+  ( shadowReuseVars
+  , firstLazy
+  , firstLazyOr
+  , isDeadPureNullary
+  , substLocalVar
+  ) where
+
+import Prelude
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import PureScript.Backend.Optimizer.CoreFn (Ident(..), Literal(..))
+import Data.Array as Array
+import Data.Array.NonEmpty as NonEmptyArray
+import Data.Tuple (Tuple(..))
+import Data.Set as Set
+import Data.Map as Map
+import Data.Maybe (Maybe(..), isJust)
+import Purust.CodeGen.Types (CountedAffineIdx(..), ReuseContext)
+import Purust.CodeGen.TypeRepr (stripCodegenWrappers, freeVariables, localIdentOf, sanitizeIdent)
+
+-- | Evaluate lazy `Maybe` producers in order, returning the first `Just` without
+-- | computing subsequent candidates (essential in strict PureScript).
+firstLazy :: forall a. Array (Unit -> Maybe a) -> Maybe a
+firstLazy fns = go 0
+  where
+  len = Array.length fns
+  go i
+    | i >= len = Nothing
+    | otherwise = case Array.index fns i of
+        Just f -> case f unit of
+          Just x -> Just x
+          Nothing -> go (i + 1)
+        Nothing -> Nothing
+
+-- | Like `firstLazy`, invoking the fallback thunk only when all candidates return `Nothing`.
+firstLazyOr :: forall a. Array (Unit -> Maybe a) -> (Unit -> a) -> a
+firstLazyOr fns fallback = case firstLazy fns of
+  Just x -> x
+  Nothing -> fallback unit
+
+shadowReuseVars :: Array String -> ReuseContext -> ReuseContext
+shadowReuseVars names ctx =
+  Array.foldl (\r p ->
+    if p == "_" then r
+    else
+      let s = sanitizeIdent p
+      in if Set.member s r.borrowedStrVars
+          || Set.member s r.stackStrVars
+          || Map.member s r.packedStr7Vars
+          || Map.member s r.knownAsciiStrVars
+          || Set.member s r.borrowedAdtVars
+          || Set.member s r.borrowedRcAdtVars
+          || Set.member s r.borrowedRefValVars
+          || Map.member s r.directRecPtrVars
+          || Map.member s r.borrowedTupleVars
+          || Map.member s r.borrowedFlagTupleVars
+          || Map.member s r.unboxedStrIntTupleVars
+          || Map.member s r.worklistStrIntParams
+          || Map.member s r.worklistNextVars
+          || Map.member s r.flatMapVars
+          || Map.member s r.hoistedForeignObjVars
+          || Map.member s r.linearLoopMaps
+          || Map.member s r.stackListParams
+          || Map.member s r.twoListQueues
+          || Map.member s r.unboxedVars
+          || Map.member s r.unboxedRecStateVars
+          || Map.member s r.intRefVars
+          || Map.member s r.intSTArrVars
+          || Map.member s r.intArraySliceVars
+          || Set.member s r.int32SliceVars
+          || Set.member s r.sliceOnlyIntVars
+          || Map.member s r.numArraySliceVars
+          || Map.member s r.boxedArraySliceVars
+          || Map.member s r.adtArraySliceVars
+          || isJust r.countedLoopBounds
+          || Map.member s r.downcastAdtVars
+          || Map.member s r.downcastMaybeAdtVars
+          || not (Map.isEmpty r.hoistedCtorFields)
+          || Map.member s r.scalarizedRecExitVars
+          || Map.member s r.hoParamVars
+          || Map.member s r.knownValPayloadTys
+          || Map.member s r.deferredDirectEffVars
+          || Map.member s r.localDirectFns
+          || Array.any (\lf -> Array.elem s lf.captures) (Array.fromFoldable (Map.values r.localDirectFns))
+          || Map.member s r.stWorkerSpecs
+          || Array.any (\sw -> Array.elem s sw.captures) (Array.fromFoldable (Map.values r.stWorkerSpecs))
+          || not (Map.isEmpty r.provenIntCtorVars)
+          || Map.member s r.loopAlwaysOkCtor
+          || isJust r.inPlaceCompact
+          || isJust r.suffixCopySpec
+          || isJust r.fusedInlineStr then
+          r
+            { borrowedStrVars = Set.delete s r.borrowedStrVars
+            , stackStrVars = Set.delete s r.stackStrVars
+            , packedStr7Vars = Map.delete s r.packedStr7Vars
+            , knownAsciiStrVars = Map.delete s r.knownAsciiStrVars
+            , borrowedAdtVars = Set.delete s r.borrowedAdtVars
+            , borrowedRcAdtVars = Set.delete s r.borrowedRcAdtVars
+            , borrowedRefValVars = Set.delete s r.borrowedRefValVars
+            , directRecPtrVars = Map.delete s r.directRecPtrVars
+            , borrowedTupleVars = Map.delete s r.borrowedTupleVars
+            , borrowedFlagTupleVars = Map.delete s r.borrowedFlagTupleVars
+            , unboxedStrIntTupleVars = Map.delete s r.unboxedStrIntTupleVars
+            , worklistStrIntParams = Map.delete s r.worklistStrIntParams
+            , worklistNextVars = Map.delete s r.worklistNextVars
+            , flatMapVars = Map.delete s r.flatMapVars
+            , hoistedForeignObjVars = Map.delete s r.hoistedForeignObjVars
+            , linearLoopMaps = Map.delete s r.linearLoopMaps
+            , stackListParams = Map.delete s r.stackListParams
+            , twoListQueues = Map.delete s r.twoListQueues
+            , unboxedVars = Map.delete s r.unboxedVars
+            , unboxedRecStateVars = Map.delete s r.unboxedRecStateVars
+            , intRefVars = Map.delete s r.intRefVars
+            , intSTArrVars = Map.delete s r.intSTArrVars
+            , intArraySliceVars = Map.delete s r.intArraySliceVars
+            , int32SliceVars = Set.delete s r.int32SliceVars
+            , sliceOnlyIntVars = Set.delete s r.sliceOnlyIntVars
+            , numArraySliceVars = Map.delete s r.numArraySliceVars
+            , boxedArraySliceVars = Map.delete s r.boxedArraySliceVars
+            , adtArraySliceVars = Map.delete s r.adtArraySliceVars
+            , countedLoopBounds = r.countedLoopBounds >>= \clb ->
+                if s == clb.idxVar then Nothing
+                else
+                  let affClean = Map.filter (\aff -> case aff of
+                        AffRowMajor x -> x.rowVar /= s && x.strideVar /= s
+                        AffColMajor x -> x.strideVar /= s && x.colVar /= s
+                      ) (Map.delete s clb.affineAliases)
+                  in Just (clb { invariantIntVars = Set.delete s clb.invariantIntVars, idxAliases = Map.filter (\co -> co.base /= Just s) (Map.delete s clb.idxAliases), affineAliases = affClean })
+            , downcastAdtVars = Map.delete s r.downcastAdtVars
+            , downcastMaybeAdtVars = Map.delete s r.downcastMaybeAdtVars
+            , hoistedCtorFields = Map.filter (\hf -> hf.baseVar /= s) r.hoistedCtorFields
+            , scalarizedRecExitVars = Map.delete s r.scalarizedRecExitVars
+            , hoParamVars = Map.delete s r.hoParamVars
+            , knownValPayloadTys = Map.delete s r.knownValPayloadTys
+            , deferredDirectEffVars = Map.delete s r.deferredDirectEffVars
+            , localDirectFns = Map.filter (\lf -> not (Array.elem s lf.captures)) (Map.delete s r.localDirectFns)
+            , stWorkerSpecs = Map.filter (\sw -> not (Array.elem s sw.captures)) (Map.delete s r.stWorkerSpecs)
+            , inPlaceCompact = r.inPlaceCompact >>= \ip -> if s == ip.arrVar || s == ip.svParam || s == ip.idxParam then Nothing else Just ip
+            , suffixCopySpec = r.suffixCopySpec >>= \ip -> if s == ip.arrVar || s == ip.svParam || s == ip.idxParam then Nothing else Just ip
+            , fusedInlineStr = r.fusedInlineStr >>= \fis -> if s == fis.curParam || s == fis.accParam then Nothing else Just fis
+            , provenIntCtorVars = Map.filter (\pi -> pi.varName /= s) r.provenIntCtorVars
+            , loopAlwaysOkCtor = Map.delete s r.loopAlwaysOkCtor
+            }
+        else r
+  ) ctx names
+
+isDeadPureNullary :: NeutralExpr -> Boolean
+isDeadPureNullary e = case stripCodegenWrappers e of
+  NeutralExpr (CtorSaturated _ _ _ _ fs) -> Array.null fs
+  NeutralExpr (Lit (LitInt _)) -> true
+  NeutralExpr (Lit (LitNumber _)) -> true
+  NeutralExpr (Lit (LitBoolean _)) -> true
+  NeutralExpr (Lit (LitChar _)) -> true
+  NeutralExpr (Lit (LitString _)) -> true
+  _ -> false
+
+substLocalVar :: String -> NeutralExpr -> NeutralExpr -> NeutralExpr
+substLocalVar target repl = go
+  where
+  go e@(NeutralExpr syn) =
+    if not (Set.member target (freeVariables e)) then e
+    else case syn of
+      Local mbId lvl | localIdentOf mbId lvl == target -> repl
+      Let mbId lvl v b ->
+        let nm = localIdentOf mbId lvl
+        in NeutralExpr (Let mbId lvl (go v) (if nm == target then b else go b))
+      EffectBind mbId lvl v b ->
+        let nm = localIdentOf mbId lvl
+        in NeutralExpr (EffectBind mbId lvl (go v) (if nm == target then b else go b))
+      Abs ps b ->
+        if Array.any (\(Tuple m l) -> localIdentOf m l == target) (NonEmptyArray.toArray ps) then e
+        else NeutralExpr (Abs ps (go b))
+      UncurriedAbs ps b ->
+        if Array.any (\(Tuple m l) -> localIdentOf m l == target) ps then e
+        else NeutralExpr (UncurriedAbs ps (go b))
+      UncurriedEffectAbs ps b ->
+        if Array.any (\(Tuple m l) -> localIdentOf m l == target) ps then e
+        else NeutralExpr (UncurriedEffectAbs ps (go b))
+      LetRec l bs b ->
+        if Array.any (\(Tuple (Ident n) _) -> sanitizeIdent n == target) (NonEmptyArray.toArray bs) then e
+        else NeutralExpr (LetRec l (map (\(Tuple n v) -> Tuple n (go v)) bs) (go b))
+      _ -> NeutralExpr (map go syn)

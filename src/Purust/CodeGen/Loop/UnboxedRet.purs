@@ -1,0 +1,535 @@
+-- | Unboxed Maybe/Either/Tuple/Record return function analysis and unboxed-variable access matchers.
+module Purust.CodeGen.Loop.UnboxedRet
+  ( convertUnboxedRet
+  , computeUnboxedRetFns
+  , detectUnboxedLetKind
+  , matchUnboxedVarTagTest
+  , emitUnboxedVarAs
+  , matchUnboxedVarBorrowedAdt
+  , matchUnboxedVarField
+  ) where
+
+import Prelude
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
+import Purust.DataLayout (ValueEnums)
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
+import Data.String as String
+import Data.Array as Array
+import Data.Array.NonEmpty as NonEmptyArray
+import Data.Traversable (traverse)
+import Data.Newtype (unwrap)
+import Data.Tuple (Tuple(..))
+import Data.Set (Set)
+import Data.Set as Set
+import Data.Map (Map)
+import Data.Map as Map
+import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), FusedOptCall(..), ReuseContext, UnboxedRetKind(..))
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, classifyExprTypeUnboxed, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, leadingAbsArity, localVarName, normalizeUnboxedFieldTy, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, inferTypeExpr, isStateIdAppExpr, unboxRet)
+import Purust.CodeGen.Ir.Analysis (copyScalarType, matchFusedOptCall, matchUnboxedVarAccess, unboxedAccessFieldTy)
+import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift, tryCurriedEffectWorker)
+import Purust.Opt.LoopVecOpt (extractArrayElemTy, isSnocStrRetBody)
+import Purust.CodeGen.Loop.ScalarRec (betaApplyTopLetRec)
+
+convertUnboxedRet :: TypedRecordLayouts -> Map String String -> ValueEnums -> Map String (Array (Tuple String ExprType)) -> String -> UnboxedRetKind -> UnboxedRetKind -> String -> String
+convertUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod srcUk dstUk code =
+  if unboxedRetRustType valueEnums currentMod srcUk == unboxedRetRustType valueEnums currentMod dstUk then code
+  else
+    let conv dst src v = boxUnbox renames valueEnums globalClassFields currentMod dst src v
+    in case srcUk, dstUk of
+      UnboxedTuple s0 s1, UnboxedTuple d0 d1 ->
+        "{ let (__uc_0, __uc_1) = " <> code <> "; (" <> conv d0 s0 "__uc_0" <> ", " <> conv d1 s1 "__uc_1" <> ") }"
+      UnboxedEither sl sr, UnboxedEither dl dr ->
+        "{ match " <> code <> " { std::result::Result::Ok(__uc_r) => std::result::Result::Ok(" <> conv dr sr "__uc_r" <> "), std::result::Result::Err(__uc_l) => std::result::Result::Err(" <> conv dl sl "__uc_l" <> ") } }"
+      UnboxedEitherTuple sl s0 s1, UnboxedEitherTuple dl d0 d1 ->
+        "{ match " <> code <> " { std::result::Result::Ok((__uc_0, __uc_1)) => std::result::Result::Ok((" <> conv d0 s0 "__uc_0" <> ", " <> conv d1 s1 "__uc_1" <> ")), std::result::Result::Err(__uc_l) => std::result::Result::Err(" <> conv dl sl "__uc_l" <> ") } }"
+      UnboxedMaybe s, UnboxedMaybe d ->
+        "{ match " <> code <> " { std::option::Option::Some(__uc_v) => std::option::Option::Some(" <> conv d s "__uc_v" <> "), std::option::Option::None => std::option::Option::None } }"
+      UnboxedMaybeRef, UnboxedMaybe d ->
+        "{ match " <> code <> " { std::option::Option::Some(__uc_v) => std::option::Option::Some(" <> conv d Any "(*__uc_v).clone()" <> "), std::option::Option::None => std::option::Option::None } }"
+      UnboxedMaybeAdtRef _, UnboxedMaybe d ->
+        "{ match " <> code <> " { std::option::Option::Some(__uc_v) => std::option::Option::Some(" <> conv d Any "purust_core::Value::box_shared(std::rc::Rc::new((*__uc_v).clone()))" <> "), std::option::Option::None => std::option::Option::None } }"
+      UnboxedRecord sfs, UnboxedRecord dfs
+        | Array.length sfs == Array.length dfs
+        , Array.all (\(Tuple (Tuple sk _) (Tuple dk _)) -> sk == dk) (Array.zip sfs dfs) ->
+            let binds = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__uc_" <> show i) sfs)
+                pat = if Array.length sfs == 1 then "(" <> binds <> ",)" else "(" <> binds <> ")"
+                convs = Array.mapWithIndex (\i (Tuple (Tuple _ st) (Tuple _ dt)) -> conv dt st ("__uc_" <> show i)) (Array.zip sfs dfs)
+            in "{ let " <> pat <> " = " <> code <> "; (" <> String.joinWith ", " convs <> (if Array.length convs == 1 then ",)" else ")") <> " }"
+      _, _ -> unboxRet renames valueEnums globalClassFields currentMod dstUk (boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod srcUk code)
+
+computeUnboxedRetFns
+  :: Map String String
+  -> ValueEnums
+  -> String
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+  -> Set String
+  -> Set String
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map String UnboxedRetKind
+computeUnboxedRetFns renames valueEnums modNameStr aritiesMap globalClassFields adtBorrowFns privateWorkers functionIterators groups =
+  if modNameStr == "Data_Tuple" || modNameStr == "Data_Either" then Map.empty
+  else
+    let
+      calledFns = Array.foldl (\acc g -> Array.foldl (\s (Tuple _ e) -> Set.union s (collectDirectCalls e)) acc g.bindings) Set.empty groups
+      collectDirectCalls e@(NeutralExpr syn) = case syn of
+        App fn args ->
+          let s0 = case directCallName modNameStr fn of
+                Just nm -> Set.singleton nm
+                Nothing -> Set.empty
+          in Set.union s0 (Array.foldl (\a x -> Set.union a (collectDirectCalls x)) (collectDirectCalls fn) (NonEmptyArray.toArray args))
+        UncurriedApp fn args ->
+          let s0 = case directCallName modNameStr fn of
+                Just nm -> Set.singleton nm
+                Nothing -> Set.empty
+          in Set.union s0 (Array.foldl (\a x -> Set.union a (collectDirectCalls x)) (collectDirectCalls fn) args)
+        _ -> Array.foldl (\a x -> Set.union a (collectDirectCalls x)) Set.empty (exprChildren e)
+
+      isCtorDefExpr e = case stripCodegenWrappers e of
+        NeutralExpr (CtorDef _ _ _ _) -> true
+        _ -> false
+
+      analyzeGroup g = Array.mapMaybe (\(Tuple (Ident rawName) expr) ->
+        let rawIdentName = sanitizeIdent rawName
+            identName = modNameStr <> "_" <> rawIdentName
+            inferredType = fromMaybe Any (Map.lookup identName aritiesMap)
+            argTypes = extractAllArgTypes inferredType
+            arity = Array.length argTypes
+            retType = extractFinalRetType inferredType
+            innerExpr = case expr of
+              NeutralExpr (Typed _ i) -> i
+              _ -> expr
+            isSelfRec = g.recursive && Array.length g.bindings == 1
+            extracted = case extractAbsParams arity innerExpr of
+              Just res -> Just res
+              Nothing | isSelfRec ->
+                tryBranchEtaLift modNameStr identName rawIdentName aritiesMap globalClassFields argTypes innerExpr
+              Nothing -> Nothing
+            paramsArr = case extracted of
+              Just (Tuple p _) -> p
+              Nothing -> Array.mapWithIndex (\i _ -> "a" <> show i) argTypes
+            deduped = dedupArgs paramsArr
+            prefixArity = leadingAbsArity expr
+            supportedShape = case extracted of
+              Just (Tuple _ body) ->
+                let bound = Map.fromFoldable (Array.zip deduped argTypes)
+                in not (isSelfRec && isJust (tryCurriedEffectWorker modNameStr identName rawIdentName aritiesMap globalClassFields bound deduped argTypes retType body))
+              Nothing ->
+                if isSelfRec then false
+                else if prefixArity > 0 && prefixArity < arity then
+                  case extractAbsParams prefixArity expr of
+                    Just (Tuple prefixParams body) ->
+                      let prefixBound = Map.fromFoldable (Array.filter (\(Tuple nm _) -> nm /= "_") (Array.zip prefixParams (Array.take prefixArity argTypes)))
+                          remTypes = Array.drop prefixArity argTypes
+                          argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) remTypes
+                      in isJust (betaApplyTopLetRec modNameStr aritiesMap globalClassFields prefixBound retType argNames remTypes body)
+                    Nothing -> false
+                else
+                  let argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) argTypes
+                  in isJust (betaApplyTopLetRec modNameStr aritiesMap globalClassFields Map.empty retType argNames argTypes expr)
+        in if rawIdentName /= "main"
+              && arity >= 1
+              && not (isCtorDefExpr expr)
+              && not (Set.member identName privateWorkers)
+              && not (Set.member identName functionIterators)
+              && not (Map.member identName adtBorrowFns)
+              && Array.all (_ /= "_") deduped
+              && supportedShape
+              && (g.recursive || Set.member identName calledFns)
+           then
+             let mbDirect = classifyExprTypeUnboxed valueEnums modNameStr aritiesMap globalClassFields retType
+                 mbRecRet = case mbDirect, extracted, unwrapType retType of
+                   Nothing, Just (Tuple _ body), Record (Row ps Nothing)
+                     | Array.length ps >= 1 && Array.length ps <= 4 ->
+                         let sortedPs = Array.sortWith (\(Tuple k _) -> k) ps
+                             keys = map (\(Tuple k _) -> k) sortedPs
+                             keySet = Set.fromFoldable keys
+                             norm = normalizeUnboxedFieldTy valueEnums modNameStr globalClassFields
+                             allTailLitRec localFns e = case stripCodegenWrappers e of
+                               NeutralExpr (Lit (LitRecord rps)) ->
+                                 if Array.length rps == Array.length keys && Set.fromFoldable (map (\(Prop k _) -> k) rps) == keySet
+                                   then { ok: true, sawLit: true }
+                                   else { ok: false, sawLit: false }
+                               NeutralExpr (Branch bs def) ->
+                                 let rs = map (\(Pair _ b) -> allTailLitRec localFns b) (NonEmptyArray.toArray bs)
+                                     rd = allTailLitRec localFns def
+                                     allR = Array.snoc rs rd
+                                 in { ok: Array.all _.ok allR, sawLit: Array.any _.sawLit allR }
+                               NeutralExpr (Let _ _ _ b) -> allTailLitRec localFns b
+                               NeutralExpr (LetRec _ lbs lbody) ->
+                                 let lbArr = NonEmptyArray.toArray lbs
+                                     newLocalFns = Array.foldl (\s (Tuple (Ident nm) _) -> Set.insert (sanitizeIdent nm) s) localFns lbArr
+                                     peelAbs e' = case stripCodegenWrappers e' of
+                                       NeutralExpr (Abs _ b') -> peelAbs b'
+                                       NeutralExpr (UncurriedAbs _ b') -> b'
+                                       _ -> e'
+                                     checkBind (Tuple _ bExpr) = allTailLitRec newLocalFns (peelAbs bExpr)
+                                     rbs = map checkBind lbArr
+                                     rb = allTailLitRec newLocalFns lbody
+                                     allR = Array.snoc rbs rb
+                                 in { ok: Array.all _.ok allR, sawLit: Array.any _.sawLit allR }
+                               NeutralExpr (App f as)
+                                 | directCallName modNameStr f == Just identName && NonEmptyArray.length as == arity ->
+                                     { ok: true, sawLit: false }
+                                 | Just ln <- localVarName f
+                                 , Set.member ln localFns ->
+                                     { ok: true, sawLit: false }
+                               NeutralExpr (Fail _) -> { ok: true, sawLit: false }
+                               _ -> { ok: false, sawLit: false }
+                             res = allTailLitRec Set.empty body
+                         in if Set.size keySet == Array.length keys
+                               && recordStructName renames keys /= "Record_a"
+                               && res.ok && res.sawLit
+                            then Just (UnboxedRecord (map (\(Tuple k t) -> Tuple k (norm t)) sortedPs))
+                            else Nothing
+                   Nothing, Just (Tuple _ body), _
+                     | extractArrayElemTy retType == Just String
+                     , isSnocStrRetBody valueEnums modNameStr body ->
+                         Just UnboxedStrArray
+                   _, _, _ -> mbDirect
+             in map (\uk -> Tuple identName uk) mbRecRet
+           else Nothing
+      ) g.bindings
+    in Map.fromFoldable (Array.concatMap analyzeGroup groups)
+
+detectUnboxedLetKind
+  :: ValueEnums
+  -> String
+  -> ReuseContext
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Map String ExprType
+  -> NeutralExpr
+  -> Maybe UnboxedRetKind
+detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFields bound expr =
+  let
+    norm = normalizeUnboxedFieldTy valueEnums currentMod globalClassFields
+    mergeTy a b =
+      if codegenExprTypeWithValueEnums valueEnums currentMod true a == codegenExprTypeWithValueEnums valueEnums currentMod true b
+        then a
+        else Any
+    stateTraverseKind fn args =
+      if not (Map.member "Data_Tuple_Tuple" aritiesMap) then Nothing
+      else case stripCodegenWrappers fn, args of
+        NeutralExpr (Accessor dictBase (GetProp "traverse")), [ appDict, _, _, stArg ]
+          | Just dictName <- directCallName currentMod dictBase
+          , isStateIdAppExpr currentMod reuseContext appDict ->
+              let stTy = norm (inferTypeExpr currentMod aritiesMap globalClassFields bound stArg)
+              in case Map.lookup dictName reuseContext.localTraversables of
+                Just trav -> Just (UnboxedTuple (norm trav.xTy) stTy)
+                Nothing -> if dictName == "Data_Traversable_traversableArray" then Just (UnboxedTuple Any stTy) else Nothing
+        NeutralExpr (App innerFn innerArgs), [ stArg ]
+          | NeutralExpr (Accessor dictBase (GetProp "traverse")) <- stripCodegenWrappers innerFn
+          , Just dictName <- directCallName currentMod dictBase
+          , [ appDict, _, _ ] <- NonEmptyArray.toArray innerArgs
+          , isStateIdAppExpr currentMod reuseContext appDict ->
+              let stTy = norm (inferTypeExpr currentMod aritiesMap globalClassFields bound stArg)
+              in case Map.lookup dictName reuseContext.localTraversables of
+                Just trav -> Just (UnboxedTuple (norm trav.xTy) stTy)
+                Nothing -> if dictName == "Data_Traversable_traversableArray" then Just (UnboxedTuple Any stTy) else Nothing
+        _, _ -> Nothing
+    callKind fn args = case directCallName currentMod fn >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedRetFns) of
+      Just (Tuple fnNm uk) ->
+        case Map.lookup fnNm aritiesMap of
+          Just fnTy | Array.length args == Array.length (extractAllArgTypes fnTy) -> Just uk
+          _ -> Nothing
+      Nothing -> case localVarName fn >>= \nm -> Map.lookup nm reuseContext.unboxedLocalRecs of
+        Just uk -> Just uk
+        Nothing -> case localVarName fn >>= \nm -> Map.lookup nm reuseContext.localDirectFns of
+          Just lf | not lf.isEffect && Array.length args == Array.length lf.paramTypes -> lf.unboxedRet
+          _ -> case stateTraverseKind fn args of
+            Just uk -> Just uk
+            Nothing -> case arrayIntrinsicCall currentMod false fn args of
+              Just (TraverseArray { kind: ArrayMonadMaybe }) | Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap ->
+                Just (UnboxedMaybe Any)
+              Just (TraverseArray { kind: ArrayMonadEither }) | Map.member "Data_Either_Right" aritiesMap && Map.member "Data_Either_Left" aritiesMap ->
+                Just (UnboxedEither Any Any)
+              _ -> Nothing
+    ctorKind curBound curUnboxed e = case stripCodegenWrappers e of
+      NeutralExpr (CtorSaturated (Qualified mbMod _) _ _ (Ident cn) fields) ->
+        let m = case mbMod of
+              Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+              Nothing -> currentMod
+            c = sanitizeIdent cn
+            tyOf ex =
+              case matchUnboxedVarAccess currentMod curUnboxed ex >>= unboxedAccessFieldTy of
+                Just uTy | unwrapType uTy /= Any -> norm uTy
+                _ -> norm (inferTypeExpr currentMod aritiesMap globalClassFields curBound ex)
+        in if m == "Data_Tuple" && c == "Tuple" && Array.length fields == 2 then
+             case fields of
+               [ Tuple _ f0, Tuple _ f1 ] -> Just { uk: UnboxedTuple (tyOf f0) (tyOf f1), isLeftOnly: false }
+               _ -> Nothing
+           else if m == "Data_Either" && c == "Left" && Array.length fields == 1 then
+             case fields of
+               [ Tuple _ f0 ] -> Just { uk: UnboxedEither (tyOf f0) Any, isLeftOnly: true }
+               _ -> Nothing
+           else if m == "Data_Either" && c == "Right" && Array.length fields == 1 then
+             case Array.index fields 0 of
+               Just (Tuple _ rExpr) -> case stripCodegenWrappers rExpr of
+                 NeutralExpr (CtorSaturated (Qualified rMbMod _) _ _ (Ident rCn) rFields)
+                   | (rMbMod == Just (ModuleName "Data.Tuple") || (isNothing rMbMod && currentMod == "Data_Tuple"))
+                   , sanitizeIdent rCn == "Tuple"
+                   , [ Tuple _ t0e, Tuple _ t1e ] <- rFields ->
+                       Just { uk: UnboxedEitherTuple Any (tyOf t0e) (tyOf t1e), isLeftOnly: false }
+                 _ -> Just { uk: UnboxedEither Any (tyOf rExpr), isLeftOnly: false }
+               Nothing -> Nothing
+           else Nothing
+      _ -> Nothing
+
+    mergeK a b = case a.isLeftOnly, b.isLeftOnly, a.uk, b.uk of
+      true, true, UnboxedEither l1 _, UnboxedEither l2 _ ->
+        Just { uk: UnboxedEither (mergeTy l1 l2) Any, isLeftOnly: true }
+      true, false, UnboxedEither l1 _, UnboxedEither l2 r2 ->
+        Just { uk: UnboxedEither (mergeTy l1 l2) r2, isLeftOnly: false }
+      true, false, UnboxedEither l1 _, UnboxedEitherTuple l2 t0 t1 ->
+        Just { uk: UnboxedEitherTuple (mergeTy l1 l2) t0 t1, isLeftOnly: false }
+      false, true, UnboxedEither l1 r1, UnboxedEither l2 _ ->
+        Just { uk: UnboxedEither (mergeTy l1 l2) r1, isLeftOnly: false }
+      false, true, UnboxedEitherTuple l1 t0 t1, UnboxedEither l2 _ ->
+        Just { uk: UnboxedEitherTuple (mergeTy l1 l2) t0 t1, isLeftOnly: false }
+      false, false, UnboxedTuple a0 a1, UnboxedTuple b0 b1 ->
+        Just { uk: UnboxedTuple (mergeTy a0 b0) (mergeTy a1 b1), isLeftOnly: false }
+      false, false, UnboxedEither l1 r1, UnboxedEither l2 r2 ->
+        Just { uk: UnboxedEither (mergeTy l1 l2) (mergeTy r1 r2), isLeftOnly: false }
+      false, false, UnboxedEitherTuple l1 a0 a1, UnboxedEitherTuple l2 b0 b1 ->
+        Just { uk: UnboxedEitherTuple (mergeTy l1 l2) (mergeTy a0 b0) (mergeTy a1 b1), isLeftOnly: false }
+      _, _, _, _ -> Nothing
+    inferTree depth curBound curUnboxed e
+      | depth <= 0 = Nothing
+      | otherwise = case stripCodegenWrappers e of
+          NeutralExpr (App fn args) -> map (\uk -> { uk, isLeftOnly: false }) (callKind fn (NonEmptyArray.toArray args))
+          NeutralExpr (UncurriedApp fn args) -> map (\uk -> { uk, isLeftOnly: false }) (callKind fn args)
+          NeutralExpr (Local _ _) -> localVarName e >>= \nm -> Map.lookup nm curUnboxed <#> \uk -> { uk, isLeftOnly: false }
+          NeutralExpr (CtorSaturated _ _ _ _ _) -> ctorKind curBound curUnboxed e
+          NeutralExpr (Branch pairs def) -> do
+            let arms = Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray pairs)) def
+                nonDiv = Array.filter (\a -> not (alwaysDiverges a)) arms
+            ks <- traverse (inferTree (depth - 1) curBound curUnboxed) nonDiv
+            case Array.uncons ks of
+              Nothing -> Nothing
+              Just { head: h, tail: t } -> Array.foldl (\acc x -> acc >>= \a -> mergeK a x) (Just h) t
+          NeutralExpr (Let mbId lvl v b) ->
+            let nm = case mbId of
+                  Just (Ident s) -> sanitizeIdent s
+                  Nothing -> "lvl_" <> show (unwrap lvl)
+                vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+                vUk = case stripCodegenWrappers v of
+                  NeutralExpr (App fn args) -> callKind fn (NonEmptyArray.toArray args)
+                  NeutralExpr (UncurriedApp fn args) -> callKind fn args
+                  _ -> Nothing
+                curUnboxed' = case vUk of
+                  Just uk -> Map.insert nm uk curUnboxed
+                  Nothing -> Map.delete nm curUnboxed
+            in inferTree (depth - 1) (Map.insert nm vTy curBound) curUnboxed' b
+          _ -> Nothing
+  in case matchFusedOptCall currentMod expr of
+    Just optCall | Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap ->
+      case optCall of
+        OptFromString _ -> Just (UnboxedMaybe Number)
+        OptIntFromString _ _ -> Just (UnboxedMaybe Int)
+        OptStrIndexOf _ _ -> Just (UnboxedMaybe Int)
+        OptCharToEnum _ -> Just (UnboxedMaybe Char)
+        OptCharAt _ _ -> Just (UnboxedMaybe Char)
+        OptArrayIndex arrExpr _ -> case localVarName arrExpr of
+          Just nm | Map.member nm reuseContext.intArraySliceVars -> Just (UnboxedMaybe Int)
+          Just nm | Map.member nm reuseContext.numArraySliceVars -> Just (UnboxedMaybe Number)
+          Just nm | Just ai <- Map.lookup nm reuseContext.adtArraySliceVars -> Just (UnboxedMaybeAdtRef ai.innerAdt)
+          Just nm | Map.member nm reuseContext.boxedArraySliceVars -> Just UnboxedMaybeRef
+          _ -> Just (UnboxedMaybe Any)
+        OptForeignObjectLookup _ _ -> Just (UnboxedMaybe Any)
+    _ -> case stripCodegenWrappers expr of
+      NeutralExpr (App fn args) -> callKind fn (NonEmptyArray.toArray args)
+      NeutralExpr (UncurriedApp fn args) -> callKind fn args
+      NeutralExpr (Branch _ _) -> inferTree 8 bound reuseContext.unboxedVars expr >>= \r -> if r.isLeftOnly then classifyExprTypeUnboxed valueEnums currentMod aritiesMap globalClassFields (inferTypeExpr currentMod aritiesMap globalClassFields bound expr) else Just r.uk
+      NeutralExpr (Let _ _ _ _) -> inferTree 8 bound reuseContext.unboxedVars expr >>= \r -> if r.isLeftOnly then classifyExprTypeUnboxed valueEnums currentMod aritiesMap globalClassFields (inferTypeExpr currentMod aritiesMap globalClassFields bound expr) else Just r.uk
+      _ -> Nothing
+
+matchUnboxedVarTagTest :: Map String UnboxedRetKind -> String -> String -> NeutralExpr -> Maybe String
+matchUnboxedVarTagTest unboxedVars ctorModule ctorName target =
+  case localVarName target >>= \nm -> map (Tuple nm) (Map.lookup nm unboxedVars) of
+    Just (Tuple _ (UnboxedTuple _ _))
+      | ctorModule == "Data_Tuple" && ctorName == "Tuple" -> Just "true"
+    Just (Tuple nm (UnboxedMaybe _)) | ctorModule == "Data_Maybe" ->
+      if ctorName == "Just" then Just ("(" <> nm <> ").is_some()")
+      else if ctorName == "Nothing" then Just ("(" <> nm <> ").is_none()")
+      else Nothing
+    Just (Tuple nm UnboxedMaybeRef) | ctorModule == "Data_Maybe" ->
+      if ctorName == "Just" then Just ("(" <> nm <> ").is_some()")
+      else if ctorName == "Nothing" then Just ("(" <> nm <> ").is_none()")
+      else Nothing
+    Just (Tuple nm (UnboxedMaybeAdtRef _)) | ctorModule == "Data_Maybe" ->
+      if ctorName == "Just" then Just ("(" <> nm <> ").is_some()")
+      else if ctorName == "Nothing" then Just ("(" <> nm <> ").is_none()")
+      else Nothing
+    Just (Tuple nm uk)
+      | (case uk of
+          UnboxedEither _ _ -> true
+          UnboxedEitherTuple _ _ _ -> true
+          _ -> false) && ctorModule == "Data_Either" ->
+          if ctorName == "Right" then Just ("matches!(" <> nm <> ", std::result::Result::Ok(..))")
+          else if ctorName == "Left" then Just ("matches!(" <> nm <> ", std::result::Result::Err(..))")
+          else Nothing
+    _ -> Nothing
+
+emitUnboxedVarAs
+  :: Map String String
+  -> ValueEnums
+  -> String
+  -> Map String (Array (Tuple String ExprType))
+  -> Map String UnboxedRetKind
+  -> Set String
+  -> ExprType
+  -> NeutralExpr
+  -> Maybe String
+emitUnboxedVarAs renames valueEnums currentMod globalClassFields unboxedVars alive expected expr = do
+  acc <- matchUnboxedVarAccess currentMod unboxedVars expr
+  fTy <- unboxedAccessFieldTy acc
+  let isAlive = Set.member acc.varName alive
+      isCopy = copyScalarType valueEnums currentMod fTy
+      tupExpr = case acc.kind of
+        UnboxedRightTupleUnpacked tv _ _ -> tv
+        _ -> acc.varName
+      canMoveAny = not isAlive && acc.kind /= UnboxedMaybeRef
+      anyUnboxMethod = case unwrapType expected of
+        Int -> Just "unwrap_int()"
+        Number -> Just "unwrap_number()"
+        Boolean -> Just "unwrap_bool()"
+        Char -> Just "unwrap_char()"
+        String -> Just (if canMoveAny then "into_string()" else "unwrap_string()")
+        _ -> map (\innerTy -> (if canMoveAny then "into_class_shared" else "unwrap_class_shared") <> "::<" <> innerTy <> ">()") (sharedAdtUnboxInner valueEnums currentMod globalClassFields expected)
+      conv = boxUnbox renames valueEnums globalClassFields currentMod expected fTy
+  if unwrapType fTy == Any then do
+    method <- anyUnboxMethod
+    case acc.path of
+      "t0" -> Just ("(" <> tupExpr <> ".0)." <> method)
+      "t1" -> Just ("(" <> tupExpr <> ".1)." <> method)
+      "some" ->
+        if acc.kind == UnboxedMaybeRef || canMoveAny then
+          Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => __uf." <> method <> ", _ => unreachable!() } }")
+        else
+          Just ("{ match " <> acc.varName <> " { std::option::Option::Some(ref __uf) => __uf." <> method <> ", _ => unreachable!() } }")
+      "left" ->
+        if canMoveAny then
+          Just ("{ match " <> acc.varName <> " { std::result::Result::Err(__uf) => __uf." <> method <> ", _ => unreachable!() } }")
+        else
+          Just ("{ match " <> acc.varName <> " { std::result::Result::Err(ref __uf) => __uf." <> method <> ", _ => unreachable!() } }")
+      "right" ->
+        if canMoveAny then
+          Just ("{ match " <> acc.varName <> " { std::result::Result::Ok(__uf) => __uf." <> method <> ", _ => unreachable!() } }")
+        else
+          Just ("{ match " <> acc.varName <> " { std::result::Result::Ok(ref __uf) => __uf." <> method <> ", _ => unreachable!() } }")
+      "rt0" ->
+        if canMoveAny then
+          Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((__uf, _)) => __uf." <> method <> ", _ => unreachable!() } }")
+        else
+          Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((ref __uf, _)) => __uf." <> method <> ", _ => unreachable!() } }")
+      "rt1" ->
+        if canMoveAny then
+          Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((_, __uf)) => __uf." <> method <> ", _ => unreachable!() } }")
+        else
+          Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => __uf." <> method <> ", _ => unreachable!() } }")
+      _ -> Nothing
+  else
+    let refExtract = if isCopy then "*__uf" else "__uf.clone()"
+        raw = case acc.path of
+          "t0" -> if isCopy || not isAlive then tupExpr <> ".0" else tupExpr <> ".0.clone()"
+          "t1" -> if isCopy || not isAlive then tupExpr <> ".1" else tupExpr <> ".1.clone()"
+          "some" ->
+            if not isAlive then "{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() } }"
+            else "{ match " <> acc.varName <> " { std::option::Option::Some(ref __uf) => " <> refExtract <> ", _ => unreachable!() } }"
+          "left" ->
+            if not isAlive then "{ match " <> acc.varName <> " { std::result::Result::Err(__uf) => __uf, _ => unreachable!() } }"
+            else "{ match " <> acc.varName <> " { std::result::Result::Err(ref __uf) => " <> refExtract <> ", _ => unreachable!() } }"
+          "right" ->
+            if not isAlive then "{ match " <> acc.varName <> " { std::result::Result::Ok(__uf) => __uf, _ => unreachable!() } }"
+            else "{ match " <> acc.varName <> " { std::result::Result::Ok(ref __uf) => " <> refExtract <> ", _ => unreachable!() } }"
+          "rt0" ->
+            if not isAlive then "{ match " <> acc.varName <> " { std::result::Result::Ok((__uf, _)) => __uf, _ => unreachable!() } }"
+            else "{ match " <> acc.varName <> " { std::result::Result::Ok((ref __uf, _)) => " <> refExtract <> ", _ => unreachable!() } }"
+          "rt1" ->
+            if not isAlive then "{ match " <> acc.varName <> " { std::result::Result::Ok((_, __uf)) => __uf, _ => unreachable!() } }"
+            else "{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => " <> refExtract <> ", _ => unreachable!() } }"
+          _ -> ""
+    in if raw == "" then Nothing else Just (conv raw)
+
+matchUnboxedVarBorrowedAdt :: ValueEnums -> String -> Map String UnboxedRetKind -> NeutralExpr -> String -> (String -> String) -> Maybe String
+matchUnboxedVarBorrowedAdt valueEnums currentMod unboxedVars target enumName onRef = do
+  acc <- matchUnboxedVarAccess currentMod unboxedVars target
+  case acc.kind, acc.path of
+    UnboxedMaybeAdtRef inner, "some" | inner == enumName ->
+      Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => " <> onRef "__uf" <> ", _ => unreachable!() } }")
+    _, _ -> do
+      fTy <- unboxedAccessFieldTy acc
+      let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod true fTy
+          tupExpr = case acc.kind of
+            UnboxedRightTupleUnpacked tv _ _ -> tv
+            _ -> acc.varName
+          borrowRef vExpr =
+            if fRepr == "std::rc::Rc<" <> enumName <> ">" then Just (vExpr <> ".as_ref()")
+            else if unwrapType fTy == Any then Just (vExpr <> ".unwrap_class::<" <> enumName <> ">()")
+            else Nothing
+      case acc.path of
+        "t0" -> map onRef (borrowRef ("(" <> tupExpr <> ".0)"))
+        "t1" -> map onRef (borrowRef ("(" <> tupExpr <> ".1)"))
+        "some" ->
+          if acc.kind == UnboxedMaybeRef then
+            map (\b -> "{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+          else
+            map (\b -> "{ match " <> acc.varName <> " { std::option::Option::Some(ref __uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+        "left" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Err(ref __uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+        "right" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok(ref __uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+        "rt0" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok((ref __uf, _)) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+        "rt1" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+        _ -> Nothing
+
+matchUnboxedVarField :: Map String String -> ValueEnums -> String -> Map String (Array (Tuple String ExprType)) -> Map String UnboxedRetKind -> Set String -> NeutralExpr -> Maybe String
+matchUnboxedVarField renames valueEnums currentMod globalClassFields unboxedVars alive expr = do
+  acc <- matchUnboxedVarAccess currentMod unboxedVars expr
+  let tuplePrefix = if currentMod == "Data_Tuple" then "crate::" else "Purs_Data_Tuple::"
+      toAny t v = boxUnbox renames valueEnums globalClassFields currentMod Any t v
+      isAlive = Set.member acc.varName alive
+  case acc.kind, acc.path of
+    UnboxedEitherTuple _ t0 t1, "right" ->
+      if not isAlive then
+        Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((__u0, __u1)) => purust_core::Value::box_shared(std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(" <> toAny t0 "__u0" <> ", " <> toAny t1 "__u1" <> "))), _ => unreachable!() } }")
+      else
+        let v0 = if copyScalarType valueEnums currentMod t0 then "*__u0" else "__u0.clone()"
+            v1 = if copyScalarType valueEnums currentMod t1 then "*__u1" else "__u1.clone()"
+        in Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((ref __u0, ref __u1)) => purust_core::Value::box_shared(std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(" <> toAny t0 v0 <> ", " <> toAny t1 v1 <> "))), _ => unreachable!() } }")
+    UnboxedMaybeRef, "some" ->
+      Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => (*__uf).clone(), _ => unreachable!() } }")
+    UnboxedMaybeAdtRef _, "some" ->
+      Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => purust_core::Value::box_shared(std::rc::Rc::new((*__uf).clone())), _ => unreachable!() } }")
+    _, _ -> do
+      fTy <- unboxedAccessFieldTy acc
+      let isCopy = copyScalarType valueEnums currentMod fTy
+          tupExpr = case acc.kind of
+            UnboxedRightTupleUnpacked tv _ _ -> tv
+            _ -> acc.varName
+          refExtract = if isCopy then "*__uf" else "__uf.clone()"
+      case acc.path of
+        "t0" -> Just (toAny fTy (if isCopy || not isAlive then tupExpr <> ".0" else tupExpr <> ".0.clone()"))
+        "t1" -> Just (toAny fTy (if isCopy || not isAlive then tupExpr <> ".1" else tupExpr <> ".1.clone()"))
+        "some" ->
+          if not isAlive then Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => " <> toAny fTy "__uf" <> ", _ => unreachable!() } }")
+          else Just ("{ match " <> acc.varName <> " { std::option::Option::Some(ref __uf) => " <> toAny fTy refExtract <> ", _ => unreachable!() } }")
+        "left" ->
+          if not isAlive then Just ("{ match " <> acc.varName <> " { std::result::Result::Err(__uf) => " <> toAny fTy "__uf" <> ", _ => unreachable!() } }")
+          else Just ("{ match " <> acc.varName <> " { std::result::Result::Err(ref __uf) => " <> toAny fTy refExtract <> ", _ => unreachable!() } }")
+        "right" ->
+          if not isAlive then Just ("{ match " <> acc.varName <> " { std::result::Result::Ok(__uf) => " <> toAny fTy "__uf" <> ", _ => unreachable!() } }")
+          else Just ("{ match " <> acc.varName <> " { std::result::Result::Ok(ref __uf) => " <> toAny fTy refExtract <> ", _ => unreachable!() } }")
+        "rt0" ->
+          if not isAlive then Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((__uf, _)) => " <> toAny fTy "__uf" <> ", _ => unreachable!() } }")
+          else Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((ref __uf, _)) => " <> toAny fTy refExtract <> ", _ => unreachable!() } }")
+        "rt1" ->
+          if not isAlive then Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((_, __uf)) => " <> toAny fTy "__uf" <> ", _ => unreachable!() } }")
+          else Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => " <> toAny fTy refExtract <> ", _ => unreachable!() } }")
+        _ -> Nothing

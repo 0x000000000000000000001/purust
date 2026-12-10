@@ -6,10 +6,9 @@ module Purust.CodeGen.Expr.Effects
 
 import Prelude
 import Control.Alternative (guard)
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendEffect(..), Pair(..), Level(..))
+import PureScript.Backend.Optimizer.Syntax (BackendEffect(..), BackendSyntax(..), Level(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
-import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
@@ -17,13 +16,15 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), STArrElemKind(..), STWorkerRetKind(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (stArrElemType, stArrLogicalRustType, stArrLoadVal, stArrGetOpt, stArrGetOptTyped, closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, stripCodegenWrappers, isEffectNode, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
-import Purust.CodeGen.IrCore (alwaysDiverges, isMaybeNothing, extractPeekImplCall, extractPopImplCall, extractTryImplCall, inferTypeExpr, allDirectRecPropsValid, matchIntRefRead, shadowReuseVars)
-import Purust.CodeGen.IrAnalysis (continuesLoop, stripEffectLambda, resolveCountedOffset, countedUsizeExpr, extractFusedPeekBranch, extractFusedTryBranch, extractFusedPeekLet, evalEffectCode, varUsesTagOrField)
-import Purust.CodeGen.IrSimplify (simplifyEffectBindCtorProj)
-import Purust.CodeGen.ArrayAnalysis (maySetFastExnWith, mayThrowInTryWith, executesInEffectBlockWith, hoistUntouchedPropsForBoxedPoke, matchActiveSTWorkerCall, inferEffectScalarLeafTyWith)
-import Purust.CodeGen.LoopAnalysis (canDirectSlotMutate, onlyBorrowedRefPropUses)
-import Purust.CodeGen.EffectEmit (emitDiscardedIntCellEffect)
+import Purust.CodeGen.TypeRepr (stArrElemType, stArrElemRustType, stArrLogicalRustType, stArrLoadVal, stArrGetOpt, stArrGetOptTyped, stArrIsCopy, closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, stripCodegenWrappers, directCallName, isEffectNode, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
+import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, countDirectPropReads, hasLitRecordMentioning, extractPeekImplCall, extractTryImplCall, inferTypeExpr, matchIntRefRead, shadowReuseVars)
+import Purust.CodeGen.Ir.Analysis (continuesLoop, stripEffectLambda, resolveCountedOffset, resolveAffineOffset, countedUsizeExpr, extractFusedPeekBranch, extractFusedTryBranch, extractFusedPeekLet, evalEffectCode, varUsesTagOrField)
+import Purust.CodeGen.Ir.Simplify (simplifyEffectBindCtorProj)
+import Purust.CodeGen.Array.Analysis (maySetFastExnWith, mayThrowInTryWith, executesInEffectBlockWith, hoistUntouchedPropsForBoxedPoke, matchActiveSTWorkerCall, inferEffectScalarLeafTyWith)
+import Purust.CodeGen.Loop.Analysis (canDirectSlotMutate, onlyBorrowedRefPropUses, canScalarizeLocalIntRef)
+import Purust.CodeGen.Effect.Emit (emitDiscardedIntCellEffect)
+import Purust.Opt.LocalSTArrayOpt (isSTArrayNewCall, analyzeLocalSTArray)
+import Purust.Opt.STArrayOpt (extractReadOnlyBoxedPeekArr, extractUnboxedMaybeElemKind, isUnboxedMaybeEffExpr, matchSTArrSwapBind, returnsPureVar, varDeadBeforeSTArrMutation)
 
 emitPrimEffectArm :: ExprCtx -> BackendEffect NeutralExpr -> String
 emitPrimEffectArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive } operation =
@@ -107,11 +108,59 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           pl <- extractFusedPeekLet name fieldVar body
           guard (not (isEffectNode pl.justVal) && not (isEffectNode pl.nothingVal))
           pure { peekCall, fieldVar, pl }
-    in case fusedEffProj, fusedTry, fusedPeek, fusedPeekLet of
-      Just ep, _, _, _ ->
+        fusedSTArrSwap =
+          if inEffectBlock then matchSTArrSwapBind currentMod reuseContext.intSTArrVars name realVal body
+          else Nothing
+    in case fusedEffProj, fusedTry, fusedPeek, fusedPeekLet, fusedSTArrSwap of
+      Just ep, _, _, _, _ ->
         emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock
           (NeutralExpr (EffectBind (Just (Ident ep.newName)) (Level (-955)) ep.newVal ep.newBody))
-      Nothing, Just { action, rightVar, leftVar, branches }, _, _ ->
+      Nothing, _, _, _, Just sw ->
+        let
+          bodyFvs = case sw.mbCond of
+            Just c -> Set.unions [ freeVariables c.cond, freeVariables c.elseArm, freeVariables sw.rest ]
+            Nothing -> freeVariables sw.rest
+          aliveForA = Set.unions [ alive, freeVariables sw.idxB, bodyFvs ]
+          aliveForB = Set.union alive bodyFvs
+          iaRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForA false sw.idxA
+          iaCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound sw.idxA) iaRaw
+          ibRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForB false sw.idxB
+          ibCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound sw.idxB) ibRaw
+          swapStmt = "if let (std::result::Result::Ok(__sw_ua), std::result::Result::Ok(__sw_ub)) = (usize::try_from(__sw_ia), usize::try_from(__sw_ib)) { if __sw_ua < " <> sw.stInfo.vecVar <> ".len() && __sw_ub < " <> sw.stInfo.vecVar <> ".len() { " <> sw.stInfo.vecVar <> ".swap(__sw_ua, __sw_ub); } }"
+          restMbLoop = case mbLoop of
+            Just l | l.name == sw.va || l.name == sw.vb -> Nothing
+            _ -> mbLoop
+          restReuse = shadowReuseVars [ sw.va, sw.vb ] reuseContext
+          emitTail e =
+            let rContinues = continuesLoop currentMod restMbLoop e
+                rExec = inEffectBlock && (rContinues || executesInEffectBlockWith restReuse currentMod e)
+                raw = emitExpr renames valueEnums currentMod allZeroArity restReuse restMbLoop aritiesMap globalClassFields bound alive inEffectBlock e
+            in if rExec || isEffectNode e || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then raw else evalEffectCode raw
+          restCode = emitTail sw.rest
+        in case sw.mbCond of
+          Nothing ->
+            "{\n    let __sw_ia: i64 = " <> iaCode <> ";\n    let __sw_ib: i64 = " <> ibCode <> ";\n    " <> swapStmt <> "\n    " <> restCode <> "\n}"
+          Just c ->
+            let
+              uk = case sw.stInfo.elemKind of
+                STArrBoxed -> UnboxedMaybeRef
+                STArrAdt _ _ inner -> UnboxedMaybeAdtRef inner
+                ek -> UnboxedMaybe (stArrElemType ek)
+              ukTy = unboxedRetRustType valueEnums currentMod uk
+              peekExpr iVar = case sw.stInfo.elemKind of
+                STArrBoxed ->
+                  "usize::try_from(" <> iVar <> ").ok().and_then(|__i| " <> sw.stInfo.vecVar <> ".get(__i))"
+                STArrAdt _ _ _ ->
+                  "usize::try_from(" <> iVar <> ").ok().and_then(|__i| " <> sw.stInfo.vecVar <> ".get(__i).map(|__r| __r.as_ref()))"
+                _ -> stArrGetOpt sw.stInfo iVar
+              condReuse = boxCtx { unboxedVars = Map.insert sw.vb uk (Map.insert sw.va uk boxCtx.unboxedVars) }
+              condBound = Map.insert sw.vb Any (Map.insert sw.va Any bound)
+              condAlive = Set.unions [ alive, freeVariables sw.rest, freeVariables c.elseArm ]
+              condRaw = emitExpr renames valueEnums currentMod allZeroArity condReuse Nothing aritiesMap globalClassFields condBound condAlive false c.cond
+              condCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields condBound c.cond) condRaw
+              elseCode = emitTail c.elseArm
+            in "{\n    let __sw_ia: i64 = " <> iaCode <> ";\n    let __sw_ib: i64 = " <> ibCode <> ";\n    let __sw_go: bool = {\n        let mut " <> sw.va <> ": " <> ukTy <> " = " <> peekExpr "__sw_ia" <> ";\n        let mut " <> sw.vb <> ": " <> ukTy <> " = " <> peekExpr "__sw_ib" <> ";\n        " <> condCode <> "\n    };\n    if __sw_go {\n        " <> swapStmt <> "\n        " <> restCode <> "\n    } else {\n        " <> elseCode <> "\n    }\n}"
+      Nothing, Just { action, rightVar, leftVar, branches }, _, _, _ ->
         let
           exnPrefix = if currentMod == "Effect_Exception" then "crate::" else "Purs_Effect_Exception::"
           rightVars = freeVariables branches.rightArm
@@ -159,7 +208,7 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
             rPat = if Set.member rightVar rightVars then "mut " <> rightVar else "_"
             lPat = if Set.member leftVar leftVars then "mut " <> leftVar else "_"
           in "match " <> exnPrefix <> "purust_exception_try_fast(|| { " <> actCode <> " }) {\n    std::result::Result::Ok(" <> rPat <> ") => {\n        " <> genTryArm rightVar Any branches.rightArm <> "\n    }\n    std::result::Result::Err(" <> lPat <> ") => {\n        " <> genTryArm leftVar Any branches.leftArm <> "\n    }\n}"
-      Nothing, Nothing, Just { peekCall, fieldVar, branches }, _ ->
+      Nothing, Nothing, Just { peekCall, fieldVar, branches }, _, _ ->
         let
           arrPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
           branchVars = Set.union (freeVariables branches.justArm) (freeVariables branches.nothingArm)
@@ -178,14 +227,25 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
             in if armExecutesInline || isEffectNode armExpr || isJust reuseContext.targetUnboxedEffScalar then rawArm else evalEffectCode rawArm
         in case localVarName peekCall.arr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intSTArrVars) of
           Just (Tuple arrNm stInfo) ->
-            let provenRead = do
-                  clb <- reuseContext.countedLoopBounds
-                  ps <- Map.lookup arrNm clb.provenSTArrs
-                  co <- resolveCountedOffset clb peekCall.idx
-                  if co.base == ps.base && co.off >= ps.minOff && co.off <= ps.maxOff then
-                    let elemVal = ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "]" <> (if ps.elemKind == STArrBoxed then ".clone()" else "")
-                    in Just ("{\n    let mut " <> fieldVar <> ": " <> stArrLogicalRustType ps.elemKind <> " = " <> stArrLoadVal ps.elemKind elemVal <> ";\n    " <> genArm (Map.insert fieldVar (stArrElemType ps.elemKind) bound) branches.justArm <> "\n}")
-                  else Nothing
+            let provenRead = case reuseContext.countedLoopBounds of
+                  Nothing -> Nothing
+                  Just clb ->
+                    let direct1d = do
+                          ps <- Map.lookup arrNm clb.provenSTArrs
+                          co <- resolveCountedOffset clb peekCall.idx
+                          guard (co.base == ps.base && co.off >= ps.minOff && co.off <= ps.maxOff)
+                          let elemVal = ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "]" <> (if not (stArrIsCopy ps.elemKind) then ".clone()" else "")
+                          pure ("{\n    let mut " <> fieldVar <> ": " <> stArrLogicalRustType ps.elemKind <> " = " <> stArrLoadVal ps.elemKind elemVal <> ";\n    " <> genArm (Map.insert fieldVar (stArrElemType ps.elemKind) bound) branches.justArm <> "\n}")
+                        directAff = do
+                          aff <- resolveAffineOffset currentMod clb peekCall.idx
+                          pa <- Map.lookup (Tuple arrNm aff) clb.provenSTAffine
+                          let elemVal =
+                                if not (stArrIsCopy pa.elemKind) then "unsafe { " <> pa.sliceVar <> ".get_unchecked(" <> pa.indexExpr <> ") }.clone()"
+                                else "unsafe { *" <> pa.sliceVar <> ".get_unchecked(" <> pa.indexExpr <> ") }"
+                          pure ("{\n    let mut " <> fieldVar <> ": " <> stArrLogicalRustType pa.elemKind <> " = " <> stArrLoadVal pa.elemKind elemVal <> ";\n    " <> genArm (Map.insert fieldVar (stArrElemType pa.elemKind) bound) branches.justArm <> "\n}")
+                    in case direct1d of
+                      Just d -> Just d
+                      Nothing -> directAff
             in case provenRead of
               Just directCode -> directCode
               Nothing ->
@@ -196,7 +256,7 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
             "if let std::option::Option::Some(mut " <> fieldVar <> ") = " <> arrPrefix <> "Data_Array_ST_peek_now(" <> idxCode <> ", " <> arrRefCode <> ") {\n    " <>
             genArm justBound branches.justArm <> "\n} else {\n    " <>
             genArm bound branches.nothingArm <> "\n}"
-      Nothing, Nothing, Nothing, Just { peekCall, fieldVar, pl } ->
+      Nothing, Nothing, Nothing, Just { peekCall, fieldVar, pl }, _ ->
         let
           arrPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
           restVars = freeVariables pl.rest
@@ -253,26 +313,36 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           provenPeekLet = do
             clb <- reuseContext.countedLoopBounds
             arrNm <- localVarName peekCall.arr
-            ps <- Map.lookup arrNm clb.provenSTArrs
-            co <- resolveCountedOffset clb peekCall.idx
-            if co.base == ps.base && co.off >= ps.minOff && co.off <= ps.maxOff then
-              let slotExpr = ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "]"
-                  roDirectRec = do
-                    guard (ps.elemKind == STArrBoxed && localVarName pl.justVal == Just fieldVar && (ps.readOnly || not (Set.member arrNm restVars)))
-                    rec <- closedRecordStruct renames reuseContext.knownRecordShapes letTy
-                    guard (onlyBorrowedRefPropUses pl.letName pl.rest && allDirectRecPropsValid pl.letName rec.fieldSet pl.rest)
-                    let ptrVar = "__dr_rr_" <> pl.letName
-                        drReuse = restReuse { directRecPtrVars = Map.insert pl.letName { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar, isMut: false, stSlot: Nothing } restReuse.directRecPtrVars }
-                        fastRestRaw = emitExpr renames valueEnums currentMod allZeroArity drReuse restMbLoop aritiesMap globalClassFields restBound alive inEffectBlock pl.rest
-                        fastRestCode = if restContinues || restExecutesInline || isEffectNode pl.rest || isJust reuseContext.targetUnboxedEffScalar then fastRestRaw else evalEffectCode fastRestRaw
-                        fallbackArm = "{\n    let mut " <> pl.letName <> ": " <> letTyStr <> " = { let mut " <> fieldVar <> ": " <> stArrLogicalRustType ps.elemKind <> " = " <> stArrLoadVal ps.elemKind (slotExpr <> ".clone()") <> "; " <> justCode <> " };\n" <> deadCode <> "    " <> restCode <> "\n}"
-                    pure ("if let purust_core::Value::" <> rec.structName <> "(ref " <> ptrVar <> ") = " <> slotExpr <> " {\n    " <> fastRestCode <> "\n} else " <> fallbackArm)
-              in case roDirectRec of
-                Just fast -> Just fast
-                Nothing ->
-                  let elemVal = slotExpr <> (if ps.elemKind == STArrBoxed then ".clone()" else "")
-                  in Just ("{\n    let mut " <> pl.letName <> ": " <> letTyStr <> " = { let mut " <> fieldVar <> ": " <> stArrLogicalRustType ps.elemKind <> " = " <> stArrLoadVal ps.elemKind elemVal <> "; " <> justCode <> " };\n" <> deadCode <> "    " <> restCode <> "\n}")
-            else Nothing
+            let direct1d = do
+                  ps <- Map.lookup arrNm clb.provenSTArrs
+                  co <- resolveCountedOffset clb peekCall.idx
+                  guard (co.base == ps.base && co.off >= ps.minOff && co.off <= ps.maxOff)
+                  let slotExpr = ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "]"
+                      roDirectRec = do
+                        guard (ps.elemKind == STArrBoxed && localVarName pl.justVal == Just fieldVar && (ps.readOnly || not (Set.member arrNm restVars)))
+                        rec <- closedRecordStruct renames reuseContext.knownRecordShapes letTy
+                        guard (onlyBorrowedRefPropUses pl.letName pl.rest && allDirectRecPropsValid pl.letName rec.fieldSet pl.rest)
+                        let ptrVar = "__dr_rr_" <> pl.letName
+                            drReuse = restReuse { directRecPtrVars = Map.insert pl.letName { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar, isMut: false, stSlot: Nothing } restReuse.directRecPtrVars }
+                            fastRestRaw = emitExpr renames valueEnums currentMod allZeroArity drReuse restMbLoop aritiesMap globalClassFields restBound alive inEffectBlock pl.rest
+                            fastRestCode = if restContinues || restExecutesInline || isEffectNode pl.rest || isJust reuseContext.targetUnboxedEffScalar then fastRestRaw else evalEffectCode fastRestRaw
+                            fallbackArm = "{\n    let mut " <> pl.letName <> ": " <> letTyStr <> " = { let mut " <> fieldVar <> ": " <> stArrLogicalRustType ps.elemKind <> " = " <> stArrLoadVal ps.elemKind (slotExpr <> ".clone()") <> "; " <> justCode <> " };\n" <> deadCode <> "    " <> restCode <> "\n}"
+                        pure ("if let purust_core::Value::" <> rec.structName <> "(ref " <> ptrVar <> ") = " <> slotExpr <> " {\n    " <> fastRestCode <> "\n} else " <> fallbackArm)
+                  case roDirectRec of
+                    Just fast -> Just fast
+                    Nothing ->
+                      let elemVal = slotExpr <> (if not (stArrIsCopy ps.elemKind) then ".clone()" else "")
+                      in Just ("{\n    let mut " <> pl.letName <> ": " <> letTyStr <> " = { let mut " <> fieldVar <> ": " <> stArrLogicalRustType ps.elemKind <> " = " <> stArrLoadVal ps.elemKind elemVal <> "; " <> justCode <> " };\n" <> deadCode <> "    " <> restCode <> "\n}")
+                directAff = do
+                  aff <- resolveAffineOffset currentMod clb peekCall.idx
+                  pa <- Map.lookup (Tuple arrNm aff) clb.provenSTAffine
+                  let elemVal =
+                        if not (stArrIsCopy pa.elemKind) then "unsafe { " <> pa.sliceVar <> ".get_unchecked(" <> pa.indexExpr <> ") }.clone()"
+                        else "unsafe { *" <> pa.sliceVar <> ".get_unchecked(" <> pa.indexExpr <> ") }"
+                  pure ("{\n    let mut " <> pl.letName <> ": " <> letTyStr <> " = { let mut " <> fieldVar <> ": " <> stArrLogicalRustType pa.elemKind <> " = " <> stArrLoadVal pa.elemKind elemVal <> "; " <> justCode <> " };\n" <> deadCode <> "    " <> restCode <> "\n}")
+            case direct1d of
+              Just d -> Just d
+              Nothing -> directAff
           directSlotMutPeekLet = do
             arrNm <- localVarName peekCall.arr
             stInfo <- mbStInfo
@@ -303,148 +373,229 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           Nothing -> case directSlotMutPeekLet of
             Just directMut -> directMut
             Nothing -> "{\n    let mut " <> pl.letName <> ": " <> letTyStr <> " = if let std::option::Option::Some(mut " <> fieldVar <> ") = " <> peekOptExpr <> " {\n        " <> justCode <> "\n    } else {\n        " <> nothingCode <> "\n    };\n" <> deadCode <> "    " <> restCode <> "\n}"
-      Nothing, Nothing, Nothing, Nothing ->
+      Nothing, Nothing, Nothing, Nothing, Nothing ->
         let
-          hoistedPoke =
-            if Map.isEmpty reuseContext.directRecPtrVars then
-              hoistUntouchedPropsForBoxedPoke reuseContext.typedRecordLayouts renames valueEnums currentMod reuseContext.knownRecordShapes reuseContext.intSTArrVars bound alive name realVal body
-            else { decls: "", body, bound }
-          effBody = hoistedPoke.body
-          effBound = hoistedPoke.bound
-          wrapHoist code = if hoistedPoke.decls == "" then code else "{\n" <> hoistedPoke.decls <> code <> "\n}"
-          valExecutesInline = executesInEffectBlockWith boxCtx currentMod realVal
-          aliveForVal = Set.union alive (freeVariables effBody)
-          rawValCode =
-            if valExecutesInline then
-              emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
+          mbLocalIntRef = case stripCodegenWrappers realVal of
+            NeutralExpr (PrimEffect (EffectRefNew initE))
+              | unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound initE) == Int
+              , canScalarizeLocalIntRef currentMod reuseContext aritiesMap globalClassFields bound name true body ->
+                  Just { initE, isST: true }
+            NeutralExpr (App fn args)
+              | [ initE ] <- NonEmptyArray.toArray args
+              , Just fnNm <- directCallName currentMod fn
+              , fnNm == "Effect_Ref__new" || fnNm == "Effect_Ref_new" || fnNm == "Control_Monad_ST_Internal_new"
+              , isST <- fnNm == "Control_Monad_ST_Internal_new"
+              , unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound initE) == Int
+              , canScalarizeLocalIntRef currentMod reuseContext aritiesMap globalClassFields bound name isST body ->
+                  Just { initE, isST }
+            _ -> Nothing
+          mbLocalSTArr =
+            if isJust mbLocalIntRef || not inEffectBlock || not (isSTArrayNewCall currentMod realVal) then Nothing
             else
-              boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields effBound realVal)
-                (emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields effBound aliveForVal true realVal)
-          
-          valCode = if valExecutesInline then rawValCode else evalEffectCode rawValCode
-          
-          bodyVars = freeVariables effBody
-          mbIntReadVar = matchIntRefRead currentMod reuseContext realVal
-          isUnboxedMaybeEff e = case stripCodegenWrappers e of
-            NeutralExpr (EffectDefer inner) -> isUnboxedMaybeEff inner
-            NeutralExpr (Branch bs def) ->
-              let arms = Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray bs)) def
-              in Array.all (\a -> isUnboxedMaybeEff a || alwaysDiverges a || case stripCodegenWrappers a of
-                   NeutralExpr (EffectPure p) -> isMaybeNothing currentMod p
-                   _ -> false) arms
-                && Array.any isUnboxedMaybeEff arms
-            _ -> isJust (extractPeekImplCall currentMod e) || isJust (extractPopImplCall currentMod e)
-          mbUnboxedMaybeEff =
-            if Set.member name bodyVars
-              && varUsesTagOrField name effBody
-              && not (maySetFastExnWith boxCtx currentMod realVal)
-              && Map.member "Data_Maybe_Just" aritiesMap
-              && Map.member "Data_Maybe_Nothing" aritiesMap
-              && isUnboxedMaybeEff realVal
-            then Just (UnboxedMaybe Any)
-            else Nothing
-          valTy = inferTypeExpr currentMod aritiesMap globalClassFields effBound val
-          boundTy = case mbIntReadVar of
-            Just _ -> Int
-            Nothing -> case unwrapType valTy of
-              ADT _ _ [t] -> t
-              _ -> Any
-          mbUnboxedSTRecEff =
-            if Set.member name bodyVars
-              && isNothing mbIntReadVar
-              && isNothing mbUnboxedMaybeEff
-              && not (maySetFastExnWith boxCtx currentMod realVal)
-            then case matchActiveSTWorkerCall currentMod boxCtx realVal of
-              Just (STRetRecord fs) -> Just (UnboxedRecord fs)
-              _ -> Nothing
-            else Nothing
-          mbUnboxedScalarEff =
-            if Set.member name bodyVars
-              && isNothing mbIntReadVar
-              && isNothing mbUnboxedMaybeEff
-              && isNothing mbUnboxedSTRecEff
-              && not (maySetFastExnWith boxCtx currentMod realVal)
-            then case inferEffectScalarLeafTyWith valueEnums currentMod boxCtx aritiesMap globalClassFields effBound realVal of
-              Just sTy | unwrapType boundTy == Any || unwrapType boundTy == sTy -> Just sTy
-              _ -> Nothing
-            else Nothing
-          newBound = Map.insert name boundTy effBound
-          newMbLoop = case mbLoop of
-            Just l | l.name == name -> Nothing
-            _ -> mbLoop
-          bodyContinues = continuesLoop currentMod newMbLoop effBody
-          bodyExecutesInline = inEffectBlock && (bodyContinues || executesInEffectBlockWith reuseContext currentMod effBody)
-          bodyReuse = shadowReuseVars [ name ] reuseContext
-          rawBodyCode = emitExpr renames valueEnums currentMod allZeroArity bodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock effBody
-          bodyCode = if bodyExecutesInline || isEffectNode effBody || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then rawBodyCode else evalEffectCode rawBodyCode
-        in
-        wrapHoist $
-        case mbUnboxedMaybeEff, mbUnboxedSTRecEff, mbUnboxedScalarEff of
-          Just uk, _, _ ->
-            let uValCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just uk }) Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
-                uBodyReuse = bodyReuse { unboxedVars = Map.insert name uk bodyReuse.unboxedVars }
-                uRawBody = emitExpr renames valueEnums currentMod allZeroArity uBodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock effBody
-                uBodyCode = if bodyExecutesInline || isEffectNode effBody || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then uRawBody else evalEffectCode uRawBody
-            in "{\n    let mut " <> name <> ": " <> unboxedRetRustType valueEnums currentMod uk <> " = " <> uValCode <> ";\n    " <> uBodyCode <> "\n}"
-          Nothing, Just uk, _ ->
-            let uValCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just uk }) Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
-                uBodyReuse = bodyReuse { unboxedVars = Map.insert name uk bodyReuse.unboxedVars }
-                uRawBody = emitExpr renames valueEnums currentMod allZeroArity uBodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock effBody
-                uBodyCode = if bodyExecutesInline || isEffectNode effBody || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then uRawBody else evalEffectCode uRawBody
-            in "{\n    let mut " <> name <> ": " <> unboxedRetRustType valueEnums currentMod uk <> " = " <> uValCode <> ";\n    " <> uBodyCode <> "\n}"
-          Nothing, Nothing, Just sTy ->
-            let sValCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedEffScalar = Just sTy }) Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
-                sBound = Map.insert name sTy effBound
-                sRawBody = emitExpr renames valueEnums currentMod allZeroArity bodyReuse newMbLoop aritiesMap globalClassFields sBound alive inEffectBlock effBody
-                sBodyCode = if bodyExecutesInline || isEffectNode effBody || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then sRawBody else evalEffectCode sRawBody
-                sTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true sTy
-            in "{\n    let mut " <> name <> ": " <> sTyStr <> " = " <> sValCode <> ";\n    " <> sBodyCode <> "\n}"
-          Nothing, Nothing, Nothing ->
-            let fastExnDummy = case reuseContext.targetUnboxedEffScalar of
-                  Just Unit -> "()"
-                  Just Int -> "0_i64"
-                  Just Number -> "0.0_f64"
-                  Just Boolean -> "false"
-                  Just Char -> "'\\0'"
-                  _ -> "purust_core::Value::Unit"
-            in if maySetFastExnWith reuseContext currentMod realVal then
-              if Set.member name bodyVars then
-                "{\n" <>
-                "    let __purust_eff_val = " <> valCode <> ";\n" <>
-                "    if purust_core::fast_exn::has_pending() {\n" <>
-                "        " <> fastExnDummy <> "\n" <>
-                "    } else {\n" <>
-                "        let mut " <> name <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod boundTy Any "__purust_eff_val" <> ";\n" <>
-                "        " <> bodyCode <> "\n" <>
-                "    }\n" <>
-                "}"
-              else
-                "{\n" <>
-                "    drop(" <> valCode <> ");\n" <>
-                "    if purust_core::fast_exn::has_pending() {\n" <>
-                "        " <> fastExnDummy <> "\n" <>
-                "    } else {\n" <>
-                "        " <> bodyCode <> "\n" <>
-                "    }\n" <>
-                "}"
-            else
-              "{\n" <>
-              -- A binder the continuation discards must not be converted to its declared
-              -- type: the annotation can be an effect-shape approximation (a `Unit` where
-              -- the run yields a `Step`), and `unwrap_unit` would panic inside the fiber
-              -- (silently swallowed, stalling the runtime). Drop the raw value instead.
-              (if Set.member name bodyVars then
-                 case mbIntReadVar of
-                   Just rv -> "    let mut " <> name <> ": i64 = " <> rv <> ";\n"
-                   Nothing -> "    let mut " <> name <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod boundTy Any valCode <> ";\n"
-               else
-                 case emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields effBound aliveForVal realVal of
-                   Just stmt -> "    " <> stmt <> ";\n"
-                   Nothing ->
-                     case inferEffectScalarLeafTyWith valueEnums currentMod boxCtx aritiesMap globalClassFields effBound realVal of
-                       Just sTy ->
-                         let sValCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedEffScalar = Just sTy }) Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
-                         in "    let _ = " <> sValCode <> ";\n"
-                       Nothing -> "    drop(" <> valCode <> ");\n") <>
-              "    " <> bodyCode <> "\n" <>
-              "}"
+              let newValTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
+              in analyzeLocalSTArray valueEnums currentMod reuseContext aritiesMap globalClassFields bound name newValTy body
+        in case mbLocalIntRef, mbLocalSTArr of
+          Just lref, _ ->
+            let lrefVar = "__purust_lref_" <> name
+                initRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables body)) false lref.initE
+                initCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound lref.initE) initRaw
+                newMbLoop = case mbLoop of
+                  Just l | l.name == name -> Nothing
+                  _ -> mbLoop
+                lrefReuse = (shadowReuseVars [ name ] reuseContext)
+                  { intRefVars = Map.insert name { valVar: lrefVar, isST: lref.isST, trackWritten: Nothing } (shadowReuseVars [ name ] reuseContext).intRefVars }
+                bodyContinues = continuesLoop currentMod newMbLoop body
+                bodyExecutesInline = inEffectBlock && (bodyContinues || executesInEffectBlockWith lrefReuse currentMod body)
+                rawBody = emitExpr renames valueEnums currentMod allZeroArity lrefReuse newMbLoop aritiesMap globalClassFields (Map.insert name Any bound) alive inEffectBlock body
+                bodyCode = if bodyExecutesInline || isEffectNode body || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then rawBody else evalEffectCode rawBody
+            in "{\n    let mut " <> lrefVar <> ": i64 = " <> initCode <> ";\n    " <> bodyCode <> "\n}"
+          Nothing, Just elemKind ->
+            let ownVar = "__purust_starr_own_" <> name
+                vecVar = "__purust_starr_vec_" <> name
+                elemRustTy = stArrElemRustType elemKind
+                newMbLoop = case mbLoop of
+                  Just l | l.name == name -> Nothing
+                  _ -> mbLoop
+                baseShadow = shadowReuseVars [ name ] reuseContext
+                stReuse = baseShadow
+                  { intSTArrVars = Map.insert name { vecVar, elemKind, readOnly: false } baseShadow.intSTArrVars }
+                bodyContinues = continuesLoop currentMod newMbLoop body
+                bodyExecutesInline = inEffectBlock && (bodyContinues || executesInEffectBlockWith stReuse currentMod body)
+                rawBody = emitExpr renames valueEnums currentMod allZeroArity stReuse newMbLoop aritiesMap globalClassFields (Map.insert name Any bound) alive inEffectBlock body
+                bodyCode = if bodyExecutesInline || isEffectNode body || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then rawBody else evalEffectCode rawBody
+            in "{\n    let mut " <> ownVar <> ": std::vec::Vec<" <> elemRustTy <> "> = std::vec::Vec::new();\n    let " <> vecVar <> ": &mut std::vec::Vec<" <> elemRustTy <> "> = &mut " <> ownVar <> ";\n    " <> bodyCode <> "\n}"
+          Nothing, Nothing ->
+            let
+              hoistedPoke =
+                if Map.isEmpty reuseContext.directRecPtrVars then
+                  hoistUntouchedPropsForBoxedPoke reuseContext.typedRecordLayouts renames valueEnums currentMod reuseContext.knownRecordShapes reuseContext.intSTArrVars bound alive name realVal body
+                else { decls: "", body, bound }
+              effBody = hoistedPoke.body
+              effBound = hoistedPoke.bound
+              wrapHoist code = if hoistedPoke.decls == "" then code else "{\n" <> hoistedPoke.decls <> code <> "\n}"
+              valExecutesInline = executesInEffectBlockWith boxCtx currentMod realVal
+              aliveForVal = Set.union alive (freeVariables effBody)
+              rawValCode =
+                if valExecutesInline then
+                  emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
+                else
+                  boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields effBound realVal)
+                    (emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields effBound aliveForVal true realVal)
+              valCode = if valExecutesInline then rawValCode else evalEffectCode rawValCode
+              bodyVars = freeVariables effBody
+              mbIntReadVar = matchIntRefRead currentMod reuseContext realVal
+              mbUnboxedMaybeEff =
+                let wantsUnboxedMaybe =
+                      varUsesTagOrField name effBody
+                        || (case reuseContext.targetUnboxedRet of
+                              Just (UnboxedMaybe _) -> returnsPureVar name effBody
+                              _ -> false)
+                in if Set.member name bodyVars
+                  && wantsUnboxedMaybe
+                  && not (maySetFastExnWith boxCtx currentMod realVal)
+                  && Map.member "Data_Maybe_Just" aritiesMap
+                  && Map.member "Data_Maybe_Nothing" aritiesMap
+                  && isUnboxedMaybeEffExpr currentMod realVal
+                then case extractReadOnlyBoxedPeekArr currentMod reuseContext.intSTArrVars realVal of
+                  Just arrNm | isNothing reuseContext.targetUnboxedRet
+                    && varDeadBeforeSTArrMutation currentMod reuseContext.intSTArrVars arrNm name effBody ->
+                      case Map.lookup arrNm reuseContext.intSTArrVars of
+                        Just { elemKind: STArrAdt _ _ inner } -> Just (UnboxedMaybeAdtRef inner)
+                        _ -> Just UnboxedMaybeRef
+                  _ -> case extractUnboxedMaybeElemKind currentMod reuseContext.intSTArrVars realVal of
+                    Just ek -> Just (UnboxedMaybe (stArrElemType ek))
+                    Nothing -> Just (UnboxedMaybe Any)
+                else Nothing
+              valTy = inferTypeExpr currentMod aritiesMap globalClassFields effBound val
+              boundTy = case mbIntReadVar of
+                Just _ -> Int
+                Nothing -> case unwrapType valTy of
+                  ADT _ _ [t] -> t
+                  _ -> Any
+              mbUnboxedSTRecEff =
+                if Set.member name bodyVars
+                  && isNothing mbIntReadVar
+                  && isNothing mbUnboxedMaybeEff
+                  && not (maySetFastExnWith boxCtx currentMod realVal)
+                then case matchActiveSTWorkerCall currentMod boxCtx realVal of
+                  Just (STRetRecord fs) -> Just (UnboxedRecord fs)
+                  _ -> Nothing
+                else Nothing
+              mbUnboxedScalarEff =
+                if Set.member name bodyVars
+                  && isNothing mbIntReadVar
+                  && isNothing mbUnboxedMaybeEff
+                  && isNothing mbUnboxedSTRecEff
+                  && not (maySetFastExnWith boxCtx currentMod realVal)
+                then case inferEffectScalarLeafTyWith valueEnums currentMod boxCtx aritiesMap globalClassFields effBound realVal of
+                  Just sTy | unwrapType boundTy == Any || unwrapType boundTy == sTy -> Just sTy
+                  _ -> Nothing
+                else Nothing
+              newBound = Map.insert name boundTy effBound
+              newMbLoop = case mbLoop of
+                Just l | l.name == name -> Nothing
+                _ -> mbLoop
+              bodyContinues = continuesLoop currentMod newMbLoop effBody
+              bodyExecutesInline = inEffectBlock && (bodyContinues || executesInEffectBlockWith reuseContext currentMod effBody)
+              bodyReuse = shadowReuseVars [ name ] reuseContext
+              rawBodyCode = emitExpr renames valueEnums currentMod allZeroArity bodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock effBody
+              bodyCode = if bodyExecutesInline || isEffectNode effBody || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then rawBodyCode else evalEffectCode rawBodyCode
+            in
+            wrapHoist $
+            case mbUnboxedMaybeEff, mbUnboxedSTRecEff, mbUnboxedScalarEff of
+              Just uk, _, _ ->
+                let uValCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just uk }) Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
+                    uBodyReuse = bodyReuse { unboxedVars = Map.insert name uk bodyReuse.unboxedVars }
+                    uRawBody = emitExpr renames valueEnums currentMod allZeroArity uBodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock effBody
+                    uBodyCode = if bodyExecutesInline || isEffectNode effBody || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then uRawBody else evalEffectCode uRawBody
+                in "{\n    let mut " <> name <> ": " <> unboxedRetRustType valueEnums currentMod uk <> " = " <> uValCode <> ";\n    " <> uBodyCode <> "\n}"
+              Nothing, Just uk, _ ->
+                let uValCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just uk }) Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
+                    uBodyReuse = bodyReuse { unboxedVars = Map.insert name uk bodyReuse.unboxedVars }
+                    uRawBody = emitExpr renames valueEnums currentMod allZeroArity uBodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock effBody
+                    uBodyCode = if bodyExecutesInline || isEffectNode effBody || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then uRawBody else evalEffectCode uRawBody
+                in "{\n    let mut " <> name <> ": " <> unboxedRetRustType valueEnums currentMod uk <> " = " <> uValCode <> ";\n    " <> uBodyCode <> "\n}"
+              Nothing, Nothing, Just sTy ->
+                let sValCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedEffScalar = Just sTy }) Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
+                    sBound = Map.insert name sTy effBound
+                    sRawBody = emitExpr renames valueEnums currentMod allZeroArity bodyReuse newMbLoop aritiesMap globalClassFields sBound alive inEffectBlock effBody
+                    sBodyCode = if bodyExecutesInline || isEffectNode effBody || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then sRawBody else evalEffectCode sRawBody
+                    sTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true sTy
+                in "{\n    let mut " <> name <> ": " <> sTyStr <> " = " <> sValCode <> ";\n    " <> sBodyCode <> "\n}"
+              Nothing, Nothing, Nothing ->
+                let fastExnDummy = case reuseContext.targetUnboxedEffScalar of
+                      Just Unit -> "()"
+                      Just Int -> "0_i64"
+                      Just Number -> "0.0_f64"
+                      Just Boolean -> "false"
+                      Just Char -> "'\\0'"
+                      _ -> "purust_core::Value::Unit"
+                in if maySetFastExnWith reuseContext currentMod realVal then
+                  if Set.member name bodyVars then
+                    "{\n" <>
+                    "    let __purust_eff_val = " <> valCode <> ";\n" <>
+                    "    if purust_core::fast_exn::has_pending() {\n" <>
+                    "        " <> fastExnDummy <> "\n" <>
+                    "    } else {\n" <>
+                    "        let mut " <> name <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod boundTy Any "__purust_eff_val" <> ";\n" <>
+                    "        " <> bodyCode <> "\n" <>
+                    "    }\n" <>
+                    "}"
+                  else
+                    "{\n" <>
+                    "    drop(" <> valCode <> ");\n" <>
+                    "    if purust_core::fast_exn::has_pending() {\n" <>
+                    "        " <> fastExnDummy <> "\n" <>
+                    "    } else {\n" <>
+                    "        " <> bodyCode <> "\n" <>
+                    "    }\n" <>
+                    "}"
+                else
+                  let mbDirectRecEff = do
+                        guard (Set.member name bodyVars && isNothing mbIntReadVar)
+                        rec <- closedRecordStruct renames reuseContext.knownRecordShapes boundTy
+                        guard (rec.structName /= "Record_a")
+                        guard (codegenExprTypeWithValueEnums valueEnums currentMod false boundTy == "crate::UnknownType")
+                        guard (onlyBorrowedRefPropUses name effBody && allDirectRecPropsValid name rec.fieldSet effBody)
+                        guard (not (hasLitRecordMentioning name effBody))
+                        guard (countDirectPropReads name effBody >= 2)
+                        pure rec
+                  in case mbDirectRecEff of
+                    Just rec ->
+                      let ptrVar = "__purust_dr_" <> name
+                          fastVar = "__purust_dr_fast_" <> name
+                          slowVar = "__purust_dr_slow_" <> name
+                          drReuse = bodyReuse { directRecPtrVars = Map.insert name { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar, isMut: false, stSlot: Nothing } bodyReuse.directRecPtrVars }
+                          drRawBody = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock effBody
+                          drBodyCode = if bodyExecutesInline || isEffectNode effBody || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then drRawBody else evalEffectCode drRawBody
+                          valExpr = boxUnbox renames valueEnums globalClassFields currentMod boundTy Any valCode
+                      in "{\n" <>
+                         "    let mut " <> fastVar <> ": std::option::Option<perceus_ptr::PerceusPtr<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
+                         "    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
+                         "    let " <> ptrVar <> ": &" <> rec.structName <> " = match " <> valExpr <> " {\n" <>
+                         "        purust_core::Value::" <> rec.structName <> "(__r) => { " <> fastVar <> " = std::option::Option::Some(__r); &**" <> fastVar <> ".as_ref().unwrap() }\n" <>
+                         "        __other => { " <> slowVar <> " = std::option::Option::Some(__other.__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() }\n" <>
+                         "    };\n" <>
+                         "    " <> drBodyCode <> "\n" <>
+                         "}"
+                    Nothing ->
+                      "{\n" <>
+                      -- A binder the continuation discards must not be converted to its declared
+                      -- type: the annotation can be an effect-shape approximation (a `Unit` where
+                      -- the run yields a `Step`), and `unwrap_unit` would panic inside the fiber
+                      -- (silently swallowed, stalling the runtime). Drop the raw value instead.
+                      (if Set.member name bodyVars then
+                         case mbIntReadVar of
+                           Just rv -> "    let mut " <> name <> ": i64 = " <> rv <> ";\n"
+                           Nothing -> "    let mut " <> name <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod boundTy Any valCode <> ";\n"
+                       else
+                         case emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields effBound aliveForVal realVal of
+                           Just stmt -> "    " <> stmt <> ";\n"
+                           Nothing ->
+                             case inferEffectScalarLeafTyWith valueEnums currentMod boxCtx aritiesMap globalClassFields effBound realVal of
+                               Just sTy ->
+                                 let sValCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedEffScalar = Just sTy }) Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
+                                 in "    let _ = " <> sValCode <> ";\n"
+                               Nothing -> "    (" <> valCode <> ").drop_fast();\n") <>
+                      "    " <> bodyCode <> "\n" <>
+                      "}"

@@ -1,3 +1,4 @@
+-- | Converts in-memory `mu` typed CoreFn directly into PBO `CoreFn.Module` values.
 module Purust.Frontend.MuBridge
   ( muModuleToCoreFn
   ) where

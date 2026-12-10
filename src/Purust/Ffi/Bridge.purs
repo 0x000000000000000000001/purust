@@ -2,7 +2,9 @@
 module Purust.Ffi.Bridge
   ( module FfiTypes
   , AdaptedFfi
+  , FfiDirectEff
   , adaptFfi
+  , collectFfiDirectEffs
   ) where
 
 import Prelude
@@ -18,7 +20,7 @@ import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType, Ident(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
 import Purust.CodeGen (codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
 import Purust.Ffi.Adapt (adaptParamList, adaptReturn)
 import Purust.Ffi.Parser (ParsedRustFile, RustConst, RustFn, RustParam, RustTy(..), parseRustFile)
@@ -33,10 +35,18 @@ import Purust.Ffi.Types
   , resolveRustTy
   )
 
+type FfiDirectEff =
+  { name :: String
+  , effName :: String
+  , argTypes :: Array ExprType
+  , noFastExn :: Boolean
+  }
+
 type AdaptedFfi =
   { isIdiomatic :: Boolean
   , code :: String
   , handledForeigns :: Set String
+  , directEffs :: Array FfiDirectEff
   }
 
 -- Source Span Stripping (for #[purust_export("...")])
@@ -65,14 +75,14 @@ adaptFfi cfg foreignMap rustSource =
     legacyNameList = map (\(Tuple (Ident rawName) _) -> cfg.modPrefix <> sanitizeIdent rawName) foreignList
     hasLegacyQuick = Array.any (\legacy -> String.contains (Pattern ("fn " <> legacy)) rustSource) legacyNameList
   in if Array.null foreignList || hasLegacyQuick then
-    { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty }
+    { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty, directEffs: [] }
   else
     let
       parsed = parseRustFile rustSource
       legacyNames = Set.fromFoldable legacyNameList
       hasLegacyFn = Array.any (\fn -> Set.member fn.rustName legacyNames) parsed.fns
     in if hasLegacyFn then
-      { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty }
+      { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty, directEffs: [] }
     else
       let
         pubFnMap = Map.fromFoldable $
@@ -86,7 +96,7 @@ adaptFfi cfg foreignMap rustSource =
             || Map.member (sanitizeIdent rawName) pubConstMap
         ) foreignList
       in if not matchedAny then
-        { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty }
+        { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty, directEffs: [] }
       else
         let
           cleanedSource = stripSourceSpans rustSource parsed.stripSpans
@@ -96,8 +106,13 @@ adaptFfi cfg foreignMap rustSource =
                  Just ("pub use __purust_ffi::" <> native <> ";")
                else Nothing
           ) (Array.nub cfg.foreignDataNames)
-          bridgeResults = Array.mapMaybe (emitForeignBridge cfg parsed pubFnMap pubConstMap) foreignList
+          srcMentionsFastExn =
+            String.contains (Pattern "fast_exn") rustSource
+              || String.contains (Pattern "throwException") rustSource
+              || String.contains (Pattern ".raise()") rustSource
+          bridgeResults = Array.mapMaybe (emitForeignBridge cfg parsed srcMentionsFastExn pubFnMap pubConstMap) foreignList
           handled = Set.fromFoldable (map _.rawName bridgeResults)
+          directEffs = Array.mapMaybe _.directEff bridgeResults
           bridgesCode = String.joinWith "\n\n" (map _.code bridgeResults)
           reexportCode = if Array.null reexports then "" else String.joinWith "\n" reexports <> "\n\n"
           wrappedCode =
@@ -111,22 +126,44 @@ adaptFfi cfg foreignMap rustSource =
           { isIdiomatic: true
           , code: wrappedCode
           , handledForeigns: handled
+          , directEffs
           }
+
+collectFfiDirectEffs
+  :: IdiomaticFfiConfig
+  -> Map Ident (Maybe ExprType)
+  -> String
+  -> Array FfiDirectEff
+collectFfiDirectEffs cfg foreigns rustSource =
+  if rustSource == "" then []
+  else (adaptFfi cfg foreigns rustSource).directEffs
 
 --------------------------------------------------------------------------------
 -- Per-Foreign Bridge Emission
 --------------------------------------------------------------------------------
 
-type BridgeOutput = { rawName :: String, code :: String }
+type BridgeOutput = { rawName :: String, code :: String, directEff :: Maybe FfiDirectEff }
+
+tyHasCallable :: ExprType -> Boolean
+tyHasCallable = case _ of
+  ForAll _ t -> tyHasCallable t
+  Func _ _ -> true
+  ADT _ fqn args ->
+    fqn == [ "Effect", "Effect" ]
+      || fqn == [ "Effect", "Uncurried", "EffectFn1" ]
+      || Array.any tyHasCallable args
+  Array t -> tyHasCallable t
+  _ -> false
 
 emitForeignBridge
   :: IdiomaticFfiConfig
   -> ParsedRustFile
+  -> Boolean
   -> Map String RustFn
   -> Map String RustConst
   -> Tuple Ident (Maybe ExprType)
   -> Maybe BridgeOutput
-emitForeignBridge cfg parsed pubFnMap pubConstMap (Tuple (Ident rawName) mbTy) = do
+emitForeignBridge cfg parsed srcMentionsFastExn pubFnMap pubConstMap (Tuple (Ident rawName) mbTy) = do
   ty <- mbTy
   let
     cleanName = sanitizeIdent rawName
@@ -142,14 +179,38 @@ emitForeignBridge cfg parsed pubFnMap pubConstMap (Tuple (Ident rawName) mbTy) =
     Just cItem | Array.null argTypes ->
       let
         body = adaptReturn cfg parsed retType (abiRetTy == "crate::UnknownType") abiRetTy cItem.ty ("__purust_ffi::" <> cItem.rustName)
-      in Just { rawName, code: sig <> " {\n    " <> body <> "\n}" }
+      in Just { rawName, code: sig <> " {\n    " <> body <> "\n}", directEff: Nothing }
     _ -> case lookupEither rawName cleanName pubFnMap of
       Nothing -> Nothing
       Just fn ->
         let
           resolvedFn = resolveFnTypes parsed fn
-          body = emitFnBridgeBody cfg parsed rawName resolvedFn argTypes abiArgTys retType abiRetTy
-        in Just { rawName, code: sig <> " {\n" <> body <> "\n}" }
+        in case asEffectFnAff retType, asEffect cfg retType of
+          Nothing, Just effInner | Array.length argTypes == Array.length resolvedFn.params && abiRetTy == "crate::UnknownType" ->
+            let
+              effName = bridgeName <> "__eff"
+              directBody = emitEffectDirectBody cfg parsed resolvedFn argTypes abiArgTys effInner
+              effSig = "#[inline(always)]\npub fn " <> effName <> "(" <> String.joinWith ", " sigParams <> ") -> crate::UnknownType"
+              callArgs = Array.mapWithIndex (\i _ -> "a" <> show i <> ".clone()") argTypes
+              thunkBody =
+                if Array.null argTypes then
+                  "    purust_core::Value::Func1(purust_core::Func1::Static(|_| " <> effName <> "()))"
+                else
+                  "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |_| " <> effName <> "(" <> String.joinWith ", " callArgs <> "))))"
+              isResultRet = case resolveAlias parsed resolvedFn.retTy of
+                RResult _ _ -> true
+                _ -> false
+              hasFnParam = Array.any (\p -> case resolveAlias parsed p.ty of
+                RImplFn _ -> true
+                RFuncN _ -> true
+                _ -> false) resolvedFn.params
+              noFastExn = not srcMentionsFastExn && not isResultRet && not hasFnParam && not (Array.any tyHasCallable argTypes)
+              code = effSig <> " {\n" <> directBody <> "\n}\n\n" <> sig <> " {\n" <> thunkBody <> "\n}"
+            in Just { rawName, code, directEff: Just { name: bridgeName, effName, argTypes, noFastExn } }
+          _, _ ->
+            let
+              body = emitFnBridgeBody cfg parsed rawName resolvedFn argTypes abiArgTys retType abiRetTy
+            in Just { rawName, code: sig <> " {\n" <> body <> "\n}", directEff: Nothing }
 
 resolveFnTypes :: ParsedRustFile -> RustFn -> RustFn
 resolveFnTypes parsed fn =
@@ -349,6 +410,32 @@ emitEffectFnAffBody cfg parsed rawName fn argTypes abiArgTys affInner =
           "    )"
 
 -- 2. Sync Effect a
+emitEffectDirectBody
+  :: IdiomaticFfiConfig
+  -> ParsedRustFile
+  -> RustFn
+  -> Array ExprType
+  -> Array String
+  -> ExprType
+  -> String
+emitEffectDirectBody cfg parsed fn argTypes abiArgTys effInner =
+  let
+    adapted = adaptParamList cfg parsed argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
+    preLines = map (\l -> "    " <> l) adapted.pre
+    rawCall = "__purust_ffi::" <> fn.rustName <> "(" <> String.joinWith ", " adapted.exprs <> ")"
+    callLines = case resolveAlias parsed fn.retTy of
+      RResult okTy _ ->
+        "    let __res = match " <> rawCall <> " {\n" <>
+        "        std::result::Result::Ok(__v) => __v,\n" <>
+        "        std::result::Result::Err(__e) => purust_core::PurustExceptionError::new(__e).raise(),\n" <>
+        "    };\n" <>
+        "    " <> adaptReturn cfg parsed effInner true "crate::UnknownType" okTy "__res"
+      otherTy ->
+        "    let __res = " <> rawCall <> ";\n" <>
+        "    " <> adaptReturn cfg parsed effInner true "crate::UnknownType" otherTy "__res"
+  in
+    joinLines preLines <> callLines
+
 emitEffectBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile

@@ -23,8 +23,8 @@ also exercise the TAST `purs` fork. Run all commands from the repository root.
 
 `bin/test` stops on the first failure. Add `--keep-going` to collect failures
 in `tests/runner/failures.txt`; `bin/test-audit.sh` invokes this mode.
-`tests/runner/` is the working directory for those compiler fixture runs, and
-`tests/purust-*/` provides Rust FFI overrides for that suite.
+`tests/runner/` is the working directory for those compiler fixture runs,
+using the sibling `../purust-*` library ports via `--ffi-dir`.
 
 The additional programs in `tests/runtime/` are manual integration probes for
 `Aff` failure and concurrency behavior in the `b8x` Docker environment, distinct

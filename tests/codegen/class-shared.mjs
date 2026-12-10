@@ -47,7 +47,7 @@ const generated = codegenModuleWithValueEnums(layouts)(emptyMap)(emptyMap)({
   dataDecls: [{ name: 'Payload', constructors: [{ name: 'Wrap', fields: [Int.value] }] }],
 })({ name, bindings: [{ recursive: false, bindings }] });
 
-assert.match(generated, /Value::ClassShared\(/, 'shared ADT boxing must reuse the owner');
+assert.match(generated, /Value::box_shared\(/, 'shared ADT boxing must reuse the owner');
 assert.match(generated, /(?:unwrap|into)_class_shared::<crate::Payload>/, 'shared ADT unboxing must return the owner');
 assert.match(generated, /Value::Class\(std::rc::Rc::new\(/,
   'primed native handles must retain the nested FFI carrier');
@@ -66,7 +66,7 @@ fn main() {
     // Round trip through the dynamic boundary.
     let value = Rc::new(Payload::Wrap(41));
     let boxed = ClassShared_box(value.clone());
-    assert!(matches!(&boxed, Value::ClassShared(_)), "generated ADTs must reuse the owner");
+    assert!(matches!(&boxed, Value::FastClass(_) | Value::ClassShared(_)), "generated ADTs must reuse the owner");
     let unboxed = ClassShared_unbox(boxed);
     assert_eq!(number(&unboxed), 41, "boxing then unboxing preserves the value");
 

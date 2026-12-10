@@ -1,0 +1,263 @@
+-- | Record update arm for expression emission (unboxed record state and in-place reuse).
+module Purust.CodeGen.Expr.Update
+  ( emitUpdateArm
+  ) where
+
+import Prelude
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
+import Purust.Analysis.RecordUpdates (RecordUpdate(..), RecordReplacement(..), recordUpdate)
+import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, lookupRecordFieldKind)
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Prop(..))
+import Data.String as String
+import Data.Array as Array
+import Data.Traversable (traverse)
+import Data.Tuple (Tuple(..), snd)
+import Data.Set as Set
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
+import Purust.CodeGen.TypeRepr (boundNames, boxScalarForRecordSetter, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, unwrapType)
+import Purust.CodeGen.Ir.Core (inferTypeExpr, isUnconvertedLocal, shadowReuseVars, unboxRet)
+import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, disjointTupleMoveVars)
+import Purust.CodeGen.Ir.Simplify (rewriteDeadRecordBaseAccesses)
+import Purust.Opt.UnboxedRecState (computeMovableRecFields)
+
+emitUpdateArm :: ExprCtx -> NeutralExpr -> Array (Prop NeutralExpr) -> String
+emitUpdateArm ctx base props =
+  case tryEmitUrecUpdateArm ctx base props of
+    Just code -> code
+    Nothing ->
+      let normalCode = emitNormalUpdateArm ctx base props
+      in case ctx.reuseContext.targetUnboxedRet of
+        Just uk -> unboxRet ctx.renames ctx.valueEnums ctx.globalClassFields ctx.currentMod uk normalCode
+        Nothing -> normalCode
+
+tryEmitUrecUpdateArm :: ExprCtx -> NeutralExpr -> Array (Prop NeutralExpr) -> Maybe String
+tryEmitUrecUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive } base props =
+  case reuseContext.targetUnboxedRet, localVarName base >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedRecStateVars) of
+    Just (UnboxedRecord targetFs), Just (Tuple baseNm rs)
+      | Array.length targetFs == Array.length rs.fields
+      , Array.all (\(Tuple (Tuple k _) f) -> k == f.prop) (Array.zip targetFs rs.fields)
+      , Array.all (\(Prop k _) -> Array.any (\f -> f.prop == k) rs.fields) props ->
+          let baseAlive = Set.member baseNm alive
+              stagedProps = Array.mapWithIndex (\i (Prop k v) ->
+                let fTy = fromMaybe Any (map _.ty (Array.find (\x -> x.prop == k) rs.fields))
+                    movable = computeMovableRecFields baseNm baseAlive props i
+                    propReuse = boxCtx { unboxedRecStateVars = Map.insert baseNm (rs { movableFields = movable }) boxCtx.unboxedRecStateVars }
+                    laterVars = Array.foldl (\acc (Prop _ sv) -> Set.union acc (freeVariables sv)) alive (Array.drop (i + 1) props)
+                    raw = emitExpr renames valueEnums currentMod allZeroArity propReuse (argLoopContext mbLoop) aritiesMap globalClassFields bound laterVars false v
+                    vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
+                    conv = boxUnbox renames valueEnums globalClassFields currentMod fTy vTy raw
+                    tmp = "__urec_upd_" <> show i
+                in Tuple k { decl: "let " <> tmp <> " = " <> conv <> ";", var: tmp }
+              ) props
+              updMap = Map.fromFoldable stagedProps
+              decls = String.joinWith " " (map (\(Tuple _ s) -> s.decl) stagedProps)
+              outItems = map (\f -> case Map.lookup f.prop updMap of
+                Just s -> s.var
+                Nothing -> if baseAlive && not (copyScalarType valueEnums currentMod f.ty) then f.varName <> ".clone()" else f.varName
+              ) rs.fields
+          in Just ("{ " <> decls <> " (" <> String.joinWith ", " outItems <> ") }")
+    _, _ -> Nothing
+
+emitNormalUpdateArm :: ExprCtx -> NeutralExpr -> Array (Prop NeutralExpr) -> String
+emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } base props =
+    let
+      propsArr = props
+      baseVars = freeVariables base
+      propVars = Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) Set.empty propsArr
+      operandType operand = codegenExprTypeWithValueEnums valueEnums currentMod false
+        (inferTypeExpr currentMod aritiesMap globalClassFields bound operand)
+      baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
+      -- A local read has no evaluation to defer. Keep it alive while evaluating
+      -- every RHS in order, then move it at last use. Retained aliases in those
+      -- RHS values still make the ordinary setters take their copying path.
+      moveAfterProps = case unwrapType baseTy of
+        Record (Row _ (Just _)) -> false
+        _ ->
+          isUnconvertedLocal operandType base && operandType base == "crate::UnknownType"
+            && fromMaybe true (map (\nm -> not (Set.member nm reuseContext.borrowedRefValVars)) (localVarName base))
+            && Set.isEmpty (Set.intersection baseVars alive)
+            && not (Set.isEmpty (Set.intersection baseVars propVars))
+      mbClosedRec = closedRecordStruct renames reuseContext.knownRecordShapes baseTy
+      -- Flatten replacements in source order before detaching any level. The
+      -- source root remains alive throughout, including inside opaque callbacks.
+      plan = recordUpdate baseTy operandType
+        (\root -> isUnconvertedLocal operandType root && freeVariables root == baseVars) propsArr
+      isFlatDirectClosed = case mbClosedRec, plan of
+        Just rec, RecordUpdate reps ->
+          Array.all (\(Prop k rep) -> case rep of
+            RecordValue _ -> Set.member k rec.fieldSet
+            RecordChild _ -> false) reps
+        _, _ -> false
+      childName depth = "_record_child" <> if depth == 0 then "" else "_" <> show depth
+      valueName depth i = (if depth == 0 then "_record" else childName (depth - 1)) <> "_update_" <> show i
+      stagedValues depth (RecordUpdate replacements) = Array.concat (Array.mapWithIndex (\i (Prop _ replacement) ->
+        case replacement of
+          RecordValue value -> [Tuple (valueName depth i) value]
+          RecordChild child -> stagedValues (depth + 1) child) replacements)
+      staged = stagedValues 0 plan
+      -- When the dead record root is moved and an overwritten non-scalar field
+      -- (e.g. a Map/Set/Array/Record) is only read via field projections in the
+      -- RHS values, detach that field from `_base` first so its last RHS use
+      -- observes strong_count == 1 and reuses/mutates in place (Perceus).
+      detachPlan = case moveAfterProps, baseTy, localVarName base, plan of
+        true, Record (Row rowFields Nothing), Just baseNm, RecordUpdate topReps ->
+          let isScalarFieldTy t = case unwrapType t of
+                Int -> true
+                Number -> true
+                Boolean -> true
+                Char -> true
+                Unit -> true
+                _ -> false
+              detachCandidates = Set.fromFoldable $ Array.mapMaybe (\(Prop k rep) -> case rep of
+                RecordValue _ ->
+                  case Array.find (\(Tuple fk _) -> fk == k) rowFields of
+                    Just (Tuple _ ft) | isScalarFieldTy ft -> Nothing
+                    _ -> Just k
+                RecordChild _ -> Nothing) topReps
+          in if Set.isEmpty detachCandidates then Nothing
+             else case traverse (\(Tuple n v) -> map (\r -> { name: n, expr: r.expr, detached: r.detached }) (rewriteDeadRecordBaseAccesses renames baseNm detachCandidates v)) staged of
+               Just rwItems ->
+                 let detachedKeys = Array.foldl (\acc r -> Set.union acc r.detached) Set.empty rwItems
+                     detachedList = Array.fromFoldable detachedKeys
+                     detachedVarNames = map (\k -> "__purust_upd_" <> fieldBase renames k) detachedList
+                     allBoundInStaged = Array.foldl (\acc (Tuple _ v) -> Set.union acc (boundNames v)) Set.empty staged
+                     hygienic = not (Array.null detachedList)
+                       && not (Set.member "_base" propVars)
+                       && not (Set.member "_base" alive)
+                       && not (Set.member "_base" allBoundInStaged)
+                       && Array.all (\vn -> not (Set.member vn propVars) && not (Set.member vn alive) && not (Set.member vn allBoundInStaged)) detachedVarNames
+                 in if hygienic then
+                      Just { detachedList, detachedVarNames, rewrittenStaged: map (\r -> Tuple r.name r.expr) rwItems }
+                    else Nothing
+               Nothing -> Nothing
+        _, _, _, _ -> Nothing
+      boxedValueWith ctx curBound aliveForValue v =
+        let valCode = emitExpr renames valueEnums currentMod allZeroArity ctx (argLoopContext mbLoop) aritiesMap globalClassFields curBound aliveForValue false v
+            valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+        in boxUnbox renames valueEnums globalClassFields currentMod Any valTy valCode
+      stagedValueWith ctx curBound aliveForValue targetTy v =
+        let valCode = emitExpr renames valueEnums currentMod allZeroArity ctx (argLoopContext mbLoop) aritiesMap globalClassFields curBound aliveForValue false v
+            valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+        in boxUnbox renames valueEnums globalClassFields currentMod targetTy valTy valCode
+      boxedValue = boxedValueWith reuseContext bound
+      stageValues = moveAfterProps || isFlatDirectClosed
+      stagedTargetTys =
+        if not isFlatDirectClosed then []
+        else case detachPlan of
+          Just dp ->
+            let stagedBound = Array.foldl (\b vn -> Map.insert vn Any b) (Map.insert "_base" baseTy bound) dp.detachedVarNames
+            in map (\(Tuple _ v) ->
+                 let vt = inferTypeExpr currentMod aritiesMap globalClassFields stagedBound v
+                 in if isUnboxedRecordScalarTy vt then unwrapType vt else Any) dp.rewrittenStaged
+          Nothing ->
+            map (\(Tuple _ v) ->
+              let vt = inferTypeExpr currentMod aritiesMap globalClassFields bound v
+              in if isUnboxedRecordScalarTy vt then unwrapType vt else Any) staged
+      propsCode = case detachPlan of
+        Just dp ->
+          let stagedBound = Array.foldl (\b vn -> Map.insert vn Any b) (Map.insert "_base" baseTy bound) dp.detachedVarNames
+              detachedPayloadTys = case unwrapType baseTy of
+                Record (Row fs _) ->
+                  Array.foldl (\m k -> case Array.find (\(Tuple fk _) -> fk == k) fs of
+                    Just (Tuple _ ft) -> Map.insert ("__purust_upd_" <> fieldBase renames k) ft m
+                    Nothing -> m) reuseContext.knownValPayloadTys dp.detachedList
+                _ -> reuseContext.knownValPayloadTys
+              stagedReuse = (shadowReuseVars (Array.cons "_base" dp.detachedVarNames) reuseContext) { knownValPayloadTys = detachedPayloadTys }
+          in Array.mapWithIndex (\i (Tuple name v) ->
+            let restExprs = map snd (Array.drop (i + 1) dp.rewrittenStaged)
+                laterVars = Array.foldl (\acc sv -> Set.union acc (freeVariables sv))
+                  (Set.insert "_base" alive) restExprs
+                disjointTup = disjointTupleMoveVars valueEnums currentMod stagedReuse.unboxedVars (Set.insert "_base" alive) v restExprs
+                tTy = fromMaybe Any (Array.index stagedTargetTys i)
+            in "let " <> name <> " = " <> stagedValueWith stagedReuse stagedBound (Set.difference laterVars disjointTup) tTy v <> ";") dp.rewrittenStaged
+        Nothing -> if stageValues then Array.mapWithIndex (\i (Tuple name v) ->
+          let laterBase = if moveAfterProps then Set.union baseVars alive else alive
+              restExprs = map snd (Array.drop (i + 1) staged)
+              laterVars = Array.foldl (\acc sv -> Set.union acc (freeVariables sv))
+                laterBase restExprs
+              disjointTup = disjointTupleMoveVars valueEnums currentMod reuseContext.unboxedVars laterBase v restExprs
+              tTy = fromMaybe Any (Array.index stagedTargetTys i)
+          in "let " <> name <> " = " <> stagedValueWith reuseContext bound (Set.difference laterVars disjointTup) tTy v <> ";") staged
+          else Array.mapWithIndex (\i (Prop k v) ->
+            let restExprs = map (\(Prop _ sv) -> sv) (Array.drop (i + 1) propsArr)
+                laterVars = Array.foldl (\acc sv -> Set.union acc (freeVariables sv)) alive restExprs
+                disjointTup = disjointTupleMoveVars valueEnums currentMod reuseContext.unboxedVars alive v restExprs
+            in "_base.set_" <> fieldBase renames k <> "(" <> boxedValue (Set.difference laterVars disjointTup) v <> ");") propsArr
+      aliveForBase = if moveAfterProps then alive else Set.union alive propVars
+      baseCode = "    let mut _base = " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForBase false base <> ";\n"
+      detachCode = case detachPlan of
+        Just dp ->
+          let directDetach = case mbClosedRec of
+                Just rec | Array.all (\k -> Set.member k rec.fieldSet) dp.detachedList ->
+                  let lhs = case dp.detachedList of
+                        [ k ] -> "let mut __purust_upd_" <> fieldBase renames k
+                        ks -> "let (" <> String.joinWith ", " (map (\k -> "mut __purust_upd_" <> fieldBase renames k) ks) <> ")"
+                      fastExprs = map (\k -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                        Just fk -> fieldKindBoxExpr fk ("__rm." <> recordFieldIdent renames k)
+                        Nothing -> "__rm." <> recordFieldIdent renames k <> ".take().unwrap()") dp.detachedList
+                      fastBody = case fastExprs of
+                        [ e0 ] -> e0
+                        es -> "(" <> String.joinWith ", " es <> ")"
+                      slowBinds = Array.mapWithIndex (\i k ->
+                        let fk = fieldBase renames k
+                        in "let __d" <> show i <> " = _base.get_" <> fk <> "(); _base.set_" <> fk <> "(purust_core::Value::Unit);") dp.detachedList
+                      slowRet = case dp.detachedList of
+                        [ _ ] -> "__d0"
+                        ks -> "(" <> String.joinWith ", " (Array.mapWithIndex (\i _ -> "__d" <> show i) ks) <> ")"
+                  in Just ("    " <> lhs <> " = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base { let __rm = perceus_ptr::PerceusPtr::make_mut(__rr); " <> fastBody <> " } else { " <> String.joinWith " " slowBinds <> " " <> slowRet <> " };\n")
+                _ -> Nothing
+          in case directDetach of
+            Just dd -> dd
+            Nothing ->
+              let stmts = Array.concatMap (\k ->
+                    let fk = fieldBase renames k
+                        vn = "__purust_upd_" <> fk
+                    in [ "let mut " <> vn <> " = _base.get_" <> fk <> "();", "_base.set_" <> fk <> "(purust_core::Value::Unit);" ]) dp.detachedList
+              in "    " <> String.joinWith "\n    " stmts <> "\n"
+        Nothing -> ""
+      valuesCode = "    " <> String.joinWith "\n    " propsCode <> "\n"
+      -- One child per level makes depth-based temporary names unambiguous.
+      -- Detach outside-in, restore inside-out; make_mut copies shared versions.
+      setters depth parent (RecordUpdate replacements) = String.joinWith "\n    "
+        (Array.mapWithIndex (\i (Prop k replacement) ->
+          let setter = parent <> ".set_" <> fieldBase renames k
+          in case replacement of
+            RecordValue _ -> setter <> "(" <> valueName depth i <> ");"
+            RecordChild child ->
+              "let mut " <> childName depth <> " = " <> parent <> ".get_" <> fieldBase renames k <> "();\n    " <>
+              setter <> "(purust_core::Value::Unit);\n    " <>
+              setters (depth + 1) (childName depth) child <>
+              "\n    " <> setter <> "(" <> childName depth <> ");") replacements)
+      topSettersCode = case mbClosedRec, plan of
+        Just rec, RecordUpdate reps | isFlatDirectClosed ->
+          let detachedSet = case detachPlan of
+                Just dp -> Set.fromFoldable dp.detachedList
+                Nothing -> Set.empty
+              fastAssigns = Array.mapWithIndex (\i (Prop k _) ->
+                let tTy = fromMaybe Any (Array.index stagedTargetTys i)
+                    mFk = lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k
+                in if isNothing mFk && Set.member k detachedSet then
+                     "std::mem::forget(std::mem::replace(&mut __rm." <> recordFieldIdent renames k <> ", std::option::Option::Some(" <> boxScalarForRecordSetter tTy (valueName 0 i) <> ")));"
+                   else
+                     emitRecordFieldMut mFk "__rm" (recordFieldIdent renames k) tTy (valueName 0 i)) reps
+              slowAssigns = Array.mapWithIndex (\i (Prop k _) ->
+                let tTy = fromMaybe Any (Array.index stagedTargetTys i)
+                in "_base.set_" <> fieldBase renames k <> "(" <> boxScalarForRecordSetter tTy (valueName 0 i) <> ");") reps
+          in "if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base {\n        let __rm = perceus_ptr::PerceusPtr::make_mut(__rr);\n        " <>
+             String.joinWith "\n        " fastAssigns <>
+             "\n    } else {\n        " <>
+             String.joinWith "\n        " slowAssigns <>
+             "\n    }"
+        _, _ -> setters 0 "_base" plan
+    in
+      "{\n" <>
+      (case detachPlan of
+        Just _ -> baseCode <> detachCode <> valuesCode <> "    " <> topSettersCode <> "\n"
+        Nothing ->
+          if moveAfterProps then valuesCode <> baseCode <> "    " <> topSettersCode <> "\n"
+          else if isFlatDirectClosed then baseCode <> valuesCode <> "    " <> topSettersCode <> "\n"
+          else baseCode <> valuesCode) <>
+      "    _base\n" <>
+      "}"

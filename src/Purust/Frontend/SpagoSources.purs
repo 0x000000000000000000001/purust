@@ -1,3 +1,4 @@
+-- | Discovers `.purs` sources from `spago.yaml`, `spago.lock`, and `--sources` globs.
 module Purust.Frontend.SpagoSources
   ( SpagoOptions
   , SpagoProject

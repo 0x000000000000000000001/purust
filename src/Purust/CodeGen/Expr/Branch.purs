@@ -1,0 +1,348 @@
+-- | Conditional branch and boxed ADT switch emission.
+module Purust.CodeGen.Expr.Branch
+  ( emitBranchArm
+  ) where
+
+import Prelude
+import Control.Alternative (guard)
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendOperatorNum(..), BackendOperatorOrd(..), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax as Syn
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Qualified(..))
+import Data.String as String
+import Data.Array as Array
+import Data.Array.NonEmpty as NonEmptyArray
+import Data.Newtype (unwrap)
+import Data.Tuple (Tuple(..))
+import Data.Set as Set
+import Data.Map as Map
+import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, exprChildren, exprMentionsVar, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, inferTypeExpr)
+import Purust.CodeGen.Ir.Analysis (argLoopContext, canHitFailCtor, continuesLoop, evalEffectCode)
+import Purust.CodeGen.Ir.Simplify (detectBoxedAdtSwitch, hoistBranchCtorFields)
+import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
+import Purust.CodeGen.Loop.Analysis (reuseTestedNullaries)
+import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
+import Purust.Opt.MapCowHelpers (InlinedMapSizeMatch(..), hasStandardMapIn, matchInlinedMapSizeOrEmptyExpr)
+
+emitBranchArm :: ExprCtx -> NonEmptyArray.NonEmptyArray (Pair NeutralExpr) -> NeutralExpr -> String
+emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } branches def =
+  let { scalarOperand } = mkExprHelpers ctx
+  in
+    let
+      branchTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
+      mkMapSizeExpr mExpr =
+        NeutralExpr (Typed Int (NeutralExpr (App (NeutralExpr (Var (Qualified (Just (ModuleName "Data.Map.Internal")) (Ident "size")))) (NonEmptyArray.singleton mExpr))))
+      mkMapEmptyExpr mExpr =
+        NeutralExpr (Typed Boolean (NeutralExpr (App (NeutralExpr (Var (Qualified (Just (ModuleName "Data.Map.Internal")) (Ident "isEmpty")))) (NonEmptyArray.singleton mExpr))))
+      isFlatOrStd mExpr =
+        hasStandardMapIn aritiesMap
+          || fromMaybe false (map (\v -> Map.member v reuseContext.flatMapVars || Map.member v reuseContext.linearLoopMaps) (localVarName mExpr))
+    in case matchInlinedMapSizeOrEmptyExpr currentMod expr of
+      Just (InlinedMapSize mExpr) | not inEffectBlock && isFlatOrStd mExpr ->
+        let rawCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false (mkMapSizeExpr mExpr)
+        in boxUnbox renames valueEnums globalClassFields currentMod branchTy Int rawCode
+      Just (InlinedMapIsEmpty mExpr negated) | not inEffectBlock && isFlatOrStd mExpr ->
+        let emptyRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false (mkMapEmptyExpr mExpr)
+            rawCode = if negated then "!(" <> emptyRaw <> ")" else emptyRaw
+        in boxUnbox renames valueEnums globalClassFields currentMod branchTy Boolean rawCode
+      Just (InlinedMapSizeOp2Left op mExpr rhs) | not inEffectBlock && isFlatOrStd mExpr ->
+        let synth = NeutralExpr (Let (Just (Ident "__purust_msz")) (Level (-950)) (mkMapSizeExpr mExpr)
+              (NeutralExpr (PrimOp (Op2 op (NeutralExpr (Local (Just (Ident "__purust_msz")) (Level (-950)))) rhs))))
+            rawCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false synth
+        in boxUnbox renames valueEnums globalClassFields currentMod branchTy (inferTypeExpr currentMod aritiesMap globalClassFields bound synth) rawCode
+      Just (InlinedMapSizeOp2Right op lhs mExpr) | not inEffectBlock && isFlatOrStd mExpr ->
+        let synth = NeutralExpr (Let (Just (Ident "__purust_msz")) (Level (-950)) (mkMapSizeExpr mExpr)
+              (NeutralExpr (PrimOp (Op2 op lhs (NeutralExpr (Local (Just (Ident "__purust_msz")) (Level (-950))))))))
+            rawCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false synth
+        in boxUnbox renames valueEnums globalClassFields currentMod branchTy (inferTypeExpr currentMod aritiesMap globalClassFields bound synth) rawCode
+      _ ->
+        let
+          nonRcNullaryVars = Set.union reuseContext.borrowedAdtVars (Map.keys reuseContext.unboxedVars)
+          rawBranchesArr = map (\(Pair cond body) -> Pair cond
+            (reuseTestedNullaries valueEnums currentMod nonRcNullaryVars aritiesMap globalClassFields bound cond body))
+            (NonEmptyArray.toArray branches)
+          collapseExhaustiveIntOrd brs fb = case stripCodegenWrappers fb of
+            NeutralExpr (Fail _) ->
+              let pureIntKey e = case stripCodegenWrappers e of
+                    NeutralExpr (Local mbI lv) -> Just ("L:" <> case mbI of
+                      Just (Ident s) -> sanitizeIdent s
+                      Nothing -> "lvl_" <> show (unwrap lv))
+                    NeutralExpr (Lit (LitInt n)) -> Just ("I:" <> show n)
+                    _ -> Nothing
+                  flipOrd = case _ of
+                    OpLt -> OpGt
+                    OpGt -> OpLt
+                    OpLte -> OpGte
+                    OpGte -> OpLte
+                    OpEq -> OpEq
+                    OpNotEq -> OpNotEq
+                  extractOrd e = case stripCodegenWrappers e of
+                    NeutralExpr (PrimOp (Op2 (OpIntOrd op) a b)) -> do
+                      ak <- pureIntKey a
+                      bk <- pureIntKey b
+                      guard (ak /= bk)
+                      pure { op, a, ak, b, bk }
+                    _ -> Nothing
+                  normOrd aK bK e = do
+                    o <- extractOrd e
+                    if o.ak == aK && o.bk == bK then Just o.op
+                    else if o.ak == bK && o.bk == aK then Just (flipOrd o.op)
+                    else Nothing
+                  sameOpNum o1 o2 = case o1, o2 of
+                    OpAdd, OpAdd -> true
+                    OpSubtract, OpSubtract -> true
+                    OpMultiply, OpMultiply -> true
+                    OpDivide, OpDivide -> true
+                    _, _ -> false
+                  sameExpr e1 e2 = case stripCodegenWrappers e1, stripCodegenWrappers e2 of
+                    NeutralExpr (Local i1 l1), NeutralExpr (Local i2 l2) ->
+                      (case i1 of
+                        Just (Ident s) -> sanitizeIdent s
+                        Nothing -> "lvl_" <> show (unwrap l1)) ==
+                      (case i2 of
+                        Just (Ident s) -> sanitizeIdent s
+                        Nothing -> "lvl_" <> show (unwrap l2))
+                    NeutralExpr (Var q1), NeutralExpr (Var q2) -> q1 == q2
+                    NeutralExpr (Lit (LitInt n1)), NeutralExpr (Lit (LitInt n2)) -> n1 == n2
+                    NeutralExpr (Lit (LitNumber n1)), NeutralExpr (Lit (LitNumber n2)) -> n1 == n2
+                    NeutralExpr (Lit (LitString s1)), NeutralExpr (Lit (LitString s2)) -> s1 == s2
+                    NeutralExpr (Lit (LitChar c1)), NeutralExpr (Lit (LitChar c2)) -> c1 == c2
+                    NeutralExpr (Lit (LitBoolean b1)), NeutralExpr (Lit (LitBoolean b2)) -> b1 == b2
+                    NeutralExpr (PrimOp (Op2 (OpIntNum o1) x1 y1)), NeutralExpr (PrimOp (Op2 (OpIntNum o2) x2 y2)) ->
+                      sameOpNum o1 o2 && sameExpr x1 x2 && sameExpr y1 y2
+                    NeutralExpr (PrimOp (Op1 OpIntNegate x1)), NeutralExpr (PrimOp (Op1 OpIntNegate x2)) ->
+                      sameExpr x1 x2
+                    NeutralExpr (Accessor b1 (GetProp k1)), NeutralExpr (Accessor b2 (GetProp k2)) ->
+                      k1 == k2 && sameExpr b1 b2
+                    _, _ -> false
+                  mkOrdCond op a b = NeutralExpr (PrimOp (Op2 (OpIntOrd op) a b))
+              in case brs of
+                [ Pair c0 b0, Pair c1 b1, Pair c2 b2 ] -> case extractOrd c0 of
+                  Just o0 -> case normOrd o0.ak o0.bk c1, normOrd o0.ak o0.bk c2 of
+                    Just op1, Just op2 ->
+                      let triples = [ Tuple o0.op b0, Tuple op1 b1, Tuple op2 b2 ]
+                          findOp target = map (\(Tuple _ body) -> body) (Array.find (\(Tuple o _) -> o == target) triples)
+                      in case findOp OpLt, findOp OpEq, findOp OpGt of
+                        Just armLt, Just armEq, Just armGt ->
+                          if sameExpr armLt armEq then
+                            Tuple [ Pair (mkOrdCond OpLte o0.a o0.b) armLt ] armGt
+                          else if sameExpr armGt armEq then
+                            Tuple [ Pair (mkOrdCond OpLt o0.a o0.b) armLt ] armGt
+                          else if sameExpr armLt armGt then
+                            Tuple [ Pair (mkOrdCond OpEq o0.a o0.b) armEq ] armLt
+                          else
+                            Tuple [ Pair c0 b0, Pair c1 b1 ] b2
+                        _, _, _ -> Tuple brs fb
+                    _, _ -> Tuple brs fb
+                  Nothing -> Tuple brs fb
+                [ Pair c0 b0, Pair c1 b1 ] -> case extractOrd c0 of
+                  Just o0 -> case normOrd o0.ak o0.bk c1 of
+                    Just op1 ->
+                      let isComp = case o0.op, op1 of
+                            OpLt, OpGte -> true
+                            OpGte, OpLt -> true
+                            OpLte, OpGt -> true
+                            OpGt, OpLte -> true
+                            OpEq, OpNotEq -> true
+                            OpNotEq, OpEq -> true
+                            _, _ -> false
+                      in if isComp then Tuple [ Pair c0 b0 ] b1 else Tuple brs fb
+                    Nothing -> Tuple brs fb
+                  Nothing -> Tuple brs fb
+                _ -> Tuple brs fb
+            _ -> Tuple brs fb
+          Tuple branchesArr effDef = collapseExhaustiveIntOrd rawBranchesArr def
+          mbAdtSwitch = detectBoxedAdtSwitch valueEnums currentMod reuseContext aritiesMap globalClassFields bound branchesArr effDef
+          effReuse = case mbAdtSwitch of
+            Just sw -> sw.nextReuse
+            Nothing -> reuseContext
+          effBoxCtx = effReuse { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing }
+          -- Collect Rc<Adt> locals that are only borrowed by OpIsTag / GetCtorField
+          -- in a branch condition (so guaranteed unmoved upon entering the arm).
+          onlyBorrowedInCond vName = goB
+            where
+            goB e@(NeutralExpr syn') = case syn' of
+              Typed _ inner -> goB inner
+              Syn.TypeApp inner _ -> goB inner
+              PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just vName -> true
+              Accessor a (GetCtorField _ _ _ _ _ _) | localVarName a == Just vName -> true
+              Local mbId' lvl' ->
+                let nm' = case mbId' of
+                      Just (Ident s) -> sanitizeIdent s
+                      Nothing -> "lvl_" <> show (unwrap lvl')
+                in nm' /= vName
+              Abs _ _ -> not (exprMentionsVar vName e)
+              UncurriedAbs _ _ -> not (exprMentionsVar vName e)
+              UncurriedEffectAbs _ _ -> not (exprMentionsVar vName e)
+              LetRec _ _ _ -> not (exprMentionsVar vName e)
+              _ -> Array.all goB (exprChildren e)
+          testedRcAdtLocals condExpr = goT condExpr
+            where
+            goT (NeutralExpr syn') = case syn' of
+              Typed _ inner -> goT inner
+              Syn.TypeApp inner _ -> goT inner
+              PrimOp (Op1 (OpIsTag _) a) -> case localVarName a of
+                Just nm -> [ nm ]
+                Nothing -> []
+              Accessor a (GetCtorField _ _ _ _ _ _) -> case localVarName a of
+                Just nm -> [ nm ]
+                Nothing -> []
+              PrimOp (Op1 _ a) -> goT a
+              PrimOp (Op2 _ l r) -> goT l <> goT r
+              _ -> []
+          armAliveFor body = case effReuse.altFailJoin of
+            Just aj | canHitFailCtor aj.failCtor body -> Set.union alive aj.fbAlive
+            _ -> alive
+          armDeadCellsFor condsSoFar body =
+            let tested = Array.nub (Array.concatMap testedRcAdtLocals condsSoFar)
+                bodyFvs = freeVariables body
+                effAlive = armAliveFor body
+                addCand acc nm =
+                  if Set.member nm effAlive
+                    || Set.member nm bodyFvs
+                    || Set.member nm effReuse.borrowedAdtVars
+                    || Set.member nm effReuse.borrowedRcAdtVars
+                    || Map.member nm effReuse.unboxedVars
+                    || Map.member nm effReuse.stackListParams
+                    || not (Array.all (onlyBorrowedInCond nm) condsSoFar) then acc
+                  else case Map.lookup nm bound of
+                    Just ty ->
+                      let repr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
+                      in if String.indexOf (Pattern "std::rc::Rc<crate::") repr == Just 0
+                           || String.indexOf (Pattern "std::rc::Rc<Purs_") repr == Just 0
+                         then Map.insert repr nm acc
+                         else acc
+                    Nothing -> acc
+                baseFiltered = Map.filter (\nm -> Array.all (onlyBorrowedInCond nm) condsSoFar) effReuse.deadCellCandidates
+            in Array.foldl addCand baseFiltered tested
+          genBranchBodyWith armReuse body =
+            if continuesLoop currentMod mbLoop body || alwaysDiverges body || isJust armReuse.targetUnboxedRet || isJust armReuse.targetUnboxedEffScalar || isJust armReuse.targetArrayPush || isJust armReuse.altFailJoin then
+              emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields bound alive inEffectBlock body
+            else if inEffectBlock then
+              if executesInEffectBlockWith armReuse currentMod body then
+                emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields bound alive true body
+              else
+                let raw = emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields bound alive false body
+                    boxed = boxUnbox renames valueEnums globalClassFields currentMod Any
+                      (inferTypeExpr currentMod aritiesMap globalClassFields bound body) raw
+                in evalEffectCode boxed
+            else
+              let raw = emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields bound alive false body
+              in boxUnbox renames valueEnums globalClassFields currentMod branchTy
+                (inferTypeExpr currentMod aritiesMap globalClassFields bound body) raw
+          branchCode = Array.mapWithIndex (\i (Pair cond body) -> 
+            let 
+                condsSoFar = map (\(Pair c _) -> c) (Array.take (i + 1) branchesArr)
+                subsequentBranches = Array.drop (i + 1) branchesArr
+                varsSubsequent = Array.foldl (\acc (Pair c b) -> Set.union acc (Set.union (freeVariables c) (freeVariables b))) (freeVariables def) subsequentBranches
+                deadCands = armDeadCellsFor condsSoFar body
+                armReuse0 = effReuse { deadCellCandidates = deadCands }
+                hoisted = hoistBranchCtorFields valueEnums currentMod armReuse0 aritiesMap globalClassFields bound inEffectBlock cond body
+                unpackedRightMb = case stripCodegenWrappers cond of
+                  NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified mbM (Ident cNm))) subj))
+                    | (case mbM of
+                        Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                        Nothing -> currentMod) == "Data_Either"
+                    , sanitizeIdent cNm == "Right"
+                    , Just xNm <- localVarName subj
+                    , not (Set.member xNm alive)
+                    , Just (UnboxedEitherTuple _ rt0 rt1) <- Map.lookup xNm hoisted.nextReuse.unboxedVars ->
+                        let identOf' mbI lv = case mbI of
+                              Just (Ident n) -> sanitizeIdent n
+                              Nothing -> "lvl_" <> show (unwrap lv)
+                            onlyRtUses e@(NeutralExpr syn') = case syn' of
+                              Typed _ inn -> onlyRtUses inn
+                              Syn.TypeApp inn _ -> onlyRtUses inn
+                              Accessor inner (GetCtorField (Qualified tMbM _) _ _ (Ident tCn) _ tIdx)
+                                | (case tMbM of
+                                    Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                                    Nothing -> currentMod) == "Data_Tuple"
+                                , sanitizeIdent tCn == "Tuple"
+                                , tIdx == 0 || tIdx == 1
+                                , NeutralExpr (Accessor baseE (GetCtorField (Qualified rMbM _) _ _ (Ident rCn) _ 0)) <- stripCodegenWrappers inner
+                                , (case rMbM of
+                                    Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                                    Nothing -> currentMod) == "Data_Either"
+                                , sanitizeIdent rCn == "Right"
+                                , localVarName baseE == Just xNm -> Just 1
+                              Local mbI lv -> if identOf' mbI lv == xNm then Nothing else Just 0
+                              Abs _ _ -> if exprMentionsVar xNm e then Nothing else Just 0
+                              UncurriedAbs _ _ -> if exprMentionsVar xNm e then Nothing else Just 0
+                              UncurriedEffectAbs _ _ -> if exprMentionsVar xNm e then Nothing else Just 0
+                              LetRec _ bs b ->
+                                let bsArr = NonEmptyArray.toArray bs
+                                    shadowed = Array.any (\(Tuple (Ident n) _) -> sanitizeIdent n == xNm) bsArr
+                                in if Array.any (\(Tuple _ v) -> exprMentionsVar xNm v) bsArr then Nothing
+                                   else if shadowed then Just 0
+                                   else onlyRtUses b
+                              Let mbI lv v b -> do
+                                cv <- onlyRtUses v
+                                if identOf' mbI lv == xNm then Just cv
+                                else map (cv + _) (onlyRtUses b)
+                              _ -> Array.foldl (\acc ch -> (+) <$> acc <*> onlyRtUses ch) (Just 0) (exprChildren e)
+                        in case onlyRtUses body of
+                          Just n | n >= 2 ->
+                            let tupVar = "__purust_ut_" <> xNm
+                            in Just
+                              { decl: "let " <> tupVar <> " = match " <> xNm <> " { std::result::Result::Ok(__ut) => __ut, _ => unreachable!() };\n        "
+                              , nextReuse: hoisted.nextReuse { unboxedVars = Map.insert xNm (UnboxedRightTupleUnpacked tupVar rt0 rt1) hoisted.nextReuse.unboxedVars }
+                              }
+                          _ -> Nothing
+                  _ -> Nothing
+                armReuse1 = fromMaybe hoisted.nextReuse (map _.nextReuse unpackedRightMb)
+                armDecls = hoisted.decls <> fromMaybe "" (map _.decl unpackedRightMb)
+                extractProvenIntCtors cExpr = case stripCodegenWrappers cExpr of
+                  NeutralExpr (PrimOp (Op2 OpBooleanAnd l r)) -> extractProvenIntCtors l <> extractProvenIntCtors r
+                  NeutralExpr (PrimOp (Op2 (OpIntOrd OpEq) l r)) ->
+                    let matchPair a b = case stripCodegenWrappers a, stripCodegenWrappers b of
+                          NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ _ (Ident cn) _ 0)), NeutralExpr (Lit (LitInt k)) ->
+                            do
+                              vNm <- localVarName base
+                              let cMod = case mbM of
+                                    Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                                    Nothing -> currentMod
+                                  ctorFqn = cMod <> "_" <> sanitizeIdent cn
+                              ctorTy <- Map.lookup ctorFqn aritiesMap
+                              guard (extractAllArgTypes ctorTy == [ Int ])
+                              guard (not (Set.member vNm armReuse1.borrowedAdtVars))
+                              guard (not (Map.member vNm armReuse1.unboxedVars))
+                              guard (not (Map.member vNm armReuse1.stackListParams))
+                              guard (onlyBorrowedInCond vNm cond)
+                              let isBorrowedRc = Set.member vNm armReuse1.borrowedRcAdtVars
+                              guard (isBorrowedRc || not (Set.member vNm (freeVariables body)))
+                              ty <- Map.lookup vNm bound
+                              let repr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
+                              guard (String.indexOf (Pattern "std::rc::Rc<crate::") repr == Just 0 || String.indexOf (Pattern "std::rc::Rc<Purs_") repr == Just 0)
+                              pure (Tuple (Tuple ctorFqn k) { varName: vNm, isBorrowedRc })
+                          _, _ -> Nothing
+                    in case matchPair l r of
+                      Just hit -> [ hit ]
+                      Nothing -> case matchPair r l of
+                        Just hit -> [ hit ]
+                        Nothing -> []
+                  _ -> []
+                provenIntEntries = extractProvenIntCtors cond
+                armReuse =
+                  if Array.null provenIntEntries then armReuse1
+                  else armReuse1 { provenIntCtorVars = Array.foldl (\m (Tuple key info) -> Map.insert key info m) armReuse1.provenIntCtorVars provenIntEntries }
+                provenIntVars = Set.fromFoldable (map (\(Tuple _ info) -> info.varName) provenIntEntries)
+                ajCondAlive = case effReuse.altFailJoin of
+                  Just aj -> aj.fbAlive
+                  Nothing -> Set.empty
+                deadCandSet = Set.fromFoldable (Map.values deadCands)
+                aliveForCond = Set.unions [ alive, freeVariables body, varsSubsequent, deadCandSet, provenIntVars, ajCondAlive ]
+                condTy = inferTypeExpr currentMod aritiesMap globalClassFields bound cond
+                condFinal = scalarOperand Boolean cond condTy (\_ -> emitExpr renames valueEnums currentMod allZeroArity effBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForCond false cond)
+            in "if " <> condFinal <> " {\n        " <> armDecls <> genBranchBodyWith armReuse body <> "\n    }") branchesArr
+          allConds = map (\(Pair c _) -> c) branchesArr
+          defDeadCands = armDeadCellsFor allConds effDef
+          defReuse = effReuse { deadCellCandidates = defDeadCands }
+          defCode = "{\n        " <> genBranchBodyWith defReuse effDef <> "\n    }"
+          chainCode = String.joinWith " else " branchCode <> " else " <> defCode
+        in case mbAdtSwitch of
+          Just sw -> "{\n    " <> sw.bindStmt <> chainCode <> "\n}"
+          Nothing -> chainCode

@@ -135,14 +135,16 @@ const arities = mapFromFoldable(ordString)(foldableArray)([
 ]);
 
 const dataDecls = [
-  { name: 'List', constructors: [{ name: 'Nil', fields: [] }, { name: 'Cons', fields: [anyTy, listTy] }] },
-  { name: 'IntList', constructors: [{ name: 'INil', fields: [] }, { name: 'ICons', fields: [iTy, intListTy] }] },
+  { name: 'List', vars: [], constructors: [{ name: 'Nil', fields: [] }, { name: 'Cons', fields: [anyTy, listTy] }] },
+  { name: 'IntList', vars: [], constructors: [{ name: 'INil', fields: [] }, { name: 'ICons', fields: [iTy, intListTy] }] },
 ];
 
 const generated = codegenModule(arities)(emptyMap)(
   { name: M, dataDecls, classDecls: [] },
 )({
   name: M,
+  foreign: emptyMap,
+  dataDecls,
   bindings: [
     { recursive: false, bindings: [new Tuple('modFn', modFn)] },
     { recursive: true, bindings: [new Tuple('swapRec', swapRec)] },

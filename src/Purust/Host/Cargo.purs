@@ -1,3 +1,4 @@
+-- | Invokes `cargo build` and atomically installs compiled executables.
 module Purust.Host.Cargo
   ( buildCargoBinary
   ) where

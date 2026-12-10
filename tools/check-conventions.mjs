@@ -6,9 +6,10 @@
 //   2. No ephemeral wave-numbered test filenames (wave*.mjs) under tests/
 //   3. Module doc-headers (-- |) on structured subsystem modules
 //   4. Module size ceilings (default <= 800 lines; reviewed exceptions pinned in
-//      tools/conventions-baseline.json — growing past a baseline fails CI, and
+//      tools/conventions-baseline.json (growing past a baseline fails CI, and
 //      shrinking below the default limit prompts removing the exception)
 //   5. Purust.CodeGen remains a compact orchestration hub (<= 750 lines, 0 foreign imports)
+//   6. No em-dashes in source code, tools, or active documentation
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,18 +38,7 @@ const walk = (dir, out = []) => {
 
 const countLines = (file) => readFileSync(file, "utf8").split("\n").length;
 
-const DOC_HEADER_PREFIXES = [
-  "src/Main/",
-  "src/Purust/CodeGen/",
-  "src/Purust/Ffi/",
-  "src/Purust/MapIntrinsics/",
-];
-
-const EXEMPT_DOC_HEADERS = new Set([
-  "src/Purust/CodeGen/Prelude.purs",
-  "src/Purust/CodeGen/FfiRuntime.purs",
-  "src/Purust/CodeGen/Traversals.purs",
-]);
+// Every PureScript module under src/ must start with a leading `-- | ` responsibility header.
 
 function main() {
   const updateBaseline = process.argv.includes("--update-baseline");
@@ -84,11 +74,7 @@ function main() {
       actualOversized[rel] = lines;
     }
 
-    if (
-      DOC_HEADER_PREFIXES.some((prefix) => rel.startsWith(prefix)) &&
-      !EXEMPT_DOC_HEADERS.has(rel) &&
-      !text.startsWith("-- | ")
-    ) {
+    if (!text.startsWith("-- | ")) {
       errors.push(`${rel}: missing leading '-- | ' module responsibility docstring`);
     }
   }
@@ -148,6 +134,23 @@ function main() {
           notices.push(`${rel}: shrank from ${cap} to ${lines} lines (consider tightening conventions-baseline.json)`);
         }
       }
+    }
+  }
+
+  // 6. Zero em-dashes in source code, tools, and active documentation
+  const emDashRoots = [
+    ...walk(join(ROOT, "src")),
+    ...walk(join(ROOT, "tools")),
+    ...walk(join(ROOT, "docs")).filter((f) => !toPosix(relative(ROOT, f)).startsWith("docs/archive/") && !f.endsWith(".svg")),
+    ...["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md"]
+      .map((name) => join(ROOT, name))
+      .filter(existsSync),
+  ];
+  for (const file of emDashRoots) {
+    if (file.endsWith(".json")) continue;
+    const text = readFileSync(file, "utf8");
+    if (text.includes("\u2014")) {
+      errors.push(`${toPosix(relative(ROOT, file))}: contains an em-dash (U+2014); use standard punctuation`);
     }
   }
 

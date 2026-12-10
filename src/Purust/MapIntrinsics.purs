@@ -27,8 +27,16 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (DataDecl, Ident(..), ModuleName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
+import Purust.Opt.IrHelpers (stripExpr)
 import Purust.MapIntrinsics.AvlCore (avlCoreLines)
+import Purust.MapIntrinsics.DenseIntWin (denseIntWinLines)
+import Purust.MapIntrinsics.CowMaps (cowMapLines)
+import Purust.MapIntrinsics.PairIntFlat (pairIntFlatLines)
+import Purust.MapIntrinsics.CowMapOps (cowMapOpsLines)
+import Purust.MapIntrinsics.CowMapMinMax (cowMapMinMaxLines)
+import Purust.MapIntrinsics.CowMapStrOps (cowMapStrOpsLines)
 import Purust.MapIntrinsics.LinearMaps (linearMapLines)
+import Purust.MapIntrinsics.LinearStringMaps (linearStringMapLines)
 import Purust.MapIntrinsics.AvlOps (avlOpsLines)
 import Purust.MapIntrinsics.FlatMaps (flatMapLines)
 
@@ -119,9 +127,7 @@ mapStreamDepth = case _ of
   StreamFilterWithKey r -> 1 + mapStreamDepth r.source
 
 stripWrappers :: NeutralExpr -> NeutralExpr
-stripWrappers (NeutralExpr (Typed _ inner)) = stripWrappers inner
-stripWrappers (NeutralExpr (TypeApp inner _)) = stripWrappers inner
-stripWrappers expr = expr
+stripWrappers = stripExpr
 
 hasStandardMapAdt :: Array DataDecl -> Boolean
 hasStandardMapAdt decls =
@@ -345,4 +351,4 @@ overrideMapUncurriedBinding rawName params = case rawName, params of
   _, _ -> Nothing
 
 emitMapRuntimeHelpers :: String
-emitMapRuntimeHelpers = String.joinWith "\n" (avlCoreLines <> linearMapLines <> avlOpsLines <> flatMapLines)
+emitMapRuntimeHelpers = String.joinWith "\n" (denseIntWinLines <> cowMapLines <> pairIntFlatLines <> cowMapOpsLines <> cowMapMinMaxLines <> cowMapStrOpsLines <> avlCoreLines <> linearMapLines <> avlOpsLines <> flatMapLines <> linearStringMapLines)

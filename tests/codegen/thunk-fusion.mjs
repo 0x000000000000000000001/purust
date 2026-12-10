@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { optimizeThunkProducers } from '../../output/Purust.ThunkFusion/index.js';
+import { optimizeThunkProducers } from '../../output/Purust.Opt.ThunkFusion/index.js';
 import { sanitizeIdent } from '../../output/Purust.CodeGen/index.js';
 import { empty, singleton } from '../../output/Data.Set/index.js';
 import { Just } from '../../output/Data.Maybe/index.js';

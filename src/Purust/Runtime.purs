@@ -1,3 +1,4 @@
+-- | Exposes embedded `perceus_ptr` crate and microtask runtime sources.
 module Purust.Runtime (writeRuntime, writeTextFileIfChanged, runtimeDependency, microtasksSource) where
 
 import Prelude

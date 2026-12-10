@@ -1,3 +1,4 @@
+-- | Host filesystem and external-process helpers used during compiler builds.
 module Purust.Build (buildModulesWithJobs, buildModulesInScope, buildConcurrency) where
 
 import Prelude

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { countedFunctionProducers } from '../../output/Purust.FunctionFusion/index.js';
+import { countedFunctionProducers } from '../../output/Purust.Opt.FunctionFusion/index.js';
 import { size } from '../../output/Data.Set/index.js';
 import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';

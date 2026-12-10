@@ -1,0 +1,511 @@
+-- | Recognizers for Ordering/Eq/Sort dictionaries, Map values folds, and Data.Array intrinsics.
+module Purust.CodeGen.TypeRepr.Matchers
+  ( classifyOrderingTag
+  , classifySortOrdDict
+  , classifySortCompareFn
+  , extractSortByKeyFn
+  , classifyEqElemDict
+  , classifyEqElemFn
+  , isMapValuesFoldrExpr
+  , arrayIntrinsicCall
+  ) where
+
+import Prelude
+import Control.Alternative (guard)
+import Data.Array as Array
+import Data.Array.NonEmpty as NonEmptyArray
+import Data.Maybe (Maybe(..), isJust)
+import Data.Newtype (unwrap)
+import Data.Set as Set
+import Data.Tuple (Tuple(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level, Pair(..))
+import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.CodeGen.TypeRepr.ExprUtils (directCallName, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, stripCodegenWrappers)
+import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
+import Purust.CodeGen.TypeRepr.Render (unwrapType)
+import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), EqElemKind(..), SortOrdKind(..))
+
+classifyOrderingTag :: NeutralExpr -> Maybe String
+classifyOrderingTag expr = case stripCodegenWrappers expr of
+  NeutralExpr (CtorSaturated _ _ (ProperName "Ordering") (Ident tag) []) -> Just tag
+  NeutralExpr (Var (Qualified (Just (ModuleName "Data.Ordering")) (Ident tag)))
+    | tag == "LT" || tag == "EQ" || tag == "GT" -> Just tag
+  _ -> Nothing
+
+classifySortOrdDict :: String -> NeutralExpr -> Maybe SortOrdKind
+classifySortOrdDict currentMod dict = case directCallName currentMod dict of
+  Just "Data_Ord_ordInt" -> Just SortIntAsc
+  Just "Data_Ord_ordString" -> Just SortStrAsc
+  Just "Data_Ord_ordNumber" -> Just SortNumAsc
+  _ -> Nothing
+
+classifySortCompareFn :: String -> NeutralExpr -> Maybe SortOrdKind
+classifySortCompareFn currentMod fn = case stripCodegenWrappers fn of
+  NeutralExpr (Accessor dict (GetProp "compare")) -> classifySortOrdDict currentMod dict
+  NeutralExpr (App f args) -> case directCallName currentMod f, NonEmptyArray.toArray args of
+    Just "Data_Ord_ordIntImpl", [ lt, eq, gt ] -> case classifyOrderingTag lt, classifyOrderingTag eq, classifyOrderingTag gt of
+      Just "LT", Just "EQ", Just "GT" -> Just SortIntAsc
+      Just "GT", Just "EQ", Just "LT" -> Just SortIntDesc
+      _, _, _ -> Nothing
+    Just "Data_Ord_ordStringImpl", [ lt, eq, gt ] -> case classifyOrderingTag lt, classifyOrderingTag eq, classifyOrderingTag gt of
+      Just "LT", Just "EQ", Just "GT" -> Just SortStrAsc
+      _, _, _ -> Nothing
+    Just "Data_Ord_ordNumberImpl", [ lt, eq, gt ] -> case classifyOrderingTag lt, classifyOrderingTag eq, classifyOrderingTag gt of
+      Just "LT", Just "EQ", Just "GT" -> Just SortNumAsc
+      _, _, _ -> Nothing
+    _, _ -> Nothing
+  _ -> Nothing
+
+extractSortByKeyFn
+  :: String
+  -> NeutralExpr
+  -> Maybe { ordKind :: SortOrdKind, keyFn :: Maybe NeutralExpr }
+extractSortByKeyFn currentMod cmp =
+  let
+    binderName (Tuple mbId lvl) = case mbId of
+      Just (Ident s) -> sanitizeIdentPure s
+      Nothing -> "lvl_" <> show (unwrap lvl)
+    extractAbs2 e = case stripCodegenWrappers e of
+      NeutralExpr (Abs bs body) -> case NonEmptyArray.toArray bs of
+        [ b0, b1 ] -> Just { b0, b1, body }
+        [ b0 ] -> case stripCodegenWrappers body of
+          NeutralExpr (Abs bs2 body2) -> case NonEmptyArray.toArray bs2 of
+            [ b1 ] -> Just { b0, b1, body: body2 }
+            _ -> Nothing
+          _ -> Nothing
+        _ -> Nothing
+      NeutralExpr (UncurriedAbs bs body) -> case bs of
+        [ b0, b1 ] -> Just { b0, b1, body }
+        _ -> Nothing
+      _ -> Nothing
+    extractCmpArgTy (NeutralExpr (Typed t inner)) = case unwrapType t of
+      Func ts _ | Just t0 <- Array.index ts 0, unwrapType t0 /= Any -> Just t0
+      _ -> extractCmpArgTy inner
+    extractCmpArgTy (NeutralExpr (Syn.TypeApp inner _)) = extractCmpArgTy inner
+    extractCmpArgTy _ = Nothing
+    matchOrdApp body = case stripCodegenWrappers body of
+      NeutralExpr (App f args) -> case NonEmptyArray.toArray args of
+        [ a, b ] | Just ok <- classifySortCompareFn currentMod f -> Just { ok, a, b }
+        [ ordDict, a, b ]
+          | directCallName currentMod f == Just "Data_Ord_compare"
+          , Just ok <- classifySortOrdDict currentMod ordDict -> Just { ok, a, b }
+        [ lt, eq, gt, a, b ]
+          | Just ok <- classifySortCompareFn currentMod (NeutralExpr (App f (NonEmptyArray.cons' lt [ eq, gt ]))) ->
+              Just { ok, a, b }
+        _ -> Nothing
+      NeutralExpr (UncurriedApp f args) -> case args of
+        [ a, b ] | Just ok <- classifySortCompareFn currentMod f -> Just { ok, a, b }
+        [ ordDict, a, b ]
+          | directCallName currentMod f == Just "Data_Ord_compare"
+          , Just ok <- classifySortOrdDict currentMod ordDict -> Just { ok, a, b }
+        [ lt, eq, gt, a, b ]
+          | Just ok <- classifySortCompareFn currentMod (NeutralExpr (App f (NonEmptyArray.cons' lt [ eq, gt ]))) ->
+              Just { ok, a, b }
+        _ -> Nothing
+      _ -> Nothing
+    isPureKeyProj e = case stripCodegenWrappers e of
+      NeutralExpr (Local _ _) -> true
+      NeutralExpr (Lit (LitInt _)) -> true
+      NeutralExpr (Lit (LitNumber _)) -> true
+      NeutralExpr (Lit (LitBoolean _)) -> true
+      NeutralExpr (Lit (LitChar _)) -> true
+      NeutralExpr (Lit (LitString _)) -> true
+      NeutralExpr (Accessor base (GetProp _)) -> isPureKeyProj base
+      NeutralExpr (Accessor base (GetCtorField _ _ _ _ _ _)) -> isPureKeyProj base
+      NeutralExpr (PrimOp (Op1 _ a)) -> isPureKeyProj a
+      NeutralExpr (PrimOp (Op2 _ a b)) -> isPureKeyProj a && isPureKeyProj b
+      NeutralExpr (App f as) ->
+        case directCallName currentMod f of
+          Just "Data_Array_length" -> Array.all isPureKeyProj (NonEmptyArray.toArray as)
+          Just "Data_String_CodeUnits_length" -> Array.all isPureKeyProj (NonEmptyArray.toArray as)
+          Just "Data_Int_toNumber" -> Array.all isPureKeyProj (NonEmptyArray.toArray as)
+          Just "Data_Char_toCharCode" -> Array.all isPureKeyProj (NonEmptyArray.toArray as)
+          _ -> false
+      _ -> false
+    alphaEqSwap pA pB eA eB = case stripCodegenWrappers eA, stripCodegenWrappers eB of
+      NeutralExpr (Local idA lvlA), NeutralExpr (Local idB lvlB) ->
+        let nA = binderName (Tuple idA lvlA)
+            nB = binderName (Tuple idB lvlB)
+        in if nA == pA then nB == pB else nA /= pB && nA == nB
+      NeutralExpr (Lit (LitInt x)), NeutralExpr (Lit (LitInt y)) -> x == y
+      NeutralExpr (Lit (LitNumber x)), NeutralExpr (Lit (LitNumber y)) -> x == y
+      NeutralExpr (Lit (LitBoolean x)), NeutralExpr (Lit (LitBoolean y)) -> x == y
+      NeutralExpr (Lit (LitChar x)), NeutralExpr (Lit (LitChar y)) -> x == y
+      NeutralExpr (Lit (LitString x)), NeutralExpr (Lit (LitString y)) -> x == y
+      NeutralExpr (Accessor bA (GetProp kA)), NeutralExpr (Accessor bB (GetProp kB)) ->
+        kA == kB && alphaEqSwap pA pB bA bB
+      NeutralExpr (Accessor bA (GetCtorField _ _ (ProperName tA) (Ident cA) _ iA)), NeutralExpr (Accessor bB (GetCtorField _ _ (ProperName tB) (Ident cB) _ iB)) ->
+        tA == tB && cA == cB && iA == iB && alphaEqSwap pA pB bA bB
+      NeutralExpr (PrimOp (Op1 opA xA)), NeutralExpr (PrimOp (Op1 opB xB)) ->
+        opA == opB && alphaEqSwap pA pB xA xB
+      NeutralExpr (PrimOp (Op2 opA xA yA)), NeutralExpr (PrimOp (Op2 opB xB yB)) ->
+        opA == opB && alphaEqSwap pA pB xA xB && alphaEqSwap pA pB yA yB
+      NeutralExpr (App fA asA), NeutralExpr (App fB asB) ->
+        directCallName currentMod fA == directCallName currentMod fB
+          && NonEmptyArray.length asA == NonEmptyArray.length asB
+          && Array.all (\(Tuple x y) -> alphaEqSwap pA pB x y) (Array.zip (NonEmptyArray.toArray asA) (NonEmptyArray.toArray asB))
+      _, _ -> false
+    mkTypedKeyFn binder expr =
+      let rawFn = NeutralExpr (Abs (NonEmptyArray.singleton binder) expr)
+      in case extractCmpArgTy cmp of
+        Just t0 -> NeutralExpr (Typed (Func [ t0 ] Any) rawFn)
+        Nothing -> rawFn
+  in do
+    { b0, b1, body } <- extractAbs2 cmp
+    let p0 = binderName b0
+        p1 = binderName b1
+    guard (p0 /= "_" && p1 /= "_" && p0 /= p1)
+    { ok, a, b } <- matchOrdApp body
+    if not (Set.member p1 (freeVariables a)) && isPureKeyProj a && alphaEqSwap p0 p1 a b then
+      if localVarName a == Just p0 then Just { ordKind: ok, keyFn: Nothing }
+      else Just { ordKind: ok, keyFn: Just (mkTypedKeyFn b0 a) }
+    else if not (Set.member p0 (freeVariables a)) && isPureKeyProj a && alphaEqSwap p1 p0 a b then
+      case ok of
+        SortIntAsc ->
+          if localVarName a == Just p1 then Just { ordKind: SortIntDesc, keyFn: Nothing }
+          else Just { ordKind: SortIntDesc, keyFn: Just (mkTypedKeyFn b1 a) }
+        SortIntDesc ->
+          if localVarName a == Just p1 then Just { ordKind: SortIntAsc, keyFn: Nothing }
+          else Just { ordKind: SortIntAsc, keyFn: Just (mkTypedKeyFn b1 a) }
+        _ -> Nothing
+    else Nothing
+
+classifyEqElemDict :: String -> NeutralExpr -> Maybe EqElemKind
+classifyEqElemDict currentMod dict = case directCallName currentMod dict of
+  Just "Data_Eq_eqInt" -> Just EqInt
+  Just "Data_Eq_eqString" -> Just EqString
+  Just "Data_Eq_eqNumber" -> Just EqNumber
+  Just "Data_Eq_eqBoolean" -> Just EqBool
+  Just "Data_Eq_eqChar" -> Just EqChar
+  _ -> Nothing
+
+classifyEqElemFn :: String -> NeutralExpr -> Maybe EqElemKind
+classifyEqElemFn currentMod fn = case stripCodegenWrappers fn of
+  NeutralExpr (Accessor dict (GetProp "eq")) -> classifyEqElemDict currentMod dict
+  _ -> case directCallName currentMod fn of
+    Just "Data_Eq_eqIntImpl" -> Just EqInt
+    Just "Data_Eq_eqStringImpl" -> Just EqString
+    Just "Data_Eq_eqNumberImpl" -> Just EqNumber
+    Just "Data_Eq_eqBooleanImpl" -> Just EqBool
+    Just "Data_Eq_eqCharImpl" -> Just EqChar
+    _ -> Nothing
+
+isMapValuesFoldrExpr :: String -> NeutralExpr -> Boolean
+isMapValuesFoldrExpr currentMod foldrFn = case stripCodegenWrappers foldrFn of
+  NeutralExpr (Accessor foldDict (GetProp "foldr"))
+    | directCallName currentMod foldDict == Just "Data_Map_Internal_foldableMap" -> true
+  _ | directCallName currentMod foldrFn == Just "Data_Map_Internal_foldr" -> true
+  _ ->
+    let
+      isLvl :: Level -> NeutralExpr -> Boolean
+      isLvl target e = case stripCodegenWrappers e of
+        NeutralExpr (Local _ l) -> l == target
+        _ -> false
+      isMapCtorTag :: String -> Level -> NeutralExpr -> Boolean
+      isMapCtorTag ctorNm mLvl e = case stripCodegenWrappers e of
+        NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified mbM (Ident cn))) scr)) ->
+          cn == ctorNm && isLvl mLvl scr && case mbM of
+            Just (ModuleName mn) -> mn == "Data.Map.Internal"
+            Nothing -> currentMod == "Data_Map_Internal"
+        _ -> false
+      isNodeField :: Level -> Int -> NeutralExpr -> Boolean
+      isNodeField mLvl idx e = case stripCodegenWrappers e of
+        NeutralExpr (Accessor scr (GetCtorField (Qualified mbM (Ident "Node")) _ _ _ _ i)) ->
+          i == idx && isLvl mLvl scr && case mbM of
+            Just (ModuleName mn) -> mn == "Data.Map.Internal"
+            Nothing -> currentMod == "Data_Map_Internal"
+        _ -> false
+      matchCall2 :: Level -> NeutralExpr -> Maybe (Tuple NeutralExpr NeutralExpr)
+      matchCall2 fnLvl e = case stripCodegenWrappers e of
+        NeutralExpr (UncurriedApp fn [ a, b ]) | isLvl fnLvl fn -> Just (Tuple a b)
+        NeutralExpr (App fn args) | isLvl fnLvl fn -> case NonEmptyArray.toArray args of
+          [ a, b ] -> Just (Tuple a b)
+          _ -> Nothing
+        NeutralExpr (App inner args) | [ b ] <- NonEmptyArray.toArray args -> case stripCodegenWrappers inner of
+          NeutralExpr (App fn args0) | isLvl fnLvl fn, [ a ] <- NonEmptyArray.toArray args0 -> Just (Tuple a b)
+          _ -> Nothing
+        _ -> Nothing
+      checkGoBody :: Level -> Level -> NeutralExpr -> Boolean
+      checkGoBody fLvl goLvl goRhs =
+        let
+          unwrapped = case stripCodegenWrappers goRhs of
+            NeutralExpr (UncurriedAbs [ Tuple _ mLvl, Tuple _ zLvl ] br) -> Just { mLvl, zLvl, br }
+            NeutralExpr (Abs ps br) -> case NonEmptyArray.toArray ps of
+              [ Tuple _ mLvl, Tuple _ zLvl ] -> Just { mLvl, zLvl, br }
+              [ Tuple _ mLvl ] -> case stripCodegenWrappers br of
+                NeutralExpr (Abs ps2 br2) | [ Tuple _ zLvl ] <- NonEmptyArray.toArray ps2 -> Just { mLvl, zLvl, br: br2 }
+                _ -> Nothing
+              _ -> Nothing
+            _ -> Nothing
+          checkNodeArm mLvl zLvl arm = case matchCall2 goLvl arm of
+            Just (Tuple leftArg accArg) | isNodeField mLvl 4 leftArg ->
+              case matchCall2 fLvl accArg of
+                Just (Tuple valArg rightCall) | isNodeField mLvl 3 valArg ->
+                  case matchCall2 goLvl rightCall of
+                    Just (Tuple rightArg zArg) -> isNodeField mLvl 5 rightArg && isLvl zLvl zArg
+                    Nothing -> false
+                _ -> false
+            _ -> false
+        in case unwrapped of
+          Just { mLvl, zLvl, br } -> case stripCodegenWrappers br of
+            NeutralExpr (Branch pairs _) -> case NonEmptyArray.toArray pairs of
+              [ Pair c0 a0, Pair c1 a1 ] ->
+                (isMapCtorTag "Leaf" mLvl c0 && isLvl zLvl a0 && isMapCtorTag "Node" mLvl c1 && checkNodeArm mLvl zLvl a1)
+                  || (isMapCtorTag "Node" mLvl c0 && checkNodeArm mLvl zLvl a0 && isMapCtorTag "Leaf" mLvl c1 && isLvl zLvl a1)
+              _ -> false
+            _ -> false
+          Nothing -> false
+      checkInlined = case stripCodegenWrappers foldrFn of
+        NeutralExpr (Abs ps1 b1) -> case NonEmptyArray.toArray ps1 of
+          [ Tuple _ fLvl ] -> case stripCodegenWrappers b1 of
+            NeutralExpr (Abs ps2 b2) | [ Tuple _ zLvl ] <- NonEmptyArray.toArray ps2 -> case stripCodegenWrappers b2 of
+              NeutralExpr (LetRec goLvl binds b3) | [ Tuple _ goRhs ] <- NonEmptyArray.toArray binds -> case stripCodegenWrappers b3 of
+                NeutralExpr (Abs ps3 body) | [ Tuple _ mLvl ] <- NonEmptyArray.toArray ps3 ->
+                  Just { fLvl, zLvl, goLvl, goRhs, mLvl, body }
+                _ -> Nothing
+              _ -> Nothing
+            _ -> Nothing
+          [ Tuple _ fLvl, Tuple _ zLvl ] -> case stripCodegenWrappers b1 of
+            NeutralExpr (LetRec goLvl binds b3) | [ Tuple _ goRhs ] <- NonEmptyArray.toArray binds -> case stripCodegenWrappers b3 of
+              NeutralExpr (Abs ps3 body) | [ Tuple _ mLvl ] <- NonEmptyArray.toArray ps3 ->
+                Just { fLvl, zLvl, goLvl, goRhs, mLvl, body }
+              _ -> Nothing
+            _ -> Nothing
+          [ Tuple _ fLvl, Tuple _ zLvl, Tuple _ mLvl ] -> case stripCodegenWrappers b1 of
+            NeutralExpr (LetRec goLvl binds body) | [ Tuple _ goRhs ] <- NonEmptyArray.toArray binds ->
+              Just { fLvl, zLvl, goLvl, goRhs, mLvl, body }
+            _ -> Nothing
+          _ -> Nothing
+        _ -> Nothing
+    in case checkInlined of
+      Just r -> case matchCall2 r.goLvl r.body of
+        Just (Tuple mArg zArg) -> isLvl r.mLvl mArg && isLvl r.zLvl zArg && checkGoBody r.fLvl r.goLvl r.goRhs
+        Nothing -> false
+      Nothing -> false
+
+arrayIntrinsicCall :: String -> Boolean -> NeutralExpr -> Array NeutralExpr -> Maybe ArrayIntrinsic
+arrayIntrinsicCall currentMod inEffectBlock fn args =
+  let
+    appKind dict = case directCallName currentMod dict of
+      Just "Data_Maybe_applicativeMaybe" -> Just ArrayMonadMaybe
+      Just "Data_Either_applicativeEither" -> Just ArrayMonadEither
+      Just "Effect_applicativeEffect" | inEffectBlock -> Just ArrayMonadEffect
+      _ -> Nothing
+    monadKind dict = case directCallName currentMod dict of
+      Just "Data_Maybe_monadMaybe" -> Just ArrayMonadMaybe
+      Just "Data_Either_monadEither" -> Just ArrayMonadEither
+      Just "Effect_monadEffect" | inEffectBlock -> Just ArrayMonadEffect
+      Just "Control_Monad_ST_Internal_monadST" | inEffectBlock -> Just ArrayMonadEffect
+      _ -> Nothing
+  in case stripCodegenWrappers fn, args of
+    NeutralExpr (Accessor innerEq (GetProp "eq")), [ xs, ys ]
+      | NeutralExpr (App eqArrFn eqArrArgs) <- stripCodegenWrappers innerEq
+      , directCallName currentMod eqArrFn == Just "Data_Eq_eqArray"
+      , [ elemDict ] <- NonEmptyArray.toArray eqArrArgs
+      , Just elemKind <- classifyEqElemDict currentMod elemDict ->
+          Just (EqArray { elemKind, xs, ys })
+    _, [ eqFn, xs, ys ]
+      | directCallName currentMod fn == Just "Data_Eq_eqArrayImpl"
+      , Just elemKind <- classifyEqElemFn currentMod eqFn ->
+          Just (EqArray { elemKind, xs, ys })
+    _, [ f, arr ]
+      | directCallName currentMod fn == Just "Data_Functor_arrayMap"
+      , isJust (extractDirectAbsParams 1 f) ->
+          Just (MapArray { withIndex: false, fn: f, arr })
+    _, [ f, arr ]
+      | directCallName currentMod fn == Just "Data_FunctorWithIndex_mapWithIndexArray"
+      , isJust (extractDirectAbsParams 2 f) ->
+          Just (MapArray { withIndex: true, fn: f, arr })
+    _, [ pred, arr ]
+      | (directCallName currentMod fn == Just "Data_Array_filterImpl" || directCallName currentMod fn == Just "Data_Array_filter")
+      , isJust (extractDirectAbsParams 1 pred) ->
+          Just (FilterArray { pred, arr })
+    _, [ f, arr ]
+      | directCallName currentMod fn == Just "Data_Array_mapMaybe"
+      , isJust (extractDirectAbsParams 1 f) ->
+          Just (MapMaybeArray { fn: f, arr })
+    _, [ arr, f ]
+      | directCallName currentMod fn == Just "Control_Bind_arrayBind"
+      , isJust (extractDirectAbsParams 1 f) ->
+          Just (ArrayBindArray { fn: f, arr })
+    _, [ f, arr ]
+      | directCallName currentMod fn == Just "Data_Array_concatMap"
+      , isJust (extractDirectAbsParams 1 f) ->
+          Just (ArrayBindArray { fn: f, arr })
+    _, [ bindDict, arr, f ]
+      | directCallName currentMod fn == Just "Control_Bind_bind"
+      , directCallName currentMod bindDict == Just "Control_Bind_bindArray"
+      , isJust (extractDirectAbsParams 1 f) ->
+          Just (ArrayBindArray { fn: f, arr })
+    NeutralExpr (Accessor bindDict (GetProp "bind")), [ arr, f ]
+      | directCallName currentMod bindDict == Just "Control_Bind_bindArray"
+      , isJust (extractDirectAbsParams 1 f) ->
+          Just (ArrayBindArray { fn: f, arr })
+    _, [ pred, arr ]
+      | (directCallName currentMod fn == Just "Data_Array_partitionImpl" || directCallName currentMod fn == Just "Data_Array_partition")
+      , isJust (extractDirectAbsParams 1 pred) ->
+          Just (PartitionArray { pred, arr })
+    _, [ pred, arr ]
+      | directCallName currentMod fn == Just "Data_Array_span"
+      , isJust (extractDirectAbsParams 1 pred) ->
+          Just (SpanArray { pred, arr })
+    _, [ f, xs, ys ]
+      | (directCallName currentMod fn == Just "Data_Array_zipWithImpl" || directCallName currentMod fn == Just "Data_Array_zipWith")
+      , isJust (extractDirectAbsParams 2 f) ->
+          Just (ZipWithArray { fn: f, xs, ys })
+    _, [ arr, item ]
+      | directCallName currentMod fn == Just "Data_Array_snoc" ->
+          Just (SnocArray { arr, item })
+    _, [ ordDict, arr ]
+      | directCallName currentMod fn == Just "Data_Array_nub"
+      , Just ordKind <- classifySortOrdDict currentMod ordDict ->
+          Just (NubArray { ordKind, arr })
+    _, [ cmp, arr ]
+      | directCallName currentMod fn == Just "Data_Array_nubBy"
+      , Just ordKind <- classifySortCompareFn currentMod cmp ->
+          Just (NubArray { ordKind, arr })
+    _, [ foldDict, arr ]
+      | directCallName currentMod fn == Just "Data_Array_fromFoldable"
+      , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray" ->
+          Just (FromFoldableIdentityArray arr)
+    _, [ foldDict, mp ]
+      | directCallName currentMod fn == Just "Data_Array_fromFoldable"
+      , directCallName currentMod foldDict == Just "Data_Map_Internal_foldableMap" ->
+          Just (FromFoldableMapValuesArray mp)
+    _, [ foldrFn, mp ]
+      | directCallName currentMod fn == Just "Data_Array_fromFoldableImpl"
+      , isMapValuesFoldrExpr currentMod foldrFn ->
+          Just (FromFoldableMapValuesArray mp)
+    _, [ isNothingFn, _, _, _, step, init ]
+      | directCallName currentMod fn == Just "Data_Unfoldable_unfoldrArrayImpl"
+      , directCallName currentMod isNothingFn == Just "Data_Maybe_isNothing"
+      , isJust (extractDirectAbsParams 1 step) ->
+          Just (UnfoldrArray { step, init })
+    NeutralExpr (Accessor dict (GetProp "unfoldr")), [ step, init ]
+      | directCallName currentMod dict == Just "Data_Unfoldable_unfoldableArray"
+      , isJust (extractDirectAbsParams 1 step) ->
+          Just (UnfoldrArray { step, init })
+    _, [ dict, step, init ]
+      | directCallName currentMod fn == Just "Data_Unfoldable_unfoldr"
+      , directCallName currentMod dict == Just "Data_Unfoldable_unfoldableArray"
+      , isJust (extractDirectAbsParams 1 step) ->
+          Just (UnfoldrArray { step, init })
+    NeutralExpr (Accessor dict (GetProp "traverse")), [ appDict, f, arr ]
+      | directCallName currentMod dict == Just "Data_Traversable_traversableArray"
+      , Just kind <- appKind appDict ->
+          Just (TraverseArray { kind, withIndex: false, fn: f, arr })
+    NeutralExpr (Accessor dict (GetProp "traverseWithIndex")), [ appDict, f, arr ]
+      | directCallName currentMod dict == Just "Data_TraversableWithIndex_traversableWithIndexArray"
+      , Just kind <- appKind appDict ->
+          Just (TraverseArray { kind, withIndex: true, fn: f, arr })
+    _, [ enumDict, unfoldDict, lo, hi ]
+      | directCallName currentMod fn == Just "Data_Enum_enumFromTo"
+      , directCallName currentMod enumDict == Just "Data_Enum_enumInt"
+      , directCallName currentMod unfoldDict == Just "Data_Unfoldable1_unfoldable1Array" ->
+          Just (EnumFromToIntArray lo hi)
+    _, [ xs ]
+      | directCallName currentMod fn == Just "Data_Array_unzip" ->
+          Just (UnzipArray xs)
+    _, [ travDict, appDict, f, arr ]
+      | directCallName currentMod fn == Just "Data_Traversable_traverse"
+      , directCallName currentMod travDict == Just "Data_Traversable_traversableArray"
+      , Just kind <- appKind appDict ->
+          Just (TraverseArray { kind, withIndex: false, fn: f, arr })
+    _, [ travDict, appDict, f, arr ]
+      | (directCallName currentMod fn == Just "Data_TraversableWithIndex_traverseWithIndex"
+          || directCallName currentMod fn == Just "Data_TraversableWithIndex_traverseWithIndexDefault")
+      , directCallName currentMod travDict == Just "Data_TraversableWithIndex_traversableWithIndexArray"
+      , Just kind <- appKind appDict ->
+          Just (TraverseArray { kind, withIndex: true, fn: f, arr })
+    NeutralExpr (Accessor dict (GetProp "foldlWithIndex")), [ f, init, arr ]
+      | directCallName currentMod dict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArray { isRight: false, fn: f, init, arr })
+    NeutralExpr (Accessor dict (GetProp "foldrWithIndex")), [ f, init, arr ]
+      | directCallName currentMod dict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArray { isRight: true, fn: f, init, arr })
+    _, [ foldDict, f, init, arr ]
+      | directCallName currentMod fn == Just "Data_FoldableWithIndex_foldlWithIndex"
+      , directCallName currentMod foldDict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArray { isRight: false, fn: f, init, arr })
+    _, [ foldDict, f, init, arr ]
+      | directCallName currentMod fn == Just "Data_FoldableWithIndex_foldrWithIndex"
+      , directCallName currentMod foldDict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArray { isRight: true, fn: f, init, arr })
+    NeutralExpr (Accessor dict (GetProp "foldlWithIndex")), [ f, init ]
+      | directCallName currentMod dict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArrayPartial { isRight: false, fn: f, init })
+    NeutralExpr (Accessor dict (GetProp "foldrWithIndex")), [ f, init ]
+      | directCallName currentMod dict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArrayPartial { isRight: true, fn: f, init })
+    _, [ foldDict, f, init ]
+      | directCallName currentMod fn == Just "Data_FoldableWithIndex_foldlWithIndex"
+      , directCallName currentMod foldDict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArrayPartial { isRight: false, fn: f, init })
+    _, [ foldDict, f, init ]
+      | directCallName currentMod fn == Just "Data_FoldableWithIndex_foldrWithIndex"
+      , directCallName currentMod foldDict == Just "Data_FoldableWithIndex_foldableWithIndexArray" ->
+          Just (FoldWithIndexArrayPartial { isRight: true, fn: f, init })
+    _, [ f, init, arr ]
+      | directCallName currentMod fn == Just "Data_Foldable_foldlArray"
+      , isJust (extractFoldStep2 f) ->
+          Just (FoldArray { isRight: false, fn: f, init, arr })
+    _, [ f, init, arr ]
+      | directCallName currentMod fn == Just "Data_Foldable_foldrArray"
+      , isJust (extractFoldStep2 f) ->
+          Just (FoldArray { isRight: true, fn: f, init, arr })
+    NeutralExpr (Accessor foldDict (GetProp "foldMap")), [ monDict, f, arr ]
+      | directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
+      , directCallName currentMod monDict == Just "Data_Monoid_monoidString" ->
+          Just (FoldMapStringArray { fn: f, arr })
+    _, [ foldDict, monDict, f, arr ]
+      | (directCallName currentMod fn == Just "Data_Foldable_foldMap"
+          || directCallName currentMod fn == Just "Data_Foldable_foldMapDefaultR"
+          || directCallName currentMod fn == Just "Data_Foldable_foldMapDefaultL")
+      , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
+      , directCallName currentMod monDict == Just "Data_Monoid_monoidString" ->
+          Just (FoldMapStringArray { fn: f, arr })
+    _, [ foldDict, monDict, f, init, arr ]
+      | directCallName currentMod fn == Just "Data_Foldable_foldM"
+      , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
+      , Just kind <- monadKind monDict ->
+          Just (FoldMArray { kind, fn: f, init, arr })
+    _, [ cmp, arr ]
+      | directCallName currentMod fn == Just "Data_Array_sortBy" ->
+          case classifySortCompareFn currentMod cmp of
+            Just ok -> Just (SortArray { isST: false, ordKind: Just ok, cmp: Just cmp, ordDict: Nothing, arr })
+            Nothing -> case extractSortByKeyFn currentMod cmp of
+              Just { ordKind: ok, keyFn: Just kf } ->
+                Just (SortWithArray { isST: false, ordKind: Just ok, ordDict: cmp, keyFn: kf, arr })
+              Just { ordKind: ok, keyFn: Nothing } ->
+                Just (SortArray { isST: false, ordKind: Just ok, cmp: Just cmp, ordDict: Nothing, arr })
+              Nothing ->
+                Just (SortArray { isST: false, ordKind: Nothing, cmp: Just cmp, ordDict: Nothing, arr })
+    _, [ ordDict, arr ]
+      | directCallName currentMod fn == Just "Data_Array_sort" ->
+          Just (SortArray { isST: false, ordKind: classifySortOrdDict currentMod ordDict, cmp: Nothing, ordDict: Just ordDict, arr })
+    _, [ ordDict, keyFn, arr ]
+      | directCallName currentMod fn == Just "Data_Array_sortWith" ->
+          Just (SortWithArray { isST: false, ordKind: classifySortOrdDict currentMod ordDict, ordDict, keyFn, arr })
+    _, [ cmp, arr ]
+      | inEffectBlock
+      , directCallName currentMod fn == Just "Data_Array_ST_sortBy" ->
+          case classifySortCompareFn currentMod cmp of
+            Just ok -> Just (SortArray { isST: true, ordKind: Just ok, cmp: Just cmp, ordDict: Nothing, arr })
+            Nothing -> case extractSortByKeyFn currentMod cmp of
+              Just { ordKind: ok, keyFn: Just kf } ->
+                Just (SortWithArray { isST: true, ordKind: Just ok, ordDict: cmp, keyFn: kf, arr })
+              Just { ordKind: ok, keyFn: Nothing } ->
+                Just (SortArray { isST: true, ordKind: Just ok, cmp: Just cmp, ordDict: Nothing, arr })
+              Nothing ->
+                Just (SortArray { isST: true, ordKind: Nothing, cmp: Just cmp, ordDict: Nothing, arr })
+    _, [ ordDict, arr ]
+      | inEffectBlock
+      , directCallName currentMod fn == Just "Data_Array_ST_sort" ->
+          Just (SortArray { isST: true, ordKind: classifySortOrdDict currentMod ordDict, cmp: Nothing, ordDict: Just ordDict, arr })
+    _, [ ordDict, keyFn, arr ]
+      | inEffectBlock
+      , directCallName currentMod fn == Just "Data_Array_ST_sortWith" ->
+          Just (SortWithArray { isST: true, ordKind: classifySortOrdDict currentMod ordDict, ordDict, keyFn, arr })
+    _, _ -> Nothing

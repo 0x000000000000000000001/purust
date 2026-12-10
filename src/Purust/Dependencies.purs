@@ -1,3 +1,4 @@
+-- | Computes module dependency graphs and `--main` reachability pruning.
 module Purust.Dependencies (transitiveImports) where
 
 import Prelude

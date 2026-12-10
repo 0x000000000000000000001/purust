@@ -34,6 +34,7 @@ fn shared_ref<T: std::any::Any + 'static>(value: &Value) -> &T {
             .map(|node| node.as_ref())
             .or_else(|| payload.downcast_ref::<T>())
             .expect("Expected shared ADT"),
+        Value::FastClass(payload) => payload.downcast_ref::<T>().expect("Expected shared ADT"),
         Value::ClassShared(payload) => payload.downcast_ref::<T>().expect("Expected shared ADT"),
         _ => panic!("Expected shared ADT"),
     }

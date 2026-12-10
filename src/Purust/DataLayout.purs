@@ -1,4 +1,5 @@
-module Purust.DataLayout (ValueEnums, isNullaryEnum, valueEnumsForModule, valueEnumsForModules, opaqueEmptyTypesForModules, opaqueTypeSynonymsForSource, isValueEnum, isOpaqueForeignType, opaqueForeignTypeKey, foreignHandleKey, isForeignHandle) where
+-- | Identifies value enums, opaque foreign types, and native handle layouts.
+module Purust.DataLayout (ValueEnums, isNullaryEnum, isSmallCopyEnum, valueEnumsForModule, valueEnumsForModules, opaqueEmptyTypesForModules, opaqueTypeSynonymsForSource, isValueEnum, isOpaqueForeignType, opaqueForeignTypeKey, foreignHandleKey, isForeignHandle) where
 
 import Prelude
 
@@ -13,7 +14,7 @@ import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (DataDecl, Module(..))
+import PureScript.Backend.Optimizer.CoreFn (DataDecl, ExprType(..), Module(..))
 
 -- Use qualified type names, in the same module namespace as Rust emission.
 type ValueEnums = Set (Tuple String String)
@@ -106,3 +107,19 @@ opaqueForeignTypeMarker = "$opaque$"
 isNullaryEnum :: DataDecl -> Boolean
 isNullaryEnum decl =
   not (Array.null decl.constructors) && all (Array.null <<< _.fields) decl.constructors
+
+-- | Non-recursive monomorphic ADT whose constructors carry at most 2 small
+-- | primitive Copy fields (`Int`, `Number`, `Boolean`, `Char`, `Unit`).
+isSmallCopyEnum :: DataDecl -> Boolean
+isSmallCopyEnum decl =
+  Array.null decl.vars
+    && not (Array.null decl.constructors)
+    && all (\ctor -> Array.length ctor.fields <= 2 && all isCopyPrimField ctor.fields) decl.constructors
+  where
+  isCopyPrimField = case _ of
+    Int -> true
+    Number -> true
+    Boolean -> true
+    Char -> true
+    Unit -> true
+    _ -> false

@@ -1,3 +1,4 @@
+-- | Foreground `--watch` rebuild loop triggered by source and manifest changes.
 module Purust.Frontend.Watch
   ( WatchConfig
   , run

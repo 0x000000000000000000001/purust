@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Keep version strings across README.md, install.sh, and docs/ synchronized with package.json.
 // Usage:
-//   node tools/sync-docs.mjs --check   (CI / check:docs — exits 1 on drift)
+//   node tools/sync-docs.mjs --check   (CI / check:docs: exits 1 on drift)
 //   node tools/sync-docs.mjs --write   (updates managed version blocks in place)
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -1,3 +1,4 @@
+-- | Runs the embedded `mu` PureScript frontend and manages `.mu-cache`.
 module Purust.Frontend.Compile
   ( FrontendConfig
   , FrontendResult

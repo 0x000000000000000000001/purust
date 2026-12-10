@@ -1,7 +1,7 @@
 // Constructor shortcuts may inspect nested fields only behind their tag
 // guards. Evaluate the proof on real shapes and fail on any unsafe projection.
 import assert from 'node:assert/strict';
-import { constructorPredicate, Constant, IsTag, If } from '../../output/Purust.ChildBranches/index.js';
+import { constructorPredicate, Constant, IsTag, If } from '../../output/Purust.Analysis.ChildBranches/index.js';
 import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
 import { ADT, Any, Boolean as BooleanType, Int, LitBoolean, LitInt, Qualified, SumType }

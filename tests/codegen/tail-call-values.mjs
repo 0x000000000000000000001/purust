@@ -123,10 +123,10 @@ const failedBranch = new Tuple('failedBranch', new Typed(new Func([Int.value], S
   new Abs([param('n', 0)], new Branch([new Pair(isZero(n), new Lit(new LitString('ok')))], new Fail('unreachable')))));
 const arities = insert(ordString)('TailCalls_Holder')(new Func([Any.value], holderType))(emptyMap);
 const generated = codegenModule(arities)(emptyMap)(
-  { name: 'TailCalls', dataDecls: [{ name: 'Holder', constructors: [
+  { name: 'TailCalls', dataDecls: [{ name: 'Holder', vars: [], constructors: [
     { name: 'Holder', fields: [Any.value] },
   ] }], classDecls: [] },
-)({ name: 'TailCalls', bindings: [
+)({ name: 'TailCalls', foreign: emptyMap, dataDecls: [], bindings: [
   { recursive: true, bindings: [swap] },
   { recursive: false, bindings: [increment, ownedInt, ownedClass, directInt, directClass, annotatedInt, annotatedClass, ...escaped, returned, failedBranch] },
 ] });

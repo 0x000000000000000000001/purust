@@ -285,6 +285,13 @@ impl RecordFields {
         self.entries.iter().find(|(key, _)| key.as_str() == name).map(|(_, value)| value)
     }
     #[inline]
+    pub fn get_indexed(&self, name: &str) -> Option<&Value> {
+        if let Some(ref map) = self.index {
+            return map.get(name).map(|&i| unsafe { &self.entries.get_unchecked(i).1 });
+        }
+        self.entries.iter().find(|(key, _)| key.as_str() == name).map(|(_, value)| value)
+    }
+    #[inline]
     pub fn get_mut_indexed(&mut self, name: &str) -> Option<&Value> {
         self.ensure_index();
         self.get(name)
@@ -510,6 +517,12 @@ impl SharedRecord {
     pub fn snapshot_fields(&self) -> RecordFields { self.lock().clone_without_index() }
     #[inline]
     pub fn get(&self, key: &str) -> Option<Value> { self.lock().get_mut_indexed(key).cloned() }
+    #[inline]
+    pub fn lock_indexed(&self) -> perceus_ptr::CellLockGuard<'_, RecordFields> {
+        let mut fields = self.lock();
+        fields.ensure_index();
+        fields
+    }
     // Snapshot selected fields under one lock. Generated read-only decoders
     // release it before descending into children, including aliased objects.
     pub fn get_many<const N: usize>(&self, keys: [&str; N]) -> [Option<Value>; N] {

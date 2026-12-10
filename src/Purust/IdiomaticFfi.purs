@@ -4,4 +4,4 @@ module Purust.IdiomaticFfi
   ( module Bridge
   ) where
 
-import Purust.Ffi.Bridge (AdaptedFfi, IdiomaticFfiConfig, adaptFfi) as Bridge
+import Purust.Ffi.Bridge (AdaptedFfi, FfiDirectEff, IdiomaticFfiConfig, adaptFfi, collectFfiDirectEffs) as Bridge

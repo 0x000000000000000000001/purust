@@ -8,7 +8,7 @@ import { fromFoldable } from '../../output/Data.List/index.js';
 import { foldableArray } from '../../output/Data.Foldable/index.js';
 import { empty as emptySet } from '../../output/Data.Set/index.js';
 import { buildModules } from '../../output/PureScript.Backend.Optimizer.Builder/index.js';
-import { decoderSchemaDirectives, specializeDecoderSchemas } from '../../output/Purust.DecoderSchemas/index.js';
+import { decoderSchemaDirectives, specializeDecoderSchemas } from '../../output/Purust.Opt.DecoderSchemas/index.js';
 import { sanitizeIdent } from '../../output/Purust.CodeGen/index.js';
 import { empty, insert, lookup } from '../../output/Data.Map/index.js';
 import { ordString } from '../../output/Data.Ord/index.js';

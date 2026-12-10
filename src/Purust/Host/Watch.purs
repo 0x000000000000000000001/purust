@@ -1,3 +1,4 @@
+-- | Host file-watching primitive backing `--watch` mode.
 module Purust.Host.Watch
   ( waitForSourceChange
   ) where

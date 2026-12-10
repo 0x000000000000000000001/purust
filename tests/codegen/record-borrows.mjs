@@ -1,7 +1,7 @@
 // Borrowing a projection must preserve its TAST field path and may only
 // produce an immediately copied native scalar, never an escaping reference.
 import assert from 'node:assert/strict';
-import { recordProjection } from '../../output/Purust.RecordBorrows/index.js';
+import { recordProjection } from '../../output/Purust.Analysis.RecordBorrows/index.js';
 import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
 import { Any, Boolean as BooleanType, Char, Func, Int, Number as NumberType,

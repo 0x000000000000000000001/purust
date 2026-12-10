@@ -1,3 +1,4 @@
+-- | Recognizes and emits native Rust intrinsics and helpers for `Data.List`.
 module Purust.ListIntrinsics
   ( ListOrdKind(..)
   , ListEqKind(..)
@@ -34,6 +35,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (DataDecl, Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level(..), Pair(..))
+import Purust.Opt.IrHelpers (stripExpr)
 
 data ListOrdKind = ListOrdInt | ListOrdString
 data ListEqKind = ListEqInt | ListEqString
@@ -95,9 +97,7 @@ type MatchedListProducer =
   }
 
 stripWrappers :: NeutralExpr -> NeutralExpr
-stripWrappers (NeutralExpr (Typed _ inner)) = stripWrappers inner
-stripWrappers (NeutralExpr (TypeApp inner _)) = stripWrappers inner
-stripWrappers expr = expr
+stripWrappers = stripExpr
 
 hasStandardListAdt :: Array DataDecl -> Boolean
 hasStandardListAdt decls =
@@ -741,7 +741,7 @@ emitListRuntimeHelpers =
     , "        for k in (i + 1..j).rev() {"
     , "            tail_list = std::rc::Rc::new(Purs_Data_List_Types::List::Cons(purust_core::mk_int(items[k]), tail_list));"
     , "        }"
-    , "        groups.push(purust_core::Value::ClassShared(std::rc::Rc::new(Purs_Data_NonEmpty::NonEmpty::NonEmpty(purust_core::mk_int(head), purust_core::Value::ClassShared(tail_list)))));"
+    , "        groups.push(purust_core::Value::box_shared(std::rc::Rc::new(Purs_Data_NonEmpty::NonEmpty::NonEmpty(purust_core::mk_int(head), purust_core::Value::box_shared(tail_list)))));"
     , "        i = j;"
     , "    }"
     , "    let mut acc = __purust_list_nil_local();"
@@ -769,7 +769,7 @@ emitListRuntimeHelpers =
     , "        for k in (i + 1..j).rev() {"
     , "            tail_list = std::rc::Rc::new(Purs_Data_List_Types::List::Cons(items[k].clone(), tail_list));"
     , "        }"
-    , "        groups.push(purust_core::Value::ClassShared(std::rc::Rc::new(Purs_Data_NonEmpty::NonEmpty::NonEmpty(items[i].clone(), purust_core::Value::ClassShared(tail_list)))));"
+    , "        groups.push(purust_core::Value::box_shared(std::rc::Rc::new(Purs_Data_NonEmpty::NonEmpty::NonEmpty(items[i].clone(), purust_core::Value::box_shared(tail_list)))));"
     , "        i = j;"
     , "    }"
     , "    let mut acc = __purust_list_nil_local();"
@@ -801,7 +801,7 @@ emitListRuntimeHelpers =
     , "        for v in run.drain(..).rev() {"
     , "            tail_list = std::rc::Rc::new(Purs_Data_List_Types::List::Cons(v, tail_list));"
     , "        }"
-    , "        groups.push(purust_core::Value::ClassShared(std::rc::Rc::new(Purs_Data_NonEmpty::NonEmpty::NonEmpty(head.clone(), purust_core::Value::ClassShared(tail_list)))));"
+    , "        groups.push(purust_core::Value::box_shared(std::rc::Rc::new(Purs_Data_NonEmpty::NonEmpty::NonEmpty(head.clone(), purust_core::Value::box_shared(tail_list)))));"
     , "        cur = next;"
     , "    }"
     , "    let mut acc = __purust_list_nil_local();"

@@ -1,3 +1,4 @@
+-- | Phase timing, verbosity control, and `--profile-build` diagnostics.
 module Purust.Metrics
   ( now
   , measure

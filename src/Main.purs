@@ -1,3 +1,4 @@
+-- | CLI entrypoint and end-to-end PureScript-to-Rust compilation pipeline.
 module Main where
 
 import Prelude
@@ -31,15 +32,15 @@ import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType, Ident(..), Module(..)
 import PureScript.Backend.Optimizer.FfiSupport (findFfiFile)
 import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), InlineDirective(..), insertDirective)
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
-import Purust.ASTCollector as Purust.ASTCollector
-import Purust.AdtMonomorph (monomorphizeAdts)
+import Purust.Analysis.ASTCollector as Purust.ASTCollector
+import Purust.Opt.AdtMonomorph (monomorphizeAdts)
 import Purust.Build (buildModulesInScope, buildConcurrency)
 import Purust.CLI (collectOptionValues, firstOptionValue, firstOptionValueOf, usageText)
-import Purust.ClassFields (superclassFields)
-import Purust.CodeGen (codegenModuleWithLayouts, computeModuleStrBorrowFns, fieldRenames, recordStructName, sanitizeIdent, extractAllArgTypes, extractFinalRetType, codegenExprTypeWithValueEnums)
-import Purust.RecordLayouts (computeTypedRecordLayouts)
+import Purust.Analysis.ClassFields (superclassFields)
+import Purust.CodeGen (codegenModuleWithLayoutsAndEffs, computeModuleStrBorrowFns, fieldRenames, recordStructName, sanitizeIdent, extractAllArgTypes, extractFinalRetType, codegenExprTypeWithValueEnums)
+import Purust.Analysis.RecordLayouts (computeTypedRecordLayouts)
 import Purust.DataLayout (opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, foreignHandleKey, valueEnumsForModules)
-import Purust.DecoderSchemas (decoderSchemaDirectives)
+import Purust.Opt.DecoderSchemas (decoderSchemaDirectives)
 import Purust.Emission (withEmitter)
 import Purust.FfiCargo (loadFfiCargo)
 import Purust.ForeignTypes (foreignTypeForwards, foreignUnboundTypes)
@@ -47,11 +48,11 @@ import Purust.Frontend.Compile (runMuFrontend)
 import Purust.Frontend.MuHost as MuHost
 import Purust.Frontend.Watch as Watch
 import Purust.Host.Cargo as Cargo
-import Purust.IdiomaticFfi (adaptFfi)
+import Purust.IdiomaticFfi (adaptFfi, collectFfiDirectEffs)
 import Purust.Metrics as Metrics
-import Purust.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns, chooseRecordShapes)
+import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns, chooseRecordShapes)
 import Purust.ModuleValues (eligibleValues)
-import Purust.Monomorphization (buildGlobalTypes, monomorphizeLocalConstrained, monomorphizeModules)
+import Purust.Opt.Monomorphization (buildGlobalTypes, monomorphizeLocalConstrained, monomorphizeModules)
 import Purust.Threading (detectThreadedReason, rustModules)
 import Purust.Version (purustVersion)
 import Purust.Workspace (GeneratedModule, emitWorkspace)
@@ -376,6 +377,33 @@ runMain args devMode quiet rewriteLimit = do
           , ffiContent
           }) (List.toUnfoldable finalModules :: Array (Module Ann))
     threaded = threadedFlag || (not singleThreadedFlag && isJust autoThreadedReason)
+    ffiDirectEffFns = Map.fromFoldable $ Array.concatMap (\(Module m) ->
+      let
+        dotted = unwrap m.name
+        modName = String.replaceAll (Pattern ".") (Replacement "_") dotted
+        modPrefix = modName <> "_"
+        ffiContent = fromMaybe "" (map _.ffiContent (Map.lookup dotted moduleInputs))
+        source = fromMaybe "" (map _.source (Map.lookup dotted moduleInputs))
+      in if ffiContent == "" || Map.isEmpty m.foreign then []
+         else map (\d -> Tuple d.name
+           { effName: d.effName
+           , argTypes: d.argTypes
+           , isST: d.noFastExn
+           , inlineSpec: Nothing
+           , tailRecSpec: Nothing
+           , intRefParam: Nothing
+           }) (collectFfiDirectEffs
+                { modName
+                , modPrefix
+                , threaded
+                , valueEnums: globalValueEnums
+                , fieldRenames: fieldRenameMap
+                , knownRecordShapes
+                , foreignDataNames: foreignUnboundTypes source ""
+                }
+                m.foreign
+                ffiContent)
+    ) (List.toUnfoldable finalModules :: Array (Module Ann))
   case autoThreadedReason of
     Just reason -> liftEffect $ logProgress ("[purust] auto-enabled --threaded (" <> reason <> " detected)")
     Nothing -> pure unit
@@ -390,7 +418,7 @@ runMain args devMode quiet rewriteLimit = do
           Just value -> pure value
           Nothing -> liftEffect $ Exception.throw ("Missing prepared module inputs: " <> unwrap coreFnMod.name)
         when tracePhases $ liftEffect $ logProgress ("[purust] codegen " <> modNameStr)
-        let rsFile = codegenModuleWithLayouts typedRecordLayouts { threaded, moduleValues: eligibleValues (Module coreFnMod), moduleExports: Set.fromFoldable coreFnMod.exports, fieldRenames: fieldRenameMap, knownRecordShapes, jsonSchemas, jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args), uncurriedFns: globalUncurriedFns, externalStrBorrowFns } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
+        let rsFile = codegenModuleWithLayoutsAndEffs ffiDirectEffFns typedRecordLayouts { threaded, moduleValues: eligibleValues (Module coreFnMod), moduleExports: Set.fromFoldable coreFnMod.exports, fieldRenames: fieldRenameMap, knownRecordShapes, jsonSchemas, jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args), uncurriedFns: globalUncurriedFns, externalStrBorrowFns } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
 
         liftEffect do
           when profileBuild do

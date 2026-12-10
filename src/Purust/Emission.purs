@@ -1,3 +1,4 @@
+-- | Incremental mtime-preserving workspace file writer.
 module Purust.Emission (withEmitter) where
 
 import Prelude

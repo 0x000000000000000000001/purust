@@ -26,7 +26,7 @@ import { foldableArray } from '../../output/Data.Foldable/index.js';
 import { ordString } from '../../output/Data.Ord/index.js';
 import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
-import { FieldInt, FieldNumber, FieldBoolean } from '../../output/Purust.RecordLayouts/index.js';
+import { FieldInt, FieldNumber, FieldBoolean } from '../../output/Purust.Analysis.RecordLayouts/index.js';
 import {
   ADT, Any, Array as ArrTy, Boolean as Bool, Func, Int, LitInt, LitString,
   Number as Num, Prop, Qualified, Record, Row, String as Str, Unit,
@@ -250,8 +250,8 @@ const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', im
 test('unboxed collections and monomorphization structural codegen assertions', () => {
   assert.match(generated, /__purust_map_values_to_array/,
     'mapVals must lower Array.fromFoldable on Map to __purust_map_values_to_array');
-  assert.match(generated, /HashMap<i64, crate::UnknownType, purust_core::PurustFxBuildHasher>/,
-    'flatIntLookup must lower read-only foldl Map.insert OrdInt to FlatIntHashMap');
+  assert.match(generated, /__PurustFlatIntTable::from_pairs/,
+    'flatIntLookup must lower read-only foldl Map.insert OrdInt to __PurustFlatIntTable');
   assert.match(generated, /__purust_inthm_lookup_by/,
     'flatIntLookup must query FlatIntHashMap via __purust_inthm_lookup_by');
   assert.match(generated, /let mut purs_local_\d+: \(i64, i64\) = \(/,
@@ -346,16 +346,16 @@ mod Purs_Data_Array_ST {
         let n = match &*g { PurustSTBuf::Int32s(v) => v.len(), _ => 0 };
         crate::mk_int(n as i64)
     }
-    pub fn Data_Array_ST_poke_ref_now(i: i64, val: crate::UnknownType, arr: &crate::UnknownType) -> bool {
+    pub fn Data_Array_ST_poke_ref_now(i: i64, val: crate::UnknownType, arr: &crate::UnknownType) -> crate::UnknownType {
         let cell = purust_st_array(arr);
         let mut g = cell.lock();
         if let PurustSTBuf::Int32s(ref mut rc) = *g {
             if let Ok(u) = usize::try_from(i) {
                 let v = ${rc}::make_mut(rc);
-                if u < v.len() { v[u] = val.unwrap_int() as i32; return true; }
+                if u < v.len() { v[u] = val.unwrap_int() as i32; return crate::mk_bool(true); }
             }
         }
-        false
+        crate::mk_bool(false)
     }
 }
 
@@ -371,6 +371,11 @@ mod Purs_Data_Map_Internal {
     pub enum Map {
         Leaf,
         Node(i64, i64, crate::UnknownType, crate::UnknownType, ${rc}<Map>, ${rc}<Map>),
+        IntWin(Box<__PurustDenseIntWin>),
+        IntTree(__PurustCowBTree<i64>),
+        PairTree(__PurustPairMap),
+        FlatStr(Vec<(crate::UnknownType, crate::UnknownType)>),
+        FlatStr7(Vec<(u64, crate::UnknownType)>),
     }
     ${mapMod.replace(/std::rc::Rc/g, rc).replace(/crate::Map/g, 'Map').replace(/Purs_Data_Maybe::/g, 'Purs_Data_Maybe::')}
 }

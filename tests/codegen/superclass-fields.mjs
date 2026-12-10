@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { superclassFields } from '../../output/Purust.ClassFields/index.js';
+import { superclassFields } from '../../output/Purust.Analysis.ClassFields/index.js';
 import { codegenModule, codegenPrelude } from '../../output/Purust.CodeGen/index.js';
 import { empty as emptyMap, insert } from '../../output/Data.Map/index.js';
 import { empty as emptySet } from '../../output/Data.Set/index.js';

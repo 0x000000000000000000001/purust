@@ -58,7 +58,7 @@ const CHARTS = [
     maxVal: 400,
     ticks: [0, 80, 160, 240, 320, 400],
     rows: [
-      { label: "purust", value: 16.34, color: "green", bold: true },
+      { label: "purust", value: 16.27, color: "green", bold: true },
       { label: "gopurs", value: 23.51, color: "green", bold: false },
       { label: "C -O3", value: 24.69, color: "green", bold: false },
       { label: "Rust FFI (imp.)", value: 50.78, color: "lime", bold: false },

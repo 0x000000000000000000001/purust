@@ -1,3 +1,4 @@
+-- | Embeds the lazy memoized module-value runtime helper (`OnceCell` / `OnceLock`).
 module Purust.ModuleValues (eligibleValues, memoizedBody, runtime) where
 
 import Prelude

@@ -117,7 +117,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 ### Runtime
 
-**19.6× faster than `purs` JS. Faster than hand-written C (`-O3`) and imperative Rust FFI.**
+**19.7× faster than `purs` JS. Faster than hand-written C (`-O3`) and imperative Rust FFI.**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg">
@@ -161,7 +161,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 PureScript's type system pairs naturally with Rust's ownership model and Cargo ecosystem, letting you write purely functional code that compiles to zero-GC native binaries without paying a runtime tax. `purust` brings PureScript to native Rust without giving up iteration speed:
 
-- **Faster than C (`-O3`)**: `19.6×` faster than `purs` JS, and faster than hand-written C (`-O3`) and imperative Rust FFI.
+- **Faster than C (`-O3`)**: `19.7×` faster than `purs` JS, and faster than hand-written C (`-O3`) and imperative Rust FFI.
 - **Zero-GC standalone binaries**: deterministic reference counting with in-place ADT reuse and unboxed data layouts, producing self-contained native executables with zero runtime dependencies.
 - **True multicore parallelism behind `Aff`**: synchronous code runs on zero-atomic `Rc`; whenever `Aff` or async FFI is reachable, `purust` automatically switches to multi-threaded `Arc` + Tokio with native `Drop`/`abort` cancellation ([`Parallelism` benchmark](https://github.com/0x000000000000000000001/altbak.pub#extended-results)).
 - **Ergonomic, idiomatic Rust and Cargo FFI**: bind ordinary Rust functions, `async fn`, generics, `Result`, `Option`, and tuples directly with zero `purust_core` imports, and pull in external crates via a `.rs.cargo.json` sidecar.

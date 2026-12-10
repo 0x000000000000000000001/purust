@@ -1,0 +1,347 @@
+-- | Top-level function companion builders (borrow/unboxed, HO, Eq dictionary, and uncurried FnN).
+module Purust.CodeGen.Bindings.Companions
+  ( BorrowCompanionSpec
+  , buildBorrowCompanion
+  , buildHoCompanion
+  , buildEqCompanion
+  , emitUncurriedBinding
+  ) where
+
+import Prelude
+import Data.Array as Array
+import Data.Foldable (foldMap)
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Set as Set
+import Data.String as String
+import Data.String.Pattern (Pattern(..))
+import Data.Tuple (Tuple(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
+import Purust.CodeGen.Ir.Analysis (continuesLoop)
+import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, extractUncurriedAbs, hasTailSelfCall, inferTypeExpr, printAST)
+import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec)
+import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, extractAbsParams, leadingAbsArity, localIdentOf, sanitizeIdent, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind)
+import Purust.DataLayout (ValueEnums)
+import Purust.MapIntrinsics as MapIntrinsics
+
+type BorrowCompanionSpec =
+  { suffix :: String
+  , lifetime :: String
+  , borrowedParams :: String
+  , workerRetCode :: Maybe String
+  , sborrowMiddle :: Maybe { lifetime :: String, params :: String, body :: String }
+  , wrapperCall :: String
+  , wrapperInline :: Boolean
+  }
+
+type BorrowCompanionInput =
+  { emitExpr :: EmitExprFn
+  , renames :: Map.Map String String
+  , valueEnums :: ValueEnums
+  , modNameStr :: String
+  , allZeroArity :: Set.Set String
+  , reuseContext :: ReuseContext
+  , fnReuseContext :: ReuseContext
+  , mergedArities :: Map.Map String ExprType
+  , globalClassFields :: Map.Map String (Array (Tuple String ExprType))
+  , bound :: Map.Map String ExprType
+  , identName :: String
+  , isSelfRecursive :: Boolean
+  , mbLoop :: Maybe LoopContext
+  , deduped :: Array String
+  , pCode :: String
+  , borrowedPCode :: String
+  , retType :: ExprType
+  , extracted :: Maybe (Tuple (Array String) NeutralExpr)
+  , mbUnboxedRet :: Maybe UnboxedRetKind
+  , mbStrBorrow :: Maybe (Set.Set Int)
+  , mbAdtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+  , mbUnboxedAscii :: Maybe (Array Int)
+  , mbSborrowAscii :: Maybe (Array Int)
+  }
+
+buildBorrowCompanion :: BorrowCompanionInput -> Maybe BorrowCompanionSpec
+buildBorrowCompanion
+  { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
+  , identName, isSelfRecursive, mbLoop, deduped, pCode, borrowedPCode, retType, extracted
+  , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbUnboxedAscii, mbSborrowAscii
+  } =
+  case mbUnboxedRet, mbStrBorrow, mbAdtBorrow of
+    Just urk, Just sIdxs, _ ->
+      let sCallArgs = Array.mapWithIndex (\i pName ->
+            let p = sanitizeIdent pName
+            in if Set.member i sIdxs then p <> ".as_str()" else p) deduped
+          asciiIdxs = fromMaybe [] mbUnboxedAscii
+          asciiParamDecls = map (\i -> "__purust_ascii_" <> show i <> ": bool") asciiIdxs
+          asciiInitArgs = map (\i -> sanitizeIdent (fromMaybe "" (Array.index deduped i)) <> ".is_ascii()") asciiIdxs
+          uParams = if Array.null asciiParamDecls then borrowedPCode else borrowedPCode <> ", " <> String.joinWith ", " asciiParamDecls
+          uCallArgs = map sanitizeIdent deduped <> asciiInitArgs
+          lt = if isSelfRecursive then "<'__ps>" else ""
+          uRetCode = unboxedRetRustType valueEnums modNameStr urk
+      in Just
+        { suffix: "__unboxed"
+        , lifetime: lt
+        , borrowedParams: uParams
+        , workerRetCode: Just uRetCode
+        , sborrowMiddle: Just { lifetime: lt, params: borrowedPCode, body: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")") }
+        , wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " sCallArgs <> ")"
+        , wrapperInline: true
+        }
+    Just urk, Nothing, _ ->
+      let uCallArgs = map sanitizeIdent deduped
+          uRetCode = unboxedRetRustType valueEnums modNameStr urk
+      in Just
+        { suffix: "__unboxed"
+        , lifetime: ""
+        , borrowedParams: pCode
+        , workerRetCode: Just uRetCode
+        , sborrowMiddle: Nothing
+        , wrapperCall: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")")
+        , wrapperInline: true
+        }
+    Nothing, Just sIdxs, _ ->
+      let callArgs = Array.mapWithIndex (\i pName ->
+            let p = sanitizeIdent pName
+            in if Set.member i sIdxs then p <> ".as_str()" else p) deduped
+          lt = if isSelfRecursive then "<'__ps>" else ""
+      in case mbSborrowAscii of
+        Just aIdxs | not (Array.null aIdxs) ->
+          let asciiParamDecls = map (\i -> "__purust_ascii_" <> show i <> ": bool") aIdxs
+              asciiInitArgs = map (\i -> sanitizeIdent (fromMaybe "" (Array.index deduped i)) <> ".is_ascii()") aIdxs
+              uParams = borrowedPCode <> ", " <> String.joinWith ", " asciiParamDecls
+              uCallArgs = map sanitizeIdent deduped <> asciiInitArgs
+          in Just
+            { suffix: "__sborrow_ascii"
+            , lifetime: lt
+            , borrowedParams: uParams
+            , workerRetCode: Nothing
+            , sborrowMiddle: Just { lifetime: lt, params: borrowedPCode, body: identName <> "__sborrow_ascii(" <> String.joinWith ", " uCallArgs <> ")" }
+            , wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " callArgs <> ")"
+            , wrapperInline: true
+            }
+        _ ->
+          Just { suffix: "__sborrow", lifetime: lt, borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " callArgs <> ")", wrapperInline: true }
+    Nothing, Nothing, Just ab ->
+      let callArgs = Array.mapWithIndex (\i pName ->
+            let p = sanitizeIdent pName
+            in if i == ab.paramIdx then (if ab.rcBorrow then "&" <> p else p <> ".as_ref()") else p) deduped
+          borrowCall = identName <> "__aborrow(" <> String.joinWith ", " callArgs <> ")"
+          hybridOwned = case extracted of
+            Just (Tuple _ body) | ab.rcBorrow ->
+              let pSan = sanitizeIdent (fromMaybe "" (Array.index deduped ab.paramIdx))
+                  hasTail = isSelfRecursive && hasTailSelfCall modNameStr mbLoop body
+                  ownedLoop = if hasTail then mbLoop else Nothing
+                  ownedRaw = emitExpr renames valueEnums modNameStr allZeroArity reuseContext ownedLoop mergedArities globalClassFields bound Set.empty false body
+                  ownedTy = inferTypeExpr modNameStr mergedArities globalClassFields bound body
+                  ownedRes = if continuesLoop modNameStr ownedLoop body then ownedRaw
+                             else boxUnbox renames valueEnums globalClassFields modNameStr retType ownedTy ownedRaw
+                  guardStmt = "if std::rc::Rc::strong_count(&" <> pSan <> ") > 1 {\n        return " <> borrowCall <> ";\n    }\n    "
+              in if hasTail
+                then Just ("loop {\n    " <> guardStmt <> "break " <> ownedRes <> ";\n}")
+                else Just (guardStmt <> ownedRes)
+            _ -> Nothing
+      in case hybridOwned of
+        Just ownedCode ->
+          Just { suffix: "__aborrow", lifetime: "<'__pa>", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: ownedCode, wrapperInline: false }
+        Nothing ->
+          Just { suffix: "__aborrow", lifetime: "<'__pa>", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: borrowCall, wrapperInline: true }
+    Nothing, Nothing, Nothing -> Nothing
+
+type HoCompanionInput =
+  { emitExpr :: EmitExprFn
+  , renames :: Map.Map String String
+  , valueEnums :: ValueEnums
+  , modNameStr :: String
+  , allZeroArity :: Set.Set String
+  , reuseContext :: ReuseContext
+  , mergedArities :: Map.Map String ExprType
+  , globalClassFields :: Map.Map String (Array (Tuple String ExprType))
+  , bound :: Map.Map String ExprType
+  , identName :: String
+  , expr :: NeutralExpr
+  , deduped :: Array String
+  , argTypes :: Array ExprType
+  , paramPairs :: Array (Tuple String ExprType)
+  , retType :: ExprType
+  , extracted :: Maybe (Tuple (Array String) NeutralExpr)
+  , hasBorrowComp :: Boolean
+  }
+
+buildHoCompanion :: HoCompanionInput -> String
+buildHoCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, bound, identName, expr, deduped, argTypes, paramPairs, retType, extracted, hasBorrowComp } =
+  if hasBorrowComp then ""
+  else case Map.lookup identName reuseContext.hoSpecFns of
+    Nothing -> ""
+    Just hoInfo ->
+      let tyStr t = codegenExprTypeWithValueEnums valueEnums modNameStr true t
+          isIntHoSig sig = Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
+          genDecls = Array.mapMaybe (\i ->
+            map (\sig ->
+              if isIntHoSig sig then
+                "__F" <> show i <> ": Fn(" <> String.joinWith ", " (map (const "i32") sig.argTys) <> ") -> i32 + Clone + 'static"
+              else
+                "__F" <> show i <> ": Fn(" <> String.joinWith ", " (map tyStr sig.argTys) <> ") -> " <> tyStr sig.retTy <> " + Clone + 'static"
+            ) (Map.lookup i hoInfo.hoParams)
+          ) (Array.range 0 (Array.length argTypes - 1))
+          hoPCode = String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
+            let p = sanitizeIdent pName
+                tS = if Map.member i hoInfo.hoParams then "__F" <> show i else tyStr ty
+            in (if p == "_" then "" else "mut ") <> p <> ": " <> tS) paramPairs
+          hoRetStr = tyStr retType
+          hoBodyMb =
+            if hoInfo.isCountedIter then
+              case deduped of
+                [ cnt, cb, sd ] ->
+                  let isI32Iter = unwrapType retType == Int && fromMaybe false (map isIntHoSig (Map.lookup 1 hoInfo.hoParams))
+                  in if isI32Iter then
+                    Just ("if " <> cnt <> " >= 0 { let mut _function_result: i32 = (" <> sd <> ") as i32; for _ in 0.." <> cnt <> " { _function_result = (" <> cb <> ")(_function_result); } _function_result as i64 } else { #[cold] #[inline(never)] fn __ho_neg<__F: Fn(i32) -> i32 + 'static>(n: i64, f: __F, x: i64) -> i64 { " <> identName <> "(n, purust_core::Func1::Shared(std::rc::Rc::new(move |__ho_x: i64| -> i64 { (f(__ho_x as i32)) as i64 })), x) } __ho_neg(" <> cnt <> ", " <> cb <> ", " <> sd <> ") }")
+                  else
+                    Just ("if " <> cnt <> " >= 0 { let mut _function_result = " <> sd <> "; for _ in 0.." <> cnt <> " { _function_result = (" <> cb <> ")(_function_result); } _function_result } else { #[cold] #[inline(never)] fn __ho_neg<__F: Fn(" <> hoRetStr <> ") -> " <> hoRetStr <> " + 'static>(n: i64, f: __F, x: " <> hoRetStr <> ") -> " <> hoRetStr <> " { " <> identName <> "(n, purust_core::Func1::Shared(std::rc::Rc::new(f)), x) } __ho_neg(" <> cnt <> ", " <> cb <> ", " <> sd <> ") }")
+                _ -> Nothing
+            else case extracted of
+              Just (Tuple _ body) ->
+                let hoVarMap = Map.fromFoldable (Array.mapMaybe (\(Tuple i pNm) ->
+                      map (\sig -> Tuple (sanitizeIdent pNm) sig) (Map.lookup i hoInfo.hoParams)) (Array.mapWithIndex Tuple deduped))
+                    hoReuse = reuseContext { hoParamVars = hoVarMap }
+                    hoRaw = emitExpr renames valueEnums modNameStr allZeroArity hoReuse Nothing mergedArities globalClassFields bound Set.empty false body
+                    hoTy = inferTypeExpr modNameStr mergedArities globalClassFields bound body
+                in Just (boxUnbox renames valueEnums globalClassFields modNameStr retType hoTy hoRaw)
+              Nothing ->
+                let prefixArity = leadingAbsArity expr
+                in if prefixArity > 0 && prefixArity < Array.length argTypes then
+                  case extractAbsParams prefixArity expr of
+                    Just (Tuple prefixParams body) ->
+                      let prefixTypes = Array.take prefixArity argTypes
+                          remTypes = Array.drop prefixArity argTypes
+                          prefixBound = Map.fromFoldable (Array.filter (\(Tuple nm _) -> nm /= "_") (Array.zip prefixParams prefixTypes))
+                          argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) remTypes
+                          allHoNames = Array.mapWithIndex (\i nm -> Tuple i (sanitizeIdent nm)) prefixParams <> Array.mapWithIndex (\i nm -> Tuple (prefixArity + i) nm) argNames
+                          hoVarMap = Map.fromFoldable (Array.mapMaybe (\(Tuple idx nm) -> map (\sig -> Tuple nm sig) (Map.lookup idx hoInfo.hoParams)) allHoNames)
+                          hoReuse = reuseContext { hoParamVars = hoVarMap }
+                      in case betaApplyTopLetRec modNameStr mergedArities globalClassFields prefixBound retType argNames remTypes body of
+                        Just applied ->
+                          let extBound = Array.foldl (\b (Tuple nm ty) -> Map.insert nm ty b) prefixBound (Array.zip argNames remTypes)
+                              moveArgs = Array.mapWithIndex (\i ty ->
+                                let idx = prefixArity + i
+                                    tS = if Map.member idx hoInfo.hoParams then "__F" <> show idx else tyStr ty
+                                in "    let mut __purust_arg_" <> show i <> ": " <> tS <> " = a" <> show idx <> ";\n") remTypes
+                              aliases = Array.mapWithIndex (\i nm -> if nm == "_" then "" else "    let mut " <> nm <> " = a" <> show i <> ";\n") prefixParams
+                              bCode = emitExpr renames valueEnums modNameStr allZeroArity hoReuse Nothing mergedArities globalClassFields extBound Set.empty false applied
+                              bTy = inferTypeExpr modNameStr mergedArities globalClassFields extBound applied
+                          in Just (foldMap identity moveArgs <> foldMap identity aliases <> boxUnbox renames valueEnums globalClassFields modNameStr retType bTy bCode)
+                        Nothing -> Nothing
+                    Nothing -> Nothing
+                else Nothing
+      in case hoBodyMb of
+        Just hb | not (Array.null genDecls) ->
+          "#[inline(always)]\nfn " <> identName <> "__ho<" <> String.joinWith ", " genDecls <> ">(" <> hoPCode <> ")" <> (if hoRetStr == "" then "" else " -> " <> hoRetStr) <> " {\n" <> hb <> "\n}\n\n"
+        _ -> ""
+
+buildEqCompanion
+  :: EmitExprFn
+  -> Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> String
+  -> Maybe { comp :: String, body :: String }
+buildEqCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields identName =
+  map (\eqW ->
+    let eqBound = Map.fromFoldable [ Tuple eqW.param0 eqW.adtTy, Tuple eqW.param1 eqW.adtTy ]
+        eqReuse = reuseContext { borrowedAdtVars = Set.fromFoldable [ eqW.param0, eqW.param1 ] }
+        eqRaw = emitExpr renames valueEnums modNameStr allZeroArity eqReuse Nothing mergedArities globalClassFields eqBound Set.empty false eqW.body
+        eqTy = inferTypeExpr modNameStr mergedArities globalClassFields eqBound eqW.body
+        eqBodyFinal = boxUnbox renames valueEnums globalClassFields modNameStr Boolean eqTy eqRaw
+        eqEntryName = if eqW.reflexive then eqW.workerName <> "__fast" else eqW.workerName
+        eqInline = if not (String.contains (Pattern (eqW.workerName <> "(")) eqBodyFinal) && not (String.contains (Pattern (eqW.workerName <> "__fast(")) eqBodyFinal) && exprSizeWithin 60 eqW.body then "#[inline]\n" else ""
+        fastWrapper =
+          if eqW.reflexive then
+            "#[inline(always)]\nfn " <> eqW.workerName <> "__fast(a: &" <> eqW.enumName <> ", b: &" <> eqW.enumName <> ") -> bool {\n    std::ptr::eq(a, b) || (std::mem::discriminant(a) == std::mem::discriminant(b) && " <> eqW.workerName <> "(a, b))\n}\n\n"
+          else ""
+        eqFnCode = eqInline <> "fn " <> eqW.workerName <> "(mut " <> eqW.param0 <> ": &" <> eqW.enumName <> ", mut " <> eqW.param1 <> ": &" <> eqW.enumName <> ") -> bool {\n    " <> eqBodyFinal <> "\n}\n\n" <> fastWrapper
+        eqPrefix = if modNameStr == "Data_Eq" then "crate::" else "Purs_Data_Eq::"
+        dictBody = "std::rc::Rc::new(" <> eqPrefix <> "Eq { eq: purust_core::Func2::Static(|mut _a0: crate::UnknownType, mut _a1: crate::UnknownType| -> bool { " <> eqEntryName <> "((_a0).unwrap_class::<" <> eqW.enumName <> ">(), (_a1).unwrap_class::<" <> eqW.enumName <> ">()) } as fn(crate::UnknownType, crate::UnknownType) -> bool) })"
+    in { comp: eqFnCode, body: dictBody }
+  ) (Map.lookup identName reuseContext.localEqWorkers)
+
+emitUncurriedBinding
+  :: { emitExpr :: EmitExprFn
+     , renames :: Map.Map String String
+     , valueEnums :: ValueEnums
+     , modNameStr :: String
+     , allZeroArity :: Set.Set String
+     , reuseContext :: ReuseContext
+     , mergedArities :: Map.Map String ExprType
+     , globalClassFields :: Map.Map String (Array (Tuple String ExprType))
+     , rawIdentName :: String
+     , identName :: String
+     , retCode :: String
+     , bodyCodeFinal :: String
+     , expr :: NeutralExpr
+     , sig :: { argTypes :: Array ExprType, retType :: ExprType }
+     }
+  -> String
+emitUncurriedBinding { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, rawIdentName, identName, retCode, bodyCodeFinal, expr, sig } =
+  let
+    fnCompanionName = identName <> "__purust_fn"
+    n = Array.length sig.argTypes
+    companionRetStr = codegenExprTypeWithValueEnums valueEnums modNameStr true sig.retType
+    fallbackParams = Array.mapWithIndex (\i ty -> "mut _a" <> show i <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty) sig.argTypes
+    fallbackBoxedArgs = Array.mapWithIndex (\i ty -> boxUnbox renames valueEnums globalClassFields modNameStr Any ty ("_a" <> show i)) sig.argTypes
+    fallbackCompanion =
+      "pub fn " <> fnCompanionName <> "(" <> String.joinWith ", " fallbackParams <> ") -> " <> companionRetStr <> " {\n" <>
+      "    " <> boxUnbox renames valueEnums globalClassFields modNameStr sig.retType Any ("(" <> identName <> "()).unwrap_func" <> show n <> "()(" <> String.joinWith ", " fallbackBoxedArgs <> ")") <> "\n" <>
+      "}\n\n"
+  in case extractUncurriedAbs expr of
+    Just (Tuple rawParams uBody) | Array.length rawParams == n ->
+      let
+        rawNames = map (\(Tuple mbId lvl) -> localIdentOf mbId lvl) rawParams
+        deduped = dedupArgs rawNames
+        paramPairs = Array.zip deduped sig.argTypes
+        companionParams = String.joinWith ", " $ map (\(Tuple pName ty) ->
+          (if pName == "_" then "" else "mut ") <> pName <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty) paramPairs
+        uBound = Map.fromFoldable (Array.filter (\(Tuple k _) -> k /= "_") paramPairs)
+        uBodyFinal = case if reuseContext.hasStandardMap then MapIntrinsics.overrideMapUncurriedBinding rawIdentName deduped else Nothing of
+          Just nativeMapBody -> nativeMapBody
+          Nothing ->
+            let uBodyRaw = emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields uBound Set.empty false uBody
+                uBodyTy = inferTypeExpr modNameStr mergedArities globalClassFields uBound uBody
+            in boxUnbox renames valueEnums globalClassFields modNameStr sig.retType uBodyTy uBodyRaw
+        companionFn =
+          "pub fn " <> fnCompanionName <> "(" <> companionParams <> ") -> " <> companionRetStr <> " {\n" <>
+          "    // AST: " <> printAST expr <> "\n" <>
+          uBodyFinal <> "\n" <>
+          "}\n\n"
+        wrapperParams = Array.mapWithIndex (\i _ -> "mut _a" <> show i <> ": crate::UnknownType") sig.argTypes
+        wrapperArgs = Array.mapWithIndex (\i ty -> boxUnbox renames valueEnums globalClassFields modNameStr ty Any ("_a" <> show i)) sig.argTypes
+        wrapperFnTypes = Array.replicate n "crate::UnknownType"
+        wrapperCall = fnCompanionName <> "(" <> String.joinWith ", " wrapperArgs <> ")"
+        dynWrapperBody =
+          "purust_core::Value::Func" <> show n <> "(purust_core::Func" <> show n <> "::Static(|" <>
+          String.joinWith ", " wrapperParams <> "| -> crate::UnknownType {\n    " <>
+          boxUnbox renames valueEnums globalClassFields modNameStr Any sig.retType wrapperCall <>
+          "\n} as fn(" <> String.joinWith ", " wrapperFnTypes <> ") -> crate::UnknownType))"
+        typedArgStrs = map (codegenExprTypeWithValueEnums valueEnums modNameStr true) sig.argTypes
+        allAnySig = Array.all (_ == "crate::UnknownType") typedArgStrs && companionRetStr == "crate::UnknownType"
+        typedFuncTyStr = "purust_core::Func" <> show n <> "<" <> String.joinWith ", " (typedArgStrs <> [ companionRetStr ]) <> ">"
+        wrapperBody =
+          if allAnySig then dynWrapperBody
+          else
+            "purust_core::Value::mk_typed_func::<" <> typedFuncTyStr <> ">(" <> dynWrapperBody <>
+            ", purust_core::Func" <> show n <> "::Static(" <> fnCompanionName <> " as fn(" <> String.joinWith ", " typedArgStrs <> ") -> " <> companionRetStr <> "))"
+      in
+        companionFn <>
+        "pub fn " <> identName <> "() -> " <> retCode <> " {\n" <>
+        "    " <> wrapperBody <> "\n" <>
+        "}\n\n"
+    _ ->
+      "pub fn " <> identName <> "()" <> (if retCode == "" then "" else " -> " <> retCode) <> " {\n" <>
+      "    // AST: " <> printAST expr <> "\n" <>
+      bodyCodeFinal <> "\n" <>
+      "}\n\n" <>
+      fallbackCompanion

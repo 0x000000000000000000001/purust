@@ -163,6 +163,8 @@ const generated = codegenModuleWithOptions({
   { name: M, dataDecls: [], classDecls: [] },
 )({
   name: M,
+  foreign: emptyMap,
+  dataDecls: [],
   bindings: [
     { recursive: false, bindings: [
       new Tuple('minInt3Way', minInt3Way),

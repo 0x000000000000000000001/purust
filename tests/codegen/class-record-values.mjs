@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { codegenModule, codegenPrelude } from '../../output/Purust.CodeGen/index.js';
-import { superclassFields } from '../../output/Purust.ClassFields/index.js';
+import { superclassFields } from '../../output/Purust.Analysis.ClassFields/index.js';
 import { threadedRust, threadedPrelude } from '../../src/Purust/Threading.js';
 import { empty as emptyMap, insert } from '../../output/Data.Map/index.js';
 import { singleton, insert as insertSet } from '../../output/Data.Set/index.js';

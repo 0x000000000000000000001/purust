@@ -1,7 +1,7 @@
 // Run after npm run build. Recursive group members share a level in PBO;
 // ordinary locals use their level independently of optional name hints.
 import assert from 'node:assert/strict';
-import { renameLocals } from '../../output/Purust.LocalNames/index.js';
+import { renameLocals } from '../../output/Purust.Analysis.LocalNames/index.js';
 import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
 import { Qualified } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';

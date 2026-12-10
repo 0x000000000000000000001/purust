@@ -1,0 +1,520 @@
+-- | Core `impl Value` unboxing, array, string, and fast-exception methods for `purust_core`.
+module Purust.CodeGen.Prelude.ValueImpl
+  ( valueCoreMethodsSource
+  , fastExnAndTailSource
+  ) where
+
+import Prelude
+
+valueCoreMethodsSource :: String -> String
+valueCoreMethodsSource funcUnwraps =
+  "    #[inline(always)]\n" <>
+  "    pub fn mk_typed_func<F: Clone + 'static>(dynamic: Value, typed: F) -> Value {\n" <>
+  "        Value::TypedFunc(std::rc::Rc::new(TypedFuncBox { dynamic, typed: Box::new(typed) }))\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn try_unwrap_typed_func<F: Clone + 'static>(&self) -> Option<F> {\n" <>
+  "        if let Value::TypedFunc(b) = self {\n" <>
+  "            if let Some(f) = b.typed.downcast_ref::<F>() {\n" <>
+  "                return Some(f.clone());\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        self.try_unwrap_typed_func_slow::<F>()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn try_unwrap_typed_func_slow<F: Clone + 'static>(&self) -> Option<F> {\n" <>
+  "        if let Value::TypedFunc(b) = self.resolve() {\n" <>
+  "            b.typed.downcast_ref::<F>().cloned()\n" <>
+  "        } else {\n" <>
+  "            None\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn resolve(&self) -> &Self {\n" <>
+  "        let mut value = self;\n" <>
+  "        while let Value::Thunk(thunk) = value {\n" <>
+  "            value = thunk.value.get().expect(\"recursive value used before initialization\");\n" <>
+  "        }\n" <>
+  "        value\n" <>
+  "    }\n" <>
+  "    pub fn unwrap_unit(&self) {\n" <>
+  "        if !matches!(self.resolve(), Value::Unit) { panic!(\"Expected Unit\"); }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_unit(self) {\n" <>
+  "        if matches!(self, Value::Unit) { std::mem::forget(self); return; }\n" <>
+  "        self.into_unit_slow();\n" <>
+  "    }\n" <>
+  "    #[cold]\n    #[inline(never)]\n" <>
+  "    fn into_unit_slow(self) { self.unwrap_unit(); }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn drop_fast(self) {\n" <>
+  "        if matches!(self, Value::Unit | Value::Null | Value::Int(_) | Value::Number(_) | Value::Bool(_) | Value::Char(_)) { std::mem::forget(self); return; }\n" <>
+  "        self.drop_slow();\n" <>
+  "    }\n" <>
+  "    #[cold]\n    #[inline(never)]\n" <>
+  "    fn drop_slow(self) { drop(self); }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_int(&self) -> i64 {\n" <>
+  "        if let Value::Int(v) = self { *v } else { self.unwrap_int_slow() }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_int(self) -> i64 {\n" <>
+  "        if let Value::Int(v) = self { std::mem::forget(self); return v; }\n" <>
+  "        self.into_int_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n    #[inline(never)]\n" <>
+  "    fn into_int_slow(self) -> i64 { self.unwrap_int_slow() }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    pub fn unwrap_int_slow(&self) -> i64 {\n" <>
+  "        if let Value::Int(v) = self.resolve() { *v } else { panic!(\"Expected Int\"); }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_number(&self) -> f64 {\n" <>
+  "        if let Value::Number(v) = self { *v } else { self.unwrap_number_slow() }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_number(self) -> f64 {\n" <>
+  "        if let Value::Number(v) = self { std::mem::forget(self); return v; }\n" <>
+  "        self.into_number_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n    #[inline(never)]\n" <>
+  "    fn into_number_slow(self) -> f64 { self.unwrap_number_slow() }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn unwrap_number_slow(&self) -> f64 {\n" <>
+  "        // Foreign numbers can originate from a native PureScript Int.\n" <>
+  "        match self.resolve() { Value::Number(v) => *v, Value::Int(v) => *v as f64, _ => panic!(\"Expected Number\") }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_bool(&self) -> bool {\n" <>
+  "        if let Value::Bool(v) = self { *v } else { self.unwrap_bool_slow() }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_bool(self) -> bool {\n" <>
+  "        if let Value::Bool(v) = self { std::mem::forget(self); return v; }\n" <>
+  "        self.into_bool_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n    #[inline(never)]\n" <>
+  "    fn into_bool_slow(self) -> bool { self.unwrap_bool_slow() }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn unwrap_bool_slow(&self) -> bool {\n" <>
+  "        if let Value::Bool(v) = self.resolve() { *v } else { panic!(\"Expected Bool\"); }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn as_str(&self) -> Option<&str> {\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => Some(v.as_str()),\n" <>
+  "            Value::String(v) => Some(v.as_str()),\n" <>
+  "            Value::Thunk(_) => match self.resolve() {\n" <>
+  "                Value::SharedString(v) => Some(v.as_str()),\n" <>
+  "                Value::String(v) => Some(v.as_str()),\n" <>
+  "                _ => None,\n" <>
+  "            },\n" <>
+  "            _ => None,\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn str_cu_length(&self) -> i64 {\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => v.cu_len(),\n" <>
+  "            Value::String(v) => str_cu_length(v.as_str()),\n" <>
+  "            _ => self.str_cu_length_slow(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn str_cu_length_slow(&self) -> i64 {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::SharedString(v) => v.cu_len(),\n" <>
+  "            Value::String(v) => str_cu_length(v.as_str()),\n" <>
+  "            _ => panic!(\"Expected String\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn str_is_ascii_fast(&self) -> bool {\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => v.is_ascii_fast(),\n" <>
+  "            Value::String(v) => v.is_ascii(),\n" <>
+  "            _ => self.unwrap_string_ref().is_ascii(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn call_effect_ref(&self) -> UnknownType {\n" <>
+  "        match self {\n" <>
+  "            Value::Func1(Func1::Static(f)) => f(Value::Unit),\n" <>
+  "            Value::Func1(Func1::Shared(rc)) => rc(Value::Unit),\n" <>
+  "            _ => self.call_effect_slow(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn call_effect_slow(&self) -> UnknownType {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Func1(f) => f(Value::Unit),\n" <>
+  "            Value::TypedFunc(b) => match b.dynamic.resolve() {\n" <>
+  "                Value::Func1(f) => f(Value::Unit),\n" <>
+  "                _ => self.clone(),\n" <>
+  "            },\n" <>
+  "            Value::Record_a(r) => match r.call.as_ref() {\n" <>
+  "                Some(f) => f(Value::Unit),\n" <>
+  "                None => self.clone(),\n" <>
+  "            },\n" <>
+  "            other => other.clone(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_string(&self) -> String {\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => v.as_str().to_owned(),\n" <>
+  "            Value::String(v) => v.clone(),\n" <>
+  "            _ => self.unwrap_string_slow(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn unwrap_string_slow(&self) -> String {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::SharedString(v) => v.as_str().to_owned(),\n" <>
+  "            Value::String(v) => v.clone(),\n" <>
+  "            _ => panic!(\"Expected String\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_string_ref(&self) -> &str {\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => v.as_str(),\n" <>
+  "            Value::String(v) => v.as_str(),\n" <>
+  "            _ => self.unwrap_string_ref_slow(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn unwrap_string_ref_slow(&self) -> &str {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::SharedString(v) => v.as_str(),\n" <>
+  "            Value::String(v) => v.as_str(),\n" <>
+  "            _ => panic!(\"Expected String\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_string(self) -> String {\n" <>
+  "        match self {\n" <>
+  "            Value::String(v) => v,\n" <>
+  "            Value::SharedString(v) => match std::rc::Rc::try_unwrap(v) {\n" <>
+  "                Ok(p) => p.text,\n" <>
+  "                Err(rc) => rc.as_str().to_owned(),\n" <>
+  "            },\n" <>
+  "            other => other.unwrap_string(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_char(&self) -> char {\n" <>
+  "        if let Value::Char(v) = self { *v } else { self.unwrap_char_slow() }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_char(self) -> char {\n" <>
+  "        if let Value::Char(v) = self { std::mem::forget(self); return v; }\n" <>
+  "        self.into_char_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n    #[inline(never)]\n" <>
+  "    fn into_char_slow(self) -> char { self.unwrap_char_slow() }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn unwrap_char_slow(&self) -> char {\n" <>
+  "        if let Value::Char(v) = self.resolve() { *v } else { panic!(\"Expected Char\"); }\n" <>
+  "    }\n" <>
+  -- An `Array Int` may keep its elements unboxed. Consumers that accept both
+  -- representations go through the accessors and iterators below; the rest
+  -- keep working through the boxed conversion in `unwrap_array`.
+  "    pub fn unwrap_array(&self) -> std::rc::Rc<Vec<UnknownType>> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => v.clone(),\n" <>
+  "            Value::Int32Array(v) => std::rc::Rc::new(v.iter().map(|&x| Value::Int(x as i64)).collect()),\n" <>
+  "            Value::IntArray(v) => std::rc::Rc::new(v.iter().map(|x| Value::Int(*x)).collect()),\n" <>
+  "            Value::NumberArray(v) => std::rc::Rc::new(v.iter().map(|x| Value::Number(*x)).collect()),\n" <>
+  "            Value::NativeArray(v) => std::rc::Rc::new((0..v.len()).map(|index| native_array_item(v, index)).collect()),\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn is_array(&self) -> bool {\n" <>
+  "        matches!(self.resolve(), Value::Array(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::NativeArray(_))\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn int32_array(&self) -> Option<std::rc::Rc<Vec<i32>>> {\n" <>
+  "        match self.resolve() { Value::Int32Array(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn int32_array_now(&self) -> Option<std::rc::Rc<Vec<i32>>> {\n" <>
+  "        match self { Value::Int32Array(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn int32_array_slice_now(&self) -> Option<&[i32]> {\n" <>
+  "        match self { Value::Int32Array(v) => Some(v.as_slice()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn int_array(&self) -> Option<std::rc::Rc<Vec<i64>>> {\n" <>
+  "        match self.resolve() { Value::IntArray(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  -- The same view without walking thunks: a dispatch must not force a value
+  -- the program would not otherwise have forced.
+  "    #[inline(always)]\n" <>
+  "    pub fn int_array_now(&self) -> Option<std::rc::Rc<Vec<i64>>> {\n" <>
+  "        match self { Value::IntArray(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn int_array_slice_now(&self) -> Option<&[i64]> {\n" <>
+  "        match self { Value::IntArray(v) => Some(v.as_slice()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn number_array(&self) -> Option<std::rc::Rc<Vec<f64>>> {\n" <>
+  "        match self.resolve() { Value::NumberArray(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn number_array_now(&self) -> Option<std::rc::Rc<Vec<f64>>> {\n" <>
+  "        match self { Value::NumberArray(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn number_array_slice_now(&self) -> Option<&[f64]> {\n" <>
+  "        match self { Value::NumberArray(v) => Some(v.as_slice()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn boxed_array_now(&self) -> Option<std::rc::Rc<Vec<UnknownType>>> {\n" <>
+  "        match self { Value::Array(v) => Some(v.clone()), _ => None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn boxed_array_slice_now(&self) -> Option<&[UnknownType]> {\n" <>
+  "        match self { Value::Array(v) => Some(v.as_slice()), _ => None }\n" <>
+  "    }\n" <>
+  -- Libraries that inspect the raw element vector convert an IntArray on
+  -- demand; the boxed buffer is a fresh copy because those callers index or
+  -- mutate it directly.
+  "    pub fn boxed_array_view(&self) -> Option<std::rc::Rc<Vec<UnknownType>>> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => Some(v.clone()),\n" <>
+  "            Value::Int32Array(v) => Some(std::rc::Rc::new(v.iter().map(|&x| Value::Int(x as i64)).collect())),\n" <>
+  "            Value::IntArray(v) => Some(std::rc::Rc::new(v.iter().map(|x| Value::Int(*x)).collect())),\n" <>
+  "            Value::NumberArray(v) => Some(std::rc::Rc::new(v.iter().map(|x| Value::Number(*x)).collect())),\n" <>
+  "            Value::NativeArray(_) => Some(self.unwrap_array()),\n" <>
+  "            _ => None,\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  -- Borrowing accessors: a length or element read must not clone the backing
+  -- buffer reference, which would touch the refcount on every access.
+  "    #[inline(always)]\n" <>
+  "    pub fn array_len(&self) -> usize {\n" <>
+  "        match self.resolve() { Value::Array(v) => v.len(), Value::Int32Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn array_get(&self, index: usize) -> UnknownType {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => v[index].clone(),\n" <>
+  "            Value::Int32Array(v) => Value::Int(v[index] as i64),\n" <>
+  "            Value::IntArray(v) => Value::Int(v[index]),\n" <>
+  "            Value::NumberArray(v) => Value::Number(v[index]),\n" <>
+  "            Value::NativeArray(v) => native_array_item(v, index),\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn array_get_opt(&self, index: i64) -> Option<UnknownType> {\n" <>
+  "        if index < 0 { return None; }\n" <>
+  "        let idx = index as usize;\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => v.get(idx).cloned(),\n" <>
+  "            Value::Int32Array(v) => v.get(idx).map(|&n| Value::Int(n as i64)),\n" <>
+  "            Value::IntArray(v) => v.get(idx).map(|&n| Value::Int(n)),\n" <>
+  "            Value::NumberArray(v) => v.get(idx).map(|&n| Value::Number(n)),\n" <>
+  "            Value::NativeArray(v) => if idx < v.len() { Some(native_array_item(v, idx)) } else { None },\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn array_get_str_cow(&self, index: i64) -> Option<std::borrow::Cow<'_, str>> {\n" <>
+  "        if index < 0 { return None; }\n" <>
+  "        let idx = index as usize;\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => v.get(idx).map(|el| std::borrow::Cow::Borrowed(el.unwrap_string_ref())),\n" <>
+  "            Value::NativeArray(v) => if idx < v.len() { Some(std::borrow::Cow::Owned(native_array_item(v, idx).into_string())) } else { None },\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  -- An `Array Int` read that already knows its element representation copies
+  -- the integer instead of cloning the boxed element.
+  "    #[inline(always)]\n" <>
+  "    pub fn array_get_int(&self, index: usize) -> i64 {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => if let Value::Int(x) = &v[index] { *x } else { panic!(\"Expected Int element\"); },\n" <>
+  "            Value::Int32Array(v) => v[index] as i64,\n" <>
+  "            Value::IntArray(v) => v[index],\n" <>
+  "            Value::NumberArray(v) => v[index] as i64,\n" <>
+  "            Value::NativeArray(v) => native_array_item(v, index).unwrap_int(),\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn array_get_number(&self, index: usize) -> f64 {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => v[index].unwrap_number(),\n" <>
+  "            Value::NumberArray(v) => v[index],\n" <>
+  "            Value::Int32Array(v) => v[index] as f64,\n" <>
+  "            Value::IntArray(v) => v[index] as f64,\n" <>
+  "            Value::NativeArray(v) => native_array_item(v, index).unwrap_number(),\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  funcUnwraps <>
+  "    #[inline(always)]\n" <>
+  "    pub fn box_shared<T: std::any::Any + 'static>(rc: std::rc::Rc<T>) -> Value {\n" <>
+  "        Value::FastClass(PurustShared::from_rc(rc))\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_class<T: 'static>(&self) -> &T {\n" <>
+  "        if let Value::FastClass(ref v) = *self {\n" <>
+  "            if let Some(r) = v.downcast_ref::<T>() { return r; }\n" <>
+  "        }\n" <>
+  "        self.unwrap_class_slow::<T>()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn unwrap_class_slow<T: 'static>(&self) -> &T {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::FastClass(v) => v.downcast_ref::<T>().unwrap(),\n" <>
+  "            Value::ClassShared(v) => v.downcast_ref::<T>().unwrap(),\n" <>
+  "            Value::Class(v) => match v.downcast_ref::<T>() { Some(r) => r, None => v.downcast_ref::<std::rc::Rc<T>>().expect(\"Expected Class\").as_ref() },\n" <>
+  "            Value::NativeElement(v, index) => match v.class(*index).downcast_ref::<T>() { Some(r) => r, None => v.class(*index).downcast_ref::<std::rc::Rc<T>>().expect(\"Expected Class\").as_ref() },\n" <>
+  "            _ => panic!(\"Expected Class\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  -- Return the owner stored by `FastClass`/`ClassShared` without allocating a second Rc.
+  -- Both legacy forms preserve their existing owner. T need not implement
+  -- Clone: foreign handles can contain locks or other identity-bearing state.
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_class_shared<T: std::any::Any + 'static>(&self) -> std::rc::Rc<T> {\n" <>
+  "        if let Value::FastClass(ref v) = *self {\n" <>
+  "            if let Some(r) = v.clone_rc::<T>() { return r; }\n" <>
+  "        }\n" <>
+  "        self.unwrap_class_shared_slow::<T>()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_class_shared<T: std::any::Any + 'static>(self) -> std::rc::Rc<T> {\n" <>
+  "        if let Value::FastClass(v) = self {\n" <>
+  "            match v.into_rc::<T>() {\n" <>
+  "                Ok(r) => return r,\n" <>
+  "                Err(v) => return Value::FastClass(v).unwrap_class_shared_slow::<T>(),\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        self.unwrap_class_shared_slow::<T>()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn unwrap_class_shared_slow<T: std::any::Any + 'static>(&self) -> std::rc::Rc<T> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::FastClass(v) => v.clone_rc::<T>().unwrap_or_else(|| panic!(\"Expected FastClass\")),\n" <>
+  "            Value::ClassShared(v) => v.clone().downcast::<T>().unwrap_or_else(|_| panic!(\"Expected ClassShared\")),\n" <>
+  "            Value::Class(v) => match v.downcast_ref::<std::rc::Rc<T>>() { Some(shared) => shared.clone(), None => v.clone().downcast::<T>().unwrap_or_else(|_| panic!(\"Expected Class\")) },\n" <>
+  "            Value::NativeElement(v, index) => v.class(*index).downcast_ref::<std::rc::Rc<T>>().expect(\"Expected shared Class element\").clone(),\n" <>
+  "            _ => panic!(\"Expected Class\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    pub fn drop_explicit(self) {\n" <>
+  "    }\n" <>
+  "    pub fn __purust_ctor_tag(&self) -> &'static str {\n" <>
+  "        if let Value::Record_a(r) = self.resolve() { r.tag } else { panic!(\"Expected Record_a for tag\"); }\n" <>
+  "    }\n"
+
+fastExnAndTailSource :: String
+fastExnAndTailSource =
+  "pub type UnknownType = Value;\n\n" <>
+  "pub mod fast_exn {\n" <>
+  "    use std::any::Any;\n" <>
+  "    use std::cell::{Cell, RefCell};\n" <>
+  "    use std::sync::atomic::{AtomicU32, Ordering};\n" <>
+  "    use std::sync::Arc;\n" <>
+  "    static DEPTH_ANY: AtomicU32 = AtomicU32::new(0);\n" <>
+  "    static PENDING_ANY: AtomicU32 = AtomicU32::new(0);\n" <>
+  "    thread_local! {\n" <>
+  "        static DEPTH: Cell<u32> = const { Cell::new(0) };\n" <>
+  "        static HAS_PENDING: Cell<bool> = const { Cell::new(false) };\n" <>
+  "        static PENDING: RefCell<Option<Arc<dyn Any + Send + Sync>>> = const { RefCell::new(None) };\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn is_active() -> bool {\n" <>
+  "        if DEPTH_ANY.load(Ordering::Relaxed) == 0 { return false; }\n" <>
+  "        is_active_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn is_active_slow() -> bool { DEPTH.with(|d| d.get() > 0) }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn has_pending() -> bool {\n" <>
+  "        if PENDING_ANY.load(Ordering::Relaxed) == 0 { return false; }\n" <>
+  "        has_pending_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn has_pending_slow() -> bool { HAS_PENDING.with(|h| h.get()) }\n" <>
+  "    #[inline(never)]\n" <>
+  "    pub fn set_pending(payload: Arc<dyn Any + Send + Sync>) {\n" <>
+  "        PENDING.with(|p| *p.borrow_mut() = Some(payload));\n" <>
+  "        HAS_PENDING.with(|h| {\n" <>
+  "            if !h.replace(true) {\n" <>
+  "                PENDING_ANY.fetch_add(1, Ordering::Relaxed);\n" <>
+  "            }\n" <>
+  "        });\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn take_pending() -> Option<Arc<dyn Any + Send + Sync>> {\n" <>
+  "        if !has_pending() { return None; }\n" <>
+  "        take_pending_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn take_pending_slow() -> Option<Arc<dyn Any + Send + Sync>> {\n" <>
+  "        HAS_PENDING.with(|h| {\n" <>
+  "            if h.replace(false) {\n" <>
+  "                PENDING_ANY.fetch_sub(1, Ordering::Relaxed);\n" <>
+  "            }\n" <>
+  "        });\n" <>
+  "        PENDING.with(|p| p.borrow_mut().take())\n" <>
+  "    }\n" <>
+  "    pub struct CatchGuard { prev: u32 }\n" <>
+  "    impl CatchGuard {\n" <>
+  "        #[inline(always)]\n" <>
+  "        pub fn enter() -> Self {\n" <>
+  "            let prev = DEPTH.with(|d| { let v = d.get(); d.set(v + 1); v });\n" <>
+  "            if prev == 0 { DEPTH_ANY.fetch_add(1, Ordering::Relaxed); }\n" <>
+  "            Self { prev }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    impl Drop for CatchGuard {\n" <>
+  "        #[inline(always)]\n" <>
+  "        fn drop(&mut self) {\n" <>
+  "            DEPTH.with(|d| d.set(self.prev));\n" <>
+  "            if self.prev == 0 { DEPTH_ANY.fetch_sub(1, Ordering::Relaxed); }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    pub struct PureBoundaryGuard { prev: u32 }\n" <>
+  "    impl PureBoundaryGuard {\n" <>
+  "        #[inline(always)]\n" <>
+  "        pub fn enter() -> Self {\n" <>
+  "            if DEPTH_ANY.load(Ordering::Relaxed) == 0 { return Self { prev: 0 }; }\n" <>
+  "            let prev = DEPTH.with(|d| { let v = d.get(); d.set(0); v });\n" <>
+  "            if prev > 0 { DEPTH_ANY.fetch_sub(1, Ordering::Relaxed); }\n" <>
+  "            Self { prev }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    impl Drop for PureBoundaryGuard {\n" <>
+  "        #[inline(always)]\n" <>
+  "        fn drop(&mut self) {\n" <>
+  "            if self.prev > 0 {\n" <>
+  "                DEPTH.with(|d| d.set(self.prev));\n" <>
+  "                DEPTH_ANY.fetch_add(1, Ordering::Relaxed);\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "}\n\n"

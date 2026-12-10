@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Performance
+
+- **General compiler and runtime optimization passes (`altbak.pub` 146/146 Stable: `16.27 ms`, `0.66× /C`, `G/C = 1.15×`, `μ/C = 1.64×`, `Q₂/C = 1.36×`, `Q₄/C = 7.67×`, `Q₄/JS = 0.98×`)**:
+  - **Scalar-delta TCO record return (`__rec_val` / `UnboxedScalarDelta`)**: self-recursive TCO functions that update scalar fields of a record parameter and return it emit a register-returning scalar-delta companion when callers only read record fields, eliminating heap allocation and unmodified-field copying and drops.
+  - **Zero-drop `Value::into_*` and `drop_fast` Copy fast paths**: `std::mem::forget(self)` on `Copy` variants (`Int`, `Number`, `Bool`, `Char`, `Unit`, `Null`) eliminates out-of-line `drop_in_place::<Value>` calls across all unboxings.
+  - **Compact flat `(Int, Int)` maps with arbitrary `Value` payloads (`__PurustPairMap::FlatVal`)**: extends flat sorted SoA `(i32, i32)` maps to general `Value` payloads up to 128 entries with unified single-call-site `#[inline(always)]` `alter_in_place_opt`, `std::mem::forget` placeholder writeback, and transparent promotion to `__PurustCowBTree`.
+  - **Alpha-equivalent PBO-inlined `Map.foldr` values lowering**: lowers inlined `Data.Array.fromFoldable` over `Map` directly to `__purust_map_values_to_array`.
+  - **Loop-invariant `Foreign.Object` lock hoisting, `SmallStr` / `InlineStrArray`, `CowMapMinMax`, nullary ADT singleton sharing, and generalized Rc/Arc regression tests** (`tests/codegen/optimizer-passes-rc-arc.mjs`), with 0 Spago warnings across all 147 modules.
+
 ## [1.0.0] - 2026-12-09
 
 First official stable release of `purust`, the autonomous PureScript-to-Rust AOT compiler.

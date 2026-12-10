@@ -214,7 +214,7 @@ build_fixture() {
 
 run_fixture() {
   if [ "$USE_MU" -eq 1 ]; then
-    if ! "$ROOT_DIR/bin/purust" --spago --dev --main Main -q; then
+    if ! "$ROOT_DIR/bin/purust" --spago --dev --main Main --ffi-dir "$ROOT_DIR/.." -q; then
       record_failure "Rust generation error (mu)"
       return 1
     fi
@@ -223,7 +223,7 @@ run_fixture() {
       record_failure "PureScript Compilation error"
       return 1
     fi
-    if ! "$ROOT_DIR/bin/purust" --from-corefn --dev --main Main -q; then
+    if ! "$ROOT_DIR/bin/purust" --from-corefn --dev --main Main --ffi-dir "$ROOT_DIR/.." -q; then
       record_failure "Rust generation error"
       return 1
     fi

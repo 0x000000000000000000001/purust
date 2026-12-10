@@ -72,6 +72,7 @@ fn purust_codegen_tuple(value: &Value) -> Option<&Purs_Data_Tuple::Tuple> {
         Value::Class(payload) => payload
             .downcast_ref::<std::rc::Rc<Purs_Data_Tuple::Tuple>>()
             .map(|tuple| &**tuple),
+        Value::FastClass(payload) => payload.downcast_ref::<Purs_Data_Tuple::Tuple>(),
         Value::ClassShared(payload) => payload.downcast_ref::<Purs_Data_Tuple::Tuple>(),
         _ => None,
     }
@@ -84,6 +85,9 @@ fn purust_codegen_boxed_type(
         Value::Class(payload) => payload
             .downcast_ref::<std::rc::Rc<Purs_PureScript_Backend_Optimizer_CoreFn::ExprType>>()
             .map(|ty| &**ty),
+        Value::FastClass(payload) => {
+            payload.downcast_ref::<Purs_PureScript_Backend_Optimizer_CoreFn::ExprType>()
+        }
         Value::ClassShared(payload) => {
             payload.downcast_ref::<Purs_PureScript_Backend_Optimizer_CoreFn::ExprType>()
         }

@@ -4,6 +4,7 @@ module Purust.CodeGen
   , codegenModuleWithValueEnums
   , codegenModuleWithOptions
   , codegenModuleWithLayouts
+  , codegenModuleWithLayoutsAndEffs
   , module TypeReprReExport
   , module LoopAnalysisReExport
   ) where
@@ -14,27 +15,34 @@ import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(.
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.LocalNames (renameLocals)
-import Purust.ReturnCells (rewriteReturns)
-import Purust.ChildCalls as ChildCalls
-import Purust.ChildBranches as ChildBranches
-import Purust.FieldPermutations (fieldPermutation)
-import Purust.FieldPermutationPrinter (permutationFunction)
-import Purust.ChildBranchPrinter (predicateFunction)
-import Purust.RecordLayouts (TypedRecordLayouts)
-import Purust.ClassFields (superclassFields)
+import Purust.Analysis.LocalNames (renameLocals)
+import Purust.Analysis.ReturnCells (rewriteReturns)
+import Purust.Analysis.ChildCalls as ChildCalls
+import Purust.Analysis.ChildBranches as ChildBranches
+import Purust.Analysis.FieldPermutations (fieldPermutation)
+import Purust.Analysis.FieldPermutationPrinter (permutationFunction)
+import Purust.Analysis.ChildBranchPrinter (predicateFunction)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
+import Purust.Analysis.ClassFields (superclassFields)
 import Purust.DataLayout (ValueEnums, isValueEnum)
-import Purust.ThunkFusion (optimizeThunkProducers)
-import Purust.ListFusion (optimizeListPipelines)
-import Purust.RecordScalarization (optimizeRecordLoops)
-import Purust.FunctionFusion (countedFunctionProducers)
-import Purust.DecoderSchemas (specializeDecoderSchemas)
-import Purust.BalancedLoop (prepareBalancedLoops)
-import Purust.GenericFusion (optimizeGenericInstances)
-import Purust.EndoWorkers (optimizeEndoWorkers)
+import Purust.Opt.ClosureDefunc (optimizeClosureDefunc)
+import Purust.Opt.TailStepOpt (optimizeTailStepLoops)
+import Purust.Opt.ThunkFusion (optimizeThunkProducers)
+import Purust.Opt.ListFusion (optimizeListPipelines)
+import Purust.Opt.LinearListFusion (computeLinearListFns)
+import Purust.Opt.RecordScalarization (optimizeRecordLoops)
+import Purust.Opt.FunctionFusion (countedFunctionProducers)
+import Purust.Opt.DecoderSchemas (specializeDecoderSchemas)
+import Purust.Opt.BalancedLoop (prepareBalancedLoops)
+import Purust.Opt.GenericFusion (optimizeGenericInstances)
+import Purust.Opt.EndoWorkers (optimizeEndoWorkers)
+import Purust.Opt.CatamorphismFusion (optimizeCatamorphismFusion)
 import Purust.ListIntrinsics as ListIntrinsics
+import Purust.Opt.LoopVecOpt (computeConstCharArrays, computeRoStrMapForeachStrFns)
+import Purust.Opt.UnboxedRecState (analyzeUnboxedRecStateFns)
+import Purust.Opt.EqFoldBack (foldInlinedEqBranches)
 import Purust.MapIntrinsics as MapIntrinsics
-import Purust.StateIdentityOps as StateIdentityOps
+import Purust.Opt.StateIdentityOps as StateIdentityOps
 import PureScript.Backend.Optimizer.CoreFn (Ann, ClassDecl, ExprType(..), Ident(..), Literal(..), Module(..), ProperName(..), Prop(..), Qualified(..))
 import Data.String as String
 import Data.Array as Array
@@ -48,17 +56,22 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Purust.CodeGen.Types (DirectEffFnInfo)
 import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, extractAbsParams, uncurriedFnSignature, stripCodegenWrappers, directCallName, extractDirectAbsParams, freeVariables, recordFieldIdent, sanitizeIdent)
-import Purust.CodeGen.IrCore (inferTypeExpr, dedupArgs)
-import Purust.CodeGen.IrAnalysis (paramIsInvariantInSelfCalls, copyScalarType, computeLocalCtorHelpers, computeLocalRecordHelpers)
-import Purust.CodeGen.ArrayAnalysis (computeModuleSTWorkers)
-import Purust.CodeGen.MapAnalysis (computeLocalFoldStepFns, computeRoStrMapFns)
-import Purust.CodeGen.ListAnalysis (computeEndoListBuilders)
-import Purust.CodeGen.LoopAnalysis (computeDirectEffFns, computeStrBorrowFns, computeAdtBorrowFns, computeUnboxedRetFns, computeHoSpecFns, computeLocalEqWorkers, computeRevAccListBuilders)
+import Purust.CodeGen.Ir.Core (inferTypeExpr, dedupArgs)
+import Purust.CodeGen.Ir.Analysis (paramIsInvariantInSelfCalls, copyScalarType, computeLocalCtorHelpers, computeLocalRecordHelpers)
+import Purust.CodeGen.Array.Analysis (computeModuleSTWorkers)
+import Purust.CodeGen.Map.Analysis (computeLocalFoldStepFns)
+import Purust.CodeGen.Map.RoAnalysis (computeRoStrMapFns)
+import Purust.CodeGen.List.SpineFusion (analyzeSpineConsumers, analyzeSpineProducers)
+import Purust.CodeGen.List.FilterAnalysis (computeEndoListBuilders)
+import Purust.CodeGen.Loop.Analysis (computeDirectEffFns, computeStrBorrowFns, computeAdtBorrowFns, computeUnboxedRetFns)
+import Purust.CodeGen.Loop.TcoRecordParam (computeTcoRecValFns)
+import Purust.CodeGen.CompanionAnalysis (computeHoSpecFns, computeLocalEqWorkers, computeRevAccListBuilders)
 import Purust.CodeGen.Bindings (codegenBindingGroup)
 import Purust.CodeGen.Expr (codegenExpr_)
 import Purust.CodeGen.TypeRepr (codegenPrelude, codegenPreludeWithRenames, codegenPreludeWithRenamesAndLayouts, fieldRenames, recordFieldIdent, recordStructName, sanitizeIdent, getArity, extractAllArgTypes, extractFinalRetType, codegenExprType, codegenExprTypeWithValueEnums, uncurriedFnSignature) as TypeReprReExport
-import Purust.CodeGen.LoopAnalysis (computeModuleStrBorrowFns) as LoopAnalysisReExport
+import Purust.CodeGen.Loop.Analysis (computeModuleStrBorrowFns) as LoopAnalysisReExport
 
 -- Callers without declaration metadata retain the Rc layout. The CLI supplies
 -- a global enum context to codegenModuleWithValueEnums for every module.
@@ -76,13 +89,21 @@ codegenModuleWithOptions :: { threaded :: Boolean, moduleValues :: Set Ident, mo
 codegenModuleWithOptions = codegenModuleWithLayouts Map.empty
 
 codegenModuleWithLayouts :: TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
-codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities globalClassFields (Module coreFnMod) inputMod =
+codegenModuleWithLayouts = codegenModuleWithLayoutsAndEffs Map.empty
+
+codegenModuleWithLayoutsAndEffs :: Map.Map String DirectEffFnInfo -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
+codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options inputValueEnums inputArities globalClassFields (Module coreFnMod) inputMod =
   let
-    schemas = if options.jsonSchemas then specializeDecoderSchemas options.jsonLayouts options.jsonArrays (codegenExprTypeWithValueEnums valueEnums modNameStr false) sanitizeIdent inputArities (Module coreFnMod) inputMod
-      else { module: inputMod, arities: inputArities, code: "" }
-    backendMod = schemas.module
-    schemasAritiesMap = schemas.arities
     modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap inputMod.name)
+    schemas = if options.jsonSchemas then specializeDecoderSchemas options.jsonLayouts options.jsonArrays (codegenExprTypeWithValueEnums inputValueEnums modNameStr false) sanitizeIdent inputArities (Module coreFnMod) inputMod
+      else { module: inputMod, arities: inputArities, code: "" }
+    defuncReserved = Set.fromFoldable (Array.mapMaybe (map sanitizeIdent <<< String.stripPrefix (Pattern (modNameStr <> "_"))) (Array.fromFoldable (Map.keys schemas.arities)))
+    defunc = optimizeClosureDefunc sanitizeIdent defuncReserved schemas.module.name options.moduleExports (not (Map.isEmpty schemas.module.foreign)) coreFnMod.dataDecls schemas.arities schemas.module.bindings
+    valueEnums = Set.union inputValueEnums defunc.valueEnums
+    moduleDataDecls = defunc.dataDecls
+    tailSteppedBindings = optimizeTailStepLoops schemas.module.name moduleDataDecls defunc.bindings
+    backendMod = schemas.module { bindings = tailSteppedBindings, dataDecls = moduleDataDecls }
+    schemasAritiesMap = Map.union defunc.arities schemas.arities
     renames = options.fieldRenames
     
     scalarDummyFor fieldTy = case codegenExprTypeWithValueEnums valueEnums modNameStr false fieldTy of
@@ -91,6 +112,8 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
       "bool" -> Just "false"
       "char" -> Just "'\\0'"
       "()" -> Just "()"
+      "crate::UnknownType" -> Just "purust_core::Value::Unit"
+      "purust_core::Value" -> Just "purust_core::Value::Unit"
       _ -> Nothing
     takeDummyForDecl decl = case Array.find (Array.null <<< _.fields) decl.constructors of
       Just ctor -> Just ("Self::" <> sanitizeIdent ctor.name)
@@ -103,17 +126,32 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
       else
         let enumName = sanitizeIdent decl.name
         in map (\d -> Tuple ("crate::" <> enumName) (String.replace (Pattern "Self::") (Replacement ("crate::" <> enumName <> "::")) d)) (takeDummyForDecl decl)
-    ) coreFnMod.dataDecls
+    ) moduleDataDecls
 
     -- Traduction des Enums (ADTs)
+    hasStandardMap = modNameStr == "Data_Map_Internal"
+      && MapIntrinsics.hasStandardMapAdt moduleDataDecls
+      && Map.member "Data_Tuple_Tuple" schemasAritiesMap
+      && Map.member "Data_Maybe_Just" schemasAritiesMap
+      && Map.member "Data_Ord_ordInt" schemasAritiesMap
     enumsCode = String.joinWith "\n" $ map (\decl ->
       let 
         enumName = sanitizeIdent decl.name
-        ctors = map (\ctor ->
+        baseCtors = map (\ctor ->
           let ctorNameClean = sanitizeIdent ctor.name
               fields = map (\fieldTy -> codegenExprTypeWithValueEnums valueEnums modNameStr false fieldTy) ctor.fields
           in "    " <> ctorNameClean <> if Array.length fields > 0 then "(" <> String.joinWith ", " fields <> ")" else ""
         ) decl.constructors
+        ctors =
+          if hasStandardMap && enumName == "Map" then
+            baseCtors <>
+              [ "    IntWin(Box<__PurustDenseIntWin>)"
+              , "    IntTree(__PurustCowBTree<i64>)"
+              , "    PairTree(__PurustPairMap)"
+              , "    FlatStr(Vec<(crate::UnknownType, crate::UnknownType)>)"
+              , "    FlatStr7(Vec<(u64, crate::UnknownType)>)"
+              ]
+          else baseCtors
         takeBody = case takeDummyForDecl decl of
           Just dummy -> "std::option::Option::Some(std::mem::replace(self, " <> dummy <> "))"
           Nothing -> "std::option::Option::None"
@@ -121,15 +159,24 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
         -- temporary payload for Perceus in-place reuse.
         valueEnumBoxMethod =
           if isValueEnum valueEnums modNameStr decl.name && not (Array.null decl.constructors) then
-            let entries = map (\ctor -> "purust_core::Value::Class(std::rc::Rc::new(" <> enumName <> "::" <> sanitizeIdent ctor.name <> "))") decl.constructors
-            in "impl " <> enumName <> " { #[inline] pub fn __purust_box(self) -> purust_core::Value { std::thread_local! { static __PURUST_BOXED: [purust_core::Value; " <> show (Array.length entries) <> "] = [ " <> String.joinWith ", " entries <> " ]; } __PURUST_BOXED.with(|arr| arr[self as usize].clone()) } }\n"
+            if Array.all (Array.null <<< _.fields) decl.constructors then
+              let entries = map (\ctor -> "purust_core::Value::box_shared(std::rc::Rc::new(" <> enumName <> "::" <> sanitizeIdent ctor.name <> "))") decl.constructors
+              in "impl " <> enumName <> " { #[inline] pub fn __purust_box(self) -> purust_core::Value { std::thread_local! { static __PURUST_BOXED: [purust_core::Value; " <> show (Array.length entries) <> "] = [ " <> String.joinWith ", " entries <> " ]; } __PURUST_BOXED.with(|arr| arr[self as usize].clone()) } }\n"
+            else
+              "impl " <> enumName <> " { #[inline] pub fn __purust_box(self) -> purust_core::Value { purust_core::Value::box_shared(std::rc::Rc::new(self)) } }\n"
           else ""
+        nullarySingletons = String.joinWith "" $ Array.mapMaybe (\ctor ->
+          if Array.null ctor.fields then
+            let c = sanitizeIdent ctor.name
+            in Just (" #[inline] pub fn __purust_ctor_" <> c <> "() -> std::rc::Rc<Self> { std::thread_local! { static __CELL: std::rc::Rc<" <> enumName <> "> = std::rc::Rc::new(" <> enumName <> "::" <> c <> "); } __CELL.with(std::rc::Rc::clone) }")
+          else Nothing
+        ) decl.constructors
         takeMethod = if isValueEnum valueEnums modNameStr decl.name then valueEnumBoxMethod else
-          "impl " <> enumName <> " { pub fn __purust_take(&mut self) -> std::option::Option<Self> { " <> takeBody <> " } }\n"
+          "impl " <> enumName <> " { #[inline(always)] pub fn __purust_take(&mut self) -> std::option::Option<Self> { " <> takeBody <> " }" <> nullarySingletons <> " }\n"
       in
         (if isValueEnum valueEnums modNameStr decl.name then "#[derive(Clone, Copy)]" else "#[derive(Clone)]") <>
         "\npub enum " <> enumName <> " {\n" <> String.joinWith ",\n" ctors <> "\n}\n" <> takeMethod
-    ) coreFnMod.dataDecls
+    ) moduleDataDecls
 
     -- Traduction des Classes (Type Classes)
     classesCode = String.joinWith "\n" $ map (\(classDecl :: ClassDecl) ->
@@ -152,24 +199,30 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
     -- Internal workers receive a consumed cell as their final argument. Their
     -- public counterparts retain the original ABI and allocation behaviour.
     reservedGlobals = Set.fromFoldable (Array.mapMaybe (map sanitizeIdent <<< String.stripPrefix (Pattern (modNameStr <> "_"))) (Array.fromFoldable (Map.keys schemasAritiesMap)))
-    scalarized = optimizeRecordLoops sanitizeIdent reservedGlobals backendMod.name backendMod.bindings
+    cataFused = optimizeCatamorphismFusion sanitizeIdent reservedGlobals backendMod
+    cataAritiesMap = Map.union cataFused.arities schemasAritiesMap
+    scalarized = optimizeRecordLoops sanitizeIdent reservedGlobals backendMod.name cataFused.bindings
     fused = optimizeThunkProducers sanitizeIdent reservedGlobals backendMod.name scalarized.bindings
     listFused = optimizeListPipelines backendMod.name fused.bindings
     genericFused = optimizeGenericInstances backendMod.name listFused
-    endoFused = optimizeEndoWorkers sanitizeIdent reservedGlobals backendMod.name schemasAritiesMap genericFused
-    globalAritiesMap = Map.union endoFused.arities schemasAritiesMap
-    namedGroups = map (\group -> group { bindings = map (\(Tuple ident expr) -> Tuple ident (renameLocals expr)) group.bindings }) endoFused.bindings
+    endoFused = optimizeEndoWorkers sanitizeIdent reservedGlobals backendMod.name cataAritiesMap genericFused
+    globalAritiesMap = Map.union endoFused.arities cataAritiesMap
+    namedGroups0 = map (\group -> group { bindings = map (\(Tuple ident expr) -> Tuple ident (renameLocals expr)) group.bindings }) endoFused.bindings
+    localEqWorkers = computeLocalEqWorkers valueEnums modNameStr globalAritiesMap globalClassFields namedGroups0
+    namedGroups = foldInlinedEqBranches modNameStr localEqWorkers namedGroups0
     -- The global signature map also contains local foreign declarations,
     -- which have no binding body here but still reserve their Rust names.
     bindingNames = Set.union
       (Set.fromFoldable (Array.concatMap (map (\(Tuple (Ident name) _) -> sanitizeIdent name) <<< _.bindings) namedGroups))
       reservedGlobals
     reusableDecls = Array.filter (\decl -> not (isValueEnum valueEnums modNameStr decl.name)
+      && not (hasStandardMap && decl.name == "Map")
       && representation (ADT decl.name [unwrap backendMod.name, decl.name] []) == "std::rc::Rc<crate::" <> sanitizeIdent decl.name <> ">"
       && isJust (takeDummyForDecl decl)
-      && Array.all (\ctor -> not (Set.member ("__purust_rebuild_" <> sanitizeIdent ctor.name) bindingNames)) decl.constructors) coreFnMod.dataDecls
-    rebuilders = Map.fromFoldable $ Array.concatMap (\decl -> map (\ctor ->
-      Tuple ctor.name
+      && Array.all (\ctor -> not (Set.member ("__purust_rebuild_" <> sanitizeIdent ctor.name) bindingNames)) decl.constructors) moduleDataDecls
+    rebuilders = Map.fromFoldable $ Array.concatMap (\decl -> Array.mapMaybe (\ctor ->
+      if Array.null ctor.fields then Nothing
+      else Just $ Tuple ctor.name
         { name: "__purust_rebuild_" <> sanitizeIdent ctor.name
         , ctorName: ctor.name
         , typeName: decl.name
@@ -213,7 +266,7 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
     plainScalarAdts = Set.fromFoldable (Array.mapMaybe (\decl ->
       let native = "crate::" <> sanitizeIdent decl.name
       in if Array.all (\ctor -> Array.all (\ty -> copyScalarType valueEnums modNameStr ty) ctor.fields) decl.constructors
-        then Just native else Nothing) coreFnMod.dataDecls)
+        then Just native else Nothing) moduleDataDecls)
     copyTagType ty = case unwrapType ty of
       ADT _ _ _ -> copyScalarType valueEnums modNameStr ty
       _ -> false
@@ -225,7 +278,7 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
           repr = representation resultType
       in if repr == "std::rc::Rc<" <> native <> ">" || (repr == native && copyTagType resultType)
         then map (\ctor -> Tuple ctor.name { resultType, fields: ctor.fields }) decl.constructors
-        else []) coreFnMod.dataDecls)
+        else []) moduleDataDecls)
     constructorInfo (Qualified mbMod (Ident name)) =
       if mbMod == Nothing || mbMod == Just backendMod.name then Map.lookup name nativeConstructors else Nothing
     localStackAdts =
@@ -275,7 +328,7 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
                        , payloadIsCopy
                        })
                    _, _ -> Nothing
-        ) coreFnMod.dataDecls
+        ) moduleDataDecls
       in Map.fromFoldable (stdListEntry <> localEntries)
     reservedPredicateNames = Set.unions
       [ bindingNames
@@ -359,11 +412,6 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
           (ListIntrinsics.analyzeTcoListConsumer modNameStr rawNm bExpr)
       ) g.bindings
     ) namedGroups
-    hasStandardMap = modNameStr == "Data_Map_Internal"
-      && MapIntrinsics.hasStandardMapAdt coreFnMod.dataDecls
-      && Map.member "Data_Tuple_Tuple" globalAritiesMap
-      && Map.member "Data_Maybe_Just" globalAritiesMap
-      && Map.member "Data_Ord_ordInt" globalAritiesMap
     hasStandardListTypes = modNameStr == "Data_List_Types"
       && ListIntrinsics.hasStandardListAdt coreFnMod.dataDecls
     hasStandardListMod = modNameStr == "Data_List"
@@ -515,10 +563,17 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
       , Map.keys unboxedRetFns
       , Map.keys hoSpecFns
       ]
-    directEffFns = computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields effBlockedNames hasStandardMap hasStandardListTypes hasStandardListMod namedGroups
+    localDirectEffFns = computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields effBlockedNames hasStandardMap hasStandardListTypes hasStandardListMod namedGroups
+    directEffFns = Map.union localDirectEffFns externalDirectEffFns
     moduleStWorkers = computeModuleSTWorkers valueEnums modNameStr globalAritiesMap globalClassFields directEffFns namedGroups
-    localEqWorkers = computeLocalEqWorkers valueEnums modNameStr globalAritiesMap globalClassFields namedGroups
+    linearListInfo = computeLinearListFns valueEnums modNameStr globalAritiesMap namedGroups
     roStrMapFns = computeRoStrMapFns valueEnums modNameStr localOrdKinds globalAritiesMap namedGroups
+    roStrMapForeachStrFns = computeRoStrMapForeachStrFns modNameStr roStrMapFns globalAritiesMap namedGroups
+    spineProducers = analyzeSpineProducers valueEnums modNameStr globalAritiesMap globalClassFields namedGroups
+    spineConsumers = analyzeSpineConsumers valueEnums modNameStr localStackAdts globalAritiesMap globalClassFields namedGroups
+    unboxedRecStateFns = analyzeUnboxedRecStateFns renames valueEnums modNameStr options.knownRecordShapes globalAritiesMap globalClassFields (Set.unions [ effBlockedNames, Map.keys directEffFns, Map.keys roStrMapFns ]) namedGroups
+    tcoRecValFns = computeTcoRecValFns typedRecordLayouts renames valueEnums modNameStr options.knownRecordShapes globalAritiesMap globalClassFields (Set.unions [ effBlockedNames, Map.keys directEffFns, Map.keys roStrMapFns, Map.keys unboxedRecStateFns, Map.keys localUncurriedFns, Map.keys globalUncurriedFns ]) (hasStandardMap || hasStandardListTypes || hasStandardListMod) namedGroups
+    constCharArrays = computeConstCharArrays modNameStr namedGroups
     localEqAliases = Map.fromFoldable $ Array.concatMap (\g ->
       Array.mapMaybe (\(Tuple (Ident rawNm) bExpr) -> case stripCodegenWrappers bExpr of
         NeutralExpr (Accessor dBase (GetProp "eq"))
@@ -557,6 +612,7 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
       , intSTArrVars: Map.empty
       , intArraySliceVars: Map.empty
       , int32SliceVars: Set.empty
+      , sliceOnlyIntVars: Set.empty
       , numArraySliceVars: Map.empty
       , boxedArraySliceVars: Map.empty
       , adtArraySliceVars: Map.empty
@@ -574,19 +630,35 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
       , directRecPtrVars: Map.empty
       , borrowedTupleVars: Map.empty
       , borrowedFlagTupleVars: Map.empty
+      , unboxedStrIntTupleVars: Map.empty
       , borrowedStrVars: Set.empty
       , stackStrVars: Set.empty
+      , packedStr7Vars: Map.empty
       , knownRecordShapes: options.knownRecordShapes
       , typedRecordLayouts
       , strBorrowFns
       , roStrMapFns
+      , roStrMapForeachStrFns
+      , constCharArrays
+      , snocVecParams: Map.empty
+      , inPlaceCompact: Nothing
+      , suffixCopySpec: Nothing
+      , snocStrParams: Map.empty
+      , stackStrAccParams: Set.empty
+      , fusedInlineStr: Nothing
+      , worklistStrIntParams: Map.empty
+      , worklistNextVars: Map.empty
       , localStrBorrowLoops: Map.empty
       , localAdtBorrowLoops: Map.empty
       , flatMapVars: Map.empty
+      , hoistedForeignObjVars: Map.empty
       , flatMapFoldLoops: Map.empty
       , linearLoopMaps: Map.empty
       , stackListParams: Map.empty
       , localStackAdts
+      , spineProducers
+      , spineConsumers
+      , spineInitVec: Nothing
       , twoListQueues: Map.empty
       , adtBorrowFns
       , localStateIdApps
@@ -604,6 +676,9 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
       , localCapAsciiLoops: Map.empty
       , knownAsciiStrVars: Map.empty
       , unboxedVars: Map.empty
+      , unboxedRecStateVars: Map.empty
+      , unboxedRecStateFns
+      , tcoRecValFns
       , unboxedLocalRecs: Map.empty
       , targetUnboxedRet: Nothing
       , targetUnboxedEffScalar: Nothing
@@ -611,6 +686,7 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
       , hoSpecFns
       , hoParamVars: Map.empty
       , directEffFns
+      , deferredDirectEffVars: Map.empty
       , localDirectFns: Map.empty
       , stWorkerSpecs: moduleStWorkers
       , deadCellCandidates: Map.empty
@@ -619,6 +695,8 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
       , provenIntCtorVars: Map.empty
       , loopAlwaysOkCtor: Map.empty
       , altFailJoin: Nothing
+      , headPeelListFns: linearListInfo.headPeelListFns
+      , rangeListFns: linearListInfo.rangeListFns
       }
     workerGroups = map (\worker -> { recursive: worker.recursive, bindings: [Tuple (Ident worker.name) worker.expr] }) workers
     helperArities = Map.fromFoldable $ map (\helper -> Tuple (modNameStr <> "_" <> helper.name)
@@ -628,7 +706,7 @@ codegenModuleWithLayouts typedRecordLayouts options valueEnums inputArities glob
     balancedLoops = prepareBalancedLoops
       { modName: backendMod.name
       , modNameStr
-      , dataDecls: coreFnMod.dataDecls
+      , dataDecls: moduleDataDecls
       , namedGroups
       , plainTrees
       , closedCalls
