@@ -137,10 +137,12 @@ function main() {
     }
   }
 
-  // 6. Zero em-dashes in source code, tools, and active documentation
+  // 6. Zero em-dashes in source code, tools, bench, examples, and active documentation
   const emDashRoots = [
     ...walk(join(ROOT, "src")),
     ...walk(join(ROOT, "tools")),
+    ...walk(join(ROOT, "bench")),
+    ...walk(join(ROOT, "examples")),
     ...walk(join(ROOT, "docs")).filter((f) => !toPosix(relative(ROOT, f)).startsWith("docs/archive/") && !f.endsWith(".svg")),
     ...["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md"]
       .map((name) => join(ROOT, name))

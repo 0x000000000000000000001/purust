@@ -70,5 +70,5 @@ pub fn printLine(message: &str) {
 ```
 
 See the [Idiomatic Rust FFI guide](../../docs/ffi-idiomatic.md) for generics,
-`Option`/`Result`/`Tuple`, records, handles, `EffectFnAff` with `CancelToken`,
+`Option`/`Result`/`Tuple`, records, handles, `EffectFnAff` with cooperative cancellation,
 and [docs/ffi.md](../../docs/ffi.md) for `.rs.cargo.json` Crate sidecars.

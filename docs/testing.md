@@ -16,7 +16,7 @@ before running host-dependent suites.
 | Embedded runtime generator | `npm run test:embed` | `tools/embed-native-runtime.mjs` cleanly regenerates `Runtime.go`, `Runtime.rs`, `Version.purs`, and FFI mirrors. |
 | Launcher contract | `npm run test:launcher` | `bin/purust` prefers `bin/purust-native`, honors `PURUST_JS=1`, and falls back to `bin/purust.js` when native is missing. |
 | Pointer runtime (`perceus_ptr`) | `npm run test:runtime` | Rust unit tests in `runtime/perceus_ptr/` in both single-threaded (`Rc`) and `--features threaded` (`Arc`) modes. |
-| Codegen & FFI unit suite | `npm run test:codegen` | 106+ focused PureScript-to-Rust codegen, optimization, reuse, Int32, UTF-16, and idiomatic FFI tests (`tests/codegen/*.mjs`). |
+| Codegen & FFI unit suite | `npm run test:codegen` | 115+ focused PureScript-to-Rust codegen, optimization, reuse, Int32, UTF-16, and idiomatic FFI tests (`tests/codegen/*.mjs`). |
 | CLI end-to-end suite | `npm run test:cli` | `purust init`, `--dev -o`, `--release --build`, mtime preservation, `-q`, `--verbose`, `--version`, `--help`, and JS/native parity (`tests/cli.mjs`). |
 | TAST end-to-end suite | `npm run test:tast` | Fresh typed `purs` fork output compiled and executed through `purust` (`tests/tast/*.mjs`). |
 | Native host parity & smoke | `npm run test:native` | Compares JS vs native host emitted Rust byte-for-byte on 150+ TAST modules and runs the compiled app (`tests/native/smoke.mjs`). |

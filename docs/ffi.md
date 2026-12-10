@@ -36,7 +36,7 @@ imports receive and return **unboxed native Rust types** directly:
 | `Effect a` | `crate::UnknownType` (thunk returning `Value`) | Return a `Value::Func1(Func1::Shared(...))` / `Func1::Static(...)` taking `Value::Unit` |
 | Polymorphic `forall a. a` | `crate::UnknownType` (`purust_core::Value`) | Boxed runtime value |
 | `a -> b` (callback) | `purust_core::Func1<A, B>` | Up to `Func10` for multi-arg functions |
-| `foreign import data Handle :: Type` | `std::rc::Rc<Handle>` (or `Arc<Handle>` in `--threaded`) | Wrap native Rust structs with `pub struct Handle(...)` |
+| `foreign import data Handle :: Type` | `std::rc::Rc<Handle>` (automatically rewritten to `Arc<Handle>` in multi-threaded builds) | Wrap native Rust structs with `pub struct Handle(...)` |
 
 ## Minimal example
 
@@ -122,11 +122,12 @@ Validation rules (enforced by `Purust.FfiCargo`):
 - Optional fields: `default-features` (boolean) and `features` (array of distinct feature names).
 - Reserved crate names (`purust-core`, `perceus-ptr`, `fancy-regex`, `mimalloc`, `tokio`, and `purs-*`) cannot be overridden.
 
-## Single-threaded (`Rc`) vs `--threaded` (`Arc`)
+## Single-threaded (`Rc`) vs multi-threaded (`Arc`)
 
-Write FFI modules against `std::rc::Rc` by default. When compiled with
-`--threaded`, `purust` automatically rewrites `std::rc::Rc` to `std::sync::Arc`
-and closure bounds to `Send + Sync + 'static` across generated crates
-(preserving string literals and comments). Keep mutable state inside
-`std::sync::Mutex` so the same `.rs` file compiles cleanly in both normal and
-`--threaded` modes.
+Write FFI modules against `std::rc::Rc` by default. Whenever `Effect.Aff`,
+`Effect.AVar`, async Node I/O, or async/threaded Rust FFI is reachable from
+`--main` (or when `--threaded` is passed explicitly), `purust` automatically
+rewrites `std::rc::Rc` to `std::sync::Arc` and closure bounds to
+`Send + Sync + 'static` across generated crates (preserving string literals and
+comments). Keep mutable state inside `std::sync::Mutex` so the same `.rs` file
+compiles cleanly in both single-threaded and multi-threaded modes.

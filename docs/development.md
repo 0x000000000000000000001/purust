@@ -4,16 +4,17 @@
 
 | Location | Responsibility |
 | --- | --- |
-| `src/Main.purs`, `src/Main/Init.purs` | Coordinate CLI, `purust init`, frontend loading, metadata preparation, optimization, and emission. |
+| `src/Main.purs`, `src/Main/` | Coordinate CLI, option parsing (`Options`), `purust init` (`Init`), frontend loading, metadata preparation, optimization, and emission. |
 | `src/Purust/CLI.purs` | Command-line option helpers and help text. |
 | `src/Purust/Frontend/` | Embedded `mu` frontend, Spago sources, `--watch`, and host adapters. |
-| `src/Purust/Ffi/` | Idiomatic Rust FFI lexer, parser, and typed bridge generator (`Purust.IdiomaticFfi`). |
-| `src/Purust/ModuleMetadata.purs` | Global binding types, class fields, and shared record shapes. |
+| `src/Purust/Ffi/` | Idiomatic Rust FFI lexer, parser, type mapper, and typed bridge generator (`Purust.IdiomaticFfi`). |
+| `src/Purust/Analysis/` | Global binding types, class fields, record layouts, local naming, and Perceus reuse/borrow analyses. |
+| `src/Purust/Opt/` | Semantics-preserving optimization rewrites (ADT monomorphization, balanced-tree loops, fusion, defunctionalization, scalarization). |
 | `src/Purust/CodeGen.purs` | Thin top-level Rust codegen orchestrator (`<= 750` lines). |
-| `src/Purust/CodeGen/` | Acyclic IR analysis, specialized emitters (`Array`, `List`, `Map`, `Effect`, `Abs`, `App`, `Prim`), `Expr/*`, `Bindings`, and `Prelude/*`. |
-| `src/Purust/MapIntrinsics/` | Native AVL, linear, and flat `Data.Map`/`Data.Set` runtime emitters. |
+| `src/Purust/CodeGen/` | Acyclic IR analysis, specialized emitters (`Array`, `List`, `Map`, `Effect`, `Loop`, `TypeRepr`, `Expr`, `Bindings`), and `Prelude/*`. |
+| `src/Purust/ListIntrinsics/` | Native `Data.List` intrinsic matching, TCO producer/consumer analysis, and Rust runtime helpers. |
+| `src/Purust/MapIntrinsics/` | Native AVL, CoW, linear, and flat `Data.Map`/`Data.Set` runtime emitters. |
 | `src/Purust/Workspace.purs` | Write the Cargo workspace, crate dependencies, and executable entry point. |
-| `src/Purust/*Fusion.purs`, `*Fields.purs`, `Record*.purs`, `Child*.purs` | Focused analyses, transformations and printers used by code generation. |
 | `runtime/perceus_ptr/` | Production Rust pointer runtime, including its unit tests. |
 | `src/Purust/Runtime.*`, `Microtasks.rs` | Embed and emit runtime sources, and run application microtasks. |
 | `bin/` | Compiler and test entry points. |

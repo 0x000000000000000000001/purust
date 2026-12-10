@@ -1,75 +1,75 @@
-# Mesures et diagnostics
+# Benchmarks and allocation diagnostics
 
-Ces outils s’exécutent depuis la racine du dépôt. Les mesures de référence et
-le protocole de publication restent dans le
-[README d’altbak.pub](../../../altbak.pub/README.md). Les temps obtenus avec
-instrumentation servent au diagnostic ; ils ne remplacent pas ces baselines.
+Run these tools from the repository root. Published reference timings and the
+benchmark protocol live in the
+[altbak.pub README](../../../altbak.pub/README.md). Instrumented runs are for
+profiling and diagnosis only; they do not replace the official baselines.
 
-Les outils JSON utilisent Python 3, Rust/Cargo, le compilateur purust construit
-et le dépôt voisin `../../altbak.pub` (harnais et corpus). Les scripts Node
-requièrent les dépendances du projet. Les sorties vont dans les workspaces
-désignés par les arguments, hors des sources de ces outils.
+The JSON corpus tools require Python 3, Rust/Cargo, a built `purust` compiler,
+and the sibling `../../altbak.pub` repository (harness and corpus). The Node.js
+scripts require project dependencies. All outputs are written to the workspaces
+passed on the command line, outside these tool sources.
 
-## Construire et mesurer le corpus JSON
+## Build and measure the JSON corpus
 
-| Outil | Rôle |
+| Tool | Role |
 | --- | --- |
-| [build-json.py](build-json.py) | Reconstruit le corpus avec les pilotes officiels d’altbak, vérifie les empreintes des entrées et préserve éventuellement le binaire avec `--snapshot`. |
-| [paired.py](paired.py) | Exécute les six permutations des phases, vérifie l’oracle et les échantillons, puis rapporte les médianes ; accepte des binaires Go/C et une référence Rust préservés. |
-| [consume-json.py](consume-json.py) | Construit une variante séparée incluant le consommateur PureScript dans la fenêtre chronométrée. Ce périmètre diffère de la cellule JSON publiée. |
+| [build-json.py](build-json.py) | Rebuild the corpus with the official `altbak` drivers, verify input checksums, and optionally preserve the binary via `--snapshot`. |
+| [paired.py](paired.py) | Run all six phase permutations, verify oracle outputs and sample counts, and report medians; accepts preserved Go/C binaries and a Rust reference binary. |
+| [consume-json.py](consume-json.py) | Build a separate variant including the PureScript consumer inside the timed window (distinct scope from the published JSON cell). |
 
 ```bash
 python3 bench/build-json.py --workspace ../../altbak.pub/var/benchmark/json-decoding-rs4
 python3 bench/paired.py --workspace ../../altbak.pub/var/benchmark/json-decoding-rs4 \
   --corpus ../../altbak.pub/test/fixtures/json-decoding/corpus.json \
-  --go /chemin/benchmark-go --c /chemin/benchmark-c
+  --go /path/to/benchmark-go --c /path/to/benchmark-c
 ```
 
-Chaque outil Python accepte `--help` pour ses arguments.
+Every Python tool accepts `--help` for its full argument list.
 
-## Comprendre les allocations
+## Profile allocations
 
-| Outil | Rôle |
+| Tool | Role |
 | --- | --- |
-| [instrument.py](instrument.py) | Modifie un workspace de diagnostic pour compter allocations, octets et temps par passe ou cas du corpus. `build-json.py` régénère les sources canoniques. |
-| [stages-json.py](stages-json.py) | Copie le workspace et attribue allocations et temps à des étapes disjointes : index de texte, résultat et reste du programme. |
-| [allocation-stacks.py](allocation-stacks.py) | Copie le workspace et attribue les allocations aux piles d’appel pendant une passe combinée. |
-| [backtrace-main.rs](backtrace-main.rs) | Gabarit d’allocateur pour capturer un échantillon borné de backtraces avec `DIAG_BT_START`, `DIAG_BT_COUNT` et `DIAG_BT_OUT`. |
-| [aggregate-bt.py](aggregate-bt.py) | Agrège les backtraces de ce gabarit et classe les sites d’allocation. |
+| [instrument.py](instrument.py) | Patch a diagnostic workspace to count allocations, bytes, and time per pass or corpus case. `build-json.py` restores canonical sources. |
+| [stages-json.py](stages-json.py) | Copy a workspace and attribute allocations and time to disjoint stages: text index, result construction, and remainder. |
+| [allocation-stacks.py](allocation-stacks.py) | Copy a workspace and attribute allocations to call stacks during a combined pass. |
+| [backtrace-main.rs](backtrace-main.rs) | Allocator template capturing a bounded sample of backtraces via `DIAG_BT_START`, `DIAG_BT_COUNT`, and `DIAG_BT_OUT`. |
+| [aggregate-bt.py](aggregate-bt.py) | Aggregate backtraces emitted by that template and rank allocation sites. |
 
-Employer un workspace dédié : l’instrumentation y est conservée jusqu’à la
-prochaine reconstruction. Pour symboliser les backtraces du gabarit, compiler
-avec `CARGO_PROFILE_RELEASE_DEBUG=true`.
+Use a dedicated workspace: instrumentation persists until the next rebuild.
+To symbolize backtraces from the allocator template, compile with
+`CARGO_PROFILE_RELEASE_DEBUG=true`.
 
 ```bash
 python3 bench/instrument.py --workspace ../../altbak.pub/var/benchmark/json-decoding-rs4 \
   --purust bin/purust --corpus ../../altbak.pub/test/fixtures/json-decoding/corpus.json \
   --single-cases /tmp/json-single
-python3 bench/aggregate-bt.py /chemin/allocations.log
+python3 bench/aggregate-bt.py /path/to/allocations.log
 ```
 
-## Examiner le compilateur
+## Inspect compiler internals
 
-[dump-ir.mjs](dump-ir.mjs) écrit l’entrée réelle de la génération Rust après
-PBO. Il utilise les modules JS construits dans `output/` ; `--syntax` retire
-les enveloppes de type de l’affichage. Son cache PBO temporaire est supprimé
-en fin d’exécution.
+[dump-ir.mjs](dump-ir.mjs) writes the exact PBO-optimized neutral IR passed to
+Rust code generation. It reads built JS modules from `output/`; pass `--syntax`
+to strip type wrappers from the dump. Its temporary PBO cache is removed on
+exit.
 
 ```bash
-node bench/dump-ir.mjs /chemin/output Nom.Du.Module /tmp/module-ir.txt
+node bench/dump-ir.mjs /path/to/output Module.Name /tmp/module-ir.txt
 ```
 
-[profile-native.mjs](profile-native.mjs) utilise `sample` sur macOS pendant
-cinq secondes au début d’une phase `--trace-phases`, puis arrête cette
-compilation de diagnostic. Il réutilise le TAST d’un bootstrap conservé par
-`npm run build:native:rust -- --keep-workspace` et écrit le profil, le journal
-et les événements horodatés dans ce workspace.
+[profile-native.mjs](profile-native.mjs) runs macOS `sample` for five seconds
+at the start of a `--trace-phases` phase, then stops the diagnostic compile.
+It reuses the TAST from a bootstrap workspace preserved with
+`npm run build:native:rust -- --keep-workspace` and writes the profile, log,
+and timestamped events into that workspace.
 
 ```bash
-node bench/profile-native.mjs /chemin/purust-native-build-XXXXXX \
+node bench/profile-native.mjs /path/to/purust-native-build-XXXXXX \
   "codegen PureScript.Backend.Optimizer.Semantics"
 ```
 
-`PURUST_NATIVE` sélectionne le binaire et `PURUST_PROFILE_NAME` le préfixe
-des fichiers. Pour un binaire instrumenté, `PURUST_PROFILE_LINE` remplace
-le marqueur de phase par un préfixe de ligne de diagnostic.
+`PURUST_NATIVE` selects the compiler binary and `PURUST_PROFILE_NAME` sets the
+output file prefix. For an instrumented binary, `PURUST_PROFILE_LINE` replaces
+the phase marker with a custom diagnostic line prefix.

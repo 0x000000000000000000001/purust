@@ -4,7 +4,6 @@ module Main where
 import Prelude
 
 import Data.Array as Array
-import Data.Char (toCharCode)
 import Data.Either (Either(..))
 import Data.Foldable (foldl)
 import Data.Int as Int
@@ -14,7 +13,6 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
-import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
@@ -35,7 +33,7 @@ import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ASTCollector as Purust.ASTCollector
 import Purust.Opt.AdtMonomorph (monomorphizeAdts)
 import Purust.Build (buildModulesInScope, buildConcurrency)
-import Purust.CLI (collectOptionValues, firstOptionValue, firstOptionValueOf, usageText)
+import Purust.CLI (usageText)
 import Purust.Analysis.ClassFields (superclassFields)
 import Purust.CodeGen (codegenModuleWithLayoutsAndEffs, computeModuleStrBorrowFns, fieldRenames, recordStructName, sanitizeIdent, extractAllArgTypes, extractFinalRetType, codegenExprTypeWithValueEnums)
 import Purust.Analysis.RecordLayouts (computeTypedRecordLayouts)
@@ -57,6 +55,7 @@ import Purust.Threading (detectThreadedReason, rustModules)
 import Purust.Version (purustVersion)
 import Purust.Workspace (GeneratedModule, emitWorkspace)
 import Main.Init (runInit)
+import Main.Options (CliOptions, parseCliOptions)
 
 foreign import cliArgs :: Effect (Array String)
 foreign import exitFailure :: Effect Unit
@@ -82,98 +81,56 @@ main = do
 
 runCli :: Array String -> Aff Unit
 runCli args = do
-  let devFlag = Array.elem "--dev" args
-  let releaseFlag = Array.elem "--release" args
-  when (devFlag && releaseFlag) $
-    throwError (Exception.error "--dev and --release cannot be used together")
+  opts <- parseCliOptions args
+  liftEffect $ Metrics.setVerbosity opts.quiet opts.verbose
 
-  let threadedFlag = Array.elem "--threaded" args
-  let singleThreadedFlag = Array.elem "--single-threaded" args
-  when (threadedFlag && singleThreadedFlag) $
-    throwError (Exception.error "--threaded and --single-threaded cannot be used together")
-
-  let quietFlag = Array.elem "--quiet" args || Array.elem "-q" args
-  let verboseFlag = Array.elem "--verbose" args
-  when (quietFlag && verboseFlag) $
-    throwError (Exception.error "--quiet and --verbose cannot be used together")
-
-  envQuiet <- liftEffect $ Process.lookupEnv "PURUST_QUIET"
-  envVerbose <- liftEffect $ Process.lookupEnv "PURUST_VERBOSE"
-  let quiet = quietFlag || (not verboseFlag && envQuiet == Just "1")
-  let verbose = verboseFlag || (not quietFlag && envVerbose == Just "1")
-  liftEffect $ Metrics.setVerbosity quiet verbose
-
-  rewriteLimit <- case firstOptionValue "--rewrite-limit" args of
-    Nothing -> pure 10000
-    Just raw -> case parsePositiveInt raw of
-      Just n -> pure n
-      Nothing -> throwError (Exception.error ("--rewrite-limit must be a positive integer, got: " <> raw))
-
-  let watchMode = Array.elem "--watch" args
-  let sources = collectOptionValues "--sources" args
-  let watchMainArg = firstOptionValue "--main" args
-  let explicitSpagoTest = Array.elem "--spago-test" args
-  let spagoTest = explicitSpagoTest || (case watchMainArg of
-        Just m -> m == "Test" || String.indexOf (Pattern "Test.") m == Just 0
-        Nothing -> false)
-  let explicitSpago = Array.elem "--spago" args || explicitSpagoTest
-  let spagoPackage = firstOptionValue "--spago-package" args
-  let ffiDir = case firstOptionValueOf [ "--ffi-dir", "--ffi" ] args of
-        Just d -> Just d
-        Nothing -> Just "../"
-
-  if watchMode then
+  if opts.watchMode then
     Watch.run
-      { spagoMode: explicitSpago || Array.null sources
-      , spagoTest
-      , spagoPackage
-      , sources
-      , ffiDirectory: ffiDir
+      { spagoMode: opts.explicitSpago || Array.null opts.sources
+      , spagoTest: opts.spagoTest
+      , spagoPackage: opts.spagoPackage
+      , sources: opts.sources
+      , ffiDirectory: opts.ffiDir
       }
-      (Metrics.measure "backend total" \_ -> runMain args devFlag quiet rewriteLimit)
+      (Metrics.measure "backend total" \_ -> runMain opts)
   else
-    Metrics.measure "backend total" \_ -> runMain args devFlag quiet rewriteLimit
+    Metrics.measure "backend total" \_ -> runMain opts
 
-runMain :: Array String -> Boolean -> Boolean -> Int -> Aff Unit
-runMain args devMode quiet rewriteLimit = do
-  let threadedFlag = Array.elem "--threaded" args
-  let singleThreadedFlag = Array.elem "--single-threaded" args
-  let monomorphize = not devMode && Array.elem "--monomorphize" args
-  let tracePhases = Array.elem "--trace-phases" args
-  let profileBuild = Array.elem "--profile-build" args
+runMain :: CliOptions -> Aff Unit
+runMain opts = do
+  let
+    { devMode
+    , threadedFlag
+    , singleThreadedFlag
+    , quiet
+    , rewriteLimit
+    , monomorphize
+    , tracePhases
+    , profileBuild
+    , jsonSchemas
+    , jsonLayouts
+    , jsonArrays
+    , jsonErrors
+    , ffiDir
+    , explicitMain
+    , mainModule
+    , sourceDir
+    , outDir
+    , buildBinary
+    , sources
+    , explicitSpago
+    , spagoTest
+    , fromCorefn
+    , spagoPackage
+    , emitTcorefn
+    , forceBuild
+    , strictWarnings
+    , censorCodes
+    } = opts
   tRunStart <- liftEffect Metrics.now
   modTimingsRef <- liftEffect $ Ref.new ([] :: Array { name :: String, ms :: Int })
-  let jsonSchemas = not (Array.elem "--no-json-schemas" args)
-  let ffiDir = case firstOptionValueOf [ "--ffi-dir", "--ffi" ] args of
-        Just d -> Just d
-        Nothing -> Just "../"
-  let explicitMainArg = firstOptionValue "--main" args
-  let explicitMain = isJust explicitMainArg
-  let mainModule = fromMaybe "Main" explicitMainArg
-  let jsonErrors = Array.elem "--json-errors" args
   let logProgress msg = unless (quiet || jsonErrors) $ Metrics.logSummary msg
   liftEffect $ logProgress ("[purust] compiling " <> mainModule <> (if devMode then " [dev]" else ""))
-
-  let sourceDir = case firstOptionValue "--output" args of
-        Just d -> d
-        Nothing -> fromMaybe "output" (firstOptionValue "--source" args)
-  let outDir = fromMaybe (sourceDir <> "/purust_output") (firstOptionValue "--out" args)
-  let buildBinary = case firstOptionValueOf [ "-o", "--bin" ] args of
-        Just p -> Just p
-        Nothing -> if Array.elem "--build" args then Just (sourceDir <> "/app") else Nothing
-  let sources = collectOptionValues "--sources" args
-  let explicitSpagoTest = Array.elem "--spago-test" args
-  let spagoTest = explicitSpagoTest || (explicitMain && (mainModule == "Test" || String.indexOf (Pattern "Test.") mainModule == Just 0))
-  let explicitSpago = Array.elem "--spago" args || explicitSpagoTest
-  let fromCorefn = Array.elem "--from-corefn" args
-  let spagoPackage = firstOptionValue "--spago-package" args
-  let emitTcorefn = Array.elem "--emit-tcorefn" args
-  let forceBuild = Array.elem "--force" args
-  let strictWarnings = Array.elem "--strict" args
-  let censorCodes =
-        Array.concatMap
-          (\v -> Array.filter (_ /= "") (map String.trim (String.split (Pattern ",") v)))
-          (collectOptionValues "--censor-codes" args)
   noPruneEnv <- liftEffect $ Process.lookupEnv "PURUST_NO_PRUNE"
   let pruneToMain = explicitMain && noPruneEnv /= Just "1"
 
@@ -418,7 +375,7 @@ runMain args devMode quiet rewriteLimit = do
           Just value -> pure value
           Nothing -> liftEffect $ Exception.throw ("Missing prepared module inputs: " <> unwrap coreFnMod.name)
         when tracePhases $ liftEffect $ logProgress ("[purust] codegen " <> modNameStr)
-        let rsFile = codegenModuleWithLayoutsAndEffs ffiDirectEffFns typedRecordLayouts { threaded, moduleValues: eligibleValues (Module coreFnMod), moduleExports: Set.fromFoldable coreFnMod.exports, fieldRenames: fieldRenameMap, knownRecordShapes, jsonSchemas, jsonLayouts: not (Array.elem "--no-json-layouts" args), jsonArrays: not (Array.elem "--no-json-arrays" args), uncurriedFns: globalUncurriedFns, externalStrBorrowFns } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
+        let rsFile = codegenModuleWithLayoutsAndEffs ffiDirectEffFns typedRecordLayouts { threaded, moduleValues: eligibleValues (Module coreFnMod), moduleExports: Set.fromFoldable coreFnMod.exports, fieldRenames: fieldRenameMap, knownRecordShapes, jsonSchemas, jsonLayouts, jsonArrays, uncurriedFns: globalUncurriedFns, externalStrBorrowFns } globalValueEnums globalArities globalClassFields (Module coreFnMod) backendMod
 
         liftEffect do
           when profileBuild do
@@ -721,20 +678,3 @@ runMain args devMode quiet rewriteLimit = do
 needsForeignFile :: Map.Map Ident (Maybe ExprType) -> String -> Boolean
 needsForeignFile values source =
   not (Map.isEmpty values) || not (Array.null (foreignUnboundTypes source ""))
-
-parsePositiveInt :: String -> Maybe Int
-parsePositiveInt raw =
-  let chars = SCU.toCharArray raw
-  in if Array.null chars then Nothing
-     else case go 0 0 chars of
-       Just n | n > 0 -> Just n
-       _ -> Nothing
-  where
-  go acc idx chars = case Array.index chars idx of
-    Nothing -> Just acc
-    Just c ->
-      let code = toCharCode c
-      in if code >= 48 && code <= 57 then
-           go (acc * 10 + (code - 48)) (idx + 1) chars
-         else
-           Nothing

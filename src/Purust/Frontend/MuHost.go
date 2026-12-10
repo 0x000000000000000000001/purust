@@ -24,6 +24,10 @@ import (
 	"unsafe"
 )
 
+// ===========================================================================
+// Result and batch I/O types
+// ===========================================================================
+
 type PurustMuReadResult struct {
 	Error string
 	Ok    bool
@@ -74,6 +78,10 @@ type PurustMuDagPlan struct {
 	DepOffsets []int64
 	Order      []int64
 }
+
+// ===========================================================================
+// File and directory I/O
+// ===========================================================================
 
 func ReadTextFile(path string) PurustMuReadResult {
 	data, err := os.ReadFile(path)
@@ -361,6 +369,10 @@ func HasCorefnOutput(outputDir string) bool {
 	return false
 }
 
+// ===========================================================================
+// Console logging
+// ===========================================================================
+
 func PrintLine(message string) {
 	fmt.Println(message)
 }
@@ -388,6 +400,10 @@ func PrintCompiledSummary(outputDir string, quiet bool, modNames []string) {
 		_ = bw.Flush()
 	}
 }
+
+// ===========================================================================
+// Binary pack and cold cache storage
+// ===========================================================================
 
 var (
 	purustMuPackCacheMu    sync.Mutex
@@ -593,6 +609,10 @@ func WriteColdCache(packPath string, manifestPath string, modKeys []string, ifac
 	return PurustMuWriteResult{Ok: true, Error: ""}
 }
 
+// ===========================================================================
+// Asynchronous background output writer
+// ===========================================================================
+
 type purustMuAsyncWriteJob struct {
 	modName string
 	jsonStr string
@@ -674,6 +694,10 @@ func FlushAsyncOutputWriter(_ gopurs_runtime.Value) PurustMuWriteResult {
 	}
 	return PurustMuWriteResult{Ok: true, Error: ""}
 }
+
+// ===========================================================================
+// Hashing, glob expansion, and parallel DAG execution
+// ===========================================================================
 
 func Sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -952,6 +976,10 @@ func RunDag(
 	return gopurs_runtime.Array(results)
 }
 
+// ===========================================================================
+// Pointer memoization and string interning
+// ===========================================================================
+
 type PurustMuNativePtrMemo struct {
 	byPtr map[unsafe.Pointer]gopurs_runtime.Value
 }
@@ -997,6 +1025,10 @@ func NativeStrIntern(m *PurustMuNativeStrInterner, s string) string {
 	m.byStr[s] = id
 	return id
 }
+
+// ===========================================================================
+// String, JSON, numeric, and Unicode code-point helpers
+// ===========================================================================
 
 func JoinStrings(sep string, xs []string) string {
 	return strings.Join(xs, sep)
@@ -1246,6 +1278,10 @@ func IsUnicodeOp(cp int64) bool {
 	r := rune(cp)
 	return unicode.IsSymbol(r) || unicode.IsPunct(r)
 }
+
+// ===========================================================================
+// Module dependency DAG planning and reachability
+// ===========================================================================
 
 func BuildDagPlan(names []string, depCsvs []string) PurustMuDagPlan {
 	n := len(names)

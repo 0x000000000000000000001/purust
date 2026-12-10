@@ -128,7 +128,7 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
         in map (\d -> Tuple ("crate::" <> enumName) (String.replace (Pattern "Self::") (Replacement ("crate::" <> enumName <> "::")) d)) (takeDummyForDecl decl)
     ) moduleDataDecls
 
-    -- Traduction des Enums (ADTs)
+    -- ADT enum definitions
     hasStandardMap = modNameStr == "Data_Map_Internal"
       && MapIntrinsics.hasStandardMapAdt moduleDataDecls
       && Map.member "Data_Tuple_Tuple" schemasAritiesMap
@@ -178,7 +178,7 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
         "\npub enum " <> enumName <> " {\n" <> String.joinWith ",\n" ctors <> "\n}\n" <> takeMethod
     ) moduleDataDecls
 
-    -- Traduction des Classes (Type Classes)
+    -- Type class dictionary structs
     classesCode = String.joinWith "\n" $ map (\(classDecl :: ClassDecl) ->
       let 
         className = sanitizeIdent classDecl.name

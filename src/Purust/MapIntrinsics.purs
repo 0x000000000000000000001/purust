@@ -29,6 +29,8 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import Purust.Opt.IrHelpers (stripExpr)
 import Purust.MapIntrinsics.AvlCore (avlCoreLines)
+import Purust.MapIntrinsics.AvlMutate (avlMutateLines)
+import Purust.MapIntrinsics.AvlAlter (avlAlterLines)
 import Purust.MapIntrinsics.DenseIntWin (denseIntWinLines)
 import Purust.MapIntrinsics.CowMaps (cowMapLines)
 import Purust.MapIntrinsics.PairIntFlat (pairIntFlatLines)
@@ -38,6 +40,7 @@ import Purust.MapIntrinsics.CowMapStrOps (cowMapStrOpsLines)
 import Purust.MapIntrinsics.LinearMaps (linearMapLines)
 import Purust.MapIntrinsics.LinearStringMaps (linearStringMapLines)
 import Purust.MapIntrinsics.AvlOps (avlOpsLines)
+import Purust.MapIntrinsics.AvlVecOps (avlVecOpsLines)
 import Purust.MapIntrinsics.FlatMaps (flatMapLines)
 
 data KeyOrd
@@ -351,4 +354,4 @@ overrideMapUncurriedBinding rawName params = case rawName, params of
   _, _ -> Nothing
 
 emitMapRuntimeHelpers :: String
-emitMapRuntimeHelpers = String.joinWith "\n" (denseIntWinLines <> cowMapLines <> pairIntFlatLines <> cowMapOpsLines <> cowMapMinMaxLines <> cowMapStrOpsLines <> avlCoreLines <> linearMapLines <> avlOpsLines <> flatMapLines <> linearStringMapLines)
+emitMapRuntimeHelpers = String.joinWith "\n" (denseIntWinLines <> cowMapLines <> pairIntFlatLines <> cowMapOpsLines <> cowMapMinMaxLines <> cowMapStrOpsLines <> avlCoreLines <> avlMutateLines <> avlAlterLines <> linearMapLines <> avlOpsLines <> avlVecOpsLines <> flatMapLines <> linearStringMapLines)

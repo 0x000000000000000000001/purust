@@ -83,7 +83,7 @@ pub struct PerceusPtr<T> {
 }
 
 impl<T> PerceusPtr<T> {
-    /// Valeur marquant le pointeur comme "immortel".
+    /// Sentinel count marking a pointer as immortal (never freed).
     pub const STICKY_COUNT: u32 = u32::MAX;
 
     #[inline(always)]
@@ -101,26 +101,26 @@ impl<T> PerceusPtr<T> {
         }
     }
 
-    /// Permet de forcer manuellement le compteur pour les tests
+    /// Override the reference count directly in unit tests.
     #[cfg(test)]
     pub unsafe fn set_count(&self, count: u32) {
         let b = self.ptr.as_ptr();
         unsafe { (*b).count = count; }
     }
 
-    /// Vérifie si le pointeur est unique (le fameux FBIP)
+    /// Return whether this pointer is uniquely owned (enabling FBIP reuse).
     #[inline(always)]
     pub fn is_unique(&self) -> bool {
         unsafe { self.ptr.as_ref().count == 1 }
     }
 
-    /// Renvoie le compteur de références
+    /// Return the current reference count.
     #[inline(always)]
     pub fn count(&self) -> u32 {
         unsafe { self.ptr.as_ref().count }
     }
 
-    /// Explicitement drop le pointeur
+    /// Explicitly drop this pointer by taking ownership.
     #[inline(always)]
     pub fn drop_explicit(self) {
         // nothing to do, taking ownership will drop it
@@ -150,8 +150,8 @@ impl<T> Clone for PerceusPtr<T> {
             let b = self.ptr.as_ptr();
             let count = (*b).count;
             if count != Self::STICKY_COUNT {
-                // Le saturating_add ici protège contre l'overflow. 
-                // En cas d'overflow naturel, ça deviendra STICKY_COUNT, et ça bloquera à l'infini (leaked).
+                // `saturating_add` guards against overflow: saturating at
+                // `STICKY_COUNT` leaks the allocation rather than freeing it early.
                 (*b).count = count.saturating_add(1);
             }
         }
