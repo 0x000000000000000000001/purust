@@ -23,9 +23,37 @@
 It emits a standalone Cargo workspace and invokes your **Rust / Cargo** toolchain (`cargo build`) to produce standalone zero-GC native executables.
 Targets **Linux amd64**, **Linux arm64**, and **macOS arm64**.
 
+## Try it and delete it (no global install)
+
+Install in a temporary folder without touching `~/.local/bin` or your `PATH`:
+
+```bash
+mkdir -p /tmp/purust-try && cd /tmp/purust-try
+curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/purust/main/install.sh | PURUST_INSTALL_DIR="$PWD" sh
+./purust init hello && cd hello
+```
+
+Compile:
+
+```bash
+../purust --main Main -o hello
+```
+
+Run:
+
+```bash
+./hello
+```
+
+Clean up everything afterwards:
+
+```bash
+cd ~ && rm -rf /tmp/purust-try
+```
+
 ## Quick start
 
-Install `purust`:
+Install `purust` globally:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/purust/main/install.sh | sh
