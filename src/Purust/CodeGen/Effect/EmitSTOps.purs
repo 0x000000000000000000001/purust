@@ -24,8 +24,9 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec, UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (boxSTWorkerRet, boxScalarForRecordSetter, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (eqPureKeyExpr, extractStateValueBody, inferTypeExpr, matchIntRefRead)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, countedUsizeExpr, resolveCountedOffset, stripEffectLambda)
+import Purust.CodeGen.Ir.Core (eqPureKeyExpr, extractStateValueBody, inferTypeExpr, isNativeInt32ExprWith, matchIntRefRead)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, countedUsizeExpr, resolveCountedOffset, stripEffectLambda)
+import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
 
 emitSTArrPokeExpr
@@ -73,9 +74,15 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
         if ps.readOnly then Nothing else do
           co <- resolveCountedOffset clb idxE
           if co.base == ps.base && co.off >= ps.minOff && co.off <= ps.maxOff then
-            let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
-                valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType ps.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
-            in Just ("{ let __st_v: " <> stArrElemRustType ps.elemKind <> " = " <> stArrStoreVal ps.elemKind valConv <> "; " <> ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "] = __st_v; " <> retTrue <> " }")
+            let int32s = activeInt32Vars boxCtx Nothing
+                valStoreCode =
+                  if ps.elemKind == STArrInt && not (Set.isEmpty int32s) && isNativeInt32ExprWith boxCtx.smallMulIntVars boxCtx.smallMulMaybeIntVars int32s valE then
+                    emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive valE
+                  else
+                    let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
+                        valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType ps.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
+                    in stArrStoreVal ps.elemKind valConv
+            in Just ("{ let __st_v: " <> stArrElemRustType ps.elemKind <> " = " <> valStoreCode <> "; " <> ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "] = __st_v; " <> retTrue <> " }")
           else Nothing
   in case directSlotPoke of
     Just directMut -> directMut

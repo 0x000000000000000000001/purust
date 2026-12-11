@@ -27,6 +27,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Either (Either(..))
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LinearLoopMapKind(..), LinearStrMapOp(..), ReuseContext, UnboxedRetKind(..))
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (eqPureKeyExpr, inferTypeExpr)
@@ -67,7 +68,8 @@ emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity re
           let modName = case mbMod of
                 Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                 Nothing -> currentMod
-              enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+              baseEnumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+              enumName = arenaEnumForVar reuseContext.activeArena bNm baseEnumName
               cName = sanitizeIdent ctorName
               ctorFqn = modName <> "_" <> cName
               fieldTy = case Map.lookup ctorFqn aritiesMap of
@@ -75,8 +77,8 @@ emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity re
                 Nothing -> Any
               fieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fieldTy
               bRepr = codegenExprTypeWithValueEnums valueEnums currentMod false bTy
-              isRc = bRepr == ("std::rc::Rc<" <> enumName <> ">")
-              isBorrowed = Set.member bNm reuseContext.borrowedAdtVars
+              isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
+              isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
               isBorrowedRc = Set.member bNm reuseContext.borrowedRcAdtVars
               fExpr = if fieldRepr == "String" then "__f.as_str()"
                       else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"

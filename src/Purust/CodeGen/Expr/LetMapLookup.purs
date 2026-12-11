@@ -26,7 +26,7 @@ import Purust.CodeGen.Expr.LetMapAlter (MapLookupInfo, tryEmitFusedInPlaceMapUpd
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, extractTupleCtorArgs)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, emitStackTupleKeyPart, inferTypeExpr, keyOrdTupleRefCmpBody, shadowReuseVars)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses)
-import Purust.CodeGen.ReuseContextOps (firstLazy, firstLazyOr)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, firstLazy, firstLazyOr, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, exprMentionsVar, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, UnboxedRetKind(..))
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
@@ -169,15 +169,16 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
               let modName = case mbMod of
                     Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                     Nothing -> currentMod
-                  enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+                  baseEnumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+                  enumName = arenaEnumForVar reuseContext.activeArena bNm baseEnumName
                   cName = sanitizeIdent ctorName
                   fieldTy = case Map.lookup (modName <> "_" <> cName) aritiesMap of
                     Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fieldIdx)
                     Nothing -> Any
                   fieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fieldTy
                   bRepr = codegenExprTypeWithValueEnums valueEnums currentMod false bTy
-                  isRc = bRepr == ("std::rc::Rc<" <> enumName <> ">")
-                  isBorrowed = Set.member bNm reuseContext.borrowedAdtVars
+                  isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
+                  isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
                   isBorrowedRc = Set.member bNm reuseContext.borrowedRcAdtVars
                   fExpr = if fieldRepr == "String" then "__f.as_str()"
                           else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"

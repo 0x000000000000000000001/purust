@@ -21,6 +21,8 @@ import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32Mul)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext)
 import Purust.DataLayout (ValueEnums, isValueEnum)
+import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr)
+import Purust.Opt.ArenaRegion.Emit (emitArenaValueArg)
 
 tryEmitPreludeDictCall
   :: EmitExprFn
@@ -79,7 +81,7 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
                               if fieldKindExprType fk == expected then "__rr." <> recordFieldIdent renames f
                               else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames f) <> "." <> um <> "()"
                             Nothing -> "__rr." <> recordFieldIdent renames f <> ".as_ref().unwrap()." <> um <> "()"
-                      in "match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames f <> "())." <> um <> "() }"
+                      in "match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames f <> "_slow())." <> um <> "() }"
                     _ -> "(" <> refE <> ".__purust_borrow_" <> fieldBase renames f <> "())." <> um <> "()"
                 Nothing -> fallback
         _ -> fallback
@@ -138,7 +140,18 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
         Just "Data_Ring_ringNumber", "sub" ->
           Just (Tuple Number ("(" <> emitBorrowedScalar Number a0 a0Alive <> " - " <> emitBorrowedScalar Number a1 alive <> ")"))
         Just dictFqn, "eq" | Just eqW <- Map.lookup dictFqn reuseContext.localEqWorkers ->
-          let isVirtualVar v =
+          let arenaEqMb = case reuseContext.activeArena of
+                Just ar
+                  | eqW.enumName == "crate::" <> ar.adt.rustEnumName
+                  , Set.member dictFqn reuseContext.arenaEqWorkers
+                  , isArenaValueExpr ar valueEnums modNameStr reuseContext aritiesMap globalClassFields bound a0
+                      || isArenaValueExpr ar valueEnums modNameStr reuseContext aritiesMap globalClassFields bound a1 ->
+                      let arenaEqFn = if eqW.reflexive then eqW.workerName <> "__arena__fast" else eqW.workerName <> "__arena"
+                          ar0 = emitArenaValueArg ar emitExpr renames valueEnums modNameStr allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound a0Alive eqW.adtTy a0
+                          ar1 = emitArenaValueArg ar emitExpr renames valueEnums modNameStr allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive eqW.adtTy a1
+                      in Just (Tuple Boolean (arenaEqFn <> "(" <> ar0 <> ", " <> ar1 <> ")"))
+                _ -> Nothing
+              isVirtualVar v =
                 Map.member v reuseContext.borrowedTupleVars
                   || Map.member v reuseContext.borrowedFlagTupleVars
                   || Map.member v reuseContext.stackListParams
@@ -196,7 +209,9 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
               r0 = emitEqRef a0 a0Alive
               r1 = emitEqRef a1 alive
               eqFn = if eqW.reflexive then eqW.workerName <> "__fast" else eqW.workerName
-          in Just (Tuple Boolean (eqFn <> "(" <> r0 <> ", " <> r1 <> ")"))
+          in case arenaEqMb of
+            Just arRes -> Just arRes
+            Nothing -> Just (Tuple Boolean (eqFn <> "(" <> r0 <> ", " <> r1 <> ")"))
         _, _ -> Nothing
     _, [ a0, a1 ] -> case stripCodegenWrappers fn of
       NeutralExpr (Accessor innerEq (GetProp "eq"))

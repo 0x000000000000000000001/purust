@@ -27,6 +27,7 @@ import Purust.CodeGen.List.Analysis (matchStackListHeadAccess)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarField)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
 import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
+import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr, isRcInExpr)
 
 
 emitAccessorPropArm :: ExprCtx -> NeutralExpr -> String -> String
@@ -311,7 +312,22 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
               _, Just ft | modName == "Data_Tuple" && cName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) ->
                 if fieldIdx == 0 then "crate::mk_bool(" <> ft.flagVar <> ")" else "(" <> ft.sndVar <> ").clone()"
               _, _ ->
-                let ctorFqn = modName <> "_" <> cName
+                let arenaCtorFieldMb = case reuseContext.activeArena of
+                      Just ar | modName == currentMod && sanitizeIdent tyNameStr == ar.adt.rustEnumName ->
+                        let recSet = fromMaybe Set.empty (Map.lookup cName ar.adt.recFieldMap)
+                            isRecField = Set.member fieldIdx recSet
+                        in if isArenaValueExpr ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound base then
+                             let arenaEnum = "crate::" <> ar.adt.arenaEnumName
+                                 fExtract = if isRecField then "*f" else "f.clone()"
+                             in Just (emitBorrowedAdt base modName tyNameStr arenaEnum alive (\refExpr ->
+                                  "{ match " <> refExpr <> " { " <> arenaEnum <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExtract <> ", _ => unreachable!() } }"))
+                           else if isRcInExpr ar currentMod base then
+                             let fExtract = if isRecField then "f.__purust_to_arena(" <> ar.arenaVar <> ")" else "f.clone()"
+                             in Just (emitBorrowedAdt base modName tyNameStr enumName alive (\refExpr ->
+                                  "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExtract <> ", _ => unreachable!() } }"))
+                           else Nothing
+                      _ -> Nothing
+                    ctorFqn = modName <> "_" <> cName
                     declFieldTy = case Map.lookup ctorFqn aritiesMap of
                       Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fieldIdx)
                       Nothing -> Any
@@ -329,9 +345,10 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
                             let moveArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "__mf" else "_") (Array.range 0 fieldIdx)) <> (if fieldIdx >= 0 then ", .." else "")
                             in Just ("{ match std::rc::Rc::try_unwrap(" <> bNm <> ") { std::result::Result::Ok(" <> enumName <> "::" <> cName <> "(" <> moveArgs <> ")) => __mf, std::result::Result::Err(__rc) => match __rc.as_ref() { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => f.clone(), _ => unreachable!() }, _ => unreachable!() } }")
                       _ -> Nothing
-                in case deadRcMoveMb of
-                  Just moveCode -> moveCode
-                  Nothing ->
+                in case arenaCtorFieldMb, deadRcMoveMb of
+                  Just arenaCode, _ -> arenaCode
+                  Nothing, Just moveCode -> moveCode
+                  Nothing, Nothing ->
                     -- Borrow `&Enum` directly via `unwrap_class` when `base` is boxed `Value`
                     -- (or a nested `GetCtorField` chain) to avoid transient `Rc::clone`s.
                     emitBorrowedAdt base modName tyNameStr enumName alive (\refExpr ->

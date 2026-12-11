@@ -154,7 +154,7 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           let vacArm = case nBoxMb of
                 Nothing -> "{}"
                 Just nBox -> "{ __e.insert(" <> nBox <> "); }"
-          in pure ("{ " <> ks.bind <> "match " <> lm.varName <> ".entry(" <> pairExprFor ks <> ") { std::collections::hash_map::Entry::Occupied(mut __e) => { let mut " <> info.fieldVar <> " = std::mem::replace(__e.get_mut(), purust_core::Value::Unit); *__e.get_mut() = " <> jCode <> "; } std::collections::hash_map::Entry::Vacant(__e) => " <> vacArm <> " } }")
+          in pure ("{ " <> ks.bind <> "match " <> lm.varName <> ".entry(" <> pairExprFor ks <> ") { std::collections::hash_map::Entry::Occupied(mut __e) => { let mut " <> info.fieldVar <> " = std::mem::replace(__e.get_mut(), purust_core::Value::Unit); std::mem::forget(std::mem::replace(__e.get_mut(), " <> jCode <> ")); } std::collections::hash_map::Entry::Vacant(__e) => " <> vacArm <> " } }")
         Nothing ->
           let nCode = case nBoxMb of
                 Nothing -> "(std::option::Option::None, ())"

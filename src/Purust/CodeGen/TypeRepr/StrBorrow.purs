@@ -67,8 +67,14 @@ strVarIsBorrowSafe currentMod aritiesMap strFns mbSelf targetVar = go targetVar
   isDropSubslice v e =
     localVarName e == Just v || case stripCodegenWrappers e of
       NeutralExpr (App dFn dArgs)
-        | directCallName currentMod dFn == Just "Data_String_CodeUnits_drop"
+        | (directCallName currentMod dFn == Just "Data_String_CodeUnits_drop"
+            || directCallName currentMod dFn == Just "Data_String_CodeUnits_take")
         , [ nE, baseE ] <- NonEmptyArray.toArray dArgs ->
+            go v nE && isDropSubslice v baseE
+      NeutralExpr (UncurriedApp dFn dArgs)
+        | (directCallName currentMod dFn == Just "Data_String_CodeUnits_drop"
+            || directCallName currentMod dFn == Just "Data_String_CodeUnits_take")
+        , [ nE, baseE ] <- dArgs ->
             go v nE && isDropSubslice v baseE
       _ -> false
 
@@ -87,7 +93,7 @@ strVarIsBorrowSafe currentMod aritiesMap strFns mbSelf targetVar = go targetVar
         Accessor base _ -> goMode isSubslice v base
         PrimOp (Op1 _ a) -> goMode isSubslice v a
         PrimOp (Op2 (OpStringOrd _) a b) ->
-          (localVarName a == Just v || goMode isSubslice v a) && (localVarName b == Just v || goMode isSubslice v b)
+          (isDropSubslice v a || goMode isSubslice v a) && (isDropSubslice v b || goMode isSubslice v b)
         PrimOp (Op2 OpStringAppend a b) ->
           ((isSubslice && localVarName a == Just v) || goMode isSubslice v a) && (localVarName b == Just v || goMode isSubslice v b)
         PrimOp (Op2 _ a b) -> goMode isSubslice v a && goMode isSubslice v b
@@ -120,6 +126,12 @@ strVarIsBorrowSafe currentMod aritiesMap strFns mbSelf targetVar = go targetVar
                    goMode isSubslice v arE && fromMaybe false (map (\(Tuple ps b) -> Array.elem v ps || goMode isSubslice v b) (extractDirectAbsParams 1 fE))
                  Just (ArrayBindArray { fn: fE, arr: arE }) ->
                    goMode isSubslice v arE && fromMaybe false (map (\(Tuple ps b) -> Array.elem v ps || goMode isSubslice v b) (extractDirectAbsParams 1 fE))
+                 Just (JoinWithMapArray { sep: sE, fn: fE, arr: arE }) ->
+                   let sepOk = localVarName sE == Just v || goMode isSubslice v sE
+                       fnOk = case extractDirectAbsParams 1 fE of
+                         Just (Tuple ps b) -> Array.elem v ps || goMode isSubslice v b
+                         Nothing -> goMode isSubslice v fE
+                   in sepOk && goMode isSubslice v arE && fnOk
                  Just (FoldArray { isRight: false, fn: fE, init: iE, arr: arE }) ->
                    let arrOk = case matchStrStreamArr arE of
                          Just sE -> localVarName sE == Just v || goMode isSubslice v sE

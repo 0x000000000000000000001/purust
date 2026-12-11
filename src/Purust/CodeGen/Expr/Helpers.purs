@@ -27,6 +27,8 @@ import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, matchUnboxedVarAccess)
 import Purust.CodeGen.List.Analysis (matchStackListHeadAccess)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, emitUnboxedVarAs, matchUnboxedVarBorrowedAdt)
+import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr, isRcInExpr)
+import Purust.Opt.ArenaRegion.Emit (emitArenaRcInRef)
 
 type ExprHelpers =
   { borrowedRecordScalar :: ExprType -> NeutralExpr -> Maybe String
@@ -69,7 +71,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                     if fieldKindExprType fk == unwrapType expected then "__rr." <> recordFieldIdent renames field
                     else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames field) <> "." <> method <> "()"
                   Nothing -> "__rr." <> recordFieldIdent renames field <> ".as_ref().unwrap()." <> method <> "()"
-                innerMatch = "match __rf { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames field <> "())." <> method <> "() }"
+                innerMatch = "match __rf { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames field <> "_slow())." <> method <> "() }"
             in Just (emitBorrowedAdt ctorBase modName tyNameStr enumName alive (\refExpr ->
                  "/* purust record: ctor direct scalar */{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> innerMatch <> ", _ => unreachable!() } }"))
       NeutralExpr (Accessor _ (GetProp _)) -> do
@@ -117,7 +119,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                             if fieldKindExprType fk == unwrapType expected then "__rr." <> recordFieldIdent renames k
                             else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames k) <> "." <> method <> "()"
                           Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> method <> "()"
-                    in pure ("/* purust record: direct scalar */(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames k <> "())." <> method <> "() })")
+                    in pure ("/* purust record: direct scalar */(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames k <> "_slow())." <> method <> "() })")
               _ ->
                 let path = case Map.lookup name reuseContext.directRecPtrVars, Array.uncons projection.fields of
                       Just dr, Just { head: f0, tail: rest } | Set.member f0 dr.fieldSet ->
@@ -196,12 +198,36 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 Just (onRef ("(" <> sh.sl.valVar <> ".as_ref().unwrap())"))
               else Nothing
             Nothing -> Nothing
-      in case borrowedAdtLocal, downcastMaybeRef, stackHeadBorrowed, unboxedAdtAccess of
-        Just v, _, _, _ -> onRef v
-        Nothing, Just dv, _, _ -> onRef dv
-        Nothing, Nothing, Just shCode, _ -> shCode
-        Nothing, Nothing, Nothing, Just uCode -> uCode
-        Nothing, Nothing, Nothing, Nothing -> if expectedIsBoxedAdt && targetIsAny then
+          arenaBorrowed = case reuseContext.activeArena of
+            Just ar | modName == currentMod && sanitizeIdent actualClassName == ar.adt.rustEnumName && isRcInExpr ar currentMod innerTarget ->
+              Just $ case emitArenaRcInRef ar valueEnums currentMod bound innerTarget of
+                Just rcRef -> onRef rcRef
+                Nothing -> onRef (emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound targetAlive false innerTarget)
+            Just ar | modName == currentMod && sanitizeIdent actualClassName == ar.adt.rustEnumName && isArenaValueExpr ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound innerTarget ->
+              Just $ case localVarName innerTarget of
+                Just v | Set.member v ar.localArenaVars -> onRef v
+                _ -> case innerTarget of
+                  NeutralExpr (Accessor innerBase (GetCtorField (Qualified innerMbMod _) _ (ProperName innerTyStr) (Ident innerCtor) _ innerIdx))
+                    | (case innerMbMod of
+                         Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                         Nothing -> currentMod) == currentMod
+                    , sanitizeIdent innerTyStr == ar.adt.rustEnumName
+                    , Set.member innerIdx (fromMaybe Set.empty (Map.lookup (sanitizeIdent innerCtor) ar.adt.recFieldMap)) ->
+                        let innerMatchArgs = String.joinWith ", " (map (\i -> if i == innerIdx then "ref __bf" else "_") (Array.range 0 innerIdx)) <> ", .."
+                            arenaEnum = "crate::" <> ar.adt.arenaEnumName
+                        in emitBorrowedAdt innerBase currentMod innerTyStr arenaEnum targetAlive (\innerRef ->
+                             "{ match " <> innerRef <> " { " <> arenaEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => " <> onRef "*__bf" <> ", _ => unreachable!() } }")
+                  _ ->
+                    let targetRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound targetAlive false innerTarget
+                    in onRef targetRaw
+            _ -> Nothing
+      in case arenaBorrowed, borrowedAdtLocal, downcastMaybeRef, stackHeadBorrowed, unboxedAdtAccess of
+        Just arCode, _, _, _, _ -> arCode
+        Nothing, Just v, _, _, _ -> onRef v
+        Nothing, Nothing, Just dv, _, _ -> onRef dv
+        Nothing, Nothing, Nothing, Just shCode, _ -> shCode
+        Nothing, Nothing, Nothing, Nothing, Just uCode -> uCode
+        Nothing, Nothing, Nothing, Nothing, Nothing -> if expectedIsBoxedAdt && targetIsAny then
            case innerTarget of
              NeutralExpr (Accessor innerBase (GetCtorField (Qualified innerMbMod _) _ (ProperName _) (Ident innerCtor) _ innerIdx))
                | innerMod <- case innerMbMod of

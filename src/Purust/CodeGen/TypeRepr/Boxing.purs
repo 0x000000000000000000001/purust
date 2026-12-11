@@ -311,10 +311,12 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
         else if expStr == "crate::UnknownType" && actStr == "()" then "crate::mk_unit(" <> code <> ")"
         else if expStr == "i64" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
           fromMaybe ("(" <> code <> ").into_int()") (stripBoxedScalarWrapper "crate::mk_int(" code)
-        else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "i64" then "crate::mk_int(" <> code <> ")"
+        else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "i64" then
+          fromMaybe ("crate::mk_int(" <> code <> ")") (stripIntoMethodSuffix ").into_int()" code)
         else if expStr == "bool" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
           fromMaybe ("(" <> code <> ").into_bool()") (stripBoxedScalarWrapper "crate::mk_bool(" code)
-        else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "bool" then "crate::mk_bool(" <> code <> ")"
+        else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "bool" then
+          fromMaybe ("crate::mk_bool(" <> code <> ")") (stripIntoMethodSuffix ").into_bool()" code)
         else if expStr == "f64" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
           fromMaybe ("(" <> code <> ").into_number()") (stripBoxedScalarWrapper "crate::mk_number(" code)
         else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "f64" then "crate::mk_number(" <> code <> ")"
@@ -322,7 +324,8 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
         else if expStr == "i64" && actStr == "f64" then "(" <> code <> " as i64)"
         else if expStr == "char" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
           fromMaybe ("(" <> code <> ").into_char()") (stripBoxedScalarWrapper "crate::mk_char(" code)
-        else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "char" then "crate::mk_char(" <> code <> ")"
+        else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "char" then
+          fromMaybe ("crate::mk_char(" <> code <> ")") (stripIntoMethodSuffix ").into_char()" code)
         else if expStr == "String" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
           case stripBoxedScalarWrapper "purust_core::mk_shared_string(" code of
             Just inner -> inner
@@ -382,12 +385,14 @@ stripBoxedScalarWrapper prefix raw =
        in if balancedInside inner then Just inner else Nothing
      else Nothing
 
-stripIntoStringSuffix :: String -> Maybe String
-stripIntoStringSuffix raw =
+stripIntoMethodSuffix :: String -> String -> Maybe String
+stripIntoMethodSuffix sfx raw =
   let s = stripLeadingComments (String.trim raw)
-      sfx = ").into_string()"
       sLen = SCU.length sfx
   in if SCU.take 1 s == "(" && SCU.takeRight sLen s == sfx then
        let inner = SCU.drop 1 (SCU.dropRight sLen s)
        in if balancedInside inner then Just inner else Nothing
      else Nothing
+
+stripIntoStringSuffix :: String -> Maybe String
+stripIntoStringSuffix = stripIntoMethodSuffix ").into_string()"

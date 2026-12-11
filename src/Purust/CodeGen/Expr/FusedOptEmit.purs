@@ -18,6 +18,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, classifyOrderingTag, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
@@ -79,8 +80,9 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
               baseVar = "__ord_b_" <> tagPrefix
               fieldBorrow = if unwrapType declaredFieldTy == String then "__f.as_str()" else "__f.unwrap_string_ref()"
           in case localVarName base of
-               Just bNm | Set.member bNm reuseContext.borrowedAdtVars ->
-                 Tuple "" ("{ match " <> bNm <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fieldBorrow <> ", _ => unreachable!() } }")
+               Just bNm | Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm ->
+                 let effEnum = arenaEnumForVar reuseContext.activeArena bNm enumName
+                 in Tuple "" ("{ match " <> bNm <> " { " <> effEnum <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fieldBorrow <> ", _ => unreachable!() } }")
                _ ->
                  let baseCode = emitBoxed expectedBaseTy argAlive base
                  in Tuple ("let " <> baseVar <> " = " <> baseCode <> "; ")

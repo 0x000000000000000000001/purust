@@ -33,6 +33,7 @@ import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, directCallName, extractAllArgTypes, isEffectNode, localIdentOf, localVarName, stripCodegenWrappers)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), ExprCtx, LinearLoopMapKind(..), LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
+import Purust.Opt.ArenaRegion.Emit (tryEmitArenaRegion)
 
 codegenExpr_
   :: Map.Map String String
@@ -89,17 +90,21 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
       Let mbId lvl val body -> emitLetArm exprCtx mbId lvl val body
       PrimEffect operation -> emitPrimEffectArm exprCtx operation
       EffectBind mbIdent lvl val body -> emitEffectBindArm exprCtx mbIdent lvl val body
-      EffectPure val -> case reuseContext.targetUnboxedEffScalar, reuseContext.targetUnboxedRet of
-        Just sTy, _ ->
-          let raw = codegenExpr_ renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false val
-              vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
-          in boxUnbox renames valueEnums globalClassFields currentMod sTy vTy raw
-        Nothing, Just _ ->
-          codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false val
-        Nothing, Nothing ->
-          -- An effect returns a boxed value, even when that value is itself a function.
-          boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound val)
-            (codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false val)
+      EffectPure val ->
+        let emitPureVal curCtx = case tryEmitArenaRegion codegenExpr_ renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields bound alive val of
+              Just arenaCode -> arenaCode
+              Nothing -> codegenExpr_ renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields bound alive false val
+        in case reuseContext.targetUnboxedEffScalar, reuseContext.targetUnboxedRet of
+          Just sTy, _ ->
+            let raw = emitPureVal boxCtx
+                vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
+            in boxUnbox renames valueEnums globalClassFields currentMod sTy vTy raw
+          Nothing, Just _ ->
+            codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false val
+          Nothing, Nothing ->
+            -- An effect returns a boxed value, even when that value is itself a function.
+            boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound val)
+              (emitPureVal reuseContext)
       Local mbId lvl -> emitLocalArm exprCtx mbId lvl
       Lit lit -> emitLitArm exprCtx lit
       Abs params body ->
@@ -215,7 +220,7 @@ emitFallbackArrayPush { emitExpr, renames, valueEnums, currentMod, allZeroArity,
       let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr
           actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
           arrVal = boxUnbox renames valueEnums globalClassFields currentMod Any actualTy raw
-      in "{ let __ab_sub = " <> arrVal <> "; match purust_core::IntItems::from(&__ab_sub) { purust_core::IntItems::Ints32(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_int(__x as i64))); } purust_core::IntItems::Ints(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_int(__x))); } purust_core::IntItems::Numbers(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_number(__x))); } purust_core::IntItems::Boxed(__v) => { " <> pushVec <> ".extend(__v.iter().cloned()); } purust_core::IntItems::Native(_) => { " <> pushVec <> ".extend(__ab_sub.array_iter()); } } }"
+      in "{ let __ab_sub = " <> arrVal <> "; match purust_core::IntItemsRef::from(&__ab_sub) { purust_core::IntItemsRef::Ints32(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_int(__x as i64))); } purust_core::IntItemsRef::Ints(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_int(__x))); } purust_core::IntItemsRef::Numbers(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_number(__x))); } purust_core::IntItemsRef::Boxed(__v) => { " <> pushVec <> ".extend(__v.iter().cloned()); } purust_core::IntItemsRef::Native(_) => { " <> pushVec <> ".extend(__ab_sub.array_iter()); } } }"
     Just (YieldStr cbName) ->
       let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr
           actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr

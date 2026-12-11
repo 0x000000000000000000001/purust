@@ -19,7 +19,8 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, freeVariables, localIdentOf, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (ExprCtx, FlatMapKind(..))
+import Purust.CodeGen.Types (ActiveArenaSpec, ExprCtx, FlatMapKind(..))
+import Purust.Opt.ArenaRegion.Emit (emitArenaValueArg)
 import Purust.Opt.LoopVecOpt (matchTupleStrIntCtor)
 import Purust.Utf16 (rustStrLiteral)
 
@@ -184,10 +185,11 @@ type DirectCallEnv =
   , activeSpineInitVec :: Maybe String
   , viewCandidate :: Maybe { source :: String, emitIntView :: Boolean }
   , dropViewSource :: Boolean
+  , arenaCallSpec :: Maybe { ar :: ActiveArenaSpec, arenaParamIdxs :: Set.Set Int, takesArena :: Boolean }
   }
 
 emitLetRecDirectCall :: DirectCallEnv -> Array NeutralExpr -> Set.Set String -> String
-emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound }, fnName, dedupedParams, refinedArgTypes, capturedArr, capAsciiParams, workerAsciiParams, snocStrByIdx, snocVecByIdx, worklistByIdx, stackStrAccSet, workerStrBorrowParams, workerAdtBorrowParam, flatMapFoldSpec, hasInPlaceCompact, isRoStrMapCap, activeSpineInitVec, viewCandidate, dropViewSource } callArgs aliveAfterCall =
+emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound }, fnName, dedupedParams, refinedArgTypes, capturedArr, capAsciiParams, workerAsciiParams, snocStrByIdx, snocVecByIdx, worklistByIdx, stackStrAccSet, workerStrBorrowParams, workerAdtBorrowParam, flatMapFoldSpec, hasInPlaceCompact, isRoStrMapCap, activeSpineInitVec, viewCandidate, dropViewSource, arenaCallSpec } callArgs aliveAfterCall =
   let
     argsFree = map freeVariables callArgs
     capSet = Set.fromFoldable capturedArr
@@ -249,17 +251,28 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
                let aRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aAlive false arg
                    pTy = fromMaybe Any (Array.index refinedArgTypes i)
                in "let __lr_arg_own_" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod pTy (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) aRaw <> "; let __lr_arg_" <> show i <> ": &" <> ab.innerAdt <> " = __lr_arg_own_" <> show i <> ".as_ref();"
-           _ ->
-             let aRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aAlive false arg
-                 pTy = fromMaybe Any (Array.index refinedArgTypes i)
-             in "let __lr_arg_" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod pTy (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) aRaw <> ";"
+           _ -> case arenaCallSpec of
+             Just ac | Set.member i ac.arenaParamIdxs ->
+               let pTy = fromMaybe Any (Array.index refinedArgTypes i)
+                   arVal = emitArenaValueArg ac.ar emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aAlive pTy arg
+               in "let __lr_arg_" <> show i <> " = " <> arVal <> ";"
+             _ ->
+               let aRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aAlive false arg
+                   pTy = fromMaybe Any (Array.index refinedArgTypes i)
+               in "let __lr_arg_" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod pTy (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) aRaw <> ";"
     ) callArgs
     capDecls = Array.mapWithIndex (\i c ->
       let cSan = sanitizeIdent c
-          exprStr = if Set.member c reuseContext.borrowedStrVars || isRoStrMapCap c then cSan
+          isArenaCap = case arenaCallSpec of
+            Just ac -> Set.member c ac.ar.localArenaVars
+            Nothing -> false
+          exprStr = if Set.member c reuseContext.borrowedStrVars || isRoStrMapCap c || isArenaCap then cSan
                     else if Set.member c aliveAfterCall || Set.member c capAsciiSet || Map.member c reuseContext.intArraySliceVars then cSan <> ".clone()" else cSan
       in "let __lr_cap_" <> show i <> " = " <> exprStr <> ";"
     ) capturedArr
+    arenaCallLead = case arenaCallSpec of
+      Just ac | ac.takesArena -> [ ac.ar.arenaVar ]
+      _ -> []
     capRefs = Array.mapWithIndex (\i _ -> "__lr_cap_" <> show i) capturedArr
     argRefs = Array.mapWithIndex (\i _ -> "__lr_arg_" <> show i) callArgs
     capAsciiRefs = map (\c -> fromMaybe (c <> ".is_ascii()") (Map.lookup c reuseContext.knownAsciiStrVars)) capAsciiParams
@@ -267,7 +280,7 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
       Just av -> av
       Nothing -> "__lr_arg_" <> show i <> ".is_ascii()") workerAsciiParams
     spineInitRefs = Array.fromFoldable activeSpineInitVec
-    allRefs = String.joinWith ", " (capRefs <> argRefs <> capAsciiRefs <> asciiRefs <> spineInitRefs)
+    allRefs = String.joinWith ", " (arenaCallLead <> capRefs <> argRefs <> capAsciiRefs <> asciiRefs <> spineInitRefs)
     viewRefsFor srcIdx =
       let vCapRefs = if dropViewSource then Array.mapMaybe (\(Tuple i r) -> if i == srcIdx then Nothing else Just r) (Array.mapWithIndex Tuple capRefs) else capRefs
       in String.joinWith ", " (vCapRefs <> argRefs)

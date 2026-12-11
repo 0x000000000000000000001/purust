@@ -177,9 +177,11 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
                 loopAlive = Set.delete elP (Set.delete accP (Set.union alive outerFree))
                 bindAcc = if accP /= "_" then "let mut " <> accP <> ": " <> accTyStr <> " = __lf_acc; " else "drop(__lf_acc); "
                 bindEl = if elP /= "_" then "let mut " <> elP <> " = " <> unboxBorrowedVal elTy "__lf_h" <> "; " else ""
-                stepRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields loopBound loopAlive false body
-                stepTy = inferTypeExpr currentMod aritiesMap globalClassFields loopBound body
-                stepCode = boxUnbox renames valueEnums globalClassFields currentMod accTy stepTy stepRaw
+                mkStepCodeWith curReuse =
+                  let sRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse (argLoopContext mbLoop) aritiesMap globalClassFields loopBound loopAlive false body
+                      sTy = inferTypeExpr currentMod aritiesMap globalClassFields loopBound body
+                  in boxUnbox renames valueEnums globalClassFields currentMod accTy sTy sRaw
+                stepCode = mkStepCodeWith reuseContext
                 -- Deforest `List.foldl f z (Data.Map.Internal.keys/values m)` (including
                 -- `Data.Set`'s Foldable instance `foldl f x <<< toList`) into an iterative
                 -- in-order walk over `&Map` (or flat `Vec<i64>` / `Vec<(Value, Value)>` for
@@ -286,7 +288,7 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
                 let
                   endoFusedFold =
                     if not (Array.null transforms) then Nothing
-                    else tryEmitEndoListFold emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive appTy accTy elTy accP elP initCode stepCode list
+                    else tryEmitEndoListFold emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive appTy accTy elTy accP elP initCode mkStepCodeWith list
                   revAccFusedFold =
                     if not (Array.null transforms) || isJust reuseContext.targetUnboxedRet then Nothing
                     else tryEmitRevAccListFold emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive appTy accTy elTy accP elP init body list
@@ -398,11 +400,8 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
                             loopReuseEl = if canBorrowEl
                               then reuseContext { borrowedRefValVars = Set.insert elP reuseContext.borrowedRefValVars }
                               else reuseContext
-                            stepRawEl = if canBorrowEl
-                              then emitExpr renames valueEnums currentMod allZeroArity loopReuseEl (argLoopContext mbLoop) aritiesMap globalClassFields loopBound loopAlive false body
-                              else stepRaw
                             stepCodeEl = if canBorrowEl
-                              then boxUnbox renames valueEnums globalClassFields currentMod accTy stepTy stepRawEl
+                              then mkStepCodeWith loopReuseEl
                               else stepCode
                             bindElDirect = if canBorrowEl
                               then "let " <> elP <> ": &crate::UnknownType = __lf_h; "

@@ -169,22 +169,32 @@ hoistBranchCtorFields valueEnums currentMod reuseContext aritiesMap _ bound inEf
                 in case Map.lookup (modName <> "_" <> cName) aritiesMap of
                   Just ctorTy -> case unwrapType (extractFinalRetType ctorTy) of
                     ADT tyName _ _ | not (isValueEnum valueEnums modName tyName) && not (isStandardMapAdtIn aritiesMap modName tyName) ->
-                      let enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyName else "Purs_" <> modName <> "::" <> sanitizeIdent tyName
-                          mbRef =
-                            if Set.member varNm reuseContext.borrowedAdtVars then Just varNm
-                            else if Set.member varNm reuseContext.borrowedRcAdtVars then Just ("(" <> varNm <> ").as_ref()")
-                            else case Map.lookup varNm reuseContext.downcastAdtVars of
-                              Just d | d.innerAdt == enumName -> Just d.refVar
-                              _ -> case Map.lookup varNm bound of
-                                Just ty ->
-                                  let repr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
-                                  in if repr == "std::rc::Rc<" <> enumName <> ">" then Just ("(" <> varNm <> ").as_ref()")
-                                     else if repr == "crate::UnknownType" || repr == "purust_core::Value" then
-                                       Just ((if Set.member varNm reuseContext.borrowedRefValVars then varNm else "(&" <> varNm <> ")") <> ".unwrap_class::<" <> enumName <> ">()")
-                                     else Nothing
-                                Nothing -> Nothing
-                      in case mbRef of
-                        Just refExpr -> [ Tuple varNm { varNm, modName, ctorName: cName, enumName, fieldTys: extractAllArgTypes ctorTy, refExpr } ]
+                      let baseEnumName = if modName == currentMod then "crate::" <> sanitizeIdent tyName else "Purs_" <> modName <> "::" <> sanitizeIdent tyName
+                          arenaMatch = case reuseContext.activeArena of
+                            Just ar | modName == currentMod && sanitizeIdent tyName == ar.adt.rustEnumName && Set.member varNm ar.localArenaVars ->
+                              Just { refExpr: varNm, enumName: "crate::" <> ar.adt.arenaEnumName }
+                            Just ar | modName == currentMod && sanitizeIdent tyName == ar.adt.rustEnumName && Set.member varNm ar.rcInParams ->
+                              Just { refExpr: varNm, enumName: baseEnumName }
+                            _ -> Nothing
+                          mbRefAndEnum = case arenaMatch of
+                            Just am -> Just am
+                            Nothing ->
+                              let mbRef =
+                                    if Set.member varNm reuseContext.borrowedAdtVars then Just varNm
+                                    else if Set.member varNm reuseContext.borrowedRcAdtVars then Just ("(" <> varNm <> ").as_ref()")
+                                    else case Map.lookup varNm reuseContext.downcastAdtVars of
+                                      Just d | d.innerAdt == baseEnumName -> Just d.refVar
+                                      _ -> case Map.lookup varNm bound of
+                                        Just ty ->
+                                          let repr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
+                                          in if repr == "std::rc::Rc<" <> baseEnumName <> ">" then Just ("(" <> varNm <> ").as_ref()")
+                                             else if repr == "crate::UnknownType" || repr == "purust_core::Value" then
+                                               Just ((if Set.member varNm reuseContext.borrowedRefValVars then varNm else "(&" <> varNm <> ")") <> ".unwrap_class::<" <> baseEnumName <> ">()")
+                                             else Nothing
+                                        Nothing -> Nothing
+                              in map (\r -> { refExpr: r, enumName: baseEnumName }) mbRef
+                      in case mbRefAndEnum of
+                        Just { refExpr, enumName } -> [ Tuple varNm { varNm, modName, ctorName: cName, enumName, fieldTys: extractAllArgTypes ctorTy, refExpr } ]
                         Nothing -> []
                     _ -> []
                   Nothing -> []

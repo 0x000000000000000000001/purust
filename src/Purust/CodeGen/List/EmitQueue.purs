@@ -219,9 +219,9 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
             boxedBind = if elParam == "_" then "" else "let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> "; "
             loopCode =
               if unwrapType elTy == Int then
-                "match purust_core::IntItems::from(" <> arrRefExpr <> ") { "
-                  <> "purust_core::IntItems::Ints32(__fl_ints) => { for &__fl_el32 in __fl_ints.iter().rev() { let __fl_el: i64 = __fl_el32 as i64; " <> intBind <> pushStmt <> "} } "
-                  <> "purust_core::IntItems::Ints(__fl_ints) => { for &__fl_el in __fl_ints.iter().rev() { " <> intBind <> pushStmt <> "} } "
+                "match purust_core::IntItemsRef::from(" <> arrRefExpr <> ") { "
+                  <> "purust_core::IntItemsRef::Ints32(__fl_ints) => { for &__fl_el32 in __fl_ints.iter().rev() { let __fl_el: i64 = __fl_el32 as i64; " <> intBind <> pushStmt <> "} } "
+                  <> "purust_core::IntItemsRef::Ints(__fl_ints) => { for &__fl_el in __fl_ints.iter().rev() { " <> intBind <> pushStmt <> "} } "
                   <> "_ => { let __fl_len = " <> arrVar <> ".array_len(); for __fl_i in (0..__fl_len).rev() { let __fl_el = " <> arrVar <> ".array_get(__fl_i); " <> boxedBind <> pushStmt <> "} } "
                   <> "} "
               else

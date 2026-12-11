@@ -21,11 +21,12 @@ import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractFinalRetType, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (flattenLambda, inferTypeExpr, isNativeInt32Expr, printAST, printType, rangeApplication, replaceIdentifier)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, loopInt32Vars)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.List.Analysis (matchStackListTagTest)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarTagTest)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
+import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr)
 
 emitPrimOp1Arm :: ExprCtx -> BackendOperator1 -> NeutralExpr -> String
 emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } op a =
@@ -103,12 +104,12 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
           Nothing -> "none")
         _ -> "not app") <> " */)"
       OpIntBitNot ->
-        let int32s = loopInt32Vars mbLoop
+        let int32s = activeInt32Vars reuseContext mbLoop
         in if not (Set.isEmpty int32s) && isNativeInt32Expr int32s a
            then "((!(" <> emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive a <> ")) as i64)"
            else "((!(" <> scalarOperand Int a aTy mkAStrRaw <> " as i32)) as i64)"
       OpIntNegate ->
-        let int32s = loopInt32Vars mbLoop
+        let int32s = activeInt32Vars reuseContext mbLoop
         in if not (Set.isEmpty int32s) && isNativeInt32Expr int32s a
            then "((" <> emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive a <> ").wrapping_neg() as i64)"
            else "((" <> scalarOperand Int a aTy mkAStrRaw <> " as i32).wrapping_neg() as i64)"
@@ -245,6 +246,10 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         let boxedA = boxUnbox renames valueEnums globalClassFields currentMod (ADT className fqn []) aTy (mkAStrRaw unit)
                         in debugComment <> "matches!((" <> boxedA <> "), " <> enumName <> "::" <> cName <> suffix <> ")"
                   else
-                    emitBorrowedAdt a modName actualClassName enumName alive (\refExpr ->
-                      debugComment <> "matches!(" <> refExpr <> ", " <> enumName <> "::" <> cName <> suffix <> ")")
+                    let matchEnumName = case reuseContext.activeArena of
+                          Just ar | modName == currentMod && sanitizeIdent actualClassName == ar.adt.rustEnumName && isArenaValueExpr ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound a ->
+                            "crate::" <> ar.adt.arenaEnumName
+                          _ -> enumName
+                    in emitBorrowedAdt a modName actualClassName matchEnumName alive (\refExpr ->
+                         debugComment <> "matches!(" <> refExpr <> ", " <> matchEnumName <> "::" <> cName <> suffix <> ")")
             _ -> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any aTy (mkAStrRaw unit) <> ".__purust_ctor_tag() == \"" <> ctorName <> "\")"

@@ -41,6 +41,7 @@ import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, directCallName, ex
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ExprCtx, LoopContext, QueueElemKind(..), UnboxedRetKind(..))
 import Purust.ListIntrinsics (ListCall(..))
 import Purust.ListIntrinsics as ListIntrinsics
+import Purust.Opt.LocalSTArrayOpt (inlineReplicateIntoThawLet)
 
 onlyUsedAsEffectBindVal :: String -> NeutralExpr -> Boolean
 onlyUsedAsEffectBindVal target rootE = Set.member target (freeVariables rootE) && go rootE
@@ -128,12 +129,13 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
       Nothing -> false
       Just _ -> isJust (extractFusedRegexMatchFirstLenBranch currentMod cName ("__purust_re_len_" <> cName) cBody)
     collectLetChain acc e =
-      if isJust reuseContext.targetUnboxedRet || isJust reuseContext.altFailJoin then Nothing
+      if isJust reuseContext.targetUnboxedRet || isJust reuseContext.altFailJoin || isJust reuseContext.activeArena then Nothing
       else case stripCodegenWrappers e of
         NeutralExpr (Let chainIdent chainLevel chainValue chainBody)
           | Array.null (projectionChain chainValue)
           , cName <- localIdentOf chainIdent chainLevel
           , not (inEffectBlock && isJust (inlineEffectLetWith reuseContext currentMod cName chainValue chainBody))
+          , not (inEffectBlock && isJust (inlineReplicateIntoThawLet currentMod cName chainValue chainBody))
           , isNothing (matchDeferredDirectEffLet ctx cName chainValue chainBody)
           , isNothing (inlineJoinThunk cName chainValue chainBody)
           , isNothing (inlinePartialAppLet currentMod aritiesMap cName chainValue chainBody)

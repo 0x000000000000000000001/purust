@@ -19,11 +19,11 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(.
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Expr.AbsEmit (genAbs, genEffectAbs, tryEmitAdaptedAbs)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
-import Purust.CodeGen.Ir.Analysis (continuesLoop, copyScalarType)
+import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, copyScalarType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, annotateScopedResult, inferTypeExpr, printAST)
 import Purust.CodeGen.ReuseContextOps (firstLazy)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (ExprCtx)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Types (ExprCtx, UnboxedRetKind(..))
 
 emitTypedArm :: ExprCtx -> ExprType -> NeutralExpr -> String
 emitTypedArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } ty innerRaw =
@@ -216,8 +216,25 @@ emitTypedGeneral ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                   else f.varName <> ".clone()"
             in Just (boxUnbox renames valueEnums globalClassFields currentMod fixedTy f.ty valExpr)
       _ -> Nothing
+    tryDirectUnboxedTupleProj _ = case stripCodegenWrappers inner of
+      NeutralExpr (Accessor tupBase (GetCtorField (CoreFn.Qualified mbM _) _ _ (CoreFn.Ident cNm) _ fIdx))
+        | (case mbM of
+             Just (CoreFn.ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+             Nothing -> currentMod) == "Data_Tuple"
+        , sanitizeIdent cNm == "Tuple"
+        , fIdx == 0 || fIdx == 1
+        , NeutralExpr (App uFn uArgs) <- stripCodegenWrappers tupBase
+        , Just fnNm <- directCallName currentMod uFn
+        , Just fnUk@(UnboxedTuple t0 t1) <- Map.lookup fnNm reuseContext.unboxedRetFns
+        , Just fnTy <- Map.lookup fnNm aritiesMap
+        , NonEmptyArray.length uArgs == Array.length (extractAllArgTypes fnTy) ->
+            let fTy = if fIdx == 0 then t0 else t1
+                rawProj = "(" <> emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedRet = Just fnUk }) (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false tupBase <> ")." <> show fIdx
+            in Just (boxUnbox renames valueEnums globalClassFields currentMod fixedTy fTy rawProj)
+      _ -> Nothing
     fastPath = firstLazy
-      [ tryUrecPropDirect
+      [ tryDirectUnboxedTupleProj
+      , tryUrecPropDirect
       , \_ -> borrowedRecordScalar fixedTy expr
       , \_ -> borrowedCtorScalar fixedTy inner
       , \_ -> borrowedLocalScalar fixedTy inner

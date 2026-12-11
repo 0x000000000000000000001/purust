@@ -347,7 +347,7 @@ analyzeTcoScalarRecordParam typedLayouts renames currentMod knownRecordShapes ar
                                         if fieldKindExprType fk == unwrapType f.ty then "__rr." <> recordFieldIdent renames f.prop
                                         else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames f.prop) <> "." <> unwrapOf f.ty
                                       Nothing -> "__rr." <> recordFieldIdent renames f.prop <> ".as_ref().unwrap()." <> unwrapOf f.ty
-                                in "match " <> pRef <> " { purust_core::Value::" <> sn <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames f.prop <> "())." <> unwrapOf f.ty <> " }"
+                                in "match " <> pRef <> " { purust_core::Value::" <> sn <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames f.prop <> "_slow())." <> unwrapOf f.ty <> " }"
                               Nothing -> "((" <> pRef <> ").__purust_borrow_" <> fieldBase renames f.prop <> "())." <> unwrapOf f.ty
                         in "let " <> mutKw <> f.varName <> ": " <> rustTyOf f.ty <> " = " <> readExpr <> ";\n    "
                       initCode =

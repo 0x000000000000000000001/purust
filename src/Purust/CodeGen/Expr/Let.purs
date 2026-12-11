@@ -4,26 +4,31 @@ module Purust.CodeGen.Expr.Let
   ) where
 
 import Prelude
+import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust)
 import Data.Set as Set
-import PureScript.Backend.Optimizer.CoreFn (Ident)
+import Data.Tuple (Tuple(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level)
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level, Pair(..))
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
+import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.LetFlatChain (tryEmitAltJoinTco, tryEmitFlatLetChain, tryEmitFlatMapLet, tryEmitFusedListOrScalarRecLet, tryEmitTwoListPopLet)
 import Purust.CodeGen.Expr.LetFusedBranches (tryEmitFusedMapFindMinMax, tryEmitFusedRegexMatchLenBranch, tryEmitFusedSplitFold, tryEmitFusedUnconsBranch)
 import Purust.CodeGen.Expr.LetMapLookup (tryEmitFusedMapLookup)
 import Purust.CodeGen.Expr.LetOptBranch (tryEmitFusedOptBranch)
 import Purust.CodeGen.Expr.LetUnboxed (shadowLetReuseContext, tryEmitBorrowedRefOrAdtLet, tryEmitCuSliceOrStackStrLet, tryEmitDeadCellTransfer, tryEmitDeferredDirectEffLet, tryEmitLinearOrQueueLet, tryEmitRecDeltaOrDirectRecLet, tryEmitUnboxedFieldLet, tryEmitUnboxedLet)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, canHitFailCtor, continuesLoop, extractTailRecCallback, tailRecEffectCall)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, inferTypeExpr, isDeadPureNullary, unboxRet)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, canHitFailCtor, continuesLoop, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, resolveAffineOffset, resolveCountedOffset, tailRecEffectCall)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, unboxRet)
 import Purust.CodeGen.Ir.Simplify (inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.ReuseContextOps (firstLazyOr)
-import Purust.CodeGen.TypeRepr (boxUnbox, freeVariables, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, localIdentOf, localVarName, stripCodegenWrappers)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildren, freeVariables, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx)
+import Purust.Opt.ArenaRegion.Analysis (letValProducesArena)
+import Purust.Opt.LocalSTArrayOpt (inlineReplicateIntoThawLet)
 
 emitLetArm :: ExprCtx -> Maybe Ident -> Level -> NeutralExpr -> NeutralExpr -> String
 emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } mbId lvl val body =
@@ -64,11 +69,130 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
          else boxUnbox renames valueEnums globalClassFields currentMod origTy inlinedTy raw
     ) (inlinePartialAppLet currentMod aritiesMap name val body)
     emitAfterBodyReuse _ =
-      let bodyReuse = shadowLetReuseContext currentMod name val newMbLoop reuseContext
-          emitPlainFallback _ =
-            "{\n    let mut " <> name <> " = " <> emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val <> ";\n" <>
-            deadCode <>
-            "    " <> emitExpr renames valueEnums currentMod allZeroArity bodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
+      let bodyReuse0 = shadowLetReuseContext currentMod name val newMbLoop reuseContext
+          inferredPayloadTy = case unwrapType valTy of
+            Any -> case localVarName val >>= flip Map.lookup reuseContext.knownValPayloadTys of
+              Just pTy -> Just pTy
+              Nothing ->
+                let innerTy = inferTypeExpr currentMod aritiesMap globalClassFields bound (stripCodegenWrappers val)
+                in case unwrapType innerTy of
+                  Any -> Nothing
+                  TypeVar _ -> Nothing
+                  _ -> Just innerTy
+            TypeVar _ -> localVarName val >>= flip Map.lookup reuseContext.knownValPayloadTys
+            _ -> Nothing
+          bodyReuse = case inferredPayloadTy of
+            Just pTy -> bodyReuse0 { knownValPayloadTys = Map.insert name pTy bodyReuse0.knownValPayloadTys }
+            Nothing -> bodyReuse0
+          stripEffectDeferLet e@(NeutralExpr syn') = case syn' of
+            EffectDefer inner -> stripEffectDeferLet inner
+            Abs _ inner -> stripEffectDeferLet inner
+            UncurriedEffectAbs _ inner -> stripEffectDeferLet inner
+            Typed _ inner -> stripEffectDeferLet inner
+            _ -> e
+          onlyUsedInProvenCountedIdx clb' = goIdx
+            where
+            isProvenPeek arrNm idxE =
+              (case Map.lookup arrNm clb'.provenSTArrs, resolveCountedOffset clb' idxE of
+                Just ps, Just co -> co.base == ps.base && co.off >= ps.minOff && co.off <= ps.maxOff
+                _, _ -> false)
+              || (case resolveCountedOffset clb' idxE of
+                Just co -> case Map.lookup (Tuple arrNm co.base) clb'.provenSTRoSlices of
+                  Just ps -> co.off >= ps.minOff && co.off <= ps.maxOff
+                  Nothing -> false
+                Nothing -> false)
+              || (case resolveAffineOffset currentMod clb' idxE of
+                Just aff -> Map.member (Tuple arrNm aff) clb'.provenSTAffine
+                Nothing -> false)
+            isProvenPoke arrNm idxE =
+              case Map.lookup arrNm clb'.provenSTArrs, resolveCountedOffset clb' idxE of
+                Just ps, Just co -> not ps.readOnly && co.base == ps.base && co.off >= ps.minOff && co.off <= ps.maxOff
+                _, _ -> false
+            goIdx e =
+              if not (Set.member name (freeVariables e)) then true
+              else case stripCodegenWrappers e of
+                NeutralExpr (EffectDefer inner) -> goIdx inner
+                NeutralExpr (EffectBind ebId ebLvl ebVal ebRest) ->
+                  let ebNm = localIdentOf ebId ebLvl
+                      realEbVal = stripEffectDeferLet ebVal
+                      fv = "__purust_peek_" <> ebNm
+                      isFused = case extractPeekImplCall currentMod realEbVal of
+                        Just _ ->
+                          isJust (extractFusedPeekBranch ebNm fv ebRest)
+                            || (case extractFusedPeekLet ebNm fv ebRest of
+                                  Just pl -> not (isEffectNode pl.justVal) && not (isEffectNode pl.nothingVal)
+                                  Nothing -> false)
+                        Nothing -> false
+                  in case isFused, extractPeekImplCall currentMod realEbVal of
+                    true, Just pk
+                      | localVarName pk.idx == Just name
+                      , Just arrNm <- localVarName pk.arr
+                      , isProvenPeek arrNm pk.idx ->
+                          ebNm == name || goIdx ebRest
+                    _, _ -> goIdx realEbVal && (ebNm == name || goIdx ebRest)
+                NeutralExpr (Let lId lLvl lVal lRest) ->
+                  let lNm = localIdentOf lId lLvl
+                  in goIdx lVal && (lNm == name || goIdx lRest)
+                NeutralExpr (Branch bs fb) ->
+                  goIdx fb && Array.all (\(Pair c arm) -> goIdx c && goIdx arm) (NonEmptyArray.toArray bs)
+                NeutralExpr (App fn args) -> case directCallName currentMod fn, NonEmptyArray.toArray args of
+                  Just "Data_Array_ST_poke", [ idxE, valE, arrE ]
+                    | localVarName idxE == Just name
+                    , Just arrNm <- localVarName arrE
+                    , isProvenPoke arrNm idxE -> goIdx valE
+                  _, _ -> false
+                NeutralExpr (UncurriedEffectApp fn args) -> case directCallName currentMod fn, args of
+                  Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]
+                    | localVarName idxE == Just name
+                    , Just arrNm <- localVarName arrE
+                    , isProvenPoke arrNm idxE -> goIdx valE
+                  _, _ -> false
+                _ -> false
+          skipDeadCountedIdxLet = case reuseContext.countedLoopBounds, bodyReuse.countedLoopBounds of
+            Just clb, Just clb'
+              | (isJust (resolveCountedOffset clb val) || isJust (resolveAffineOffset currentMod clb val))
+              , onlyUsedInProvenCountedIdx clb' body ->
+                  Just (emitExpr renames valueEnums currentMod allZeroArity bodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body)
+            _, _ -> Nothing
+          varCapturedByClosure target = goCap
+            where
+            goCap e =
+              if not (Set.member target (freeVariables e)) then false
+              else case stripCodegenWrappers e of
+                NeutralExpr (EffectBind _ _ ebVal ebRest) -> goCap (stripEffectDeferLet ebVal) || goCap ebRest
+                NeutralExpr (Branch bs fb) ->
+                  goCap fb || Array.any (\(Pair c arm) -> goCap c || goCap arm) (NonEmptyArray.toArray bs)
+                NeutralExpr (Abs _ _) -> true
+                NeutralExpr (UncurriedAbs _ _) -> true
+                NeutralExpr (UncurriedEffectAbs _ _) -> true
+                NeutralExpr (EffectDefer _) -> true
+                NeutralExpr (LetRec _ _ _) -> true
+                _ -> Array.any goCap (exprChildren e)
+          emitPlainFallback _ = case skipDeadCountedIdxLet of
+            Just skipped -> skipped
+            Nothing ->
+              let int32s = activeInt32Vars reuseContext mbLoop
+                  canNarrowLetI32 =
+                    not (Set.isEmpty int32s)
+                      && unwrapType valTy == Int
+                      && Set.member name bodyVars
+                      && name /= "_"
+                      && not (Set.member name (boundNames body))
+                      && not (varCapturedByClosure name body)
+                      && isNativeInt32ExprWith reuseContext.smallMulIntVars reuseContext.smallMulMaybeIntVars int32s val
+              in if canNarrowLetI32 then
+                let i32ValCode = emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound aliveForVal val
+                    i32BodyReuse = bodyReuse { localInt32Vars = Set.insert name bodyReuse.localInt32Vars }
+                in "{\n    let mut " <> name <> ": i32 = " <> i32ValCode <> ";\n" <>
+                   "    " <> emitExpr renames valueEnums currentMod allZeroArity i32BodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
+              else
+                let plainBodyReuse = case bodyReuse.activeArena of
+                      Just ar | letValProducesArena ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound val ->
+                        bodyReuse { activeArena = Just (ar { localArenaVars = Set.insert name ar.localArenaVars, rcInParams = Set.delete name ar.rcInParams }) }
+                      _ -> bodyReuse
+                in "{\n    let mut " <> name <> " = " <> emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val <> ";\n" <>
+                   deadCode <>
+                   "    " <> emitExpr renames valueEnums currentMod allZeroArity plainBodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
       in firstLazyOr
         [ \_ -> tryEmitUnboxedLet exprCtx bodyReuse name newBound newMbLoop aliveForVal deadCode val body
         , \_ -> tryEmitUnboxedFieldLet exprCtx bodyReuse name newBound newMbLoop bodyVars aliveForVal val body
@@ -87,6 +211,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     , \_ -> if noUnboxedOrPush then tryEmitFusedSplitFold exprCtx name newBound val body else Nothing
     , \_ -> tryEmitFlatMapLet exprCtx name newBound newMbLoop aliveForVal val body
     , \_ -> tryEmitFusedListOrScalarRecLet exprCtx name newBound newMbLoop val body
+    , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineReplicateIntoThawLet currentMod name val body) else Nothing
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineEffectLetWith reuseContext currentMod name val body) else Nothing
     , \_ -> map reEmitInCtx (inlineJoinThunk name val body)
     , tryInlinePartialApp

@@ -19,8 +19,11 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe)
-import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LoopContext, ReuseContext)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Expr.AppBorrowArgs (tryEmitStringIntoCall)
+import Purust.CodeGen.Array.EmitSort (emitArraySort)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 
@@ -80,7 +83,8 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                 let modName = case mbMod of
                       Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                       Nothing -> currentMod
-                    enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+                    baseEnumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+                    enumName = arenaEnumForVar reuseContext.activeArena bNm baseEnumName
                     cName = sanitizeIdent ctorName
                     ctorFqn = modName <> "_" <> cName
                     fieldTy = case Map.lookup ctorFqn aritiesMap of
@@ -88,8 +92,8 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                       Nothing -> Any
                     fieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fieldTy
                     bRepr = codegenExprTypeWithValueEnums valueEnums currentMod false bTy
-                    isRc = bRepr == ("std::rc::Rc<" <> enumName <> ">")
-                    isBorrowed = Set.member bNm reuseContext.borrowedAdtVars
+                    isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
+                    isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
                     fExpr = if fieldRepr == "String" then "__f.as_str()"
                             else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                             else ""
@@ -106,9 +110,21 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
             Nothing -> case matchCtorStrField arg of
               Just cf -> Set.insert cf.baseVar acc
               Nothing -> acc
-          _ -> case localVarName p of
-            Just nm | Set.member nm reuseContext.borrowedStrVars || map unwrapType (Map.lookup nm bound) == Just String -> Set.insert nm acc
-            _ -> acc
+          _ -> case stripCodegenWrappers p of
+            NeutralExpr (App f as)
+              | Just fNm <- directCallName currentMod f
+              , Just spec <- Map.lookup fNm reuseContext.stringIntoFns
+              , NonEmptyArray.length as == spec.arity ->
+                  Set.union acc (freeVariables p)
+            NeutralExpr (App f as)
+              | Just (FoldMapStringArray _) <- arrayIntrinsicCall currentMod false f (NonEmptyArray.toArray as) ->
+                  Set.union acc (freeVariables p)
+            NeutralExpr (App f as)
+              | Just (JoinWithMapArray _) <- arrayIntrinsicCall currentMod false f (NonEmptyArray.toArray as) ->
+                  Set.union acc (freeVariables p)
+            _ -> case localVarName p of
+              Just nm | Set.member nm reuseContext.borrowedStrVars || map unwrapType (Map.lookup nm bound) == Just String -> Set.insert nm acc
+              _ -> acc
         ) Set.empty parts
         aliveBase = Set.union alive pushBorrowVars
         partInfos = Array.mapWithIndex (\i p ->
@@ -191,19 +207,39 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                      , cap: varName <> ".len()"
                      , push: "    __sb.push_str(" <> varName <> ");\n"
                      }
-                Nothing -> case localVarName p of
-                  Just nm | Set.member nm reuseContext.borrowedStrVars ->
-                    { decl: "", cap: nm <> ".len()", push: "    __sb.push_str(" <> nm <> ");\n" }
-                  Just nm | map unwrapType (Map.lookup nm bound) == Just String ->
-                    { decl: "", cap: nm <> ".len()", push: "    __sb.push_str(" <> nm <> ".as_str());\n" }
-                  _ ->
-                    let pTy = inferTypeExpr currentMod aritiesMap globalClassFields bound p
-                        raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false p
-                        strCode = boxUnbox renames valueEnums globalClassFields currentMod String pTy raw
-                    in { decl: "    let " <> varName <> ": String = " <> strCode <> ";\n"
-                       , cap: varName <> ".len()"
-                       , push: "    __sb.push_str(" <> varName <> ".as_str());\n"
-                       }
+                Nothing -> case stripCodegenWrappers p of
+                  NeutralExpr (App f as)
+                    | Just intr@(FoldMapStringArray _) <- arrayIntrinsicCall currentMod false f (NonEmptyArray.toArray as) ->
+                        let pushCode = emitArraySort emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetStrOut = Just "&mut __sb" }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP String intr
+                        in { decl: "", cap: "32", push: "    " <> pushCode <> ";\n" }
+                  NeutralExpr (App f as)
+                    | Just intr@(JoinWithMapArray _) <- arrayIntrinsicCall currentMod false f (NonEmptyArray.toArray as) ->
+                        let pushCode = emitArraySort emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetStrOut = Just "&mut __sb" }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP String intr
+                        in { decl: "", cap: "32", push: "    " <> pushCode <> ";\n" }
+                  NeutralExpr (App f as)
+                    | Just fNm <- directCallName currentMod f
+                    , asArr <- NonEmptyArray.toArray as
+                    , calleeDefArgs <- fromMaybe [] (map extractAllArgTypes (Map.lookup fNm aritiesMap))
+                    , Just intoStmt <- tryEmitStringIntoCall
+                        { emitExpr, renames, valueEnums, modNameStr: currentMod, allZeroArity
+                        , reuseContext, argBaseCtx: reuseContext { targetArrayPush = Nothing, targetUnboxedRet = Nothing, targetStrOut = Nothing }
+                        , mbLoop: argLoopContext mbLoop, aritiesMap, globalClassFields, bound, alive: aliveForP
+                        , calleeDefArgs, argsArray: asArr, argsFree: map freeVariables asArr, isTco: false
+                        } "&mut __sb" fNm ->
+                        { decl: "", cap: "32", push: "    " <> intoStmt <> "\n" }
+                  _ -> case localVarName p of
+                    Just nm | Set.member nm reuseContext.borrowedStrVars ->
+                      { decl: "", cap: nm <> ".len()", push: "    __sb.push_str(" <> nm <> ");\n" }
+                    Just nm | map unwrapType (Map.lookup nm bound) == Just String ->
+                      { decl: "", cap: nm <> ".len()", push: "    __sb.push_str(" <> nm <> ".as_str());\n" }
+                    _ ->
+                      let pTy = inferTypeExpr currentMod aritiesMap globalClassFields bound p
+                          raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false p
+                          strCode = boxUnbox renames valueEnums globalClassFields currentMod String pTy raw
+                      in { decl: "    let " <> varName <> ": String = " <> strCode <> ";\n"
+                         , cap: varName <> ".len()"
+                         , push: "    __sb.push_str(" <> varName <> ".as_str());\n"
+                         }
         ) parts
         inPlaceOwner = case Array.uncons parts of
           Just { head: p0, tail: restParts }

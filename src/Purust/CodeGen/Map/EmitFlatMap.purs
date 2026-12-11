@@ -14,7 +14,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (EmitExprFn, FlatMapKind(..), FlatMapSource(..), LoopContext, ReuseContext)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, freeVariables, isEffectNode, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, freeVariables, isEffectNode, localVarName, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Map.BatchEmit (emitTupleMapBatchBorrowedInt, emitTupleMapBatchPipeline)
 import Purust.CodeGen.Map.EmitCalls (emitMapIntrinsicCallMode)
@@ -72,8 +72,17 @@ emitFlatMapProducer emitExpr renames valueEnums currentMod allZeroArity reuseCon
             let curReuse = if isBorrowedRef then stepReuse { borrowedRefValVars = Set.insert elParam stepReuse.borrowedRefValVars } else stepReuse
                 kRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields elBound (Set.insert elParam kAlive) false keyExpr
                 kCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields elBound keyExpr) kRaw
-                vRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields elBound vAlive false valExpr
-                vCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields elBound valExpr) vRaw
+                vCode =
+                  if isBorrowedRef && localVarName valExpr == Just elParam then
+                    case closedRecordStruct renames reuseContext.knownRecordShapes elTy of
+                      Just rec ->
+                        "match " <> elParam <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => purust_core::Value::" <> rec.structName <> "(perceus_ptr::PerceusPtr::clone(__rr)), __rb => __rb.clone() }"
+                      Nothing ->
+                        let vRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields elBound vAlive false valExpr
+                        in boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields elBound valExpr) vRaw
+                  else
+                    let vRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields elBound vAlive false valExpr
+                    in boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields elBound valExpr) vRaw
             in "__fmi_pairs.push((" <> kCode <> ", " <> vCode <> "));"
           canBorrowSlice = codegenExprTypeWithValueEnums valueEnums currentMod false elTy == "crate::UnknownType"
             && not (elCaptured keyExpr) && not (elCaptured valExpr)

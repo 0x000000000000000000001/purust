@@ -29,6 +29,7 @@ import Purust.CodeGen.Ir.Analysis (argLoopContext, matchFusedOptCall)
 import Purust.CodeGen.Map.Analysis (inlineFoldStepFn)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.Opt.UnboxedRecState (tryEmitFoldUnboxedRecState)
+import Purust.Opt.ArenaRegion.Emit (tryEmitArenaRegion, tryEmitArenaRegionWithBuf)
 import Purust.CodeGen.ReuseContextOps (firstLazyOr)
 import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
 import Purust.CodeGen.Array.EmitFoldMapBatch (tryEmitFoldCompose, tryEmitFoldMapBatch)
@@ -177,7 +178,9 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
           loopAlive = Set.delete elParam (Set.delete accParam (Set.union alive outerFree))
           bindAcc = if accParam /= "_" then "            let mut " <> accParam <> ": " <> accTyStr <> " = __fl_acc;\n" else "            drop(__fl_acc);\n"
           mkStepBody _ =
-            let raw = emitExpr renames valueEnums currentMod allZeroArity stepReuseContext Nothing aritiesMap globalClassFields loopBound loopAlive false body
+            let raw = case tryEmitArenaRegion emitExpr renames valueEnums currentMod allZeroArity stepReuseContext Nothing aritiesMap globalClassFields loopBound loopAlive body of
+                  Just arenaCode -> arenaCode
+                  Nothing -> emitExpr renames valueEnums currentMod allZeroArity stepReuseContext Nothing aritiesMap globalClassFields loopBound loopAlive false body
                 actual = inferTypeExpr currentMod aritiesMap globalClassFields loopBound body
             in boxUnbox renames valueEnums globalClassFields currentMod accTy actual raw
           boxedBindEl = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n" else ""
@@ -289,7 +292,13 @@ emitFoldFallback :: FoldCtx -> (String -> String) -> String
 emitFoldFallback fc mkIntIter =
   let
     { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, isRight, init, accTy, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, stepReuseContext, loopBound, loopAlive, bindAcc, mkStepBody, mkBoxedIter, boxedBindEl, intBindEl, numBindEl } = fc
-    stepBody = mkStepBody unit
+    arenaBufStepMb = tryEmitArenaRegionWithBuf (Just "__purust_arena_buf") emitExpr renames valueEnums currentMod allZeroArity stepReuseContext Nothing aritiesMap globalClassFields loopBound loopAlive body
+    arenaBufDecl = fromMaybe "" (map _.bufDecl arenaBufStepMb)
+    stepBody = case arenaBufStepMb of
+      Just ab ->
+        let actual = inferTypeExpr currentMod aritiesMap globalClassFields loopBound body
+        in boxUnbox renames valueEnums globalClassFields currentMod accTy actual ab.code
+      Nothing -> mkStepBody unit
     boxedIter = mkBoxedIter stepBody
     intIter = mkIntIter stepBody
   in
@@ -438,15 +447,15 @@ emitFoldFallback fc mkIntIter =
       in if unwrapType elTy == Int then
            let iterExpr = if isRight then "__fl_ints.iter().rev()" else "__fl_ints.iter()"
            in "{\n    let mut __fl_found: std::option::Option<" <> optRustTy <> "> = std::option::Option::None;\n    let __fl_arr = " <> arrCode <> ";\n" <>
-              "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
-              "        purust_core::IntItems::Ints32(__fl_ints) => {\n" <>
+              "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+              "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <>
               "            if !__fl_ints.is_empty() {\n" <> hoistDecls <>
               "                for &__fl_el32 in " <> iterExpr <> " {\n                    let __fl_el: i64 = __fl_el32 as i64;\n" <> intBindEl <>
               "                    if " <> predCode <> " { __fl_found = std::option::Option::Some(" <> payCode <> "); break; }\n" <>
               "                }\n" <>
               "            }\n" <>
               "        }\n" <>
-              "        purust_core::IntItems::Ints(__fl_ints) => {\n" <>
+              "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <>
               "            if !__fl_ints.is_empty() {\n" <> hoistDecls <>
               "                for &__fl_el in " <> iterExpr <> " {\n" <> intBindEl <>
               "                    if " <> predCode <> " { __fl_found = std::option::Option::Some(" <> payCode <> "); break; }\n" <>
@@ -458,8 +467,8 @@ emitFoldFallback fc mkIntIter =
          else if unwrapType elTy == Number then
            let iterExpr = if isRight then "__fl_nums.iter().rev()" else "__fl_nums.iter()"
            in "{\n    let mut __fl_found: std::option::Option<" <> optRustTy <> "> = std::option::Option::None;\n    let __fl_arr = " <> arrCode <> ";\n" <>
-              "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
-              "        purust_core::IntItems::Numbers(__fl_nums) => {\n" <>
+              "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+              "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <>
               "            if !__fl_nums.is_empty() {\n" <> hoistDecls <>
               "                for &__fl_el in " <> iterExpr <> " {\n" <> numBindEl <>
               "                    if " <> predCode <> " { __fl_found = std::option::Option::Some(" <> payCode <> "); break; }\n" <>
@@ -535,7 +544,9 @@ emitFoldFallback fc mkIntIter =
           effStepBody =
             if not hasHoist then stepBody
             else
-              let raw = emitExpr renames valueEnums currentMod allZeroArity foldReuse Nothing aritiesMap globalClassFields foldBound loopAlive false body
+              let raw = case tryEmitArenaRegionWithBuf (Just "__purust_arena_buf") emitExpr renames valueEnums currentMod allZeroArity foldReuse Nothing aritiesMap globalClassFields foldBound loopAlive body of
+                    Just ab -> ab.code
+                    Nothing -> emitExpr renames valueEnums currentMod allZeroArity foldReuse Nothing aritiesMap globalClassFields foldBound loopAlive false body
                   ty = inferTypeExpr currentMod aritiesMap globalClassFields foldBound body
               in boxUnbox renames valueEnums globalClassFields currentMod accTy ty raw
           effIntIter =
@@ -549,7 +560,7 @@ emitFoldFallback fc mkIntIter =
               "        if __fl_arr.array_len() > 0 {\n" <> hoistDecls <> mkBoxedIter effStepBody <> "\n        }"
       in if unwrapType elTy == Int then
         let i32FoldVars =
-              if unwrapType accTy == Int && accParam /= "_" && not (bodyTooLargeOrNestedForInt32 body) && bodyUsesInt32Ops currentMod body then
+              if isNothing arenaBufStepMb && unwrapType accTy == Int && accParam /= "_" && not (bodyTooLargeOrNestedForInt32 body) && bodyUsesInt32Ops currentMod body then
                 let shadowed = boundNames body
                     unsafe = unsafeInt32Vars currentMod "" body
                     safeVar v = v /= "_" && not (Set.member v shadowed) && not (Set.member v unsafe)
@@ -599,10 +610,10 @@ emitFoldFallback fc mkIntIter =
                    "            }\n" <>
                    "            __fl_acc = __fl_acc_i32 as i64;\n" <>
                    "        } else {\n" <> effIntIter <> "\n        }"
-        in "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <>
-           "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
-           "        purust_core::IntItems::Ints32(__fl_ints) => {\n" <> int32IterFinal <> "\n        }\n" <>
-           "        purust_core::IntItems::Ints(__fl_ints) => {\n" <> intIterFinal <> "\n        }\n" <>
+        in "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
+           "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+           "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <> int32IterFinal <> "\n        }\n" <>
+           "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <> intIterFinal <> "\n        }\n" <>
            "        _ => {\n" <> effBoxedIter <> "\n        }\n    }\n    __fl_acc\n}"
       else if unwrapType elTy == Number then
         let numIterExpr = if isRight then "__fl_nums.iter().rev()" else "__fl_nums.iter()"
@@ -611,10 +622,10 @@ emitFoldFallback fc mkIntIter =
                 "        for &__fl_el in " <> numIterExpr <> " {\n" <> bindAcc <> numBindEl <> "            __fl_acc = " <> stepBody <> ";\n        }"
               else
                 "        if !__fl_nums.is_empty() {\n" <> hoistDecls <> "            for &__fl_el in " <> numIterExpr <> " {\n" <> bindAcc <> numBindEl <> "                __fl_acc = " <> effStepBody <> ";\n            }\n        }"
-        in "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <>
-           "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
-           "        purust_core::IntItems::Numbers(__fl_nums) => {\n" <> numFoldIter <> "\n        }\n" <>
+        in "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
+           "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+           "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <> numFoldIter <> "\n        }\n" <>
            "        _ => {\n" <> effBoxedIter <> "\n        }\n    }\n    __fl_acc\n}"
       else
-        "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <>
+        "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
         effBoxedIter <> "\n    __fl_acc\n}"

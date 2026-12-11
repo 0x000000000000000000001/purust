@@ -25,8 +25,8 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (ReuseContext, LoopContext, EmitExprFn)
 import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, extractFinalRetType, extractAbsParams, stripCodegenWrappers, directCallName, isEffectNode, inlineJoinThunk, arrayIntrinsicCall, freeVariables, sanitizeIdent)
-import Purust.CodeGen.Ir.Core (literalPowerOfTwoMask, literalPositiveInt32, isExactInt32Mul, inferTypeExpr, shadowReuseVars)
-import Purust.CodeGen.Ir.Analysis (loopInt32Vars, argLoopContext, emitFastRemEuclidI32)
+import Purust.CodeGen.Ir.Core (literalPowerOfTwoMask, literalPositiveInt32, isExactInt32MulWith, inferTypeExpr, shadowReuseVars)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
 
 emitInt32Expr
@@ -43,7 +43,7 @@ emitInt32Expr
   -> NeutralExpr
   -> String
 emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive e =
-  let int32s = loopInt32Vars mbLoop
+  let int32s = activeInt32Vars reuseContext mbLoop
       go a expr = emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound a expr
       fallback a expr =
         let ty = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
@@ -52,6 +52,7 @@ emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext m
             raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound a false effExpr
         in "((" <> boxUnbox renames valueEnums globalClassFields currentMod Int effTy raw <> ") as i32)"
   in case stripCodegenWrappers e of
+    NeutralExpr (Fail _) -> "unimplemented!()"
     NeutralExpr (Local mbId lvl) ->
       let name = case mbId of
             Just (Ident n) -> sanitizeIdent n
@@ -67,7 +68,7 @@ emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext m
       "(" <> go (Set.union alive (freeVariables b)) a <> ").wrapping_add(" <> go alive b <> ")"
     NeutralExpr (PrimOp (Op2 (OpIntNum OpSubtract) a b)) ->
       "(" <> go (Set.union alive (freeVariables b)) a <> ").wrapping_sub(" <> go alive b <> ")"
-    NeutralExpr (PrimOp (Op2 (OpIntNum OpMultiply) a b)) | isExactInt32Mul a b ->
+    NeutralExpr (PrimOp (Op2 (OpIntNum OpMultiply) a b)) | isExactInt32MulWith reuseContext.smallMulIntVars reuseContext.smallMulMaybeIntVars a b ->
       "(" <> go (Set.union alive (freeVariables b)) a <> ").wrapping_mul(" <> go alive b <> ")"
     NeutralExpr (PrimOp (Op2 (OpIntNum OpMod) a b)) | Just mask <- literalPowerOfTwoMask b ->
       "((" <> go alive a <> ") & " <> show mask <> "_i32)"
@@ -125,7 +126,7 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
 
       arity = Array.length paramsArr
       isFuncN = arity > 0 && arity <= maxNativeFunctionArity && arity == Array.length expectedArgTys
-      absReuse = (shadowReuseVars paramsArr reuseContext) { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing }
+      absReuse = (shadowReuseVars paramsArr reuseContext) { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty }
     in if isFuncN then
       let
         bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
@@ -239,7 +240,7 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
       let pTy = fromMaybe Any (Array.index innerArgTys i)
       in if p == "_" then b else Map.insert (sanitizeIdent p) pTy b
     ) bound (Array.mapWithIndex Tuple paramsArr)
-    absReuse = shadowReuseVars paramsArr reuseContext
+    absReuse = (shadowReuseVars paramsArr reuseContext) { activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty }
     boxedBody = if executeEffect then
         let rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
         in boxUnbox renames valueEnums globalClassFields currentMod outerRetTy Any ("(" <> rawCode <> ").unwrap_func1()(purust_core::Value::Unit)")

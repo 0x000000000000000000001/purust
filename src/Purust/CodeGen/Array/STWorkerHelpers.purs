@@ -253,7 +253,7 @@ hoistUntouchedPropsForBoxedPoke typedLayouts renames valueEnums currentMod known
                                          if fieldKindExprType fldKind == fieldTy then "__rr." <> recordFieldIdent renames k
                                          else fieldKindBoxExpr fldKind ("__rr." <> recordFieldIdent renames k) <> um
                                        Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> um
-                                 in "match &(" <> baseNm <> ") { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fk <> "())" <> um <> " }"
+                                 in "match &(" <> baseNm <> ") { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fk <> "_slow())" <> um <> " }"
                                Just um, _ -> "(&(" <> baseNm <> ")).__purust_borrow_" <> fk <> "()" <> um
                                Nothing, Just rec | Set.member k rec.fieldSet ->
                                  let directVal = case lookupRecordFieldKind typedLayouts rec.structName k of

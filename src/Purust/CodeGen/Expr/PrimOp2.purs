@@ -19,12 +19,13 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32Mul, isLargeIntMulLiteral, isNativeInt32Expr, literalPositiveInt32, literalPowerOfTwoMask, viewSliceOf)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, emitFastRemEuclidI32, loopInt32Vars)
+import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32MulWith, isLargeIntMulLiteral, isNativeInt32ExprWith, literalPositiveInt32, literalPowerOfTwoMask, viewSliceOf)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, isBorrowableLocal)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.PrimEmit (emitStringAppendChain)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.Opt.STArrayOpt (shiftFromPowerOfTwoMask)
 
 emitPrimOp2Arm :: ExprCtx -> BackendOperator2 -> NeutralExpr -> NeutralExpr -> String
@@ -153,42 +154,77 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         Just (UnboxedMaybeAdtRef _) -> "(" <> mkFallbackStr unit <> ").as_str()"
                         Just _ -> "(" <> mkFallbackStr unit <> ").as_str()"
                         Nothing ->
-                          let baseRef = if Set.member nm reuseContext.borrowedAdtVars then nm
+                          let effEnum = arenaEnumForVar reuseContext.activeArena nm enumName
+                              isArBorrow = isArenaLocalVar reuseContext.activeArena nm || isArenaRcInVar reuseContext.activeArena nm
+                              baseRef = if Set.member nm reuseContext.borrowedAdtVars || isArBorrow then nm
                                         else if operandType base == "crate::UnknownType" then "(" <> nm <> ").unwrap_class::<" <> enumName <> ">()"
                                         else "(" <> nm <> ").as_ref()"
-                          in defaultMatch baseRef
-          _ -> case localVarName operand of
-            Just nm | Set.member nm reuseContext.borrowedStrVars -> nm
-            Just nm | canBorrow -> case map unwrapType (Map.lookup nm bound) of
-              Just String -> nm <> ".as_str()"
-              Just Any -> nm <> ".unwrap_string_ref()"
+                          in "match " <> baseRef <> " { " <> effEnum <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fieldBorrow <> ", _ => unreachable!() }"
+          _ -> case (case stripCodegenWrappers operand of
+              NeutralExpr (App cFn cArgs)
+                | [ nArg, sArg ] <- NonEmptyArray.toArray cArgs -> case directCallName currentMod cFn of
+                    Just "Data_String_CodeUnits_take" -> Just { isTake: true, nArg, sArg }
+                    Just "Data_String_CodeUnits_drop" -> Just { isTake: false, nArg, sArg }
+                    _ -> Nothing
+              NeutralExpr (UncurriedApp cFn cArgs)
+                | [ nArg, sArg ] <- cArgs -> case directCallName currentMod cFn of
+                    Just "Data_String_CodeUnits_take" -> Just { isTake: true, nArg, sArg }
+                    Just "Data_String_CodeUnits_drop" -> Just { isTake: false, nArg, sArg }
+                    _ -> Nothing
+              _ -> Nothing) of
+            Just td ->
+              let mbSRef = case stripCodegenWrappers td.sArg of
+                    NeutralExpr (Lit (LitString s)) -> Just (rustStrLiteral s)
+                    _ -> case localVarName td.sArg of
+                      Just nm | Set.member nm reuseContext.borrowedStrVars -> Just nm
+                      Just nm | map unwrapType (Map.lookup nm bound) == Just String && (canBorrow || Set.member nm alive || not (Set.member nm (freeVariables b))) -> Just (nm <> ".as_str()")
+                      Just nm | map unwrapType (Map.lookup nm bound) == Just Any && (canBorrow || Set.member nm alive || not (Set.member nm (freeVariables b))) -> Just (nm <> ".unwrap_string_ref()")
+                      _ -> Nothing
+              in case mbSRef of
+                Just sRef ->
+                  let nAlive = Set.unions [ alive, freeVariables td.sArg, if canBorrow then Set.empty else freeVariables b ]
+                      nRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound nAlive false td.nArg
+                      nCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound td.nArg) nRaw
+                      fnBase = if td.isTake then "purust_core::str_cu_take_slice" else "purust_core::purust_str_cu_drop_ref"
+                      fnAscii = if td.isTake then "purust_core::str_cu_take_slice_ascii" else "purust_core::str_cu_drop_slice_ascii"
+                  in case localVarName td.sArg >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+                    Just av -> "(if " <> av <> " { " <> fnAscii <> "(" <> nCode <> ", " <> sRef <> ") } else { " <> fnBase <> "(" <> nCode <> ", " <> sRef <> ") })"
+                    Nothing -> fnBase <> "(" <> nCode <> ", " <> sRef <> ")"
+                Nothing -> "(" <> mkFallbackStr unit <> ").as_str()"
+            Nothing -> case localVarName operand of
+              Just nm | Set.member nm reuseContext.borrowedStrVars -> nm
+              Just nm | canBorrow -> case map unwrapType (Map.lookup nm bound) of
+                Just String -> nm <> ".as_str()"
+                Just Any -> nm <> ".unwrap_string_ref()"
+                _ -> "(" <> mkFallbackStr unit <> ").as_str()"
               _ -> "(" <> mkFallbackStr unit <> ").as_str()"
-            _ -> "(" <> mkFallbackStr unit <> ").as_str()"
         aCanBorrowStr = case localVarName a of
           Just nm -> Set.member nm alive || not (Set.member nm (freeVariables b))
           Nothing -> false
-        int32s = loopInt32Vars mbLoop
+        int32s = activeInt32Vars reuseContext mbLoop
         hasInt32 = not (Set.isEmpty int32s)
+        isNative32 = isNativeInt32ExprWith reuseContext.smallMulIntVars reuseContext.smallMulMaybeIntVars int32s
+        isExactMul = isExactInt32MulWith reuseContext.smallMulIntVars reuseContext.smallMulMaybeIntVars
         emitI32 aAlive expr32 = emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound aAlive expr32
         intOrdCode sym =
-          if hasInt32 && isNativeInt32Expr int32s a && isNativeInt32Expr int32s b then
+          if hasInt32 && isNative32 a && isNative32 b then
             "(" <> emitI32 aliveForA a <> " " <> sym <> " " <> emitI32 alive b <> ")"
           else
             "(" <> aStrInt unit <> " " <> sym <> " " <> bStrInt unit <> ")"
         idxExprCode _ =
-          if hasInt32 && isNativeInt32Expr int32s b then emitI32 alive b else bStrInt unit
+          if hasInt32 && isNative32 b then emitI32 alive b else bStrInt unit
     in case op of
       OpIntNum OpAdd ->
-        if hasInt32 && (isNativeInt32Expr int32s a || isNativeInt32Expr int32s b)
+        if hasInt32 && (isNative32 a || isNative32 b)
         then "((" <> emitI32 aliveForA a <> ").wrapping_add(" <> emitI32 alive b <> ") as i64)"
         else "(((" <> aStrInt unit <> ") as i32).wrapping_add((" <> bStrInt unit <> ") as i32) as i64)"
       OpIntNum OpSubtract ->
-        if hasInt32 && (isNativeInt32Expr int32s a || isNativeInt32Expr int32s b)
+        if hasInt32 && (isNative32 a || isNative32 b)
         then "((" <> emitI32 aliveForA a <> ").wrapping_sub(" <> emitI32 alive b <> ") as i64)"
         else "(((" <> aStrInt unit <> ") as i32).wrapping_sub((" <> bStrInt unit <> ") as i32) as i64)"
       OpIntNum OpMultiply ->
-        if isExactInt32Mul a b then
-          if hasInt32 && (isNativeInt32Expr int32s a || isNativeInt32Expr int32s b)
+        if isExactMul a b then
+          if hasInt32 && (isNative32 a || isNative32 b)
           then "((" <> emitI32 aliveForA a <> ").wrapping_mul(" <> emitI32 alive b <> ") as i64)"
           else "(((" <> aStrInt unit <> ") as i32).wrapping_mul((" <> bStrInt unit <> ") as i32) as i64)"
         else if isLargeIntMulLiteral a || isLargeIntMulLiteral b then
@@ -200,7 +236,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
       OpIntNum OpDivide -> case literalPowerOfTwoMask b >>= shiftFromPowerOfTwoMask of
         Just 0 -> "(((" <> aStrInt unit <> ") as i32) as i64)"
         Just k | k > 0 && k < 31 ->
-          if hasInt32 && isNativeInt32Expr int32s a
+          if hasInt32 && isNative32 a
           then "((" <> emitI32 alive a <> " >> " <> show k <> ") as i64)"
           else "((((" <> aStrInt unit <> ") as i32) >> " <> show k <> ") as i64)"
         _ -> "{ let _div_l: i64 = " <> aStrInt unit <> "; let _div_r: i64 = " <> bStrInt unit <> "; _div_l.checked_div_euclid(_div_r).unwrap_or(0_i64) }"
@@ -211,33 +247,33 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
         Nothing -> case literalPositiveInt32 b of
           Just k ->
             let xI32 =
-                  if hasInt32 && isNativeInt32Expr int32s a
+                  if hasInt32 && isNative32 a
                   then emitI32 aliveForA a
                   else "((" <> aStrInt unit <> ") as i32)"
             in "(" <> emitFastRemEuclidI32 a k xI32 <> " as i64)"
           Nothing -> "{ let _mod_l: i64 = " <> aStrInt unit <> "; let _mod_r: i64 = " <> bStrInt unit <> "; if (_mod_l as u64) <= u32::MAX as u64 && (_mod_r.wrapping_sub(1) as u64) < u32::MAX as u64 { ((_mod_l as u32) % (_mod_r as u32)) as i64 } else { _mod_l.checked_rem_euclid(_mod_r).unwrap_or(0_i64) } }"
       OpIntBitAnd ->
-        if hasInt32 && (isNativeInt32Expr int32s a || isNativeInt32Expr int32s b)
+        if hasInt32 && (isNative32 a || isNative32 b)
         then "(((" <> emitI32 aliveForA a <> ") & (" <> emitI32 alive b <> ")) as i64)"
         else "(((" <> aStrInt unit <> " as i32) & (" <> bStrInt unit <> " as i32)) as i64)"
       OpIntBitOr ->
-        if hasInt32 && (isNativeInt32Expr int32s a || isNativeInt32Expr int32s b)
+        if hasInt32 && (isNative32 a || isNative32 b)
         then "(((" <> emitI32 aliveForA a <> ") | (" <> emitI32 alive b <> ")) as i64)"
         else "(((" <> aStrInt unit <> " as i32) | (" <> bStrInt unit <> " as i32)) as i64)"
       OpIntBitXor ->
-        if hasInt32 && (isNativeInt32Expr int32s a || isNativeInt32Expr int32s b)
+        if hasInt32 && (isNative32 a || isNative32 b)
         then "(((" <> emitI32 aliveForA a <> ") ^ (" <> emitI32 alive b <> ")) as i64)"
         else "(((" <> aStrInt unit <> " as i32) ^ (" <> bStrInt unit <> " as i32)) as i64)"
       OpIntBitShiftLeft ->
-        if hasInt32 && (isNativeInt32Expr int32s a || isNativeInt32Expr int32s b)
+        if hasInt32 && (isNative32 a || isNative32 b)
         then "((" <> emitI32 aliveForA a <> ").wrapping_shl(((" <> emitI32 alive b <> ") as u32) & 31) as i64)"
         else "((" <> aStrInt unit <> " as i32).wrapping_shl(((" <> bStrInt unit <> ") as u32) & 31) as i64)"
       OpIntBitShiftRight ->
-        if hasInt32 && (isNativeInt32Expr int32s a || isNativeInt32Expr int32s b)
+        if hasInt32 && (isNative32 a || isNative32 b)
         then "((" <> emitI32 aliveForA a <> ").wrapping_shr(((" <> emitI32 alive b <> ") as u32) & 31) as i64)"
         else "((" <> aStrInt unit <> " as i32).wrapping_shr(((" <> bStrInt unit <> ") as u32) & 31) as i64)"
       OpIntBitZeroFillShiftRight ->
-        if hasInt32 && (isNativeInt32Expr int32s a || isNativeInt32Expr int32s b)
+        if hasInt32 && (isNative32 a || isNative32 b)
         then "(((" <> emitI32 aliveForA a <> ") as u32).wrapping_shr(((" <> emitI32 alive b <> ") as u32) & 31) as i32 as i64)"
         else "((" <> aStrInt unit <> " as u32).wrapping_shr(((" <> bStrInt unit <> ") as u32) & 31) as i32 as i64)"
       OpIntOrd ordOp ->

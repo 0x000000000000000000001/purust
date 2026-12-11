@@ -21,7 +21,7 @@ import Data.Either (Either(..))
 import Purust.CodeGen.Types (UnboxedRetKind(..), FusedOptCall(..), LoopContext, ExprCtx)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, freeVariables, isEffectNode, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, hasLitRecordMentioning, inferTypeExpr, shadowReuseVars)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, countedUsizeExpr, evalEffectCode, extractFusedPeekBranchGuarded, loopInt32Vars, matchFusedOptCall, resolveCountedOffset, stripEffectWrappers, varUsesTagOrField)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, continuesLoop, countedUsizeExpr, evalEffectCode, extractFusedPeekBranchGuarded, matchFusedOptCall, resolveCountedOffset, stripEffectWrappers, varUsesTagOrField)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, maySetFastExnWith)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses, detectUnboxedLetKind)
 import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr)
@@ -307,7 +307,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                     let gAlive = Set.unions [ branchAlive, freeVariables sc.exitExpr, freeVariables sc.restArm, Set.singleton info.fieldVar ]
                         gRaw = emitExpr renames valueEnums currentMod allZeroArity (justArmReuse { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing }) (argLoopContext branchMbLoop) aritiesMap globalClassFields justBound gAlive false sc.gCond
                         gCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields justBound sc.gCond) gRaw
-                        i32s = loopInt32Vars branchMbLoop
+                        i32s = activeInt32Vars justArmReuse branchMbLoop
                         assignsCode = String.joinWith " " (map (\(Tuple pNm lit) -> case lit of
                           LitInt k -> pNm <> " = " <> show k <> (if Set.member pNm i32s then "_i32;" else ";")
                           LitBoolean b -> pNm <> " = " <> (if b then "true;" else "false;")

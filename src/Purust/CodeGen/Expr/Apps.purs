@@ -26,7 +26,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), ExprCtx, STArrElemKind(..), UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localVarName, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, hasTailSelfCall, inferTypeExpr, isClassDictType, isPureClosedExpr, matchBalancedSlabCall, unboxRet)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, directNowEffectCall, evalEffectCode, extractTailRecCallback, loopInt32Vars, ownedFieldsPattern, tailRecEffectCall)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, directNowEffectCall, evalEffectCode, extractTailRecCallback, ownedFieldsPattern, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall, inlineRefModifyCall, rewriteLazyDictApp, rewriteLazyForceApp)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
 import Purust.CodeGen.Loop.Analysis (ownedFieldSources, rewriteOwnedFields, tailRecPureCall, convertUnboxedRet)
@@ -43,7 +43,11 @@ import Purust.CodeGen.Expr.AppEmit (genApp)
 emitAppArm :: ExprCtx -> NeutralExpr -> NonEmptyArray.NonEmptyArray NeutralExpr -> String
 emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } fn args =
     let appTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
-        candidates = ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars ]) (Array.concatMap projectionChain (NonEmptyArray.toArray args))
+        candidates =
+          let rawCands = ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars ]) (Array.concatMap projectionChain (NonEmptyArray.toArray args))
+          in case reuseContext.activeArena of
+            Just ar -> Array.filter (\f -> f.nativeType /= "crate::" <> ar.adt.rustEnumName) rawCands
+            Nothing -> rawCands
         transfer fields = do
           rewritten <- rewriteOwnedFields valueEnums currentMod aritiesMap globalClassFields bound fields expr
           -- Calls move whole nodes when every non-Copy field is used. Unused
@@ -185,7 +189,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                 Just nm -> fromMaybe argTy (Map.lookup (sanitizeIdent nm) movedBound)
                                 Nothing -> argTy
                               isInt32Param = case paramNameMb of
-                                Just nm -> Set.member (sanitizeIdent nm) (loopInt32Vars mbLoop) && unwrapType paramTy == Int
+                                Just nm -> Set.member (sanitizeIdent nm) (activeInt32Vars reuseContext mbLoop) && unwrapType paramTy == Int
                                 Nothing -> false
                               linearMapMb = paramNameMb >>= \nm -> Map.lookup (sanitizeIdent nm) reuseContext.linearLoopMaps
                               stackListMb = paramNameMb >>= \nm -> Map.lookup (sanitizeIdent nm) reuseContext.stackListParams
@@ -502,7 +506,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         let argsFree = map freeVariables argsArr
                             capCodes = map (\c ->
                               if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
-                              else if Set.member c (loopInt32Vars mbLoop) then "(" <> c <> " as i64)"
+                              else if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                               else if Set.member c reuseContext.borrowedStrVars then c
                               else c <> ".clone()"
                             ) lInfo.captures
@@ -513,7 +517,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                         if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
                                         else if Set.member c stSpec.borrowedRefCaps then
                                           if Set.member c reuseContext.borrowedRefValVars then c else "&" <> c
-                                        else if Set.member c (loopInt32Vars mbLoop) then "(" <> c <> " as i64)"
+                                        else if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                                         else if Set.member c reuseContext.borrowedStrVars then c
                                         else c <> ".clone()"
                                       ) lInfo.captures
@@ -544,7 +548,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                else
                                  let capBinds = Array.mapWithIndex (\i c ->
                                        "let mut __ldf_c_" <> show i <> " = " <>
-                                       (if Set.member c (loopInt32Vars mbLoop) then "(" <> c <> " as i64)"
+                                       (if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                                         else if Set.member c reuseContext.borrowedStrVars then c <> ".to_owned()"
                                         else c <> ".clone()") <> ";") lInfo.captures
                                      argBinds = Array.mapWithIndex (\i a -> "let mut __ldf_a_" <> show i <> " = " <> a <> ";") argCodes
@@ -552,7 +556,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                        Array.mapWithIndex (\i _ -> "__ldf_c_" <> show i <> ".clone()") lInfo.captures
                                          <> Array.mapWithIndex (\i _ -> "__ldf_a_" <> show i <> ".clone()") argCodes
                                  in Just { code: "{\n    " <> String.joinWith "\n    " (capBinds <> argBinds) <>
-                                          "\n    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n        drop(_u);\n        " <>
+                                          "\n    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n        _u.drop_fast();\n        " <>
                                           lInfo.fnName <> "(" <> String.joinWith ", " thunkCallArgs <> ")\n    })))\n}", alreadyUnboxed: false }
                   emitDirectNow = if inEffectBlock then map (\nowFn ->
                     let argsFree = map freeVariables argsArr

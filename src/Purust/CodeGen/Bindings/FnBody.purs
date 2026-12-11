@@ -34,6 +34,7 @@ import Purust.CodeGen.ReuseContextOps (firstLazy, firstLazyOr)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, leadingAbsArity, sanitizeIdent, uncurriedFnSignature)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
+import Purust.Opt.ArenaRegion.Emit (tryEmitArenaRegion)
 
 type FnBodyInput =
   { emitExpr :: EmitExprFn
@@ -71,7 +72,7 @@ emitFunctionBody inp = case inp.mbDirectEffName, inp.nativeOverride, inp.extract
     let wrapCallArgs = Array.mapWithIndex (\i _ -> "__eff_a_" <> show i <> ".clone()") inp.argTypes
         wrapperExpr =
           "purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
-          "    drop(_u);\n    " <> effName <> "(" <> String.joinWith ", " wrapCallArgs <> ")\n})))"
+          "    _u.drop_fast();\n    " <> effName <> "(" <> String.joinWith ", " wrapCallArgs <> ")\n})))"
     in Tuple wrapperExpr true
   Nothing, Just nativeMapBody, _ -> Tuple nativeMapBody false
   Nothing, Nothing, Just (Tuple _ body) -> emitExtractedFnBody inp body
@@ -136,7 +137,7 @@ emitCurriedEffWorker { emitExpr, renames, valueEnums, modNameStr, allZeroArity, 
     ) workerParams workerTypes
     innermostEff =
       "purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
-      "    drop(_u);\n    __purust_eff_worker(" <> callArgs <> ")\n})))"
+      "    _u.drop_fast();\n    __purust_eff_worker(" <> callArgs <> ")\n})))"
     wrapClosures idx outerVars = case Array.index ew.extraParams idx of
       Nothing -> innermostEff
       Just ep ->
@@ -239,7 +240,13 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
       Just sr -> sr.initCode
       Nothing -> ""
     renderTopBodyWith curReuse lCtx =
-      let raw = emitExpr renames valueEnums modNameStr allZeroArity curReuse lCtx effArities globalClassFields effBound Set.empty false effTopBody
+      let raw =
+            if not isSelfRecursive && isNothing mbUnboxedRet && isNothing lCtx then
+              case tryEmitArenaRegion emitExpr renames valueEnums modNameStr allZeroArity curReuse Nothing effArities globalClassFields effBound Set.empty effTopBody of
+                Just arenaCode -> arenaCode
+                Nothing -> emitExpr renames valueEnums modNameStr allZeroArity curReuse lCtx effArities globalClassFields effBound Set.empty false effTopBody
+            else
+              emitExpr renames valueEnums modNameStr allZeroArity curReuse lCtx effArities globalClassFields effBound Set.empty false effTopBody
           bTy = inferTypeExpr modNameStr effArities globalClassFields effBound effTopBody
       in if continuesLoop modNameStr lCtx effTopBody || isJust mbUnboxedRet then raw
          else boxUnbox renames valueEnums globalClassFields modNameStr retType bTy raw

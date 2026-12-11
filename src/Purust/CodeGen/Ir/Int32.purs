@@ -4,7 +4,9 @@ module Purust.CodeGen.Ir.Int32
   , literalPositiveInt32
   , maxExactMulSmallBound
   , exprSmallIntBound
+  , exprSmallIntBoundWith
   , isExactInt32Mul
+  , isExactInt32MulWith
   , isLargeIntMulLiteral
   , hasDirectUncurriedVarCall
   , extractUncurriedAbs
@@ -14,6 +16,7 @@ module Purust.CodeGen.Ir.Int32
   , unsafeInt32Vars
   , bodyTooLargeOrNestedForInt32
   , isNativeInt32Expr
+  , isNativeInt32ExprWith
   ) where
 
 import Prelude
@@ -23,7 +26,7 @@ import Data.Maybe (Maybe(..), isJust)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (Ident(..), Literal(..), Prop(..))
+import PureScript.Backend.Optimizer.CoreFn (Ident(..), Literal(..), Prop(..), ProperName(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(..), Level, Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
@@ -54,10 +57,20 @@ maxExactMulSmallBound :: Int
 maxExactMulSmallBound = 2097152
 
 exprSmallIntBound :: NeutralExpr -> Maybe Int
-exprSmallIntBound expr = case stripCodegenWrappers expr of
+exprSmallIntBound = exprSmallIntBoundWith Set.empty Set.empty
+
+exprSmallIntBoundWith :: Set.Set String -> Set.Set String -> NeutralExpr -> Maybe Int
+exprSmallIntBoundWith smallVars smallMaybeVars expr = case stripCodegenWrappers expr of
+  NeutralExpr (Fail _) -> Just 0
+  NeutralExpr (Local _ _)
+    | Just nm <- localVarName expr
+    , Set.member nm smallVars -> Just maxExactMulSmallBound
+  NeutralExpr (Accessor base (GetCtorField _ _ (ProperName "Maybe") (Ident "Just") _ 0))
+    | Just nm <- localVarName base
+    , Set.member nm smallMaybeVars -> Just maxExactMulSmallBound
   NeutralExpr (Lit (LitInt k))
     | k >= -2097152 && k <= 2097152 -> Just (if k < 0 then negate k else k)
-  NeutralExpr (PrimOp (Op1 OpIntNegate a)) -> exprSmallIntBound a
+  NeutralExpr (PrimOp (Op1 OpIntNegate a)) -> exprSmallIntBoundWith smallVars smallMaybeVars a
   NeutralExpr (PrimOp (Op2 OpIntBitAnd a b)) ->
     let nonNegMask e = case stripCodegenWrappers e of
           NeutralExpr (Lit (LitInt k)) | k >= 0 && k <= maxExactMulSmallBound -> Just k
@@ -69,20 +82,24 @@ exprSmallIntBound expr = case stripCodegenWrappers expr of
     NeutralExpr (Lit (LitInt k)) | k >= 1 && k <= maxExactMulSmallBound -> Just (k - 1)
     _ -> Nothing
   NeutralExpr (PrimOp (Op2 (OpIntNum OpAdd) a b)) -> do
-    ba <- exprSmallIntBound a
-    bb <- exprSmallIntBound b
+    ba <- exprSmallIntBoundWith smallVars smallMaybeVars a
+    bb <- exprSmallIntBoundWith smallVars smallMaybeVars b
     if ba + bb <= maxExactMulSmallBound then Just (ba + bb) else Nothing
   NeutralExpr (PrimOp (Op2 (OpIntNum OpSubtract) a b)) -> do
-    ba <- exprSmallIntBound a
-    bb <- exprSmallIntBound b
+    ba <- exprSmallIntBoundWith smallVars smallMaybeVars a
+    bb <- exprSmallIntBoundWith smallVars smallMaybeVars b
     if ba + bb <= maxExactMulSmallBound then Just (ba + bb) else Nothing
   NeutralExpr (Branch branches def) -> do
-    bd <- exprSmallIntBound def
-    Array.foldM (\acc (Pair _ b) -> map (\bb -> if bb > acc then bb else acc) (exprSmallIntBound b)) bd (NonEmptyArray.toArray branches)
+    bd <- exprSmallIntBoundWith smallVars smallMaybeVars def
+    Array.foldM (\acc (Pair _ b) -> map (\bb -> if bb > acc then bb else acc) (exprSmallIntBoundWith smallVars smallMaybeVars b)) bd (NonEmptyArray.toArray branches)
   _ -> Nothing
 
 isExactInt32Mul :: NeutralExpr -> NeutralExpr -> Boolean
 isExactInt32Mul a b = isJust (exprSmallIntBound a) || isJust (exprSmallIntBound b)
+
+isExactInt32MulWith :: Set.Set String -> Set.Set String -> NeutralExpr -> NeutralExpr -> Boolean
+isExactInt32MulWith sv smv a b =
+  isJust (exprSmallIntBoundWith sv smv a) || isJust (exprSmallIntBoundWith sv smv b)
 
 isLargeIntMulLiteral :: NeutralExpr -> Boolean
 isLargeIntMulLiteral e = case stripCodegenWrappers e of
@@ -189,7 +206,11 @@ bodyTooLargeOrNestedForInt32 root = go 120 root < 0
         _ -> Array.foldl (\b child -> if b < 0 then -1 else go b child) (budget - 1) (exprChildren e)
 
 isNativeInt32Expr :: Set.Set String -> NeutralExpr -> Boolean
-isNativeInt32Expr int32s e = case stripCodegenWrappers e of
+isNativeInt32Expr = isNativeInt32ExprWith Set.empty Set.empty
+
+isNativeInt32ExprWith :: Set.Set String -> Set.Set String -> Set.Set String -> NeutralExpr -> Boolean
+isNativeInt32ExprWith sv smv int32s e = case stripCodegenWrappers e of
+  NeutralExpr (Fail _) -> true
   NeutralExpr (Local mbId lvl) ->
     let name = case mbId of
           Just (Ident n) -> sanitizeIdent n
@@ -200,7 +221,7 @@ isNativeInt32Expr int32s e = case stripCodegenWrappers e of
   NeutralExpr (PrimOp (Op1 OpIntBitNot _)) -> true
   NeutralExpr (PrimOp (Op2 (OpIntNum OpAdd) _ _)) -> true
   NeutralExpr (PrimOp (Op2 (OpIntNum OpSubtract) _ _)) -> true
-  NeutralExpr (PrimOp (Op2 (OpIntNum OpMultiply) a b)) | isExactInt32Mul a b -> true
+  NeutralExpr (PrimOp (Op2 (OpIntNum OpMultiply) a b)) | isExactInt32MulWith sv smv a b -> true
   NeutralExpr (PrimOp (Op2 (OpIntNum OpMod) _ b)) | isJust (literalPositiveInt32 b) -> true
   NeutralExpr (PrimOp (Op2 OpIntBitAnd _ _)) -> true
   NeutralExpr (PrimOp (Op2 OpIntBitOr _ _)) -> true
@@ -209,7 +230,7 @@ isNativeInt32Expr int32s e = case stripCodegenWrappers e of
   NeutralExpr (PrimOp (Op2 OpIntBitShiftRight _ _)) -> true
   NeutralExpr (PrimOp (Op2 OpIntBitZeroFillShiftRight _ _)) -> true
   NeutralExpr (Branch branches def) ->
-    Array.all (\(Pair _ b) -> isNativeInt32Expr int32s b) (NonEmptyArray.toArray branches) && isNativeInt32Expr int32s def
+    Array.all (\(Pair _ b) -> isNativeInt32ExprWith sv smv int32s b) (NonEmptyArray.toArray branches) && isNativeInt32ExprWith sv smv int32s def
   _ -> false
 
 -- The borrowed slice backing a loop's captured array, when an index read

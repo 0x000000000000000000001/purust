@@ -119,11 +119,18 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn str_cu_length(&self) -> i64 {\n" <>
-  "        match self {\n" <>
-  "            Value::SharedString(v) => v.cu_len(),\n" <>
-  "            Value::String(v) => str_cu_length(v.as_str()),\n" <>
-  "            _ => self.str_cu_length_slow(),\n" <>
-  "        }\n" <>
+  "        if let Value::SharedString(v) = self { return v.cu_len(); }\n" <>
+  "        self.str_cu_length_slow()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_str_cu_length(self) -> i64 {\n" <>
+  "        if let Value::SharedString(v) = self { return v.cu_len(); }\n" <>
+  "        self.into_str_cu_length_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn into_str_cu_length_slow(self) -> i64 {\n" <>
+  "        self.str_cu_length_slow()\n" <>
   "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
@@ -330,6 +337,19 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::IntArray(v) => v.get(idx).map(|&n| Value::Int(n)),\n" <>
   "            Value::NumberArray(v) => v.get(idx).map(|&n| Value::Number(n)),\n" <>
   "            Value::NativeArray(v) => if idx < v.len() { Some(native_array_item(v, idx)) } else { None },\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn array_get_cow(&self, index: i64) -> Option<std::borrow::Cow<'_, UnknownType>> {\n" <>
+  "        if index < 0 { return None; }\n" <>
+  "        let idx = index as usize;\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => v.get(idx).map(std::borrow::Cow::Borrowed),\n" <>
+  "            Value::Int32Array(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Int(n as i64))),\n" <>
+  "            Value::IntArray(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Int(n))),\n" <>
+  "            Value::NumberArray(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Number(n))),\n" <>
+  "            Value::NativeArray(v) => if idx < v.len() { Some(std::borrow::Cow::Owned(native_array_item(v, idx))) } else { None },\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>

@@ -59,6 +59,9 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Opt.AdtMonomorph`<br>`src/Purust/Opt/AdtMonomorph.purs` | Rewrite | Public entrypoint for module-closed polymorphic ADT monomorphization on CoreFn. |
 | `Purust.Opt.AdtMonomorph.Collect`<br>`src/Purust/Opt/AdtMonomorph/Collect.purs` | Rewrite | Whole-program polymorphic ADT inventory, external-reference escape collection, and CoreFn type helpers. |
 | `Purust.Opt.AdtMonomorph.Rewrite`<br>`src/Purust/Opt/AdtMonomorph/Rewrite.purs` | Rewrite | Per-module escape analysis, monomorphic ADT declaration synthesis, and CoreFn rewriting. |
+| `Purust.Opt.ArenaRegion.Analysis`<br>`src/Purust/Opt/ArenaRegion/Analysis.purs` | Rewrite | Scoped bump-arena region specialization analysis for closed self-recursive ADTs, companions, and non-escaping regions. |
+| `Purust.Opt.ArenaRegion.Emit`<br>`src/Purust/Opt/ArenaRegion/Emit.purs` | Emit | Rust code emission for scoped bump-arena ADT enums, `__arena` / `__arena_rc_in` companions, calls, and regions. |
+| `Purust.Opt.ArenaRegion.Safety`<br>`src/Purust/Opt/ArenaRegion/Safety.purs` | Rewrite | Escape, expectation, allocation, and `rc_in` tail-call safety predicates for scoped bump-arena specialization. |
 | `Purust.Opt.BalancedLoop`<br>`src/Purust/Opt/BalancedLoop.purs` | Rewrite | Entrypoint orchestrating balanced 2-child tree slab specialization for builders and closed read-only consumers. |
 | `Purust.Opt.BalancedLoop.Types`<br>`src/Purust/Opt/BalancedLoop/Types.purs` | Rewrite | Shared specification and environment types for balanced binary-tree slab specialization. |
 | `Purust.Opt.BalancedLoop.Analysis`<br>`src/Purust/Opt/BalancedLoop/Analysis.purs` | Rewrite | Recognizes balanced 2-child tree layouts, rebalancers, inserters, builders, and read-only consumers. |
@@ -99,6 +102,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Analysis.ShareNullaries`<br>`src/Purust/Analysis/ShareNullaries.purs` | Rewrite | Shares and reuses nullary ADT constructor allocations within a binding. |
 | `Purust.Opt.STArrayOpt`<br>`src/Purust/Opt/STArrayOpt.purs` | Rewrite | General `STArray` optimization analysis (borrowed read-only `peek`, `peek`/`poke` swap fusion, unboxed `Maybe` effect returns). |
 | `Purust.Opt.StateIdentityOps`<br>`src/Purust/Opt/StateIdentityOps.purs` | Emit | Specializes `Control.Monad.State.Trans` dictionaries instantiated on `Data.Identity` to avoid nested `Identity`/`ap` closures. |
+| `Purust.Opt.StringInto`<br>`src/Purust/Opt/StringInto.purs` | Emit | Destination-passing string companions (`__into(&mut String)`) for zero-intermediate-allocation builders and right-append loops. |
 | `Purust.Opt.TailStepOpt`<br>`src/Purust/Opt/TailStepOpt.purs` | Rewrite | Bounded case-of-known-constructor tail-step reduction and unboxed scalar-constructor fast-entry specialization for tail-recursive interpreter loops. |
 | `Purust.Opt.TailStepOpt.Subst`<br>`src/Purust/Opt/TailStepOpt/Subst.purs` | Rewrite | Capture-avoiding beta-reduction, known-constructor simplification, and syntax traversal helpers for tail-step specialization. |
 | `Purust.Opt.ThunkFusion`<br>`src/Purust/Opt/ThunkFusion.purs` | Rewrite | Eliminates redundant intermediate thunk allocations in producer pipelines. |
@@ -253,6 +257,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | Module | Phase | Responsibility |
 | --- | --- | --- |
 | `Purust.CodeGen.Prelude`<br>`src/Purust/CodeGen/Prelude.purs` | Runtime | Top-level `purust_core` crate assembler combining `Prelude.*` runtime template sections. |
+| `Purust.CodeGen.Prelude.Arena`<br>`src/Purust/CodeGen/Prelude/Arena.purs` | Runtime | Emits the chunked scoped `TypedArena<T>` bump allocator into `purust_core`. |
 | `Purust.CodeGen.Prelude.Records`<br>`src/Purust/CodeGen/Prelude/Records.purs` | Runtime | Generates typed `Record_*` structs, `Func1`..`Func10` closures, and `RecordA` dynamic-record helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ValueImpl`<br>`src/Purust/CodeGen/Prelude/ValueImpl.purs` | Runtime | Generates the core `Value` enum, unwrapper methods, `Debug`/`PartialEq`/`Display`, and `Thunk` helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ArrayShow`<br>`src/Purust/CodeGen/Prelude/ArrayShow.purs` | Runtime | Generates typed `Int32Array`/`NumberArray` runtime helpers and `Show` formatting kernels in `purust_core`. |

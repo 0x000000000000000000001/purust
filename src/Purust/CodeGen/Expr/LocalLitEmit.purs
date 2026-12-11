@@ -21,7 +21,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level)
 import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, lookupRecordFieldKind)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, loopInt32Vars)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, copyScalarType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, boxedTyForUnboxed, inferTypeExpr, shadowReuseVars, unboxRet, viewSliceOf)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, rewriteDeadRecordBaseAccesses)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, convertUnboxedRet, onlyBorrowedRefPropUses)
@@ -39,12 +39,31 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
     toCloneInside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable freeVars)
     insideClonesCode = "// FREEVARS: " <> String.joinWith ", " (Array.fromFoldable freeVars) <> "\n" <> String.joinWith "" (map (\v ->
       let sv = sanitizeIdent v
-          cloneExpr = case Map.lookup sv bound >>= closedRecordStruct renames reuseContext.knownRecordShapes of
-            Just rec | rec.structName /= "Record_a"
-              && not (Map.member sv reuseContext.unboxedVars)
-              && codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup sv bound)) == "crate::UnknownType" ->
+          boundTy = fromMaybe Any (Map.lookup sv bound)
+          isUnknownVal = case Map.lookup sv reuseContext.deferredDirectEffVars of
+            Just info -> info.arity == 1 && Map.member sv reuseContext.knownValPayloadTys
+            Nothing -> not (Map.member sv reuseContext.unboxedVars)
+              && codegenExprTypeWithValueEnums valueEnums currentMod false boundTy == "crate::UnknownType"
+          payloadTy = case Map.lookup sv reuseContext.knownValPayloadTys of
+            Just pTy -> Just pTy
+            Nothing -> case unwrapType boundTy of
+              Any -> Nothing
+              TypeVar _ -> Nothing
+              _ -> Just boundTy
+          cloneExpr =
+            if not isUnknownVal then sv <> ".clone()"
+            else case payloadTy >>= closedRecordStruct renames reuseContext.knownRecordShapes of
+              Just rec | rec.structName /= "Record_a" ->
                 "match &" <> sv <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => purust_core::Value::" <> rec.structName <> "(__rr.clone()), __rb => __rb.clone() }"
-            _ -> sv <> ".clone()"
+              _ -> case map unwrapType payloadTy of
+                Just Int -> "match &" <> sv <> " { purust_core::Value::Int(__n) => purust_core::Value::Int(*__n), __rb => __rb.clone() }"
+                Just Number -> "match &" <> sv <> " { purust_core::Value::Number(__n) => purust_core::Value::Number(*__n), __rb => __rb.clone() }"
+                Just Boolean -> "match &" <> sv <> " { purust_core::Value::Bool(__b) => purust_core::Value::Bool(*__b), __rb => __rb.clone() }"
+                Just Char -> "match &" <> sv <> " { purust_core::Value::Char(__c) => purust_core::Value::Char(*__c), __rb => __rb.clone() }"
+                Just String -> "match &" <> sv <> " { purust_core::Value::SharedString(ref __s) => purust_core::Value::SharedString(std::rc::Rc::clone(__s)), __rb => __rb.clone() }"
+                Just (Array Int) -> "match &" <> sv <> " { purust_core::Value::Int32Array(ref __a) => purust_core::Value::Int32Array(std::rc::Rc::clone(__a)), purust_core::Value::IntArray(ref __a) => purust_core::Value::IntArray(std::rc::Rc::clone(__a)), __rb => __rb.clone() }"
+                Just (Array Number) -> "match &" <> sv <> " { purust_core::Value::NumberArray(ref __a) => purust_core::Value::NumberArray(std::rc::Rc::clone(__a)), __rb => __rb.clone() }"
+                _ -> sv <> ".clone()"
       in "    let mut " <> sv <> " = " <> cloneExpr <> ";\n") toCloneInside)
     bodyAlive = Set.difference freeVars (Set.fromFoldable toCloneInside)
     bodyReuse = reuseContext
@@ -56,23 +75,28 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , sliceOnlyIntVars = Set.empty
       , adtArraySliceVars = Map.empty
       , countedLoopBounds = Nothing
+      , localInt32Vars = Set.empty
+      , smallMulIntVars = Set.empty
+      , smallMulMaybeIntVars = Set.empty
       , provenIntCtorVars = Map.empty
       , altFailJoin = Nothing
       , directRecPtrVars = Map.empty
+      , activeArena = Nothing
+      , localArenaRecLoops = Map.empty
       }
     bodyCode = emitExpr renames valueEnums currentMod allZeroArity bodyReuse Nothing aritiesMap globalClassFields bound bodyAlive true expr
   in
     if Array.length toCloneInside == 0 then
       "{\n    " <> outsideClonesCode <> "purust_core::Value::Func1(purust_core::Func1::Static(|mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
-      "        " <> bodyCode <> "\n" <>
+      "        _u.drop_fast();\n        " <> bodyCode <> "\n" <>
       "    } as fn(crate::UnknownType) -> crate::UnknownType))\n}"
     else if Array.length toCloneOutside > 0 then
       "{\n    " <> outsideClonesCode <> "purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
-      insideClonesCode <> "        " <> bodyCode <> "\n" <>
+      "    _u.drop_fast();\n" <> insideClonesCode <> "        " <> bodyCode <> "\n" <>
       "    })))\n}"
     else
       "{\n    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
-      insideClonesCode <> "        " <> bodyCode <> "\n" <>
+      "    _u.drop_fast();\n" <> insideClonesCode <> "        " <> bodyCode <> "\n" <>
       "    })))\n}"
 
 emitAccessorIndexArm :: ExprCtx -> NeutralExpr -> Int -> String
@@ -117,7 +141,7 @@ emitLocalArm :: ExprCtx -> Maybe Ident -> Level -> String
 emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } mbId lvl =
   let
     name = localIdentOf mbId lvl
-    vExprFor f = if Set.member f.varName (loopInt32Vars mbLoop) && unwrapType f.ty == Int then "(" <> f.varName <> " as i64)" else f.varName
+    vExprFor f = if Set.member f.varName (activeInt32Vars reuseContext mbLoop) && unwrapType f.ty == Int then "(" <> f.varName <> " as i64)" else f.varName
     scalarTyOf ty = case unwrapType ty of
       Number -> Number
       Boolean -> Boolean
@@ -150,7 +174,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
                 Nothing -> slowSetters "__tsr_out"
           in "{ let mut __tsr_out = " <> baseExpr <> "; if " <> sr.dirtyVar <> " { " <> updBlock <> " } __tsr_out }"
       Nothing ->
-        if Set.member name (loopInt32Vars mbLoop) then "(" <> name <> " as i64)"
+        if Set.member name (activeInt32Vars reuseContext mbLoop) then "(" <> name <> " as i64)"
         else if Set.member name reuseContext.borrowedStrVars then name <> ".to_owned()"
         else if Set.member name reuseContext.stackStrVars then
           if Set.member name alive || Set.member name reuseContext.stackStrAccParams then name <> ".to_owned_string()" else name <> ".into_string()"
@@ -162,28 +186,31 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
               "{ " <> ip.vecVar <> ".truncate(" <> ip.writeVar <> "); *std::rc::Rc::get_mut(&mut " <> ip.rcVar <> ").unwrap() = " <> ip.vecVar <> "; purust_core::Value::Array(" <> ip.rcVar <> ") }"
             _ -> "crate::mk_array(" <> vecVar <> ")"
           Nothing, Nothing, Just lm | lm.kind == LinearStringMap -> lm.varName <> ".into_map()"
-          _, _, _ ->
-            if Set.member name reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> name <> ")"
-            else if Set.member name reuseContext.borrowedRefValVars then "(*" <> name <> ").clone()"
-            else case Map.lookup name reuseContext.deferredDirectEffVars of
-              Just d | inEffectBlock ->
-                let argPass =
-                      if d.arity == 0 then ""
-                      else if d.arity == 1 then (if Set.member name alive then name <> ".clone()" else name)
-                      else String.joinWith ", " (Array.mapWithIndex (\i _ -> name <> "." <> show i <> (if Set.member name alive then ".clone()" else "")) (Array.replicate d.arity unit))
-                in d.effName <> "(" <> argPass <> ")"
-              _ -> case Map.lookup name reuseContext.hoParamVars of
-                Just sig ->
-                  let rawHo = if Set.member name alive then name <> ".clone()" else name
-                      isI32Ho = Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
-                  in if isI32Ho then
-                    let ar = Array.length sig.argTys
-                        pNames = Array.mapWithIndex (\i _ -> "__ho_w_" <> show i) sig.argTys
-                        pDecls = String.joinWith ", " (map (\p -> "mut " <> p <> ": i64") pNames)
-                        pCalls = String.joinWith ", " (map (\p -> "(" <> p <> ") as i32") pNames)
-                    in "purust_core::Func" <> show ar <> "::Shared(std::rc::Rc::new({ let __ho_wf = " <> rawHo <> "; move |" <> pDecls <> "| -> i64 { ((__ho_wf)(" <> pCalls <> ")) as i64 } }))"
-                  else "purust_core::Func" <> show (Array.length sig.argTys) <> "::Shared(std::rc::Rc::new(" <> rawHo <> "))"
-                Nothing -> if Set.member name alive then name <> ".clone()" else name
+          _, _, _ -> case reuseContext.activeArena of
+            Just ar | Set.member name ar.localArenaVars -> name
+            Just ar | Set.member name ar.rcInParams -> name <> ".__purust_to_arena(" <> ar.arenaVar <> ")"
+            _ ->
+              if Set.member name reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> name <> ")"
+              else if Set.member name reuseContext.borrowedRefValVars then "(*" <> name <> ").clone()"
+              else case Map.lookup name reuseContext.deferredDirectEffVars of
+                Just d | inEffectBlock ->
+                  let argPass =
+                        if d.arity == 0 then ""
+                        else if d.arity == 1 then (if Set.member name alive then name <> ".clone()" else name)
+                        else String.joinWith ", " (Array.mapWithIndex (\i _ -> name <> "." <> show i <> (if Set.member name alive then ".clone()" else "")) (Array.replicate d.arity unit))
+                  in d.effName <> "(" <> argPass <> ")"
+                _ -> case Map.lookup name reuseContext.hoParamVars of
+                  Just sig ->
+                    let rawHo = if Set.member name alive then name <> ".clone()" else name
+                        isI32Ho = Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
+                    in if isI32Ho then
+                      let ar = Array.length sig.argTys
+                          pNames = Array.mapWithIndex (\i _ -> "__ho_w_" <> show i) sig.argTys
+                          pDecls = String.joinWith ", " (map (\p -> "mut " <> p <> ": i64") pNames)
+                          pCalls = String.joinWith ", " (map (\p -> "(" <> p <> ") as i32") pNames)
+                      in "purust_core::Func" <> show ar <> "::Shared(std::rc::Rc::new({ let __ho_wf = " <> rawHo <> "; move |" <> pDecls <> "| -> i64 { ((__ho_wf)(" <> pCalls <> ")) as i64 } }))"
+                    else "purust_core::Func" <> show (Array.length sig.argTys) <> "::Shared(std::rc::Rc::new(" <> rawHo <> "))"
+                  Nothing -> if Set.member name alive then name <> ".clone()" else name
   in case Map.lookup name reuseContext.unboxedRecStateVars, reuseContext.targetUnboxedRet of
     Just rs, Just (UnboxedRecord fs) | Array.length fs == Array.length rs.fields && Array.all (\(Tuple (Tuple k _) f) -> k == f.prop) (Array.zip fs rs.fields) ->
       "(" <> String.joinWith ", " (map (\f -> if Set.member name alive && not (copyScalarType valueEnums currentMod f.ty) then f.varName <> ".clone()" else f.varName) rs.fields) <> ")"

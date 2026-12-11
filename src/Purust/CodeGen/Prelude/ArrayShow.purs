@@ -304,6 +304,78 @@ arrayAndShowRuntimeSource =
   "        out.push(if exp >= 0 { '+' } else { '-' });\n" <>
   "        purust_show_int_into(out, exp.unsigned_abs() as i64);\n" <>
   "    }\n" <>
+  "}\n\n" <>
+  "#[inline]\n" <>
+  "pub fn sort_with_int_keys(arr: &[Value], keys: &[i64], desc: bool) -> Value {\n" <>
+  "    let n = arr.len();\n" <>
+  "    if n <= 1 {\n" <>
+  "        return Value::Array(std::rc::Rc::new(arr.to_vec()));\n" <>
+  "    }\n" <>
+  "    let mut min_k = keys[0];\n" <>
+  "    let mut max_k = keys[0];\n" <>
+  "    let mut sorted = true;\n" <>
+  "    for i in 1..n {\n" <>
+  "        let k = keys[i];\n" <>
+  "        if k < min_k { min_k = k; }\n" <>
+  "        if k > max_k { max_k = k; }\n" <>
+  "        if if desc { keys[i - 1] < k } else { keys[i - 1] > k } {\n" <>
+  "            sorted = false;\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    if sorted {\n" <>
+  "        return Value::Array(std::rc::Rc::new(arr.to_vec()));\n" <>
+  "    }\n" <>
+  "    let span_u = (max_k as i128 - min_k as i128) as u128;\n" <>
+  "    if n >= 32 && n <= (u32::MAX as usize) && span_u <= 4096 && span_u <= (n as u128) * 4 {\n" <>
+  "        let buckets = (span_u as usize) + 1;\n" <>
+  "        let mut counts = vec![0u32; buckets];\n" <>
+  "        if desc {\n" <>
+  "            for &k in keys { counts[(max_k - k) as usize] += 1; }\n" <>
+  "        } else {\n" <>
+  "            for &k in keys { counts[(k - min_k) as usize] += 1; }\n" <>
+  "        }\n" <>
+  "        let mut acc = 0u32;\n" <>
+  "        for c in counts.iter_mut() {\n" <>
+  "            let v = *c;\n" <>
+  "            *c = acc;\n" <>
+  "            acc += v;\n" <>
+  "        }\n" <>
+  "        let mut order = vec![0u32; n];\n" <>
+  "        if desc {\n" <>
+  "            for (i, &k) in keys.iter().enumerate() {\n" <>
+  "                let b = (max_k - k) as usize;\n" <>
+  "                let pos = counts[b] as usize;\n" <>
+  "                counts[b] = (pos + 1) as u32;\n" <>
+  "                order[pos] = i as u32;\n" <>
+  "            }\n" <>
+  "        } else {\n" <>
+  "            for (i, &k) in keys.iter().enumerate() {\n" <>
+  "                let b = (k - min_k) as usize;\n" <>
+  "                let pos = counts[b] as usize;\n" <>
+  "                counts[b] = (pos + 1) as u32;\n" <>
+  "                order[pos] = i as u32;\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        let mut out = Vec::with_capacity(n);\n" <>
+  "        for idx in order {\n" <>
+  "            out.push(arr[idx as usize].clone());\n" <>
+  "        }\n" <>
+  "        return Value::Array(std::rc::Rc::new(out));\n" <>
+  "    }\n" <>
+  "    let mut pairs: Vec<(i64, usize)> = Vec::with_capacity(n);\n" <>
+  "    for (i, &k) in keys.iter().enumerate() {\n" <>
+  "        pairs.push((k, i));\n" <>
+  "    }\n" <>
+  "    if desc {\n" <>
+  "        pairs.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));\n" <>
+  "    } else {\n" <>
+  "        pairs.sort_unstable();\n" <>
+  "    }\n" <>
+  "    let mut out = Vec::with_capacity(n);\n" <>
+  "    for (_, i) in pairs {\n" <>
+  "        out.push(arr[i].clone());\n" <>
+  "    }\n" <>
+  "    Value::Array(std::rc::Rc::new(out))\n" <>
   "}\n\n"
 
 thunkAndRecordASource :: String

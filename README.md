@@ -117,42 +117,42 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 ### Runtime
 
-**19.7× faster than `purs` JS. Faster than hand-written C (`-O3`) and imperative Rust FFI.**
+**Faster** than `purs` JS, hand-written C (`-O3`), and imperative Rust FFI.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-light.svg">
-  <img alt="Runtime comparison: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg?v=eeb17333">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-light.svg?v=daac2ec1">
+  <img alt="Runtime comparison: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-light.svg?v=daac2ec1">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-c-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-c-light.svg">
-  <img alt="Runtime comparison ratio vs C (-O3): purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-c-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-c-dark.svg?v=12a00285">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-c-light.svg?v=e4df88dd">
+  <img alt="Runtime comparison ratio vs C (-O3): purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-c-light.svg?v=e4df88dd">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-js-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-js-light.svg">
-  <img alt="Runtime comparison ratio vs purs JS: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-js-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-js-dark.svg?v=7f01a6c2">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-js-light.svg?v=6b31e75d">
+  <img alt="Runtime comparison ratio vs purs JS: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-js-light.svg?v=6b31e75d">
 </picture>
 
 <sub>Source table: [N benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust)<br>Related tables: [Full-suite comparison](https://github.com/0x000000000000000000001/altbak.pub#c-reference) · [Extended (I/O, mutability, async)](https://github.com/0x000000000000000000001/altbak.pub#extended-results)</sub>
 
 ### Compilation
 
-**2.5× faster cold builds on the native Rust binary vs the JS host.**
+**Faster** cold builds on the native Rust binary than on the JS host.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-compile-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-compile-light.svg">
-  <img alt="Cold backend compilation: purust Rust native vs JS host (lower is better)" src="docs/assets/bench-compile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-compile-dark.svg?v=4a5d9a82">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-compile-light.svg?v=14ed5c91">
+  <img alt="Cold backend compilation: purust Rust native vs JS host (lower is better)" src="docs/assets/bench-compile-light.svg?v=14ed5c91">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-compile-ratio-js-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-compile-ratio-js-light.svg">
-  <img alt="Cold backend compilation ratio vs JS host: purust Rust native vs JS host (lower is better)" src="docs/assets/bench-compile-ratio-js-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-compile-ratio-js-dark.svg?v=419c8374">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-compile-ratio-js-light.svg?v=1f77f35d">
+  <img alt="Cold backend compilation ratio vs JS host: purust Rust native vs JS host (lower is better)" src="docs/assets/bench-compile-ratio-js-light.svg?v=1f77f35d">
 </picture>
 
 <sub>Source table: [N projects cold (vs JS host)](https://github.com/0x000000000000000000001/altbak.pub#-to-rust)</sub>
@@ -161,7 +161,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 PureScript's type system pairs naturally with Rust's ownership model and Cargo ecosystem, letting you write purely functional code that compiles to zero-GC native binaries without paying a runtime tax. `purust` brings PureScript to native Rust without giving up iteration speed:
 
-- **Faster than C (`-O3`)**: `19.7×` faster than `purs` JS, and faster than hand-written C (`-O3`) and imperative Rust FFI.
+- **Faster than C (`-O3`)**: faster than `purs` JS, hand-written C (`-O3`), and imperative Rust FFI across the full benchmark suite.
 - **Zero-GC standalone binaries**: deterministic reference counting with in-place ADT reuse and unboxed data layouts, producing self-contained native executables with zero runtime dependencies.
 - **True multicore parallelism behind `Aff`**: synchronous code runs on zero-atomic `Rc`; whenever `Aff` or async FFI is reachable, `purust` automatically switches to multi-threaded `Arc` + Tokio with native `Drop`/`abort` cancellation ([`Parallelism` benchmark](https://github.com/0x000000000000000000001/altbak.pub#extended-results)).
 - **Ergonomic, idiomatic Rust and Cargo FFI**: bind ordinary Rust functions, `async fn`, generics, `Result`, `Option`, and tuples directly with zero `purust_core` imports, and pull in external crates via a `.rs.cargo.json` sidecar.

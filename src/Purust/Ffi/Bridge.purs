@@ -194,9 +194,9 @@ emitForeignBridge cfg parsed srcMentionsFastExn pubFnMap pubConstMap (Tuple (Ide
               callArgs = Array.mapWithIndex (\i _ -> "a" <> show i <> ".clone()") argTypes
               thunkBody =
                 if Array.null argTypes then
-                  "    purust_core::Value::Func1(purust_core::Func1::Static(|_| " <> effName <> "()))"
+                  "    purust_core::Value::Func1(purust_core::Func1::Static(|_u| { _u.drop_fast(); " <> effName <> "() }))"
                 else
-                  "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |_| " <> effName <> "(" <> String.joinWith ", " callArgs <> "))))"
+                  "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |_u| { _u.drop_fast(); " <> effName <> "(" <> String.joinWith ", " callArgs <> ") })))"
               isResultRet = case resolveAlias parsed resolvedFn.retTy of
                 RResult _ _ -> true
                 _ -> false

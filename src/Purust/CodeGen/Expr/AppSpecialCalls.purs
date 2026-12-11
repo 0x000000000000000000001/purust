@@ -23,7 +23,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, emitBorrowedStrArg)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, loopInt32Vars)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr, unsafeInt32Vars)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
@@ -137,7 +137,7 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
         n = lookupArity fullName
         blockedHoVars = Set.unions
           [ reuseContext.borrowedStrVars, reuseContext.stackStrVars, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars
-          , loopInt32Vars mbLoop, Map.keys reuseContext.linearLoopMaps, Map.keys reuseContext.stackListParams
+          , activeInt32Vars reuseContext mbLoop, Map.keys reuseContext.linearLoopMaps, Map.keys reuseContext.stackListParams
           , Map.keys reuseContext.twoListQueues, Map.keys reuseContext.intRefVars, Map.keys reuseContext.intSTArrVars
           , Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.numArraySliceVars, Map.keys reuseContext.scalarizedRecExitVars
           , Map.keys reuseContext.flatMapVars

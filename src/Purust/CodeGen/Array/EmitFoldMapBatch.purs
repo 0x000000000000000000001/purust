@@ -82,7 +82,7 @@ tryEmitFoldMapBatch fc =
             "                match __mb_tbl.entry(__k) {\n" <>
             "                    std::collections::hash_map::Entry::Occupied(mut __e) => {\n" <>
             "                        let __old = std::mem::replace(__e.get_mut(), purust_core::Value::Unit);\n" <>
-            "                        *__e.get_mut() = __mb_comb(__old, __v.clone());\n" <>
+            "                        std::mem::forget(std::mem::replace(__e.get_mut(), __mb_comb(__old, __v.clone())));\n" <>
             "                    }\n" <>
             "                    std::collections::hash_map::Entry::Vacant(__e) => { __e.insert(__v.clone()); }\n" <>
             "                }\n" <>
@@ -127,7 +127,7 @@ tryEmitFoldMapBatch fc =
             "                std::collections::hash_map::Entry::Occupied(mut __e) => {\n" <>
             "                    let mut " <> optInfo.fieldVar <> " = std::mem::replace(&mut __e.get_mut().1, purust_core::Value::Unit);\n" <>
             "                    match " <> someCode <> " {\n" <>
-            "                        std::option::Option::Some(__nv) => { __e.get_mut().1 = __nv; }\n" <>
+            "                        std::option::Option::Some(__nv) => { std::mem::forget(std::mem::replace(&mut __e.get_mut().1, __nv)); }\n" <>
             "                        std::option::Option::None => { __e.remove(); }\n" <>
             "                    }\n" <>
             "                }\n" <>
@@ -151,9 +151,9 @@ tryEmitFoldMapBatch fc =
           Just $
             "{\n    let __mb_init: " <> accTyStr <> " = " <> initCode <> ";\n" <>
             "    let __fl_arr = " <> arrCode <> ";\n" <>
-            "    let mut __mb_dels: Vec<i64> = match purust_core::IntItems::from(&__fl_arr) {\n" <>
-            "        purust_core::IntItems::Ints32(__s) => __s.iter().map(|&__x| __x as i64).collect(),\n" <>
-            "        purust_core::IntItems::Ints(__s) => __s.to_vec(),\n" <>
+            "    let mut __mb_dels: Vec<i64> = match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+            "        purust_core::IntItemsRef::Ints32(__s) => __s.iter().map(|&__x| __x as i64).collect(),\n" <>
+            "        purust_core::IntItemsRef::Ints(__s) => __s.to_vec(),\n" <>
             "        _ => __fl_arr.array_iter().map(|__v| __v.unwrap_int()).collect(),\n" <>
             "    };\n" <>
             "    __mb_dels.sort_unstable();\n" <>
@@ -234,13 +234,13 @@ tryEmitFoldMapBatch fc =
                     Nothing ->
                       "    let __fl_arr = " <> arrCode <> ";\n" <>
                       (if unwrapType elTy == Int then
-                         "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
-                         "        purust_core::IntItems::Ints32(__fl_ints) => { for &__fl_el32 in __fl_ints.iter() { let __fl_el: i64 = __fl_el32 as i64; " <> intBindEl <> lsmStep <> " } }\n" <>
-                         "        purust_core::IntItems::Ints(__fl_ints) => { for &__fl_el in __fl_ints.iter() { " <> intBindEl <> lsmStep <> " } }\n" <>
+                         "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                         "        purust_core::IntItemsRef::Ints32(__fl_ints) => { for &__fl_el32 in __fl_ints.iter() { let __fl_el: i64 = __fl_el32 as i64; " <> intBindEl <> lsmStep <> " } }\n" <>
+                         "        purust_core::IntItemsRef::Ints(__fl_ints) => { for &__fl_el in __fl_ints.iter() { " <> intBindEl <> lsmStep <> " } }\n" <>
                          "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> lsmStep <> " } }\n    }\n"
                        else if unwrapType elTy == Number then
-                         "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
-                         "        purust_core::IntItems::Numbers(__fl_nums) => { for &__fl_el in __fl_nums.iter() { " <> numBindEl <> lsmStep <> " } }\n" <>
+                         "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                         "        purust_core::IntItemsRef::Numbers(__fl_nums) => { for &__fl_el in __fl_nums.iter() { " <> numBindEl <> lsmStep <> " } }\n" <>
                          "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> lsmStep <> " } }\n    }\n"
                        else case borrowAdtTy of
                          Just adtTyStr ->
@@ -392,14 +392,14 @@ tryEmitFoldCompose fc =
                   compStepCode = boxUnbox renames valueEnums globalClassFields currentMod tOut compStepTy compStepRaw
                   compLoop =
                     if unwrapType elTy == Int then
-                      "        match purust_core::IntItems::from(&__comp_arr) {\n" <>
-                      "            purust_core::IntItems::Ints32(__fl_ints) => {\n" <>
+                      "        match purust_core::IntItemsRef::from(&__comp_arr) {\n" <>
+                      "            purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <>
                       "                for &__fl_el32 in __fl_ints.iter() {\n" <>
                       (if elParam /= "_" then "                    let mut " <> elParam <> ": i64 = __fl_el32 as i64;\n" else "") <>
                       "                    __comp_v = " <> compStepCode <> ";\n" <>
                       "                }\n" <>
                       "            }\n" <>
-                      "            purust_core::IntItems::Ints(__fl_ints) => {\n" <>
+                      "            purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <>
                       "                for &__fl_el in __fl_ints.iter() {\n" <>
                       (if elParam /= "_" then "                    let mut " <> elParam <> ": i64 = __fl_el;\n" else "") <>
                       "                    __comp_v = " <> compStepCode <> ";\n" <>

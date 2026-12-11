@@ -344,20 +344,35 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap _globalClassFields groups =
                        UncurriedEffectAbs _ _ -> false
                        LetRec _ _ _ -> false
                        _ -> Array.any goS (exprChildren e)
+                   hasTagOrFieldUseRec pName = goU
+                     where
+                     goU e@(NeutralExpr syn) = if isEffectNode e then false else case syn of
+                       Typed _ inner -> goU inner
+                       Syn.TypeApp inner _ -> goU inner
+                       PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just pName -> true
+                       Accessor base (GetCtorField _ _ _ _ _ _) | localVarName base == Just pName -> true
+                       Let mbId lvl v b -> goU v || (identOf mbId lvl /= pName && goU b)
+                       Abs _ _ -> false
+                       UncurriedAbs _ _ -> false
+                       UncurriedEffectAbs _ _ -> false
+                       LetRec _ _ _ -> false
+                       _ -> Array.any goU (exprChildren e)
                    findParam = Array.findMap (\(Tuple i (Tuple pNm ty)) ->
                      let repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
                          pSan = sanitizeIdent pNm
                      in if pSan /= "_"
                            && String.indexOf (Pattern "std::rc::Rc<") repr == Just 0
                            && SCU.takeRight 1 repr == ">"
-                           && hasSelfFieldStep pSan i body
                         then
                           let innerAdt = SCU.dropRight 1 (SCU.drop 12 repr)
-                          in if (not hasTailSelf || tailSelfArgsBorrowable pSan i repr body)
+                              hasSelfStep = hasSelfFieldStep pSan i body
+                          in if (hasSelfStep || hasTagOrFieldUseRec pSan body)
+                                && (not hasTailSelf || tailSelfArgsBorrowable pSan i repr body)
                                 && (isScalarRet retType || (retRepr /= repr && not (constructsRepr repr body)))
                                 && onlyBorrowedUse pSan i body
                              then Just { paramIdx: i, adtRepr: repr, innerAdt, rcBorrow: false }
-                             else if hasNonTailSelf
+                             else if hasSelfStep
+                                && hasNonTailSelf
                                 && retRepr == repr
                                 && (allFieldsScalarOrSelfRec pSan i repr body || (noBorrowedCapture pSan body && sharesSubtree pSan body))
                                 && (not hasTailSelf || tailSelfArgsBorrowable pSan i repr body)

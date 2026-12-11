@@ -18,7 +18,7 @@ import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
@@ -181,6 +181,8 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
       _, _ -> baseRes
 
   UncurriedApp fn uncurriedArgs -> case stripCodegenWrappers fn, uncurriedArgs of
+    NeutralExpr (Var q@(Qualified _ (Ident name))), [ _, _ ]
+      | (getTyPrefix currentMod q <> sanitizeIdent name) == "Data_Array_rangeImpl" -> Array Int
     NeutralExpr (Var q@(Qualified _ (Ident name))), [ xs, _ ]
       | (getTyPrefix currentMod q <> sanitizeIdent name) == "Data_Array_unsafeIndexImpl"
       , unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound xs) == Array Int -> Int
@@ -310,6 +312,9 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
     LitString _ -> String
     LitChar _ -> Char
     LitBoolean _ -> Boolean
+    LitRecord props ->
+      if Array.null props then Any
+      else Record (Row (map (\(Prop k v) -> Tuple k (inferTypeExpr currentMod aritiesMap globalClassFields bound v)) props) Nothing)
     _ -> Any
   _ -> Any
 

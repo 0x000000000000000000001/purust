@@ -24,7 +24,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ExprCtx, LinearLoopMapKind(..), LoopContext, STWorkerSpec)
 import Purust.CodeGen.TypeRepr (closedRecordStruct, stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, exprChildren, stripCodegenWrappers, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
 import Purust.CodeGen.Ir.Core (containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars)
-import Purust.CodeGen.Ir.Analysis (continuesLoop, loopInt32Vars, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, expandLocalFnCaptures, bodyMayThrowWith)
 import Purust.CodeGen.Array.Analysis (intViewCandidate, wrapHoistedLoopArraySlices, isGuaranteedEffectBody, wrapSTWorkerLockBlock, analyzeSTWorkerGroup)
@@ -294,7 +294,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    capturedClones = String.joinWith "\n        " (map (\c -> "let mut " <> sanitizeIdent c <> " = " <> sanitizeIdent c <> ".clone();") capturedArr)
                in "let val_" <> sanitizeIdent n <> " = {\n        " <> clonesCode <> "\n        " <> capturedClones <> "\n        " <> fnCode <> "\n        " <> viewFnCode <> "\n        " <> finalBridgeCode <> "\n    };"
              else
-               let valCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing }) Nothing aritiesMap globalClassFields bound aliveForVal false val
+               let valCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty }) Nothing aritiesMap globalClassFields bound aliveForVal false val
                    boxedValCode = boxUnbox renames valueEnums globalClassFields currentMod Any valTy valCode
                in "let val_" <> sanitizeIdent n <> " = {\n        " <> clonesCode <> "\n        " <> boxedValCode <> "\n    };"
             ) bindsArray)
@@ -390,7 +390,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                 , reuseContext.stackStrVars
                 , reuseContext.borrowedRcAdtVars
                 , reuseContext.borrowedRefValVars
-                , loopInt32Vars mbLoop
+                , activeInt32Vars reuseContext mbLoop
                 , Map.keys reuseContext.flatMapVars
                 , Map.keys reuseContext.linearLoopMaps
                 , Map.keys reuseContext.stackListParams
@@ -520,7 +520,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                            not (Set.member c reuseContext.borrowedStrVars)
                              && not (Set.member c intSliceCapSet)
                              && not (Map.member c reuseContext.intSTArrVars)
-                             && not (Set.member c (loopInt32Vars mbLoop))
+                             && not (Set.member c (activeInt32Vars reuseContext mbLoop))
                              && codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound)) == "crate::UnknownType"
                              && not (capEscapesClosureOrLetRec c bExpr)
                          ) groupCaptures)
@@ -568,6 +568,9 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                            , boxedArraySliceVars = Map.empty
                            , adtArraySliceVars = Map.empty
                            , countedLoopBounds = Nothing
+                           , localInt32Vars = Set.empty
+                           , smallMulIntVars = Set.empty
+                           , smallMulMaybeIntVars = Set.empty
                            , downcastAdtVars = Map.empty
                            , downcastMaybeAdtVars = Map.empty
                            , hoistedCtorFields = Map.empty
@@ -687,7 +690,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                                  _ -> ps
                              ) it.dedupedParams
                              wrapperBodyCode = wrapSTWorkerLockBlock reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod stSpec.workerName stSpec.retKind wrapperCapArgs wrapperParamArgs stSpec.stParams fallbackBodyCode
-                             stWorkerInline = if exprSizeWithin 85 expandedEffInner && not (String.contains (Pattern (stSpec.workerName <> "(")) stBodyCode) then "#[inline]\n    " else ""
+                             stWorkerInline = if exprSizeWithin 220 expandedEffInner && not (String.contains (Pattern (stSpec.workerName <> "(")) stBodyCode) then "#[inline]\n    " else ""
                          in stWorkerInline <> "fn " <> stSpec.workerName <> stLtDecl <> "(" <> stAllArgsCode <> ") -> " <> stRetRust <> " {\n        " <> stBodyCode <> "\n    }\n    "
                             <> "fn " <> fnName <> ltDecl <> "(" <> allArgsCode <> ") -> crate::UnknownType {\n        " <> wrapperBodyCode <> "\n    }"
                        _, _ ->

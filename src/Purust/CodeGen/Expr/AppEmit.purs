@@ -37,6 +37,7 @@ import Purust.CodeGen.Types (ArrayPushTarget(..), EmitExprFn, FusedOptCall(..), 
 import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
+import Purust.Opt.ArenaRegion.Emit (tryEmitArenaTopCall)
 import Purust.Utf16 (rustStrLiteral)
 
 genApp
@@ -236,15 +237,20 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
       Just loop, Just n | n == loop.name && Array.length argsArray == Array.length loop.params ->
         let paramMapHit :: forall v. Map.Map String v -> Boolean
             paramMapHit mp = isJust (Array.index loop.params i >>= \pn -> Map.lookup (sanitizeIdent pn) mp)
-        in if loop.tco && (isInvariantTcoArg loop.params i || paramMapHit reuseContext.unboxedRecStateVars || paramMapHit reuseContext.linearLoopMaps || paramMapHit reuseContext.stackListParams || paramMapHit reuseContext.twoListQueues || paramMapHit reuseContext.snocVecParams || paramMapHit reuseContext.snocStrParams || paramMapHit reuseContext.worklistStrIntParams || fromMaybe false (map (\pn -> Set.member (sanitizeIdent pn) reuseContext.stackStrAccParams) (Array.index loop.params i))) then true
-           else case Map.lookup n reuseContext.localStrBorrowLoops, Map.lookup n reuseContext.localAdtBorrowLoops, Map.lookup n reuseContext.flatMapFoldLoops of
-             Just sIdxs, _, _ -> Set.member i sIdxs
-             Nothing, Just ab, _ -> i == ab.paramIdx
-             Nothing, Nothing, Just fm -> i == fm.mapIdx
-             Nothing, Nothing, Nothing -> false
+        in if loop.tco && (isInvariantTcoArg loop.params i || paramMapHit reuseContext.unboxedRecStateVars || paramMapHit reuseContext.linearLoopMaps || paramMapHit reuseContext.stackListParams || paramMapHit reuseContext.twoListQueues || paramMapHit reuseContext.snocVecParams || paramMapHit reuseContext.snocStrParams || paramMapHit reuseContext.worklistStrIntParams || fromMaybe false (map (\pn -> Set.member (sanitizeIdent pn) reuseContext.stackStrAccParams) (Array.index loop.params i)) || fromMaybe false (map (\pn -> maybe false (\ar -> Set.member (sanitizeIdent pn) ar.rcInParams || Set.member (sanitizeIdent pn) ar.localArenaVars) reuseContext.activeArena) (Array.index loop.params i))) then true
+           else case Map.lookup n reuseContext.localArenaRecLoops of
+             Just lr | Set.member i lr.arenaParamIdxs -> true
+             _ -> case Map.lookup n reuseContext.localStrBorrowLoops, Map.lookup n reuseContext.localAdtBorrowLoops, Map.lookup n reuseContext.flatMapFoldLoops of
+               Just sIdxs, _, _ -> Set.member i sIdxs
+               Nothing, Just ab, _ -> i == ab.paramIdx
+               Nothing, Nothing, Just fm -> i == fm.mapIdx
+               Nothing, Nothing, Nothing -> false
       _, _ -> case directCallName modNameStr fn of
         Just fullName ->
-          if maybe false (\loop -> loop.tco && fullName == loop.name && Array.length argsArray == Array.length loop.params && (isInvariantTcoArg loop.params i || isJust (Array.index loop.params i >>= \pn -> Map.lookup (sanitizeIdent pn) reuseContext.unboxedRecStateVars))) mbLoop then true
+          if maybe false (\loop -> loop.tco && fullName == loop.name && Array.length argsArray == Array.length loop.params && (isInvariantTcoArg loop.params i || isJust (Array.index loop.params i >>= \pn -> Map.lookup (sanitizeIdent pn) reuseContext.unboxedRecStateVars) || fromMaybe false (map (\pn -> maybe false (\ar -> Set.member (sanitizeIdent pn) ar.rcInParams || Set.member (sanitizeIdent pn) ar.localArenaVars) reuseContext.activeArena) (Array.index loop.params i)))) mbLoop then true
+          else if (case reuseContext.activeArena, Map.lookup fullName reuseContext.arenaFns of
+                Just ar, Just sp -> sp.adtName == ar.adt.rustEnumName && Array.length argsArray == sp.arity
+                _, _ -> false) then true
           else if (case targetUnboxed, Map.lookup fullName reuseContext.unboxedRecStateFns of
                 Just (UnboxedRecord targetFs), Just sp
                   | Array.length argsArray == sp.arity && Array.length targetFs == Array.length sp.stateFields
@@ -520,6 +526,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
       ) (tryEmitDirectLocalCall tcoEnv mbFnName)
     , \_ -> tryEmitDirectUrecTopCall specialEnv
     , \_ -> tryEmitDirectTcoRecValCall specialEnv
+    , \_ -> tryEmitArenaTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, appTy, fn, argsArray, argsFree, borrowEnv, isAnyTcoCall }
     , \_ -> tryEmitDirectUnboxedTopCall specialEnv
     , \_ -> tryEmitDirectHoTopCall specialEnv
     ] (\_ -> let pr = emitPlainResult unit in if isAnyTcoCall then pr else wrapTargetBoxed pr)

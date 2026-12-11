@@ -238,9 +238,10 @@ emitRecordSections recordNames typedLayouts shapes =
            "        match self {\n" <> fastArms <>
            "            _ => self.__purust_borrow_" <> sf <> "_slow(),\n" <>
            "        }\n    }\n" <>
-           "    #[cold]\n    #[inline(never)]\n    fn __purust_borrow_" <> sf <> "_slow(&self) -> std::borrow::Cow<'_, UnknownType> {\n" <> slowBody <> "    }\n"
+           "    #[cold]\n    #[inline(never)]\n    pub fn __purust_borrow_" <> sf <> "_slow(&self) -> std::borrow::Cow<'_, UnknownType> {\n" <> slowBody <> "    }\n"
          else
-           "    pub fn __purust_borrow_" <> sf <> "(&self) -> std::borrow::Cow<'_, UnknownType> {\n" <> slowBody <> "    }\n"
+           "    pub fn __purust_borrow_" <> sf <> "(&self) -> std::borrow::Cow<'_, UnknownType> {\n" <> slowBody <> "    }\n" <>
+           "    #[cold]\n    #[inline(never)]\n    pub fn __purust_borrow_" <> sf <> "_slow(&self) -> std::borrow::Cow<'_, UnknownType> {\n        self.__purust_borrow_" <> sf <> "()\n    }\n"
     ) validUniqueFields
 
     materializeMethods = Array.foldMap (\shape ->

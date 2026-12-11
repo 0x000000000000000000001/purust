@@ -26,6 +26,7 @@ module Purust.CodeGen.Types
   , ReuseContext
   , LoopContext
   , ArrayPushTarget(..)
+  , StringIntoSpec
   , ArrayView
   , CyclicViewLoopSpec
   , InlineEffectLoop(..)
@@ -56,6 +57,10 @@ module Purust.CodeGen.Types
   , LinearMapUpdate(..)
   , TrmcListFilterSpec
   , RevAccListBuilder
+  , ArenaCtorSpec
+  , ArenaAdtSpec
+  , ArenaFnSpec
+  , ActiveArenaSpec
   , EmitExprFn
   , ExprCtx
   ) where
@@ -216,6 +221,7 @@ type STWorkerSpec =
   , arity :: Int
   , captures :: Array String
   , borrowedRefCaps :: Set String
+  , borrowedRefParams :: Set Int
   , stParams :: Array STWorkerParam
   , borrowedAdtParam :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
   , retKind :: STWorkerRetKind
@@ -244,8 +250,10 @@ type CountedLoopBounds =
   , provenIntSlices :: Map String { sliceVar :: String, base :: Maybe String, minOff :: Int, maxOff :: Int }
   , provenNumSlices :: Map String { sliceVar :: String, base :: Maybe String, minOff :: Int, maxOff :: Int }
   , provenSTArrs :: Map String { sliceVar :: String, base :: Maybe String, elemKind :: STArrElemKind, readOnly :: Boolean, minOff :: Int, maxOff :: Int }
+  , provenSTRoSlices :: Map (Tuple String (Maybe String)) { sliceVar :: String, elemKind :: STArrElemKind, minOff :: Int, maxOff :: Int }
   , provenSTAffine :: Map (Tuple String CountedAffineIdx) { sliceVar :: String, elemKind :: STArrElemKind, indexExpr :: String }
   , provenInvIntReads :: Map (Tuple String (Tuple String Int)) String
+  , guardedInvIntReads :: Set (Tuple String (Tuple String Int))
   , provenInvNumReads :: Map (Tuple String (Tuple String Int)) String
   }
 
@@ -469,6 +477,23 @@ type ReuseContext =
   , altFailJoin :: Maybe AltFailJoin
   , headPeelListFns :: Map String HeadPeelListFn
   , rangeListFns :: Map String RangeListFn
+  , arenaAdts :: Map String ArenaAdtSpec
+  , arenaFns :: Map String ArenaFnSpec
+  , arenaEqWorkers :: Set String
+  , activeArena :: Maybe ActiveArenaSpec
+  , localArenaRecLoops :: Map String { arenaParamIdxs :: Set Int, takesArena :: Boolean }
+  , stringIntoFns :: Map String StringIntoSpec
+  , targetStrOut :: Maybe String
+  , localInt32Vars :: Set String
+  , smallMulIntVars :: Set String
+  , smallMulMaybeIntVars :: Set String
+  }
+
+type StringIntoSpec =
+  { arity :: Int
+  , adtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
+  , strBorrow :: Maybe (Set Int)
+  , asciiIdxs :: Array Int
   }
 
 -- A self-recursive loop under tail-call compilation. `view` records a captured
@@ -556,6 +581,7 @@ data ArrayIntrinsic
   | FoldWithIndexArrayPartial { isRight :: Boolean, fn :: NeutralExpr, init :: NeutralExpr }
   | FoldArray { isRight :: Boolean, fn :: NeutralExpr, init :: NeutralExpr, arr :: NeutralExpr }
   | FoldMapStringArray { fn :: NeutralExpr, arr :: NeutralExpr }
+  | JoinWithMapArray { sep :: NeutralExpr, fn :: NeutralExpr, arr :: NeutralExpr }
   | SortArray { isST :: Boolean, ordKind :: Maybe SortOrdKind, cmp :: Maybe NeutralExpr, ordDict :: Maybe NeutralExpr, arr :: NeutralExpr }
   | SortWithArray { isST :: Boolean, ordKind :: Maybe SortOrdKind, ordDict :: NeutralExpr, keyFn :: NeutralExpr, arr :: NeutralExpr }
   | SnocArray { arr :: NeutralExpr, item :: NeutralExpr }
@@ -678,6 +704,46 @@ type RevAccListBuilder =
   , accParam :: String
   , lrBody :: NeutralExpr
   , entryArgs :: Array NeutralExpr
+  }
+
+type ArenaCtorSpec =
+  { rawName :: String
+  , rustName :: String
+  , fieldTys :: Array ExprType
+  , recFieldIdxs :: Set Int
+  }
+
+type ArenaAdtSpec =
+  { rawName :: String
+  , rustEnumName :: String
+  , arenaEnumName :: String
+  , rcRepr :: String
+  , ctors :: Array ArenaCtorSpec
+  , nullaryCtors :: Set String
+  , recFieldMap :: Map String (Set Int)
+  }
+
+type ArenaFnSpec =
+  { fullName :: String
+  , adtName :: String
+  , arity :: Int
+  , arenaParamIdxs :: Set Int
+  , strBorrowIdxs :: Set Int
+  , asciiIdxs :: Array Int
+  , returnsArena :: Boolean
+  , unboxedRet :: Maybe UnboxedRetKind
+  , allocates :: Boolean
+  , rcInParamIdx :: Maybe Int
+  }
+
+type ActiveArenaSpec =
+  { adt :: ArenaAdtSpec
+  , arenaVar :: String
+  , lifetime :: String
+  , arenaRefTy :: String
+  , arenaParamTy :: String
+  , rcInParams :: Set String
+  , localArenaVars :: Set String
   }
 
 -- | Recursive callback for expression emission passed into specialized emitter

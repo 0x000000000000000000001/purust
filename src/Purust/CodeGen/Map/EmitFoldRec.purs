@@ -421,7 +421,7 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                            in if inBorrowStr then
                                 "{ let __fl_in_arr = " <> inArrCode <> "; if let std::option::Option::Some(__fl_in_sl) = __fl_in_arr.boxed_array_slice_now() { for __fl_in_el in __fl_in_sl.iter() { let mut " <> inEl <> ": &str = (__fl_in_el).unwrap_string_ref(); " <> inBodyCode <> " } } else { for __fl_in_el in __fl_in_arr.array_iter() { let __fl_in_own = (__fl_in_el).into_string(); let mut " <> inEl <> ": &str = __fl_in_own.as_str(); " <> inBodyCode <> " } } }"
                               else if unwrapType inElTy == Int then
-                                "{ let __fl_in_arr = " <> inArrCode <> "; match purust_core::IntItems::from(&__fl_in_arr) { purust_core::IntItems::Ints32(__sl) => { for &__el32 in __sl.iter() { " <> (if inEl /= "_" then "let mut " <> inEl <> ": i64 = __el32 as i64; " else "") <> inBodyCode <> " } } purust_core::IntItems::Ints(__sl) => { for &__el64 in __sl.iter() { " <> (if inEl /= "_" then "let mut " <> inEl <> ": i64 = __el64; " else "") <> inBodyCode <> " } } _ => { for __fl_in_el in __fl_in_arr.array_iter() { " <> inBindBoxed <> inBodyCode <> " } } } }"
+                                "{ let __fl_in_arr = " <> inArrCode <> "; match purust_core::IntItemsRef::from(&__fl_in_arr) { purust_core::IntItemsRef::Ints32(__sl) => { for &__el32 in __sl.iter() { " <> (if inEl /= "_" then "let mut " <> inEl <> ": i64 = __el32 as i64; " else "") <> inBodyCode <> " } } purust_core::IntItemsRef::Ints(__sl) => { for &__el64 in __sl.iter() { " <> (if inEl /= "_" then "let mut " <> inEl <> ": i64 = __el64; " else "") <> inBodyCode <> " } } _ => { for __fl_in_el in __fl_in_arr.array_iter() { " <> inBindBoxed <> inBodyCode <> " } } } }"
                               else
                                 "{ let __fl_in_arr = " <> inArrCode <> "; for __fl_in_el in __fl_in_arr.array_iter() { " <> inBindBoxed <> inBodyCode <> " } }"
                      Nothing -> ""
@@ -579,12 +579,12 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                          "        " <> updateCode <> "\n    }\n"
                        Nothing -> ""
                    else if unwrapType elTy == Int then
-                     "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
-                     "        purust_core::IntItems::Ints32(__fl_ints) => {\n" <>
+                     "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                     "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <>
                      "            for &__fl_el32 in __fl_ints.iter() {\n                let __fl_el: i64 = __fl_el32 as i64;\n" <>
                      intBindEl <>
                      "                " <> updateCode <> "\n            }\n        }\n" <>
-                     "        purust_core::IntItems::Ints(__fl_ints) => {\n" <>
+                     "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <>
                      "            for &__fl_el in __fl_ints.iter() {\n" <>
                      intBindEl <>
                      "                " <> updateCode <> "\n            }\n        }\n" <>
@@ -593,8 +593,8 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                      boxedBindEl <>
                      "                " <> updateCode <> "\n            }\n        }\n    }\n"
                    else if unwrapType elTy == Number then
-                     "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
-                     "        purust_core::IntItems::Numbers(__fl_nums) => {\n" <>
+                     "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                     "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <>
                      "            for &__fl_el in __fl_nums.iter() {\n" <>
                      numBindEl <>
                      "                " <> updateCode <> "\n            }\n        }\n" <>
@@ -665,12 +665,12 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                      let kCode = boxToFold Int bound (Set.union foldAlive (freeVariables fSpec.fn)) lkExpr
                          refLoopBody =
                            if unwrapType elTy == Int then
-                             "        match purust_core::IntItems::from(__fl_arr_ref) {\n" <>
-                             "            purust_core::IntItems::Ints32(__fl_ints) => {\n" <>
+                             "        match purust_core::IntItemsRef::from(__fl_arr_ref) {\n" <>
+                             "            purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <>
                              "                for &__fl_el32 in __fl_ints.iter() {\n                    let __fl_el: i64 = __fl_el32 as i64;\n" <>
                              intBindEl <>
                              "                    " <> updateCode <> "\n                }\n            }\n" <>
-                             "            purust_core::IntItems::Ints(__fl_ints) => {\n" <>
+                             "            purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <>
                              "                for &__fl_el in __fl_ints.iter() {\n" <>
                              intBindEl <>
                              "                    " <> updateCode <> "\n                }\n            }\n" <>

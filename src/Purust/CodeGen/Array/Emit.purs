@@ -55,5 +55,6 @@ emitArrayIntrinsic emitExpr renames valueEnums currentMod allZeroArity reuseCont
     FoldWithIndexArray _ -> emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec
     FoldArray foldSpec -> emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy foldSpec
     FoldMapStringArray _ -> emitArraySort emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec
+    JoinWithMapArray _ -> emitArraySort emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec
     SortArray _ -> emitArraySort emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec
     SortWithArray _ -> emitArraySort emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec

@@ -73,6 +73,7 @@ impl<F, T> LazyCell<F, T> {
     }
 }
 
+#[repr(C)]
 struct PerceusBox<T> {
     count: u32,
     data: T,
@@ -174,6 +175,7 @@ impl<T> Drop for PerceusPtr<T> {
     }
 }
 
+#[cold]
 #[inline(never)]
 unsafe fn drop_perceus_slow<T>(b: *mut PerceusBox<T>) {
     unsafe {

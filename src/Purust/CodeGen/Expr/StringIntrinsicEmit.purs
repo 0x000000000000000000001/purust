@@ -351,7 +351,8 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                      Nothing -> "purust_core::str_cu_length((" <> nm <> ").as_str())"
                in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int lenCode)
              else if sRepr == "crate::UnknownType" || sRepr == "purust_core::Value" then
-               Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("(" <> nm <> ").str_cu_length()"))
+               let method = if Set.member nm alive || Set.member nm reuseContext.borrowedRefValVars then "str_cu_length" else "into_str_cu_length"
+               in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("(" <> nm <> ")." <> method <> "()"))
              else Nothing
         NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx)) ->
           let operandType operand = codegenExprTypeWithValueEnums valueEnums currentMod false

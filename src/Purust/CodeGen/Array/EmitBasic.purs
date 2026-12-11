@@ -148,7 +148,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 Just { f, p0, e1, e2, a }
           _ -> Nothing
         slicePrefix var nExpr =
-          "if " <> var <> ".array_len() == " <> nExpr <> " { " <> var <> " } else { match purust_core::IntItems::from(&" <> var <> ") { purust_core::IntItems::Ints32(__v) => crate::mk_int32_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItems::Ints(__v) => crate::mk_int_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItems::Numbers(__v) => crate::mk_number_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItems::Boxed(__v) => crate::mk_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItems::Native(_) => crate::mk_array(" <> var <> ".array_iter().take(" <> nExpr <> ").collect()) } }"
+          "if " <> var <> ".array_len() == " <> nExpr <> " { " <> var <> " } else { match purust_core::IntItemsRef::from(&" <> var <> ") { purust_core::IntItemsRef::Ints32(__v) => crate::mk_int32_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Ints(__v) => crate::mk_int_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Numbers(__v) => crate::mk_number_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Boxed(__v) => crate::mk_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Native(_) => crate::mk_array(" <> var <> ".array_iter().take(" <> nExpr <> ").collect()) } }"
       in case zipTuplePair of
         Just (Tuple a b) ->
           let aCode = boxToWithAlive Any bound (Set.union alive (freeVariables b)) a
@@ -313,20 +313,20 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 Just _ ->
                   "{\n    let __map_arr = " <> arrCode <> ";\n" <>
                   (if unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any then
-                    "    match purust_core::IntItems::from(&__map_arr) {\n" <>
-                    (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItems::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItems::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
-                    (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItems::Numbers(__map_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
+                    "    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
+                    (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
+                    (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
                     "        _ => {\n" <> boxedLoop <> "\n        }\n    }\n"
                   else boxedLoop <> "\n") <>
                   "}"
                 Nothing ->
                   if useCollectInt then
                     "{\n    let __map_arr = " <> arrCode <> ";\n" <>
-                    "    match purust_core::IntItems::from(&__map_arr) {\n" <>
-                    "        purust_core::IntItems::Ints32(__map_ints) => {\n" <>
+                    "    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
+                    "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <>
                     "            let __map_out: " <> outDecl <> " = " <> int32CollectExpr <> ";\n" <>
                     "            " <> outWrap <> "\n        }\n" <>
-                    "        purust_core::IntItems::Ints(__map_ints) => {\n" <>
+                    "        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <>
                     "            let __map_out: " <> outDecl <> " = " <> intCollectExpr <> ";\n" <>
                     "            " <> outWrap <> "\n        }\n" <>
                     "        _ => {\n" <>
@@ -335,9 +335,9 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   else
                     "{\n    let __map_arr = " <> arrCode <> ";\n    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
                     (if unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any then
-                      "    match purust_core::IntItems::from(&__map_arr) {\n" <>
-                      (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItems::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItems::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
-                      (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItems::Numbers(__map_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
+                      "    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
+                      (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
+                      (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
                       "        _ => {\n" <> boxedLoop <> "\n        }\n    }\n"
                     else boxedLoop <> "\n") <>
                     "    " <> outWrap <> "\n}"
@@ -360,28 +360,28 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
               bindElBoxed = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__flt_el.clone()" <> ";\n" else ""
               code = case reuseContext.targetArrayPush of
                 Just (PushVec pushVec) ->
-                  "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItems::from(&__flt_arr) {\n" <>
+                  "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>
                   (if unwrapType elTy == Int || unwrapType elTy == Any then
-                    "        purust_core::IntItems::Ints32(__flt_ints) => {\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { " <> pushVec <> ".push(crate::mk_int(__flt_el)); }\n            }\n        }\n" <>
-                    "        purust_core::IntItems::Ints(__flt_ints) => {\n            for &__flt_el in __flt_ints.iter() {\n" <> bindElInt <> "                if " <> predCode <> " { " <> pushVec <> ".push(crate::mk_int(__flt_el)); }\n            }\n        }\n"
+                    "        purust_core::IntItemsRef::Ints32(__flt_ints) => {\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { " <> pushVec <> ".push(crate::mk_int(__flt_el)); }\n            }\n        }\n" <>
+                    "        purust_core::IntItemsRef::Ints(__flt_ints) => {\n            for &__flt_el in __flt_ints.iter() {\n" <> bindElInt <> "                if " <> predCode <> " { " <> pushVec <> ".push(crate::mk_int(__flt_el)); }\n            }\n        }\n"
                   else "") <>
                   (if unwrapType elTy == Number || unwrapType elTy == Any then
-                    "        purust_core::IntItems::Numbers(__flt_nums) => {\n            for &__flt_el in __flt_nums.iter() {\n" <> bindElNum <> "                if " <> predCode <> " { " <> pushVec <> ".push(crate::mk_number(__flt_el)); }\n            }\n        }\n"
+                    "        purust_core::IntItemsRef::Numbers(__flt_nums) => {\n            for &__flt_el in __flt_nums.iter() {\n" <> bindElNum <> "                if " <> predCode <> " { " <> pushVec <> ".push(crate::mk_number(__flt_el)); }\n            }\n        }\n"
                   else "") <>
-                  "        purust_core::IntItems::Boxed(__flt_vals) => {\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { " <> pushVec <> ".push(__flt_el.clone()); }\n            }\n        }\n" <>
+                  "        purust_core::IntItemsRef::Boxed(__flt_vals) => {\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { " <> pushVec <> ".push(__flt_el.clone()); }\n            }\n        }\n" <>
                   "        _ => {\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { " <> pushVec <> ".push(__flt_el); }\n            }\n        }\n    }\n}"
                 Just (YieldStr cb) ->
                   "{\n    let __flt_arr = " <> arrCode <> ";\n    if let std::option::Option::Some(__flt_sl) = __flt_arr.boxed_array_slice_now() {\n        for __flt_el in __flt_sl.iter() {\n" <> bindElBoxed <> "            if " <> predCode <> " { " <> cb <> "(0u64, __flt_el.unwrap_string_ref()); }\n        }\n    } else {\n        for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxed <> "            if " <> predCode <> " { let __flt_s = __flt_el.into_string(); " <> cb <> "(0u64, __flt_s.as_str()); }\n        }\n    }\n}"
                 Nothing ->
-                  "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItems::from(&__flt_arr) {\n" <>
+                  "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>
                   (if unwrapType elTy == Int || unwrapType elTy == Any then
-                    "        purust_core::IntItems::Ints32(__flt_ints) => {\n            let mut __flt_out: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__flt_ints.len());\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { __flt_out.push(__flt_el32); }\n            }\n            crate::mk_int32_array(__flt_out)\n        }\n" <>
-                    "        purust_core::IntItems::Ints(__flt_ints) => {\n            let mut __flt_out: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__flt_ints.len());\n            for &__flt_el in __flt_ints.iter() {\n" <> bindElInt <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_int_array(__flt_out)\n        }\n"
+                    "        purust_core::IntItemsRef::Ints32(__flt_ints) => {\n            let mut __flt_out: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__flt_ints.len());\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { __flt_out.push(__flt_el32); }\n            }\n            crate::mk_int32_array(__flt_out)\n        }\n" <>
+                    "        purust_core::IntItemsRef::Ints(__flt_ints) => {\n            let mut __flt_out: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__flt_ints.len());\n            for &__flt_el in __flt_ints.iter() {\n" <> bindElInt <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_int_array(__flt_out)\n        }\n"
                   else "") <>
                   (if unwrapType elTy == Number || unwrapType elTy == Any then
-                    "        purust_core::IntItems::Numbers(__flt_nums) => {\n            let mut __flt_out: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__flt_nums.len());\n            for &__flt_el in __flt_nums.iter() {\n" <> bindElNum <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_number_array(__flt_out)\n        }\n"
+                    "        purust_core::IntItemsRef::Numbers(__flt_nums) => {\n            let mut __flt_out: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__flt_nums.len());\n            for &__flt_el in __flt_nums.iter() {\n" <> bindElNum <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_number_array(__flt_out)\n        }\n"
                   else "") <>
-                  "        purust_core::IntItems::Boxed(__flt_vals) => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_vals.len());\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { __flt_out.push(__flt_el.clone()); }\n            }\n            crate::mk_array(__flt_out)\n        }\n" <>
+                  "        purust_core::IntItemsRef::Boxed(__flt_vals) => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_vals.len());\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { __flt_out.push(__flt_el.clone()); }\n            }\n            crate::mk_array(__flt_out)\n        }\n" <>
                   "        _ => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len());\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_array(__flt_out)\n        }\n    }\n}"
           in if isJust reuseContext.targetArrayPush then code else boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
         Nothing -> "unimplemented!()"

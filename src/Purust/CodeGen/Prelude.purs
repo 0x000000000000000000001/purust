@@ -12,6 +12,7 @@ import Data.Map as Map
 import Data.String as String
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.CodeGen.Effect.Traversals (reprItemsSource, typedTraversalsSource)
+import Purust.CodeGen.Prelude.Arena (arenaRuntimeSource)
 import Purust.CodeGen.Prelude.ArrayShow (arrayAndShowRuntimeSource, thunkAndRecordASource)
 import Purust.CodeGen.Prelude.FfiRuntime (ffiRuntimeSource)
 import Purust.CodeGen.Prelude.Primitives (primitivesRuntimeSource)
@@ -247,6 +248,7 @@ codegenPreludeWithLayouts recordNames typedLayouts shapes =
   fastExnAndTailSource <>
   runtimeHelpers <> ModuleValues.runtime <> RecordFields.runtime <> NativeArrays.runtime <> ffiRuntimeSource <>
   primitivesRuntimeSource <>
+  arenaRuntimeSource <>
   arrayAndShowRuntimeSource <>
   reprItemsSource <>
   thunkAndRecordASource <>

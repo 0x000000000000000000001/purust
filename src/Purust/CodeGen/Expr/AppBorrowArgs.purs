@@ -6,6 +6,7 @@ module Purust.CodeGen.Expr.AppBorrowArgs
   , emitBorrowedStrArg
   , emitBorrowedAdtArg
   , useAdtBorrowAtCall
+  , tryEmitStringIntoCall
   ) where
 
 import Prelude
@@ -24,7 +25,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(.
 import Purust.CodeGen.Ir.Analysis (argLoopContext, extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, UnboxedRetKind(..))
+import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, StringIntoSpec, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustStrLiteral)
 
@@ -56,7 +57,8 @@ isBorrowedStrBase :: BorrowArgEnv -> NeutralExpr -> Boolean
 isBorrowedStrBase env@{ modNameStr, reuseContext } e = case stripCodegenWrappers e of
   NeutralExpr (Lit (LitString _)) -> true
   NeutralExpr (App dFn dArgs)
-    | directCallName modNameStr dFn == Just "Data_String_CodeUnits_drop"
+    | (directCallName modNameStr dFn == Just "Data_String_CodeUnits_drop"
+        || directCallName modNameStr dFn == Just "Data_String_CodeUnits_take")
     , [ _, baseE ] <- NonEmptyArray.toArray dArgs -> isBorrowedStrBase env baseE
   NeutralExpr (App dFn dArgs)
     | directCallName modNameStr dFn == Just "Data_String_CodePoints_take"
@@ -66,13 +68,14 @@ isBorrowedStrBase env@{ modNameStr, reuseContext } e = case stripCodegenWrappers
     Nothing -> false
 
 isLiveStrBase :: BorrowArgEnv -> NeutralExpr -> Boolean
-isLiveStrBase env@{ reuseContext, bound, isTco } e =
+isLiveStrBase env@{ valueEnums, modNameStr, reuseContext, bound, isTco } e =
   isBorrowedStrBase env e ||
     (not isTco && case localVarName e of
       Just nm ->
         Set.member nm reuseContext.borrowedStrVars
           || map unwrapType (Map.lookup nm bound) == Just String
           || operandTypeOf env e == "crate::UnknownType"
+          || map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType"
       Nothing -> false)
 
 emitBorrowedStrArg :: BorrowArgEnv -> Boolean -> NeutralExpr -> Set.Set String -> String
@@ -100,6 +103,14 @@ emitBorrowedStrArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
               nTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound nExpr
               nCode = boxUnbox renames valueEnums globalClassFields modNameStr Int nTy nRaw
           in "purust_core::purust_str_cu_drop_ref(" <> nCode <> ", " <> emitBorrowedStrArg env false baseExpr argAlive <> ")"
+    NeutralExpr (App dFn dArgs)
+      | directCallName modNameStr dFn == Just "Data_String_CodeUnits_take"
+      , [ nExpr, baseExpr ] <- NonEmptyArray.toArray dArgs
+      , isLiveStrBase env baseExpr ->
+          let nRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.union argAlive (freeVariables baseExpr)) false nExpr
+              nTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound nExpr
+              nCode = boxUnbox renames valueEnums globalClassFields modNameStr Int nTy nRaw
+          in "purust_core::str_cu_take_slice(" <> nCode <> ", " <> emitBorrowedStrArg env false baseExpr argAlive <> ")"
     NeutralExpr (App dFn dArgs)
       | directCallName modNameStr dFn == Just "Data_String_CodePoints_take"
       , [ nExpr, baseExpr ] <- NonEmptyArray.toArray dArgs
@@ -241,3 +252,73 @@ useAdtBorrowAtCall { reuseContext, alive, argsArray, argsFree } ab idx =
               Just bNm -> Set.member bNm aAlive || Set.member bNm reuseContext.borrowedRcAdtVars
               Nothing -> false
           _ -> false
+
+tryEmitStringIntoCall
+  :: BorrowArgEnv
+  -> String
+  -> String
+  -> Maybe String
+tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, calleeDefArgs, argsArray, argsFree } outExpr calleeName =
+  case Map.lookup calleeName reuseContext.stringIntoFns of
+    Nothing -> Nothing
+    Just (spec :: StringIntoSpec)
+      | Array.length argsArray /= spec.arity -> Nothing
+      | otherwise ->
+          let asciiSet = Set.fromFoldable spec.asciiIdxs
+              emitArg i argExpr =
+                let argAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
+                    pTy = fromMaybe Any (Array.index calleeDefArgs i)
+                    isStrB = case spec.strBorrow of
+                      Just sIdxs -> Set.member i sIdxs
+                      Nothing -> false
+                    isAdtB = case spec.adtBorrow of
+                      Just ab -> i == ab.paramIdx
+                      Nothing -> false
+                in if isStrB then
+                     if Set.member i asciiSet then
+                       case stripCodegenWrappers argExpr of
+                         NeutralExpr (Lit (LitString s)) ->
+                           let lit = rustStrLiteral s
+                           in { bind: "", arg: lit, ascii: Just (lit <> ".is_ascii()") }
+                         _ -> case localVarName argExpr of
+                           Just nm | Set.member nm reuseContext.borrowedStrVars ->
+                             { bind: "", arg: nm, ascii: Just (fromMaybe (nm <> ".is_ascii()") (Map.lookup nm reuseContext.knownAsciiStrVars)) }
+                           Just nm | Set.member nm reuseContext.stackStrVars ->
+                             { bind: "", arg: nm <> ".as_str()", ascii: Just (nm <> ".as_str().is_ascii()") }
+                           Just nm | not (Map.member nm reuseContext.unboxedVars) && map unwrapType (Map.lookup nm bound) == Just String ->
+                             { bind: "", arg: nm <> ".as_str()", ascii: Just (fromMaybe (nm <> ".is_ascii()") (Map.lookup nm reuseContext.knownAsciiStrVars)) }
+                           Just nm | not (Map.member nm reuseContext.unboxedVars) && (operandTypeOf env argExpr == "crate::UnknownType" || map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType") ->
+                             let bVar = "__si_s_" <> show i
+                             in { bind: "let " <> bVar <> ": &str = (" <> nm <> ").unwrap_string_ref(); ", arg: bVar, ascii: Just (bVar <> ".is_ascii()") }
+                           _ ->
+                             let isCtorLive = case stripCodegenWrappers argExpr of
+                                   NeutralExpr (Accessor base (GetCtorField _ _ _ _ _ _)) -> case localVarName base of
+                                     Just bNm -> not (Map.member bNm reuseContext.unboxedVars) && not (Map.member bNm reuseContext.stackListParams) && not (Map.member bNm reuseContext.borrowedFlagTupleVars)
+                                     Nothing -> false
+                                   _ -> false
+                             in if isCtorLive then
+                                  let bVar = "__si_s_" <> show i
+                                      borrowed = emitBorrowedStrArg env true argExpr argAlive
+                                  in { bind: "let " <> bVar <> ": &str = " <> borrowed <> "; ", arg: bVar, ascii: Just (bVar <> ".is_ascii()") }
+                                else
+                                  let raw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false argExpr
+                                      ty = inferTypeExpr modNameStr aritiesMap globalClassFields bound argExpr
+                                      sOwned = boxUnbox renames valueEnums globalClassFields modNameStr String ty raw
+                                      oVar = "__si_own_" <> show i
+                                  in { bind: "let " <> oVar <> ": String = " <> sOwned <> "; ", arg: oVar <> ".as_str()", ascii: Just (oVar <> ".is_ascii()") }
+                     else
+                       { bind: "", arg: emitBorrowedStrArg env true argExpr argAlive, ascii: Nothing }
+                   else if isAdtB then case spec.adtBorrow of
+                     Just ab ->
+                       let adtCode = emitBorrowedAdtArg env { paramIdx: ab.paramIdx, adtRepr: ab.adtRepr, innerAdt: ab.innerAdt, rcBorrow: false } argExpr argAlive
+                       in { bind: "", arg: adtCode, ascii: Nothing }
+                     Nothing -> { bind: "", arg: "", ascii: Nothing }
+                   else
+                     let raw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false argExpr
+                         ty = inferTypeExpr modNameStr aritiesMap globalClassFields bound argExpr
+                     in { bind: "", arg: boxUnbox renames valueEnums globalClassFields modNameStr pTy ty raw, ascii: Nothing }
+              parts = Array.mapWithIndex emitArg argsArray
+              binds = String.joinWith "" (map _.bind parts)
+              callArgs = map _.arg parts <> Array.mapMaybe (\idx -> Array.index parts idx >>= _.ascii) spec.asciiIdxs
+              callStmt = calleeName <> "__into(" <> String.joinWith ", " (Array.snoc callArgs outExpr) <> ");"
+          in Just (if binds == "" then callStmt else "{ " <> binds <> callStmt <> " }")

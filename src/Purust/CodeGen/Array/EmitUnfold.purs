@@ -71,6 +71,8 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                 isMapEmptyE e = case stripCodegenWrappers e of
                   NeutralExpr (Var (Qualified mbM (Ident "empty"))) ->
                     mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
+                  NeutralExpr (CtorSaturated (Qualified mbM _) _ (ProperName "Map") (Ident "Leaf") []) ->
+                    mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
                   _ -> false
                 hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap
                   && Map.member "Data_Tuple_Tuple" aritiesMap
@@ -195,7 +197,7 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                 "    let __fl_arr = " <> arrCode <> ";\n" <>
                 loopCode <>
                 "    let mut __mv_es: std::vec::Vec<((i64, i64), crate::UnknownType)> = __mv_hm.into_iter().collect();\n" <>
-                "    __mv_es.sort_unstable_by_key(|&(__k, _)| __k);\n" <>
+                "    __mv_es.sort_unstable_by_key(|__e| __e.0);\n" <>
                 "    let __mv_out: std::vec::Vec<crate::UnknownType> = __mv_es.into_iter().map(|(_, __v)| __v).collect();\n" <>
                 "    crate::mk_array(__mv_out)\n" <>
                 "}"
@@ -240,8 +242,8 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                 PayloadType Number -> true
                 _ -> false
               outElemTy = if outIsInt then Int else if outIsNum then Number else Any
-              outDecl = if outIsInt then "std::vec::Vec<i64>" else if outIsNum then "std::vec::Vec<f64>" else "std::vec::Vec<crate::UnknownType>"
-              outWrap = if outIsInt then "crate::mk_int_array(__uf_out)" else if outIsNum then "crate::mk_number_array(__uf_out)" else "crate::mk_array(__uf_out)"
+              outDecl = if outIsInt then "std::vec::Vec<i32>" else if outIsNum then "std::vec::Vec<f64>" else "std::vec::Vec<crate::UnknownType>"
+              outWrap = if outIsInt then "crate::mk_int32_array(__uf_out)" else if outIsNum then "crate::mk_number_array(__uf_out)" else "crate::mk_array(__uf_out)"
               genStep curBound curAlive stepExpr = case stripCodegenWrappers stepExpr of
                 NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Nothing") []) -> "break;"
                 NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Just") [ Tuple _ tup ]) ->
@@ -249,10 +251,13 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                     NeutralExpr (CtorSaturated _ _ (ProperName "Tuple") (Ident "Tuple") [ Tuple _ el, Tuple _ next ]) ->
                       let elCode = boxToWithAlive outElemTy curBound (Set.union curAlive (freeVariables next)) el
                           nextCode = boxToWithAlive sTy curBound curAlive next
-                      in "{ let __uf_el = " <> elCode <> "; __uf_out.push(__uf_el); __uf_state = " <> nextCode <> "; continue; }"
+                          pushVal = if outIsInt then "__uf_el as i32" else "__uf_el"
+                      in "{ let __uf_el = " <> elCode <> "; __uf_out.push(" <> pushVal <> "); __uf_state = " <> nextCode <> "; continue; }"
                     _ ->
                       let tCode = boxToWithAlive tupleAdt curBound curAlive tup
-                      in "{ let __uf_t: std::rc::Rc<" <> tuplePrefix <> "Tuple> = " <> tCode <> "; let " <> tuplePrefix <> "Tuple::Tuple(__uf_a, __uf_b) = __uf_t.as_ref(); __uf_out.push(" <> boxUnbox renames valueEnums globalClassFields currentMod outElemTy Any "__uf_a.clone()" <> "); __uf_state = " <> boxUnbox renames valueEnums globalClassFields currentMod sTy Any "__uf_b.clone()" <> "; continue; }"
+                          aUnboxed = boxUnbox renames valueEnums globalClassFields currentMod outElemTy Any "__uf_a.clone()"
+                          pushVal = if outIsInt then "(" <> aUnboxed <> ") as i32" else aUnboxed
+                      in "{ let __uf_t: std::rc::Rc<" <> tuplePrefix <> "Tuple> = " <> tCode <> "; let " <> tuplePrefix <> "Tuple::Tuple(__uf_a, __uf_b) = __uf_t.as_ref(); __uf_out.push(" <> pushVal <> "); __uf_state = " <> boxUnbox renames valueEnums globalClassFields currentMod sTy Any "__uf_b.clone()" <> "; continue; }"
                 NeutralExpr (Branch bs def) ->
                   let bsArr = NonEmptyArray.toArray bs
                       parts = Array.mapWithIndex (\i (Pair c b) ->
@@ -274,7 +279,9 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                 NeutralExpr (Fail _) -> "unimplemented!()"
                 _ ->
                   let mCode = boxToWithAlive maybeAdt curBound curAlive stepExpr
-                  in "{ let __uf_m: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; match __uf_m.as_ref() { " <> maybePrefix <> "Maybe::Nothing => break, " <> maybePrefix <> "Maybe::Just(__uf_j) => { let __uf_t = __uf_j.unwrap_class_shared::<" <> tuplePrefix <> "Tuple>(); let " <> tuplePrefix <> "Tuple::Tuple(__uf_a, __uf_b) = __uf_t.as_ref(); __uf_out.push(" <> boxUnbox renames valueEnums globalClassFields currentMod outElemTy Any "__uf_a.clone()" <> "); __uf_state = " <> boxUnbox renames valueEnums globalClassFields currentMod sTy Any "__uf_b.clone()" <> "; continue; } } }"
+                      aUnboxed = boxUnbox renames valueEnums globalClassFields currentMod outElemTy Any "__uf_a.clone()"
+                      pushVal = if outIsInt then "(" <> aUnboxed <> ") as i32" else aUnboxed
+                  in "{ let __uf_m: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; match __uf_m.as_ref() { " <> maybePrefix <> "Maybe::Nothing => break, " <> maybePrefix <> "Maybe::Just(__uf_j) => { let __uf_t = __uf_j.unwrap_class_shared::<" <> tuplePrefix <> "Tuple>(); let " <> tuplePrefix <> "Tuple::Tuple(__uf_a, __uf_b) = __uf_t.as_ref(); __uf_out.push(" <> pushVal <> "); __uf_state = " <> boxUnbox renames valueEnums globalClassFields currentMod sTy Any "__uf_b.clone()" <> "; continue; } } }"
               bindState = if sParam /= "_" then "        let mut " <> sParam <> ": " <> sTyStr <> " = __uf_state;\n" else "        drop(__uf_state);\n"
               stepCode = genStep loopBound loopAlive body
               fallbackLoop initExpr =
@@ -345,7 +352,7 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                                 "        let __uf_n: usize = if " <> cmpStr <> " { ((" <> diffStr <> ") / " <> stepStr <> "_i128 + 1) as usize } else { 0 };\n" <>
                                 "        let __uf_out: " <> outDecl <> " = (0..__uf_n).map(|__uf_k| {\n" <>
                                 "            let mut " <> sParam <> ": i64 = " <> valExpr <> ";\n" <>
-                                "            " <> elCode <> "\n" <>
+                                "            " <> (if outIsInt then "(" <> elCode <> ") as i32" else elCode) <> "\n" <>
                                 "        }).collect();\n" <>
                                 "        " <> outWrap <> "\n" <>
                                 "    } else " <> fallbackLoop "__uf_lo" <> "\n}"

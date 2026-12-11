@@ -1,10 +1,14 @@
 -- | ReuseContext shadowing, lazy fallback dispatch, pure-nullary detection, and local variable substitution.
 module Purust.CodeGen.ReuseContextOps
-  ( shadowReuseVars
+  ( emptyReuseContext
+  , shadowReuseVars
   , firstLazy
   , firstLazyOr
   , isDeadPureNullary
   , substLocalVar
+  , isArenaLocalVar
+  , isArenaRcInVar
+  , arenaEnumForVar
   ) where
 
 import Prelude
@@ -17,7 +21,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust)
-import Purust.CodeGen.Types (CountedAffineIdx(..), ReuseContext)
+import Purust.CodeGen.Types (ActiveArenaSpec, CountedAffineIdx(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (stripCodegenWrappers, freeVariables, localIdentOf, sanitizeIdent)
 
 -- | Evaluate lazy `Maybe` producers in order, returning the first `Just` without
@@ -90,7 +94,12 @@ shadowReuseVars names ctx =
           || Map.member s r.loopAlwaysOkCtor
           || isJust r.inPlaceCompact
           || isJust r.suffixCopySpec
-          || isJust r.fusedInlineStr then
+          || isJust r.fusedInlineStr
+          || isJust r.activeArena
+          || Map.member s r.localArenaRecLoops
+          || Set.member s r.localInt32Vars
+          || Set.member s r.smallMulIntVars
+          || Set.member s r.smallMulMaybeIntVars then
           r
             { borrowedStrVars = Set.delete s r.borrowedStrVars
             , stackStrVars = Set.delete s r.stackStrVars
@@ -127,7 +136,7 @@ shadowReuseVars names ctx =
                         AffRowMajor x -> x.rowVar /= s && x.strideVar /= s
                         AffColMajor x -> x.strideVar /= s && x.colVar /= s
                       ) (Map.delete s clb.affineAliases)
-                  in Just (clb { invariantIntVars = Set.delete s clb.invariantIntVars, idxAliases = Map.filter (\co -> co.base /= Just s) (Map.delete s clb.idxAliases), affineAliases = affClean })
+                  in Just (clb { invariantIntVars = Set.delete s clb.invariantIntVars, idxAliases = Map.filter (\co -> co.base /= Just s) (Map.delete s clb.idxAliases), affineAliases = affClean, provenSTRoSlices = Map.filterWithKey (\(Tuple arrNm mbBase) _ -> arrNm /= s && mbBase /= Just s) clb.provenSTRoSlices, guardedInvIntReads = Set.filter (\(Tuple arrNm (Tuple bv _)) -> arrNm /= s && bv /= s) clb.guardedInvIntReads })
             , downcastAdtVars = Map.delete s r.downcastAdtVars
             , downcastMaybeAdtVars = Map.delete s r.downcastMaybeAdtVars
             , hoistedCtorFields = Map.filter (\hf -> hf.baseVar /= s) r.hoistedCtorFields
@@ -142,6 +151,11 @@ shadowReuseVars names ctx =
             , fusedInlineStr = r.fusedInlineStr >>= \fis -> if s == fis.curParam || s == fis.accParam then Nothing else Just fis
             , provenIntCtorVars = Map.filter (\pi -> pi.varName /= s) r.provenIntCtorVars
             , loopAlwaysOkCtor = Map.delete s r.loopAlwaysOkCtor
+            , activeArena = map (\ar -> ar { localArenaVars = Set.delete s ar.localArenaVars, rcInParams = Set.delete s ar.rcInParams }) r.activeArena
+            , localArenaRecLoops = Map.delete s r.localArenaRecLoops
+            , localInt32Vars = Set.delete s r.localInt32Vars
+            , smallMulIntVars = Set.delete s r.smallMulIntVars
+            , smallMulMaybeIntVars = Set.delete s r.smallMulMaybeIntVars
             }
         else r
   ) ctx names
@@ -182,3 +196,141 @@ substLocalVar target repl = go
         if Array.any (\(Tuple (Ident n) _) -> sanitizeIdent n == target) (NonEmptyArray.toArray bs) then e
         else NeutralExpr (LetRec l (map (\(Tuple n v) -> Tuple n (go v)) bs) (go b))
       _ -> NeutralExpr (map go syn)
+
+isArenaLocalVar :: Maybe ActiveArenaSpec -> String -> Boolean
+isArenaLocalVar mbArena v = case mbArena of
+  Just ar -> Set.member v ar.localArenaVars
+  Nothing -> false
+
+isArenaRcInVar :: Maybe ActiveArenaSpec -> String -> Boolean
+isArenaRcInVar mbArena v = case mbArena of
+  Just ar -> Set.member v ar.rcInParams
+  Nothing -> false
+
+arenaEnumForVar :: Maybe ActiveArenaSpec -> String -> String -> String
+arenaEnumForVar mbArena varNm defaultEnum = case mbArena of
+  Just ar | Set.member varNm ar.localArenaVars && defaultEnum == "crate::" <> ar.adt.rustEnumName ->
+    "crate::" <> ar.adt.arenaEnumName
+  _ -> defaultEnum
+
+emptyReuseContext :: ReuseContext
+emptyReuseContext =
+  { workers: Set.empty
+  , childCases: Map.empty
+  , postChildCases: Map.empty
+  , closedCalls: Set.empty
+  , plainTrees: Set.empty
+  , functionIterators: Set.empty
+  , privateWorkers: Set.empty
+  , constructors: Map.empty
+  , uncurriedFns: Map.empty
+  , balancedSlabPairs: []
+  , localOrdKinds: Map.empty
+  , localListMapAliases: Set.empty
+  , localListFilterAliases: Set.empty
+  , tcoListProducers: Map.empty
+  , tcoListConsumers: Map.empty
+  , hasStandardMap: false
+  , hasStandardListTypes: false
+  , hasStandardListMod: false
+  , hoistedRefs: Map.empty
+  , intRefVars: Map.empty
+  , intSTArrVars: Map.empty
+  , intArraySliceVars: Map.empty
+  , int32SliceVars: Set.empty
+  , sliceOnlyIntVars: Set.empty
+  , numArraySliceVars: Map.empty
+  , boxedArraySliceVars: Map.empty
+  , adtArraySliceVars: Map.empty
+  , plainScalarAdts: Set.empty
+  , countedLoopBounds: Nothing
+  , downcastAdtVars: Map.empty
+  , downcastMaybeAdtVars: Map.empty
+  , hoistedCtorFields: Map.empty
+  , scalarizedRecExitVars: Map.empty
+  , localEqWorkers: Map.empty
+  , localEqAliases: Map.empty
+  , borrowedAdtVars: Set.empty
+  , borrowedRcAdtVars: Set.empty
+  , borrowedRefValVars: Set.empty
+  , directRecPtrVars: Map.empty
+  , borrowedTupleVars: Map.empty
+  , borrowedFlagTupleVars: Map.empty
+  , unboxedStrIntTupleVars: Map.empty
+  , borrowedStrVars: Set.empty
+  , stackStrVars: Set.empty
+  , packedStr7Vars: Map.empty
+  , knownRecordShapes: Set.empty
+  , typedRecordLayouts: Map.empty
+  , strBorrowFns: Map.empty
+  , roStrMapFns: Map.empty
+  , roStrMapForeachStrFns: Set.empty
+  , constCharArrays: Map.empty
+  , snocVecParams: Map.empty
+  , inPlaceCompact: Nothing
+  , suffixCopySpec: Nothing
+  , snocStrParams: Map.empty
+  , stackStrAccParams: Set.empty
+  , fusedInlineStr: Nothing
+  , worklistStrIntParams: Map.empty
+  , worklistNextVars: Map.empty
+  , localStrBorrowLoops: Map.empty
+  , localAdtBorrowLoops: Map.empty
+  , flatMapVars: Map.empty
+  , hoistedForeignObjVars: Map.empty
+  , flatMapFoldLoops: Map.empty
+  , linearLoopMaps: Map.empty
+  , stackListParams: Map.empty
+  , localStackAdts: Map.empty
+  , spineProducers: Map.empty
+  , spineConsumers: Map.empty
+  , spineInitVec: Nothing
+  , twoListQueues: Map.empty
+  , adtBorrowFns: Map.empty
+  , localStateIdApps: Set.empty
+  , localTraversables: Map.empty
+  , localCtorHelpers: Map.empty
+  , localFoldStepFns: Map.empty
+  , localRecordHelpers: Map.empty
+  , endoListBuilders: Map.empty
+  , revAccListBuilders: Map.empty
+  , unwrappedUncurriedVars: Map.empty
+  , unboxedRetFns: Map.empty
+  , unboxedAsciiFns: Map.empty
+  , sborrowAsciiFns: Map.empty
+  , localStrAsciiLoops: Map.empty
+  , localCapAsciiLoops: Map.empty
+  , knownAsciiStrVars: Map.empty
+  , unboxedVars: Map.empty
+  , unboxedRecStateVars: Map.empty
+  , unboxedRecStateFns: Map.empty
+  , tcoRecValFns: Map.empty
+  , unboxedLocalRecs: Map.empty
+  , targetUnboxedRet: Nothing
+  , targetUnboxedEffScalar: Nothing
+  , localTakeDummies: Map.empty
+  , hoSpecFns: Map.empty
+  , hoParamVars: Map.empty
+  , directEffFns: Map.empty
+  , deferredDirectEffVars: Map.empty
+  , localDirectFns: Map.empty
+  , stWorkerSpecs: Map.empty
+  , deadCellCandidates: Map.empty
+  , knownValPayloadTys: Map.empty
+  , targetArrayPush: Nothing
+  , provenIntCtorVars: Map.empty
+  , loopAlwaysOkCtor: Map.empty
+  , altFailJoin: Nothing
+  , headPeelListFns: Map.empty
+  , rangeListFns: Map.empty
+  , arenaAdts: Map.empty
+  , arenaFns: Map.empty
+  , arenaEqWorkers: Set.empty
+  , activeArena: Nothing
+  , localArenaRecLoops: Map.empty
+  , stringIntoFns: Map.empty
+  , targetStrOut: Nothing
+  , localInt32Vars: Set.empty
+  , smallMulIntVars: Set.empty
+  , smallMulMaybeIntVars: Set.empty
+  }

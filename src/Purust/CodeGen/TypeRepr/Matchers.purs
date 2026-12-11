@@ -466,6 +466,23 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
       , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
       , directCallName currentMod monDict == Just "Data_Monoid_monoidString" ->
           Just (FoldMapStringArray { fn: f, arr })
+    _, [ sep, mapped ]
+      | directCallName currentMod fn == Just "Data_String_Common_joinWith" ->
+          case stripCodegenWrappers mapped of
+            NeutralExpr (App mFn mArgs) -> case directCallName currentMod mFn, NonEmptyArray.toArray mArgs of
+              Just "Data_Functor_arrayMap", [ f, arr ] -> Just (JoinWithMapArray { sep, fn: f, arr })
+              Just "Data_Functor_map", [ dict, f, arr ]
+                | directCallName currentMod dict == Just "Data_Functor_functorArray" ->
+                    Just (JoinWithMapArray { sep, fn: f, arr })
+              _, [ f, arr ]
+                | NeutralExpr (Accessor d (GetProp "map")) <- stripCodegenWrappers mFn
+                , directCallName currentMod d == Just "Data_Functor_functorArray" ->
+                    Just (JoinWithMapArray { sep, fn: f, arr })
+              _, _ -> Nothing
+            NeutralExpr (UncurriedApp mFn mArgs) -> case directCallName currentMod mFn, mArgs of
+              Just "Data_Functor_arrayMap", [ f, arr ] -> Just (JoinWithMapArray { sep, fn: f, arr })
+              _, _ -> Nothing
+            _ -> Nothing
     _, [ foldDict, monDict, f, init, arr ]
       | directCallName currentMod fn == Just "Data_Foldable_foldM"
       , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"

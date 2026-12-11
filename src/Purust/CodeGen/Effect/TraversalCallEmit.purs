@@ -18,7 +18,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ReuseContext, LoopContext, EmitExprFn)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, freeVariables, getTyPrefix, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (flattenLambda, inferTypeExpr, isNativeInt32Expr, rangeApplication, viewSliceOf)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, loopInt32Vars)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 
@@ -332,7 +332,7 @@ typedTraversalCall emitExpr renames valueEnums currentMod allZeroArity reuseCont
         else
           pure (Tuple Any (ev.elVar <> ".clone()"))
       _ -> do
-        let int32s = loopInt32Vars mbLoop
+        let int32s = activeInt32Vars reuseContext mbLoop
             idxCode = if not (Set.isEmpty int32s) && isNativeInt32Expr int32s idxArg
               then emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive idxArg
               else emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false idxArg
@@ -350,7 +350,7 @@ typedTraversalCall emitExpr renames valueEnums currentMod allZeroArity reuseCont
         then do
           -- The accessor borrows the receiver: keep the variable alive without
           -- cloning the buffer reference on every read.
-          let int32s = loopInt32Vars mbLoop
+          let int32s = activeInt32Vars reuseContext mbLoop
               xsCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference alive (borrowedReadVars xsArg)) false xsArg
               idxCode = if not (Set.isEmpty int32s) && isNativeInt32Expr int32s idxArg
                 then emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive idxArg

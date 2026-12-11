@@ -17,7 +17,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), UnboxedRetKind(..), STArrElemKind(..), FusedOptCall(..), ExprCtx)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, freeVariables, localVarName, stArrBoxElem, stArrElemRustType, stArrElemType, stArrGetOpt, stArrStoreVal)
 import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, extractPeekImplCall, extractPopImplCall, inferTypeExpr, unboxRet)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, directUncurriedEffectCall, loopInt32Vars, matchFusedOptCall)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, directUncurriedEffectCall, matchFusedOptCall)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
 import Purust.CodeGen.Expr.PrimEmit (emitForeignObjectIntrinsicCall, emitFusedOptExpr, emitRecordIntrinsicCall)
 import Purust.CodeGen.Map.Emit (emitMapIntrinsicCall)
@@ -74,7 +74,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
               let argsFree = map freeVariables args
                   capCodes = map (\c ->
                     if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
-                    else if Set.member c (loopInt32Vars mbLoop) then "(" <> c <> " as i64)"
+                    else if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                     else if Set.member c reuseContext.borrowedStrVars then c
                     else c <> ".clone()"
                   ) lInfo.captures
@@ -85,7 +85,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                               if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
                               else if Set.member c stSpec.borrowedRefCaps then
                                 if Set.member c reuseContext.borrowedRefValVars then c else "&" <> c
-                              else if Set.member c (loopInt32Vars mbLoop) then "(" <> c <> " as i64)"
+                              else if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                               else if Set.member c reuseContext.borrowedStrVars then c
                               else c <> ".clone()"
                             ) lInfo.captures
@@ -116,7 +116,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                      else
                        let capBinds = Array.mapWithIndex (\i c ->
                              "let mut __ldf_c_" <> show i <> " = " <>
-                             (if Set.member c (loopInt32Vars mbLoop) then "(" <> c <> " as i64)"
+                             (if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                               else if Set.member c reuseContext.borrowedStrVars then c <> ".to_owned()"
                               else c <> ".clone()") <> ";") lInfo.captures
                            argBinds = Array.mapWithIndex (\i a -> "let mut __ldf_a_" <> show i <> " = " <> a <> ";") argCodes
@@ -124,7 +124,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                              Array.mapWithIndex (\i _ -> "__ldf_c_" <> show i <> ".clone()") lInfo.captures
                                <> Array.mapWithIndex (\i _ -> "__ldf_a_" <> show i <> ".clone()") argCodes
                        in Just { code: "{\n    " <> String.joinWith "\n    " (capBinds <> argBinds) <>
-                                "\n    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n        drop(_u);\n        " <>
+                                "\n    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n        _u.drop_fast();\n        " <>
                                 lInfo.fnName <> "(" <> String.joinWith ", " thunkCallArgs <> ")\n    })))\n}", alreadyUnboxed: false }
     in case mbLocalDirectUa, emitMapIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args, mbArrCode, mbFoCode, mbRecCode, mbOptCode, directCallName currentMod fn of
       Just ldRes, _, _, _, _, _, _ -> if ldRes.alreadyUnboxed then ldRes.code else wrapUa ldRes.code

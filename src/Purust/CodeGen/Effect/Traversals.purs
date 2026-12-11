@@ -75,6 +75,55 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    Numbers(std::rc::Rc<Vec<f64>>),\n" <>
   "    Native(std::rc::Rc<NativeArrayOwner>),\n" <>
   "}\n" <>
+  "#[derive(Copy, Clone)]\n" <>
+  "pub enum IntItemsRef<'a> {\n" <>
+  "    Boxed(&'a Vec<UnknownType>),\n" <>
+  "    Ints32(&'a Vec<i32>),\n" <>
+  "    Ints(&'a Vec<i64>),\n" <>
+  "    Numbers(&'a Vec<f64>),\n" <>
+  "    Native(&'a std::rc::Rc<NativeArrayOwner>),\n" <>
+  "}\n" <>
+  "impl<'a> IntItemsRef<'a> {\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn from(xs: &'a Value) -> IntItemsRef<'a> {\n" <>
+  "        match xs {\n" <>
+  "            Value::Int32Array(v) => IntItemsRef::Ints32(v.as_ref()),\n" <>
+  "            Value::IntArray(v) => IntItemsRef::Ints(v.as_ref()),\n" <>
+  "            Value::NumberArray(v) => IntItemsRef::Numbers(v.as_ref()),\n" <>
+  "            Value::Array(v) => IntItemsRef::Boxed(v.as_ref()),\n" <>
+  "            Value::NativeArray(v) => IntItemsRef::Native(v),\n" <>
+  "            _ => IntItemsRef::from_slow(xs),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn from_slow(xs: &'a Value) -> IntItemsRef<'a> {\n" <>
+  "        match xs.resolve() {\n" <>
+  "            Value::Int32Array(v) => IntItemsRef::Ints32(v.as_ref()),\n" <>
+  "            Value::IntArray(v) => IntItemsRef::Ints(v.as_ref()),\n" <>
+  "            Value::NumberArray(v) => IntItemsRef::Numbers(v.as_ref()),\n" <>
+  "            Value::Array(v) => IntItemsRef::Boxed(v.as_ref()),\n" <>
+  "            Value::NativeArray(v) => IntItemsRef::Native(v),\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn len(&self) -> usize {\n" <>
+  "        match self { IntItemsRef::Boxed(v) => v.len(), IntItemsRef::Ints32(v) => v.len(), IntItemsRef::Ints(v) => v.len(), IntItemsRef::Numbers(v) => v.len(), IntItemsRef::Native(v) => v.len() }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn raw(&self, index: usize) -> UnknownType {\n" <>
+  "        match self { IntItemsRef::Boxed(v) => v[index].clone(), IntItemsRef::Ints32(v) => Value::Int(v[index] as i64), IntItemsRef::Ints(v) => Value::Int(v[index]), IntItemsRef::Numbers(v) => Value::Number(v[index]), IntItemsRef::Native(v) => native_array_item(v, index) }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn item<A: Repr>(&self, index: usize) -> A {\n" <>
+  "        match self { IntItemsRef::Boxed(v) => A::from_value(&v[index]), IntItemsRef::Ints32(v) => A::from_int(v[index] as i64), IntItemsRef::Ints(v) => A::from_int(v[index]), IntItemsRef::Numbers(v) => A::from_number(v[index]), IntItemsRef::Native(v) => A::from_owned(native_array_item(v, index)) }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn int_at(&self, index: usize) -> i64 {\n" <>
+  "        match self { IntItemsRef::Boxed(v) => v[index].unwrap_int(), IntItemsRef::Ints32(v) => v[index] as i64, IntItemsRef::Ints(v) => v[index], IntItemsRef::Numbers(v) => v[index] as i64, IntItemsRef::Native(v) => native_array_item(v, index).unwrap_int() }\n" <>
+  "    }\n" <>
+  "}\n" <>
   "impl IntItems {\n" <>
   "    #[inline]\n" <>
   "    pub fn from(xs: &Value) -> IntItems {\n" <>
@@ -108,21 +157,21 @@ typedTraversalsSource = "\n\npub mod typed {\n" <>
   "    use crate::*;\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn foldl<A: Repr, B: Repr, F: FnMut(B, A) -> B>(xs: Value, init: B, mut f: F) -> B {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        let mut acc = init;\n" <>
   "        for i in 0..items.len() { acc = f(acc, items.item::<A>(i)); }\n" <>
   "        acc\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn foldr<A: Repr, B: Repr, F: FnMut(A, B) -> B>(xs: Value, init: B, mut f: F) -> B {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        let mut acc = init;\n" <>
   "        for i in (0..items.len()).rev() { acc = f(items.item::<A>(i), acc); }\n" <>
   "        acc\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn filter<A: Repr, P: FnMut(A) -> bool>(xs: Value, mut p: P) -> Value {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        let mut result = Vec::with_capacity(items.len());\n" <>
   "        for i in 0..items.len() {\n" <>
   "            let value = items.item::<A>(i);\n" <>
@@ -168,7 +217,7 @@ typedTraversalsSource = "\n\npub mod typed {\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn foldl_filter<A: Repr, B: Repr, P: FnMut(A) -> bool, F: FnMut(B, A) -> B>(xs: Value, init: B, mut p: P, mut f: F) -> B {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        let mut acc = init;\n" <>
   "        for i in 0..items.len() {\n" <>
   "            let value = items.item::<A>(i);\n" <>
@@ -265,7 +314,7 @@ typedTraversalsSource = "\n\npub mod typed {\n" <>
   -- Counting a predicate never materializes the filtered array.
   "    #[inline(always)]\n" <>
   "    pub fn count_filter_array<A: Repr, P: FnMut(A) -> bool>(xs: Value, mut p: P) -> i64 {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        let mut count = 0i64;\n" <>
   "        for i in 0..items.len() { if p(items.item::<A>(i)) { count += 1; } }\n" <>
   "        count\n" <>
@@ -288,7 +337,7 @@ typedTraversalsSource = "\n\npub mod typed {\n" <>
   -- once and kept in independent accumulators.
   "    #[inline(always)]\n" <>
   "    pub fn sum_array(xs: Value, init: i64) -> i64 {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        let mut a0 = init; let mut a1 = 0i64; let mut a2 = 0i64; let mut a3 = 0i64;\n" <>
   "        let mut i = 0usize;\n" <>
   "        while i + 4 <= items.len() {\n" <>
@@ -301,7 +350,7 @@ typedTraversalsSource = "\n\npub mod typed {\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn product_array(xs: Value, init: i64) -> i64 {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        let mut a0 = init; let mut a1 = 1i64; let mut a2 = 1i64; let mut a3 = 1i64;\n" <>
   "        let mut i = 0usize;\n" <>
   "        while i + 4 <= items.len() {\n" <>
@@ -314,7 +363,7 @@ typedTraversalsSource = "\n\npub mod typed {\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn sum_filter_array<P: FnMut(i64) -> bool>(xs: Value, init: i64, mut p: P) -> i64 {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        let mut a0 = init; let mut a1 = 0i64; let mut a2 = 0i64; let mut a3 = 0i64;\n" <>
   "        let mut i = 0usize;\n" <>
   "        while i + 4 <= items.len() {\n" <>
@@ -329,7 +378,7 @@ typedTraversalsSource = "\n\npub mod typed {\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn product_filter_array<P: FnMut(i64) -> bool>(xs: Value, init: i64, mut p: P) -> i64 {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        let mut a0 = init; let mut a1 = 1i64; let mut a2 = 1i64; let mut a3 = 1i64;\n" <>
   "        let mut i = 0usize;\n" <>
   "        while i + 4 <= items.len() {\n" <>
@@ -344,13 +393,13 @@ typedTraversalsSource = "\n\npub mod typed {\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn any_array<A: Repr, P: FnMut(A) -> bool>(xs: Value, mut p: P) -> bool {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        for i in 0..items.len() { if p(items.item::<A>(i)) { return true; } }\n" <>
   "        false\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn all_array<A: Repr, P: FnMut(A) -> bool>(xs: Value, mut p: P) -> bool {\n" <>
-  "        let items = IntItems::from(&xs);\n" <>
+  "        let items = IntItemsRef::from(&xs);\n" <>
   "        for i in 0..items.len() { if !p(items.item::<A>(i)) { return false; } }\n" <>
   "        true\n" <>
   "    }\n" <>

@@ -1,9 +1,14 @@
--- | Local non-escaping `STArray.new` unboxing into a stack-owned `Vec<T>`.
--- | Eliminates `PurustSTBuf` lock/unlock dispatch and unlocks `Vec<Rc<Adt>>`
--- | (`STArrAdt`) storage for locally constructed mutable arrays.
+-- | Local non-escaping `STArray.new` and `STArray.thaw (Array.replicate n v)`
+-- | unboxing into stack-owned `Vec<T>` values with joint group validation.
+-- | Eliminates `PurustSTBuf` lock/unlock dispatch and intermediate replicate copies.
 module Purust.Opt.LocalSTArrayOpt
-  ( isSTArrayNewCall
+  ( LocalSTArrayInit(..)
+  , isSTArrayNewCall
+  , matchArrayReplicateCall
+  , extractLocalSTArrayInit
+  , inlineReplicateIntoThawLet
   , analyzeLocalSTArray
+  , analyzeLocalSTArrayGroup
   ) where
 
 import Prelude
@@ -42,6 +47,10 @@ mergeRes a b =
   }
 
 
+data LocalSTArrayInit
+  = LocalSTEmpty
+  | LocalSTReplicate NeutralExpr NeutralExpr
+
 isSTArrayNewCall :: String -> NeutralExpr -> Boolean
 isSTArrayNewCall currentMod expr = case stripCodegenWrappers expr of
   NeutralExpr (EffectDefer inner) -> isSTArrayNewCall currentMod inner
@@ -50,6 +59,61 @@ isSTArrayNewCall currentMod expr = case stripCodegenWrappers expr of
   NeutralExpr (UncurriedEffectApp fn args) ->
     Array.null args && directCallName currentMod fn == Just "Data_Array_ST_new"
   _ -> false
+
+matchArrayReplicateCall :: String -> NeutralExpr -> Maybe { count :: NeutralExpr, val :: NeutralExpr }
+matchArrayReplicateCall currentMod expr = case stripCodegenWrappers expr of
+  NeutralExpr (UncurriedApp fn [ count, val ])
+    | directCallName currentMod fn == Just "Data_Array_replicateImpl" -> Just { count, val }
+  NeutralExpr (App fn args)
+    | [ count, val ] <- NonEmptyArray.toArray args
+    , directCallName currentMod fn == Just "Data_Array_replicate" -> Just { count, val }
+  _ -> Nothing
+
+extractLocalSTArrayInit :: String -> NeutralExpr -> Maybe LocalSTArrayInit
+extractLocalSTArrayInit currentMod expr =
+  if isSTArrayNewCall currentMod expr then Just LocalSTEmpty
+  else case stripCodegenWrappers expr of
+    NeutralExpr (EffectDefer inner) -> extractLocalSTArrayInit currentMod inner
+    NeutralExpr (UncurriedEffectAbs [] inner) -> extractLocalSTArrayInit currentMod inner
+    NeutralExpr (UncurriedEffectApp fn [ arrE ])
+      | fnNm <- directCallName currentMod fn
+      , fnNm == Just "Data_Array_ST_thawImpl" || fnNm == Just "Data_Array_ST_unsafeThawImpl" ->
+          map (\r -> LocalSTReplicate r.count r.val) (matchArrayReplicateCall currentMod arrE)
+    NeutralExpr (App fn args)
+      | [ arrE ] <- NonEmptyArray.toArray args
+      , fnNm <- directCallName currentMod fn
+      , fnNm == Just "Data_Array_ST_thaw" || fnNm == Just "Data_Array_ST_unsafeThaw" ->
+          map (\r -> LocalSTReplicate r.count r.val) (matchArrayReplicateCall currentMod arrE)
+    _ -> Nothing
+
+inlineReplicateIntoThawLet :: String -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
+inlineReplicateIntoThawLet currentMod letName letVal letBody = do
+  _ <- matchArrayReplicateCall currentMod letVal
+  goBody letBody
+  where
+  goBody e = case stripCodegenWrappers e of
+    NeutralExpr (EffectDefer inner) -> goBody inner
+    NeutralExpr (UncurriedEffectAbs [] inner) -> goBody inner
+    NeutralExpr (EffectBind mbId lvl ebVal ebCont)
+      | not (Set.member letName (freeVariables ebCont)) -> do
+          rewritten <- replaceThawTarget ebVal
+          pure (NeutralExpr (EffectBind mbId lvl rewritten ebCont))
+    _ -> Nothing
+  replaceThawTarget e = case stripCodegenWrappers e of
+    NeutralExpr (EffectDefer inner) -> map (NeutralExpr <<< EffectDefer) (replaceThawTarget inner)
+    NeutralExpr (UncurriedEffectAbs [] inner) -> map (NeutralExpr <<< UncurriedEffectAbs []) (replaceThawTarget inner)
+    NeutralExpr (UncurriedEffectApp fn [ arrE ])
+      | fnNm <- directCallName currentMod fn
+      , (fnNm == Just "Data_Array_ST_thawImpl" || fnNm == Just "Data_Array_ST_unsafeThawImpl")
+      , localVarName arrE == Just letName ->
+          Just (NeutralExpr (UncurriedEffectApp fn [ letVal ]))
+    NeutralExpr (App fn args)
+      | [ arrE ] <- NonEmptyArray.toArray args
+      , fnNm <- directCallName currentMod fn
+      , (fnNm == Just "Data_Array_ST_thaw" || fnNm == Just "Data_Array_ST_unsafeThaw")
+      , localVarName arrE == Just letName ->
+          Just (NeutralExpr (App fn (NonEmptyArray.singleton letVal)))
+    _ -> Nothing
 
 analyzeLocalSTArray
   :: ValueEnums
@@ -62,7 +126,125 @@ analyzeLocalSTArray
   -> ExprType
   -> NeutralExpr
   -> Maybe STArrElemKind
-analyzeLocalSTArray valueEnums currentMod reuseContext aritiesMap globalClassFields bound targetVar valTy body = do
+analyzeLocalSTArray valueEnums currentMod reuseContext aritiesMap globalClassFields bound targetVar valTy body =
+  analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClassFields bound reuseContext.intSTArrVars targetVar valTy LocalSTEmpty body
+
+analyzeLocalSTArrayGroup
+  :: ValueEnums
+  -> String
+  -> ReuseContext
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Map String ExprType
+  -> String
+  -> ExprType
+  -> LocalSTArrayInit
+  -> NeutralExpr
+  -> Maybe STArrElemKind
+analyzeLocalSTArrayGroup valueEnums currentMod reuseContext aritiesMap globalClassFields bound firstVar firstValTy firstInit firstBody =
+  let
+    initFvs = case _ of
+      LocalSTEmpty -> Set.empty
+      LocalSTReplicate nE vE -> Set.union (freeVariables nE) (freeVariables vE)
+    collectGroup curBound seenVars acc expr = case stripCodegenWrappers expr of
+      NeutralExpr (EffectDefer inner) -> collectGroup curBound seenVars acc inner
+      NeutralExpr (UncurriedEffectAbs [] inner) -> collectGroup curBound seenVars acc inner
+      NeutralExpr (Let mbId lvl v rest) ->
+        let nm = localIdentOf mbId lvl
+        in case inlineReplicateIntoThawLet currentMod nm v rest of
+          Just rewritten -> collectGroup curBound seenVars acc rewritten
+          Nothing -> { items: acc, body: expr }
+      NeutralExpr (EffectBind mbId lvl v rest)
+        | nm <- localIdentOf mbId lvl
+        , not (Set.member nm seenVars)
+        , Just init <- extractLocalSTArrayInit currentMod v
+        , Set.isEmpty (Set.intersection seenVars (initFvs init)) ->
+            let vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+                nextBound = Map.insert nm Any curBound
+                item = { name: nm, valTy: vTy, init, itemBound: curBound, scopeBody: rest }
+            in collectGroup nextBound (Set.insert nm seenVars) (Array.snoc acc item) rest
+      _ -> { items: acc, body: expr }
+    firstItem = { name: firstVar, valTy: firstValTy, init: firstInit, itemBound: bound, scopeBody: firstBody }
+    collected = collectGroup (Map.insert firstVar Any bound) (Set.singleton firstVar) [ firstItem ] firstBody
+  in case collected.items of
+    [ single ] ->
+      analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClassFields single.itemBound reuseContext.intSTArrVars single.name single.valTy single.init single.scopeBody
+    items ->
+      let
+        hintFromInit curBound = case _ of
+          LocalSTEmpty -> Nothing
+          LocalSTReplicate _ vE ->
+            stArrElemKindFromType valueEnums currentMod globalClassFields
+              (inferTypeExpr currentMod aritiesMap globalClassFields curBound vE)
+        declHintOf valTy = case unwrapType valTy of
+          ADT _ _ args -> case Array.last args of
+            Just arrTy -> case unwrapType arrTy of
+              ADT _ _ aArgs -> Array.last aArgs >>= stArrElemKindFromType valueEnums currentMod globalClassFields
+              _ -> Nothing
+            Nothing -> Nothing
+          _ -> Nothing
+        workerHintMap = goW collected.body
+          where
+          goW (NeutralExpr syn) = case syn of
+            App fn args ->
+              let argsArr = NonEmptyArray.toArray args
+                  here = callHints fn argsArr
+              in Array.foldl Map.union here (map goW argsArr)
+            UncurriedApp fn args ->
+              let here = callHints fn args
+              in Array.foldl Map.union here (map goW args)
+            Typed _ inner -> goW inner
+            Syn.TypeApp inner _ -> goW inner
+            EffectDefer inner -> goW inner
+            EffectBind _ _ v b -> Map.union (goW v) (goW b)
+            Let _ _ v b -> Map.union (goW v) (goW b)
+            Branch pairs def ->
+              Array.foldl (\m (Pair _ arm) -> Map.union m (goW arm)) (goW def) (NonEmptyArray.toArray pairs)
+            _ -> Map.empty
+          callHints fn argsArr = case (case localVarName fn of
+              Just nm -> Just nm
+              Nothing -> directCallName currentMod fn) >>= flip Map.lookup reuseContext.stWorkerSpecs of
+            Just stSpec | Array.length argsArr == stSpec.arity ->
+              Map.fromFoldable $ Array.mapMaybe (\sp ->
+                Array.index argsArr sp.paramIdx >>= localVarName <#> \aNm -> Tuple aNm sp.elemKind
+              ) stSpec.stParams
+            _ -> Map.empty
+        initialActive = Map.fromFoldable (map (\it ->
+          let k = case hintFromInit it.itemBound it.init of
+                Just hk -> hk
+                Nothing -> case Map.lookup it.name workerHintMap of
+                  Just wk -> wk
+                  Nothing -> fromMaybe STArrBoxed (declHintOf it.valTy)
+          in Tuple it.name k
+        ) items)
+        fixpoint fuel active =
+          if fuel <= 0 then Map.empty
+          else
+            let stEnv = Map.union
+                  (Map.fromFoldable (map (\(Tuple nm k) -> Tuple nm { vecVar: "", elemKind: k, readOnly: false }) (Map.toUnfoldable active :: Array (Tuple String STArrElemKind))))
+                  reuseContext.intSTArrVars
+                nextActive = Map.fromFoldable $ Array.mapMaybe (\it ->
+                  if not (Map.member it.name active) then Nothing
+                  else map (Tuple it.name) (analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClassFields it.itemBound stEnv it.name it.valTy it.init it.scopeBody)
+                ) items
+            in if nextActive == active then active else fixpoint (fuel - 1) nextActive
+        finalActive = fixpoint (Array.length items * 2 + 2) initialActive
+      in Map.lookup firstVar finalActive
+
+analyzeLocalSTArrayWith
+  :: ValueEnums
+  -> String
+  -> ReuseContext
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Map String ExprType
+  -> Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
+  -> String
+  -> ExprType
+  -> LocalSTArrayInit
+  -> NeutralExpr
+  -> Maybe STArrElemKind
+analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClassFields bound stArrEnv targetVar valTy initKind body = do
   let
     isPureNoTarget e = not (Set.member targetVar (freeVariables e))
 
@@ -94,7 +276,7 @@ analyzeLocalSTArray valueEnums currentMod reuseContext aritiesMap globalClassFie
                 if aNm == targetVar then
                   pure (Array.snoc acc sp)
                 else do
-                  stInfo <- Map.lookup aNm reuseContext.intSTArrVars
+                  stInfo <- Map.lookup aNm stArrEnv
                   guard (stInfo.elemKind == sp.elemKind && (not stInfo.readOnly || sp.readOnly))
                   pure acc
               Nothing -> do
@@ -194,15 +376,21 @@ analyzeLocalSTArray valueEnums currentMod reuseContext aritiesMap globalClassFie
 
   res <- go bound body
   guard res.hasOp
+  let initHint = case initKind of
+        LocalSTEmpty -> Nothing
+        LocalSTReplicate _ vE -> hintFromExpr bound vE
+      allResHints = case initHint of
+        Just ih -> Set.insert ih res.hints
+        Nothing -> res.hints
   case Array.fromFoldable res.workerKinds of
     [ wk ] ->
       if wk == STArrBoxed then Just STArrBoxed
-      else if Set.isEmpty (Set.delete wk res.hints) then Just wk
+      else if Set.isEmpty (Set.delete wk allResHints) then Just wk
       else Nothing
     [] ->
       let allHints = case declHint of
-            Just h -> Set.insert h res.hints
-            Nothing -> res.hints
+            Just h -> Set.insert h allResHints
+            Nothing -> allResHints
       in if Set.member STArrBoxed allHints then Just STArrBoxed
          else case Array.fromFoldable allHints of
            [ single ] -> Just single

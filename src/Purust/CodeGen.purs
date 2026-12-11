@@ -34,6 +34,8 @@ import Purust.Opt.RecordScalarization (optimizeRecordLoops)
 import Purust.Opt.FunctionFusion (countedFunctionProducers)
 import Purust.Opt.DecoderSchemas (specializeDecoderSchemas)
 import Purust.Opt.BalancedLoop (prepareBalancedLoops)
+import Purust.Opt.ArenaRegion.Analysis (collectArenaAdts, collectArenaFns)
+import Purust.Opt.ArenaRegion.Emit (emitArenaAdtDefs, emitArenaCompanions)
 import Purust.Opt.GenericFusion (optimizeGenericInstances)
 import Purust.Opt.EndoWorkers (optimizeEndoWorkers)
 import Purust.Opt.CatamorphismFusion (optimizeCatamorphismFusion)
@@ -57,6 +59,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (DirectEffFnInfo)
+import Purust.CodeGen.ReuseContextOps (emptyReuseContext)
 import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, extractAbsParams, uncurriedFnSignature, stripCodegenWrappers, directCallName, extractDirectAbsParams, freeVariables, recordFieldIdent, sanitizeIdent)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, dedupArgs)
 import Purust.CodeGen.Ir.Analysis (paramIsInvariantInSelfCalls, copyScalarType, computeLocalCtorHelpers, computeLocalRecordHelpers)
@@ -69,6 +72,7 @@ import Purust.CodeGen.Loop.Analysis (computeDirectEffFns, computeStrBorrowFns, c
 import Purust.CodeGen.Loop.TcoRecordParam (computeTcoRecValFns)
 import Purust.CodeGen.CompanionAnalysis (computeHoSpecFns, computeLocalEqWorkers, computeRevAccListBuilders)
 import Purust.CodeGen.Bindings (codegenBindingGroup)
+import Purust.Opt.StringInto (computeStringIntoFns)
 import Purust.CodeGen.Expr (codegenExpr_)
 import Purust.CodeGen.TypeRepr (codegenPrelude, codegenPreludeWithRenames, codegenPreludeWithRenamesAndLayouts, fieldRenames, recordFieldIdent, recordStructName, sanitizeIdent, getArity, extractAllArgTypes, extractFinalRetType, codegenExprType, codegenExprTypeWithValueEnums, uncurriedFnSignature) as TypeReprReExport
 import Purust.CodeGen.Loop.Analysis (computeModuleStrBorrowFns) as LoopAnalysisReExport
@@ -583,120 +587,74 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
         _ -> Nothing
       ) g.bindings
     ) namedGroups
-    baseReuseContext =
-      { workers: workerOriginals
-      , childCases: Map.fromFoldable (Array.concatMap (Array.mapMaybe prepareChildCases <<< _.bindings) namedGroups)
-      , postChildCases: Map.fromFoldable (map (\helper -> Tuple helper.fullName
+    endoListBuilders = computeEndoListBuilders modNameStr globalAritiesMap namedGroups
+    candArenaAdts = collectArenaAdts valueEnums modNameStr hasStandardMap moduleDataDecls
+    arenaBlockedNames = Set.unions
+      [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys roStrMapFns
+      , Map.keys hoSpecFns, Map.keys unboxedRecStateFns, Map.keys tcoRecValFns
+      , Map.keys spineProducers, Map.keys spineConsumers, Map.keys endoListBuilders
+      ]
+    arenaInfo = collectArenaFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns unboxedRetFns unboxedAsciiFns sborrowAsciiFns arenaBlockedNames localEqWorkers localEqAliases candArenaAdts namedGroups
+    stringIntoFns = computeStringIntoFns modNameStr globalAritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns (Set.unions [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys hoSpecFns, Map.keys unboxedRetFns, Map.keys roStrMapFns ]) namedGroups
+    arenaEnumsCode = emitArenaAdtDefs valueEnums modNameStr arenaInfo.arenaAdts
+    baseReuseContext = emptyReuseContext
+      { workers = workerOriginals
+      , childCases = Map.fromFoldable (Array.concatMap (Array.mapMaybe prepareChildCases <<< _.bindings) namedGroups)
+      , postChildCases = Map.fromFoldable (map (\helper -> Tuple helper.fullName
           { branch: helper.branch, name: helper.name, permutation: helper.permutation }) postHelpers)
-      , closedCalls
-      , plainTrees
-      , functionIterators: Set.map (\(Ident name) -> modNameStr <> "_" <> sanitizeIdent name)
+      , closedCalls = closedCalls
+      , plainTrees = plainTrees
+      , functionIterators = Set.map (\(Ident name) -> modNameStr <> "_" <> sanitizeIdent name)
           (countedFunctionProducers backendMod.name namedGroups)
-      , privateWorkers: Set.union
+      , privateWorkers = Set.union
           (Set.fromFoldable (map (\worker -> modNameStr <> "_" <> worker.name) workers))
           (Set.map (\(Ident name) -> modNameStr <> "_" <> sanitizeIdent name) (Set.union endoFused.workers (Set.union fused.workers scalarized.workers)))
-      , constructors: Map.fromFoldable (map (\helper -> Tuple (modNameStr <> "_" <> helper.ctorName)
+      , constructors = Map.fromFoldable (map (\helper -> Tuple (modNameStr <> "_" <> helper.ctorName)
           { name: Qualified Nothing (Ident helper.name), resultType: helper.resultType, typeName: helper.typeName }) (Map.values rebuilders))
-      , uncurriedFns: Map.union localUncurriedFns globalUncurriedFns
-      , balancedSlabPairs: []
-      , localOrdKinds
-      , localListMapAliases
-      , localListFilterAliases
-      , tcoListProducers
-      , tcoListConsumers
-      , hasStandardMap
-      , hasStandardListTypes
-      , hasStandardListMod
-      , hoistedRefs: Map.empty
-      , intRefVars: Map.empty
-      , intSTArrVars: Map.empty
-      , intArraySliceVars: Map.empty
-      , int32SliceVars: Set.empty
-      , sliceOnlyIntVars: Set.empty
-      , numArraySliceVars: Map.empty
-      , boxedArraySliceVars: Map.empty
-      , adtArraySliceVars: Map.empty
-      , plainScalarAdts
-      , countedLoopBounds: Nothing
-      , downcastAdtVars: Map.empty
-      , downcastMaybeAdtVars: Map.empty
-      , hoistedCtorFields: Map.empty
-      , scalarizedRecExitVars: Map.empty
-      , localEqWorkers
-      , localEqAliases
-      , borrowedAdtVars: Set.empty
-      , borrowedRcAdtVars: Set.empty
-      , borrowedRefValVars: Set.empty
-      , directRecPtrVars: Map.empty
-      , borrowedTupleVars: Map.empty
-      , borrowedFlagTupleVars: Map.empty
-      , unboxedStrIntTupleVars: Map.empty
-      , borrowedStrVars: Set.empty
-      , stackStrVars: Set.empty
-      , packedStr7Vars: Map.empty
-      , knownRecordShapes: options.knownRecordShapes
-      , typedRecordLayouts
-      , strBorrowFns
-      , roStrMapFns
-      , roStrMapForeachStrFns
-      , constCharArrays
-      , snocVecParams: Map.empty
-      , inPlaceCompact: Nothing
-      , suffixCopySpec: Nothing
-      , snocStrParams: Map.empty
-      , stackStrAccParams: Set.empty
-      , fusedInlineStr: Nothing
-      , worklistStrIntParams: Map.empty
-      , worklistNextVars: Map.empty
-      , localStrBorrowLoops: Map.empty
-      , localAdtBorrowLoops: Map.empty
-      , flatMapVars: Map.empty
-      , hoistedForeignObjVars: Map.empty
-      , flatMapFoldLoops: Map.empty
-      , linearLoopMaps: Map.empty
-      , stackListParams: Map.empty
-      , localStackAdts
-      , spineProducers
-      , spineConsumers
-      , spineInitVec: Nothing
-      , twoListQueues: Map.empty
-      , adtBorrowFns
-      , localStateIdApps
-      , localTraversables
-      , localCtorHelpers: computeLocalCtorHelpers modNameStr globalAritiesMap namedGroups
-      , localFoldStepFns: computeLocalFoldStepFns modNameStr globalAritiesMap namedGroups
-      , localRecordHelpers: computeLocalRecordHelpers modNameStr globalAritiesMap namedGroups
-      , endoListBuilders: computeEndoListBuilders modNameStr globalAritiesMap namedGroups
-      , revAccListBuilders: computeRevAccListBuilders modNameStr globalAritiesMap globalClassFields namedGroups
-      , unwrappedUncurriedVars: Map.empty
-      , unboxedRetFns
-      , unboxedAsciiFns
-      , sborrowAsciiFns
-      , localStrAsciiLoops: Map.empty
-      , localCapAsciiLoops: Map.empty
-      , knownAsciiStrVars: Map.empty
-      , unboxedVars: Map.empty
-      , unboxedRecStateVars: Map.empty
-      , unboxedRecStateFns
-      , tcoRecValFns
-      , unboxedLocalRecs: Map.empty
-      , targetUnboxedRet: Nothing
-      , targetUnboxedEffScalar: Nothing
-      , localTakeDummies
-      , hoSpecFns
-      , hoParamVars: Map.empty
-      , directEffFns
-      , deferredDirectEffVars: Map.empty
-      , localDirectFns: Map.empty
-      , stWorkerSpecs: moduleStWorkers
-      , deadCellCandidates: Map.empty
-      , knownValPayloadTys: Map.empty
-      , targetArrayPush: Nothing
-      , provenIntCtorVars: Map.empty
-      , loopAlwaysOkCtor: Map.empty
-      , altFailJoin: Nothing
-      , headPeelListFns: linearListInfo.headPeelListFns
-      , rangeListFns: linearListInfo.rangeListFns
+      , uncurriedFns = Map.union localUncurriedFns globalUncurriedFns
+      , localOrdKinds = localOrdKinds
+      , localListMapAliases = localListMapAliases
+      , localListFilterAliases = localListFilterAliases
+      , tcoListProducers = tcoListProducers
+      , tcoListConsumers = tcoListConsumers
+      , hasStandardMap = hasStandardMap
+      , hasStandardListTypes = hasStandardListTypes
+      , hasStandardListMod = hasStandardListMod
+      , plainScalarAdts = plainScalarAdts
+      , localEqWorkers = localEqWorkers
+      , localEqAliases = localEqAliases
+      , knownRecordShapes = options.knownRecordShapes
+      , typedRecordLayouts = typedRecordLayouts
+      , strBorrowFns = strBorrowFns
+      , roStrMapFns = roStrMapFns
+      , roStrMapForeachStrFns = roStrMapForeachStrFns
+      , constCharArrays = constCharArrays
+      , localStackAdts = localStackAdts
+      , spineProducers = spineProducers
+      , spineConsumers = spineConsumers
+      , adtBorrowFns = adtBorrowFns
+      , localStateIdApps = localStateIdApps
+      , localTraversables = localTraversables
+      , localCtorHelpers = computeLocalCtorHelpers modNameStr globalAritiesMap namedGroups
+      , localFoldStepFns = computeLocalFoldStepFns modNameStr globalAritiesMap namedGroups
+      , localRecordHelpers = computeLocalRecordHelpers modNameStr globalAritiesMap namedGroups
+      , endoListBuilders = endoListBuilders
+      , revAccListBuilders = computeRevAccListBuilders modNameStr globalAritiesMap globalClassFields namedGroups
+      , unboxedRetFns = unboxedRetFns
+      , unboxedAsciiFns = unboxedAsciiFns
+      , sborrowAsciiFns = sborrowAsciiFns
+      , unboxedRecStateFns = unboxedRecStateFns
+      , tcoRecValFns = tcoRecValFns
+      , localTakeDummies = localTakeDummies
+      , hoSpecFns = hoSpecFns
+      , directEffFns = directEffFns
+      , stWorkerSpecs = moduleStWorkers
+      , headPeelListFns = linearListInfo.headPeelListFns
+      , rangeListFns = linearListInfo.rangeListFns
+      , arenaAdts = arenaInfo.arenaAdts
+      , arenaFns = arenaInfo.arenaFns
+      , arenaEqWorkers = arenaInfo.arenaEqWorkers
+      , stringIntoFns = stringIntoFns
       }
     workerGroups = map (\worker -> { recursive: worker.recursive, bindings: [Tuple (Ident worker.name) worker.expr] }) workers
     helperArities = Map.fromFoldable $ map (\helper -> Tuple (modNameStr <> "_" <> helper.name)
@@ -734,11 +692,13 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
       in { code: acc.code <> res.code, arities: res.arities }
     ) { code: rebuildersCode <> mapRuntimeCode <> listRuntimeCode <> stateIdentityCode <> foldMap _.code postHelpers <> balancedLoops.code, arities: baseArities } (namedGroups <> workerGroups)
 
-    bindingsCode = bindingsRes.code
+    arenaCompanionsCode = emitArenaCompanions codegenExpr_ renames valueEnums modNameStr Set.empty reuseContext bindingsRes.arities globalClassFields namedGroups
+    bindingsCode = bindingsRes.code <> arenaCompanionsCode
 
 
   in
     "// Code generated by purust for module " <> modNameStr <> "\n\n" <>
     enumsCode <> "\n" <>
+    arenaEnumsCode <> "\n" <>
     classesCode <> "\n" <>
     bindingsCode <> "\n" <> schemas.code

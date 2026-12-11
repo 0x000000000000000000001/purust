@@ -738,18 +738,28 @@ primitivesRuntimeSource =
   "}\n\n" <>
   "#[inline]\npub fn purust_concat_string_slice(out: &mut String, items: &[Value]) {\n" <>
   "    let mut add = 0usize;\n" <>
+  "    let mut all_str = true;\n" <>
   "    for item in items {\n" <>
-  "        add += item.unwrap_string_ref().len();\n" <>
+  "        if let Value::String(s) = item { add += s.len(); } else { all_str = false; add += item.unwrap_string_ref().len(); }\n" <>
   "    }\n" <>
   "    out.reserve(add);\n" <>
   "    unsafe {\n" <>
   "        let buf = out.as_mut_vec();\n" <>
   "        let mut dst = buf.as_mut_ptr().add(buf.len());\n" <>
-  "        for item in items {\n" <>
-  "            let b = item.unwrap_string_ref().as_bytes();\n" <>
-  "            let n = b.len();\n" <>
-  "            if n > 0 {\n" <>
-  "                std::ptr::copy_nonoverlapping(b.as_ptr(), dst, n);\n" <>
+  "        if all_str {\n" <>
+  "            for item in items {\n" <>
+  "                let b = match item { Value::String(s) => s.as_bytes(), _ => std::hint::unreachable_unchecked() };\n" <>
+  "                let n = b.len();\n" <>
+  "                if n <= 8 { let src = b.as_ptr(); for k in 0..n { *dst.add(k) = *src.add(k); } }\n" <>
+  "                else { std::ptr::copy_nonoverlapping(b.as_ptr(), dst, n); }\n" <>
+  "                dst = dst.add(n);\n" <>
+  "            }\n" <>
+  "        } else {\n" <>
+  "            for item in items {\n" <>
+  "                let b = item.unwrap_string_ref().as_bytes();\n" <>
+  "                let n = b.len();\n" <>
+  "                if n <= 8 { let src = b.as_ptr(); for k in 0..n { *dst.add(k) = *src.add(k); } }\n" <>
+  "                else { std::ptr::copy_nonoverlapping(b.as_ptr(), dst, n); }\n" <>
   "                dst = dst.add(n);\n" <>
   "            }\n" <>
   "        }\n" <>

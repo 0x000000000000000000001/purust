@@ -26,6 +26,7 @@ import Purust.CodeGen.Ir.Simplify (detectBoxedAdtSwitch, hoistBranchCtorFields)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
 import Purust.CodeGen.Loop.Analysis (reuseTestedNullaries)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
+import Purust.CodeGen.ReuseContextOps (isArenaRcInVar)
 import Purust.Opt.MapCowHelpers (InlinedMapSizeMatch(..), hasStandardMapIn, matchInlinedMapSizeOrEmptyExpr)
 
 emitBranchArm :: ExprCtx -> NonEmptyArray.NonEmptyArray (Pair NeutralExpr) -> NeutralExpr -> String
@@ -61,7 +62,10 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
         in boxUnbox renames valueEnums globalClassFields currentMod branchTy (inferTypeExpr currentMod aritiesMap globalClassFields bound synth) rawCode
       _ ->
         let
-          nonRcNullaryVars = Set.union reuseContext.borrowedAdtVars (Map.keys reuseContext.unboxedVars)
+          arenaNonRcVars = case reuseContext.activeArena of
+            Just ar -> Set.union ar.localArenaVars ar.rcInParams
+            Nothing -> Set.empty
+          nonRcNullaryVars = Set.unions [ reuseContext.borrowedAdtVars, Map.keys reuseContext.unboxedVars, arenaNonRcVars ]
           rawBranchesArr = map (\(Pair cond body) -> Pair cond
             (reuseTestedNullaries valueEnums currentMod nonRcNullaryVars aritiesMap globalClassFields bound cond body))
             (NonEmptyArray.toArray branches)
@@ -72,6 +76,7 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                       Just (Ident s) -> sanitizeIdent s
                       Nothing -> "lvl_" <> show (unwrap lv))
                     NeutralExpr (Lit (LitInt n)) -> Just ("I:" <> show n)
+                    NeutralExpr (Accessor base (GetProp k)) -> map (\bk -> "P:" <> bk <> "." <> k) (pureIntKey base)
                     _ -> Nothing
                   flipOrd = case _ of
                     OpLt -> OpGt
@@ -212,8 +217,11 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                   else case Map.lookup nm bound of
                     Just ty ->
                       let repr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
-                      in if String.indexOf (Pattern "std::rc::Rc<crate::") repr == Just 0
-                           || String.indexOf (Pattern "std::rc::Rc<Purs_") repr == Just 0
+                          isActiveArenaAdt = case effReuse.activeArena of
+                            Just ar -> repr == ar.adt.rcRepr
+                            Nothing -> false
+                      in if not isActiveArenaAdt && (String.indexOf (Pattern "std::rc::Rc<crate::") repr == Just 0
+                           || String.indexOf (Pattern "std::rc::Rc<Purs_") repr == Just 0)
                          then Map.insert repr nm acc
                          else acc
                     Nothing -> acc
@@ -309,6 +317,7 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                               ctorTy <- Map.lookup ctorFqn aritiesMap
                               guard (extractAllArgTypes ctorTy == [ Int ])
                               guard (not (Set.member vNm armReuse1.borrowedAdtVars))
+                              guard (not (isArenaRcInVar armReuse1.activeArena vNm))
                               guard (not (Map.member vNm armReuse1.unboxedVars))
                               guard (not (Map.member vNm armReuse1.stackListParams))
                               guard (onlyBorrowedInCond vNm cond)

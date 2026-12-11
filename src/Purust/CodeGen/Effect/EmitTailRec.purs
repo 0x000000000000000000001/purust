@@ -316,6 +316,7 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
             "{\n" <> preludeCode <> deferredSeedDecls.outside <>
             outsideClones <>
             "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
+            "        _u.drop_fast();\n" <>
             insideClones <>
             hoistDecls <>
             deferredSeedDecls.inside <>
@@ -373,7 +374,7 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
             "{\n" <> preDecls <>
             "    let __purust_tr_seed: purust_core::Value = " <> seedCode <> ";\n" <>
             "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
-            "        " <> directLoopCore "__purust_tr_seed.clone()" <> "\n" <>
+            "        _u.drop_fast();\n        " <> directLoopCore "__purust_tr_seed.clone()" <> "\n" <>
             "    })))\n}"
         Nothing ->
           let
@@ -400,5 +401,5 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
               "{\n    let __purust_tr_cb: purust_core::Value = " <> cbCode <> ";\n" <>
               "    let __purust_tr_seed: purust_core::Value = " <> seedCode <> ";\n" <>
               "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" <>
-              "        " <> loopCore "__purust_tr_cb.clone()" "__purust_tr_seed.clone()" <> "\n" <>
+              "        _u.drop_fast();\n        " <> loopCore "__purust_tr_cb.clone()" "__purust_tr_seed.clone()" <> "\n" <>
               "    })))\n}"

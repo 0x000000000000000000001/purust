@@ -26,6 +26,7 @@ import Purust.CodeGen.Ir.Core (nullaryValue, inferTypeExpr, boxedTyForUnboxed, u
 import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, ownedFieldsPattern, copyScalarType, disjointTupleMoveVars)
 import Purust.CodeGen.Loop.Analysis (consumedConstructorSource, ownedFieldSources, rewriteOwnedFields, emitUnboxedVarAs)
 import Purust.Opt.MapCowHelpers (isStandardMapReprIn)
+import Purust.Opt.ArenaRegion.Emit (emitArenaValueArg)
 import Purust.CodeGen.Expr.AbsEmit (tryEmitAdaptedAbs)
 
 emitCtorSaturatedArm :: ExprCtx -> Maybe ModuleName -> String -> String -> Array (Tuple String NeutralExpr) -> String
@@ -51,24 +52,27 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
       emitFieldTy expectedFTy fAlive fExpr =
         case emitUnboxedVarAs renames valueEnums currentMod globalClassFields reuseContext.unboxedVars fAlive expectedFTy fExpr of
           Just uCode -> uCode
-          Nothing ->
-            let unwrappedFExpr = case unwrapType expectedFTy of
-                  Int -> case fExpr of
-                    NeutralExpr (Typed Any inner) -> inner
+          Nothing -> case reuseContext.activeArena of
+            Just ar | codegenExprTypeWithValueEnums valueEnums currentMod false expectedFTy == ar.adt.rcRepr ->
+              emitArenaValueArg ar emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound fAlive expectedFTy fExpr
+            _ ->
+              let unwrappedFExpr = case unwrapType expectedFTy of
+                    Int -> case fExpr of
+                      NeutralExpr (Typed Any inner) -> inner
+                      _ -> fExpr
+                    Number -> case fExpr of
+                      NeutralExpr (Typed Any inner) -> inner
+                      _ -> fExpr
+                    Boolean -> case fExpr of
+                      NeutralExpr (Typed Any inner) -> inner
+                      _ -> fExpr
+                    Char -> case fExpr of
+                      NeutralExpr (Typed Any inner) -> inner
+                      _ -> fExpr
                     _ -> fExpr
-                  Number -> case fExpr of
-                    NeutralExpr (Typed Any inner) -> inner
-                    _ -> fExpr
-                  Boolean -> case fExpr of
-                    NeutralExpr (Typed Any inner) -> inner
-                    _ -> fExpr
-                  Char -> case fExpr of
-                    NeutralExpr (Typed Any inner) -> inner
-                    _ -> fExpr
-                  _ -> fExpr
-                raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound fAlive false unwrappedFExpr
-                fTy = inferTypeExpr currentMod aritiesMap globalClassFields bound unwrappedFExpr
-            in boxUnbox renames valueEnums globalClassFields currentMod expectedFTy fTy raw
+                  raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound fAlive false unwrappedFExpr
+                  fTy = inferTypeExpr currentMod aritiesMap globalClassFields bound unwrappedFExpr
+              in boxUnbox renames valueEnums globalClassFields currentMod expectedFTy fTy raw
       unboxedCtorCode = case reuseContext.targetUnboxedRet of
         Just (UnboxedTuple t0 t1)
           | ctorModStr == "Data_Tuple" && sanitizeIdent ctorName == "Tuple"
@@ -112,10 +116,56 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
               actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
           in Just (unboxRet renames valueEnums globalClassFields currentMod uk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed uk) actualTy boxed))
         Nothing -> Nothing
-    in case altFailJoinCode, unboxedCtorCode of
-      Just ajCode, _ -> ajCode
-      Nothing, Just uCode -> uCode
-      Nothing, Nothing ->
+      arenaCtorCode = case reuseContext.activeArena of
+        Just ar | ctorModStr == currentMod && sanitizeIdent tyNameStr == ar.adt.rustEnumName ->
+          let ctorClean = sanitizeIdent ctorName
+              values = map (\(Tuple _ v) -> v) fields
+              recSet = fromMaybe Set.empty (Map.lookup ctorClean ar.adt.recFieldMap)
+              provenArenaHit = case map stripCodegenWrappers values of
+                [ NeutralExpr (Lit (LitInt k)) ] ->
+                  case Map.lookup (Tuple (ctorModStr <> "_" <> ctorClean) k) reuseContext.provenIntCtorVars of
+                    Just hit | Set.member hit.varName ar.localArenaVars -> Just hit.varName
+                    _ -> Nothing
+                _ -> Nothing
+              arenaIdentity =
+                if Array.null values then Nothing
+                else
+                  let chk i v = case stripCodegenWrappers v of
+                        NeutralExpr (Accessor base (GetCtorField _ _ (ProperName fTy) (Ident fCn) _ fIdx))
+                          | fTy == tyNameStr && fCn == ctorName && fIdx == i ->
+                              localVarName base >>= \nm -> if Set.member nm ar.localArenaVars then Just nm else Nothing
+                        _ -> Nothing
+                      ms = Array.mapWithIndex chk values
+                  in case Array.head ms of
+                    Just (Just first) | Array.all (_ == Just first) ms -> Just first
+                    _ -> Nothing
+          in if Array.null fields then
+               Just ("&crate::" <> ar.adt.arenaEnumName <> "::__PURUST_ARENA_" <> ctorClean)
+             else case arenaIdentity, provenArenaHit of
+               Just nm, _ -> Just nm
+               Nothing, Just nm -> Just nm
+               Nothing, Nothing ->
+                 let ctorFqn = ctorModStr <> "_" <> ctorClean
+                     rendered = Array.mapWithIndex (\i val ->
+                       let subsequent = Array.drop (i + 1) values
+                           disjointTup = disjointTupleMoveVars valueEnums currentMod reuseContext.unboxedVars alive val subsequent
+                           aliveForV = Set.difference (Set.union alive (Array.foldl Set.union Set.empty (map freeVariables subsequent))) disjointTup
+                           expectedFieldTy = case Map.lookup ctorFqn aritiesMap of
+                             Just ctorTy -> fromMaybe Any (Array.index (extractAllArgTypes ctorTy) i)
+                             Nothing -> Any
+                       in if Set.member i recSet then
+                            case emitUnboxedVarAs renames valueEnums currentMod globalClassFields reuseContext.unboxedVars aliveForV expectedFieldTy val of
+                              Just uVal -> uVal
+                              Nothing -> emitArenaValueArg ar emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound aliveForV expectedFieldTy val
+                          else emitFieldTy expectedFieldTy aliveForV val
+                     ) values
+                 in Just (ar.arenaVar <> ".alloc(crate::" <> ar.adt.arenaEnumName <> "::" <> ctorClean <> "(" <> String.joinWith ", " rendered <> "))")
+        _ -> Nothing
+    in case altFailJoinCode, unboxedCtorCode, arenaCtorCode of
+      Just ajCode, _, _ -> ajCode
+      Nothing, Just uCode, _ -> uCode
+      Nothing, Nothing, Just arCode -> arCode
+      Nothing, Nothing, Nothing ->
         case shareNullaries (nullaryValue valueEnums currentMod aritiesMap globalClassFields bound)
           (Set.union alive (Set.union (freeVariables expr) (Set.fromFoldable (Map.keys bound)))) expr of
           Just shared -> emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock shared

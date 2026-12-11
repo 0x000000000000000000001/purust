@@ -233,12 +233,12 @@ tryEmitFoldScalarRecAcc fc =
                        finalRecCode = boxToWithAlive accTy scalarBound0 alive finalRecExpr
                        loopBodyCode =
                          if unwrapType elTy == Int then
-                           "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
-                           "        purust_core::IntItems::Ints32(__fl_ints) => {\n" <>
+                           "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                           "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <>
                            "            for &__fl_el32 in __fl_ints.iter() {\n                let __fl_el: i64 = __fl_el32 as i64;\n" <>
                            intBindEl <>
                            "                " <> updateCode <> "\n            }\n        }\n" <>
-                           "        purust_core::IntItems::Ints(__fl_ints) => {\n" <>
+                           "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <>
                            "            for &__fl_el in __fl_ints.iter() {\n" <>
                            intBindEl <>
                            "                " <> updateCode <> "\n            }\n        }\n" <>
@@ -247,8 +247,8 @@ tryEmitFoldScalarRecAcc fc =
                            boxedBindEl <>
                            "                " <> updateCode <> "\n            }\n        }\n    }\n"
                          else if unwrapType elTy == Number then
-                           "    match purust_core::IntItems::from(&__fl_arr) {\n" <>
-                           "        purust_core::IntItems::Numbers(__fl_nums) => {\n" <>
+                           "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                           "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <>
                            "            for &__fl_el in __fl_nums.iter() {\n" <>
                            numBindEl <>
                            "                " <> updateCode <> "\n            }\n        }\n" <>

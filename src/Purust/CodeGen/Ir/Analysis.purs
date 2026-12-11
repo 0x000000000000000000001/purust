@@ -4,6 +4,7 @@ module Purust.CodeGen.Ir.Analysis
   , continuesLoop
   , paramIsInvariantInSelfCalls
   , loopInt32Vars
+  , activeInt32Vars
   , argLoopContext
   , selectInt32LoopVars
   , wrapInt32LoopBodies
@@ -40,7 +41,7 @@ import Purust.CodeGen.Ir.EffTailRec (evalEffectCode, expandSmallDirectEffCalls, 
 import Purust.CodeGen.Ir.FusedBranches (allNonRecLeavesHaveCtor, canHitFailCtor, extractFusedPeekBranch, extractFusedPeekBranchGuarded, extractFusedPeekLet, extractFusedTryBranch, replaceEitherField, replaceJustField) as FusedBranchesReExport
 import Purust.CodeGen.Ir.UnboxedVars (computeLocalCtorHelpers, computeLocalRecordHelpers, copyScalarType, disjointTupleMoveVars, extractTupleCtorArgs, matchFusedOptCall, matchUnboxedAdtCtorExpr, matchUnboxedVarAccess, onlyCtorFieldOrTagReads, unboxedAccessFieldTy, varUsesTagOrField) as UnboxedVarsReExport
 import Purust.CodeGen.TypeRepr (boundNames, directCallName, exprChildren, getTyPrefix, localVarName, recordStructName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (LoopContext)
+import Purust.CodeGen.Types (LoopContext, ReuseContext)
 
 uniqueRecordShapeForField :: Map.Map String String -> Set.Set String -> String -> Maybe { structName :: String }
 uniqueRecordShapeForField renames knownShapes prop =
@@ -100,6 +101,11 @@ loopInt32Vars :: Maybe LoopContext -> Set.Set String
 loopInt32Vars = case _ of
   Just l -> l.int32Vars
   Nothing -> Set.empty
+
+activeInt32Vars :: ReuseContext -> Maybe LoopContext -> Set.Set String
+activeInt32Vars reuseContext mbLoop =
+  if Set.isEmpty reuseContext.localInt32Vars then loopInt32Vars mbLoop
+  else Set.union reuseContext.localInt32Vars (loopInt32Vars mbLoop)
 
 -- The same loop context with the tail-call rewrite disabled. Index reads still
 -- see the borrowed array view and narrowed `i32` loop variables.

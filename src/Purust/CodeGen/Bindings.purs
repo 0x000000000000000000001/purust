@@ -32,6 +32,7 @@ import Purust.ListIntrinsics as ListIntrinsics
 import Purust.MapIntrinsics as MapIntrinsics
 import Purust.ModuleValues as ModuleValues
 import Purust.Opt.UnboxedRecState (emitUnboxedRecStateCompanion)
+import Purust.Opt.StringInto (emitStringIntoCompanion)
 
 type BindingOptions =
   { threaded :: Boolean
@@ -239,6 +240,10 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
       Just rvInfo, Just (Tuple _ rvBody) | isNothing nativeOverride && isNothing mbDirectEff ->
         emitTcoRecValCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext: fnReuseContext, mergedArities, globalClassFields, bound, identName, deduped, argTypes, paramPairs, retType, body: rvBody, rvInfo }
       _, _ -> ""
+    strIntoComp = case extracted of
+      Just (Tuple _ siBody) | isNothing nativeOverride && isNothing mbDirectEff ->
+        emitStringIntoCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields bound identName isSelfRecursive paramPairs siBody
+      _ -> ""
     effComp = emitEffCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound, identName, isSelfRecursive, deduped, paramPairs, pCode, mbDirectEff }
     finalParamsCode = case mbDirectEff of
@@ -251,7 +256,7 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
     , isFunc: true
     , alreadyWrappedLoop: topWrappedLoop
     , borrowCompanion: comp
-    , hoCompanion: hoComp <> roStrMapComp <> spineComp <> urecComp <> recValComp
+    , hoCompanion: hoComp <> roStrMapComp <> spineComp <> urecComp <> recValComp <> strIntoComp
     , effCompanion: effComp
     }
 
