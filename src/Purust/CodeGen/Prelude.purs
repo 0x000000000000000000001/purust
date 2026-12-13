@@ -3,12 +3,14 @@ module Purust.CodeGen.Prelude
   ( module RecordsReExport
   , codegenPrelude
   , codegenPreludeWithLayouts
+  , codegenPreludeWithLayoutsAndUsage
   , maxNativeFunctionArity
   ) where
 
 import Prelude
 import Data.Array as Array
 import Data.Map as Map
+import Data.Maybe (Maybe(..))
 import Data.String as String
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.CodeGen.Effect.Traversals (reprItemsSource, typedTraversalsSource)
@@ -16,12 +18,13 @@ import Purust.CodeGen.Prelude.Arena (arenaRuntimeSource)
 import Purust.CodeGen.Prelude.ArrayShow (arrayAndShowRuntimeSource, thunkAndRecordASource)
 import Purust.CodeGen.Prelude.FfiRuntime (ffiRuntimeSource)
 import Purust.CodeGen.Prelude.Primitives (primitivesRuntimeSource)
-import Purust.CodeGen.Prelude.Records (RecordNames, emitRecordSections)
+import Purust.CodeGen.Prelude.Records (RecordNames, emitRecordSectionsFiltered)
 import Purust.CodeGen.Prelude.Records (RecordNames) as RecordsReExport
 import Purust.CodeGen.Prelude.ValueImpl (fastExnAndTailSource, valueCoreMethodsSource)
 import Purust.ModuleValues as ModuleValues
 import Purust.NativeArrays as NativeArrays
 import Purust.RecordFields as RecordFields
+import Purust.Threading (CoreUsageFilter)
 import Purust.Utf16 (runtimeHelpers)
 
 -- Keep the Value variants and generated function signatures in agreement.
@@ -33,7 +36,10 @@ codegenPrelude :: RecordNames -> Array String -> String
 codegenPrelude recordNames shapes = codegenPreludeWithLayouts recordNames Map.empty shapes
 
 codegenPreludeWithLayouts :: RecordNames -> TypedRecordLayouts -> Array String -> String
-codegenPreludeWithLayouts recordNames typedLayouts shapes =
+codegenPreludeWithLayouts = codegenPreludeWithLayoutsAndUsage Nothing
+
+codegenPreludeWithLayoutsAndUsage :: Maybe CoreUsageFilter -> RecordNames -> TypedRecordLayouts -> Array String -> String
+codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   let
     { recordStructs
     , inlineRecordVariants
@@ -48,7 +54,7 @@ codegenPreludeWithLayouts recordNames typedLayouts shapes =
     , borrowMethods
     , materializeMethods
     , setMethods
-    } = emitRecordSections recordNames typedLayouts shapes
+    } = emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes
 
     funcWrappers = Array.foldMap (\arity ->
       let
@@ -93,37 +99,7 @@ codegenPreludeWithLayouts recordNames typedLayouts shapes =
       "            Value::Func" <> show arity <> "(v) => Value::Func" <> show arity <> "(v.clone()),\n"
     ) (Array.range 1 maxNativeFunctionArity)
 
-    funcUnwraps = Array.foldMap (\arity ->
-      let typeParams = String.joinWith ", " (Array.replicate (arity + 1) "UnknownType")
-          callParams = String.joinWith ", " (map (\i -> "a" <> show i <> ": UnknownType") (Array.range 1 arity))
-          callArgNames = String.joinWith ", " (map (\i -> "a" <> show i) (Array.range 1 arity))
-      in "    #[inline(always)]\n" <>
-         "    pub fn call_func" <> show arity <> "(&self, " <> callParams <> ") -> UnknownType {\n" <>
-         "        match self {\n" <>
-         "            Value::Func" <> show arity <> "(Func" <> show arity <> "::Static(f)) => f(" <> callArgNames <> "),\n" <>
-         "            Value::Func" <> show arity <> "(Func" <> show arity <> "::Shared(rc)) => rc(" <> callArgNames <> "),\n" <>
-         "            _ => self.unwrap_func" <> show arity <> "_slow().invoke(" <> callArgNames <> "),\n" <>
-         "        }\n" <>
-         "    }\n" <>
-         "    #[inline(always)]\n" <>
-         "    pub fn unwrap_func" <> show arity <> "(&self) -> Func" <> show arity <> "<" <> typeParams <> "> {\n" <>
-         "        if let Value::Func" <> show arity <> "(v) = self { v.clone() } else { self.unwrap_func" <> show arity <> "_slow() }\n" <>
-         "    }\n" <>
-         "    #[cold]\n" <>
-         "    #[inline(never)]\n" <>
-         "    pub fn unwrap_func" <> show arity <> "_slow(&self) -> Func" <> show arity <> "<" <> typeParams <> "> {\n" <>
-         "        let value = match self.resolve() { Value::TypedFunc(b) => b.dynamic.resolve(), other => other };\n" <>
-         (if arity == 1 then
-           "        if let Value::Func1(v) = value { v.clone() } else if let Value::Record_a(v) = value { v.call.clone().unwrap() } " <>
-           String.joinWith " " (map (\a -> "else if let Value::Func" <> show a <> "(v) = value { let f = v.clone(); Func1::Shared(std::rc::Rc::new(move |a0: UnknownType| -> UnknownType { crate::Value::Func" <> show (a - 1) <> "(Func" <> show (a - 1) <> "::Shared(std::rc::Rc::new({ let f2 = f.clone(); move |" <> String.joinWith ", " (map (\i -> "mut a" <> show i <> ": UnknownType") (Array.range 1 (a - 1))) <> "| -> UnknownType { f2.invoke(a0.clone(), " <> String.joinWith ", " (map (\i -> "a" <> show i) (Array.range 1 (a - 1))) <> ") } }))) })) }") (Array.range 2 maxNativeFunctionArity)) <>
-           " else { panic!(\"Expected Func1\"); }\n"
-          else
-           let argsDecl = String.joinWith ", " (Array.mapWithIndex (\i _ -> "mut a" <> show i <> ": UnknownType") (Array.replicate arity unit))
-               bodyInner = Array.foldl (\acc i -> acc <> ".call_func1(a" <> show i <> ")") "f.invoke(a0)" (Array.range 1 (arity - 1))
-           in "        if let Value::Func" <> show arity <> "(v) = value { v.clone() } else if let Value::Func1(v) = value { let f = v.clone(); Func" <> show arity <> "::Shared(std::rc::Rc::new(move |" <> argsDecl <> "| -> UnknownType { " <> bodyInner <> " })) } else { panic!(\"Expected Func" <> show arity <> " or Func1 (curried) - got something else\"); }\n"
-         ) <>
-         "    }\n"
-    ) (Array.range 1 maxNativeFunctionArity)
+    funcUnwraps = Array.foldMap emitFuncUnwrapForArity (Array.range 1 maxNativeFunctionArity)
 
   in
   "#![allow(warnings)]\n\n" <>
@@ -260,3 +236,49 @@ codegenPreludeWithLayouts recordNames typedLayouts shapes =
   "\n\n" <>
   funcWrappers <>
   typedTraversalsSource
+
+emitFuncUnwrapForArity :: Int -> String
+emitFuncUnwrapForArity arity =
+  let typeParams = String.joinWith ", " (Array.replicate (arity + 1) "UnknownType")
+      callParams = String.joinWith ", " (map (\i -> "a" <> show i <> ": UnknownType") (Array.range 1 arity))
+      callArgNames = String.joinWith ", " (map (\i -> "a" <> show i) (Array.range 1 arity))
+      unwrapSlowBody =
+        if arity == 1 then
+          "        if let Value::Func1(v) = value { v.clone() } else if let Value::Record_a(v) = value { v.call.clone().unwrap() } " <>
+          String.joinWith " " (map (\a -> "else if let Value::Func" <> show a <> "(v) = value { let f = v.clone(); Func1::Shared(std::rc::Rc::new(move |a0: UnknownType| -> UnknownType { crate::Value::Func" <> show (a - 1) <> "(Func" <> show (a - 1) <> "::Shared(std::rc::Rc::new({ let f2 = f.clone(); move |" <> String.joinWith ", " (map (\i -> "mut a" <> show i <> ": UnknownType") (Array.range 1 (a - 1))) <> "| -> UnknownType { f2.invoke(a0.clone(), " <> String.joinWith ", " (map (\i -> "a" <> show i) (Array.range 1 (a - 1))) <> ") } }))) })) }") (Array.range 2 maxNativeFunctionArity)) <>
+          " else { panic!(\"Expected Func1\"); }\n"
+        else
+          let argsDecl = String.joinWith ", " (Array.mapWithIndex (\i _ -> "mut a" <> show i <> ": UnknownType") (Array.replicate arity unit))
+              underSaturatedArms = String.joinWith " " (map (\a ->
+                let initialCall = "f.invoke(" <> String.joinWith ", " (map (\i -> "a" <> show i) (Array.range 0 (a - 1))) <> ")"
+                    chained = Array.foldl (\acc i -> acc <> ".call_func1(a" <> show i <> ")") initialCall (Array.range a (arity - 1))
+                in "else if let Value::Func" <> show a <> "(v) = value { let f = v.clone(); Func" <> show arity <> "::Shared(std::rc::Rc::new(move |" <> argsDecl <> "| -> UnknownType { " <> chained <> " })) }"
+              ) (Array.range 1 (arity - 1)))
+              overSaturatedArms =
+                if arity >= maxNativeFunctionArity then ""
+                else String.joinWith " " (map (\a ->
+                  let rem = a - arity
+                      outerClones = String.joinWith " " (map (\i -> "let c" <> show i <> " = a" <> show i <> ";") (Array.range 0 (arity - 1)))
+                      remDecls = String.joinWith ", " (map (\i -> "mut a" <> show i <> ": UnknownType") (Array.range arity (a - 1)))
+                      allCalls = String.joinWith ", " (map (\i -> if i < arity then "c" <> show i <> ".clone()" else "a" <> show i) (Array.range 0 (a - 1)))
+                  in "else if let Value::Func" <> show a <> "(v) = value { let f = v.clone(); Func" <> show arity <> "::Shared(std::rc::Rc::new(move |" <> argsDecl <> "| -> UnknownType { " <> outerClones <> " crate::Value::Func" <> show rem <> "(Func" <> show rem <> "::Shared(std::rc::Rc::new({ let f2 = f.clone(); move |" <> remDecls <> "| -> UnknownType { f2.invoke(" <> allCalls <> ") } }))) })) }"
+                ) (Array.range (arity + 1) maxNativeFunctionArity))
+          in "        if let Value::Func" <> show arity <> "(v) = value { v.clone() } " <> underSaturatedArms <> (if overSaturatedArms /= "" then " " <> overSaturatedArms else "") <> " else { panic!(\"Expected Func" <> show arity <> " or compatible function - got something else\"); }\n"
+  in "    #[inline(always)]\n" <>
+     "    pub fn call_func" <> show arity <> "(&self, " <> callParams <> ") -> UnknownType {\n" <>
+     "        match self {\n" <>
+     "            Value::Func" <> show arity <> "(Func" <> show arity <> "::Static(f)) => f(" <> callArgNames <> "),\n" <>
+     "            Value::Func" <> show arity <> "(Func" <> show arity <> "::Shared(rc)) => rc(" <> callArgNames <> "),\n" <>
+     "            _ => self.unwrap_func" <> show arity <> "_slow().invoke(" <> callArgNames <> "),\n" <>
+     "        }\n" <>
+     "    }\n" <>
+     "    #[inline(always)]\n" <>
+     "    pub fn unwrap_func" <> show arity <> "(&self) -> Func" <> show arity <> "<" <> typeParams <> "> {\n" <>
+     "        if let Value::Func" <> show arity <> "(v) = self { v.clone() } else { self.unwrap_func" <> show arity <> "_slow() }\n" <>
+     "    }\n" <>
+     "    #[cold]\n" <>
+     "    #[inline(never)]\n" <>
+     "    pub fn unwrap_func" <> show arity <> "_slow(&self) -> Func" <> show arity <> "<" <> typeParams <> "> {\n" <>
+     "        let value = match self.resolve() { Value::TypedFunc(b) => b.dynamic.resolve(), other => other };\n" <>
+     unwrapSlowBody <>
+     "    }\n"

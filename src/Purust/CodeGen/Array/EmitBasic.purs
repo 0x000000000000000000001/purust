@@ -254,7 +254,14 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
           let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound fExpr)
               idxParam = if withIndex then fromMaybe "_" (Array.index params 0) else "_"
               elParam = fromMaybe "_" (Array.index params (if withIndex then 1 else 0))
-              elTy = fromMaybe Any (Array.index argTys (if withIndex then 1 else 0))
+              elTy0 = fromMaybe Any (Array.index argTys (if withIndex then 1 else 0))
+              elTy = case unwrapType elTy0 of
+                Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
+                  Array elemT -> case unwrapType elemT of
+                    Record (Row _ Nothing) -> elemT
+                    _ -> elTy0
+                  _ -> elTy0
+                _ -> elTy0
               b0 = if withIndex && idxParam /= "_" then Map.insert idxParam Int bound else bound
               loopBound = if elParam /= "_" then Map.insert elParam elTy b0 else b0
               outerFree = Set.delete elParam (Set.delete idxParam (freeVariables body))
@@ -332,6 +339,28 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                     "        _ => {\n" <>
                     "            let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
                     boxedLoop <> "\n            " <> outWrap <> "\n        }\n    }\n}"
+                  else if not outIsInt && not outIsNum && unwrapType elTy /= Int && unwrapType elTy /= Number && elParam /= "_" then
+                    let cowBindEl = "                let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "std::mem::replace(__map_slot, purust_core::Value::Unit)" <> ";\n"
+                        sharedBindEl = "                let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__map_ref.clone()" <> ";\n"
+                        cowLoop =
+                          if withIndex then
+                            "            for (__map_i, __map_slot) in __map_vec.iter_mut().enumerate() {\n" <> bindIdx <> cowBindEl <> "                *__map_slot = " <> outElemPush <> ";\n            }\n"
+                          else
+                            "            for __map_slot in __map_vec.iter_mut() {\n" <> cowBindEl <> "                *__map_slot = " <> outElemPush <> ";\n            }\n"
+                        sharedLoop =
+                          if withIndex then
+                            "            for (__map_i, __map_ref) in __map_rc.iter().enumerate() {\n" <> bindIdx <> sharedBindEl <> "                __map_out.push(" <> outElemPush <> ");\n            }\n"
+                          else
+                            "            for __map_ref in __map_rc.iter() {\n" <> sharedBindEl <> "                __map_out.push(" <> outElemPush <> ");\n            }\n"
+                    in "{\n    let __map_arr = " <> arrCode <> ";\n    match __map_arr {\n        purust_core::Value::Array(mut __map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(&mut __map_rc) {\n" <> cowLoop <> "            purust_core::Value::Array(__map_rc)\n        } else {\n            let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n" <> sharedLoop <> "            " <> outWrap <> "\n        },\n        __map_arr => {\n            let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
+                       (if unwrapType elTy == Any then
+                         "            match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
+                         "                purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n                }\n" <>
+                         "                purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n                }\n" <>
+                         "                purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n                }\n" <>
+                         "                _ => {\n" <> boxedLoop <> "\n                }\n            }\n"
+                       else boxedLoop <> "\n") <>
+                       "            " <> outWrap <> "\n        }\n    }\n}"
                   else
                     "{\n    let __map_arr = " <> arrCode <> ";\n    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
                     (if unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any then

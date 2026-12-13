@@ -19,7 +19,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
 import Purust.CodeGen.Ir.Analysis (continuesLoop)
-import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, extractUncurriedAbs, hasTailSelfCall, inferTypeExpr, printAST)
+import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, extractUncurriedAbs, hasTailSelfCall, inferTypeExpr)
 import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec)
 import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, extractAbsParams, leadingAbsArity, localIdentOf, sanitizeIdent, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind)
@@ -359,7 +359,6 @@ emitUncurriedBinding { emitExpr, renames, valueEnums, modNameStr, allZeroArity, 
             in boxUnbox renames valueEnums globalClassFields modNameStr sig.retType uBodyTy uBodyRaw
         companionFn =
           "pub fn " <> fnCompanionName <> "(" <> companionParams <> ") -> " <> companionRetStr <> " {\n" <>
-          "    // AST: " <> printAST expr <> "\n" <>
           uBodyFinal <> "\n" <>
           "}\n\n"
         wrapperParams = Array.mapWithIndex (\i _ -> "mut _a" <> show i <> ": crate::UnknownType") sig.argTypes
@@ -386,7 +385,6 @@ emitUncurriedBinding { emitExpr, renames, valueEnums, modNameStr, allZeroArity, 
         "}\n\n"
     _ ->
       "pub fn " <> identName <> "()" <> (if retCode == "" then "" else " -> " <> retCode) <> " {\n" <>
-      "    // AST: " <> printAST expr <> "\n" <>
       bodyCodeFinal <> "\n" <>
       "}\n\n" <>
       fallbackCompanion

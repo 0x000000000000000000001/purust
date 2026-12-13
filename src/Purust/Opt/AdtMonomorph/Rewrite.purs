@@ -133,7 +133,7 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
         stExports = Array.foldl (\st b@(Binding _ (Ident nm) _) ->
           if Set.member nm untouchedBindings then st
           else if Set.member (modName <> "." <> nm) ext.valRefs
-                || nm == "main" || nm == "prepare" || nm == "act" || nm == "describe"
+                || nm == "main"
           then case bindingDeclType b of
             Just ty -> markTypeEscaped ty st
             Nothing -> st { abortModule = true }
@@ -423,6 +423,7 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
               Row props tail -> Row (map (\(Tuple l t) -> Tuple l (rewriteType t)) props) (map rewriteType tail)
               TypeApp c args -> TypeApp (rewriteType c) (map rewriteType args)
               ForAll vs body -> ForAll vs (rewriteType body)
+              TypeLam vs body -> TypeLam vs (rewriteType body)
               ConstrainedType cs body ->
                 ConstrainedType (map (\(Tuple c as) -> Tuple c (map rewriteType as)) cs) (rewriteType body)
               other -> other

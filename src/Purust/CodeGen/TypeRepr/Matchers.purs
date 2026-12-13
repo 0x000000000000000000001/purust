@@ -374,6 +374,10 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
       | directCallName currentMod fn == Just "Data_Array_fromFoldable"
       , directCallName currentMod foldDict == Just "Data_Map_Internal_foldableMap" ->
           Just (FromFoldableMapValuesArray mp)
+    _, [ foldrFn, arr ]
+      | directCallName currentMod fn == Just "Data_Array_fromFoldableImpl"
+      , directCallName currentMod foldrFn == Just "Data_Foldable_foldrArray" ->
+          Just (FromFoldableIdentityArray arr)
     _, [ foldrFn, mp ]
       | directCallName currentMod fn == Just "Data_Array_fromFoldableImpl"
       , isMapValuesFoldrExpr currentMod foldrFn ->
@@ -394,8 +398,18 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
           Just (UnfoldrArray { step, init })
     NeutralExpr (Accessor dict (GetProp "traverse")), [ appDict, f, arr ]
       | directCallName currentMod dict == Just "Data_Traversable_traversableArray"
+      , directCallName currentMod appDict == Just "Data_Identity_applicativeIdentity"
+      , isJust (extractDirectAbsParams 1 f) ->
+          Just (MapArray { withIndex: false, fn: f, arr })
+    NeutralExpr (Accessor dict (GetProp "traverse")), [ appDict, f, arr ]
+      | directCallName currentMod dict == Just "Data_Traversable_traversableArray"
       , Just kind <- appKind appDict ->
           Just (TraverseArray { kind, withIndex: false, fn: f, arr })
+    NeutralExpr (Accessor dict (GetProp "traverseWithIndex")), [ appDict, f, arr ]
+      | directCallName currentMod dict == Just "Data_TraversableWithIndex_traversableWithIndexArray"
+      , directCallName currentMod appDict == Just "Data_Identity_applicativeIdentity"
+      , isJust (extractDirectAbsParams 2 f) ->
+          Just (MapArray { withIndex: true, fn: f, arr })
     NeutralExpr (Accessor dict (GetProp "traverseWithIndex")), [ appDict, f, arr ]
       | directCallName currentMod dict == Just "Data_TraversableWithIndex_traversableWithIndexArray"
       , Just kind <- appKind appDict ->
@@ -411,8 +425,21 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
     _, [ travDict, appDict, f, arr ]
       | directCallName currentMod fn == Just "Data_Traversable_traverse"
       , directCallName currentMod travDict == Just "Data_Traversable_traversableArray"
+      , directCallName currentMod appDict == Just "Data_Identity_applicativeIdentity"
+      , isJust (extractDirectAbsParams 1 f) ->
+          Just (MapArray { withIndex: false, fn: f, arr })
+    _, [ travDict, appDict, f, arr ]
+      | directCallName currentMod fn == Just "Data_Traversable_traverse"
+      , directCallName currentMod travDict == Just "Data_Traversable_traversableArray"
       , Just kind <- appKind appDict ->
           Just (TraverseArray { kind, withIndex: false, fn: f, arr })
+    _, [ travDict, appDict, f, arr ]
+      | (directCallName currentMod fn == Just "Data_TraversableWithIndex_traverseWithIndex"
+          || directCallName currentMod fn == Just "Data_TraversableWithIndex_traverseWithIndexDefault")
+      , directCallName currentMod travDict == Just "Data_TraversableWithIndex_traversableWithIndexArray"
+      , directCallName currentMod appDict == Just "Data_Identity_applicativeIdentity"
+      , isJust (extractDirectAbsParams 2 f) ->
+          Just (MapArray { withIndex: true, fn: f, arr })
     _, [ travDict, appDict, f, arr ]
       | (directCallName currentMod fn == Just "Data_TraversableWithIndex_traverseWithIndex"
           || directCallName currentMod fn == Just "Data_TraversableWithIndex_traverseWithIndexDefault")

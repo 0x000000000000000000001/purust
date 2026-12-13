@@ -60,13 +60,15 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
           in case stripCodegenWrappers operand of
           NeutralExpr (Lit (LitString s)) -> rustStrLiteral s
           NeutralExpr (Accessor rec (GetProp field))
-            | Just nm <- localVarName rec
+            | not reuseContext.devMode
+            , Just nm <- localVarName rec
             , Just dr <- Map.lookup nm reuseContext.directRecPtrVars
             , Set.member field dr.fieldSet
             , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName field) ->
                 dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap().unwrap_string_ref()"
           NeutralExpr (Accessor rec (GetProp field))
-            | Just nm <- localVarName rec
+            | not reuseContext.devMode
+            , Just nm <- localVarName rec
             , not (Map.member nm reuseContext.unboxedVars)
             , not (Array.elem field [ "", "unwrap", "clone", "as_ref", "vals", "call" ])
             , codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound rec) == "crate::UnknownType"
@@ -92,7 +94,6 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         || Map.member nm reuseContext.intSTArrVars
                         || Map.member nm reuseContext.directRecPtrVars
                         || Map.member nm reuseContext.unboxedStrIntTupleVars
-                        || Map.member nm reuseContext.borrowedFlagTupleVars
                         || Map.member nm reuseContext.scalarizedRecExitVars
                   in if Map.member nm reuseContext.borrowedTupleVars || Map.member nm reuseContext.unboxedVars then Just ("__LOCAL:" <> nm)
                      else if isVirtual then Nothing
@@ -298,9 +299,9 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
               let lhsI32 =
                     if hasInt32 && isNative32 lhs then emitI32 alive lhs
                     else
-                      let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false lhs
-                          ty = inferTypeExpr currentMod aritiesMap globalClassFields bound lhs
-                      in "((" <> boxUnbox renames valueEnums globalClassFields currentMod Int ty raw <> ") as i32)"
+                      let lhsTy = inferTypeExpr currentMod aritiesMap globalClassFields bound lhs
+                          mkLhsRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false lhs
+                      in "((" <> scalarOperand Int lhs lhsTy mkLhsRaw <> ") as i32)"
                   kLit = if k == bottom then "i32::MIN" else show k <> "_i32"
               in "((" <> lhsI32 <> ").wrapping_rem(" <> kLit <> ") " <> eqOp <> " 0_i32)"
             emitEmptyCheck neg sArg =

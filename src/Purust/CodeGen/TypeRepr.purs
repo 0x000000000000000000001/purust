@@ -5,6 +5,7 @@ module Purust.CodeGen.TypeRepr
   , codegenPrelude
   , codegenPreludeWithRenames
   , codegenPreludeWithRenamesAndLayouts
+  , codegenPreludeWithRenamesLayoutsAndUsage
   , codegenExprType
   , codegenExprTypeWithValueEnums
   , codegenExprTypeWithValueEnumsImpl
@@ -60,6 +61,7 @@ import Purust.CodeGen.TypeRepr.STArray (boxSTWorkerRet, boxScalarForRecordSetter
 import Purust.CodeGen.TypeRepr.StrBorrow (strVarIsBorrowSafe) as StrBorrowReExport
 import Purust.CodeGen.TypeRepr.UnboxedRet (boxUnboxedRet, classifyExprTypeUnboxed, normalizeUnboxedFieldTy, sharedAdtUnboxInner, unboxedRetRustType) as UnboxedRetReExport
 import Purust.DataLayout (ValueEnums)
+import Purust.Threading (CoreUsageFilter)
 
 -- The generic carrier owns Record_a; keep a closed { a :: ... } disjoint.
 -- Ordinary closed records always use Record_, so ClosedRecord_a cannot clash.
@@ -83,7 +85,10 @@ codegenPreludeWithRenames :: Map.Map String String -> Array String -> String
 codegenPreludeWithRenames renames = codegenPreludeWithRenamesAndLayouts renames Map.empty
 
 codegenPreludeWithRenamesAndLayouts :: Map.Map String String -> TypedRecordLayouts -> Array String -> String
-codegenPreludeWithRenamesAndLayouts renames layouts = RuntimePrelude.codegenPreludeWithLayouts
+codegenPreludeWithRenamesAndLayouts = codegenPreludeWithRenamesLayoutsAndUsage Nothing
+
+codegenPreludeWithRenamesLayoutsAndUsage :: Maybe CoreUsageFilter -> Map.Map String String -> TypedRecordLayouts -> Array String -> String
+codegenPreludeWithRenamesLayoutsAndUsage mbUsage renames layouts = RuntimePrelude.codegenPreludeWithLayoutsAndUsage mbUsage
   { struct: recordStructName renames
   , field: recordFieldIdent renames
   , method: fieldBase renames

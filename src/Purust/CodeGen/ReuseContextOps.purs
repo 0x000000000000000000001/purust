@@ -60,7 +60,6 @@ shadowReuseVars names ctx =
           || Set.member s r.borrowedRefValVars
           || Map.member s r.directRecPtrVars
           || Map.member s r.borrowedTupleVars
-          || Map.member s r.borrowedFlagTupleVars
           || Map.member s r.unboxedStrIntTupleVars
           || Map.member s r.worklistStrIntParams
           || Map.member s r.worklistNextVars
@@ -114,7 +113,6 @@ shadowReuseVars names ctx =
             , borrowedRefValVars = Set.delete s r.borrowedRefValVars
             , directRecPtrVars = Map.delete s r.directRecPtrVars
             , borrowedTupleVars = Map.delete s r.borrowedTupleVars
-            , borrowedFlagTupleVars = Map.delete s r.borrowedFlagTupleVars
             , unboxedStrIntTupleVars = Map.delete s r.unboxedStrIntTupleVars
             , worklistStrIntParams = Map.delete s r.worklistStrIntParams
             , worklistNextVars = Map.delete s r.worklistNextVars
@@ -261,7 +259,6 @@ emptyReuseContext =
   , borrowedRefValVars: Set.empty
   , directRecPtrVars: Map.empty
   , borrowedTupleVars: Map.empty
-  , borrowedFlagTupleVars: Map.empty
   , unboxedStrIntTupleVars: Map.empty
   , borrowedStrVars: Set.empty
   , stackStrVars: Set.empty
@@ -295,6 +292,7 @@ emptyReuseContext =
   , twoListQueues: Map.empty
   , adtBorrowFns: Map.empty
   , localStateIdApps: Set.empty
+  , phantomFunctors: Set.empty
   , localTraversables: Map.empty
   , localCtorHelpers: Map.empty
   , localFoldStepFns: Map.empty
@@ -329,8 +327,6 @@ emptyReuseContext =
   , provenIntCtorVars: Map.empty
   , loopAlwaysOkCtor: Map.empty
   , altFailJoin: Nothing
-  , headPeelListFns: Map.empty
-  , rangeListFns: Map.empty
   , arenaAdts: Map.empty
   , arenaFns: Map.empty
   , arenaEqWorkers: Set.empty
@@ -345,4 +341,5 @@ emptyReuseContext =
   , activeScopedEnv: Nothing
   , cowStrTupleFns: Map.empty
   , targetCowStr: false
+  , devMode: false
   }

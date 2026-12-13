@@ -6,12 +6,14 @@ module Purust.CodeGen.Expr.Ctors
 
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(..))
+import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.Analysis.ShareNullaries (shareNullaries)
+import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.Analysis.ReuseFields (scalarFieldUpdate, valueFieldUpdate)
 import Purust.DataLayout (isValueEnum)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
@@ -278,12 +280,12 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                      _ -> Nothing
                    source = if isStandardMapReprIn aritiesMap currentMod ctorRcType then Nothing
                      else case consumedConstructorSource operandType
-                       ctorRcType ctorName (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars, Map.keys reuseContext.borrowedFlagTupleVars ])
+                       ctorRcType ctorName (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars ])
                        (map (\(Tuple _ val) -> val) fields) of
                        Just s -> Just s
                        Nothing -> deadCellFallback
                    values = map (\(Tuple _ val) -> val) fields
-                   candidates = ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars, Map.keys reuseContext.borrowedFlagTupleVars ]) values
+                   candidates = ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars ]) (Array.concatMap projectionChain values)
                    transfer = do
                      name <- source
                      owned <- Array.find (\candidate -> candidate.source == name && candidate.constructor == enumPrefix <> enumName <> "::" <> ctorClean) candidates
@@ -318,7 +320,7 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                    ctorModule = case mbMod of
                      Just (ModuleName mn) -> mn
                      Nothing -> currentMod
-                   constructed = enumPrefix <> enumName <> "::" <> ctorClean <> renderFields bound aliveForFields values
+                   mkConstructed _ = enumPrefix <> enumName <> "::" <> ctorClean <> renderFields bound aliveForFields values
                    identitySource =
                      if Array.null values then Nothing
                      else
@@ -348,8 +350,42 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                      Boolean -> Just { ty: Boolean, pat: "purust_core::Value::Bool", mk: "crate::mk_bool" }
                      Char -> Just { ty: Char, pat: "purust_core::Value::Char", mk: "crate::mk_char" }
                      _ -> Nothing
-                   fallback = case source of
-                     Nothing -> "std::rc::Rc::new(" <> constructed <> ")"
+                   isPureConstArg (NeutralExpr syn') = case syn' of
+                     Typed _ inner -> isPureConstArg inner
+                     Syn.TypeApp inner _ -> isPureConstArg inner
+                     Lit (LitInt _) -> true
+                     Lit (LitNumber _) -> true
+                     Lit (LitString _) -> true
+                     Lit (LitChar _) -> true
+                     Lit (LitBoolean _) -> true
+                     Lit (LitArray xs) -> Array.all isPureConstArg xs
+                     Lit (LitRecord ps) -> Array.all (\(Prop _ pv) -> isPureConstArg pv) ps
+                     CtorSaturated _ _ _ _ fs -> Array.all (\(Tuple _ fv) -> isPureConstArg fv) fs
+                     CtorDef _ _ _ _ -> true
+                     _ -> false
+                   isPureConstCtor = not (Array.null values)
+                     && not (Map.isEmpty bound)
+                     && Set.isEmpty (freeVariables expr)
+                     && Array.all isPureConstArg values
+                   cleanConstBoxCtx = boxCtx { provenIntCtorVars = Map.empty, deadCellCandidates = Map.empty, activeArena = Nothing }
+                   mkRenderConstFields _ =
+                     "(" <> String.joinWith ", " (Array.mapWithIndex (\i val ->
+                       let ctorFqn = (case mbMod of
+                             Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn <> "_"
+                             Nothing -> String.replaceAll (Pattern ".") (Replacement "_") currentMod <> "_") <> sanitizeIdent ctorName
+                           expectedFieldTy = case Map.lookup ctorFqn aritiesMap of
+                             Just ctorTy -> fromMaybe Any (Array.index (extractAllArgTypes ctorTy) i)
+                             Nothing -> Any
+                           valCode = emitExpr renames valueEnums currentMod allZeroArity cleanConstBoxCtx Nothing aritiesMap globalClassFields Map.empty Set.empty false val
+                           valTy = inferTypeExpr currentMod aritiesMap globalClassFields Map.empty val
+                       in boxUnbox renames valueEnums globalClassFields currentMod expectedFieldTy valTy valCode
+                     ) values) <> ")"
+                   mkFallback _ = case source of
+                     Nothing ->
+                       if isPureConstCtor then
+                         "{ std::thread_local! { static __PURUST_CONST_CTOR: std::cell::OnceCell<" <> ctorRcType <> "> = const { std::cell::OnceCell::new() }; } __PURUST_CONST_CTOR.with(|__slot| __slot.get_or_init(|| { std::rc::Rc::new(" <> enumPrefix <> enumName <> "::" <> ctorClean <> mkRenderConstFields unit <> ") }).clone()) }"
+                       else
+                         "std::rc::Rc::new(" <> mkConstructed unit <> ")"
                      Just name ->
                        let hasValField = not (Array.null values) && Array.any (\i ->
                              let eTy = fromMaybe Any (Array.index ctorArgTysBase i)
@@ -394,10 +430,10 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                                "if let " <> enumPrefix <> enumName <> "::" <> ctorClean <> "(" <> String.joinWith ", " (map _.slotVar staged) <> ") = _slot { " <>
                                String.joinWith "" (map _.assignStmt staged) <> "} else { *_slot = " <> ctorExpr <> "; } _reused } else { std::rc::Rc::new(" <> ctorExpr <> ") } }"
                           else
-                            "{ let _rebuilt = " <> constructed <> "; let mut _reused = " <> name <> "; " <>
+                            "{ let _rebuilt = " <> mkConstructed unit <> "; let mut _reused = " <> name <> "; " <>
                             "if let std::option::Option::Some(_slot) = std::rc::Rc::get_mut(&mut _reused) { " <>
                             "*_slot = _rebuilt; _reused } else { std::rc::Rc::new(_rebuilt) } }"
-                in if isValueEnum valueEnums ctorModule tyNameStr then constructed
+                in if isValueEnum valueEnums ctorModule tyNameStr then mkConstructed unit
                    else if Array.null fields then enumPrefix <> enumName <> "::__purust_ctor_" <> ctorClean <> "()"
                    else case identitySource of
                      Just { nm, isAny: false } ->
@@ -412,7 +448,7 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                        Just hit, _ ->
                          if hit.isBorrowedRc then "std::rc::Rc::clone(" <> hit.varName <> ")"
                          else if Set.member hit.varName alive then hit.varName <> ".clone()" else hit.varName
-                       Nothing, Nothing -> fallback
+                       Nothing, Nothing -> mkFallback unit
                        Nothing, Just { owned, rewritten } ->
                          let fieldBound = bindOwnedFields owned bound
                              representation value = codegenExprTypeWithValueEnums valueEnums currentMod false
@@ -430,7 +466,7 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                              chosenUpdate = case update of
                                Just u -> Just u
                                Nothing -> valUpdate
-                             rebuilt = enumPrefix <> enumName <> "::" <> ctorClean <>
+                             mkRebuilt _ = enumPrefix <> enumName <> "::" <> ctorClean <>
                                renderFields fieldBound alive rewritten
                              singleChildUpdate =
                                if not (Set.member ("std::rc::Rc<" <> owned.nativeType <> ">") reuseContext.plainTrees)
@@ -475,9 +511,9 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                                          in if nonCopyOthersUsed || Set.member owned.source childFvs then Nothing
                                             else Just { childIdx: cs.i, sibIdx: sib.i, childRw: cs.rw, childTy: cs.ty, copyUpdates: Array.filter (\s -> s.kind == "copy") slotKinds }
                                    _ -> Nothing
-                             elseAfterOwnedFail =
-                               if source == Just owned.source then "{ std::rc::Rc::new(" <> constructed <> ") }"
-                               else fallback
+                             mkElseAfterOwnedFail _ =
+                               if source == Just owned.source then "{ std::rc::Rc::new(" <> mkConstructed unit <> ") }"
+                               else mkFallback unit
                          in case chosenUpdate of
                            Just { index, value, isValueField: false } ->
                              let valueCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop)
@@ -486,7 +522,7 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                                    (Array.mapWithIndex (\i _ -> if i == index then "_updated_field" else "_") owned.names) <> ")"
                              in "{ let _new_field = " <> valueCode <> "; let mut " <> owned.source <> " = " <> owned.source <> "; " <>
                                 "if let std::option::Option::Some(" <> pattern <> ") = std::rc::Rc::get_mut(&mut " <> owned.source <> ") { " <>
-                                "*_updated_field = _new_field; " <> owned.source <> " } else " <> elseAfterOwnedFail <> " }"
+                                "*_updated_field = _new_field; " <> owned.source <> " } else " <> mkElseAfterOwnedFail unit <> " }"
                            Just { index, value, isValueField: true } ->
                              let valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound value
                                  sTag = scalarValTag valTy
@@ -503,7 +539,7 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                                    Nothing -> "std::mem::replace(_updated_field, _new_field).drop_fast();"
                              in "{ let mut " <> owned.source <> " = " <> owned.source <> "; " <>
                                 "if let std::option::Option::Some(" <> pattern <> ") = std::rc::Rc::get_mut(&mut " <> owned.source <> ") { " <>
-                                "let _new_field = " <> valueCode <> "; " <> assignCode <> " " <> owned.source <> " } else " <> elseAfterOwnedFail <> " }"
+                                "let _new_field = " <> valueCode <> "; " <> assignCode <> " " <> owned.source <> " } else " <> mkElseAfterOwnedFail unit <> " }"
                            Nothing -> case singleChildUpdate of
                              Just sc ->
                                let fRef i = "_purust_sc_f_" <> show i
@@ -525,12 +561,12 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                                in "{ let mut " <> owned.source <> " = " <> owned.source <> "; " <>
                                   "if let std::option::Option::Some(" <> pat <> ") = std::rc::Rc::get_mut(&mut " <> owned.source <> ") { " <>
                                   copiedScalars <> " let mut " <> childNm <> " = std::mem::replace(" <> fRef sc.childIdx <> ", (*" <> fRef sc.sibIdx <> ").clone()); " <>
-                                  "let _purust_sc_new = " <> childCode <> "; *" <> fRef sc.childIdx <> " = _purust_sc_new; " <> copyAssigns <> " " <> owned.source <> " } else " <> elseAfterOwnedFail <> " }"
+                                  "let _purust_sc_new = " <> childCode <> "; *" <> fRef sc.childIdx <> " = _purust_sc_new; " <> copyAssigns <> " " <> owned.source <> " } else " <> mkElseAfterOwnedFail unit <> " }"
                              Nothing -> "{ let mut " <> owned.source <> " = " <> owned.source <> "; " <>
                                "let _taken = std::rc::Rc::get_mut(&mut " <> owned.source <> ").and_then(|node| node.__purust_take()); " <>
-                               "match _taken { std::option::Option::Some(" <> ownedFieldsPattern owned <> ") => { let _rebuilt = " <> rebuilt <> "; " <>
+                               "match _taken { std::option::Option::Some(" <> ownedFieldsPattern owned <> ") => { let _rebuilt = " <> mkRebuilt unit <> "; " <>
                                "std::mem::forget(std::mem::replace(std::rc::Rc::get_mut(&mut " <> owned.source <> ").unwrap(), _rebuilt)); " <> owned.source <> " }, " <>
-                               "std::option::Option::None => " <> fallback <> ", _ => unreachable!() } }"
+                               "std::option::Option::None => " <> mkFallback unit <> ", _ => unreachable!() } }"
 
 emitCtorDefArm :: ExprCtx -> String -> String -> Array String -> String
 emitCtorDefArm { valueEnums, currentMod, aritiesMap } tyNameStr ctorName fields =

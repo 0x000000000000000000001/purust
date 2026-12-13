@@ -7,12 +7,12 @@ module Purust.Opt.AdtMonomorph
   , monomorphizeAdts
   ) where
 
-import Prelude
-
 import Data.List (List)
+import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType, Module)
+import Purust.Frontend.MuHost as MuHost
 import Purust.Opt.AdtMonomorph.Collect (buildCtorToAdt, collectExternalRefs, collectPolyDataDecls)
 import Purust.Opt.AdtMonomorph.Collect (eligiblePolyAdtKeys) as CollectReExport
 import Purust.Opt.AdtMonomorph.Rewrite (monomorphizeModule)
@@ -30,4 +30,4 @@ monomorphizeAdts globalTypes modules =
         ctorToAdt = buildCtorToAdt polyDecls
         ext = collectExternalRefs modules
       in
-        map (monomorphizeModule polyDecls ctorToAdt globalTypes ext) modules
+        List.fromFoldable (MuHost.parMap (monomorphizeModule polyDecls ctorToAdt globalTypes ext) (List.toUnfoldable modules :: Array (Module Ann)))

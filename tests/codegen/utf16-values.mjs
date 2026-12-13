@@ -5,11 +5,15 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { codegenModule, codegenPrelude } from '../../output/Purust.CodeGen/index.js';
-import { empty as emptyMap } from '../../output/Data.Map/index.js';
+import { empty as emptyMap, fromFoldable as mapFromFoldable } from '../../output/Data.Map/index.js';
 import { empty as emptySet } from '../../output/Data.Set/index.js';
+import { foldableArray } from '../../output/Data.Foldable/index.js';
+import { ordString } from '../../output/Data.Ord/index.js';
+import { Just } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
-import { Char, LitChar, LitString, String as StringType } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
+import { ADT, Char, Func, LitChar, LitString, String as StringType, Unit } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import { Lit, Typed } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
+import { adaptFfi } from '../../output/Purust.IdiomaticFfi/index.js';
 import { showStringImpl, showCharImpl } from '../../../purust-prelude/src/Data/Show.js';
 
 const samples = ['a\udc00\ud800\ud800\u{16805}\u{16a06}z\ue000\uffff', '\0' + '9',
@@ -31,12 +35,18 @@ const generated = codegenModule(emptyMap)(emptyMap)(
 const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const ffi = [
   '../../../purust-prelude/src/Data/Show.rs', '../../../purust-prelude/src/Data/Bounded.rs',
-  '../../../purust-enums/src/Data/Enum.rs', '../../../purust-console/src/Effect/Console.rs',
+  '../../../purust-enums/src/Data/Enum.rs',
 ].map(path => readFileSync(new URL(path, import.meta.url), 'utf8')).join('\n');
+const consoleFfi = adaptFfi({
+  modName: 'Effect_Console', modPrefix: 'Effect_Console_', threaded: false,
+  valueEnums: emptyMap, fieldRenames: emptyMap, knownRecordShapes: emptySet, foreignDataNames: [],
+})(mapFromFoldable(ordString)(foldableArray)([
+  new Tuple('log', new Just(new Func([StringType.value], new ADT('Effect', ['Effect', 'Effect'], [Unit.value])))),
+]))(readFileSync(new URL('../../../purust-console/src/Effect/Console.rs', import.meta.url), 'utf8')).code;
 const source = `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}] mod perceus_ptr;
-mod foreign { use super::*; ${ffi} }
+mod foreign { use super::*; ${ffi} ${consoleFfi} }
 ${generated}
 fn main() {
     use foreign::*;

@@ -133,3 +133,117 @@ pub fn Purust_Threading_rustModules(source: String) -> Value {
     });
     mk_array(modules)
 }
+
+pub fn Purust_Threading_directRustDeps(allowed_val: Value, source: String) -> Value {
+    let allowed_arr = allowed_val.unwrap_array();
+    let allowed: std::collections::HashSet<String> = allowed_arr.iter().map(|v| v.unwrap_string_ref().to_owned()).collect();
+    let mut found: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let bytes = source.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    while i < n {
+        if (i == 0 || bytes[i - 1] == b'\n') && source[i..].starts_with("use Purs_") {
+            match source[i..].find('\n') {
+                Some(nl) => { i += nl + 1; continue; }
+                None => break,
+            }
+        }
+        let b = bytes[i];
+        if b.is_ascii_uppercase() {
+            let start = i;
+            i += 1;
+            while i < n && purust_rust_word(bytes[i]) { i += 1; }
+            let tok = &source[start..i];
+            if let Some(rest) = tok.strip_prefix("Purs_") {
+                if bytes.get(i..i + 2) == Some(b"::") && allowed.contains(rest) {
+                    found.insert(rest.to_owned());
+                }
+            } else {
+                let mut cur = tok;
+                while let Some(idx) = cur.rfind('_') {
+                    if idx == 0 { break; }
+                    let pref = &cur[..idx];
+                    if allowed.contains(pref) {
+                        found.insert(pref.to_owned());
+                        break;
+                    }
+                    cur = pref;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    mk_array(found.into_iter().map(Value::String).collect())
+}
+
+pub fn Purust_Threading_scanPurustCoreUsageRaw(sources_val: Value) -> Value {
+    let arr = sources_val.unwrap_array();
+    let mut structs = std::collections::HashSet::<String>::new();
+    let mut gets = std::collections::HashSet::<String>::new();
+    let mut borrows = std::collections::HashSet::<String>::new();
+    let mut sets = std::collections::HashSet::<String>::new();
+    let mut mats = std::collections::HashSet::<String>::new();
+    for v in arr.iter() {
+        let src = v.unwrap_string_ref();
+        let bytes = src.as_bytes();
+        let n = bytes.len();
+        let mut i = 0usize;
+        while i < n {
+            let b = bytes[i];
+            if b == b'.' {
+                let rem = &src[i + 1..];
+                if rem.starts_with("get_") {
+                    let mut j = i + 5;
+                    while j < n && purust_rust_word(bytes[j]) { j += 1; }
+                    if j > i + 5 && j < n && bytes[j] == b'(' { gets.insert(src[i + 5..j].to_owned()); }
+                    i = j; continue;
+                } else if rem.starts_with("set_") {
+                    let mut j = i + 5;
+                    while j < n && purust_rust_word(bytes[j]) { j += 1; }
+                    if j > i + 5 && j < n && bytes[j] == b'(' { sets.insert(src[i + 5..j].to_owned()); }
+                    i = j; continue;
+                } else if rem.starts_with("__purust_borrow_") {
+                    let mut j = i + 17;
+                    while j < n && purust_rust_word(bytes[j]) { j += 1; }
+                    if j > i + 17 && j < n && bytes[j] == b'(' {
+                        let nm = src[i + 17..j].strip_suffix("_slow").unwrap_or(&src[i + 17..j]);
+                        borrows.insert(nm.to_owned());
+                    }
+                    i = j; continue;
+                } else if rem.starts_with("__purust_materialize_") {
+                    let mut j = i + 22;
+                    while j < n && purust_rust_word(bytes[j]) { j += 1; }
+                    if j > i + 22 && j < n && bytes[j] == b'(' { mats.insert(src[i + 22..j].to_owned()); }
+                    i = j; continue;
+                }
+                i += 1;
+            } else if (b == b'R' || b == b'T' || b == b'C') && (i == 0 || !purust_rust_word(bytes[i - 1])) {
+                if b == b'R' && src[i..].starts_with("Record_") {
+                    let mut j = i + 7;
+                    while j < n && purust_rust_word(bytes[j]) { j += 1; }
+                    if j > i + 7 { structs.insert(src[i..j].to_owned()); }
+                    i = j; continue;
+                } else if b == b'T' && src[i..].starts_with("TypedRecord_") {
+                    let mut j = i + 12;
+                    while j < n && purust_rust_word(bytes[j]) { j += 1; }
+                    if j > i + 12 { structs.insert(src[i..j].to_owned()); }
+                    i = j; continue;
+                } else if b == b'C' && src[i..].starts_with("ClosedRecord_a") && (i + 14 == n || !purust_rust_word(bytes[i + 14])) {
+                    structs.insert("ClosedRecord_a".to_owned());
+                    i += 14; continue;
+                }
+                i += 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for k in structs { out.push(Value::String(format!("S:{}", k))); }
+    for k in gets { out.push(Value::String(format!("G:{}", k))); }
+    for k in borrows { out.push(Value::String(format!("B:{}", k))); }
+    for k in sets { out.push(Value::String(format!("W:{}", k))); }
+    for k in mats { out.push(Value::String(format!("M:{}", k))); }
+    mk_array(out)
+}

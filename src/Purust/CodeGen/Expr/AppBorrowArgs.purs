@@ -130,7 +130,6 @@ emitBorrowedStrArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
       | canUseTemp
       , Just bNm <- localVarName base
       , not (Map.member bNm reuseContext.borrowedTupleVars)
-      , not (Map.member bNm reuseContext.borrowedFlagTupleVars)
       , not (Map.member bNm reuseContext.unboxedVars)
       , not (Map.member bNm reuseContext.stackListParams) ->
           let bMod = case mbMod of
@@ -207,8 +206,7 @@ emitBorrowedAdtArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
       NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
         | Just bNm <- localVarName base
         , not (Map.member bNm reuseContext.unboxedVars)
-        , not (Map.member bNm reuseContext.stackListParams)
-        , not (Map.member bNm reuseContext.borrowedFlagTupleVars) ->
+        , not (Map.member bNm reuseContext.stackListParams) ->
             let bMod = case mbMod of
                   Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                   Nothing -> modNameStr
@@ -295,7 +293,7 @@ tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
                            _ ->
                              let isCtorLive = case stripCodegenWrappers argExpr of
                                    NeutralExpr (Accessor base (GetCtorField _ _ _ _ _ _)) -> case localVarName base of
-                                     Just bNm -> not (Map.member bNm reuseContext.unboxedVars) && not (Map.member bNm reuseContext.stackListParams) && not (Map.member bNm reuseContext.borrowedFlagTupleVars)
+                                     Just bNm -> not (Map.member bNm reuseContext.unboxedVars) && not (Map.member bNm reuseContext.stackListParams)
                                      Nothing -> false
                                    _ -> false
                              in if isCtorLive then

@@ -7,12 +7,15 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { codegenModule, codegenPrelude } from '../../output/Purust.CodeGen/index.js';
-import { empty as emptyMap } from '../../output/Data.Map/index.js';
-import { singleton } from '../../output/Data.Set/index.js';
+import { empty as emptyMap, fromFoldable as mapFromFoldable } from '../../output/Data.Map/index.js';
+import { empty as emptySet, singleton } from '../../output/Data.Set/index.js';
+import { foldableArray } from '../../output/Data.Foldable/index.js';
+import { ordString } from '../../output/Data.Ord/index.js';
 import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
-import { ADT, Any, Array as ArrayType, Func, Int, LitArray, LitRecord, Record as RecordType, Row, Unit } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
+import { ADT, Any, Array as ArrayType, Boolean as BoolType, ForAll, Func, Int, LitArray, LitRecord, Record as RecordType, Row, String as StrType, TypeVar, Unit } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import { Abs, App, EffectBind, EffectPure, Lit, Local, PrimUndefined, Typed } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
+import { adaptFfi } from '../../output/Purust.IdiomaticFfi/index.js';
 
 const local = (name, level) => new Local(new Just(name), level);
 const param = (name, level) => new Tuple(new Just(name), level);
@@ -47,14 +50,24 @@ for (const [name, resultType] of [['integer', Int.value], ['erased', Any.value]]
 const generated = codegenModule(emptyMap)(emptyMap)(
   { name: 'UnitValues', dataDecls: [], classDecls: [] },
 )({ name: 'UnitValues', bindings: [{ recursive: false, bindings }] });
-const unitFFI = readFileSync(new URL('../../../purust-prelude/src/Data/Unit.rs', import.meta.url), 'utf8');
+const bridge = (modName, entries, relPath) => adaptFfi({
+  modName, modPrefix: `${modName}_`, threaded: false,
+  valueEnums: emptyMap, fieldRenames: emptyMap, knownRecordShapes: emptySet, foreignDataNames: [],
+})(mapFromFoldable(ordString)(foldableArray)(entries.map(([k, ty]) => new Tuple(k, new Just(ty)))))(
+  readFileSync(new URL(`../../../${relPath}`, import.meta.url), 'utf8'),
+).code;
+const eff = (ty) => new ADT('Effect', ['Effect', 'Effect'], [ty]);
+const unitFFI = bridge('Data_Unit', [['unit', Unit.value]], 'purust-prelude/src/Data/Unit.rs');
 const arrayFFI = readFileSync(new URL('../../../purust-arrays/src/Data/Array.rs', import.meta.url), 'utf8');
 const additionalFFI = [
-  ['assert_ffi', 'purust-assert/src/Test/Assert.rs'],
-  ['strings_assert_ffi', 'purust-strings/src/Test/Assert.rs'],
-  ['strings_console_ffi', 'purust-strings/src/Effect/Console.rs'],
-  ['console_ffi', 'purust-console/src/Effect/Console.rs'],
-].map(([name, path]) => `mod ${name} {\n${readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8')}\n}`).join('\n');
+  ['assert_ffi', bridge('Test_Assert', [
+    ['assertImpl', new Func([StrType.value, BoolType.value], eff(Unit.value))],
+    ['checkThrows', new ForAll('a', new Func([new Func([Unit.value], new TypeVar('a'))], eff(BoolType.value)))],
+  ], 'purust-assert/src/Test/Assert.rs')],
+  ['console_ffi', bridge('Effect_Console', [
+    ['clear', eff(Unit.value)],
+  ], 'purust-console/src/Effect/Console.rs')],
+].map(([name, code]) => `mod ${name} {\n${code}\n}`).join('\n');
 const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(singleton('no,yes'))}
 extern crate self as purust_core;
@@ -154,15 +167,7 @@ fn main() {
     let check = assert_ffi::Test_Assert_checkThrows(continuation);
     assert!(!check.unwrap_func1()(Value::Unit).unwrap_bool(), "Native Unit callback must not cause a caught panic");
 
-    // The strings fixture still has its separate legacy synchronous FFI.
-    assert!(matches!(strings_assert_ffi::Test_Assert_assertImpl(mk_string("unit"), mk_bool(true)), Value::Unit));
-    let continuation = Value::Func1(Func1::Static(|unit: Value| {
-        unit.unwrap_unit();
-        mk_int(7)
-    }));
-    assert!(!strings_assert_ffi::Test_Assert_checkThrows(continuation).unwrap_bool(), "Boxed Unit conversion must not cause a caught panic");
     assert!(matches!(console_ffi::Effect_Console_clear().unwrap_func1()(Value::Unit), Value::Unit));
-    assert!(matches!(strings_console_ffi::Effect_Console_clear(), Value::Unit));
     // Different results expose accidental replacement of a continuation result
     // by Unit, while the counter exposes missing or premature calls.
     for expected in [-7, 0, 42] {

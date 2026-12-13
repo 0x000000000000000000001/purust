@@ -20,7 +20,7 @@ import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.Analysis.ShareNullaries (reuseNullaries)
-import Purust.Analysis.OwnedFields (OwnedFields, fieldSources, rewriteFields)
+import Purust.Analysis.OwnedFields (OwnedFields, fieldSources, projectionChain, rewriteFields)
 import Purust.Opt.MapCowHelpers (isStandardMapReprIn)
 import Purust.DataLayout (ValueEnums)
 import Purust.ListIntrinsics as ListIntrinsics
@@ -63,14 +63,8 @@ isBorrowableLocal operandType operand =
 -- its last use. Non-local bases and representation conversions keep allocating.
 consumedConstructorSource :: (NeutralExpr -> String) -> String -> String -> Set String -> Array NeutralExpr -> Maybe String
 consumedConstructorSource operandType resultType ctorName alive fields =
-  Array.head (Array.mapMaybe source fields)
+  Array.head (Array.mapMaybe source (Array.concatMap projectionChain fields))
   where
-  source (NeutralExpr (Typed _ inner)) = source inner
-  source (NeutralExpr (Syn.TypeApp inner _)) = source inner
-  source (NeutralExpr (PrimOp (Op1 _ a))) = source a
-  source (NeutralExpr (PrimOp (Op2 _ a b))) = case source a of
-    Just s -> Just s
-    Nothing -> source b
   source (NeutralExpr (Accessor base (GetCtorField _ _ _ (Ident projectedCtor) _ _)))
     | projectedCtor == ctorName
     , operandType base == resultType

@@ -28,7 +28,7 @@ import Purust.CodeGen.Expr.PrimEmit (emitStringAppendChain)
 import Purust.CodeGen.Expr.TypedArm (emitTypedArm)
 import Purust.CodeGen.Expr.UncurriedApps (emitUncurriedAppArm, emitUncurriedEffectAppArm)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop)
-import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, extractPeekImplCall, extractPopImplCall, inferTypeExpr, unboxRet)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, extractPeekImplCall, extractPopImplCall, inferTypeExpr, unboxRet)
 import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, directCallName, extractAllArgTypes, isEffectNode, localIdentOf, localVarName, stripCodegenWrappers)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), ExprCtx, LinearLoopMapKind(..), LoopContext, ReuseContext, UnboxedRetKind(..))
@@ -120,7 +120,11 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
       CtorSaturated (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) fields -> emitCtorSaturatedArm exprCtx mbMod tyNameStr ctorName fields
       CtorDef _ (ProperName tyNameStr) (Ident ctorName) fields -> emitCtorDefArm exprCtx tyNameStr ctorName fields
       LetRec lvl binds body -> emitLetRecArm exprCtx lvl binds body
-      EffectDefer inner -> codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock inner
+      EffectDefer inner ->
+        let raw = codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock inner
+        in if inEffectBlock || isJust reuseContext.targetUnboxedRet || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetArrayPush || continuesLoop currentMod mbLoop inner || alwaysDiverges inner
+           then raw
+           else boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound inner) raw
       Fail _ -> "unimplemented!() /* Unsupported Expr: Fail */"
 
 isTailUnboxedNode :: String -> ReuseContext -> ReuseContext -> Maybe LoopContext -> Map.Map String ExprType -> NeutralExpr -> Boolean

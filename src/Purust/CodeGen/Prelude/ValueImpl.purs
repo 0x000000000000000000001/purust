@@ -555,4 +555,49 @@ fastExnAndTailSource =
   "            }\n" <>
   "        }\n" <>
   "    }\n" <>
+  "}\n\n" <>
+  "pub mod church_dispatch {\n" <>
+  "    use super::Value;\n" <>
+  "    use std::cell::RefCell;\n" <>
+  "    thread_local! {\n" <>
+  "        static PAYLOADS: RefCell<Vec<Value>> = RefCell::new(Vec::with_capacity(8));\n" <>
+  "    }\n" <>
+  "    pub struct Guard(usize);\n" <>
+  "    impl Guard {\n" <>
+  "        #[inline(always)]\n" <>
+  "        pub fn enter() -> Self {\n" <>
+  "            PAYLOADS.with(|p| Self(p.borrow().len()))\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    impl Drop for Guard {\n" <>
+  "        #[inline(always)]\n" <>
+  "        fn drop(&mut self) {\n" <>
+  "            PAYLOADS.with(|p| p.borrow_mut().truncate(self.0));\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn push(tag: i64, payload: Value) -> Value {\n" <>
+  "        PAYLOADS.with(|p| {\n" <>
+  "            let mut v = p.borrow_mut();\n" <>
+  "            let idx = v.len() as i64;\n" <>
+  "            v.push(payload);\n" <>
+  "            Value::Int((idx << 16) | (tag & 0xFFFF))\n" <>
+  "        })\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn take(guard: Guard, token: Value) -> (i64, Value) {\n" <>
+  "        let bits = token.unwrap_int();\n" <>
+  "        let tag = bits & 0xFFFF;\n" <>
+  "        let idx = (bits >> 16) as usize;\n" <>
+  "        let base = guard.0;\n" <>
+  "        let payload = PAYLOADS.with(|p| {\n" <>
+  "            let mut v = p.borrow_mut();\n" <>
+  "            assert!(idx >= base && idx < v.len(), \"church_dispatch: invalid token\");\n" <>
+  "            let val = std::mem::replace(&mut v[idx], Value::Unit);\n" <>
+  "            v.truncate(base);\n" <>
+  "            val\n" <>
+  "        });\n" <>
+  "        std::mem::forget(guard);\n" <>
+  "        (tag, payload)\n" <>
+  "    }\n" <>
   "}\n\n"

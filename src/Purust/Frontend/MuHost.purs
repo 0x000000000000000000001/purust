@@ -16,6 +16,12 @@ module Purust.Frontend.MuHost
   , printLine
   , printErrLine
   , newPtrMemo
+  , FastSpagoResult
+  , MuLock
+  , tryFastSpagoScope
+  , saveFastSpagoScope
+  , newMuLock
+  , withMuLock
   ) where
 
 import Prelude
@@ -46,6 +52,14 @@ type IntResult =
   , value :: Int
   }
 
+type FastSpagoResult =
+  { ok :: Boolean
+  , files :: Array String
+  , packageDirs :: Array String
+  , censorWarnings :: Array String
+  }
+
+foreign import data MuLock :: Type
 foreign import data NativePtrMemo :: Type
 foreign import data NativeStrInterner :: Type
 foreign import data NativeCodePoints :: Type
@@ -106,6 +120,24 @@ foreign import isUnicodeUpper :: Int -> Boolean
 foreign import isUnicodeOp :: Int -> Boolean
 foreign import buildDagPlan :: Array String -> Array String -> DagPlan
 foreign import computeAncestors :: Array Int -> Array Int -> Array Int -> Array Boolean
+foreign import tryFastSpagoScope
+  :: String -> String -> String -> String -> String -> Boolean -> String -> Effect FastSpagoResult
+foreign import saveFastSpagoScope
+  :: String
+  -> String
+  -> String
+  -> String
+  -> Boolean
+  -> String
+  -> Array String
+  -> Array String
+  -> Array String
+  -> Effect WriteResult
+foreign import newMuLock :: Effect MuLock
+foreign import withMuLockImpl :: forall a. MuLock -> (Unit -> Effect a) -> Effect a
+
+withMuLock :: forall a. MuLock -> (Unit -> Effect a) -> Effect a
+withMuLock = withMuLockImpl
 
 parseNumber :: String -> Maybe Number
 parseNumber s =

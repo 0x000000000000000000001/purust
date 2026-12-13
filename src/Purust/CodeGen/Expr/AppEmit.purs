@@ -25,6 +25,7 @@ import Purust.CodeGen.Expr.AppBorrowArgs (emitBorrowedAdtArg, emitBorrowedStrArg
 import Purust.CodeGen.Expr.AppPreludeEmit (tryEmitPreludeDictCall)
 import Purust.CodeGen.Expr.AppSpecialCalls (tryEmitDirectHoTopCall, tryEmitDirectTcoRecValCall, tryEmitDirectUnboxedTopCall, tryEmitDirectUrecTopCall, tryEmitHoParamVarCall)
 import Purust.CodeGen.Expr.AppTcoEmit (emitTcoAssigns, emitTcoTemps, tryEmitDirectLocalCall)
+import Purust.CodeGen.Expr.ChurchDispatchEmit (tryEmitParametricChurchDispatch)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, disjointTupleMoveVars, extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (alignDiscardedCallbackArgs, applicationResultType, boxedTyForUnboxed, inferTypeExpr, isUnconvertedLocal, stackUpdateFreeVars, stackUpdateHasSame, unboxRet)
 import Purust.CodeGen.List.Analysis (matchStackListUpdate)
@@ -586,4 +587,5 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
     , tryEmitScopedTopCall
     , \_ -> tryEmitDirectUnboxedTopCall specialEnv
     , \_ -> tryEmitDirectHoTopCall specialEnv
+    , \_ -> if isAnyTcoCall then Nothing else map wrapTargetBoxed (tryEmitParametricChurchDispatch emitExpr isUncurried renames valueEnums modNameStr allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArray)
     ] (\_ -> let pr = emitPlainResult unit in if isAnyTcoCall then pr else wrapTargetBoxed pr)

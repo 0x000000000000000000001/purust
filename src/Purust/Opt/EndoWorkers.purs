@@ -419,6 +419,16 @@ rewriteEndoTree modName origIdent workerVar arity ctorNm fieldIdx = goTree
                       pure (NeutralExpr (App workerVar allNe))
                     EnvInlineEndo { env: defEnv, expr: defExpr } ->
                       goTree defEnv arg' defExpr
+            NeutralExpr (Accessor base (GetCtorField _ _ _ (Ident cn) _ idx)), [ argExpr ]
+              | cn == ctorNm && idx == fieldIdx
+              , NeutralExpr (App rFn rArgs) <- stripWrappers base
+              , isSameModVar modName origIdent rFn
+              , callArgs <- NonEmptyArray.toArray rArgs
+              , Array.length callArgs == arity
+              , not (Array.any (mentionsEnv env) callArgs) -> do
+                  arg' <- rewriteBody env argExpr
+                  allNe <- NonEmptyArray.fromArray (Array.snoc callArgs arg')
+                  pure (NeutralExpr (App workerVar allNe))
             _, _ -> do
               fn' <- rewriteBody env fn
               args' <- traverse (rewriteBody env) args

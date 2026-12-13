@@ -21,8 +21,6 @@ module Purust.CodeGen.Types
   , CountedLoopBounds
   , DirectEffFnInfo
   , AltFailJoin
-  , HeadPeelListFn
-  , RangeListFn
   , ReuseContext
   , LoopContext
   , ArrayPushTarget(..)
@@ -99,7 +97,6 @@ derive instance eqFlatMapKind :: Eq FlatMapKind
 data LinearLoopMapKind
   = LinearIntSet
   | LinearIntMap
-  | LinearIntFlagMap
   | LinearStringMap
   | LinearStringIntMap
   | LinearTupleIntStrMap
@@ -128,7 +125,6 @@ type StackUnboxedAdt =
   { adtRepr :: String
   , ctors :: Array StackUnboxedCtor
   , hasIntPayload :: Boolean
-  , valIsRef :: Boolean
   }
 
 type StackAdtSpec =
@@ -280,28 +276,6 @@ type AltFailJoin =
   , okRetTy :: Maybe ExprType
   }
 
-type HeadPeelListFn =
-  { listRepr :: String
-  , nilMod :: String
-  , nilCn :: String
-  , consCn :: String
-  , headVar :: String
-  , elemListVar :: String
-  , headOutExpr :: NeutralExpr
-  , headOutIsId :: Boolean
-  , predExpr :: NeutralExpr
-  , isDivisibility :: Boolean
-  }
-
-type RangeListFn =
-  { listRepr :: String
-  , nilMod :: String
-  , nilCn :: String
-  , consCn :: String
-  , loIdx :: Int
-  , hiIdx :: Int
-  }
-
 type InPlaceCompactSpec =
   { arrVar :: String
   , svParam :: String
@@ -414,7 +388,6 @@ type ReuseContext =
   , borrowedRefValVars :: Set String
   , directRecPtrVars :: Map String { structName :: String, fieldSet :: Set String, ptrVar :: String, isMut :: Boolean, stSlot :: Maybe { arrNm :: String, idxExpr :: NeutralExpr } }
   , borrowedTupleVars :: Map String { kVar :: String, vVar :: String, kIsStr :: Boolean }
-  , borrowedFlagTupleVars :: Map String { flagVar :: String, sndVar :: String }
   , unboxedStrIntTupleVars :: Map String { sVar :: String, iVar :: String }
   , borrowedStrVars :: Set String
   , stackStrVars :: Set String
@@ -448,6 +421,7 @@ type ReuseContext =
   , twoListQueues :: Map String TwoListQueueInfo
   , adtBorrowFns :: Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
   , localStateIdApps :: Set String
+  , phantomFunctors :: Set String
   , localTraversables :: Map String { appParam :: String, fParam :: String, xParam :: String, xTy :: ExprType, body :: NeutralExpr }
   , localCtorHelpers :: Map String { params :: Array String, argTypes :: Array ExprType, body :: NeutralExpr }
   , localFoldStepFns :: Map String { params :: Array String, argTypes :: Array ExprType, body :: NeutralExpr }
@@ -474,7 +448,7 @@ type ReuseContext =
   , hoParamVars :: Map String { argTys :: Array ExprType, retTy :: ExprType }
   , directEffFns :: Map String DirectEffFnInfo
   , deferredDirectEffVars :: Map String { effName :: String, arity :: Int, isST :: Boolean }
-  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, boxedSliceCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
+  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, boxedSliceCaps :: Set String, borrowedStrCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
   , stWorkerSpecs :: Map String STWorkerSpec
   , deadCellCandidates :: Map String String
   , knownValPayloadTys :: Map String ExprType
@@ -482,8 +456,6 @@ type ReuseContext =
   , provenIntCtorVars :: Map (Tuple String Int) { varName :: String, isBorrowedRc :: Boolean }
   , loopAlwaysOkCtor :: Map String String
   , altFailJoin :: Maybe AltFailJoin
-  , headPeelListFns :: Map String HeadPeelListFn
-  , rangeListFns :: Map String RangeListFn
   , arenaAdts :: Map String ArenaAdtSpec
   , arenaFns :: Map String ArenaFnSpec
   , arenaEqWorkers :: Set String
@@ -498,6 +470,7 @@ type ReuseContext =
   , activeScopedEnv :: Maybe ActiveScopedEnv
   , cowStrTupleFns :: Map String { strSlot :: Int, strParamIdx :: Int }
   , targetCowStr :: Boolean
+  , devMode :: Boolean
   }
 
 type StringIntoSpec =
@@ -521,7 +494,7 @@ type LoopContext =
   -- Rust worker `fn` emitted for a local recursive binding, with its leading
   -- captured arguments. A non-tail self-call then lowers to a direct call
   -- instead of allocating a closure for every element.
-  , impl :: Maybe { name :: String, result :: ExprType, paramTypes :: Array ExprType }
+  , impl :: Maybe { name :: String, result :: ExprType, paramTypes :: Array ExprType, borrowedStrCaps :: Set.Set String }
   , captures :: Array String
   -- Loop-carried or invariant `Int` bindings narrowed to native `i32` inside a
   -- guarded TCO loop body. Every other site widens them back via `(x as i64)`.

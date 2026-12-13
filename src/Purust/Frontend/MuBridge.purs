@@ -52,11 +52,20 @@ muModuleToCoreFn mod =
         Pbo.Row (map (\(Tuple lbl t) -> Tuple lbl (convType t)) fields) (map convType mbTail)
       Mu.CFRecord inner -> Pbo.Record (convType inner)
       Mu.CFForAll vars body -> Pbo.ForAll vars (convType body)
+      Mu.CFTypeLam vars body -> Pbo.TypeLam vars (convType body)
       Mu.CFConstrainedType constraints body ->
         Pbo.ConstrainedType
           (map (\(Tuple cls args) -> Tuple cls (map convType args)) constraints)
           (convType body)
-      other -> convType other
+      Mu.CFInt -> Pbo.Int
+      Mu.CFNumber -> Pbo.Number
+      Mu.CFString -> Pbo.String
+      Mu.CFBoolean -> Pbo.Boolean
+      Mu.CFChar -> Pbo.Char
+      Mu.CFUnit -> Pbo.Unit
+      Mu.CFAny -> Pbo.Any
+      Mu.CFTypeLevelString s -> Pbo.TypeLevelString s
+      Mu.CFTypeVar v -> Pbo.TypeVar v
 
     modName = convModName mod.moduleName
     span =

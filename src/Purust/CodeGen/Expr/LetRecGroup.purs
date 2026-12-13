@@ -164,10 +164,10 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    funcArgs = map (\(Tuple p ty) -> "mut " <> sanitizeIdent p <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false ty) paramPairs
                    allArgsCode = String.joinWith ", " (capturedArgs <> funcArgs)
                    
-                   workerLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
-                   view32Loop = Just { name: sanitizeIdent n, params: dedupedParams, view: int32ViewContext, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
-                   viewLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: intViewContext, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
-                   bviewLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: boxedViewContext, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
+                   workerLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes, borrowedStrCaps: Set.empty }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
+                   view32Loop = Just { name: sanitizeIdent n, params: dedupedParams, view: int32ViewContext, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes, borrowedStrCaps: Set.empty }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
+                   viewLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: intViewContext, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes, borrowedStrCaps: Set.empty }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
+                   bviewLoop = Just { name: sanitizeIdent n, params: dedupedParams, view: boxedViewContext, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes, borrowedStrCaps: Set.empty }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
                    innerBound = Array.foldl (\b (Tuple p ty) -> Map.insert (sanitizeIdent p) ty b) bound paramPairs
                    capPairs = map (\c -> Tuple c (fromMaybe Any (Map.lookup c bound))) capturedArr
                    linearMapParam =
@@ -180,11 +180,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                        in analyzeRoDenseIntMaps valueEnums currentMod reuseContext.localOrdKinds reuseContext.roStrMapFns aritiesMap (sanitizeIdent n) roCapPairs innerExpr
                    stackListParam =
                      if isJust viewCandidate || Map.isEmpty reuseContext.localStackAdts then Nothing
-                     else
-                       let flagVars = case linearMapParam of
-                             Just lm | lm.kind == LinearIntFlagMap -> Set.singleton lm.paramName
-                             _ -> Set.empty
-                       in analyzeStackListParam valueEnums currentMod reuseContext.localOrdKinds flagVars reuseContext.localStackAdts aritiesMap globalClassFields innerBound (sanitizeIdent n) paramPairs innerExpr
+                     else analyzeStackListParam valueEnums currentMod reuseContext.localStackAdts aritiesMap globalClassFields innerBound (sanitizeIdent n) paramPairs innerExpr
                    twoListQueueParam =
                      if isJust viewCandidate || isJust stackListParam || not (Map.member "Data_List_Types_Cons" aritiesMap) then Nothing
                      else analyzeTwoListQueueParam valueEnums currentMod reuseContext.localCtorHelpers aritiesMap globalClassFields innerBound (sanitizeIdent n) paramPairs innerExpr
@@ -379,8 +375,16 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                        not (Set.member lNm fvs) || not (Array.elem c lInfo.captures) || Set.member c (if isBoxed then lInfo.boxedSliceCaps else lInfo.intSliceCaps)
                      ) (Map.toUnfoldable reuseContext.localDirectFns :: Array (Tuple String _))
                 ) items
+              groupUsedInClosure =
+                let go node@(NeutralExpr syn') = case syn' of
+                      Abs _ _ -> not (Set.isEmpty (Set.intersection groupNamesSet (freeVariables node)))
+                      UncurriedAbs _ _ -> not (Set.isEmpty (Set.intersection groupNamesSet (freeVariables node)))
+                      UncurriedEffectAbs _ _ -> not (Set.isEmpty (Set.intersection groupNamesSet (freeVariables node)))
+                      EffectDefer _ -> not (Set.isEmpty (Set.intersection groupNamesSet (freeVariables node)))
+                      _ -> Array.any go (exprChildren node)
+                in Array.any (\it -> go it.innerExpr) items || go body
               intSliceCapSet =
-                if not effCallsDirectOk then Set.empty
+                if not effCallsDirectOk || groupUsedInClosure then Set.empty
                 else Set.fromFoldable (Array.filter (\c ->
                   Map.member c reuseContext.intArraySliceVars
                     && localDirectSliceCompatible false c
@@ -390,7 +394,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                        ) items
                 ) groupCaptures)
               boxedSliceCapSet =
-                if not effCallsDirectOk then Set.empty
+                if not effCallsDirectOk || groupUsedInClosure then Set.empty
                 else Set.fromFoldable (Array.filter (\c ->
                   Map.member c reuseContext.boxedArraySliceVars
                     && not (Set.member c intSliceCapSet)
@@ -491,6 +495,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                      if Set.member it.nSan effNamesSet || not (Set.member it.nSan (freeVariables it.val)) then Nothing
                      else map (Tuple it.nSan) (analyzeDirectGroupUnboxedRecRet reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes it.nSan (Array.length it.lrInfo.argTypes) it.lrInfo.retType it.innerExpr)
                    ) items)
+                   borrowedStrCapSet = Set.fromFoldable (Array.filter (\c -> Set.member c reuseContext.borrowedStrVars) groupCaptures)
                    groupEntries = Map.fromFoldable (map (\it ->
                      let isEff = Set.member it.nSan effNamesSet
                          isST = Set.member it.nSan stNamesSet
@@ -503,6 +508,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                           , isST: isST
                           , intSliceCaps: intSliceCapSet
                           , boxedSliceCaps: boxedSliceCapSet
+                          , borrowedStrCaps: borrowedStrCapSet
                           , unboxedRet: if isEff then Nothing else Map.lookup it.nSan itemUnboxedMap
                           }
                    ) items)
@@ -582,7 +588,6 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                          fnReuse0 = shadowReuseVars it.dedupedParams (boxCtx
                            { knownAsciiStrVars = Map.empty
                            , borrowedTupleVars = Map.empty
-                           , borrowedFlagTupleVars = Map.empty
                            , intArraySliceVars = sliceCapMap
                            , int32SliceVars = sliceCapI32
                            , sliceOnlyIntVars = allSliceCapSet
@@ -608,7 +613,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                          isSelfRec = Set.member it.nSan (freeVariables it.val)
                          workerLoop =
                            if isSelfRec then
-                             Just { name: it.nSan, params: it.dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: if isEff then Any else it.lrInfo.retType, paramTypes: it.lrInfo.argTypes }, captures: groupCaptures, int32Vars: Set.empty }
+                             Just { name: it.nSan, params: it.dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: if isEff then Any else it.lrInfo.retType, paramTypes: it.lrInfo.argTypes, borrowedStrCaps: borrowedStrCapSet }, captures: groupCaptures, int32Vars: Set.empty }
                            else Nothing
                          hasSelfTail = isSelfRec && hasTailSelfCall currentMod workerLoop it.innerExpr
                      in case isEff, Map.lookup it.nSan groupStSpecs of
@@ -665,7 +670,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                                    , localAdtBorrowLoops = Map.insert it.nSan ab stFnReuseBase.localAdtBorrowLoops
                                    }
                                Nothing -> stFnReuseBase
-                             stWorkerLoop = map (\l -> l { impl = Just { name: stSpec.workerName, result: Any, paramTypes: it.lrInfo.argTypes } }) workerLoop
+                             stWorkerLoop = map (\l -> l { impl = Just { name: stSpec.workerName, result: Any, paramTypes: it.lrInfo.argTypes, borrowedStrCaps: borrowedStrCapSet } }) workerLoop
                              stRetRust = stWorkerRetRustType valueEnums currentMod stSpec.retKind
                              stBodyCode =
                                if hasSelfTail then
@@ -682,7 +687,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                                      stEffBound = case stScalarRecMb of
                                        Just sr -> Array.foldl (\b (Tuple nm ty) -> Map.insert nm ty b) innerBound (sr.readOnlyBound <> sr.extraParamPairs)
                                        Nothing -> innerBound
-                                     stEffLoop = map (\l -> l { params = stEffParams, impl = Just { name: stSpec.workerName, result: Any, paramTypes: stEffParamTypes } }) workerLoop
+                                     stEffLoop = map (\l -> l { params = stEffParams, impl = Just { name: stSpec.workerName, result: Any, paramTypes: stEffParamTypes, borrowedStrCaps: borrowedStrCapSet } }) workerLoop
                                      stEffReuse0 = case stScalarRecMb of
                                        Just sr -> stFnReuse { scalarizedRecExitVars = Map.insert sr.param { dirtyVar: sr.dirtyVar, structName: sr.structName, fields: sr.exitFields } stFnReuse.scalarizedRecExitVars }
                                        Nothing -> stFnReuse

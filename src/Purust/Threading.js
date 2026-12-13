@@ -60,3 +60,45 @@ export const rustModules = source => {
   });
   return [...modules];
 };
+
+export const directRustDeps = allowed => source => {
+  if (!allowed.length || !source) return [];
+  const allowedSet = new Set(allowed);
+  const found = new Set();
+  const body = source.replace(/^use Purs_[A-Za-z0-9_]+::\*;\r?\n?/gm, '');
+  for (const m of body.matchAll(/\bPurs_([A-Za-z_][A-Za-z0-9_]*)::/g)) {
+    if (allowedSet.has(m[1])) found.add(m[1]);
+  }
+  for (const m of body.matchAll(/\b([A-Z][A-Za-z0-9_]*)\b/g)) {
+    const tok = m[1];
+    if (tok.startsWith('Purs_')) continue;
+    let idx = tok.lastIndexOf('_');
+    while (idx > 0) {
+      const pref = tok.slice(0, idx);
+      if (allowedSet.has(pref)) {
+        found.add(pref);
+        break;
+      }
+      idx = tok.lastIndexOf('_', idx - 1);
+    }
+  }
+  return [...found].sort();
+};
+
+export const scanPurustCoreUsageRaw = sources => {
+  const structs = new Set(), gets = new Set(), borrows = new Set(), sets = new Set(), mats = new Set();
+  for (const src of sources) {
+    for (const m of src.matchAll(/\b(Record_[A-Za-z0-9_]+|TypedRecord_[A-Za-z0-9_]+|ClosedRecord_a)\b/g)) structs.add(m[1]);
+    for (const m of src.matchAll(/\.get_([A-Za-z0-9_]+)\(/g)) gets.add(m[1]);
+    for (const m of src.matchAll(/\.__purust_borrow_([A-Za-z0-9_]+?)(?:_slow)?\(/g)) borrows.add(m[1]);
+    for (const m of src.matchAll(/\.set_([A-Za-z0-9_]+)\(/g)) sets.add(m[1]);
+    for (const m of src.matchAll(/\.__purust_materialize_([A-Za-z0-9_]+)\(/g)) mats.add(m[1]);
+  }
+  const out = [];
+  for (const k of structs) out.push('S:' + k);
+  for (const k of gets) out.push('G:' + k);
+  for (const k of borrows) out.push('B:' + k);
+  for (const k of sets) out.push('W:' + k);
+  for (const k of mats) out.push('M:' + k);
+  return out;
+};

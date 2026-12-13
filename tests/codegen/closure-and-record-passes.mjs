@@ -34,7 +34,7 @@ import {
 } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
 
-const M = 'Wave4PGen';
+const M = 'ClosureRecordPasses';
 const iTy = Int.value;
 const bTy = Bool.value;
 const uTy = Unit.value;
@@ -232,12 +232,12 @@ fn main() {
     let vals = [i32::MIN as i64, -100, -1, 0, 1, 100, i32::MAX as i64, 5_000_000_000, -5_000_000_000];
     for &x in &vals {
         for &y in &vals {
-            assert_eq!(Wave4PGen_minInt3Way(x, y), x.min(y), "min({}, {})", x, y);
+            assert_eq!(ClosureRecordPasses_minInt3Way(x, y), x.min(y), "min({}, {})", x, y);
             let exp_max = ((1_i32).wrapping_add(x.max(y) as i32)) as i64;
-            assert_eq!(Wave4PGen_maxPlus1(x, y), exp_max, "maxPlus1({}, {})", x, y);
+            assert_eq!(ClosureRecordPasses_maxPlus1(x, y), exp_max, "maxPlus1({}, {})", x, y);
             let exp_sgn = if x < y { -1 } else if x == y { 0 } else { 1 };
-            assert_eq!(Wave4PGen_cmpSign(x, y), exp_sgn, "cmpSign({}, {})", x, y);
-            assert_eq!(Wave4PGen_cmp2Way(x, y), if x < y { 10 } else { 20 }, "cmp2Way({}, {})", x, y);
+            assert_eq!(ClosureRecordPasses_cmpSign(x, y), exp_sgn, "cmpSign({}, {})", x, y);
+            assert_eq!(ClosureRecordPasses_cmp2Way(x, y), if x < y { 10 } else { 20 }, "cmp2Way({}, {})", x, y);
         }
     }
 
@@ -247,7 +247,7 @@ fn main() {
             a: Some(mk_int(a0)),
             b: Some(mk_int(b0)),
         }));
-        let out = Wave4PGen_recStep(n, r0);
+        let out = ClosureRecordPasses_recStep(n, r0);
         let (mut ea, mut eb) = (a0, b0);
         for _ in 0..n {
             let na = ((ea as i32).wrapping_add(eb as i32)) as i64;
@@ -261,20 +261,20 @@ fn main() {
 
     // 3. FoldArray Maybe-latch + invariant Any->Int hoist (incl. empty array safety with non-Int target!)
     let empty_arr = mk_int_array(vec![]);
-    let res_empty = Wave4PGen_findTarget(Value::Unit, empty_arr);
+    let res_empty = ClosureRecordPasses_findTarget(Value::Unit, empty_arr);
     assert!(matches!(res_empty.as_ref(), Purs_Data_Maybe::Maybe::Nothing));
 
     let ints_arr = mk_int_array((1..=1000).collect());
-    let res_hit = Wave4PGen_findTarget(mk_int(777), ints_arr.clone());
+    let res_hit = ClosureRecordPasses_findTarget(mk_int(777), ints_arr.clone());
     match res_hit.as_ref() {
         Purs_Data_Maybe::Maybe::Just(v) => assert_eq!(v.unwrap_int(), 777),
         _ => panic!("expected Just(777)"),
     }
-    let res_miss = Wave4PGen_findTarget(mk_int(-5), ints_arr);
+    let res_miss = ClosureRecordPasses_findTarget(mk_int(-5), ints_arr);
     assert!(matches!(res_miss.as_ref(), Purs_Data_Maybe::Maybe::Nothing));
 
     let boxed_arr = mk_array(vec![mk_int(10), mk_int(20), mk_int(30)]);
-    let res_boxed = Wave4PGen_findTarget(mk_int(20), boxed_arr);
+    let res_boxed = ClosureRecordPasses_findTarget(mk_int(20), boxed_arr);
     match res_boxed.as_ref() {
         Purs_Data_Maybe::Maybe::Just(v) => assert_eq!(v.unwrap_int(), 20),
         _ => panic!("expected Just(20)"),
@@ -394,7 +394,7 @@ fn main() {
         i32::MAX as i64, i32::MIN as i64, (i32::MAX - 1) as i64, (i32::MIN + 1) as i64,
     ];
     for &a in mul_edges {
-        let ml = Wave4PGen_mulLargeLit(a);
+        let ml = ClosureRecordPasses_mulLargeLit(a);
         assert_eq!(ml, int_mul(a, 16777619), "mulLargeLit({})", a);
         for &b in mul_edges {
             let expected = (((a as i32 as f64) * (b as i32 as f64)) as i64) as i32 as i64;

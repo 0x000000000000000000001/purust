@@ -208,17 +208,17 @@ emitArraySort emitExpr renames valueEnums currentMod allZeroArity reuseContext m
                 swElRepr = codegenExprTypeWithValueEnums valueEnums currentMod true elTy
                 borrowSwEl = p0 /= "_" && swElRepr == "crate::UnknownType" && onlyRecPropSw p0 body
                 swReuse = if borrowSwEl then baseCtx { borrowedRefValVars = Set.insert p0 baseCtx.borrowedRefValVars } else baseCtx
-                swSrcExpr = case unwrapType elTy of
-                  Int -> "__sw_el"
-                  Number -> "__sw_el"
-                  Boolean -> "__sw_el"
-                  Char -> "__sw_el"
-                  Unit -> "__sw_el"
-                  _ -> "__sw_el.clone()"
+                swUnwrapExpr = case unwrapType elTy of
+                  Int -> "__sw_el.unwrap_int()"
+                  Number -> "__sw_el.unwrap_number()"
+                  Boolean -> "__sw_el.unwrap_bool()"
+                  Char -> "__sw_el.unwrap_char()"
+                  Unit -> "()"
+                  _ -> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__sw_el.clone()"
                 bindP0 =
                   if p0 == "_" then ""
                   else if borrowSwEl then "let " <> p0 <> " = __sw_el; "
-                  else "let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any swSrcExpr <> "; "
+                  else "let mut " <> p0 <> " = " <> swUnwrapExpr <> "; "
                 bodyCode =
                   let raw = emitExpr renames valueEnums currentMod allZeroArity swReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
                   in boxUnbox renames valueEnums globalClassFields currentMod keyTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) raw
@@ -526,13 +526,16 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
         let argTy = case Map.lookup fNm aritiesMap of
               Just fTy -> fromMaybe Any (Array.index (extractAllArgTypes fTy) 0)
               Nothing -> Any
-            callOn src = case spec.adtBorrow of
-              Just ab -> fNm <> "__into((" <> src <> ").unwrap_class::<" <> ab.innerAdt <> ">(), " <> outMut <> ");"
-              Nothing -> case spec.strBorrow of
-                Just sIdxs | Set.member 0 sIdxs ->
-                  if Array.null spec.asciiIdxs then fNm <> "__into((" <> src <> ").unwrap_string_ref(), " <> outMut <> ");"
-                  else "{ let __si_s = (" <> src <> ").unwrap_string_ref(); " <> fNm <> "__into(__si_s, __si_s.is_ascii(), " <> outMut <> "); }"
-                _ -> fNm <> "__into(" <> boxUnbox renames valueEnums globalClassFields currentMod argTy Any (src <> ".clone()") <> ", " <> outMut <> ");"
+            callOn isRef =
+              let refSrc = if isRef then "__fm_el" else "&__fm_el"
+                  ownSrc = if isRef then "__fm_el.clone()" else "__fm_el"
+              in case spec.adtBorrow of
+                Just ab -> fNm <> "__into((" <> refSrc <> ").unwrap_class::<" <> ab.innerAdt <> ">(), " <> outMut <> ");"
+                Nothing -> case spec.strBorrow of
+                  Just sIdxs | Set.member 0 sIdxs ->
+                    if Array.null spec.asciiIdxs then fNm <> "__into((" <> refSrc <> ").unwrap_string_ref(), " <> outMut <> ");"
+                    else "{ let __si_s = (" <> refSrc <> ").unwrap_string_ref(); " <> fNm <> "__into(__si_s, __si_s.is_ascii(), " <> outMut <> "); }"
+                  _ -> fNm <> "__into(" <> boxUnbox renames valueEnums globalClassFields currentMod argTy Any ownSrc <> ", " <> outMut <> ");"
         in case mbSplitSrc, spec.strBorrow of
           Just sp, Just sIdxs | Set.member 0 sIdxs ->
             let pushS = if Array.null spec.asciiIdxs then "        " <> fNm <> "__into(__jw_part, " <> outMut <> ");\n"
@@ -542,9 +545,9 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
             Just ("{\n" <> sepDecl <> bindArr (Set.union alive sepFree) <>
                initOut "__fm_arr.array_len().saturating_mul(8)" <>
                "    if let std::option::Option::Some(__fm_slice) = __fm_arr.boxed_array_slice_now() {\n" <>
-               "        " <> loopIterHdr "__fm_el" "__fm_slice.iter()" <> " { " <> sepPush <> callOn "__fm_el" <> " }\n" <>
+               "        " <> loopIterHdr "__fm_el" "__fm_slice.iter()" <> " { " <> sepPush <> callOn true <> " }\n" <>
                "    } else {\n" <>
-               "        " <> loopIterHdr "__fm_el" "__fm_arr.array_iter()" <> " { " <> sepPush <> callOn "&__fm_el" <> " }\n" <>
+               "        " <> loopIterHdr "__fm_el" "__fm_arr.array_iter()" <> " { " <> sepPush <> callOn false <> " }\n" <>
                "    }\n    " <> retOut <> "\n}")
       Just fNm | Just ab <- Map.lookup fNm reuseContext.adtBorrowFns, not ab.rcBorrow, ab.paramIdx == 0 ->
         Just ("{\n" <> sepDecl <> bindArr (Set.union alive sepFree) <>
@@ -582,21 +585,23 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
             Just sp | unwrapType elTy == String ->
               emitSplitLoop elParam borrowStr pushCode sp.patE sp.strE (Set.union alive (Set.union outerFree sepFree))
             _ ->
-              let bindBoxedEl src =
-                    if elParam == "_" then ""
-                    else if borrowStr then "        let " <> elParam <> ": &str = (" <> src <> ").unwrap_string_ref();\n"
+              let bindBoxedEl isRef =
+                    let refSrc = if isRef then "__fm_el" else "&__fm_el"
+                        ownSrc = if isRef then "__fm_el.clone()" else "__fm_el"
+                    in if elParam == "_" then ""
+                    else if borrowStr then "        let " <> elParam <> ": &str = (" <> refSrc <> ").unwrap_string_ref();\n"
                     else case mbBorrowAdt of
-                      Just innerAdt -> "        let " <> elParam <> ": &" <> innerAdt <> " = (" <> src <> ").unwrap_class::<" <> innerAdt <> ">();\n"
+                      Just innerAdt -> "        let " <> elParam <> ": &" <> innerAdt <> " = (" <> refSrc <> ").unwrap_class::<" <> innerAdt <> ">();\n"
                       Nothing ->
-                        if unwrapType elTy == Int then "        let mut " <> elParam <> ": i64 = (" <> src <> ").unwrap_int();\n"
-                        else if unwrapType elTy == Number then "        let mut " <> elParam <> ": f64 = (" <> src <> ").unwrap_number();\n"
-                        else "        let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any (src <> ".clone()") <> ";\n"
+                        if unwrapType elTy == Int then "        let mut " <> elParam <> ": i64 = (" <> refSrc <> ").unwrap_int();\n"
+                        else if unwrapType elTy == Number then "        let mut " <> elParam <> ": f64 = (" <> refSrc <> ").unwrap_number();\n"
+                        else "        let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any ownSrc <> ";\n"
                   boxedLoop =
                     initOut "__fm_arr.array_len().saturating_mul(8)" <>
                     "    if let std::option::Option::Some(__fm_slice) = __fm_arr.boxed_array_slice_now() {\n" <>
-                    "        " <> loopIterHdr "__fm_el" "__fm_slice.iter()" <> " {\n        " <> sepPush <> bindBoxedEl "__fm_el" <> pushCode <> "        }\n" <>
+                    "        " <> loopIterHdr "__fm_el" "__fm_slice.iter()" <> " {\n        " <> sepPush <> bindBoxedEl true <> pushCode <> "        }\n" <>
                     "    } else {\n" <>
-                    "        " <> loopIterHdr "__fm_el" "__fm_arr.array_iter()" <> " {\n        " <> sepPush <> bindBoxedEl "&__fm_el" <> pushCode <> "        }\n" <>
+                    "        " <> loopIterHdr "__fm_el" "__fm_arr.array_iter()" <> " {\n        " <> sepPush <> bindBoxedEl false <> pushCode <> "        }\n" <>
                     "    }\n    " <> retOut
               in if unwrapType elTy == Int then
                    let bindI = if elParam /= "_" then "            let mut " <> elParam <> ": i64 = __fm_el;\n" else ""

@@ -254,7 +254,7 @@ inlineEffectLetWith reuseContext currentMod letName letVal letBody
           | localVarName (stripEffectWrappers ebVal) == Just letName
           , not (Set.member letName (freeVariables ebCont)) ->
               Just (NeutralExpr (EffectBind ebMbId ebLvl letVal ebCont))
-        _ -> Nothing
+        _ -> sinkSingleEffectLet currentMod letName letVal letBody
   | otherwise = inlineSingleCurriedEffectLet currentMod letName letVal letBody
 
 inlineEffectLet :: String -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
@@ -267,8 +267,64 @@ inlineEffectLet currentMod letName letVal letBody
           | localVarName ebVal == Just letName
           , not (Set.member letName (freeVariables ebCont)) ->
               Just (NeutralExpr (EffectBind ebMbId ebLvl letVal ebCont))
-        _ -> Nothing
+        _ -> sinkSingleEffectLet currentMod letName letVal letBody
   | otherwise = inlineSingleCurriedEffectLet currentMod letName letVal letBody
+
+-- | Sink a pure non-throwing `Effect` thunk `let act = e in body` into its
+-- | single direct effect-execution site inside `body` (e.g. a `when`/`unless`
+-- | branch arm) without duplicating code or crossing variable shadowing.
+sinkSingleEffectLet :: String -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
+sinkSingleEffectLet currentMod letName letVal letBody =
+  if pureExprMayThrowWith currentMod letVal || not (Set.member letName (freeVariables letBody)) then Nothing
+  else case subst letBody of
+    Just { count: 1, expr: rewritten } -> Just rewritten
+    _ -> Nothing
+  where
+  valFvs = Set.delete letName (freeVariables letVal)
+  nameOf mbId lvl = case mbId of
+    Just (Ident n) -> sanitizeIdent n
+    Nothing -> "lvl_" <> show (unwrap lvl)
+  combineArr f xs = Array.foldl (\mbAcc x -> do
+    acc <- mbAcc
+    r <- f x
+    guard (acc.count + r.count <= 1)
+    pure { count: acc.count + r.count, expr: Array.snoc acc.expr r.expr }
+  ) (Just { count: 0, expr: [] }) xs
+  subst e@(NeutralExpr syn) =
+    if not (Set.member letName (freeVariables e)) then Just { count: 0, expr: e }
+    else if localVarName e == Just letName then Just { count: 1, expr: letVal }
+    else case syn of
+      Typed ty inner -> map (\r -> { count: r.count, expr: NeutralExpr (Typed ty r.expr) }) (subst inner)
+      Syn.TypeApp inner t -> map (\r -> { count: r.count, expr: NeutralExpr (Syn.TypeApp r.expr t) }) (subst inner)
+      EffectDefer inner -> map (\r -> { count: r.count, expr: NeutralExpr (EffectDefer r.expr) }) (subst inner)
+      EffectBind mbId lvl v b -> do
+        let bName = nameOf mbId lvl
+        rv <- subst v
+        if bName == letName then pure { count: rv.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr b) }
+        else do
+          guard (not (Set.member bName valFvs && Set.member letName (freeVariables b)))
+          rb <- subst b
+          guard (rv.count + rb.count <= 1)
+          pure { count: rv.count + rb.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr rb.expr) }
+      Let mbId lvl v b -> do
+        guard (not (Set.member letName (freeVariables v)))
+        let bName = nameOf mbId lvl
+        if bName == letName then pure { count: 0, expr: e }
+        else do
+          guard (not (Set.member bName valFvs))
+          rb <- subst b
+          pure { count: rb.count, expr: NeutralExpr (Let mbId lvl v rb.expr) }
+      Branch bs def -> do
+        rbs <- combineArr (\(Pair c b) -> do
+          guard (not (Set.member letName (freeVariables c)))
+          rb <- subst b
+          pure { count: rb.count, expr: Pair c rb.expr }
+        ) (NonEmptyArray.toArray bs)
+        rd <- subst def
+        guard (rbs.count + rd.count <= 1)
+        bsNe <- NonEmptyArray.fromArray rbs.expr
+        pure { count: rbs.count + rd.count, expr: NeutralExpr (Branch bsNe rd.expr) }
+      _ -> Nothing
 
 -- Inline `let f = (let ... in \p0 .. pk -> Effect ...)` when `f` is only
 -- called saturated once inside `letBody` (e.g. a lifted `Effect` action inside

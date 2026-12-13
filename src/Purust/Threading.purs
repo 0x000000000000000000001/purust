@@ -3,7 +3,14 @@ module Purust.Threading
   ( threadedRust
   , threadedPrelude
   , rustModules
+  , directRustDeps
+  , scanPurustCoreUsage
+  , scanPurustCoreUsageRaw
+  , parseCoreUsageTokens
+  , CoreUsageFilter
   , detectThreadedReason
+  , detectThreadedReasonFromPrecomputed
+  , ffiRequiresThreaded
   ) where
 
 import Prelude
@@ -21,6 +28,40 @@ import Data.Tuple (Tuple(..))
 foreign import threadedRust :: String -> String
 foreign import threadedPrelude :: String -> String
 foreign import rustModules :: String -> Array String
+foreign import directRustDeps :: Array String -> String -> Array String
+foreign import scanPurustCoreUsageRaw :: Array String -> Array String
+
+type CoreUsageFilter =
+  { structs :: Set.Set String
+  , getMethods :: Set.Set String
+  , borrowMethods :: Set.Set String
+  , setMethods :: Set.Set String
+  , materializeMethods :: Set.Set String
+  }
+
+scanPurustCoreUsage :: Array String -> CoreUsageFilter
+scanPurustCoreUsage sources = parseCoreUsageTokens (scanPurustCoreUsageRaw sources)
+
+parseCoreUsageTokens :: Array String -> CoreUsageFilter
+parseCoreUsageTokens tokens =
+  foldl addTag
+    { structs: Set.empty
+    , getMethods: Set.empty
+    , borrowMethods: Set.empty
+    , setMethods: Set.empty
+    , materializeMethods: Set.empty
+    }
+    tokens
+  where
+  addTag acc tag =
+    let body = String.drop 2 tag
+    in case String.take 2 tag of
+      "S:" -> acc { structs = Set.insert body acc.structs }
+      "G:" -> acc { getMethods = Set.insert body acc.getMethods }
+      "B:" -> acc { borrowMethods = Set.insert body acc.borrowMethods }
+      "W:" -> acc { setMethods = Set.insert body acc.setMethods }
+      "M:" -> acc { materializeMethods = Set.insert body acc.materializeMethods }
+      _ -> acc
 
 type ThreadingModuleInfo =
   { name :: String
@@ -54,11 +95,23 @@ threadedRuntimeModules = Set.fromFoldable
 -- | that requires `--threaded` (`Arc` + Tokio), or `Nothing` for pure sync code.
 detectThreadedReason :: String -> Array ThreadingModuleInfo -> Maybe String
 detectThreadedReason mainModule mods =
+  detectThreadedReasonFromPrecomputed mainModule $
+    map (\m ->
+      { name: m.name
+      , imports: m.imports
+      , ffiReason: if ffiRequiresThreaded m.ffiContent then Just (m.name <> ".rs async FFI") else Nothing
+      }) mods
+
+detectThreadedReasonFromPrecomputed
+  :: String
+  -> Array { name :: String, imports :: Array String, ffiReason :: Maybe String }
+  -> Maybe String
+detectThreadedReasonFromPrecomputed mainModule mods =
   let
     byName = Map.fromFoldable (map (\m -> Tuple m.name m) mods)
     reachable =
       if Map.member mainModule byName then
-        collectReachable byName (Set.singleton mainModule) [ mainModule ]
+        collectReachablePre byName (Set.singleton mainModule) [ mainModule ]
       else
         Set.fromFoldable (map _.name mods)
     ordered = Set.toUnfoldable reachable :: Array String
@@ -67,21 +120,18 @@ detectThreadedReason mainModule mods =
     case byRuntimeMod of
       Just m -> Just m
       Nothing ->
-        Array.findMap (\name -> case Map.lookup name byName of
-          Just info | ffiRequiresThreaded info.ffiContent -> Just (name <> ".rs async FFI")
-          _ -> Nothing
-        ) ordered
+        Array.findMap (\name -> Map.lookup name byName >>= _.ffiReason) ordered
 
-collectReachable
-  :: Map.Map String ThreadingModuleInfo
+collectReachablePre
+  :: Map.Map String { name :: String, imports :: Array String, ffiReason :: Maybe String }
   -> Set.Set String
   -> Array String
   -> Set.Set String
-collectReachable byName visited queue = case Array.uncons queue of
+collectReachablePre byName visited queue = case Array.uncons queue of
   Nothing -> visited
   Just { head, tail } ->
     case Map.lookup head byName of
-      Nothing -> collectReachable byName visited tail
+      Nothing -> collectReachablePre byName visited tail
       Just info ->
         let
           step acc dep =
@@ -89,7 +139,7 @@ collectReachable byName visited queue = case Array.uncons queue of
             else { vis: Set.insert dep acc.vis, q: Array.snoc acc.q dep }
           next = foldl step { vis: visited, q: tail } info.imports
         in
-          collectReachable byName next.vis next.q
+          collectReachablePre byName next.vis next.q
 
 ffiRequiresThreaded :: String -> Boolean
 ffiRequiresThreaded src

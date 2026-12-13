@@ -433,3 +433,63 @@ export const computeAncestors = (depOffsets) => (depFlat) => (seeds) => {
   }
   return visited;
 };
+
+function fileStampToken(p) {
+  try {
+    const st = fs.statSync(p, { bigint: true });
+    if (!st.isFile()) return "";
+    return `${st.size}:${st.mtimeNs}`;
+  } catch {
+    return "";
+  }
+}
+
+export const tryFastSpagoScope = (cachePath) => (scopePath) => (scopeKey) => (spagoYaml) => (spagoLock) => (includeTests) => (pkgName) => () => {
+  const empty = { ok: false, files: [], packageDirs: [], censorWarnings: [] };
+  if (!scopeKey) return empty;
+  try {
+    if (fs.readFileSync(scopePath, "utf8") !== scopeKey) return empty;
+    const disk = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    if (!disk || disk.schema !== 1 || disk.scopeKey !== scopeKey || disk.includeTests !== includeTests || disk.packageName !== pkgName || !Array.isArray(disk.files) || disk.files.length === 0) {
+      return empty;
+    }
+    const yStamp = fileStampToken(spagoYaml);
+    const lStamp = fileStampToken(spagoLock);
+    if (!yStamp || !lStamp || yStamp !== disk.yamlStamp || lStamp !== disk.lockStamp) return empty;
+    return {
+      ok: true,
+      files: disk.files,
+      packageDirs: Array.isArray(disk.packageDirs) ? disk.packageDirs : [],
+      censorWarnings: Array.isArray(disk.censorWarnings) ? disk.censorWarnings : [],
+    };
+  } catch {
+    return empty;
+  }
+};
+
+export const saveFastSpagoScope = (cachePath) => (scopeKey) => (spagoYaml) => (spagoLock) => (includeTests) => (pkgName) => (packageDirs) => (censorWarnings) => (files) => () => {
+  if (!scopeKey || !files.length) return { ok: true, error: "" };
+  try {
+    const yStamp = fileStampToken(spagoYaml);
+    const lStamp = fileStampToken(spagoLock);
+    if (!yStamp || !lStamp) return { ok: true, error: "" };
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    fs.writeFileSync(cachePath, JSON.stringify({
+      schema: 1,
+      scopeKey,
+      includeTests,
+      packageName: pkgName,
+      yamlStamp: yStamp,
+      lockStamp: lStamp,
+      packageDirs,
+      censorWarnings,
+      files,
+    }), "utf8");
+    return { ok: true, error: "" };
+  } catch (err) {
+    return { ok: false, error: String(err?.message ?? err) };
+  }
+};
+
+export const newMuLock = () => ({});
+export const withMuLockImpl = (_lock) => (action) => () => action()();

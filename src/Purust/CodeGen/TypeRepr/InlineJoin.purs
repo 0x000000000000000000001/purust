@@ -10,6 +10,7 @@ import Prelude
 import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
+import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Newtype (unwrap)
 import Data.Set as Set
@@ -19,7 +20,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendEffect(..), BackendOperator(..), BackendSyntax(..), Level, Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.TypeRepr.AlphaSubst (betaReduceImmediateApps, betaReduceWithCaptureAvoid, inlineableDupJoinBody, inlineableSmallEffLambda, inlineableSmallPureLambda, isTrivialPureArg)
-import Purust.CodeGen.TypeRepr.ExprUtils (exprChildren, freeVariables, isEffectNode, localVarName, stripCodegenWrappers)
+import Purust.CodeGen.TypeRepr.ExprUtils (exprMentionsVar, freeVariables, isEffectNode, localVarName, stripCodegenWrappers)
 import Purust.CodeGen.TypeRepr.Names (localIdentOfPure, sanitizeIdentPure)
 import Purust.CodeGen.TypeRepr.Render (extractAllArgTypes)
 
@@ -64,10 +65,33 @@ inlineJoinThunk joinName joinVal cont =
       -- Fast short-circuiting check: does `joinName` appear at most `limit` times
       -- free in `cont` (and at least once)? Stops immediately once count > limit.
       usesInRange limit root =
-        let go rem e@(NeutralExpr syn)
+        let go rem (NeutralExpr syn)
               | rem < 0 = -1
               | otherwise = case syn of
                   Local mbId lvl -> if localIdentOfPure mbId lvl == joinName then rem - 1 else rem
+                  Var _ -> rem
+                  CtorDef _ _ _ _ -> rem
+                  PrimUndefined -> rem
+                  Fail _ -> rem
+                  Typed _ inner -> go rem inner
+                  Syn.TypeApp inner _ -> go rem inner
+                  Accessor base _ -> go rem base
+                  EffectPure value -> go rem value
+                  EffectDefer inner -> go rem inner
+                  PrimOp (Op1 _ a) -> go rem a
+                  PrimOp (Op2 _ a b) ->
+                    let r1 = go rem a
+                    in if r1 < 0 then -1 else go r1 b
+                  PrimEffect operation -> foldl (\r ch -> if r < 0 then -1 else go r ch) rem operation
+                  App fn args ->
+                    let r1 = go rem fn
+                    in if r1 < 0 then -1 else goArr r1 (NonEmptyArray.toArray args)
+                  UncurriedApp fn args ->
+                    let r1 = go rem fn
+                    in if r1 < 0 then -1 else goArr r1 args
+                  UncurriedEffectApp fn args ->
+                    let r1 = go rem fn
+                    in if r1 < 0 then -1 else goArr r1 args
                   Let mbId lvl v b ->
                     let r1 = go rem v
                     in if r1 < 0 || localIdentOfPure mbId lvl == joinName then r1 else go r1 b
@@ -81,11 +105,23 @@ inlineJoinThunk joinName joinVal cont =
                   UncurriedEffectAbs ps b ->
                     if Array.any (\(Tuple m l) -> localIdentOfPure m l == joinName) ps then rem else go rem b
                   LetRec _ bs b ->
-                    if Array.any (\(Tuple (Ident n) _) -> sanitizeIdentPure n == joinName) (NonEmptyArray.toArray bs) then rem
-                    else
-                      let r1 = Array.foldl (\r (Tuple _ v) -> if r < 0 then -1 else go r v) rem (NonEmptyArray.toArray bs)
-                      in if r1 < 0 then -1 else go r1 b
-                  _ -> Array.foldl (\r ch -> if r < 0 then -1 else go r ch) rem (exprChildren e)
+                    let bsArr = NonEmptyArray.toArray bs
+                    in if Array.any (\(Tuple (Ident n) _) -> sanitizeIdentPure n == joinName) bsArr then rem
+                       else
+                         let r1 = Array.foldl (\r (Tuple _ v) -> if r < 0 then -1 else go r v) rem bsArr
+                         in if r1 < 0 then -1 else go r1 b
+                  Branch branches def ->
+                    let r1 = Array.foldl (\r (Pair c b) -> if r < 0 then -1 else let r' = go r c in if r' < 0 then -1 else go r' b) rem (NonEmptyArray.toArray branches)
+                    in if r1 < 0 then -1 else go r1 def
+                  Update base props ->
+                    let r1 = go rem base
+                    in if r1 < 0 then -1 else Array.foldl (\r (Prop _ v) -> if r < 0 then -1 else go r v) r1 props
+                  CtorSaturated _ _ _ _ fields ->
+                    Array.foldl (\r (Tuple _ v) -> if r < 0 then -1 else go r v) rem fields
+                  Lit (LitArray values) -> goArr rem values
+                  Lit (LitRecord props) -> Array.foldl (\r (Prop _ v) -> if r < 0 then -1 else go r v) rem props
+                  Lit _ -> rem
+            goArr rem arr = Array.foldl (\r ch -> if r < 0 then -1 else go r ch) rem arr
             remLeft = go limit root
         in remLeft >= 0 && remLeft < limit
       { params: paramArr, body: rawJoinBody, isUncurried } = peelAbs [] [] joinVal
@@ -176,7 +212,7 @@ inlineSingleLambdaCall maxUses allowInsideLoop onlyEffPos isUncurried joinName p
             Nothing -> true
             Just p ->
               if p.name == "_" || localVarName p.arg == Just p.name then true
-              else not (Array.any (\later -> Set.member p.name (freeVariables later.arg)) (Array.drop (i + 1) pairs))
+              else not (Array.any (\later -> exprMentionsVar p.name later.arg) (Array.drop (i + 1) pairs))
           ) (Array.range 0 (Array.length pairs - 1))
       in if not safeOrder then Nothing
          else Just (Array.foldr (\p acc ->
@@ -202,7 +238,7 @@ inlineSingleLambdaCall maxUses allowInsideLoop onlyEffPos isUncurried joinName p
     pa | localVarName pa.head == Just joinName
        , Array.length pa.args == arity
        , not onlyEffPos || inEff
-       , not (Array.any (\a -> Set.member joinName (freeVariables a)) pa.args) -> do
+       , not (Array.any (\a -> exprMentionsVar joinName a) pa.args) -> do
            reduced <- betaReduce siteIdx pa.args
            pure { count: 1, expr: reduced }
     _ -> case syntax of
@@ -283,7 +319,7 @@ inlineSingleLambdaCall maxUses allowInsideLoop onlyEffPos isUncurried joinName p
         let bName = identNameOf mbId lvl
         if bName == joinName then pure { count: rv.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr b) }
         else do
-          guard (not (Set.member bName bodyOuterFvs && Set.member joinName (freeVariables b)))
+          guard (not (Set.member bName bodyOuterFvs && exprMentionsVar joinName b))
           rb <- go true (siteIdx + rv.count) b
           let total = rv.count + rb.count
           guard (total <= maxUses)
@@ -293,7 +329,7 @@ inlineSingleLambdaCall maxUses allowInsideLoop onlyEffPos isUncurried joinName p
         let bName = identNameOf mbId lvl
         if bName == joinName then pure { count: rv.count, expr: NeutralExpr (Let mbId lvl rv.expr b) }
         else do
-          guard (not (Set.member bName bodyOuterFvs && Set.member joinName (freeVariables b)))
+          guard (not (Set.member bName bodyOuterFvs && exprMentionsVar joinName b))
           rb <- go inEff (siteIdx + rv.count) b
           let total = rv.count + rb.count
           guard (total <= maxUses)
@@ -302,7 +338,7 @@ inlineSingleLambdaCall maxUses allowInsideLoop onlyEffPos isUncurried joinName p
         let bindsArr = NonEmptyArray.toArray binds
             bindNames = map (\(Tuple (Ident n) _) -> sanitizeIdentPure n) bindsArr
         in if Array.elem joinName bindNames then Just { count: 0, expr: e }
-           else if Array.any (\bn -> Set.member bn bodyOuterFvs) bindNames && Set.member joinName (freeVariables e) then Nothing
+           else if Array.any (\bn -> Set.member bn bodyOuterFvs) bindNames && exprMentionsVar joinName e then Nothing
            else do
              rbs <- combineList (\si (Tuple i v) -> map (\rv -> { count: rv.count, expr: Tuple i rv.expr }) (go false si v)) siteIdx bindsArr
              rb <- go inEff (siteIdx + rbs.count) b
@@ -313,20 +349,20 @@ inlineSingleLambdaCall maxUses allowInsideLoop onlyEffPos isUncurried joinName p
       Abs ps b | allowInsideLoop ->
         let pNames = map (\(Tuple m l) -> identNameOf m l) (NonEmptyArray.toArray ps)
         in if Array.elem joinName pNames then Just { count: 0, expr: e }
-           else if Array.any (\pn -> Set.member pn bodyOuterFvs) pNames && Set.member joinName (freeVariables b) then Nothing
+           else if Array.any (\pn -> Set.member pn bodyOuterFvs) pNames && exprMentionsVar joinName b then Nothing
            else map (\rb -> { count: rb.count, expr: NeutralExpr (Abs ps rb.expr) }) (go (isEffectNode b) siteIdx b)
       UncurriedAbs ps b | allowInsideLoop ->
         let pNames = map (\(Tuple m l) -> identNameOf m l) ps
         in if Array.elem joinName pNames then Just { count: 0, expr: e }
-           else if Array.any (\pn -> Set.member pn bodyOuterFvs) pNames && Set.member joinName (freeVariables b) then Nothing
+           else if Array.any (\pn -> Set.member pn bodyOuterFvs) pNames && exprMentionsVar joinName b then Nothing
            else map (\rb -> { count: rb.count, expr: NeutralExpr (UncurriedAbs ps rb.expr) }) (go (isEffectNode b) siteIdx b)
       UncurriedEffectAbs ps b | allowInsideLoop ->
         let pNames = map (\(Tuple m l) -> identNameOf m l) ps
         in if Array.elem joinName pNames then Just { count: 0, expr: e }
-           else if Array.any (\pn -> Set.member pn bodyOuterFvs) pNames && Set.member joinName (freeVariables b) then Nothing
+           else if Array.any (\pn -> Set.member pn bodyOuterFvs) pNames && exprMentionsVar joinName b then Nothing
            else map (\rb -> { count: rb.count, expr: NeutralExpr (UncurriedEffectAbs ps rb.expr) }) (go true siteIdx b)
       -- Never inline a non-pure or lifted-let lambda inside a closure or recursive loop.
-      _ -> if Set.member joinName (freeVariables e) then Nothing else Just { count: 0, expr: e }
+      _ -> if exprMentionsVar joinName e then Nothing else Just { count: 0, expr: e }
 
 inlineJoinCalls :: Int -> String -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe { count :: Int, expr :: NeutralExpr }
 inlineJoinCalls maxDup joinName joinFvs joinBody = go
@@ -437,7 +473,7 @@ inlineJoinCalls maxDup joinName joinFvs joinBody = go
       let bName = identNameOf mbId lvl
       if bName == joinName then pure { count: rv.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr b) }
       else do
-        guard (not (Set.member bName joinFvs && Set.member joinName (freeVariables b)))
+        guard (not (Set.member bName joinFvs && exprMentionsVar joinName b))
         rb <- go b
         let total = rv.count + rb.count
         guard (total <= maxDup)
@@ -447,7 +483,7 @@ inlineJoinCalls maxDup joinName joinFvs joinBody = go
       let bName = identNameOf mbId lvl
       if bName == joinName then pure { count: rv.count, expr: NeutralExpr (Let mbId lvl rv.expr b) }
       else do
-        guard (not (Set.member bName joinFvs && Set.member joinName (freeVariables b)))
+        guard (not (Set.member bName joinFvs && exprMentionsVar joinName b))
         rb <- go b
         let total = rv.count + rb.count
         guard (total <= maxDup)
@@ -455,7 +491,7 @@ inlineJoinCalls maxDup joinName joinFvs joinBody = go
     LetRec lvl binds b ->
       let names = map (\(Tuple (Ident n) _) -> sanitizeIdentPure n) (NonEmptyArray.toArray binds)
       in if Array.elem joinName names then Just { count: 0, expr: e }
-         else if Array.any (\n -> Set.member n joinFvs) names && Set.member joinName (freeVariables e) then Nothing
+         else if Array.any (\n -> Set.member n joinFvs) names && exprMentionsVar joinName e then Nothing
          else do
            rbs <- combineList (\(Tuple i v) -> map (\rv -> { count: rv.count, expr: Tuple i rv.expr }) (go v)) (NonEmptyArray.toArray binds)
            rb <- go b
@@ -466,15 +502,15 @@ inlineJoinCalls maxDup joinName joinFvs joinBody = go
     Abs params b ->
       let names = map (\(Tuple mbId lvl) -> identNameOf mbId lvl) (NonEmptyArray.toArray params)
       in if Array.elem joinName names then Just { count: 0, expr: e }
-         else if Array.any (\n -> Set.member n joinFvs) names && Set.member joinName (freeVariables b) then Nothing
+         else if Array.any (\n -> Set.member n joinFvs) names && exprMentionsVar joinName b then Nothing
          else map (\r -> { count: r.count, expr: NeutralExpr (Abs params r.expr) }) (go b)
     UncurriedAbs params b ->
       let names = map (\(Tuple mbId lvl) -> identNameOf mbId lvl) params
       in if Array.elem joinName names then Just { count: 0, expr: e }
-         else if Array.any (\n -> Set.member n joinFvs) names && Set.member joinName (freeVariables b) then Nothing
+         else if Array.any (\n -> Set.member n joinFvs) names && exprMentionsVar joinName b then Nothing
          else map (\r -> { count: r.count, expr: NeutralExpr (UncurriedAbs params r.expr) }) (go b)
     UncurriedEffectAbs params b ->
       let names = map (\(Tuple mbId lvl) -> identNameOf mbId lvl) params
       in if Array.elem joinName names then Just { count: 0, expr: e }
-         else if Array.any (\n -> Set.member n joinFvs) names && Set.member joinName (freeVariables b) then Nothing
+         else if Array.any (\n -> Set.member n joinFvs) names && exprMentionsVar joinName b then Nothing
          else map (\r -> { count: r.count, expr: NeutralExpr (UncurriedEffectAbs params r.expr) }) (go b)

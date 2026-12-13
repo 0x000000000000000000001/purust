@@ -328,7 +328,7 @@ ffiRuntimeSource =
   "        if let Some(host) = GLOBAL_HOST.read().unwrap().clone() {\n" <>
   "            return host;\n" <>
   "        }\n" <>
-  "        panic!(\"purust_core::aff requires the --threaded Aff runtime (Effect.Aff)\")\n" <>
+  "        panic!(\"purust_core::aff requires the multi-threaded Aff runtime (Effect.Aff)\")\n" <>
   "    }\n\n" <>
   "    struct MapBoxFuture<T, Map> {\n" <>
   "        fut: Pin<Box<dyn Future<Output = T> + Send>>,\n" <>

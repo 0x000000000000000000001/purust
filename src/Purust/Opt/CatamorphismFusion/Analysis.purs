@@ -645,6 +645,8 @@ isTrivialPureArg expr = case strip expr of
   Syn.PrimUndefined -> true
   Abs _ _ -> true
   UncurriedAbs _ _ -> true
+  Accessor inner (GetCtorField _ _ _ _ _ _) -> isTrivialPureArg inner
+  Accessor inner (GetProp _) -> isTrivialPureArg inner
   CtorSaturated _ _ _ _ fields -> all (isTrivialPureArg <<< snd) fields
   _ -> false
 

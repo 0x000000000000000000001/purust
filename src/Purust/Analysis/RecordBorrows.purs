@@ -1,5 +1,5 @@
 -- | Proves record field projections that can borrow scalars without cloning.
-module Purust.Analysis.RecordBorrows (RecordProjection, recordProjection) where
+module Purust.Analysis.RecordBorrows (RecordProjection, recordProjection, recordFieldProjection) where
 
 import Prelude
 
@@ -33,7 +33,7 @@ recordProjection
   -> Maybe RecordProjection
 recordProjection inferType representation desiredScalar expression =
   if scalar desiredScalar then do
-      projection <- inspect expression
+      projection <- inspectRecordProjection inferType representation expression
       if projection.resultType == desiredScalar && not (Array.null projection.fields) then
         Just { root: projection.root, fields: projection.fields }
       else Nothing
@@ -46,6 +46,30 @@ recordProjection inferType representation desiredScalar expression =
     Char -> true
     _ -> false
 
+-- | Any closed-row field chain rooted at a local Value, regardless of leaf type.
+-- | Used to borrow nested record fields (e.g. `p.flags.bonus`) for ADT matching
+-- | without cloning intermediate records.
+recordFieldProjection
+  :: (NeutralExpr -> ExprType)
+  -> (ExprType -> String)
+  -> NeutralExpr
+  -> Maybe { root :: NeutralExpr, fields :: Array String, resultType :: ExprType }
+recordFieldProjection inferType representation expression =
+  let
+    stripErasedLeaf (NeutralExpr (Typed Any inner)) = stripErasedLeaf inner
+    stripErasedLeaf (NeutralExpr (Typed (TypeVar _) inner)) = stripErasedLeaf inner
+    stripErasedLeaf other = other
+  in do
+    projection <- inspectRecordProjection inferType representation (stripErasedLeaf expression)
+    if not (Array.null projection.fields) then Just projection else Nothing
+
+inspectRecordProjection
+  :: (NeutralExpr -> ExprType)
+  -> (ExprType -> String)
+  -> NeutralExpr
+  -> Maybe Projection
+inspectRecordProjection inferType representation = inspect
+  where
   sameRepresentation left right = representation (inferType left) == representation (inferType right)
 
   compatibleType actual expected = actual == Any || actual == expected

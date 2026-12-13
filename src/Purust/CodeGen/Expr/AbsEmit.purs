@@ -126,7 +126,13 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
 
       arity = Array.length paramsArr
       isFuncN = arity > 0 && arity <= maxNativeFunctionArity && arity == Array.length expectedArgTys
-      absReuse = (shadowReuseVars paramsArr reuseContext) { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing }
+      absReuse = (shadowReuseVars paramsArr reuseContext) { downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, borrowedRefValVars = Set.empty, borrowedStrVars = Set.empty }
+      mustCloneOutside = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedStrVars ]
+      cloneOutsideExpr v =
+        let sv = sanitizeIdent v
+        in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+           else if Set.member v reuseContext.borrowedStrVars then sv <> ".to_owned()"
+           else sv <> ".clone()"
     in if isFuncN then
       let
         bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
@@ -159,8 +165,8 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
         
         retTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true innermostExpectedRetTy
         
-        toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection capturedVars (Set.union alive (Map.keys reuseContext.intArraySliceVars))))
-        outsideClonesCode = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") toCloneOutside)
+        toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection capturedVars mustCloneOutside))
+        outsideClonesCode = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> cloneOutsideExpr v <> ";\n") toCloneOutside)
         
         realCapturedVars = Set.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) capturedVars
         
@@ -220,8 +226,8 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
             in { freeVars: thisClosureCaptures, isInnermost: false, code: newCode }
         ) initialState (Array.mapWithIndex Tuple paramsArr)
         
-        toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection finalState.freeVars (Set.union alive (Map.keys reuseContext.intArraySliceVars))))
-        outsideClonesCode = String.joinWith "" (map (\v -> "let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n    ") toCloneOutside)
+        toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection finalState.freeVars mustCloneOutside))
+        outsideClonesCode = String.joinWith "" (map (\v -> "let mut " <> sanitizeIdent v <> " = " <> cloneOutsideExpr v <> ";\n    ") toCloneOutside)
         wrappedCode = if Array.length toCloneOutside > 0 then
             "{\n    " <> outsideClonesCode <> finalState.code <> "\n}"
           else finalState.code
@@ -240,7 +246,13 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
       let pTy = fromMaybe Any (Array.index innerArgTys i)
       in if p == "_" then b else Map.insert (sanitizeIdent p) pTy b
     ) bound (Array.mapWithIndex Tuple paramsArr)
-    absReuse = (shadowReuseVars paramsArr reuseContext) { activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing }
+    absReuse = (shadowReuseVars paramsArr reuseContext) { downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, borrowedRefValVars = Set.empty, borrowedStrVars = Set.empty }
+    mustCloneOutside = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedStrVars ]
+    cloneOutsideExpr v =
+      let sv = sanitizeIdent v
+      in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+         else if Set.member v reuseContext.borrowedStrVars then sv <> ".to_owned()"
+         else sv <> ".clone()"
     boxedBody = if executeEffect then
         let rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
         in boxUnbox renames valueEnums globalClassFields currentMod outerRetTy Any ("(" <> rawCode <> ").unwrap_func1()(purust_core::Value::Unit)")
@@ -266,8 +278,8 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
              { code: st.code <> "    drop(_a" <> show i <> ");\n", bound: boundParams }
     letBindingsAndDrops = (Array.foldr processParam { code: "", bound: Set.empty } (Array.mapWithIndex Tuple paramsArr)).code
     retTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true outerRetTy
-    toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection capturedVars alive))
-    outsideClonesCode = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") toCloneOutside)
+    toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection capturedVars mustCloneOutside))
+    outsideClonesCode = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> cloneOutsideExpr v <> ";\n") toCloneOutside)
     realCapturedVars = Set.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) capturedVars
     closureCode = if Set.isEmpty realCapturedVars then
         "purust_core::Func" <> show arity <> "::Static(|" <> argsCode <> "| -> " <> retTyStr <> " {\n" <> letBindingsAndDrops <> "    " <> boxedBody <> "\n} as fn(" <> String.joinWith ", " outerTypeStrs <> ") -> " <> retTyStr <> ")"

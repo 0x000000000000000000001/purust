@@ -21,7 +21,7 @@ module Purust.CodeGen.TypeRepr.ExprUtils
 import Prelude
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
-import Data.Foldable (foldMap)
+import Data.Foldable (any, foldMap)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
@@ -38,17 +38,92 @@ import Purust.CodeGen.TypeRepr.Render (getTyPrefix)
 exprMentionsVar :: String -> NeutralExpr -> Boolean
 exprMentionsVar target = go
   where
-  go e@(NeutralExpr syn) = case syn of
+  go (NeutralExpr syn) = case syn of
     Local mbId lvl -> localIdentOfPure mbId lvl == target
+    Var _ -> false
+    CtorDef _ _ _ _ -> false
+    PrimUndefined -> false
+    Fail _ -> false
+    Typed _ inner -> go inner
+    Syn.TypeApp inner _ -> go inner
+    Accessor base _ -> go base
+    EffectPure value -> go value
+    EffectDefer inner -> go inner
+    PrimOp (Op1 _ a) -> go a
+    PrimOp (Op2 _ a b) -> go a || go b
+    PrimEffect operation -> any go operation
+    App fn args -> go fn || goArr (NonEmptyArray.toArray args)
+    UncurriedApp fn args -> go fn || goArr args
+    UncurriedEffectApp fn args -> go fn || goArr args
     Let mbId lvl v b -> go v || (localIdentOfPure mbId lvl /= target && go b)
     EffectBind mbId lvl v b -> go v || (localIdentOfPure mbId lvl /= target && go b)
-    Abs ps b -> not (Array.any (\(Tuple m l) -> localIdentOfPure m l == target) (NonEmptyArray.toArray ps)) && go b
-    UncurriedAbs ps b -> not (Array.any (\(Tuple m l) -> localIdentOfPure m l == target) ps) && go b
-    UncurriedEffectAbs ps b -> not (Array.any (\(Tuple m l) -> localIdentOfPure m l == target) ps) && go b
+    Abs ps b -> not (anyBinder (NonEmptyArray.toArray ps)) && go b
+    UncurriedAbs ps b -> not (anyBinder ps) && go b
+    UncurriedEffectAbs ps b -> not (anyBinder ps) && go b
     LetRec _ bs b ->
-      not (Array.any (\(Tuple (Ident n) _) -> sanitizeIdentPure n == target) (NonEmptyArray.toArray bs))
-        && (Array.any (\(Tuple _ v) -> go v) (NonEmptyArray.toArray bs) || go b)
-    _ -> Array.any go (exprChildren e)
+      let bsArr = NonEmptyArray.toArray bs
+      in not (anyRecBinder bsArr) && (goTupleVals bsArr || go b)
+    Branch branches def -> goPairs (NonEmptyArray.toArray branches) || go def
+    Update base props -> go base || goProps props
+    CtorSaturated _ _ _ _ fields -> goTupleVals fields
+    Lit (LitArray values) -> goArr values
+    Lit (LitRecord props) -> goProps props
+    Lit _ -> false
+
+  anyBinder arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just (Tuple m l) -> if localIdentOfPure m l == target then true else loop (i + 1)
+          Nothing -> false
+
+  anyRecBinder arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just (Tuple (Ident n) _) -> if sanitizeIdentPure n == target then true else loop (i + 1)
+          Nothing -> false
+
+  goArr arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just x -> if go x then true else loop (i + 1)
+          Nothing -> false
+
+  goProps arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just (Prop _ v) -> if go v then true else loop (i + 1)
+          Nothing -> false
+
+  goTupleVals :: forall k. Array (Tuple k NeutralExpr) -> Boolean
+  goTupleVals arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just (Tuple _ v) -> if go v then true else loop (i + 1)
+          Nothing -> false
+
+  goPairs arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just (Pair c b) -> if go c || go b then true else loop (i + 1)
+          Nothing -> false
 
 extractAbsParams :: Int -> NeutralExpr -> Maybe (Tuple (Array String) NeutralExpr)
 extractAbsParams 0 expr = Just (Tuple [] expr)
@@ -225,60 +300,60 @@ extractFoldStep2 fExpr = case extractAbsParams 2 fExpr of
       _ -> Nothing
 
 freeVariables :: NeutralExpr -> Set String
-freeVariables (NeutralExpr expr) = case expr of
-  Syn.TypeApp a _ -> freeVariables a
-  -- Globals do not participate in lexical liveness or closure captures.
-  Var _ -> Set.empty
-  Local mbId lvl -> Set.singleton (localIdentOfPure mbId lvl)
-  App fn args -> 
-    Array.foldl (\acc a -> Set.union acc (freeVariables a)) (freeVariables fn) (NonEmptyArray.toArray args)
-  Let mbId lvl val body ->
-    let name = localIdentOfPure mbId lvl
-    in Set.union (freeVariables val) (Set.delete name (freeVariables body))
-  Typed _ inner -> freeVariables inner
-  Update base props ->
-    Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) (freeVariables base) props
-  Branch branches def ->
-    let branchVars = Array.foldl (\acc (Pair cond body) -> Set.union acc (Set.union (freeVariables cond) (freeVariables body))) Set.empty (NonEmptyArray.toArray branches)
-    in Set.union branchVars (freeVariables def)
-  PrimOp (Op1 _ a) -> freeVariables a
-  PrimOp (Op2 _ a b) -> Set.union (freeVariables a) (freeVariables b)
-  PrimEffect operation -> foldMap freeVariables operation
-  Accessor base _ -> freeVariables base
-  EffectBind mbIdent lvl val body ->
-    let name = localIdentOfPure mbIdent lvl
-        bodyVars = Set.delete name (freeVariables body)
-    in Set.union (freeVariables val) bodyVars
-  EffectPure val -> freeVariables val
-  LetRec _ binds body ->
-    let bindsVars = Array.foldl (\acc (Tuple (Ident n) _) -> Set.insert (sanitizeIdentPure n) acc) Set.empty (NonEmptyArray.toArray binds)
-        allValsVars = Array.foldl (\acc (Tuple _ v) -> Set.union acc (freeVariables v)) Set.empty (NonEmptyArray.toArray binds)
-    in Set.difference (Set.union allValsVars (freeVariables body)) bindsVars
-  Abs params body ->
-    let paramsVars = Array.foldl (\acc (Tuple mbId lvl) -> case mbId of
-          Just (Ident n) -> Set.insert (sanitizeIdentPure n) acc
-          Nothing -> Set.insert ("lvl_" <> show (unwrap lvl)) acc) Set.empty (NonEmptyArray.toArray params)
-    in Set.difference (freeVariables body) paramsVars
-  UncurriedAbs params body ->
-    let paramsVars = Array.foldl (\acc (Tuple mbId lvl) -> case mbId of
-          Just (Ident n) -> Set.insert (sanitizeIdentPure n) acc
-          Nothing -> Set.insert ("lvl_" <> show (unwrap lvl)) acc) Set.empty params
-    in Set.difference (freeVariables body) paramsVars
-  UncurriedEffectAbs params body ->
-    let paramsVars = Array.foldl (\acc (Tuple mbId lvl) -> case mbId of
-          Just (Ident n) -> Set.insert (sanitizeIdentPure n) acc
-          Nothing -> Set.insert ("lvl_" <> show (unwrap lvl)) acc) Set.empty params
-    in Set.difference (freeVariables body) paramsVars
-  UncurriedApp fn args ->
-    Array.foldl (\acc a -> Set.union acc (freeVariables a)) (freeVariables fn) args
-  UncurriedEffectApp fn args ->
-    Array.foldl (\acc a -> Set.union acc (freeVariables a)) (freeVariables fn) args
-  Fail _ -> Set.empty
-  EffectDefer inner -> freeVariables inner
-  Lit (LitArray arr) -> Array.foldl (\acc a -> Set.union acc (freeVariables a)) Set.empty arr
-  Lit (LitRecord props) -> Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) Set.empty props
-  CtorSaturated _ _ _ _ fields -> Array.foldl (\acc (Tuple _ v) -> Set.union acc (freeVariables v)) Set.empty fields
-  _ -> Set.empty
+freeVariables = go Set.empty Set.empty
+  where
+  go bound acc (NeutralExpr expr) = case expr of
+    Syn.TypeApp a _ -> go bound acc a
+    -- Globals do not participate in lexical liveness or closure captures.
+    Var _ -> acc
+    Local mbId lvl ->
+      let name = localIdentOfPure mbId lvl
+      in if Set.member name bound then acc else Set.insert name acc
+    App fn args ->
+      Array.foldl (go bound) (go bound acc fn) (NonEmptyArray.toArray args)
+    Let mbId lvl val body ->
+      let acc1 = go bound acc val
+          name = localIdentOfPure mbId lvl
+      in go (Set.insert name bound) acc1 body
+    Typed _ inner -> go bound acc inner
+    Update base props ->
+      Array.foldl (\a (Prop _ v) -> go bound a v) (go bound acc base) props
+    Branch branches def ->
+      let acc1 = Array.foldl (\a (Pair cond body) -> go bound (go bound a cond) body) acc (NonEmptyArray.toArray branches)
+      in go bound acc1 def
+    PrimOp (Op1 _ a) -> go bound acc a
+    PrimOp (Op2 _ a b) -> go bound (go bound acc a) b
+    PrimEffect operation -> Array.foldl (go bound) acc (Array.fromFoldable operation)
+    Accessor base _ -> go bound acc base
+    EffectBind mbIdent lvl val body ->
+      let acc1 = go bound acc val
+          name = localIdentOfPure mbIdent lvl
+      in go (Set.insert name bound) acc1 body
+    EffectPure val -> go bound acc val
+    LetRec _ binds body ->
+      let bindsArr = NonEmptyArray.toArray binds
+          bound' = Array.foldl (\b (Tuple (Ident n) _) -> Set.insert (sanitizeIdentPure n) b) bound bindsArr
+          acc1 = Array.foldl (\a (Tuple _ v) -> go bound' a v) acc bindsArr
+      in go bound' acc1 body
+    Abs params body ->
+      let bound' = Array.foldl (\b (Tuple mbId lvl) -> Set.insert (localIdentOfPure mbId lvl) b) bound (NonEmptyArray.toArray params)
+      in go bound' acc body
+    UncurriedAbs params body ->
+      let bound' = Array.foldl (\b (Tuple mbId lvl) -> Set.insert (localIdentOfPure mbId lvl) b) bound params
+      in go bound' acc body
+    UncurriedEffectAbs params body ->
+      let bound' = Array.foldl (\b (Tuple mbId lvl) -> Set.insert (localIdentOfPure mbId lvl) b) bound params
+      in go bound' acc body
+    UncurriedApp fn args ->
+      Array.foldl (go bound) (go bound acc fn) args
+    UncurriedEffectApp fn args ->
+      Array.foldl (go bound) (go bound acc fn) args
+    Fail _ -> acc
+    EffectDefer inner -> go bound acc inner
+    Lit (LitArray arr) -> Array.foldl (go bound) acc arr
+    Lit (LitRecord props) -> Array.foldl (\a (Prop _ v) -> go bound a v) acc props
+    CtorSaturated _ _ _ _ fields -> Array.foldl (\a (Tuple _ v) -> go bound a v) acc fields
+    _ -> acc
 
 onlyReadsOtherRecordFields :: String -> String -> NeutralExpr -> Boolean
 onlyReadsOtherRecordFields targetVar excludedProp = go
@@ -346,7 +421,7 @@ extractFusedUnconsBranch targetName headVar tailVar body =
           let nm = localIdentOfPure mbId lvl
           in if nm == targetName then map (\v' -> NeutralExpr (Let mbId lvl v' b)) (rewriteJust v)
              else (\v' b' -> NeutralExpr (Let mbId lvl v' b')) <$> rewriteJust v <*> rewriteJust b
-        _ -> if Set.member targetName (freeVariables e) then Nothing else Just e
+        _ -> if exprMentionsVar targetName e then Nothing else Just e
     matchIsTag ctorNm cond = case stripCodegenWrappers cond of
       NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified _ (Ident cn))) scrut))
         | cn == ctorNm && localVarName scrut == Just targetName -> true
@@ -356,12 +431,12 @@ extractFusedUnconsBranch targetName headVar tailVar body =
       case NonEmptyArray.toArray pairs of
         [ Pair c1 a1, Pair c2 a2 ]
           | matchIsTag "Nothing" c1 && matchIsTag "Just" c2
-          , not (Set.member targetName (freeVariables a1))
-          , not (Set.member targetName (freeVariables def)) ->
+          , not (exprMentionsVar targetName a1)
+          , not (exprMentionsVar targetName def) ->
               map (\j' -> { justArm: j', nothingArm: a1 }) (rewriteJust a2)
           | matchIsTag "Just" c1 && matchIsTag "Nothing" c2
-          , not (Set.member targetName (freeVariables a2))
-          , not (Set.member targetName (freeVariables def)) ->
+          , not (exprMentionsVar targetName a2)
+          , not (exprMentionsVar targetName def) ->
               map (\j' -> { justArm: j', nothingArm: a2 }) (rewriteJust a1)
         _ -> Nothing
     _ -> Nothing

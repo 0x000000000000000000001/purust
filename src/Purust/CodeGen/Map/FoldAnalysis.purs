@@ -509,14 +509,28 @@ matchTupleMapBatchStep currentMod localOrdKinds hasMapAdt fExpr arr =
           , not (Set.member elParam (freeVariables alterFn))
           , Just optInfo <- extractMapAlterOpt alterFn ->
               Just (BatchAlterTuple { accParam, elParam, arr, fieldVar: optInfo.fieldVar, someArm: optInfo.someArm, noneArm: optInfo.noneArm, stepBody })
-        _ -> case stripCodegenWrappers stepBody of
-          NeutralExpr (Branch bs def) | [ Pair cond arm ] <- NonEmptyArray.toArray bs ->
-            if isDeleteOf arm && localVarName def == Just accParam && condReadsAccOnly cond then
-              Just (BatchCondDeleteTuple { accParam, elParam, arr, cond, deleteOnTrue: true, stepBody })
-            else if isDeleteOf def && localVarName arm == Just accParam && condReadsAccOnly cond then
-              Just (BatchCondDeleteTuple { accParam, elParam, arr, cond, deleteOnTrue: false, stepBody })
-            else Nothing
-          _ -> Nothing
+        _ ->
+          let peelCondLets lets e = case stripCodegenWrappers e of
+                NeutralExpr (Let mbId lvl v b) ->
+                  let lNm = case mbId of
+                        Just (Ident n) -> sanitizeIdent n
+                        Nothing -> "lvl_" <> show (unwrap lvl)
+                  in if lNm /= accParam && lNm /= elParam && condReadsAccOnly v then
+                       peelCondLets (Array.snoc lets { mbId, lvl, lNm, val: v }) b
+                     else { lets, body: e }
+                _ -> { lets, body: e }
+              rewrapCond lets c = Array.foldr (\l acc -> NeutralExpr (Let l.mbId l.lvl l.val acc)) c lets
+              peeled = peelCondLets [] stepBody
+              letNames = Set.fromFoldable (map _.lNm peeled.lets)
+              noLetUse e = Set.isEmpty (Set.intersection letNames (freeVariables e))
+          in case stripCodegenWrappers peeled.body of
+            NeutralExpr (Branch bs def) | [ Pair cond arm ] <- NonEmptyArray.toArray bs ->
+              if isDeleteOf arm && localVarName def == Just accParam && condReadsAccOnly cond && noLetUse arm && noLetUse def then
+                Just (BatchCondDeleteTuple { accParam, elParam, arr, cond: rewrapCond peeled.lets cond, deleteOnTrue: true, stepBody })
+              else if isDeleteOf def && localVarName arm == Just accParam && condReadsAccOnly cond && noLetUse arm && noLetUse def then
+                Just (BatchCondDeleteTuple { accParam, elParam, arr, cond: rewrapCond peeled.lets cond, deleteOnTrue: false, stepBody })
+              else Nothing
+            _ -> Nothing
     _ -> Nothing
 
 matchTupleMapBatchPipelineFrom
@@ -612,6 +626,16 @@ extractMapKeysOrValsExpr hasMapAdt e =
                 _ -> Nothing
               _ -> Nothing
           _, _ -> Nothing
+      _ -> Nothing
+    NeutralExpr (App fn args) | [ mapArg ] <- NonEmptyArray.toArray args -> case stripCodegenWrappers fn of
+      NeutralExpr (Var (Qualified (Just (ModuleName "Data.Set")) (Ident "toList"))) -> Just { mapExpr: mapArg, fieldIdx: 2 }
+      NeutralExpr (Var (Qualified (Just (ModuleName "Data.Map.Internal")) (Ident "keys"))) -> Just { mapExpr: mapArg, fieldIdx: 2 }
+      NeutralExpr (Var (Qualified (Just (ModuleName "Data.Map.Internal")) (Ident "values"))) -> Just { mapExpr: mapArg, fieldIdx: 3 }
+      _ -> Nothing
+    NeutralExpr (UncurriedApp fn [ mapArg ]) -> case stripCodegenWrappers fn of
+      NeutralExpr (Var (Qualified (Just (ModuleName "Data.Set")) (Ident "toList"))) -> Just { mapExpr: mapArg, fieldIdx: 2 }
+      NeutralExpr (Var (Qualified (Just (ModuleName "Data.Map.Internal")) (Ident "keys"))) -> Just { mapExpr: mapArg, fieldIdx: 2 }
+      NeutralExpr (Var (Qualified (Just (ModuleName "Data.Map.Internal")) (Ident "values"))) -> Just { mapExpr: mapArg, fieldIdx: 3 }
       _ -> Nothing
     _ -> Nothing
 

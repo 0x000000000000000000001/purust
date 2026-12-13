@@ -101,8 +101,13 @@ localIdentOfPure :: Maybe Ident -> Level -> String
 localIdentOfPure (Just (Ident nm)) _ = sanitizeIdentPure nm
 localIdentOfPure Nothing lvl = "lvl_" <> show (unwrap lvl)
 
+foreign import sanitizeIdentFastImpl :: (String -> String) -> String -> String
+
 sanitizeIdentPure :: String -> String
-sanitizeIdentPure s =
+sanitizeIdentPure = sanitizeIdentFastImpl sanitizeIdentReference
+
+sanitizeIdentReference :: String -> String
+sanitizeIdentReference s =
   let s1 = String.replaceAll (Pattern "'") (Replacement "_prime") s
       s2 = String.replaceAll (Pattern "$") (Replacement "_dollar_") s1
       s3 = String.replaceAll (Pattern "-") (Replacement "_minus_") s2

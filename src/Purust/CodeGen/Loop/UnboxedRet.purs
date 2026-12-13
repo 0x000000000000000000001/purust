@@ -283,6 +283,14 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
                        Just { uk: UnboxedEitherTuple Any (tyOf t0e) (tyOf t1e), hasLeft: false, hasRight: true }
                  _ -> Just { uk: UnboxedEither Any (tyOf rExpr), hasLeft: false, hasRight: true }
                Nothing -> Nothing
+           else if m == "Data_Maybe" && c == "Nothing" && Array.null fields
+                && Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap then
+             Just { uk: UnboxedMaybe Any, hasLeft: true, hasRight: false }
+           else if m == "Data_Maybe" && c == "Just" && Array.length fields == 1
+                && Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap then
+             case fields of
+               [ Tuple _ f0 ] -> Just { uk: UnboxedMaybe (tyOf f0), hasLeft: false, hasRight: true }
+               _ -> Nothing
            else Nothing
       _ -> Nothing
 
@@ -308,6 +316,14 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
         Just { uk: UnboxedEither (mergeSide a.hasLeft b.hasLeft l1 l2) (mergeTy r1 r2), hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
       true, true, UnboxedEitherTuple l1 a0 a1, UnboxedEitherTuple l2 b0 b1 ->
         Just { uk: UnboxedEitherTuple (mergeSide a.hasLeft b.hasLeft l1 l2) (mergeTy a0 b0) (mergeTy a1 b1), hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
+      false, false, UnboxedMaybe _, UnboxedMaybe _ ->
+        Just { uk: UnboxedMaybe Any, hasLeft: true, hasRight: false }
+      false, true, UnboxedMaybe _, UnboxedMaybe t2 ->
+        Just { uk: UnboxedMaybe t2, hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
+      true, false, UnboxedMaybe t1, UnboxedMaybe _ ->
+        Just { uk: UnboxedMaybe t1, hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
+      true, true, UnboxedMaybe t1, UnboxedMaybe t2 ->
+        Just { uk: UnboxedMaybe (mergeTy t1 t2), hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
       _, _, _, _ -> Nothing
     optCallKind e = case matchFusedOptCall currentMod e of
       Just optCall | Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap ->

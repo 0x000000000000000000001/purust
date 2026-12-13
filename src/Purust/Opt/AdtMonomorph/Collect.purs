@@ -32,6 +32,7 @@ import Prelude
 import Data.Array as Array
 import Data.Foldable (foldMap, foldl)
 import Data.List (List)
+import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -42,7 +43,9 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), ConstructorType(..), DataDecl, Expr(..), ExprType(..), Guard(..), Ident(..), Literal(..), Module(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..), ReExport(..))
+import Purust.Analysis.RecordLayouts (markVisitedType, newTypeVisitSet)
 import Purust.DataLayout (isNullaryEnum)
+import Purust.Frontend.MuHost as MuHost
 
 type PolyAdtInfo =
   { key :: String
@@ -210,6 +213,7 @@ isGroundType = case _ of
   TypeApp _ _ -> false
   ForAll _ _ -> false
   ConstrainedType _ _ -> false
+  TypeLam _ _ -> false
   Any -> false
 
 adtKeyOf :: String -> Array String -> String
@@ -223,32 +227,39 @@ type ExternalRefs =
   }
 
 collectExternalRefs :: List (Module Ann) -> ExternalRefs
-collectExternalRefs = foldl addMod { valRefs: Set.empty, typeRefs: Set.empty }
+collectExternalRefs mods =
+  let
+    perMod = MuHost.parMap collectMod (List.toUnfoldable mods :: Array (Module Ann))
+  in
+    Array.foldl (\acc r -> { valRefs: Set.union acc.valRefs r.valRefs, typeRefs: Set.union acc.typeRefs r.typeRefs }) { valRefs: Set.empty, typeRefs: Set.empty } perMod
   where
-  addMod acc (Module m) =
+  collectMod (Module m) =
     let
+      visited = newTypeVisitSet 256
       curMod = unwrap m.name
       addVal mn nm s = if mn /= curMod then Set.insert (mn <> "." <> nm) s else s
       addType k s =
         let parts = String.split (Pattern ".") k
             tMod = String.joinWith "." (Array.dropEnd 1 parts)
         in if Array.length parts >= 2 && tMod /= curMod then Set.insert k s else s
-      collectTy s = case _ of
-        ADT nm fqn args ->
-          Array.foldl collectTy (addType (adtKeyOf nm fqn) s) args
-        Array t -> collectTy s t
-        Func args ret -> collectTy (Array.foldl collectTy s args) ret
-        Record row -> collectTy s row
-        Row props tail ->
-          let sr1 = Array.foldl (\st (Tuple _ t) -> collectTy st t) s props
-          in case tail of
-            Just t -> collectTy sr1 t
-            Nothing -> sr1
-        TypeApp c args -> Array.foldl collectTy (collectTy s c) args
-        ForAll _ body -> collectTy s body
-        ConstrainedType cs body ->
-          collectTy (Array.foldl (\st (Tuple _ as) -> Array.foldl collectTy st as) s cs) body
-        _ -> s
+      collectTy s ty =
+        if markVisitedType visited false ty then s
+        else case ty of
+          ADT nm fqn args ->
+            Array.foldl collectTy (addType (adtKeyOf nm fqn) s) args
+          Array t -> collectTy s t
+          Func args ret -> collectTy (Array.foldl collectTy s args) ret
+          Record row -> collectTy s row
+          Row props tail ->
+            let sr1 = Array.foldl (\st (Tuple _ t) -> collectTy st t) s props
+            in case tail of
+              Just t -> collectTy sr1 t
+              Nothing -> sr1
+          TypeApp c args -> Array.foldl collectTy (collectTy s c) args
+          ForAll _ body -> collectTy s body
+          ConstrainedType cs body ->
+            collectTy (Array.foldl (\st (Tuple _ as) -> Array.foldl collectTy st as) s cs) body
+          _ -> s
       collectAnn (Ann a) s = case a.type of
         Just t -> collectTy s t
         Nothing -> s
@@ -300,7 +311,7 @@ collectExternalRefs = foldl addMod { valRefs: Set.empty, typeRefs: Set.empty }
         NonRec (Binding ann _ e) -> collectExpr (st { typeRefs = collectAnn ann st.typeRefs }) e
         Rec bs -> Array.foldl (\s (Binding ann _ e) -> collectExpr (s { typeRefs = collectAnn ann s.typeRefs }) e) st bs
 
-      s0 = Array.foldl (\s (ReExport (ModuleName mn) (Ident nm)) -> s { valRefs = addVal mn nm s.valRefs }) acc m.reExports
+      s0 = Array.foldl (\s (ReExport (ModuleName mn) (Ident nm)) -> s { valRefs = addVal mn nm s.valRefs }) { valRefs: Set.empty, typeRefs: Set.empty } m.reExports
       s1 = Array.foldl (\s decl ->
              Array.foldl (\sd ctor -> sd { typeRefs = Array.foldl collectTy sd.typeRefs ctor.fields }) s decl.constructors
            ) s0 m.dataDecls
@@ -325,6 +336,9 @@ substituteTypeVars subst = go
     ForAll bound body ->
       let subst' = Array.foldl (flip Map.delete) subst bound
       in ForAll bound (substituteTypeVars subst' body)
+    TypeLam bound body ->
+      let subst' = Array.foldl (flip Map.delete) subst bound
+      in TypeLam bound (substituteTypeVars subst' body)
     ConstrainedType cs body ->
       ConstrainedType (map (\(Tuple c as) -> Tuple c (map go as)) cs) (go body)
     other -> other
@@ -342,6 +356,7 @@ typeModules = case _ of
   Row props tail -> Set.union (foldMap (\(Tuple _ t) -> typeModules t) props) (fromMaybe Set.empty (map typeModules tail))
   TypeApp c args -> Set.union (typeModules c) (foldMap typeModules args)
   ForAll _ body -> typeModules body
+  TypeLam _ body -> typeModules body
   ConstrainedType cs body ->
     let cMods = foldMap (\(Tuple fqn as) ->
           let own = if Array.length fqn >= 2 then Set.singleton (String.joinWith "." (Array.dropEnd 1 fqn)) else Set.empty
@@ -374,6 +389,7 @@ showTypeKey = case _ of
   TypeApp c args ->
     "App(" <> showTypeKey c <> "[" <> String.joinWith "," (map showTypeKey args) <> "])"
   ForAll vs body -> "Fa(" <> String.joinWith "," vs <> "." <> showTypeKey body <> ")"
+  TypeLam vs body -> "Tl(" <> String.joinWith "," vs <> "." <> showTypeKey body <> ")"
   ConstrainedType cs body ->
     "Ct(" <> String.joinWith "," (map (\(Tuple fqn as) -> String.joinWith "." fqn <> "[" <> String.joinWith "," (map showTypeKey as) <> "]") cs) <> "=>" <> showTypeKey body <> ")"
 

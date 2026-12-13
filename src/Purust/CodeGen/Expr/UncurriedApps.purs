@@ -76,6 +76,8 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                     if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
                     else if Set.member c lInfo.boxedSliceCaps then fromMaybe c (Map.lookup c reuseContext.boxedArraySliceVars)
                     else if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
+                    else if Set.member c lInfo.borrowedStrCaps then
+                      if Set.member c reuseContext.borrowedStrVars then c else c <> ".as_str()"
                     else if Set.member c reuseContext.borrowedStrVars then c
                     else c <> ".clone()"
                   ) lInfo.captures
@@ -88,6 +90,8 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                               else if Set.member c stSpec.borrowedRefCaps then
                                 if Set.member c reuseContext.borrowedRefValVars then c else "&" <> c
                               else if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
+                              else if Set.member c lInfo.borrowedStrCaps then
+                                if Set.member c reuseContext.borrowedStrVars then c else c <> ".as_str()"
                               else if Set.member c reuseContext.borrowedStrVars then c
                               else c <> ".clone()"
                             ) lInfo.captures
@@ -123,7 +127,10 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                               else c <> ".clone()") <> ";") lInfo.captures
                            argBinds = Array.mapWithIndex (\i a -> "let mut __ldf_a_" <> show i <> " = " <> a <> ";") argCodes
                            thunkCallArgs =
-                             Array.mapWithIndex (\i _ -> "__ldf_c_" <> show i <> ".clone()") lInfo.captures
+                             Array.mapWithIndex (\i c ->
+                               if Set.member c lInfo.borrowedStrCaps then "__ldf_c_" <> show i <> ".as_str()"
+                               else "__ldf_c_" <> show i <> ".clone()"
+                             ) lInfo.captures
                                <> Array.mapWithIndex (\i _ -> "__ldf_a_" <> show i <> ".clone()") argCodes
                        in Just { code: "{\n    " <> String.joinWith "\n    " (capBinds <> argBinds) <>
                                 "\n    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n        _u.drop_fast();\n        " <>
@@ -172,28 +179,6 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
 
 emitUncurriedEffectAppArm :: ExprCtx -> NeutralExpr -> Array NeutralExpr -> String
 emitUncurriedEffectAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive } fn args =
-    case fn of
-      NeutralExpr (Typed _ (NeutralExpr (Accessor _ (GetProp "logRecord")))) -> 
-        let arg0 = Array.head args
-        in case arg0 of
-             Just a0 -> "println!(\"{}\", " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false a0 <> ".a);"
-             Nothing -> "// Unsupported UncurriedEffectApp without args\n"
-      NeutralExpr (Accessor _ (GetProp "logRecord")) -> 
-        let arg0 = Array.head args
-        in case arg0 of
-             Just a0 -> "println!(\"{}\", " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false a0 <> ".a);"
-             Nothing -> "// Unsupported UncurriedEffectApp without args\n"
-      NeutralExpr (Typed _ (NeutralExpr (Var (Qualified _ (Ident "logRecord"))))) -> 
-        let arg0 = Array.head args
-        in case arg0 of
-             Just a0 -> "println!(\"{}\", " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false a0 <> ".a);"
-             Nothing -> "// Unsupported UncurriedEffectApp without args\n"
-      NeutralExpr (Var (Qualified _ (Ident "logRecord"))) -> 
-        let arg0 = Array.head args
-        in case arg0 of
-             Just a0 -> "println!(\"{}\", " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false a0 <> ".a);"
-             Nothing -> "// Unsupported UncurriedEffectApp without args\n"
-      _ -> 
         let appTy = inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr (UncurriedEffectApp fn args))
             intSTArrCode = case directCallName currentMod fn, args of
               Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]

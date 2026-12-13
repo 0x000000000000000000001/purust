@@ -92,17 +92,17 @@ tryEmitFoldVirtualProd fc =
                       swElRepr = codegenExprTypeWithValueEnums valueEnums currentMod true swElTy
                       borrowSwEl = p0 /= "_" && swElRepr == "crate::UnknownType" && onlyRecPropSw p0 kBody
                       swReuse = if borrowSwEl then cleanedReuse { borrowedRefValVars = Set.insert p0 cleanedReuse.borrowedRefValVars } else cleanedReuse
-                      swSrcExpr = case unwrapType swElTy of
-                        Int -> "__sw_el"
-                        Number -> "__sw_el"
-                        Boolean -> "__sw_el"
-                        Char -> "__sw_el"
-                        Unit -> "__sw_el"
-                        _ -> "__sw_el.clone()"
+                      swUnwrapExpr = case unwrapType swElTy of
+                        Int -> "__sw_el.unwrap_int()"
+                        Number -> "__sw_el.unwrap_number()"
+                        Boolean -> "__sw_el.unwrap_bool()"
+                        Char -> "__sw_el.unwrap_char()"
+                        Unit -> "()"
+                        _ -> boxUnbox renames valueEnums globalClassFields currentMod swElTy Any "__sw_el.clone()"
                       bindP0 =
                         if p0 == "_" then ""
                         else if borrowSwEl then "let " <> p0 <> " = __sw_el; "
-                        else "let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod swElTy Any swSrcExpr <> "; "
+                        else "let mut " <> p0 <> " = " <> swUnwrapExpr <> "; "
                       kBodyCode =
                         let raw = emitExpr renames valueEnums currentMod allZeroArity swReuse Nothing aritiesMap globalClassFields kBound kAlive false kBody
                         in boxUnbox renames valueEnums globalClassFields currentMod keyTy (inferTypeExpr currentMod aritiesMap globalClassFields kBound kBody) raw

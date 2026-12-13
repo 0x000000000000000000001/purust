@@ -3,7 +3,7 @@
 //
 // Enforces:
 //   1. No symlinks cluttering tools/
-//   2. No ephemeral wave-numbered test filenames (wave*.mjs) under tests/
+//   2. No ephemeral wave-numbered test filenames (*wave*.mjs) under tests/
 //   3. Module doc-headers (-- |) on structured subsystem modules
 //   4. Module size ceilings (default <= 800 lines; reviewed exceptions pinned in
 //      tools/conventions-baseline.json (growing past a baseline fails CI, and
@@ -53,10 +53,10 @@ function main() {
     }
   }
 
-  // 2. Zero ephemeral wave* filenames under tests/
+  // 2. Zero ephemeral wave-numbered filenames under tests/
   for (const file of walk(join(ROOT, "tests"))) {
     const rel = toPosix(relative(ROOT, file));
-    if (/\/wave[^/]*\.mjs$/i.test(rel)) {
+    if (/(?:^|[/-])wave\d*[^/]*\.mjs$/i.test(rel)) {
       errors.push(`${rel}: rename ephemeral wave* test file to a descriptive feature name`);
     }
   }

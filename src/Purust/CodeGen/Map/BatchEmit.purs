@@ -16,7 +16,7 @@ import Data.String as String
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Newtype (unwrap)
-import Data.Tuple (Tuple(..))
+import Data.Tuple (Tuple)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.Map (Map)
@@ -304,22 +304,6 @@ emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
             { prep: "let __lm_k_" <> tag <> ": i64 = " <> kCode <> "; let __lm_v_" <> tag <> " = " <> vCode <> "; "
             , apply: lm.varName <> ".insert(__lm_k_" <> tag <> ", __lm_v_" <> tag <> "); "
             }
-        LinearIntFlagMap ->
-          let mbFlagExpr = case stripCodegenWrappers val of
-                NeutralExpr (CtorSaturated _ _ _ (Ident "Tuple") [ Tuple _ bExpr, _ ]) -> Just bExpr
-                NeutralExpr (App fn args) | directCallName currentMod fn == Just "Data_Tuple_Tuple", [ bExpr, _ ] <- NonEmptyArray.toArray args -> Just bExpr
-                NeutralExpr (UncurriedApp fn [ bExpr, _ ]) | directCallName currentMod fn == Just "Data_Tuple_Tuple" -> Just bExpr
-                _ -> Nothing
-          in case mbFlagExpr of
-            Just bExpr ->
-              let fRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive false bExpr
-                  fTy = inferTypeExpr currentMod aritiesMap globalClassFields bound bExpr
-                  fCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean fTy fRaw
-              in Just
-                { prep: "let __lm_k_" <> tag <> ": i64 = " <> kCode <> "; let __lm_f_" <> tag <> ": bool = " <> fCode <> "; "
-                , apply: lm.varName <> ".set_flag(__lm_k_" <> tag <> ", __lm_f_" <> tag <> "); "
-                }
-            Nothing -> Nothing
         LinearStringMap ->
           let vRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive false val
               vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val

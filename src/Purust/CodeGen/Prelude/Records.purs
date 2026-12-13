@@ -3,6 +3,7 @@ module Purust.CodeGen.Prelude.Records
   ( RecordNames
   , RecordSections
   , emitRecordSections
+  , emitRecordSectionsFiltered
   ) where
 
 import Prelude
@@ -12,6 +13,7 @@ import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts, fieldKindCoreBoxExpr, fieldKindRustType, fieldKindStoreExpr, isInlineCopyRecord, lookupRecordFieldKind, specializedShapesFromLayouts, valueEnumFieldsFromLayouts)
+import Purust.Threading (CoreUsageFilter)
 
 -- The caller resolves record labels once for the whole compilation. Keeping
 -- those spellings explicit avoids coupling runtime emission to the AST printer.
@@ -38,11 +40,23 @@ type RecordSections =
   }
 
 emitRecordSections :: RecordNames -> TypedRecordLayouts -> Array String -> RecordSections
-emitRecordSections recordNames typedLayouts shapes =
+emitRecordSections = emitRecordSectionsFiltered Nothing
+
+emitRecordSectionsFiltered :: Maybe CoreUsageFilter -> RecordNames -> TypedRecordLayouts -> Array String -> RecordSections
+emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
   let
 
     uniqueFields = Array.fromFoldable (Set.fromFoldable (Array.concatMap (\shape -> String.split (Pattern ",") shape) shapes))
     validUniqueFields = Array.filter (not <<< String.null) uniqueFields
+    getFields = case mbUsage of
+      Nothing -> validUniqueFields
+      Just u -> Array.filter (\f -> Set.member (recordNames.method f) u.getMethods) validUniqueFields
+    borrowFields = case mbUsage of
+      Nothing -> validUniqueFields
+      Just u -> Array.filter (\f -> Set.member (recordNames.method f) u.borrowMethods) validUniqueFields
+    setFields = case mbUsage of
+      Nothing -> validUniqueFields
+      Just u -> Array.filter (\f -> Set.member (recordNames.method f) u.setMethods) validUniqueFields
     -- Legacy constructor metadata is not user record data. Reserved labels
     -- live in closed shapes or DynamicRecord when an open record is extended.
     genericFields = Array.filter (\f -> not (Array.elem f ["tag", "vals", "call"])) validUniqueFields
@@ -57,7 +71,13 @@ emitRecordSections recordNames typedLayouts shapes =
       , fields: Array.filter (not <<< String.null) (String.split (Pattern ",") shape)
       }
     ) validShapes
-    allEntries = baseEntries <> specializedShapesFromLayouts typedLayouts
+    rawEntries = baseEntries <> specializedShapesFromLayouts typedLayouts
+    allEntries = case mbUsage of
+      Nothing -> rawEntries
+      Just u -> Array.filter (\entry -> Set.member entry.structName u.structs || Set.member entry.structName u.materializeMethods) rawEntries
+    matEntries = case mbUsage of
+      Nothing -> allEntries
+      Just u -> Array.filter (\entry -> Set.member entry.structName u.materializeMethods) allEntries
 
     fieldKindOfStruct structName f = lookupRecordFieldKind typedLayouts structName f
 
@@ -93,6 +113,15 @@ emitRecordSections recordNames typedLayouts shapes =
       FieldBoolean -> "if let Value::Bool(__sv) = " <> valVar <> " { RecordSlot::rec_make_mut(r)." <> field <> " = __sv;"
       FieldChar -> "if let Value::Char(__sv) = " <> valVar <> " { RecordSlot::rec_make_mut(r)." <> field <> " = __sv;"
       FieldValueEnum _ _ enumId -> "if let Some(__sv) = __purust_unbox_value_enum(" <> show enumId <> ", &" <> valVar <> ") { RecordSlot::rec_make_mut(r)." <> field <> " = __sv;"
+
+    copyFieldsOf structName names = Array.foldMap (\f -> case fieldKindOfStruct structName f of
+      Just fk -> "        fields.push(" <> show f <> ", " <> fieldKindCoreBoxExpr fk ("self." <> recordNames.field f) <> ");\n"
+      Nothing -> "        if let Some(value) = &self." <> recordNames.field f <> " { fields.push(" <> show f <> ", value.clone()); }\n"
+    ) names
+    mergeFieldsOf structName names = Array.foldMap (\f -> case fieldKindOfStruct structName f of
+      Just fk -> "        fields.insert_static(" <> show f <> ", " <> fieldKindCoreBoxExpr fk ("self." <> recordNames.field f) <> ");\n"
+      Nothing -> "        if let Some(value) = &self." <> recordNames.field f <> " { fields.insert_static(" <> show f <> ", value.clone()); }\n"
+    ) names
 
     inlineSlotSupport =
       "#[derive(Clone, Copy, Default)]\n" <>
@@ -133,11 +162,52 @@ emitRecordSections recordNames typedLayouts shapes =
           inlineRec = isInlineEntry entry
           deriveAttr = if allCopy then "#[derive(Clone, Copy, Default)]" else "#[derive(Clone, Default)]"
           sizeAssert = if inlineRec then "const _: () = assert!(std::mem::size_of::<" <> structName <> ">() <= 16);\n" else ""
+          slotTy = if inlineRec then "InlineRec<Self>" else "perceus_ptr::PerceusPtr<Self>"
+          getArms = Array.foldMap (\f ->
+            let rhs = case fieldKindOfStruct structName f of
+                  Just fk -> "Some(" <> fieldKindCoreBoxExpr fk ("self." <> recordNames.field f) <> ")"
+                  Nothing -> "self." <> recordNames.field f <> ".clone()"
+            in "            " <> show f <> " => " <> rhs <> ",\n"
+          ) structFields
+          borrowArms = Array.foldMap (\f ->
+            let rhs = case fieldKindOfStruct structName f of
+                  Just fk -> "Some(std::borrow::Cow::Owned(" <> fieldKindCoreBoxExpr fk ("self." <> recordNames.field f) <> "))"
+                  Nothing -> "self." <> recordNames.field f <> ".as_ref().map(std::borrow::Cow::Borrowed)"
+            in "            " <> show f <> " => " <> rhs <> ",\n"
+          ) structFields
+          setArms = Array.foldMap (\f -> case fieldKindOfStruct structName f of
+            Just fk ->
+              "            " <> show f <> " => { " <> coreSetCheck fk "value" (recordNames.field f) <> " return None; } },\n"
+            Nothing ->
+              "            " <> show f <> " => { RecordSlot::rec_make_mut(r)." <> recordNames.field f <> " = Some(value); return None; },\n"
+          ) structFields
           intoValueImpl =
             "impl " <> structName <> " {\n" <>
             "    #[inline(always)]\n" <>
             "    pub fn into_value(self) -> Value {\n" <>
             "        Value::" <> structName <> "(" <> (if inlineRec then "InlineRec::new(self)" else "perceus_ptr::PerceusPtr::new(self)") <> ")\n" <>
+            "    }\n" <>
+            "    #[inline(never)]\n" <>
+            "    fn __purust_get(&self, name: &str) -> Option<Value> {\n" <>
+            "        match name {\n" <> getArms <> "            _ => None,\n        }\n    }\n" <>
+            "    #[inline(never)]\n" <>
+            "    fn __purust_borrow(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
+            "        match name {\n" <> borrowArms <> "            _ => None,\n        }\n    }\n" <>
+            "    #[inline(never)]\n" <>
+            "    fn __purust_fields(&self) -> RecordFields {\n" <>
+            "        let mut fields = RecordFields::with_capacity(" <> show (Array.length structFields) <> ");\n" <>
+            copyFieldsOf structName structFields <>
+            "        fields\n    }\n" <>
+            "    #[inline(never)]\n" <>
+            "    fn __purust_merge_into(&self, fields: &mut RecordFields) {\n" <>
+            mergeFieldsOf structName structFields <>
+            "    }\n" <>
+            "    #[inline(never)]\n" <>
+            "    fn __purust_set_or_widen(r: &mut " <> slotTy <> ", name: &str, value: Value) -> Option<Value> {\n" <>
+            "        match name {\n" <> setArms <> "            _ => {},\n        }\n" <>
+            "        let mut fields = r.__purust_fields();\n" <>
+            "        fields.insert(name.to_owned(), value);\n" <>
+            "        Some(Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields)))\n" <>
             "    }\n}\n\n"
       in deriveAttr <> "\npub struct " <> structName <> " {\n" <>
          Array.foldMap (\f ->
@@ -191,20 +261,14 @@ emitRecordSections recordNames typedLayouts shapes =
            "    #[cold]\n    #[inline(never)]\n    fn get_" <> sf <> "_slow(&self) -> UnknownType {\n" <> slowBody <> "    }\n"
          else
            "    pub fn get_" <> sf <> "(&self) -> UnknownType {\n" <> slowBody <> "    }\n"
-    ) validUniqueFields
+    ) getFields
 
     dynamicGetMethod =
       "    pub fn __purust_get_field(&self, name: &str) -> Option<Value> {\n" <>
       "        match self.resolve() {\n" <>
       Array.foldMap (\entry ->
-        "            Value::" <> entry.structName <> "(r) => match name {\n" <>
-        Array.foldMap (\f ->
-          let rhs = case fieldKindOfStruct entry.structName f of
-                Just fk -> "Some(" <> fieldKindCoreBoxExpr fk ("r." <> recordNames.field f) <> ")"
-                Nothing -> "r." <> recordNames.field f <> ".clone()"
-          in "                " <> show f <> " => " <> rhs <> ",\n"
-        ) entry.fields <>
-        "                _ => None,\n            },\n") allEntries <>
+        "            Value::" <> entry.structName <> "(r) => r.__purust_get(name),\n"
+      ) allEntries <>
       "            Value::Record_a(r) => r.get_field(name).cloned(),\n" <>
        "            Value::DynamicRecord(r) => r.get(name).cloned(),\n" <>
        "            Value::NativeRecord(r) => r.get(name).map(|value| value.into_owned()),\n" <>
@@ -215,31 +279,16 @@ emitRecordSections recordNames typedLayouts shapes =
     -- Foreign insertion can extend a closed shape or use a runtime-only key.
     -- Keep existing native shapes for replacements; only widen when necessary.
     -- All updates use COW and retain the other values without evaluating them.
-    setKnownFields structName names = "match name {\n" <>
-      Array.foldMap (\f -> case fieldKindOfStruct structName f of
-        Just fk ->
-          "                " <> show f <> " => { " <> coreSetCheck fk "value" (recordNames.field f) <> " return self; } },\n"
-        Nothing ->
-          "                " <> show f <> " => { RecordSlot::rec_make_mut(r)." <>
-          recordNames.field f <> " = Some(value); return self; },\n"
-      ) names <>
-      "                _ => {},\n            }"
     setSparseFields names = "match name {\n" <>
       Array.foldMap (\f -> "                " <> show f <> " => { perceus_ptr::PerceusPtr::make_mut(r).set_field(" <>
         show f <> ", value); return self; },\n") names <>
-      "                _ => {},\n            }"
+      "                _ => { let mut fields = RecordFields::new(); for (key, value) in &r.fields { fields.insert(key.clone(), value.clone()); } fields.insert(name.to_owned(), value); return Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields)); },\n            }"
     dynamicBorrowMethod =
-      "    #[inline]\n    pub fn __purust_borrow_field(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
+      "    pub fn __purust_borrow_field(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
       "        match self.resolve() {\n" <>
       Array.foldMap (\entry ->
-        "            Value::" <> entry.structName <> "(r) => match name {\n" <>
-        Array.foldMap (\f ->
-          let rhs = case fieldKindOfStruct entry.structName f of
-                Just fk -> "Some(std::borrow::Cow::Owned(" <> fieldKindCoreBoxExpr fk ("r." <> recordNames.field f) <> "))"
-                Nothing -> "r." <> recordNames.field f <> ".as_ref().map(std::borrow::Cow::Borrowed)"
-          in "                " <> show f <> " => " <> rhs <> ",\n"
-        ) entry.fields <>
-        "                _ => None,\n            },\n") allEntries <>
+        "            Value::" <> entry.structName <> "(r) => r.__purust_borrow(name),\n"
+      ) allEntries <>
       "            Value::Record_a(r) => r.get_field(name).map(std::borrow::Cow::Borrowed),\n" <>
       "            Value::DynamicRecord(r) => r.get(name).map(std::borrow::Cow::Borrowed),\n" <>
       "            Value::NativeRecord(r) => r.get(name),\n" <>
@@ -247,40 +296,25 @@ emitRecordSections recordNames typedLayouts shapes =
       "            _ => panic!(\"Expected record\"),\n" <>
       "        }\n    }\n"
 
-    copyFields structName names = Array.foldMap (\f -> case fieldKindOfStruct structName f of
-      Just fk -> "                fields.push(" <> show f <> ", " <> fieldKindCoreBoxExpr fk ("r." <> recordNames.field f) <> ");\n"
-      Nothing -> "                if let Some(value) = &r." <> recordNames.field f <> " { fields.push(" <> show f <> ", value.clone()); }\n"
-    ) names
-    mergeFields structName names = Array.foldMap (\f -> case fieldKindOfStruct structName f of
-      Just fk -> "                fields.insert_static(" <> show f <> ", " <> fieldKindCoreBoxExpr fk ("r." <> recordNames.field f) <> ");\n"
-      Nothing -> "                if let Some(value) = &r." <> recordNames.field f <> " { fields.insert_static(" <> show f <> ", value.clone()); }\n"
-    ) names
     dynamicSetMethod =
       "    pub fn __purust_set_field(mut self, name: &str, value: Value) -> Value {\n" <>
       "        if matches!(self, Value::Thunk(_)) { self = self.resolve().clone(); }\n" <>
       "        match &mut self {\n" <>
-      Array.foldMap (\entry -> "            Value::" <> entry.structName <>
-        "(r) => " <> setKnownFields entry.structName entry.fields <> ",\n") allEntries <>
+      Array.foldMap (\entry ->
+        "            Value::" <> entry.structName <> "(r) => if let Some(w) = " <> entry.structName <> "::__purust_set_or_widen(r, name, value) { return w; } else { return self; },\n"
+      ) allEntries <>
       "            Value::Record_a(r) => " <> setSparseFields genericFields <> ",\n" <>
        "            Value::DynamicRecord(r) => { perceus_ptr::PerceusPtr::make_mut(r).insert(name.to_owned(), value); return self; },\n" <>
        "            Value::NativeRecord(r) => { let mut fields = r.fields(); fields.insert(name.to_owned(), value); return Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields)); },\n" <>
        "            Value::NativeElement(r, index) => { let mut fields = r.record(*index).expect(\"Expected record\").fields(); fields.insert(name.to_owned(), value); return Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields)); },\n" <>
-      "            _ => panic!(\"Expected record\"),\n        }\n" <>
-      "        let mut fields = RecordFields::new();\n" <>
-      "        match &self {\n" <>
-      Array.foldMap (\entry -> "            Value::" <> entry.structName <>
-        "(r) => {\n" <> copyFields entry.structName entry.fields <> "            },\n") allEntries <>
-      "            Value::Record_a(r) => { for (key, value) in &r.fields { fields.insert(key.clone(), value.clone()); } },\n" <>
-      "            _ => unreachable!(),\n        }\n" <>
-      "        fields.insert(name.to_owned(), value);\n" <>
-      "        Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields))\n    }\n"
+      "            _ => panic!(\"Expected record\"),\n        }\n    }\n"
 
     recordEntriesMethod =
       "    pub fn __purust_record_fields(&self) -> Option<RecordFields> {\n" <>
       "        match self.resolve() {\n" <>
       Array.foldMap (\entry ->
-        "            Value::" <> entry.structName <>
-        "(r) => {\n                let mut fields = RecordFields::with_capacity(" <> show (Array.length entry.fields) <> ");\n" <> copyFields entry.structName entry.fields <> "                Some(fields)\n            },\n") allEntries <>
+        "            Value::" <> entry.structName <> "(r) => Some(r.__purust_fields()),\n"
+      ) allEntries <>
       "            Value::Record_a(r) => { let mut fields = RecordFields::with_capacity(r.fields.len()); for (key, value) in &r.fields { fields.insert(key.clone(), value.clone()); } Some(fields) },\n" <>
        "            Value::DynamicRecord(r) => Some((**r).clone()),\n" <>
        "            Value::NativeRecord(r) => Some(r.fields()),\n" <>
@@ -289,8 +323,8 @@ emitRecordSections recordNames typedLayouts shapes =
       "    pub fn __purust_merge_into(&self, fields: &mut RecordFields) -> bool {\n" <>
       "        match self.resolve() {\n" <>
       Array.foldMap (\entry ->
-        "            Value::" <> entry.structName <>
-        "(r) => {\n" <> mergeFields entry.structName entry.fields <> "                true\n            },\n") allEntries <>
+        "            Value::" <> entry.structName <> "(r) => { r.__purust_merge_into(fields); true },\n"
+      ) allEntries <>
       "            Value::Record_a(r) => { for (key, value) in &r.fields { fields.insert(key.clone(), value.clone()); } true },\n" <>
       "            Value::DynamicRecord(r) => { fields.extend_from(r); true },\n" <>
       "            Value::NativeRecord(r) => { for &key in r.keys() { fields.insert_static(key, r.get(key).expect(\"native record key\").into_owned()); } true },\n" <>
@@ -328,7 +362,7 @@ emitRecordSections recordNames typedLayouts shapes =
          else
            "    pub fn __purust_borrow_" <> sf <> "(&self) -> std::borrow::Cow<'_, UnknownType> {\n" <> slowBody <> "    }\n" <>
            "    #[cold]\n    #[inline(never)]\n    pub fn __purust_borrow_" <> sf <> "_slow(&self) -> std::borrow::Cow<'_, UnknownType> {\n        self.__purust_borrow_" <> sf <> "()\n    }\n"
-    ) validUniqueFields
+    ) borrowFields
 
     materializeMethods = Array.foldMap (\entry ->
       let structName = entry.structName
@@ -349,7 +383,7 @@ emitRecordSections recordNames typedLayouts shapes =
          "        let resolved = self.resolve();\n" <>
          "        if let Value::" <> structName <> "(r) = resolved { return Box::new((**r).clone()); }\n" <>
          "        Box::new(" <> structName <> " {\n" <> fieldInits <> "            ..Default::default()\n        })\n    }\n"
-    ) allEntries
+    ) matEntries
 
     setMethods = Array.foldMap (\f ->
       let sf = recordNames.method f
@@ -387,7 +421,7 @@ emitRecordSections recordNames typedLayouts shapes =
            "    #[cold]\n    #[inline(never)]\n    fn set_" <> sf <> "_slow(&mut self, val: UnknownType) {\n" <> slowBody <> "    }\n"
          else
            "    pub fn set_" <> sf <> "(&mut self, val: UnknownType) {\n" <> slowBody <> "    }\n"
-    ) validUniqueFields
+    ) setFields
 
   in
     { recordStructs

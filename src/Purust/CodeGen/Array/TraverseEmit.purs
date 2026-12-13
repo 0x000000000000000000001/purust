@@ -299,7 +299,14 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
           let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound fExpr)
               idxParam = if withIndex then fromMaybe "_" (Array.index params 0) else "_"
               elParam = fromMaybe "_" (Array.index params (if withIndex then 1 else 0))
-              elTy = fromMaybe Any (Array.index argTys (if withIndex then 1 else 0))
+              elTy0 = fromMaybe Any (Array.index argTys (if withIndex then 1 else 0))
+              elTy = case unwrapType elTy0 of
+                Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
+                  Array elemT -> case unwrapType elemT of
+                    Record (Row _ Nothing) -> elemT
+                    _ -> elTy0
+                  _ -> elTy0
+                _ -> elTy0
               loopBound0 = if withIndex && idxParam /= "_" then Map.insert idxParam Int bound else bound
               loopBound = if elParam /= "_" then Map.insert elParam elTy loopBound0 else loopBound0
               outerFree = Set.delete elParam (Set.delete idxParam (freeVariables body))

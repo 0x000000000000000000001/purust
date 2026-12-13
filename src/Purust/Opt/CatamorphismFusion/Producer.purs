@@ -53,8 +53,10 @@ buildFusionPlan sanitize mod reserved0 allBindings consumer =
   let
     shape = consumer.shape
     modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap mod.name)
+    stripForAll (ForAll _ inner) = stripForAll inner
+    stripForAll ty = ty
     localArities = Map.fromFoldable $ Array.mapMaybe
-      (\(Tuple name e) -> map (\ty -> Tuple name (Array.length (arrow ty).args)) (annotation e))
+      (\(Tuple name e) -> map (\ty -> Tuple name (Array.length (arrow (stripForAll ty)).args)) (annotation e))
       allBindings
     rawCandidates0 = Array.mapMaybe
       (\(Tuple name expr0) -> do

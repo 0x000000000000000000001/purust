@@ -22,7 +22,7 @@ import Purust.CodeGen.BindingCompanions (emitEffCompanion, emitRoStrMapCompanion
 import Purust.CodeGen.Bindings.Companions (BorrowCompanionSpec, buildBorrowCompanion, buildEqCompanion, buildHoCompanion, emitUncurriedBinding)
 import Purust.CodeGen.Bindings.FnBody (emitFunctionBody)
 import Purust.CodeGen.Expr.AbsEmit (genAbs, tryEmitAdaptedAbs)
-import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, inferTypeExpr, printAST)
+import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, inferTypeExpr)
 import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift)
 import Purust.CodeGen.List.SpineFusion (emitSpineCompanions)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, sanitizeIdent, stripCodegenWrappers, unwrapType)
@@ -394,7 +394,7 @@ renderBindingRust isGroupRec isSelfRecursive reuseContext globalClassFields rawI
     isPureTcoSmall = isSelfRecursive && exprSizeWithin 50 expr
       && not (String.contains (Pattern (identName <> "(")) bodyCodeFinal)
       && not (String.contains (Pattern (identName <> "__aborrow(")) bodyCodeFinal)
-    shouldInline = isFunc && rawIdentName /= "main"
+    shouldInline = not reuseContext.devMode && isFunc && rawIdentName /= "main"
       && (Set.member identName reuseContext.functionIterators
           || isPureTcoSmall
           || (case Map.lookup identName reuseContext.unboxedRetFns of
@@ -422,7 +422,6 @@ renderBindingRust isGroupRec isSelfRecursive reuseContext globalClassFields rawI
       in
         hoCompanion <>
         (if (bc.suffix == "__sborrow" || bc.suffix == "__sborrow_ascii") && not (Set.member identName reuseContext.privateWorkers) then inlineAttr <> "pub fn " else (if bc.suffix == "__unboxed" || bc.suffix == "__aborrow" || bc.suffix == "__sborrow_ascii" then inlineAttr else "") <> "fn ") <> identName <> bc.suffix <> bc.lifetime <> "(" <> bc.borrowedParams <> ")" <> (if wRet == "" then "" else " -> " <> wRet) <> " {\n" <>
-        "    // AST: " <> printAST expr <> "\n" <>
         bodyCodeFinal <> "\n" <>
         "}\n\n" <>
         sMiddle <>
@@ -435,7 +434,6 @@ renderBindingRust isGroupRec isSelfRecursive reuseContext globalClassFields rawI
       hoCompanion <>
       inlineAttr <>
       (if isFunc && Set.member identName reuseContext.privateWorkers then "fn " else "pub fn ") <> identName <> "(" <> paramsCode <> ")" <> (if retCode == "" then "" else " -> " <> retCode) <> " {\n" <>
-      "    // AST: " <> printAST expr <> "\n" <>
       bodyCodeFinal <> "\n" <>
       "}\n\n" <>
       -- Keep the executable entry alias while qualifying imported main values.

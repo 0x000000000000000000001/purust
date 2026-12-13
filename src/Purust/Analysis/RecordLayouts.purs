@@ -11,6 +11,9 @@
 module Purust.Analysis.RecordLayouts
   ( RecordFieldKind(..)
   , TypedRecordLayouts
+  , TypeVisitSet
+  , newTypeVisitSet
+  , markVisitedType
   , computeTypedRecordLayouts
   , lookupRecordFieldKind
   , fieldKindExprType
@@ -396,6 +399,7 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
         in Array.foldl (\s a -> walkType argForeign a s) st args
       TypeApp c args -> walkType inForeign c (Array.foldl (\s a -> walkType inForeign a s) st args)
       ForAll _ body -> walkType inForeign body st
+      TypeLam _ body -> walkType inForeign body st
       ConstrainedType cs body ->
         walkType inForeign body (Array.foldl (\s (Tuple _ as) -> Array.foldl (\s2 a -> walkType inForeign a s2) s as) st cs)
       _ -> st

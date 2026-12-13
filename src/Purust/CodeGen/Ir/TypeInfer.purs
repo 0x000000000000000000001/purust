@@ -133,6 +133,10 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
       _ -> innerTy
   Accessor base (GetProp k) -> 
     let baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
+        isUnknownReprRefinement t = case unwrapType t of
+          Record (Row _ Nothing) -> true
+          Array el | Record (Row _ Nothing) <- unwrapType el -> true
+          _ -> false
         findFieldTy (ADT _ fqn _) =
           let modStr = String.joinWith "_" (Array.dropEnd 1 fqn)
               nameStr = fromMaybe "" (Array.last fqn)
@@ -141,6 +145,10 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
                  Just (Tuple _ t) -> t
                  Nothing -> Any
                Nothing -> Any
+        findFieldTy (Record (Row fields Nothing)) =
+          case Array.find (\(Tuple fn _) -> fn == k) fields of
+            Just (Tuple _ t) | isUnknownReprRefinement t -> t
+            _ -> Any
         findFieldTy _ = Any
     in findFieldTy (unwrapType baseTy)
   Accessor base (GetCtorField (Qualified mbMod _) _ _ (Ident ctorName) _ fieldIdx) ->
@@ -231,6 +239,8 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
         let innerTy = inferTypeExpr currentMod aritiesMap globalClassFields bound (stripTyped inner)
         in case unwrapType ty, unwrapType innerTy of
           Any, _ -> innerTy
+          TypeVar _, _ -> innerTy
+          Record (Row _ (Just _)), Record (Row _ Nothing) -> innerTy
           _, Any -> ty
           Func _ _, Func _ _ -> case stripTyped inner of
             NeutralExpr (Abs _ _) -> ty
@@ -275,10 +285,14 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
       Just ty -> ty
       Nothing -> Any
   Let (Just (Ident i)) _ val body -> inferTypeExpr currentMod aritiesMap globalClassFields (Map.insert (sanitizeIdent i) (inferTypeExpr currentMod aritiesMap globalClassFields bound val) bound) body
-  Let Nothing _ _ inner -> inferTypeExpr currentMod aritiesMap globalClassFields bound inner
+  Let Nothing lvl val body -> inferTypeExpr currentMod aritiesMap globalClassFields (Map.insert ("lvl_" <> show (unwrap lvl)) (inferTypeExpr currentMod aritiesMap globalClassFields bound val) bound) body
+  Update base _ -> inferTypeExpr currentMod aritiesMap globalClassFields bound base
 
   PrimOp (Op2 OpArrayIndex xs _) ->
-    if unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound xs) == Array Int then Int else Any
+    case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound xs) of
+      Array Int -> Int
+      Array Number -> Number
+      _ -> Any
   Accessor base (GetIndex _) ->
     if unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound base) == Array Int then Int else Any
   PrimOp (Op1 op _) -> case op of

@@ -129,8 +129,41 @@ discoverSpagoProject opts = do
           let
             depGlobs = map _.glob depEntries
             depDirs = map _.root depEntries
+            buildInfoPath = cleanRelPath wsDir ".spago/BuildInfo.purs"
+          hasBuildInfo <- Host.fileExists buildInfoPath
+          buildInfoFiles <-
+            if hasBuildInfo then pure [ buildInfoPath ]
+            else do
+              let pkgNames = Object.keys lock.workspacePackages
+              _ <- Host.mkdirAll (cleanRelPath wsDir ".spago")
+              wRes <- Host.writeTextFile buildInfoPath (mkBuildInfoSource pkgNames)
+              pure (if wRes.ok then [ buildInfoPath ] else [])
           files <- Host.expandGlobs (wsGlobs <> depGlobs)
-          pure (Right { files, packageDirs: wsRoots <> depDirs, censorWarnings })
+          pure (Right { files: files <> buildInfoFiles, packageDirs: wsRoots <> depDirs, censorWarnings })
+
+mkBuildInfoSource :: Array String -> String
+mkBuildInfoSource pkgNames =
+  let
+    sorted = Array.sort pkgNames
+    fieldsTy = String.joinWith ", " (map (\n -> show n <> " :: String") sorted)
+    fieldsVal = String.joinWith "\n  , " (map (\n -> show n <> ": \"0.0.0\"") sorted)
+    recordTy = if Array.null sorted then "{}" else "{ " <> fieldsTy <> " }"
+    recordVal = if Array.null sorted then "{}" else "{ " <> fieldsVal <> "\n  }"
+  in
+    String.joinWith "\n"
+      [ "module Spago.Generated.BuildInfo where"
+      , ""
+      , "packages :: " <> recordTy
+      , "packages ="
+      , "  " <> recordVal
+      , ""
+      , "pursVersion :: String"
+      , "pursVersion = \"0.15.17\""
+      , ""
+      , "spagoVersion :: String"
+      , "spagoVersion = \"1.0.3\""
+      , ""
+      ]
 
 resolveDepEntry
   :: String

@@ -10,8 +10,9 @@ module Purust.CodeGen.Expr.LocalLitEmit
 import Prelude
 import Control.Alternative (guard)
 import Data.Array as Array
+import Data.List as List
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
@@ -20,6 +21,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level)
+import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, matchesTargetRecordStruct, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, copyScalarType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, boxedTyForUnboxed, inferTypeExpr, shadowReuseVars, unboxRet, viewSliceOf)
@@ -295,21 +297,44 @@ emitLitArray { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCon
       if Array.null arr then "purust_core::empty_array()"
       else
         let
+          n = Array.length arr
           allInt = Array.all (\a -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound a) == Int) arr
           allNum = not allInt && Array.all (\a -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound a) == Number) arr
-          emitElems targetTy = Array.mapWithIndex (\i a ->
-            let subsequent = Array.drop (i + 1) arr
-                aliveForA = Set.union alive (Array.foldl Set.union Set.empty (map freeVariables subsequent))
-                aCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForA false a
+          elemFvs = map freeVariables arr
+          isClosed = Array.all Set.isEmpty elemFvs
+          canChunk = n > 64 && isClosed && isNothing reuseContext.activeArena && isNothing reuseContext.activeScopedEnv
+          elemReuse = if canChunk then boxCtx else reuseContext
+          suffixAlive =
+            if isClosed then Array.replicate n alive
+            else Array.fromFoldable (Array.foldr (\fv acc -> { cur: Set.union fv acc.cur, out: List.Cons acc.cur acc.out }) { cur: alive, out: List.Nil } elemFvs).out
+          emitElems targetTy = Array.zipWith (\a aliveForA ->
+            let aCode = emitExpr renames valueEnums currentMod allZeroArity elemReuse Nothing aritiesMap globalClassFields bound aliveForA false a
                 aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound a
             in boxUnbox renames valueEnums globalClassFields currentMod targetTy aTy aCode
-          ) arr
+          ) arr suffixAlive
+          emitChunkedVec elemTyStr elems =
+            let chunkSize = 64
+                numChunks = (n + chunkSize - 1) / chunkSize
+                chunks = Array.mapWithIndex (\ci _ ->
+                  let slice = Array.slice (ci * chunkSize) ((ci + 1) * chunkSize) elems
+                      pushes = String.joinWith "\n" (map (\e -> "        __v.push(" <> e <> ");") slice)
+                  in "    #[inline(never)] fn __purust_arr_c" <> show ci <> "(__v: &mut Vec<" <> elemTyStr <> ">) {\n" <> pushes <> "\n    }\n    __purust_arr_c" <> show ci <> "(&mut __v);"
+                ) (Array.replicate numChunks unit)
+            in "{\n    let mut __v: Vec<" <> elemTyStr <> "> = Vec::with_capacity(" <> show n <> ");\n" <> String.joinWith "\n" chunks <> "\n    __v\n}"
+          emitDirectPushVec elemTyStr elems =
+            "{\n    let mut __v: Vec<" <> elemTyStr <> "> = Vec::with_capacity(" <> show n <> ");\n" <>
+            String.joinWith "\n" (map (\e -> "    __v.push(" <> e <> ");") elems) <>
+            "\n    __v\n}"
+          emitVec elemTyStr elems =
+            if canChunk then emitChunkedVec elemTyStr elems
+            else if n > 64 then emitDirectPushVec elemTyStr elems
+            else "vec![" <> String.joinWith ", " elems <> "]"
         in if allInt then
-          "crate::mk_int32_array(vec![" <> String.joinWith ", " (map (\c -> "(" <> c <> ") as i32") (emitElems Int)) <> "])"
+          "crate::mk_int32_array(" <> emitVec "i32" (map (\c -> "(" <> c <> ") as i32") (emitElems Int)) <> ")"
         else if allNum then
-          "crate::mk_number_array(vec![" <> String.joinWith ", " (emitElems Number) <> "])"
+          "crate::mk_number_array(" <> emitVec "f64" (emitElems Number) <> ")"
         else
-          "crate::mk_array(vec![" <> String.joinWith ", " (emitElems Any) <> "])"
+          "crate::mk_array(" <> emitVec "crate::UnknownType" (emitElems Any) <> ")"
 
 emitLitRecord :: ExprCtx -> Array (Prop NeutralExpr) -> String
 emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive } props =
@@ -345,9 +370,11 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
     _ ->
       let
         arrProps = props
+        shapeKey = String.joinWith "," (Array.nub (Array.sortBy compare (map (\(Prop k _) -> k) arrProps)))
+        useDynamicRec = reuseContext.devMode && not (Array.null arrProps) && not (Set.member shapeKey reuseContext.knownRecordShapes)
         baseStructName = recordStructName renames (map (\(Prop k _) -> k) arrProps)
         propTys = map (\(Prop k v) -> Tuple k (unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound v))) arrProps
-        structName = resolveSpecializedRecordStruct reuseContext.typedRecordLayouts baseStructName propTys
+        structName = if useDynamicRec then "Record_a" else resolveSpecializedRecordStruct reuseContext.typedRecordLayouts baseStructName propTys
         propVars = Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) Set.empty arrProps
         allBoundInProps = Array.foldl (\acc (Prop _ v) -> Set.union acc (boundNames v)) Set.empty arrProps
         collectPropBases e@(NeutralExpr syn') = case syn' of
@@ -356,7 +383,7 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
             Nothing -> collectPropBases b
           _ -> Array.concatMap collectPropBases (exprChildren e)
         deadRecCellCands = Array.fromFoldable (Map.lookup ("Record:" <> structName) reuseContext.deadCellCandidates)
-        candidateBases = Array.nub (deadRecCellCands <> Array.concatMap (\(Prop _ v) -> collectPropBases v) arrProps)
+        candidateBases = if reuseContext.devMode then [] else Array.nub (deadRecCellCands <> Array.concatMap (\(Prop _ v) -> collectPropBases v) arrProps)
         isScalarFieldTy t = case unwrapType t of
           Int -> true
           Number -> true
@@ -500,10 +527,44 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
           else
             "{\n" <> baseCode <> detachCode <> String.joinWith "" valStmts <> finishCode <> "}"
         Nothing ->
-          let fields = String.joinWith ", " (Array.mapWithIndex (propCodeWith boxCtx bound arrProps false) arrProps)
-          in if structName == "Record_a" then
+          let isPureConstField e@(NeutralExpr syn') = case syn' of
+                Typed _ inner -> isPureConstField inner
+                Syn.TypeApp inner _ -> isPureConstField inner
+                Lit (LitInt _) -> true
+                Lit (LitNumber _) -> true
+                Lit (LitString _) -> true
+                Lit (LitChar _) -> true
+                Lit (LitBoolean _) -> true
+                Lit (LitArray xs) -> Array.all isPureConstField xs
+                Lit (LitRecord ps) -> Array.all (\(Prop _ pv) -> isPureConstField pv) ps
+                CtorSaturated _ _ _ _ fs -> Array.all (\(Tuple _ fv) -> isPureConstField fv) fs
+                CtorDef _ _ _ _ -> true
+                Abs _ _ -> Set.isEmpty (freeVariables e)
+                UncurriedAbs _ _ -> Set.isEmpty (freeVariables e)
+                Var (Qualified mbMod (Ident nm)) ->
+                  let modPrefix = case mbMod of
+                        Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn <> "_"
+                        Nothing -> String.replaceAll (Pattern ".") (Replacement "_") currentMod <> "_"
+                      key = modPrefix <> sanitizeIdent nm
+                  in case Map.lookup key aritiesMap of
+                    Just ty -> not (Array.null (extractAllArgTypes ty))
+                    Nothing -> false
+                _ -> false
+              canHoistConst = structName /= "Record_a"
+                && not (Array.null arrProps)
+                && Set.isEmpty propVars
+                && Array.all (\(Prop _ pv) -> isPureConstField pv) arrProps
+              fields = String.joinWith ", " (Array.mapWithIndex (propCodeWith boxCtx bound arrProps false) arrProps)
+              recVal = "purust_core::" <> structName <> "::into_value(" <> structName <> " { " <> fields <> (if Array.length props > 0 then ", " else "") <> "..Default::default() })"
+          in if useDynamicRec then
+            "purust_core::Value::record_raw([" <>
+            String.joinWith ", " (Array.mapWithIndex (propCodeWith boxCtx bound arrProps true) arrProps) <>
+            "])"
+          else if structName == "Record_a" then
             "purust_core::Value::Record_a(perceus_ptr::PerceusPtr::new(crate::Record_a::from_fields(vec![" <>
             String.joinWith ", " (Array.mapWithIndex (propCodeWith boxCtx bound arrProps true) arrProps) <>
             "])))"
+          else if canHoistConst && not reuseContext.devMode then
+            "{ std::thread_local! { static __PURUST_CONST_REC: std::cell::OnceCell<purust_core::Value> = const { std::cell::OnceCell::new() }; } __PURUST_CONST_REC.with(|__slot| __slot.get_or_init(|| { " <> recVal <> " }).clone()) }"
           else
-            "purust_core::" <> structName <> "::into_value(" <> structName <> " { " <> fields <> (if Array.length props > 0 then ", " else "") <> "..Default::default() })"
+            recVal

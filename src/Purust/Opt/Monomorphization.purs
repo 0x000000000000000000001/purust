@@ -19,6 +19,7 @@ import Prelude
 import Data.Array as Array
 import Data.Foldable (foldMap, foldl)
 import Data.List (List)
+import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -28,10 +29,11 @@ import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), Expr(..), ExprType(..), Guard(..), Ident(..), Import(..), Module(..), ModuleName(..), Prop(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), Comment(..), Expr(..), ExprType(..), Guard(..), Ident(..), Import(..), Module(..), ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.CoreFn.Usage (invalidateSourceUsageModule)
 import PureScript.Backend.Optimizer.FfiSupport (hashString)
 import PureScript.Backend.Optimizer.Monomorphize (Instantiation, collectInstantiations, getExprAnn, isStatic, monomorphize, transitiveCollect)
+import Purust.Frontend.MuHost as MuHost
 import Purust.Opt.AdtMonomorph (eligiblePolyAdtKeys)
 import Purust.Dependencies as Dependencies
 
@@ -126,19 +128,28 @@ monomorphizeLocalConstrained globalTypes inputModules =
         && shouldMonomorphize globalTypes foreignGlobals name
         && (isConstrainedName name || isPolyAdtName name)
     eligibleAstMap = Map.filter (not <<< isCtorBinding) (Map.filterKeys isEligible (buildGlobalAstMap inputModules))
-    polyAstMap = Map.filterKeys isPolyAdtName eligibleAstMap
   in
     if Map.isEmpty eligibleAstMap then inputModules
     else
       let
-        modules = map invalidateSourceUsageModule inputModules
-        rawInstantiations = foldl (collectInstantiations eligibleAstMap) Map.empty modules
-        polyTrans = transitiveCollect polyAstMap (Map.filterKeys isPolyAdtName rawInstantiations)
-        transInstantiations = Map.unionWith Map.union (Map.filterKeys isConstrainedName rawInstantiations) polyTrans
-        knownModules = foldl (\acc (Module m) -> Set.insert (unwrap m.name) acc) Set.empty modules
-        directImports = foldl (\acc (Module m) ->
+        modulesArr = List.toUnfoldable inputModules :: Array (Module Ann)
+        mergeInstMap = Map.unionWith (Map.unionWith (\a b -> a { callers = Set.union a.callers b.callers }))
+        perModInsts = MuHost.parMap (\mod -> collectInstantiations eligibleAstMap Map.empty mod) modulesArr
+        rawInstantiations = Array.foldl mergeInstMap Map.empty perModInsts
+        -- Filter out instantiations that already have cross-module callers before transitive expansion.
+        rawSameMod = Map.mapMaybeWithKey (\qualifiedName typeMap ->
+          let defMod = definingModule qualifiedName
+              kept = Map.filter (\info ->
+                not (Set.isEmpty info.callers)
+                  && Array.all (_ == defMod) (Set.toUnfoldable info.callers :: Array String)
+              ) typeMap
+          in if Map.isEmpty kept then Nothing else Just kept
+        ) rawInstantiations
+        transInstantiations = transitiveCollect eligibleAstMap rawSameMod
+        knownModules = Array.foldl (\acc (Module m) -> Set.insert (unwrap m.name) acc) Set.empty modulesArr
+        directImports = Array.foldl (\acc (Module m) ->
           Map.insert (unwrap m.name) (Set.fromFoldable (map (\(Import _ mn) -> unwrap mn) m.imports)) acc
-        ) Map.empty modules
+        ) Map.empty modulesArr
         ancestorsMap = Dependencies.transitiveImports directImports
         keepSameModule qualifiedName typeMap =
           let defMod = definingModule qualifiedName
@@ -154,13 +165,112 @@ monomorphizeLocalConstrained globalTypes inputModules =
           in if Map.isEmpty kept then Nothing else Just kept
         instantiations = Map.mapMaybeWithKey keepSameModule (Map.filterKeys (\k -> Map.member k eligibleAstMap) transInstantiations)
         instantiatedMods = Set.fromFoldable (map definingModule (Array.fromFoldable (Map.keys instantiations)))
+        constrainedOrigs = Set.fromFoldable (Array.filter isConstrainedName (Array.fromFoldable (Map.keys instantiations)))
       in
         if Map.isEmpty instantiations then inputModules
-        else map (\mod@(Module m) ->
+        else List.fromFoldable $ MuHost.parMap (\mod@(Module m) ->
           if Set.member (unwrap m.name) instantiatedMods
-            then monomorphize eligibleAstMap instantiations (invalidateSourceUsageModule mod)
+            then case monomorphize eligibleAstMap instantiations (invalidateSourceUsageModule mod) of
+              Module m' ->
+                let extraComments = singleUseConstrainedInlineComments m.name m.exports m.decls constrainedOrigs m'.decls
+                in Module (m' { exports = m.exports, comments = m'.comments <> extraComments })
             else mod
-        ) inputModules
+        ) (List.toUnfoldable inputModules :: Array (Module Ann))
+
+singleUseConstrainedInlineComments
+  :: ModuleName
+  -> Array Ident
+  -> Array (Bind Ann)
+  -> Set String
+  -> Array (Bind Ann)
+  -> Array Comment
+singleUseConstrainedInlineComments modName origExports origDecls constrainedOrigs finalDecls =
+  let
+    modStr = unwrap modName
+    exportSet = Set.fromFoldable origExports
+    origNames = Set.fromFoldable (Array.concatMap bindIdents origDecls)
+    refCounts = countLocalCoreFnRefs modName finalDecls
+    isConstrainedSpec (Ident nm) = case String.indexOf (Pattern "__") nm of
+      Just idx -> Set.member (modStr <> "." <> String.take idx nm) constrainedOrigs
+      Nothing -> false
+  in Array.mapMaybe (\b -> case b of
+    NonRec (Binding _ ident@(Ident nm) rhs)
+      | not (Set.member ident origNames)
+      , not (Set.member ident exportSet)
+      , isConstrainedSpec ident
+      , Map.lookup ident refCounts == Just 1
+      , coreFnAbsArity rhs >= 1
+      , not (exprHasRecLet rhs)
+      , coreFnSize rhs <= 250 ->
+          Just (LineComment (" @inline " <> modStr <> "." <> nm <> " arity=1"))
+    _ -> Nothing
+  ) finalDecls
+  where
+  bindIdents = case _ of
+    NonRec (Binding _ id _) -> [ id ]
+    Rec bs -> map (\(Binding _ id _) -> id) bs
+
+  coreFnAbsArity = case _ of
+    ExprAbs _ _ body -> 1 + coreFnAbsArity body
+    ExprTypeApp _ inner _ -> coreFnAbsArity inner
+    _ -> 0
+
+  coreFnSize = case _ of
+    ExprVar _ _ -> 1
+    ExprLit _ lit -> 1 + foldl (\a e -> a + coreFnSize e) 0 lit
+    ExprApp _ f x -> 1 + coreFnSize f + coreFnSize x
+    ExprAbs _ _ b -> 1 + coreFnSize b
+    ExprTypeApp _ i _ -> coreFnSize i
+    ExprAccessor _ i _ -> 1 + coreFnSize i
+    ExprUpdate _ b ps -> 1 + coreFnSize b + foldl (\a (Prop _ v) -> a + coreFnSize v) 0 ps
+    ExprConstructor _ _ _ _ -> 1
+    ExprLet _ bs b -> 1 + foldl (\a bn -> a + case bn of
+      NonRec (Binding _ _ r) -> coreFnSize r
+      Rec rs -> foldl (\a2 (Binding _ _ r) -> a2 + coreFnSize r) 0 rs) 0 bs + coreFnSize b
+    ExprCase _ ss alts -> 1 + foldl (\a s -> a + coreFnSize s) 0 ss + foldl (\a (CaseAlternative _ g) -> a + case g of
+      Unconditional e -> coreFnSize e
+      Guarded gs -> foldl (\a2 (Guard c e) -> a2 + coreFnSize c + coreFnSize e) 0 gs) 0 alts
+
+countLocalCoreFnRefs :: ModuleName -> Array (Bind Ann) -> Map Ident Int
+countLocalCoreFnRefs modName = foldl countBind Map.empty
+  where
+  bump id = Map.alter (Just <<< fromMaybe 1 <<< map (_ + 1)) id
+  countBind acc = case _ of
+    NonRec (Binding _ _ e) -> countExpr Set.empty acc e
+    Rec bs -> foldl (\a (Binding _ _ e) -> countExpr Set.empty a e) acc bs
+  binderIds = case _ of
+    BinderVar _ id -> Set.singleton id
+    BinderNamed _ id b -> Set.insert id (binderIds b)
+    BinderConstructor _ _ _ bs -> foldl (\s b -> Set.union s (binderIds b)) Set.empty bs
+    BinderLit _ lit -> foldl (\s b -> Set.union s (binderIds b)) Set.empty lit
+    BinderNull _ -> Set.empty
+  countExpr sh acc = case _ of
+    ExprVar _ (Qualified (Just mn) id) | mn == modName -> bump id acc
+    ExprVar _ (Qualified Nothing id) | not (Set.member id sh) -> bump id acc
+    ExprVar _ _ -> acc
+    ExprLit _ lit -> foldl (countExpr sh) acc lit
+    ExprApp _ f x -> countExpr sh (countExpr sh acc f) x
+    ExprAbs _ id b -> countExpr (Set.insert id sh) acc b
+    ExprTypeApp _ i _ -> countExpr sh acc i
+    ExprAccessor _ i _ -> countExpr sh acc i
+    ExprUpdate _ b ps -> foldl (\a (Prop _ v) -> countExpr sh a v) (countExpr sh acc b) ps
+    ExprConstructor _ _ _ _ -> acc
+    ExprLet _ bs b ->
+      let sh' = foldl (\s bn -> case bn of
+            NonRec (Binding _ id _) -> Set.insert id s
+            Rec rs -> foldl (\s2 (Binding _ id _) -> Set.insert id s2) s rs) sh bs
+          acc1 = foldl (\a bn -> case bn of
+            NonRec (Binding _ _ r) -> countExpr sh' a r
+            Rec rs -> foldl (\a2 (Binding _ _ r) -> countExpr sh' a2 r) a rs) acc bs
+      in countExpr sh' acc1 b
+    ExprCase _ ss alts ->
+      let acc1 = foldl (countExpr sh) acc ss
+      in foldl (\a (CaseAlternative bs g) ->
+           let sh' = foldl (\s b -> Set.union s (binderIds b)) sh bs
+           in case g of
+             Unconditional e -> countExpr sh' a e
+             Guarded gs -> foldl (\a2 (Guard c e) -> countExpr sh' (countExpr sh' a2 c) e) a gs
+         ) acc1 alts
 
 hasConstraints :: ExprType -> Boolean
 hasConstraints = case _ of
@@ -371,6 +481,7 @@ typeModules = case _ of
   Row props tail -> Set.union (foldMap (\(Tuple _ v) -> typeModules v) props) (fromMaybe Set.empty (map typeModules tail))
   TypeApp c args -> Set.union (typeModules c) (foldMap typeModules args)
   ForAll _ body -> typeModules body
+  TypeLam _ body -> typeModules body
   ConstrainedType constraints body ->
     let cMods = foldMap (\(Tuple fqn args) ->
           let own = if Array.length fqn >= 2
@@ -542,25 +653,28 @@ isParameterReference expr (Ident name) = case stripCoercions expr of
   _ -> false
 
 hasTypeVariables :: ExprType -> Boolean
-hasTypeVariables (TypeVar v) = String.take 1 v == String.toLower (String.take 1 v)
-
-hasTypeVariables (Func args ret) = Array.any hasTypeVariables args || hasTypeVariables ret
-hasTypeVariables (Array t) = hasTypeVariables t
-hasTypeVariables (Record row) = hasTypeVariables row
-hasTypeVariables (Row props tail) =
-  let tailHas = case tail of
-        Nothing -> false
-        Just t -> hasTypeVariables t
-  in Array.any (\(Tuple _ v) -> hasTypeVariables v) props || tailHas
-hasTypeVariables (TypeApp c args) = hasTypeVariables c || Array.any hasTypeVariables args
-hasTypeVariables (ForAll _ body) = hasTypeVariables body
-hasTypeVariables (ConstrainedType constraints body) = Array.any (\(Tuple _ a) -> Array.any hasTypeVariables a) constraints || hasTypeVariables body
-hasTypeVariables Int = false
-hasTypeVariables String = false
-hasTypeVariables Char = false
-hasTypeVariables Number = false
-hasTypeVariables Boolean = false
-hasTypeVariables Unit = false
-hasTypeVariables (TypeLevelString _) = false
-hasTypeVariables (ADT _ _ args) = Array.any hasTypeVariables args
-hasTypeVariables Any = false
+hasTypeVariables = go Set.empty
+  where
+  go bound = case _ of
+    TypeVar v -> not (Set.member v bound) && String.take 1 v == String.toLower (String.take 1 v)
+    Func args ret -> Array.any (go bound) args || go bound ret
+    Array t -> go bound t
+    Record row -> go bound row
+    Row props tail ->
+      let tailHas = case tail of
+            Nothing -> false
+            Just t -> go bound t
+      in Array.any (\(Tuple _ v) -> go bound v) props || tailHas
+    TypeApp c args -> go bound c || Array.any (go bound) args
+    ForAll _ body -> go bound body
+    TypeLam vars body -> go (foldl (flip Set.insert) bound vars) body
+    ConstrainedType constraints body -> Array.any (\(Tuple _ a) -> Array.any (go bound) a) constraints || go bound body
+    Int -> false
+    String -> false
+    Char -> false
+    Number -> false
+    Boolean -> false
+    Unit -> false
+    TypeLevelString _ -> false
+    ADT _ _ args -> Array.any (go bound) args
+    Any -> false

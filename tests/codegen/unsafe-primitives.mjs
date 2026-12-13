@@ -7,19 +7,38 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { codegenPrelude } from '../../output/Purust.CodeGen/index.js';
+import { empty as emptyMap, fromFoldable as mapFromFoldable } from '../../output/Data.Map/index.js';
 import { empty } from '../../output/Data.Set/index.js';
+import { foldableArray } from '../../output/Data.Foldable/index.js';
+import { ordString } from '../../output/Data.Ord/index.js';
+import { Just } from '../../output/Data.Maybe/index.js';
+import { Tuple } from '../../output/Data.Tuple/index.js';
+import { ForAll, Func, String as StrType, TypeVar } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
+import { adaptFfi } from '../../output/Purust.IdiomaticFfi/index.js';
 
-const ffi = [
-  '../../../purust-unsafe-coerce/src/Unsafe/Coerce.rs',
-  '../../../purust-partial/src/Partial.rs',
-  '../../../purust-partial/src/Partial/Unsafe.rs',
-].map(path => readFileSync(new URL(path, import.meta.url), 'utf8')).join('\n');
+const bridge = (modName, entries, relPath) => adaptFfi({
+  modName, modPrefix: `${modName}_`, threaded: false,
+  valueEnums: emptyMap, fieldRenames: emptyMap, knownRecordShapes: empty, foreignDataNames: [],
+})(mapFromFoldable(ordString)(foldableArray)(entries.map(([k, ty]) => new Tuple(k, new Just(ty)))))(
+  readFileSync(new URL(relPath, import.meta.url), 'utf8'),
+).code;
+const coerceFfi = bridge('Unsafe_Coerce', [
+  ['unsafeCoerce', new ForAll('a', new ForAll('b', new Func([new TypeVar('a')], new TypeVar('b'))))],
+], '../../../purust-unsafe-coerce/src/Unsafe/Coerce.rs');
+const partialFfi = bridge('Partial', [
+  ['_crashWith', new ForAll('a', new Func([StrType.value], new TypeVar('a')))],
+], '../../../purust-partial/src/Partial.rs');
+const partialUnsafeFfi = readFileSync(new URL('../../../purust-partial/src/Partial/Unsafe.rs', import.meta.url), 'utf8');
 const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const rust = `${codegenPrelude(empty)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}]
 mod perceus_ptr;
-${ffi}
+mod coerce_ffi { ${coerceFfi} }
+mod partial_ffi { ${partialFfi} }
+use coerce_ffi::Unsafe_Coerce_unsafeCoerce;
+use partial_ffi::Partial__crashWith;
+${partialUnsafeFfi}
 
 fn through_callback(convert: Func1<Value, Value>, value: Value) -> Value {
     convert(value)

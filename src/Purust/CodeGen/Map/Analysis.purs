@@ -7,4 +7,4 @@ module Purust.CodeGen.Map.Analysis
 
 import Purust.CodeGen.Map.FoldAnalysis (computeLocalFoldStepFns, extractInOrderMapFoldLetRec, extractMapAlterOpt, extractMapKeysOrValsExpr, inlineFoldStepFn, inlineFoldStepFnWithLimit, inlineRecHelperCall, isLinearStringMapBody, isLinearStringMapReadOnly, isLinearStringMapRecField, matchInlinedMapSizeOrEmptyBranch, matchStrMapUnionFold, matchTupleMapBatchPipeline, matchTupleMapBatchPipelineFrom, matchTupleMapBatchStep, unrollLinearStringMapChain)
 import Purust.CodeGen.Map.FlatMapAnalysis (matchFlatMapLet)
-import Purust.CodeGen.Map.LinearAnalysis (analyzeLinearLoopMap, emitLinearLoopMapInit, isFlagOnlyIntTupleMap, matchLinearLoopMapUpdate)
+import Purust.CodeGen.Map.LinearAnalysis (analyzeLinearLoopMap, emitLinearLoopMapInit, matchLinearLoopMapUpdate)

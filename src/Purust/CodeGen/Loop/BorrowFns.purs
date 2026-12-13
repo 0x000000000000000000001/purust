@@ -6,11 +6,12 @@ module Purust.CodeGen.Loop.BorrowFns
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Convert (BackendModule, BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
+import Purust.Opt.MapCowHelpers (isStandardMapReprIn)
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Module(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.String.CodeUnits as SCU
@@ -42,71 +43,85 @@ computeStrBorrowFns modNameStr aritiesMap globalClassFields externalStrBorrowFns
     allBindings = Array.concatMap (\g ->
       let selfRec = g.recursive && Array.length g.bindings == 1
       in map (\b -> { isSelfRecursive: selfRec, binding: b }) g.bindings) groups
-    -- Collect all same-module functions referenced anywhere in the module.
-    collectModCalls e@(NeutralExpr syn) = case syn of
-      Var (Qualified mbMod (Ident nm)) ->
-        let pfx = case mbMod of
-              Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
-              Nothing -> modNameStr
-        in if pfx == modNameStr then Set.singleton (modNameStr <> "_" <> sanitizeIdent nm) else Set.empty
-      _ -> Array.foldl (\s ch -> Set.union s (collectModCalls ch)) Set.empty (exprChildren e)
-    calledInModule = Array.foldl (\s item -> let Tuple _ e = item.binding in Set.union s (collectModCalls e)) Set.empty allBindings
-
-    -- Extract uniform (params, body) for each candidate function.
-    extractFnSpec item =
+    -- Pre-filter to bindings with at least one String argument before any AST walk.
+    strCandidates = Array.mapMaybe (\item ->
       let Tuple (Ident rawNm) expr = item.binding
-          identName = modNameStr <> "_" <> sanitizeIdent rawNm
-          fnTy = fromMaybe Any (Map.lookup identName aritiesMap)
-          argTypes = extractAllArgTypes fnTy
-          retType = extractFinalRetType fnTy
-          innerExpr = case expr of
-            NeutralExpr (Typed _ inner) -> inner
-            _ -> expr
-      in if rawNm == "main" || Array.null argTypes || not (Set.member identName calledInModule || Set.member (Ident rawNm) exportedIdents) then Nothing
+      in if rawNm == "main" then Nothing
          else
-           let strIdxs = Set.fromFoldable $ Array.mapMaybe (\(Tuple i ty) -> if unwrapType ty == String then Just i else Nothing) (Array.mapWithIndex Tuple argTypes)
-           in if Set.isEmpty strIdxs then Nothing
-              else case extractAbsParams (Array.length argTypes) innerExpr of
+           let identName = modNameStr <> "_" <> sanitizeIdent rawNm
+               fnTy = fromMaybe Any (Map.lookup identName aritiesMap)
+               argTypes = extractAllArgTypes fnTy
+           in if Array.null argTypes then Nothing
+              else
+                let strIdxs = Set.fromFoldable $ Array.mapMaybe (\(Tuple i ty) -> if unwrapType ty == String then Just i else Nothing) (Array.mapWithIndex Tuple argTypes)
+                in if Set.isEmpty strIdxs then Nothing
+                   else Just { item, rawNm, expr, identName, fnTy, argTypes, strIdxs }
+    ) allBindings
+  in if Array.null strCandidates then Map.empty
+     else
+       let
+         needsInternalCalls = Array.any (\c -> not (Set.member (Ident c.rawNm) exportedIdents)) strCandidates
+         -- Collect all same-module functions referenced anywhere in the module using a threaded accumulator.
+         collectModCalls acc e@(NeutralExpr syn) = case syn of
+           Var (Qualified mbMod (Ident nm)) ->
+             let pfx = case mbMod of
+                   Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                   Nothing -> modNameStr
+             in if pfx == modNameStr then Set.insert (modNameStr <> "_" <> sanitizeIdent nm) acc else acc
+           _ -> Array.foldl collectModCalls acc (exprChildren e)
+         calledInModule =
+           if needsInternalCalls then
+             Array.foldl (\s item -> let Tuple _ e = item.binding in collectModCalls s e) Set.empty allBindings
+           else Set.empty
+
+         -- Extract uniform (params, body) for each candidate function.
+         extractFnSpec c =
+           let retType = extractFinalRetType c.fnTy
+               innerExpr = case c.expr of
+                 NeutralExpr (Typed _ inner) -> inner
+                 _ -> c.expr
+           in if not (Set.member (Ident c.rawNm) exportedIdents || Set.member c.identName calledInModule) then Nothing
+              else case extractAbsParams (Array.length c.argTypes) innerExpr of
                 Just (Tuple params body) ->
-                  Just { identName, params: dedupArgs params, body, strIdxs }
+                  Just { identName: c.identName, params: dedupArgs params, body, strIdxs: c.strIdxs }
                 Nothing ->
-                  let prefixArity = leadingAbsArity expr
-                  in if not item.isSelfRecursive && prefixArity > 0 && prefixArity < Array.length argTypes then
-                       case extractAbsParams prefixArity expr of
+                  let prefixArity = leadingAbsArity c.expr
+                  in if not c.item.isSelfRecursive && prefixArity > 0 && prefixArity < Array.length c.argTypes then
+                       case extractAbsParams prefixArity c.expr of
                          Just (Tuple prefixParams body) ->
-                           let prefixTypes = Array.take prefixArity argTypes
-                               remTypes = Array.drop prefixArity argTypes
+                           let prefixTypes = Array.take prefixArity c.argTypes
+                               remTypes = Array.drop prefixArity c.argTypes
                                argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) remTypes
                                prefixBound = Map.fromFoldable (Array.filter (\(Tuple nm _) -> nm /= "_") (Array.zip prefixParams prefixTypes))
-                           in map (\applied -> { identName, params: prefixParams <> argNames, body: applied, strIdxs })
+                           in map (\applied -> { identName: c.identName, params: prefixParams <> argNames, body: applied, strIdxs: c.strIdxs })
                                 (betaApplyTopLetRec modNameStr aritiesMap globalClassFields prefixBound retType argNames remTypes body)
                          Nothing -> Nothing
-                     else if not item.isSelfRecursive && prefixArity == 0 then
-                       let argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) argTypes
-                       in map (\applied -> { identName, params: argNames, body: applied, strIdxs })
-                            (betaApplyTopLetRec modNameStr aritiesMap globalClassFields Map.empty retType argNames argTypes expr)
+                     else if not c.item.isSelfRecursive && prefixArity == 0 then
+                       let argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) c.argTypes
+                       in map (\applied -> { identName: c.identName, params: argNames, body: applied, strIdxs: c.strIdxs })
+                            (betaApplyTopLetRec modNameStr aritiesMap globalClassFields Map.empty retType argNames c.argTypes c.expr)
                      else Nothing
 
-    specs = Array.mapMaybe extractFnSpec allBindings
-    initMap = Map.fromFoldable (map (\s -> Tuple s.identName s.strIdxs) specs)
-    step curMap =
-      let combined = Map.union curMap externalStrBorrowFns
-          nextEntries = Array.mapMaybe (\s ->
-            case Map.lookup s.identName curMap of
-              Nothing -> Nothing
-              Just idxs ->
-                let kept = Set.filter (\i -> case Array.index s.params i of
-                      Just p | p /= "_" -> strVarIsBorrowSafe modNameStr aritiesMap combined Nothing (sanitizeIdent p) s.body
-                      _ -> false) idxs
-                in if Set.isEmpty kept then Nothing else Just (Tuple s.identName kept)
-          ) specs
-      in Map.fromFoldable nextEntries
-    fixpoint n m
-      | n <= 0 = m
-      | otherwise =
-          let m' = step m
-          in if m' == m then m else fixpoint (n - 1) m'
-  in fixpoint 6 initMap
+         specs = Array.mapMaybe extractFnSpec strCandidates
+         initMap = Map.fromFoldable (map (\s -> Tuple s.identName s.strIdxs) specs)
+         step curMap =
+           let combined = Map.union curMap externalStrBorrowFns
+               nextEntries = Array.mapMaybe (\s ->
+                 case Map.lookup s.identName curMap of
+                   Nothing -> Nothing
+                   Just idxs ->
+                     let kept = Set.filter (\i -> case Array.index s.params i of
+                           Just p | p /= "_" -> strVarIsBorrowSafe modNameStr aritiesMap combined Nothing (sanitizeIdent p) s.body
+                           _ -> false) idxs
+                     in if Set.isEmpty kept then Nothing else Just (Tuple s.identName kept)
+               ) specs
+           in Map.fromFoldable nextEntries
+         fixpoint n m
+           | n <= 0 = m
+           | otherwise =
+               let m' = step m
+               in if m' == m then m else fixpoint (n - 1) m'
+       in fixpoint 6 initMap
 
 -- | Compute cross-module exported `__sborrow` companions for a module in
 -- | topological order. Restricts to exported non-recursive functions outside
@@ -322,6 +337,8 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields groups =
                        NeutralExpr (Branch pairs def) ->
                          Array.all (\(Pair _ b) -> goT b) (NonEmptyArray.toArray pairs) && goT def
                        NeutralExpr (Let mbId lvl _ b) -> identOf mbId lvl == pName || goT b
+                       NeutralExpr (PrimOp (Op2 OpBooleanAnd _ r)) -> goT r
+                       NeutralExpr (PrimOp (Op2 OpBooleanOr _ r)) -> goT r
                        _ -> true
                    constructsRepr targetRepr = goC
                      where
@@ -372,6 +389,7 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields groups =
                      in if pSan /= "_"
                            && String.indexOf (Pattern "std::rc::Rc<") repr == Just 0
                            && SCU.takeRight 1 repr == ">"
+                           && not (isStandardMapReprIn aritiesMap modNameStr repr)
                         then
                           let innerAdt = SCU.dropRight 1 (SCU.drop 12 repr)
                               hasSelfStep = hasSelfFieldStep pSan i body
@@ -445,6 +463,7 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields groups =
                    in if pSan /= "_"
                          && String.indexOf (Pattern "std::rc::Rc<") repr == Just 0
                          && SCU.takeRight 1 repr == ">"
+                         && not (isStandardMapReprIn aritiesMap modNameStr repr)
                          && repr /= retRepr
                          && hasTagOrFieldUse pSan body
                          && onlyBorrowedUseNR pSan body

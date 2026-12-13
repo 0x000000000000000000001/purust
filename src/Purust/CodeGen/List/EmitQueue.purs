@@ -61,26 +61,16 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
         in sl.ovVar <> ".push(" <> valCode <> "); "
       Just ua -> case matchUnboxedAdtCtorExpr currentMod ua elemExpr of
         Just { ctor, arg: Nothing } ->
-          let unitVal = if ua.valIsRef then "&__PURUST_STK_UNIT" else "purust_core::Value::Unit"
-          in if ua.hasIntPayload then
-               sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> show ctor.tag <> "u8, " <> unitVal <> ")); "
-             else
-               sl.ovVar <> ".push((" <> show ctor.tag <> "u8, " <> unitVal <> ")); "
+          if ua.hasIntPayload then
+            sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> show ctor.tag <> "u8, purust_core::Value::Unit)); "
+          else
+            sl.ovVar <> ".push((" <> show ctor.tag <> "u8, purust_core::Value::Unit)); "
         Just { ctor, arg: Just aExpr } ->
           if ua.hasIntPayload && ctor.isInt then
             let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields curBound curAlive false aExpr
                 ty = inferTypeExpr currentMod aritiesMap globalClassFields curBound aExpr
                 iCode = boxUnbox renames valueEnums globalClassFields currentMod Int ty raw
             in sl.ovVar <> ".push(" <> sl.elEnumName <> "::Int(" <> show ctor.tag <> "u8, " <> iCode <> ")); "
-          else if ua.valIsRef then
-            let refExpr = case stripCodegenWrappers aExpr of
-                  NeutralExpr (Accessor base (GetCtorField _ _ _ (Ident "Tuple") _ 1))
-                    | Just fv <- localVarName base >>= \nm -> Map.lookup nm reuseContext.borrowedFlagTupleVars -> fv.sndVar
-                  _ -> "&__PURUST_STK_UNIT"
-            in if ua.hasIntPayload then
-                 sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> show ctor.tag <> "u8, " <> refExpr <> ")); "
-               else
-                 sl.ovVar <> ".push((" <> show ctor.tag <> "u8, " <> refExpr <> ")); "
           else
             let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields curBound curAlive false aExpr
                 ty = inferTypeExpr currentMod aritiesMap globalClassFields curBound aExpr
@@ -100,8 +90,7 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
           else
             "if let std::option::Option::Some(__ssv) = " <> sl.valVar <> ".take() { " <> sl.ovVar <> ".push(__ssv); } "
         else
-          let isRefVal = fromMaybe false (map _.valIsRef sl.unboxedAdt)
-              valExpr = if isRefVal then sl.valVar else if Set.member sl.paramName curAlive then sl.valVar <> ".clone()" else sl.valVar
+          let valExpr = if Set.member sl.paramName curAlive then sl.valVar <> ".clone()" else sl.valVar
           in case sl.unboxedAdt of
             Just ua | ua.hasIntPayload ->
               let intCond = String.joinWith " || " (map (\c -> sl.tagVar <> " == " <> show c.tag <> "u8") (Array.filter _.isInt ua.ctors))
@@ -122,26 +111,16 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
             in "let " <> hVar <> " = " <> valCode <> "; " <> restCode <> sl.ovVar <> ".push(" <> hVar <> "); "
           Just ua -> case matchUnboxedAdtCtorExpr currentMod ua h of
             Just { ctor, arg: Nothing } ->
-              let unitVal = if ua.valIsRef then "&__PURUST_STK_UNIT" else "purust_core::Value::Unit"
-              in if ua.hasIntPayload then
-                   restCode <> sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> show ctor.tag <> "u8, " <> unitVal <> ")); "
-                 else
-                   restCode <> sl.ovVar <> ".push((" <> show ctor.tag <> "u8, " <> unitVal <> ")); "
+              if ua.hasIntPayload then
+                restCode <> sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> show ctor.tag <> "u8, purust_core::Value::Unit)); "
+              else
+                restCode <> sl.ovVar <> ".push((" <> show ctor.tag <> "u8, purust_core::Value::Unit)); "
             Just { ctor, arg: Just aExpr } ->
               if ua.hasIntPayload && ctor.isInt then
                 let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound hAlive false aExpr
                     ty = inferTypeExpr currentMod aritiesMap globalClassFields bound aExpr
                     iCode = boxUnbox renames valueEnums globalClassFields currentMod Int ty raw
                 in "let " <> hVar <> ": i64 = " <> iCode <> "; " <> restCode <> sl.ovVar <> ".push(" <> sl.elEnumName <> "::Int(" <> show ctor.tag <> "u8, " <> hVar <> ")); "
-              else if ua.valIsRef then
-                let refExpr = case stripCodegenWrappers aExpr of
-                      NeutralExpr (Accessor base (GetCtorField _ _ _ (Ident "Tuple") _ 1))
-                        | Just fv <- localVarName base >>= \nm -> Map.lookup nm reuseContext.borrowedFlagTupleVars -> fv.sndVar
-                      _ -> "&__PURUST_STK_UNIT"
-                in if ua.hasIntPayload then
-                     "let " <> hVar <> ": &crate::UnknownType = " <> refExpr <> "; " <> restCode <> sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> show ctor.tag <> "u8, " <> hVar <> ")); "
-                   else
-                     "let " <> hVar <> ": &crate::UnknownType = " <> refExpr <> "; " <> restCode <> sl.ovVar <> ".push((" <> show ctor.tag <> "u8, " <> hVar <> ")); "
               else
                 let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound hAlive false aExpr
                     ty = inferTypeExpr currentMod aritiesMap globalClassFields bound aExpr
@@ -174,10 +153,7 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
                               let iMod = case mbM of
                                     Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                                     Nothing -> currentMod
-                              in case Map.lookup bNm reuseContext.borrowedFlagTupleVars of
-                                Just ft | iMod == "Data_Tuple" && sanitizeIdent cNm == "Tuple" && fIdx == 1 ->
-                                  Just { baseNm: bNm, expr: emitBorrowedRecProp ft.sndVar arrProp }
-                                _ -> case Map.lookup bNm reuseContext.downcastAdtVars of
+                              in case Map.lookup bNm reuseContext.downcastAdtVars of
                                   Just d ->
                                     let iEnum = if iMod == currentMod then "crate::" <> sanitizeIdent tNm else "Purs_" <> iMod <> "::" <> sanitizeIdent tNm
                                         iFqn = iMod <> "_" <> sanitizeIdent cNm

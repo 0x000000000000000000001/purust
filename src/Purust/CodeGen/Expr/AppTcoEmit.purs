@@ -393,6 +393,8 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
               in boxUnbox renames valueEnums globalClassFields modNameStr paramTy argTy (fromMaybe "" (Array.index argsCodeArray i))
         capturedArgs = map (\c ->
           if Set.member c loop.int32Vars then "(" <> c <> " as i64)"
+          else if Set.member c implName.borrowedStrCaps then
+            if Set.member c reuseContext.borrowedStrVars then c else c <> ".as_str()"
           else if Set.member c reuseContext.borrowedStrVars then c
           else if maybe false (\ar -> Set.member c ar.localArenaVars) reuseContext.activeArena then c
           else if (case Map.lookup c reuseContext.linearLoopMaps of

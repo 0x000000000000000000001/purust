@@ -1,13 +1,12 @@
--- | Linear loop-map update detection, initialization emission, and flag-only tuple-map loop analysis.
+-- | Linear loop-map update detection and initialization emission.
 module Purust.CodeGen.Map.LinearAnalysis
   ( matchLinearLoopMapUpdate
   , emitLinearLoopMapInit
-  , isFlagOnlyIntTupleMap
   , analyzeLinearLoopMap
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(..), BackendOperator(..), BackendOperator1(..), Pair(..), Level(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
@@ -23,11 +22,10 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), LinearLoopMapInfo, LinearLoopMapKind(..), LinearMapUpdate(..))
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractFoldStep2, freeVariables, inlineJoinThunk, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractFoldStep2, freeVariables, inlineJoinThunk, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
-import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch)
 
 matchLinearLoopMapUpdate
   :: String
@@ -64,8 +62,6 @@ emitLinearLoopMapInit currentMod lm =
       "let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearIntSet = " <> mapPrefix <> "__PurustLinearIntSet::from_map(" <> lm.paramName <> ".as_ref());\n        drop(" <> lm.paramName <> ");\n        "
     LinearIntMap ->
       "let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearIntMap<'_> = " <> mapPrefix <> "__PurustLinearIntMap::from_map(" <> lm.paramName <> ".as_ref());\n        "
-    LinearIntFlagMap ->
-      "let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearIntFlagMap<'_> = " <> mapPrefix <> "__PurustLinearIntFlagMap::from_map(" <> lm.paramName <> ".as_ref());\n        "
     LinearRoDenseIntMap ->
       "let " <> lm.varName <> ": " <> mapPrefix <> "__PurustDenseIntBorrow<'_> = " <> mapPrefix <> "__PurustDenseIntBorrow::from_map(" <> lm.paramName <> ".as_ref());\n        "
     LinearRoStrHashMap ->
@@ -78,201 +74,6 @@ emitLinearLoopMapInit currentMod lm =
     LinearTupleIntStrMapFlat -> ""
     LinearTupleIntStrMapBorrowedInt -> ""
     LinearPairIntHashMap -> ""
-
--- | Check whether a linear `Map Int v` loop parameter actually has static type
--- | `Map Int (Tuple Boolean _)`, has no `delete` updates, uses every `lookup`
--- | exclusively as a fused `Maybe` branch reading only `Tuple_0`/`Tuple_1`,
--- | and only performs `insert k (Tuple flag snd)` updates where `k` and `snd`
--- | come from an enclosing lookup of `k` in the same linear map (so only the
--- | boolean flag mutates while the payload `snd` stays borrowed from the base).
-isFlagOnlyIntTupleMap
-  :: String
-  -> Map String KeyOrd
-  -> Map String ExprType
-  -> Map String (Array (Tuple String ExprType))
-  -> Map String ExprType
-  -> String
-  -> NeutralExpr
-  -> Boolean
-isFlagOnlyIntTupleMap currentMod localOrdKinds aritiesMap globalClassFields initBound pSan innerExpr =
-  let
-    hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap
-      && Map.member "Data_Tuple_Tuple" aritiesMap
-      && Map.member "Data_Maybe_Just" aritiesMap
-      && Map.member "Data_Ord_ordInt" aritiesMap
-    stripFA (ForAll _ inner) = stripFA inner
-    stripFA t = t
-    extractMapValTy ty = case stripFA ty of
-      ADT "Map" _ [ _, el ] -> Just el
-      CoreFn.TypeApp f [ _, el ] -> case unwrapType f of
-        ADT "Map" _ _ -> Just el
-        _ -> Nothing
-      CoreFn.TypeApp f [ el ] -> case stripFA f of
-        CoreFn.TypeApp g _ -> case unwrapType g of
-          ADT "Map" _ _ -> Just el
-          _ -> Nothing
-        ADT "Map" _ _ -> Just el
-        _ -> Nothing
-      _ -> Nothing
-    isTupleBoolTy ty = case stripFA ty of
-      ADT "Tuple" _ [ a, _ ] -> unwrapType a == Boolean
-      CoreFn.TypeApp f [ a, _ ] -> case unwrapType f of
-        ADT "Tuple" _ _ -> unwrapType a == Boolean
-        _ -> false
-      CoreFn.TypeApp f [ _ ] -> case stripFA f of
-        CoreFn.TypeApp g [ a ] -> case unwrapType g of
-          ADT "Tuple" _ _ -> unwrapType a == Boolean
-          _ -> false
-        ADT "Tuple" _ [ a ] -> unwrapType a == Boolean
-        _ -> false
-      _ -> false
-    paramTyOk = case Map.lookup pSan initBound >>= extractMapValTy of
-      Just valTy -> isTupleBoolTy valTy
-      Nothing -> true
-    identOf mbId lvl = case mbId of
-      Just (Ident nm) -> sanitizeIdent nm
-      Nothing -> "lvl_" <> show (unwrap lvl)
-    overlaps s1 s2 = not (Set.isEmpty (Set.intersection s1 s2))
-    isTupleMod mbM = mbM == Just (ModuleName "Data.Tuple") || (isNothing mbM && currentMod == "Data_Tuple")
-    sameKeyExpr a b = case stripCodegenWrappers a, stripCodegenWrappers b of
-      NeutralExpr (Local _ _), NeutralExpr (Local _ _) -> localVarName a == localVarName b && isJust (localVarName a)
-      NeutralExpr (Accessor ba (GetCtorField _ _ _ (Ident ca) _ ia)), NeutralExpr (Accessor bb (GetCtorField _ _ _ (Ident cb) _ ib)) ->
-        ca == cb && ia == ib && sameKeyExpr ba bb
-      NeutralExpr (Accessor ba (GetProp pa)), NeutralExpr (Accessor bb (GetProp pb)) ->
-        pa == pb && sameKeyExpr ba bb
-      NeutralExpr (Lit (LitInt ia)), NeutralExpr (Lit (LitInt ib)) -> ia == ib
-      _, _ -> false
-    matchTupleField fieldVar idx e = case stripCodegenWrappers e of
-      NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ _ (Ident cn) _ fIdx))
-        | isTupleMod mbM && sanitizeIdent cn == "Tuple" && fIdx == idx
-        , localVarName base == Just fieldVar -> true
-      _ -> false
-    matchTupleCtor e = case stripCodegenWrappers e of
-      NeutralExpr (CtorSaturated _ _ _ (Ident "Tuple") [ Tuple _ bE, Tuple _ sE ]) -> Just (Tuple bE sE)
-      NeutralExpr (App fn args)
-        | directCallName currentMod fn == Just "Data_Tuple_Tuple"
-        , [ bE, sE ] <- NonEmptyArray.toArray args -> Just (Tuple bE sE)
-      NeutralExpr (UncurriedApp fn [ bE, sE ])
-        | directCallName currentMod fn == Just "Data_Tuple_Tuple" -> Just (Tuple bE sE)
-      _ -> Nothing
-    checkFieldUses fieldVar e@(NeutralExpr syn) = case syn of
-      Typed _ inner -> checkFieldUses fieldVar inner
-      Syn.TypeApp inner _ -> checkFieldUses fieldVar inner
-      PrimOp (Op1 (OpIsTag (Qualified mbM (Ident cn))) subj)
-        | isTupleMod mbM && sanitizeIdent cn == "Tuple" && localVarName subj == Just fieldVar -> true
-      Accessor base (GetCtorField (Qualified mbM _) _ _ (Ident cn) _ fIdx)
-        | isTupleMod mbM && sanitizeIdent cn == "Tuple" && (fIdx == 0 || fIdx == 1)
-        , localVarName base == Just fieldVar -> true
-      Local mbId lvl -> identOf mbId lvl /= fieldVar
-      Abs _ _ -> not (exprMentionsVar fieldVar e)
-      UncurriedAbs _ _ -> not (exprMentionsVar fieldVar e)
-      UncurriedEffectAbs _ _ -> not (exprMentionsVar fieldVar e)
-      LetRec _ _ _ -> not (exprMentionsVar fieldVar e)
-      _ -> Array.all (checkFieldUses fieldVar) (exprChildren e)
-    -- activeLookups: array of { keyExpr, fieldVar, sndAliases }
-    pruneActive nm active =
-      Array.mapMaybe (\lk ->
-        if nm == lk.fieldVar || Set.member nm (freeVariables lk.keyExpr) then Nothing
-        else Just (lk { sndAliases = Set.delete nm lk.sndAliases })
-      ) active
-    checkSndExpr active e =
-      Array.any (\lk ->
-        matchTupleField lk.fieldVar 1 e
-          || case localVarName e of
-               Just v -> Set.member v lk.sndAliases
-               Nothing -> false
-      ) active
-    checkExpr curBound aliases active e@(NeutralExpr syn) = case syn of
-      Typed _ inner -> checkExpr curBound aliases active inner
-      Syn.TypeApp inner _ -> checkExpr curBound aliases active inner
-      Let mbId lvl v b ->
-        let nm = identOf mbId lvl
-        in case inlineJoinThunk nm v b of
-          Just inlined -> checkExpr curBound aliases active inlined
-          Nothing ->
-            let fusedMb = case stripCodegenWrappers v of
-                  NeutralExpr (App lFn lArgs) ->
-                    MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt true lFn (NonEmptyArray.toArray lArgs)
-                  NeutralExpr (UncurriedApp lFn lArgs) ->
-                    MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt true lFn lArgs
-                  _ -> Nothing
-            in case fusedMb of
-              Just (MapLookup { keyKind: Just OrdInt, key, map: mp })
-                | Just mpNm <- localVarName mp
-                , Set.member mpNm aliases ->
-                    let fieldVar = "__purust_mlookup_" <> nm
-                    in case extractFusedPeekBranch nm fieldVar b of
-                      Just br ->
-                        let keyOk = checkExpr curBound aliases active key
-                            nothingOk = checkExpr curBound aliases active br.nothingArm
-                            fieldOk = checkFieldUses fieldVar br.justArm
-                            justActive = Array.cons { keyExpr: key, fieldVar, sndAliases: Set.empty } (pruneActive fieldVar active)
-                            justBound = Map.insert fieldVar Any curBound
-                            justOk = checkExpr justBound (Set.delete fieldVar aliases) justActive br.justArm
-                        in keyOk && nothingOk && fieldOk && justOk
-                      Nothing -> false
-              _ ->
-                let vCall = case stripCodegenWrappers v of
-                      NeutralExpr (App fn args) -> MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt true fn (NonEmptyArray.toArray args)
-                      NeutralExpr (UncurriedApp fn args) -> MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt true fn args
-                      _ -> Nothing
-                in case vCall of
-                  Just (MapInsert { keyKind: Just OrdInt, key, val: vIns, map: mp })
-                    | Just mpNm <- localVarName mp
-                    , Set.member mpNm aliases ->
-                        checkInsert curBound aliases active key vIns
-                          && let nextBound = Map.insert nm (inferTypeExpr currentMod aritiesMap globalClassFields curBound v) curBound
-                                 nextAliases = Set.insert nm aliases
-                             in checkExpr nextBound nextAliases (pruneActive nm active) b
-                  Just (MapDelete { keyKind: Just OrdInt, map: mp })
-                    | Just mpNm <- localVarName mp
-                    , Set.member mpNm aliases -> false
-                  _ ->
-                    let vOk = checkExpr curBound aliases active v
-                        nextBound = Map.insert nm (inferTypeExpr currentMod aritiesMap globalClassFields curBound v) curBound
-                        nextAliases = case localVarName v of
-                          Just src | Set.member src aliases -> Set.insert nm aliases
-                          _ -> Set.delete nm aliases
-                        nextActive0 = pruneActive nm active
-                        nextActive = map (\lk ->
-                          if matchTupleField lk.fieldVar 1 v then lk { sndAliases = Set.insert nm lk.sndAliases }
-                          else lk
-                        ) nextActive0
-                    in vOk && checkExpr nextBound nextAliases nextActive b
-      App fn args -> checkCall curBound aliases active fn (NonEmptyArray.toArray args)
-      UncurriedApp fn args -> checkCall curBound aliases active fn args
-      Branch pairs def ->
-        Array.all (\(Pair c b) -> checkExpr curBound aliases active c && checkExpr curBound aliases active b) (NonEmptyArray.toArray pairs)
-          && checkExpr curBound aliases active def
-      Abs _ _ -> not (overlaps aliases (freeVariables e))
-      UncurriedAbs _ _ -> not (overlaps aliases (freeVariables e))
-      UncurriedEffectAbs _ _ -> not (overlaps aliases (freeVariables e))
-      LetRec _ _ _ -> not (overlaps aliases (freeVariables e))
-      _ -> Array.all (checkExpr curBound aliases active) (exprChildren e)
-    checkInsert curBound aliases active key vIns =
-      case matchTupleCtor vIns of
-        Just (Tuple bExpr sExpr) ->
-          let matchingLks = Array.filter (\lk -> sameKeyExpr key lk.keyExpr) active
-              flagOk = case stripCodegenWrappers bExpr of
-                NeutralExpr (Lit (LitBoolean _)) -> true
-                _ -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curBound bExpr) == Boolean
-          in not (Array.null matchingLks)
-             && flagOk
-             && checkSndExpr matchingLks sExpr
-             && checkExpr curBound aliases active key
-             && checkExpr curBound aliases active bExpr
-        Nothing -> false
-    checkCall curBound aliases active fn args =
-      case MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt true fn args of
-        Just (MapLookup { keyKind: Just OrdInt, map: mp })
-          | Just mpNm <- localVarName mp, Set.member mpNm aliases -> false
-        Just (MapDelete { keyKind: Just OrdInt, map: mp })
-          | Just mpNm <- localVarName mp, Set.member mpNm aliases -> false
-        Just (MapInsert { keyKind: Just OrdInt, key, val: vIns, map: mp })
-          | Just mpNm <- localVarName mp, Set.member mpNm aliases ->
-              checkInsert curBound aliases active key vIns
-        _ -> checkExpr curBound aliases active fn && Array.all (checkExpr curBound aliases active) args
-  in hasMapAdt && paramTyOk && checkExpr initBound (Set.singleton pSan) [] innerExpr
 
 -- | Detect a non-escaping linear `Map Int v` / `Set Int` parameter of a
 -- | tail-recursive local worker whose uses are exclusively key lookups/member
@@ -642,8 +443,7 @@ analyzeLinearLoopMap valueEnums currentMod localOrdKinds aritiesMap globalClassF
                   , varName: "__lm_" <> pSan
                   }
               Just st | st.sawUpdate && not st.sawExitReturn && st.keyOrd /= Just OrdString ->
-                let isFlagOnly = st.sawLookup && isFlagOnlyIntTupleMap currentMod localOrdKinds aritiesMap globalClassFields innerBound pSan innerExpr
-                    kind = if isFlagOnly then LinearIntFlagMap else if st.sawLookup then LinearIntMap else LinearIntSet
+                let kind = if st.sawLookup then LinearIntMap else LinearIntSet
                 in Just
                   { paramIdx: i
                   , paramName: pSan

@@ -28,6 +28,7 @@ import Purust.CodeGen.Ir.Core (hasTailSelfCall, inferTypeExpr)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAllArgTypes, freeVariables, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, ReuseContext, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
+import Purust.Opt.MapCowHelpers (isStandardMapReprIn)
 
 collectSelfCalls :: String -> Int -> NeutralExpr -> Array (Array NeutralExpr)
 collectSelfCalls nSan arity e = case stripCodegenWrappers e of
@@ -194,6 +195,7 @@ findWorkerAdtBorrowParam valueEnums currentMod aritiesMap nSan arity paramPairs 
     in if pSan /= "_"
           && String.indexOf (Pattern "std::rc::Rc<") repr == Just 0
           && SCU.takeRight 1 repr == ">"
+          && not (isStandardMapReprIn aritiesMap currentMod repr)
           && (isScalarRet refinedRetType || (retReprCheck /= repr && not (constructsRepr repr innerExpr)))
           && onlyBorrowedLocalAdt pSan i repr innerExpr
        then Just { paramIdx: i, adtRepr: repr, innerAdt: SCU.dropRight 1 (SCU.drop 12 repr) }

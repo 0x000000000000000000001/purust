@@ -45,6 +45,18 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | --- | --- | --- |
 | `Purust.Analysis.ASTCollector`<br>`src/Purust/Analysis/ASTCollector.purs` | Prepare | Collects record shapes and structural AST metadata from optimized modules. |
 | `Purust.Build`<br>`src/Purust/Build.purs` | Optimize | Parallel module optimization and dependency-ordered build scheduling. |
+| `Purust.EmitModule`<br>`src/Purust/EmitModule.purs` | Emit | Shared per-module Rust code generation, FFI adaptation, and PBO directive setup. |
+| `Purust.Cache.Bin`<br>`src/Purust/Cache/Bin.purs` | Host | Binary wire primitives, ExprType DAG interning, sectioned cache I/O, and thread-safe runtime cache state. |
+| `Purust.Cache.Driver`<br>`src/Purust/Cache/Driver.purs` | Driver | Observation-driven incremental native build driver coordinating lazy `mu`, early-cutoff PBO, and incremental workspace emission. |
+| `Purust.Cache.ModuleSummary`<br>`src/Purust/Cache/ModuleSummary.purs` | Prepare | Per-module metadata extraction and Release global-invariance fingerprints for incremental cache hits. |
+| `Purust.Cache.Store`<br>`src/Purust/Cache/Store.purs` | Host | Persistent native module cache preloading, prefix promotion, candidate validation, and parallel module storage. |
+| `Purust.Cache.Wire`<br>`src/Purust/Cache/Wire.purs` | Host | Sectioned binary wire codecs for cached module metadata, Rust payloads, PBO implementations, and global state. |
+| `Purust.Cache.Wire.Analysis`<br>`src/Purust/Cache/Wire/Analysis.purs` | Host | Binary wire codecs for PBO `BackendAnalysis`, `Usage`, `DataTypeMeta`, and `ExternImpl`. |
+| `Purust.Cache.Wire.ExprType`<br>`src/Purust/Cache/Wire/ExprType.purs` | Host | Interned `ExprType` DAG binary encoder and decoder for native cache files. |
+| `Purust.Cache.Wire.Primitives`<br>`src/Purust/Cache/Wire/Primitives.purs` | Host | Primitive binary wire combinators shared across native cache serializers. |
+| `Purust.Cache.Wire.Syntax`<br>`src/Purust/Cache/Wire/Syntax.purs` | Host | Binary wire codec for `NeutralExpr` trees used by the native module cache. |
+| `Purust.Cache.Wire.SyntaxOps`<br>`src/Purust/Cache/Wire/SyntaxOps.purs` | Host | Binary wire codecs for PBO accessors, operators, literals, effects, and binders. |
+| `Purust.Parallel`<br>`src/Purust/Parallel.purs` | Host | Host-backed goroutine worker pools, futures, and parallel Effect map primitives. |
 | `Purust.Analysis.ClassFields`<br>`src/Purust/Analysis/ClassFields.purs` | Prepare | Resolves superclass dictionary field layouts from TAST `classDecls`. |
 | `Purust.DataLayout`<br>`src/Purust/DataLayout.purs` | Prepare | Classifies nullary value enums, boxed ADTs, and opaque foreign handle types. |
 | `Purust.Dependencies`<br>`src/Purust/Dependencies.purs` | Prepare | Computes transitive module import graphs for crates and pruning. |
@@ -88,7 +100,6 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Opt.FusedInlineStrLoop`<br>`src/Purust/Opt/FusedInlineStrLoop.purs` | Rewrite | Fuses inline character-by-character string construction loops into single-pass buffer emitters. |
 | `Purust.Opt.GenericFusion`<br>`src/Purust/Opt/GenericFusion.purs` | Rewrite | Deforests `genericEq`, `genericCompare`, and `genericShow` directly into native ADT switches and module workers. |
 | `Purust.Opt.IrHelpers`<br>`src/Purust/Opt/IrHelpers.purs` | Rewrite | Shared typed-IR wrapper stripping, arrow flattening, abstraction peeling, and binder-map helpers for optimization passes. |
-| `Purust.Opt.LinearListFusion`<br>`src/Purust/Opt/LinearListFusion.purs` | Emit | Fuses head-peel filter transformers over range-produced singly-linked Int lists into algebraic marking or flat-buffer loops. |
 | `Purust.Opt.ListFusion`<br>`src/Purust/Opt/ListFusion.purs` | Rewrite | Fuses intermediate `Data.List` pipelines into direct loops. |
 | `Purust.Opt.LocalSTArrayOpt`<br>`src/Purust/Opt/LocalSTArrayOpt.purs` | Rewrite | Promotes non-escaping local `STArray` allocations inside `ST.run` to unboxed stack-owned `Vec<T>` buffers. |
 | `Purust.Opt.LoopInPlaceCompact`<br>`src/Purust/Opt/LoopInPlaceCompact.purs` | Rewrite | Lowers linear array compaction and filtering loops into in-place `Vec` compaction with a cold fallback when shared. |
@@ -97,6 +108,9 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Analysis.OwnedFields`<br>`src/Purust/Analysis/OwnedFields.purs` | Rewrite | Detects uniquely owned ADT field transfers to avoid redundant `Rc::clone`. |
 | `Purust.Analysis.RecordBorrows`<br>`src/Purust/Analysis/RecordBorrows.purs` | Rewrite | Identifies read-only scalar record projections that can borrow without cloning. |
 | `Purust.Opt.RecordScalarCalls`<br>`src/Purust/Opt/RecordScalarCalls.purs` | Rewrite | Summarizes scalar field dependencies for record-worker specialization. |
+| `Purust.Opt.ProductLoopScalarization`<br>`src/Purust/Opt/ProductLoopScalarization.purs` | Rewrite | Scalarizes nested Tuple and closed Record product trees carried across top-level and local LetRec tail loops. |
+| `Purust.Opt.ProductLoopScalarization.Shape`<br>`src/Purust/Opt/ProductLoopScalarization/Shape.purs` | Rewrite | Product-tree shape analysis, projection, reconstruction, and IR helpers for product loop scalarization. |
+| `Purust.Opt.ChurchElimOpt`<br>`src/Purust/Opt/ChurchElimOpt.purs` | Rewrite | Fuses Church/Boehm-Berarducci handler-record branches with module-local record eliminators. |
 | `Purust.Opt.RecordScalarization`<br>`src/Purust/Opt/RecordScalarization.purs` | Rewrite | Scalarizes hot record-passing loops into flat scalar parameters. |
 | `Purust.Analysis.RecordUpdates`<br>`src/Purust/Analysis/RecordUpdates.purs` | Rewrite | Plans in-place nested record updates when the base record is uniquely owned. |
 | `Purust.Analysis.ReturnCells`<br>`src/Purust/Analysis/ReturnCells.purs` | Rewrite | Rewrites constructor returns to reuse a consumed caller cell (`__purust_cell`). |
@@ -182,9 +196,11 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Expr.AppPreludeEmit`<br>`src/Purust/CodeGen/Expr/AppPreludeEmit.purs` | Emit | Direct lowering of standard Prelude `Ord`, `Eq`, `Semiring`, `Ring`, and local `Eq` dictionary calls. |
 | `Purust.CodeGen.Expr.AppSpecialCalls`<br>`src/Purust/CodeGen/Expr/AppSpecialCalls.purs` | Emit | Specialized top-level call lowering for unboxed returns, HO companions, unboxed rec state, and TCO rec-val calls. |
 | `Purust.CodeGen.Expr.AppTcoEmit`<br>`src/Purust/CodeGen/Expr/AppTcoEmit.purs` | Emit | Tail-call loop jump (`_tco_temp_*` / assignments) and direct local recursive worker call emission. |
+| `Purust.CodeGen.Expr.ChurchDispatchEmit`<br>`src/Purust/CodeGen/Expr/ChurchDispatchEmit.purs` | Emit | Zero-allocation tag defunctionalization for rank-2 parametric Church/Boehm-Berarducci record eliminators. |
 | `Purust.CodeGen.Effect.TraversalCallEmit`<br>`src/Purust/CodeGen/Effect/TraversalCallEmit.purs` | Emit | Emits direct calls into `purust_core::typed` monomorphic traversal kernels for arrays and ranges. |
 | `Purust.CodeGen.Array.Emit`<br>`src/Purust/CodeGen/Array/Emit.purs` | Emit | Array intrinsic dispatcher delegating to basic, `mapMaybe`, unfold, traverse, fold, and sort emitters. |
 | `Purust.CodeGen.Array.EmitBasic`<br>`src/Purust/CodeGen/Array/EmitBasic.purs` | Emit | Emits basic array intrinsics: `snoc`, `enumFromTo`, `unzip`, `map`/`mapWithIndex`, and `filter`. |
+| `Purust.CodeGen.Array.EmitConstTraverse`<br>`src/Purust/CodeGen/Array/EmitConstTraverse.purs` | Emit | Specializes `Const`-like `Applicative` array traversals into associative flat loops or exact balanced-tree folds. |
 | `Purust.CodeGen.Array.EmitMapMaybe`<br>`src/Purust/CodeGen/Array/EmitMapMaybe.purs` | Emit | Emits `mapMaybe`, `bind`, `partition`, `span`, `zipWith`, `nub`, and structural array equality intrinsics. |
 | `Purust.CodeGen.Array.EmitUnfold`<br>`src/Purust/CodeGen/Array/EmitUnfold.purs` | Emit | Emits `fromFoldable`, `unfoldr`, and partial `foldWithIndex` array intrinsics. |
 | `Purust.CodeGen.Array.EmitFoldTypes`<br>`src/Purust/CodeGen/Array/EmitFoldTypes.purs` | Emit | Shared `FoldCtx` record passed across specialized `FoldArray` sub-emitters. |
@@ -194,6 +210,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Array.EmitFoldVirtual`<br>`src/Purust/CodeGen/Array/EmitFoldVirtual.purs` | Emit | Specialized `FoldArray` emitter fusing virtual array producers (`range`, `map`, `filter`, `mapMaybe`, `zipWith`) into direct loops. |
 | `Purust.CodeGen.Array.EmitSort`<br>`src/Purust/CodeGen/Array/EmitSort.purs` | Emit | Emits `foldMap`-to-`String`, `sort`, and `sortWith` array intrinsics. |
 | `Purust.CodeGen.Array.TraverseEmit`<br>`src/Purust/CodeGen/Array/TraverseEmit.purs` | Emit | Emits specialized monomorphic array traversal, `mapMaybe`, and `STArray` effect loops. |
+| `Purust.CodeGen.Array.EmitTraverseCow`<br>`src/Purust/CodeGen/Array/EmitTraverseCow.purs` | Emit | Pure-preflight copy-on-write in-place lowering for `Maybe` array traversals over boxed element arrays. |
 | `Purust.CodeGen.Effect.Emit`<br>`src/Purust/CodeGen/Effect/Emit.purs` | Emit | Facade re-exporting ST counted loops, Ref/Effect loops, `TailRec`, `StateT` traverse, and `STArray` emitters. |
 | `Purust.CodeGen.Effect.EmitCountedLoop`<br>`src/Purust/CodeGen/Effect/EmitCountedLoop.purs` | Emit | Emits counted integer `ST`/`Effect` loops with unboxed `STArray` slicing and affine index hoisting. |
 | `Purust.CodeGen.Effect.EmitLoops`<br>`src/Purust/CodeGen/Effect/EmitLoops.purs` | Emit | Emits inline `Ref`/`STRef` modify operations, `whileE`/`untilE`/`forE` loops, scalar loop assignments, and pure `TailRec` loops. |

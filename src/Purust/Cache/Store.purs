@@ -1,0 +1,474 @@
+-- | Observation-driven persistent disk cache store for the native Go host.
+-- | Preloads module metadata in parallel, promotes prefix hits directly to
+-- | PBO restored headers, and validates post-edit candidates via early cutoff.
+module Purust.Cache.Store
+  ( CacheContext
+  , ModuleCacheInput
+  , NativeSession
+  , LoadedEntry
+  , PreloadedBuild
+  , FreshSaveInput
+  , cacheCorruptMarker
+  , prepareSession
+  , preloadMeta
+  , promotePrefix
+  , publishOwnerImplHashes
+  , publishOwnerIfaceHash
+  , validateCandidate
+  , loadCachedImpls
+  , loadCachedRustOrFail
+  , storeFreshModules
+  , loadGlobalState
+  , saveGlobalState
+  ) where
+
+import Prelude
+
+import Data.Array as Array
+import Data.Either (Either(..))
+import Data.Foldable (all, foldM, foldl)
+import Data.List (List(..))
+import Data.Map (Map)
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
+import Data.Newtype (unwrap)
+import Data.Set (Set)
+import Data.Set as Set
+import Data.String as String
+import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.Traversable (for_)
+import Data.Tuple (Tuple(..))
+import Effect (Effect, foreachE)
+import Effect.Exception (error, throwException)
+import Effect.Ref as Ref
+import PureScript.Backend.Optimizer.Convert (BackendImplementations, BackendModule)
+import PureScript.Backend.Optimizer.CoreFn (Ident(..), ModuleName(..), Qualified(..))
+import PureScript.Backend.Optimizer.Observation as Observation
+import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineDirectiveMap)
+import PureScript.Backend.Optimizer.Semantics as Semantics
+import Purust.Cache.Bin as Bin
+import Purust.Cache.Wire
+  ( CachedMeta
+  , CachedRust
+  , GlobalCacheState
+  , ImplHash
+  , decodeGlobalState
+  , decodeImpls
+  , decodeMeta
+  , decodeRust
+  , emptyHeaderModule
+  , encodeGlobalState
+  , encodeImpls
+  , encodeMeta
+  , encodeRust
+  , hashImplementations
+  )
+import Purust.Parallel as Parallel
+
+cacheCorruptMarker :: String
+cacheCorruptMarker = "__PURUST_NATIVE_CACHE_CORRUPT__"
+
+type CacheContext =
+  { outputDir :: String
+  , outDir :: String
+  , devMode :: Boolean
+  , threadedFlag :: Boolean
+  , singleThreadedFlag :: Boolean
+  , rewriteLimit :: Int
+  , monomorphize :: Boolean
+  , jsonSchemas :: Boolean
+  , jsonLayouts :: Boolean
+  , jsonArrays :: Boolean
+  , directivesHash :: String
+  , baseDirectives :: InlineDirectiveMap
+  , exeFingerprint :: String
+  }
+
+type ModuleCacheInput =
+  { name :: String
+  , path :: String
+  , digest :: String
+  , deps :: Array String
+  , ffiPath :: Maybe String
+  , ffiStamp :: String
+  , ffiCargoStamp :: String
+  }
+
+type NativeSession =
+  { directory :: String
+  , outDir :: String
+  , contextKey :: String
+  , baseDirectives :: InlineDirectiveMap
+  , selfKeys :: Map String String
+  , orderedNames :: Array String
+  , indexByName :: Map String Int
+  }
+
+type LoadedEntry =
+  { name :: String
+  , selfKey :: String
+  , meta :: CachedMeta
+  , diskOk :: Boolean
+  }
+
+type PreloadedBuild =
+  { live :: Bin.LiveState
+  , implMemo :: Bin.ImplMemo
+  , loaded :: Map String LoadedEntry
+  , restoredHeaders :: Map String BackendModule
+  , candidates :: Map String LoadedEntry
+  , schedulingHints :: Map String (Array String)
+  , provenHits :: Set String
+  }
+
+type FreshSaveInput =
+  { name :: String
+  , meta :: CachedMeta
+  , rust :: CachedRust
+  , backend :: BackendModule
+  , reads :: Maybe Observation.Reads
+  , depOwners :: Array String
+  }
+
+hashContext :: CacheContext -> String
+hashContext ctx =
+  Bin.sha256Utf8 $ String.joinWith "\x00"
+    [ "purust/native-cache-v1"
+    , ctx.exeFingerprint
+    , show ctx.devMode
+    , show ctx.threadedFlag
+    , show ctx.singleThreadedFlag
+    , show ctx.rewriteLimit
+    , show ctx.monomorphize
+    , show ctx.jsonSchemas
+    , show ctx.jsonLayouts
+    , show ctx.jsonArrays
+    , ctx.directivesHash
+    ]
+
+hashSelfKey :: String -> ModuleCacheInput -> Array String -> String
+hashSelfKey contextKey m deps =
+  Bin.sha256Utf8 $ String.joinWith "\x00"
+    [ contextKey
+    , m.name
+    , m.digest
+    , fromMaybe "" m.ffiPath
+    , m.ffiStamp
+    , m.ffiCargoStamp
+    , String.joinWith "," deps
+    ]
+
+prepareSession :: CacheContext -> Array ModuleCacheInput -> Either String NativeSession
+prepareSession ctx modules = do
+  names <- foldl addUnique (Right Map.empty) (Array.mapWithIndex Tuple modules)
+  depsSorted <- Array.foldM (checkDeps names) [] (Array.mapWithIndex Tuple modules)
+  let
+    contextKey = hashContext ctx
+    orderedNames = map _.name modules
+    indexByName = Map.fromFoldable (Array.mapWithIndex (\i n -> Tuple n i) orderedNames)
+    selfKeys = Map.fromFoldable $
+      Array.zipWith (\m deps -> Tuple m.name (hashSelfKey contextKey m deps)) modules depsSorted
+  pure
+    { directory: ctx.outputDir <> "/.purust-cache"
+    , outDir: ctx.outDir
+    , contextKey
+    , baseDirectives: ctx.baseDirectives
+    , selfKeys
+    , orderedNames
+    , indexByName
+    }
+  where
+  addUnique acc (Tuple i m) = do
+    seen <- acc
+    if m.name == "" || Map.member m.name seen then
+      Left ("Empty or duplicate cache module: " <> m.name)
+    else Right (Map.insert m.name i seen)
+  checkDeps names acc (Tuple i m) =
+    let ds = Array.sort <<< Array.nub <<< Array.filter (_ /= m.name) $ m.deps
+    in case Array.find (\d -> maybe false (_ >= i) (Map.lookup d names)) ds of
+      Just bad -> Left ("Cache dependency " <> bad <> " must precede " <> m.name)
+      Nothing -> Right (Array.snoc acc ds)
+
+preloadMeta :: Int -> NativeSession -> Effect (Map String LoadedEntry)
+preloadMeta jobs session = do
+  entries <- Parallel.parMapEffect jobs loadOne session.orderedNames
+  pure $ Map.fromFoldable (Array.mapMaybe (\mb -> map (\e -> Tuple e.name e) mb) entries)
+  where
+  loadOne name = case Map.lookup name session.selfKeys of
+    Nothing -> pure Nothing
+    Just selfKey -> do
+      bytes <- Bin.loadCacheMeta session.directory selfKey name
+      mbMeta <- decodeMeta bytes
+      case mbMeta of
+        Just meta | meta.moduleName == name -> do
+          let san = String.replaceAll (Pattern ".") (Replacement "_") name
+              modDir = session.outDir <> "/Purs_" <> san
+          rsOk <- Bin.fileMatchesSha256 (modDir <> "/src/lib.rs") meta.libRsSha
+          tomlOk <- if rsOk then Bin.fileMatchesSha256 (modDir <> "/Cargo.toml") meta.cargoTomlSha else pure false
+          pure (Just { name, selfKey, meta, diskOk: rsOk && tomlOk })
+        _ -> pure Nothing
+
+promotePrefix
+  :: NativeSession
+  -> String
+  -> Map String LoadedEntry
+  -> Effect PreloadedBuild
+promotePrefix session globalLayoutHash rawLoaded = do
+  live <- Bin.newLiveState
+  implMemo <- Bin.newImplMemo
+  let
+    loaded = Map.filter (\e -> e.meta.globalLayoutHash == globalLayoutHash) rawLoaded
+    step acc (Tuple idx name) = case Map.lookup name loaded of
+      Nothing -> acc
+      Just entry ->
+        if canProvePrefix session acc.proven acc.implMaps loaded idx entry.meta then
+          acc
+            { proven = Set.insert name acc.proven
+            , implMaps = Map.insert name (implHashMap entry.meta.implHashes) acc.implMaps
+            , headers = Map.insert name (emptyHeaderModule (ModuleName name) entry.meta.directives) acc.headers
+            }
+        else
+          acc
+            { candidates = Map.insert name entry acc.candidates
+            , hints = Map.insert name (candidateOwners entry.meta) acc.hints
+            }
+    res = foldl step
+      { proven: Set.empty
+      , implMaps: Map.empty
+      , headers: Map.empty
+      , candidates: Map.empty
+      , hints: Map.empty
+      }
+      (Array.mapWithIndex Tuple session.orderedNames)
+  for_ (Set.toUnfoldable res.proven :: Array String) \name ->
+    case Map.lookup name loaded of
+      Just entry -> do
+        publishOwnerImplHashes live name entry.meta.implHashes
+        publishOwnerIfaceHash live name entry.meta.interfaceHash
+        Bin.recordHit live name
+      Nothing -> pure unit
+  pure
+    { live
+    , implMemo
+    , loaded
+    , restoredHeaders: res.headers
+    , candidates: res.candidates
+    , schedulingHints: res.hints
+    , provenHits: res.proven
+    }
+  where
+  implHashMap hs = Map.fromFoldable (map (\h -> Tuple h.ident h.hash) hs)
+
+canProvePrefix
+  :: NativeSession
+  -> Set String
+  -> Map String (Map String String)
+  -> Map String LoadedEntry
+  -> Int
+  -> CachedMeta
+  -> Boolean
+canProvePrefix session proven implMaps loaded idx meta =
+  all checkImpl meta.readImpls
+    && all checkDir meta.readDirectives
+    && all checkIface meta.depIfaces
+  where
+  isEarlier owner = maybe false (_ < idx) (Map.lookup owner session.indexByName)
+  checkImpl ri
+    | isEarlier ri.owner =
+        Set.member ri.owner proven
+          && (fromMaybe "" (Map.lookup ri.owner implMaps >>= Map.lookup ri.ident) == ri.expectedHash)
+    | otherwise = ri.expectedHash == ""
+  checkDir rd
+    | isEarlier rd.owner = Set.member rd.owner proven
+    | otherwise =
+        let ref = EvalExtern (Qualified (Just (ModuleName rd.owner)) (Ident rd.ident))
+        in Semantics.lookupDirective ref session.baseDirectives == rd.expected
+  checkIface di
+    | isEarlier di.owner =
+        Set.member di.owner proven
+          && (map (\e -> e.meta.interfaceHash) (Map.lookup di.owner loaded) == Just di.expectedHash)
+    | otherwise = di.expectedHash == ""
+
+candidateOwners :: CachedMeta -> Array String
+candidateOwners meta =
+  Array.nub $ map _.owner meta.readImpls <> map _.owner meta.readDirectives <> map _.owner meta.depIfaces
+
+publishOwnerImplHashes :: Bin.LiveState -> String -> Array ImplHash -> Effect Unit
+publishOwnerImplHashes live owner hashes =
+  Bin.setOwnerImplHashes live owner (map _.ident hashes) (map _.hash hashes)
+
+publishOwnerIfaceHash :: Bin.LiveState -> String -> String -> Effect Unit
+publishOwnerIfaceHash live owner hash =
+  Bin.setOwnerIfaceHash live owner hash
+
+validateCandidate
+  :: NativeSession
+  -> PreloadedBuild
+  -> Int
+  -> ModuleName
+  -> Observation.View
+  -> Effect (Maybe BackendModule)
+validateCandidate session preloaded curIdx modName view =
+  case Map.lookup (unwrap modName) preloaded.candidates of
+    Nothing -> pure Nothing
+    Just entry -> do
+      let
+        name = entry.name
+        meta = entry.meta
+        isEarlier owner = maybe false (_ < curIdx) (Map.lookup owner session.indexByName)
+      awaitUnavailable view (Array.filter isEarlier (candidateOwners meta))
+      waiting <- view.pending
+      if waiting then pure (Just (emptyHeaderModule modName meta.directives))
+      else do
+        matched <- verifyMetaReads preloaded.live view isEarlier meta
+        waitingAfter <- view.pending
+        if waitingAfter then pure (Just (emptyHeaderModule modName meta.directives))
+        else if matched then do
+          publishOwnerImplHashes preloaded.live name meta.implHashes
+          publishOwnerIfaceHash preloaded.live name meta.interfaceHash
+          Bin.recordHit preloaded.live name
+          pure (Just (emptyHeaderModule modName meta.directives))
+        else pure Nothing
+
+awaitUnavailable :: Observation.View -> Array String -> Effect Unit
+awaitUnavailable view owners = do
+  touchRef <- Ref.new 0
+  for_ owners \owner ->
+    unless (view.availableOwner owner) do
+      let found = isJust (view.directive (Qualified (Just (ModuleName owner)) (Ident "")))
+      Ref.modify_ (\c -> c + if found then 1 else 2) touchRef
+
+verifyMetaReads
+  :: Bin.LiveState -> Observation.View -> (String -> Boolean) -> CachedMeta -> Effect Boolean
+verifyMetaReads live view isEarlier meta = do
+  implsOk <- foldM checkImpl true meta.readImpls
+  if not implsOk || not (all checkDir meta.readDirectives) then pure false
+  else foldM checkIface true meta.depIfaces
+  where
+  checkImpl false _ = pure false
+  checkImpl true ri
+    | isEarlier ri.owner = (_ == ri.expectedHash) <$> Bin.lookupImplHash live ri.owner ri.ident
+    | otherwise = pure (ri.expectedHash == "")
+  checkDir rd =
+    view.directive (Qualified (Just (ModuleName rd.owner)) (Ident rd.ident)) == rd.expected
+  checkIface false _ = pure false
+  checkIface true di
+    | isEarlier di.owner = (_ == di.expectedHash) <$> Bin.lookupIfaceHash live di.owner
+    | otherwise = pure (di.expectedHash == "")
+
+loadCachedImpls :: NativeSession -> PreloadedBuild -> String -> Effect BackendImplementations
+loadCachedImpls session preloaded ownerName =
+  Bin.getOrLoad preloaded.implMemo ownerName \_ -> case Map.lookup ownerName preloaded.loaded of
+    Nothing -> throwException (error (cacheCorruptMarker <> ": missing owner " <> ownerName))
+    Just entry -> do
+      bytes <- Bin.loadCacheImpl session.directory entry.selfKey ownerName
+      decodeImpls bytes >>= case _ of
+        Just impls -> pure impls
+        Nothing -> do
+          Bin.removeCacheFile session.directory entry.selfKey
+          throwException (error (cacheCorruptMarker <> ": corrupt impl section for " <> ownerName))
+
+loadCachedRustOrFail :: NativeSession -> LoadedEntry -> Effect CachedRust
+loadCachedRustOrFail session entry = do
+  bytes <- Bin.loadCacheCode session.directory entry.selfKey entry.name
+  decodeRust bytes >>= case _ of
+    Just rust -> pure rust
+    Nothing -> do
+      Bin.removeCacheFile session.directory entry.selfKey
+      throwException (error (cacheCorruptMarker <> ": corrupt code section for " <> entry.name))
+
+storeFreshModules
+  :: Int
+  -> NativeSession
+  -> Bin.LiveState
+  -> Boolean
+  -> Array FreshSaveInput
+  -> Effect Int
+storeFreshModules jobs session live alreadyHashed fresh = do
+  implHashMap <-
+    if alreadyHashed then pure Map.empty
+    else do
+      pairs <- Parallel.parMapEffect jobs (\item -> Tuple item.name <$> hashImplementations item.backend.implementations) fresh
+      foreachE pairs \(Tuple name hashes) ->
+        Bin.setOwnerImplHashes live name (map _.ident hashes) (map _.hash hashes)
+      pure (Map.fromFoldable pairs)
+  foreachE fresh \item ->
+    Bin.setOwnerIfaceHash live item.name item.meta.interfaceHash
+  Bin.freezeLiveState live
+  results <- Parallel.parMapEffect jobs (saveOne implHashMap) fresh
+  pure (Array.length (Array.filter identity results))
+  where
+  saveOne implHashMap item = case Map.lookup item.name session.selfKeys of
+    Nothing -> pure false
+    Just selfKey -> do
+      hashes <- case Map.lookup item.name implHashMap of
+        Just hs -> pure hs
+        Nothing -> hashImplementations item.backend.implementations
+      mbReadImpls <- case item.reads of
+        Nothing -> pure (Just [])
+        Just reads -> collectReadImpls live reads.implementations
+      depIfaces <- collectDepIfaces live item.depOwners
+      case mbReadImpls of
+        Nothing -> pure false
+        Just readImpls -> do
+          let
+            readDirectives = case item.reads of
+              Nothing -> []
+              Just reads -> Array.mapMaybe (\(Tuple (Qualified mbMod (Ident ident)) expected) ->
+                map (\(ModuleName owner) -> { owner, ident, expected }) mbMod
+              ) (Map.toUnfoldable reads.directives :: Array _)
+            finalMeta = item.meta
+              { directives = item.backend.directives
+              , implHashes = hashes
+              , readImpls = readImpls
+              , readDirectives = readDirectives
+              , depIfaces = depIfaces
+              }
+          metaBytes <- encodeMeta finalMeta
+          codeBytes <- encodeRust item.rust
+          implBytes <- encodeImpls item.backend.implementations
+          Bin.saveCacheFile session.directory selfKey item.name metaBytes codeBytes implBytes
+
+collectReadImpls
+  :: Bin.LiveState
+  -> Map (Qualified Ident) Boolean
+  -> Effect (Maybe (Array { owner :: String, ident :: String, expectedHash :: String }))
+collectReadImpls live readsMap =
+  go (Map.toUnfoldable readsMap :: Array _) 0 Nil
+  where
+  go entries i acc = case Array.index entries i of
+    Nothing -> pure (Just (Array.reverse (Array.fromFoldable acc)))
+    Just (Tuple (Qualified mbMod (Ident ident)) found) -> case mbMod of
+      Nothing -> go entries (i + 1) acc
+      Just (ModuleName owner) ->
+        if not found then
+          go entries (i + 1) (Cons { owner, ident, expectedHash: "" } acc)
+        else do
+          h <- Bin.lookupImplHash live owner ident
+          if h == "" then pure Nothing
+          else go entries (i + 1) (Cons { owner, ident, expectedHash: h } acc)
+
+collectDepIfaces :: Bin.LiveState -> Array String -> Effect (Array { owner :: String, expectedHash :: String })
+collectDepIfaces live owners = go 0 Nil
+  where
+  uniq = Array.sort (Array.nub owners)
+  n = Array.length uniq
+  go i acc
+    | i >= n = pure (Array.reverse (Array.fromFoldable acc))
+    | otherwise = case Array.index uniq i of
+        Nothing -> go (i + 1) acc
+        Just owner -> do
+          h <- Bin.lookupIfaceHash live owner
+          go (i + 1) (Cons { owner, expectedHash: h } acc)
+
+loadGlobalState :: NativeSession -> Effect (Maybe GlobalCacheState)
+loadGlobalState session = do
+  bytes <- Bin.readBinFile (session.directory <> "/global-state.bin")
+  decodeGlobalState bytes >>= case _ of
+    Just st | st.contextKey == session.contextKey -> pure (Just st)
+    _ -> pure Nothing
+
+saveGlobalState :: NativeSession -> GlobalCacheState -> Effect Boolean
+saveGlobalState session st = do
+  bytes <- encodeGlobalState st
+  Bin.writeBinFileAtomic (session.directory <> "/global-state.bin") bytes

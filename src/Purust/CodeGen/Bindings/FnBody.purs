@@ -108,9 +108,10 @@ emitCurriedEffWorker { emitExpr, renames, valueEnums, modNameStr, allZeroArity, 
     hoistReuse = fnReuseContext
       { borrowedStrVars = Array.foldl (\s d -> if d.isBorrowStr then Set.insert d.varName s else s) fnReuseContext.borrowedStrVars hoisted.decls
       }
-    workerLoop = Just { name: identName, params: workerParams, view: Nothing, tco: true, impl: Just { name: "__purust_eff_worker", paramTypes: workerTypes, result: Any }, captures: [], int32Vars: Set.empty }
+    workerLoop = Just { name: identName, params: workerParams, view: Nothing, tco: true, impl: Just { name: "__purust_eff_worker", paramTypes: workerTypes, result: Any, borrowedStrCaps: Set.empty }, captures: [], int32Vars: Set.empty }
+    hoistedLive = Set.fromFoldable (map _.varName hoisted.decls)
     emitEffLoopBody curReuse _ =
-      let raw = emitExpr renames valueEnums modNameStr allZeroArity curReuse workerLoop workerArities globalClassFields workerBound Set.empty true hoisted.body
+      let raw = emitExpr renames valueEnums modNameStr allZeroArity curReuse workerLoop workerArities globalClassFields workerBound hoistedLive true hoisted.body
       in "loop {\n        break " <> raw <> ";\n    }"
     workerParamSet = Set.fromFoldable (map sanitizeIdent workerParams)
     wrappedEffLoop = wrapClosedLoopCellWithSelf (Just identName) valueEnums modNameStr hoistReuse workerArities globalClassFields workerBound workerParamSet hoisted.body emitEffLoopBody
@@ -118,7 +119,9 @@ emitCurriedEffWorker { emitExpr, renames, valueEnums, modNameStr, allZeroArity, 
       if Array.null hoisted.decls then wrappedEffLoop
       else case hoisted.peelExit of
         Just pe ->
-          let cRaw = emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext Nothing workerArities globalClassFields workerBound0 Set.empty false pe.exitCond
+          let condReuse = fnReuseContext { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing }
+              condAlive = Set.union (freeVariables pe.exitArm) (freeVariables hoisted.body)
+              cRaw = emitExpr renames valueEnums modNameStr allZeroArity condReuse Nothing workerArities globalClassFields workerBound0 condAlive false pe.exitCond
               cTy = inferTypeExpr modNameStr workerArities globalClassFields workerBound0 pe.exitCond
               cCode = boxUnbox renames valueEnums globalClassFields modNameStr Boolean cTy cRaw
               eCode = emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext Nothing workerArities globalClassFields workerBound0 Set.empty true pe.exitArm
@@ -239,14 +242,16 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
     topSrInitCode = topAsciiHoist.decls <> case topScalarRecMb of
       Just sr -> sr.initCode
       Nothing -> ""
+    topInvLive = Set.fromFoldable (map _.varName topInvRec.decls)
     renderTopBodyWith curReuse lCtx =
-      let raw =
+      let loopLive = if isJust lCtx then topInvLive else Set.empty
+          raw =
             if not isSelfRecursive && isNothing mbUnboxedRet && isNothing lCtx then
               case tryEmitArenaRegion emitExpr renames valueEnums modNameStr allZeroArity curReuse Nothing effArities globalClassFields effBound Set.empty effTopBody of
                 Just arenaCode -> arenaCode
                 Nothing -> emitExpr renames valueEnums modNameStr allZeroArity curReuse lCtx effArities globalClassFields effBound Set.empty false effTopBody
             else
-              emitExpr renames valueEnums modNameStr allZeroArity curReuse lCtx effArities globalClassFields effBound Set.empty false effTopBody
+              emitExpr renames valueEnums modNameStr allZeroArity curReuse lCtx effArities globalClassFields effBound loopLive false effTopBody
           bTy = inferTypeExpr modNameStr effArities globalClassFields effBound effTopBody
       in if continuesLoop modNameStr lCtx effTopBody || isJust mbUnboxedRet then raw
          else boxUnbox renames valueEnums globalClassFields modNameStr retType bTy raw
@@ -266,7 +271,9 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
       let inner = topInvRec.declsCode <> topSrInitCode <> loopCore
       in case topInvRec.peelExit of
         Just pe | not (Array.null topInvRec.decls) ->
-          let cRaw = emitExpr renames valueEnums modNameStr allZeroArity ufnReuseContext Nothing mergedArities globalClassFields bound Set.empty false pe.exitCond
+          let condReuse = ufnReuseContext { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing }
+              condAlive = Set.union (freeVariables pe.exitArm) (freeVariables topInvRec.body)
+              cRaw = emitExpr renames valueEnums modNameStr allZeroArity condReuse Nothing mergedArities globalClassFields bound condAlive false pe.exitCond
               cTy = inferTypeExpr modNameStr mergedArities globalClassFields bound pe.exitCond
               cCode = boxUnbox renames valueEnums globalClassFields modNameStr Boolean cTy cRaw
               eRaw = emitExpr renames valueEnums modNameStr allZeroArity ufnReuseContext Nothing mergedArities globalClassFields bound Set.empty false pe.exitArm

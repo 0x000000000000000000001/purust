@@ -29,7 +29,7 @@ import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.LetFusedBranches (matchRegexMatchVal, matchSplitFoldLet, matchUnconsVal)
 import Purust.CodeGen.Expr.LetMapLookup (isMapFindMinMaxExpr, isMapLookupExpr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, extractFusedPeekBranch, extractFusedPeekBranchGuarded, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, matchUnboxedVarAccess, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, stripEffectWrappers, tailRecEffectCall, unboxedAccessFieldTy)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, checkAltJoinTree, inferTypeExpr, isDeadPureNullary, matchAltJoinBody, shadowReuseVars)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, annotateScopedResult, checkAltJoinTree, inferTypeExpr, isDeadPureNullary, matchAltJoinBody, shadowReuseVars)
 import Purust.CodeGen.Ir.Simplify (inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.List.Analysis (matchTwoListPopLet)
 import Purust.CodeGen.List.Emit (emitListCallWithTransforms)
@@ -128,53 +128,67 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
     isFusableRegexMatchLenLet cName cVal cBody = case matchRegexMatchVal currentMod cVal of
       Nothing -> false
       Just _ -> isJust (extractFusedRegexMatchFirstLenBranch currentMod cName ("__purust_re_len_" <> cName) cBody)
-    collectLetChain acc e =
+    outerScopedTy :: NeutralExpr -> Maybe ExprType
+    outerScopedTy (NeutralExpr (Syn.TypeApp inner _)) = outerScopedTy inner
+    outerScopedTy (NeutralExpr (Typed ty _)) =
+      if unwrapType ty /= Any then Just ty else Nothing
+    outerScopedTy _ = Nothing
+    collectLetChain mbTy acc e =
       if isJust reuseContext.targetUnboxedRet || isJust reuseContext.altFailJoin || isJust reuseContext.activeArena then Nothing
-      else case stripCodegenWrappers e of
-        NeutralExpr (Let chainIdent chainLevel chainValue chainBody)
-          | Array.null (projectionChain chainValue)
-          , cName <- localIdentOf chainIdent chainLevel
-          , not (inEffectBlock && isJust (inlineEffectLetWith reuseContext currentMod cName chainValue chainBody))
-          , not (inEffectBlock && isJust (inlineReplicateIntoThawLet currentMod cName chainValue chainBody))
-          , isNothing (matchDeferredDirectEffLet ctx cName chainValue chainBody)
-          , isNothing (inlineJoinThunk cName chainValue chainBody)
-          , isNothing (inlinePartialAppLet currentMod aritiesMap cName chainValue chainBody)
-          , isNothing (inlineSingleStateTraverseLet currentMod reuseContext cName chainValue chainBody)
-          , isNothing (inlineVirtualRecordLet currentMod cName chainValue chainBody)
-          , isNothing (inlineSingleUseLazyLet currentMod cName chainValue chainBody)
-          , isNothing (inlineLocalCtorHelperLet currentMod reuseContext.localCtorHelpers cName chainIdent chainLevel chainValue chainBody)
-          , isNothing (matchTwoListPopLet currentMod reuseContext.localCtorHelpers reuseContext.twoListQueues cName chainValue chainBody)
-          , isNothing (inlineCtorBranchLet cName chainIdent chainLevel chainValue chainBody)
-          , not (not inEffectBlock && maybe false (\l -> l.tco && l.name /= cName && isJust (matchAltJoinBody currentMod cName chainBody)) mbLoop)
-          , not (isMapLookupExpr ctx chainValue && (isJust (extractFusedPeekBranch cName ("__purust_mlookup_" <> cName) chainBody) || isJust (extractFusedPeekLet cName ("__purust_mlookup_" <> cName) chainBody)))
-          , not (isMapFindMinMaxExpr ctx chainValue && isJust (extractFusedPeekBranch cName ("__purust_fmm_" <> cName) chainBody))
-          , not (isFusableOptLet cName chainValue chainBody)
-          , not (isFusableUnconsLet cName chainValue chainBody)
-          , not (isFusableRegexMatchLenLet cName chainValue chainBody)
-          , isNothing (matchSplitFoldLet ctx newBound cName chainValue chainBody)
-          , isNothing (matchScalarRecFoldLet currentMod cName chainValue chainBody)
-          , isNothing (matchFlatMapLet currentMod reuseContext aritiesMap cName chainValue chainBody)
-          , isNothing (matchTcoRecValCall currentMod reuseContext.tcoRecValFns chainValue)
-          , isNothing (detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFields bound chainValue)
-          , isNothing (matchUnboxedVarAccess currentMod reuseContext.unboxedVars chainValue >>= unboxedAccessFieldTy >>= \t -> if unwrapType t /= Any then Just t else Nothing)
-          , not (Map.member cName reuseContext.unboxedVars)
-          , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveCountedOffset clb chainValue)
-          , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveBoundedRoIdx clb chainValue)
-          , not (maybe false (\clb -> Set.member cName clb.boundedRoVars) reuseContext.countedLoopBounds)
-          , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveAffineOffset currentMod clb chainValue)
-          , not (not (Set.member cName (freeVariables chainBody)) && isDeadPureNullary chainValue)
-          , not (maybe false (\v -> Set.member v reuseContext.borrowedStrVars || Map.member v reuseContext.intSTArrVars) (localVarName chainValue)) ->
-              let entry = { ident: chainIdent, level: chainLevel, value: chainValue, body: chainBody }
-              in case stripCodegenWrappers chainBody of
-                NeutralExpr (Let _ _ _ _) -> collectLetChain (Array.snoc acc entry) chainBody
-                _ -> Just { lets: Array.snoc acc entry, body: chainBody }
-        _ -> Nothing
+      else
+        let effTy = case mbTy of
+              Just _ -> mbTy
+              Nothing -> outerScopedTy e
+        in case stripCodegenWrappers e of
+          NeutralExpr (Let chainIdent chainLevel chainValue chainBody)
+            | Array.null (projectionChain chainValue)
+            , cName <- localIdentOf chainIdent chainLevel
+            , not (inEffectBlock && isJust (inlineEffectLetWith reuseContext currentMod cName chainValue chainBody))
+            , not (inEffectBlock && isJust (inlineReplicateIntoThawLet currentMod cName chainValue chainBody))
+            , isNothing (matchDeferredDirectEffLet ctx cName chainValue chainBody)
+            , isNothing (inlineJoinThunk cName chainValue chainBody)
+            , isNothing (inlinePartialAppLet currentMod aritiesMap cName chainValue chainBody)
+            , isNothing (inlineSingleStateTraverseLet currentMod reuseContext cName chainValue chainBody)
+            , isNothing (inlineVirtualRecordLet currentMod cName chainValue chainBody)
+            , isNothing (inlineSingleUseLazyLet currentMod cName chainValue chainBody)
+            , isNothing (inlineLocalCtorHelperLet currentMod reuseContext.localCtorHelpers cName chainIdent chainLevel chainValue chainBody)
+            , isNothing (matchTwoListPopLet currentMod reuseContext.localCtorHelpers reuseContext.twoListQueues cName chainValue chainBody)
+            , isNothing (inlineCtorBranchLet cName chainIdent chainLevel chainValue chainBody)
+            , not (not inEffectBlock && maybe false (\l -> l.tco && l.name /= cName && isJust (matchAltJoinBody currentMod cName chainBody)) mbLoop)
+            , not (isMapLookupExpr ctx chainValue && (isJust (extractFusedPeekBranch cName ("__purust_mlookup_" <> cName) chainBody) || isJust (extractFusedPeekLet cName ("__purust_mlookup_" <> cName) chainBody)))
+            , not (isMapFindMinMaxExpr ctx chainValue && isJust (extractFusedPeekBranch cName ("__purust_fmm_" <> cName) chainBody))
+            , not (isFusableOptLet cName chainValue chainBody)
+            , not (isFusableUnconsLet cName chainValue chainBody)
+            , not (isFusableRegexMatchLenLet cName chainValue chainBody)
+            , isNothing (matchSplitFoldLet ctx newBound cName chainValue chainBody)
+            , isNothing (matchScalarRecFoldLet currentMod cName chainValue chainBody)
+            , isNothing (matchFlatMapLet currentMod reuseContext aritiesMap cName chainValue chainBody)
+            , isNothing (matchTcoRecValCall currentMod reuseContext.tcoRecValFns chainValue)
+            , isNothing (detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFields bound chainValue)
+            , isNothing (matchUnboxedVarAccess currentMod reuseContext.unboxedVars chainValue >>= unboxedAccessFieldTy >>= \t -> if unwrapType t /= Any then Just t else Nothing)
+            , not (Map.member cName reuseContext.unboxedVars)
+            , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveCountedOffset clb chainValue)
+            , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveBoundedRoIdx clb chainValue)
+            , not (maybe false (\clb -> Set.member cName clb.boundedRoVars) reuseContext.countedLoopBounds)
+            , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveAffineOffset currentMod clb chainValue)
+            , not (not (Set.member cName (freeVariables chainBody)) && isDeadPureNullary chainValue)
+            , not (maybe false (\v -> Set.member v reuseContext.borrowedStrVars || Set.member v reuseContext.borrowedAdtVars || Set.member v reuseContext.borrowedRefValVars || Map.member v reuseContext.intSTArrVars) (localVarName chainValue)) ->
+                let entry = { ident: chainIdent, level: chainLevel, value: chainValue, body: chainBody }
+                in case stripCodegenWrappers chainBody of
+                  NeutralExpr (Let _ _ _ _) -> collectLetChain effTy (Array.snoc acc entry) chainBody
+                  _ ->
+                    let finalBody = case effTy of
+                          Just ty -> annotateScopedResult ty chainBody
+                          Nothing -> chainBody
+                    in Just { lets: Array.snoc acc entry, body: finalBody, scopedTy: effTy }
+          _ -> Nothing
     genFlatChain chain =
       let lastInlined = Array.last chain.lets >>= \lastLet ->
             let lastName = localIdentOf lastLet.ident lastLet.level
             in case stripCodegenWrappers chain.body of
               NeutralExpr (App fn args)
-                | Just trCall <- tailRecEffectCall currentMod fn (NonEmptyArray.toArray args)
+                | inEffectBlock || isNothing chain.scopedTy
+                , Just trCall <- tailRecEffectCall currentMod fn (NonEmptyArray.toArray args)
                 , Just cbLocal <- localVarName trCall.callback
                 , cbLocal == lastName
                 , not (Set.member lastName (freeVariables trCall.seed))
@@ -188,34 +202,37 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
           step st chainLet =
             let chainName = localIdentOf chainLet.ident chainLet.level
                 chainBodyVars = freeVariables chainLet.body
-                chainValCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext st.mbLoop) aritiesMap globalClassFields st.bound (Set.union alive chainBodyVars) false chainLet.value
+                chainValCode = emitExpr renames valueEnums currentMod allZeroArity st.boxReuse (argLoopContext st.mbLoop) aritiesMap globalClassFields st.bound (Set.union alive chainBodyVars) false chainLet.value
                 chainValTy = inferTypeExpr currentMod aritiesMap globalClassFields st.bound chainLet.value
                 chainDead = if Set.member chainName chainBodyVars then "" else "    drop(" <> chainName <> ");\n"
                 chainMbLoop = case st.mbLoop of
                   Just l | l.name == chainName -> Nothing
                   _ -> st.mbLoop
-            in { code: st.code <> "    let mut " <> chainName <> " = " <> chainValCode <> ";\n" <> chainDead, bound: Map.insert chainName chainValTy st.bound, mbLoop: chainMbLoop }
-          chainBodyReuse letsToFilter =
-            if Map.isEmpty reuseContext.deadCellCandidates then reuseContext
+                nextReuse = shadowReuseVars [ chainName ] st.reuse
+                nextBoxReuse = shadowReuseVars [ chainName ] st.boxReuse
+            in { code: st.code <> "    let mut " <> chainName <> " = " <> chainValCode <> ";\n" <> chainDead, bound: Map.insert chainName chainValTy st.bound, mbLoop: chainMbLoop, reuse: nextReuse, boxReuse: nextBoxReuse }
+          initStep = { code: "", bound, mbLoop, reuse: reuseContext, boxReuse: boxCtx }
+          chainBodyReuse baseReuse letsToFilter =
+            if Map.isEmpty baseReuse.deadCellCandidates then baseReuse
             else
               let killed = Array.foldl (\acc cl -> Set.insert (localIdentOf cl.ident cl.level) (Set.union acc (freeVariables cl.value))) Set.empty letsToFilter
-              in reuseContext { deadCellCandidates = Map.filter (\nm -> not (Set.member nm killed)) reuseContext.deadCellCandidates }
+              in baseReuse { deadCellCandidates = Map.filter (\nm -> not (Set.member nm killed)) baseReuse.deadCellCandidates }
       in case lastInlined of
         Just (Left info) ->
-          let folded = Array.foldl step { code: "", bound, mbLoop } info.prefix
-          in case extractTailRecCallback currentMod reuseContext.directEffFns aritiesMap globalClassFields folded.bound info.callback of
+          let folded = Array.foldl step initStep info.prefix
+          in case extractTailRecCallback currentMod folded.reuse.directEffFns aritiesMap globalClassFields folded.bound info.callback of
             Just _ ->
-              "{\n" <> folded.code <> "    " <> emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity (reuseContext { deadCellCandidates = Map.empty }) aritiesMap globalClassFields folded.bound alive inEffectBlock info.callback info.seed <> "\n}"
+              "{\n" <> folded.code <> "    " <> emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity (folded.reuse { deadCellCandidates = Map.empty }) aritiesMap globalClassFields folded.bound alive inEffectBlock info.callback info.seed <> "\n}"
             Nothing ->
-              let foldedAll = Array.foldl step { code: "", bound, mbLoop } chain.lets
-              in "{\n" <> foldedAll.code <> "    " <> emitExpr renames valueEnums currentMod allZeroArity (chainBodyReuse chain.lets) foldedAll.mbLoop aritiesMap globalClassFields foldedAll.bound alive inEffectBlock chain.body <> "\n}"
+              let foldedAll = Array.foldl step initStep chain.lets
+              in "{\n" <> foldedAll.code <> "    " <> emitExpr renames valueEnums currentMod allZeroArity (chainBodyReuse foldedAll.reuse chain.lets) foldedAll.mbLoop aritiesMap globalClassFields foldedAll.bound alive inEffectBlock chain.body <> "\n}"
         Just (Right info) ->
-          let folded = Array.foldl step { code: "", bound, mbLoop } info.prefix
-          in "{\n" <> folded.code <> "    " <> emitExpr renames valueEnums currentMod allZeroArity (chainBodyReuse info.prefix) folded.mbLoop aritiesMap globalClassFields folded.bound alive true info.expr <> "\n}"
+          let folded = Array.foldl step initStep info.prefix
+          in "{\n" <> folded.code <> "    " <> emitExpr renames valueEnums currentMod allZeroArity (chainBodyReuse folded.reuse info.prefix) folded.mbLoop aritiesMap globalClassFields folded.bound alive true info.expr <> "\n}"
         Nothing ->
-          let folded = Array.foldl step { code: "", bound, mbLoop } chain.lets
-          in "{\n" <> folded.code <> "    " <> emitExpr renames valueEnums currentMod allZeroArity (chainBodyReuse chain.lets) folded.mbLoop aritiesMap globalClassFields folded.bound alive inEffectBlock chain.body <> "\n}"
-  in case collectLetChain [] expr of
+          let folded = Array.foldl step initStep chain.lets
+          in "{\n" <> folded.code <> "    " <> emitExpr renames valueEnums currentMod allZeroArity (chainBodyReuse folded.reuse chain.lets) folded.mbLoop aritiesMap globalClassFields folded.bound alive inEffectBlock chain.body <> "\n}"
+  in case collectLetChain Nothing [] expr of
     Just chain | Array.length chain.lets >= 2 -> Just (genFlatChain chain)
     _ -> Nothing
 

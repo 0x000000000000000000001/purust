@@ -38,7 +38,7 @@ import {
 } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
 
-const M = 'Wave8To11Gen';
+const M = 'UnboxedCollectionsGen';
 const iTy = Int.value;
 const nTy = Num.value;
 const bTy = Bool.value;
@@ -260,9 +260,9 @@ test('unboxed collections and monomorphization structural codegen assertions', (
     'bumpPair must compare stack (i64, i64) key without Rc<Tuple> on hit');
   assert.match(generated, /StackStr::<64>::new\(\)/,
     'checkConcat must lower speculative concat + Map.member to StackStr<64>');
-  assert.match(generated, /fn Wave8To11Gen_checkConcat__ro_strmap/,
+  assert.match(generated, /fn UnboxedCollectionsGen_checkConcat__ro_strmap/,
     'checkConcat must emit __ro_strmap companion for read-only Map String param');
-  assert.match(generated, /pub fn Wave8To11Gen_stIifeWrite__st</,
+  assert.match(generated, /pub fn UnboxedCollectionsGen_stIifeWrite__st</,
     'stIifeWrite must pass analyzeSTWorkerGroup through IIFE beta-reduction + Let aliasing');
   assert.match(generated, /__purust_set_from_array_str/,
     'strSetFromArr must lower Set.fromFoldable OrdString to __purust_set_from_array_str');
@@ -441,44 +441,44 @@ fn main() {
     // 5. FlatIntHashMap + FromFoldableMapValuesArray
     let rec = |k: i64, v: i64| Record_k_v::into_value(Record_k_v { k: k as i32, v: v as i32 });
     let xs = mk_array(vec![rec(30, 300), rec(10, 100), rec(20, 200), rec(10, 101)]);
-    match &*Wave8To11Gen_flatIntLookup(xs.clone(), 10) {
+    match &*UnboxedCollectionsGen_flatIntLookup(xs.clone(), 10) {
         Purs_Data_Maybe::Maybe::Just(v) => assert_eq!(v.get_v().unwrap_int(), 101),
         _ => panic!("expected Just for key 10"),
     }
-    match &*Wave8To11Gen_flatIntLookup(xs, 999) {
+    match &*UnboxedCollectionsGen_flatIntLookup(xs, 999) {
         Purs_Data_Maybe::Maybe::Nothing => {}
         _ => panic!("expected Nothing for key 999"),
     }
 
     // 6. UnboxedTuple (Int, Int) map key + FromFoldableMapValuesArray
     let mut m = ${rc}::new(Purs_Data_Map_Internal::Map::Leaf);
-    m = Wave8To11Gen_bumpPair(1, 2, m);
-    m = Wave8To11Gen_bumpPair(3, 4, m);
-    m = Wave8To11Gen_bumpPair(1, 2, m); // hit!
-    let vals = Wave8To11Gen_mapVals(m);
+    m = UnboxedCollectionsGen_bumpPair(1, 2, m);
+    m = UnboxedCollectionsGen_bumpPair(3, 4, m);
+    m = UnboxedCollectionsGen_bumpPair(1, 2, m); // hit!
+    let vals = UnboxedCollectionsGen_mapVals(m);
     assert_eq!(vals.array_len(), 2);
     assert_eq!(vals.array_get_opt(0).unwrap().unwrap_int(), 2);
     assert_eq!(vals.array_get_opt(1).unwrap().unwrap_int(), 1);
 
     // 7. Set.fromFoldable OrdString + StackStr<64> Map.member + __PurustRoStrHashMap
-    let sset = Wave8To11Gen_strSetFromArr(mk_array(vec![
+    let sset = UnboxedCollectionsGen_strSetFromArr(mk_array(vec![
         mk_string("k_foobar"),
         mk_string("alpha"),
         mk_string("k_foobar"),
         mk_string("zeta_long_key_exceeding_8_bytes"),
     ]));
-    assert!(Wave8To11Gen_checkConcat("foo".to_owned(), "bar".to_owned(), sset.clone()));
-    assert!(!Wave8To11Gen_checkConcat("foo".to_owned(), "baz".to_owned(), sset.clone()));
+    assert!(UnboxedCollectionsGen_checkConcat("foo".to_owned(), "bar".to_owned(), sset.clone()));
+    assert!(!UnboxedCollectionsGen_checkConcat("foo".to_owned(), "baz".to_owned(), sset.clone()));
     let ro = Purs_Data_Map_Internal::__PurustRoStrHashMap::from_map(sset.as_ref());
-    assert!(Wave8To11Gen_checkConcat__ro_strmap("foo".to_owned(), "bar".to_owned(), &ro));
-    assert!(!Wave8To11Gen_checkConcat__ro_strmap("foo".to_owned(), "baz".to_owned(), &ro));
+    assert!(UnboxedCollectionsGen_checkConcat__ro_strmap("foo".to_owned(), "bar".to_owned(), &ro));
+    assert!(!UnboxedCollectionsGen_checkConcat__ro_strmap("foo".to_owned(), "baz".to_owned(), &ro));
     assert!(ro.contains_key("alpha"));
     assert!(ro.contains_key("zeta_long_key_exceeding_8_bytes"));
     assert!(!ro.contains_key("missing"));
 
     // 8. STArray IIFE beta-reduction + Let aliasing (__st worker)
     let mut vec = vec![0_i32; 8];
-    Wave8To11Gen_stIifeWrite__st(3, &mut vec);
+    UnboxedCollectionsGen_stIifeWrite__st(3, &mut vec);
     assert_eq!(vec[3], 11);
 }
 `;

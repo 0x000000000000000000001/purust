@@ -17,8 +17,6 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums, isValueEnum)
-import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
-import Purust.MapIntrinsics as MapIntrinsics
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.Array as Array
@@ -138,12 +136,8 @@ emitStackListInit currentMod useVec sl =
   let adtPrefix = if sl.spec.adtMod == currentMod then "crate::" else "Purs_" <> sl.spec.adtMod <> "::"
       adtPath = adtPrefix <> sanitizeIdent sl.spec.adtTypeName
       Tuple enumDecl (Tuple elTy inlineCap) = case sl.unboxedAdt of
-        Just ua | ua.hasIntPayload && ua.valIsRef ->
-          Tuple ("const __PURUST_STK_UNIT: purust_core::Value = purust_core::Value::Unit;\n        #[derive(Clone, Copy)]\n        enum " <> sl.elEnumName <> "<'__stk> { Int(u8, i64), Val(u8, &'__stk crate::UnknownType) }\n        ") (Tuple (sl.elEnumName <> "<'_>") 128)
         Just ua | ua.hasIntPayload ->
           Tuple ("enum " <> sl.elEnumName <> " { Int(u8, i64), Val(u8, crate::UnknownType) }\n        ") (Tuple sl.elEnumName 64)
-        Just ua | ua.valIsRef ->
-          Tuple "const __PURUST_STK_UNIT: purust_core::Value = purust_core::Value::Unit;\n        " (Tuple "(u8, &crate::UnknownType)" 128)
         Just _ -> Tuple "" (Tuple "(u8, crate::UnknownType)" 64)
         Nothing -> Tuple "" (Tuple sl.spec.payloadRepr (if sl.spec.payloadIsValue then 64 else 128))
       ovDecl =
@@ -169,17 +163,6 @@ emitStackListPop currentMod sl =
            <> "if let std::option::Option::Some(__sv) = " <> sl.ovVar <> ".pop() { (true, __sv) } "
            <> "else if let " <> consPath <> "(ref __sh, ref __stl) = *" <> sl.baseVar <> " { " <> sl.baseVar <> " = __stl.as_ref(); (true, __sh.clone()) } "
            <> "else { (false, purust_core::Value::Unit) };\n            "
-       Just ua | ua.hasIntPayload && ua.valIsRef ->
-         let arms = String.joinWith " " (map (\c ->
-               if c.arity == 0 then c.rustCtor <> " => (true, " <> show c.tag <> "u8, 0_i64, &__PURUST_STK_UNIT),"
-               else if c.isInt then c.rustCtor <> "(ref __sf) => (true, " <> show c.tag <> "u8, __sf.unwrap_int(), &__PURUST_STK_UNIT),"
-               else c.rustCtor <> "(ref __sf) => (true, " <> show c.tag <> "u8, 0_i64, __sf),"
-             ) ua.ctors)
-         in "let (" <> sl.neVar <> ", " <> sl.tagVar <> ", " <> sl.intValVar <> ", " <> sl.valVar <> "): (bool, u8, i64, &crate::UnknownType) = "
-           <> "if let std::option::Option::Some(__sel) = " <> sl.ovVar <> ".pop() { match __sel { " <> sl.elEnumName <> "::Int(__st, __si) => (true, __st, __si, &__PURUST_STK_UNIT), " <> sl.elEnumName <> "::Val(__st, __sv) => (true, __st, 0_i64, __sv) } } "
-           <> "else if let " <> consPath <> "(ref __sh, ref __stl) = *" <> sl.baseVar <> " { " <> sl.baseVar <> " = __stl.as_ref(); "
-           <> "match __sh.unwrap_class::<" <> ua.adtRepr <> ">() { " <> arms <> " _ => (true, 254u8, 0_i64, &__PURUST_STK_UNIT) } } "
-           <> "else { (false, 255u8, 0_i64, &__PURUST_STK_UNIT) };\n            "
        Just ua | ua.hasIntPayload ->
          let arms = String.joinWith " " (map (\c ->
                if c.arity == 0 then c.rustCtor <> " => (true, " <> show c.tag <> "u8, 0_i64, purust_core::Value::Unit),"
@@ -191,16 +174,6 @@ emitStackListPop currentMod sl =
            <> "else if let " <> consPath <> "(ref __sh, ref __stl) = *" <> sl.baseVar <> " { " <> sl.baseVar <> " = __stl.as_ref(); "
            <> "match __sh.unwrap_class::<" <> ua.adtRepr <> ">() { " <> arms <> " _ => (true, 254u8, 0_i64, purust_core::Value::Unit) } } "
            <> "else { (false, 255u8, 0_i64, purust_core::Value::Unit) };\n            "
-       Just ua | ua.valIsRef ->
-         let arms = String.joinWith " " (map (\c ->
-               if c.arity == 0 then c.rustCtor <> " => (true, " <> show c.tag <> "u8, &__PURUST_STK_UNIT),"
-               else c.rustCtor <> "(ref __sf) => (true, " <> show c.tag <> "u8, __sf),"
-             ) ua.ctors)
-         in "let (" <> sl.neVar <> ", " <> sl.tagVar <> ", " <> sl.valVar <> "): (bool, u8, &crate::UnknownType) = "
-           <> "if let std::option::Option::Some((__st, __sv)) = " <> sl.ovVar <> ".pop() { (true, __st, __sv) } "
-           <> "else if let " <> consPath <> "(ref __sh, ref __stl) = *" <> sl.baseVar <> " { " <> sl.baseVar <> " = __stl.as_ref(); "
-           <> "match __sh.unwrap_class::<" <> ua.adtRepr <> ">() { " <> arms <> " _ => (true, 254u8, &__PURUST_STK_UNIT) } } "
-           <> "else { (false, 255u8, &__PURUST_STK_UNIT) };\n            "
        Just ua ->
          let arms = String.joinWith " " (map (\c ->
                if c.arity == 0 then c.rustCtor <> " => (true, " <> show c.tag <> "u8, purust_core::Value::Unit),"
@@ -221,8 +194,6 @@ emitStackListPop currentMod sl =
 analyzeStackListParam
   :: ValueEnums
   -> String
-  -> Map String KeyOrd
-  -> Set String
   -> Map String StackAdtSpec
   -> Map String ExprType
   -> Map String (Array (Tuple String ExprType))
@@ -231,7 +202,7 @@ analyzeStackListParam
   -> Array (Tuple String ExprType)
   -> NeutralExpr
   -> Maybe StackListInfo
-analyzeStackListParam valueEnums currentMod localOrdKinds flagMapVars localStackAdts aritiesMap globalClassFields initBound fnName paramPairs innerExpr =
+analyzeStackListParam valueEnums currentMod localStackAdts aritiesMap globalClassFields initBound fnName paramPairs innerExpr =
   let
     arity = Array.length paramPairs
     identOf mbId lvl = case mbId of
@@ -356,34 +327,17 @@ analyzeStackListParam valueEnums currentMod localOrdKinds flagMapVars localStack
           rs <- traverse (checkRead spec pSan) (exprChildren e)
           pure (Array.foldl mergeSt zeroSt rs)
 
-    isFlagMapLookupExpr v = case stripCodegenWrappers v of
-      NeutralExpr (App fn args) -> case MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds true true fn (NonEmptyArray.toArray args) of
-        Just (MapLookup { keyKind: Just OrdInt, map: mp }) -> maybe false (\m -> Set.member m flagMapVars) (localVarName mp)
-        _ -> false
-      NeutralExpr (UncurriedApp fn args) -> case MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds true true fn args of
-        Just (MapLookup { keyKind: Just OrdInt, map: mp }) -> maybe false (\m -> Set.member m flagMapVars) (localVarName mp)
-        _ -> false
-      _ -> false
-    isFlagLookupSndExpr flagLookups aE = case stripCodegenWrappers aE of
-      NeutralExpr (Accessor base (GetCtorField _ _ _ (Ident "Tuple") _ 1)) ->
-        case localVarName base of
-          Just m -> Set.member m flagLookups
-          Nothing -> case stripCodegenWrappers base of
-            NeutralExpr (Accessor base2 (GetCtorField _ _ _ (Ident "Just") _ 0)) ->
-              maybe false (\m -> Set.member m flagLookups) (localVarName base2)
-            _ -> false
-      _ -> false
-    checkUpd spec curBound flagLookups pSan = case _ of
+    checkUpd spec curBound pSan = case _ of
       StackTail -> Just zeroSt
       StackSame -> Just (zeroSt { sawSame = true })
       StackCons h rest -> do
         rh <- checkRead spec pSan h
-        rr <- checkUpd spec curBound flagLookups pSan rest
-        pure (mergeSt (rh { sawPush = true, pushedExprs = Array.snoc rh.pushedExprs { expr: h, pushBound: curBound, flagLookups } }) rr)
+        rr <- checkUpd spec curBound pSan rest
+        pure (mergeSt (rh { sawPush = true, pushedExprs = Array.snoc rh.pushedExprs { expr: h, pushBound: curBound } }) rr)
       StackFoldrCons arr fnExpr elParam elemExpr rest -> do
         ra <- checkRead spec pSan arr
         re <- if elParam == pSan then Just zeroSt else checkRead spec pSan elemExpr
-        rr <- checkUpd spec curBound flagLookups pSan rest
+        rr <- checkUpd spec curBound pSan rest
         let fnTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound fnExpr
             elTyFromFn = fromMaybe Any (Array.index (extractAllArgTypes fnTy) 0)
             arrTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound arr
@@ -392,43 +346,42 @@ analyzeStackListParam valueEnums currentMod localOrdKinds flagMapVars localStack
                 _ -> Any
               else elTyFromFn
             elBound = if elParam == "_" then curBound else Map.insert elParam elTy curBound
-        pure (mergeSt (mergeSt ra (re { sawPush = true, pushedExprs = Array.snoc re.pushedExprs { expr: elemExpr, pushBound: elBound, flagLookups: Set.delete elParam flagLookups } })) rr)
+        pure (mergeSt (mergeSt ra (re { sawPush = true, pushedExprs = Array.snoc re.pushedExprs { expr: elemExpr, pushBound: elBound } })) rr)
 
-    checkTail spec curBound flagLookups pIdx pSan e@(NeutralExpr syn) = case syn of
-      Typed _ inner -> checkTail spec curBound flagLookups pIdx pSan inner
-      Syn.TypeApp inner _ -> checkTail spec curBound flagLookups pIdx pSan inner
+    checkTail spec curBound pIdx pSan e@(NeutralExpr syn) = case syn of
+      Typed _ inner -> checkTail spec curBound pIdx pSan inner
+      Syn.TypeApp inner _ -> checkTail spec curBound pIdx pSan inner
       Branch pairs def -> do
-        rs <- traverse (\(Pair c b) -> mergeSt <$> checkRead spec pSan c <*> checkTail spec curBound flagLookups pIdx pSan b) (NonEmptyArray.toArray pairs)
-        rd <- checkTail spec curBound flagLookups pIdx pSan def
+        rs <- traverse (\(Pair c b) -> mergeSt <$> checkRead spec pSan c <*> checkTail spec curBound pIdx pSan b) (NonEmptyArray.toArray pairs)
+        rd <- checkTail spec curBound pIdx pSan def
         pure (Array.foldl mergeSt rd rs)
       App fn args
         | localVarName fn == Just fnName && NonEmptyArray.length args == arity -> do
             rs <- traverse (\(Tuple idx a) ->
-              if idx == pIdx then matchStackListUpdate currentMod spec pSan a >>= checkUpd spec curBound flagLookups pSan
+              if idx == pIdx then matchStackListUpdate currentMod spec pSan a >>= checkUpd spec curBound pSan
               else checkRead spec pSan a
             ) (Array.mapWithIndex Tuple (NonEmptyArray.toArray args))
             pure (Array.foldl mergeSt zeroSt rs)
       UncurriedApp fn args
         | localVarName fn == Just fnName && Array.length args == arity -> do
             rs <- traverse (\(Tuple idx a) ->
-              if idx == pIdx then matchStackListUpdate currentMod spec pSan a >>= checkUpd spec curBound flagLookups pSan
+              if idx == pIdx then matchStackListUpdate currentMod spec pSan a >>= checkUpd spec curBound pSan
               else checkRead spec pSan a
             ) (Array.mapWithIndex Tuple args)
             pure (Array.foldl mergeSt zeroSt rs)
       Let mbId lvl v b ->
         let nm = identOf mbId lvl
         in case inlineJoinThunk nm v b of
-          Just inlined -> checkTail spec curBound flagLookups pIdx pSan inlined
+          Just inlined -> checkTail spec curBound pIdx pSan inlined
           Nothing -> do
             rv <- checkRead spec pSan v
             if nm == pSan then pure rv
             else
               let nextBound = Map.insert nm (inferTypeExpr currentMod aritiesMap globalClassFields curBound v) curBound
-                  nextFlags = if isFlagMapLookupExpr v then Set.insert nm flagLookups else Set.delete nm flagLookups
-              in mergeSt rv <$> checkTail spec nextBound nextFlags pIdx pSan b
+              in mergeSt rv <$> checkTail spec nextBound pIdx pSan b
       _ -> checkRead spec pSan e
 
-    extractPushedCtor { expr, pushBound, flagLookups } = case stripCodegenWrappers expr of
+    extractPushedCtor { expr, pushBound } = case stripCodegenWrappers expr of
       NeutralExpr (CtorSaturated (Qualified mbMod _) _ _ (Ident cn) fields) ->
         let m = case mbMod of
               Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
@@ -438,10 +391,7 @@ analyzeStackListParam valueEnums currentMod localOrdKinds flagMapVars localStack
                let isIntArg = case fields of
                      [ Tuple _ aE ] -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields pushBound aE) == Int
                      _ -> false
-                   isBorrowedVal = case fields of
-                     [ Tuple _ aE ] -> isFlagLookupSndExpr flagLookups aE
-                     _ -> false
-               in Just { meta: cm, isIntArg, isBorrowedVal }
+               in Just { meta: cm, isIntArg }
              else Nothing
       NeutralExpr (App fn args) -> do
         fnNm <- directCallName currentMod fn
@@ -454,10 +404,7 @@ analyzeStackListParam valueEnums currentMod localOrdKinds flagMapVars localStack
           let isIntArg = case as of
                 [ aE ] -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields pushBound aE) == Int
                 _ -> false
-              isBorrowedVal = case as of
-                [ aE ] -> isFlagLookupSndExpr flagLookups aE
-                _ -> false
-          in Just { meta: cm, isIntArg, isBorrowedVal }
+          in Just { meta: cm, isIntArg }
         else Nothing
       NeutralExpr (UncurriedApp fn args) -> do
         fnNm <- directCallName currentMod fn
@@ -469,16 +416,13 @@ analyzeStackListParam valueEnums currentMod localOrdKinds flagMapVars localStack
           let isIntArg = case args of
                 [ aE ] -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields pushBound aE) == Int
                 _ -> false
-              isBorrowedVal = case args of
-                [ aE ] -> isFlagLookupSndExpr flagLookups aE
-                _ -> false
-          in Just { meta: cm, isIntArg, isBorrowedVal }
+          in Just { meta: cm, isIntArg }
         else Nothing
       NeutralExpr (Var (Qualified mbMod (Ident cn))) ->
         let m = case mbMod of
               Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
               Nothing -> currentMod
-        in ctorMeta m (sanitizeIdent cn) >>= \cm -> if cm.arity == 0 then Just { meta: cm, isIntArg: false, isBorrowedVal: false } else Nothing
+        in ctorMeta m (sanitizeIdent cn) >>= \cm -> if cm.arity == 0 then Just { meta: cm, isIntArg: false } else Nothing
       _ -> Nothing
 
     buildUnboxedAdt st =
@@ -505,9 +449,7 @@ analyzeStackListParam valueEnums currentMod localOrdKinds flagMapVars localStack
                         , isInt
                         }
                     ) uniq
-                    hasBorrowedValPush = Array.any (\p -> p.meta.arity == 1 && not p.isIntArg && p.isBorrowedVal) pushedInfo
-                    valIsRef = hasBorrowedValPush && Array.all (\p -> p.meta.arity == 0 || p.isIntArg || p.isBorrowedVal) pushedInfo
-                in Just { adtRepr, ctors, hasIntPayload: Array.any _.isInt ctors, valIsRef }
+                in Just { adtRepr, ctors, hasIntPayload: Array.any _.isInt ctors }
               else Nothing
 
   in if checkTailOnlyCalls true innerExpr /= Just true then Nothing
@@ -517,7 +459,7 @@ analyzeStackListParam valueEnums currentMod localOrdKinds flagMapVars localStack
        in if pSan /= "_" then
             case Map.lookup repr localStackAdts of
               Just spec ->
-                case checkTail spec initBound Set.empty i pSan innerExpr of
+                case checkTail spec initBound i pSan innerExpr of
                   Just st | st.sawPush ->
                     Just
                       { paramIdx: i

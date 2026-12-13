@@ -591,7 +591,7 @@ emitStructToRecord cfg parsed matched expr =
 emitHandleReturn :: IdiomaticFfiConfig -> ParsedRustFile -> String -> Boolean -> String -> String -> String
 emitHandleReturn cfg _ name targetIsBoxed targetAbiTy expr =
   let
-    isForeign = Array.elem name cfg.foreignDataNames || startsWith "std::rc::Rc<crate::" targetAbiTy
+    isForeign = Array.elem name cfg.foreignDataNames || startsWith "std::rc::Rc<" targetAbiTy
   in if isForeign || targetAbiTy == "crate::UnknownType" then
     let rcVal = "std::rc::Rc::new(" <> expr <> ")"
     in if targetIsBoxed || targetAbiTy == "crate::UnknownType" then

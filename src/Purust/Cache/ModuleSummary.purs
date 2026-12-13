@@ -1,0 +1,282 @@
+-- | Per-module metadata extraction and Release global-invariance fingerprints
+-- | shared between cold builds and incremental native cache hits.
+module Purust.Cache.ModuleSummary
+  ( ModuleSummary
+  , computeModuleSummary
+  , hashGlobalLayout
+  , emptyStubModule
+  ) where
+
+import Prelude
+
+import Data.Array as Array
+import Data.Foldable (foldl)
+import Data.List as List
+import Data.Map (Map)
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Newtype (unwrap)
+import Data.Set (Set)
+import Data.Set as Set
+import Data.String as String
+import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.Tuple (Tuple(..))
+import Effect (Effect)
+import PureScript.Backend.Optimizer.CoreFn
+  ( Ann(..)
+  , Bind(..)
+  , Binder(..)
+  , Binding(..)
+  , CaseAlternative(..)
+  , CaseGuard(..)
+  , Expr(..)
+  , ExprType(..)
+  , Guard(..)
+  , Ident(..)
+  , Import(..)
+  , Module(..)
+  , ModuleName(..)
+  , Prop(..)
+  , Qualified(..)
+  , importName
+  )
+import Purust.Analysis.ASTCollector as ASTCollector
+import Purust.Analysis.ClassFields (superclassFields)
+import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts)
+import Purust.Cache.Bin as Bin
+import Purust.Cache.Wire.ExprType (writeExprType)
+import Purust.Cache.Wire.Primitives (writeArray, writeMap, writeSet)
+import Purust.DataLayout (ValueEnums, foreignHandleKey, opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, valueEnumsForModules)
+import Purust.ForeignTypes (foreignUnboundTypes)
+import Purust.Threading (ffiRequiresThreaded, scanPurustCoreUsageRaw)
+
+type ModuleSummary =
+  { exports :: Array String
+  , imports :: Array String
+  , ffiThreadingReason :: Maybe String
+  , ffiRecordStructs :: Array String
+  , arities :: Map String ExprType
+  , classFields :: Map String (Array (Tuple String ExprType))
+  , valueEnums :: ValueEnums
+  , uncurriedFns :: Set String
+  , shapes :: Array ASTCollector.ShapeOccurrence
+  , classShapes :: Array String
+  , classLabels :: Array String
+  , monoSigHash :: String
+  , recordTypesHash :: String
+  }
+
+computeModuleSummary :: Boolean -> Module Ann -> String -> String -> Effect ModuleSummary
+computeModuleSummary devMode mod@(Module m) source ffiContent = do
+  let
+    dotted = unwrap m.name
+    modName = String.replaceAll (Pattern ".") (Replacement "_") dotted
+    singleList = List.singleton mod
+    arities = buildGlobalArities singleList
+    classFields = buildGlobalClassFields singleList
+    uncurriedFns = buildGlobalUncurriedFns singleList
+    defined = Set.fromFoldable (map _.name m.dataDecls <> map _.name m.classDecls)
+    valueEnums = Set.unions
+      [ valueEnumsForModules singleList
+      , Set.fromFoldable (map (opaqueForeignTypeKey modName) (foreignUnboundTypes source ffiContent))
+      , opaqueTypeSynonymsForSource modName defined source
+      , Set.fromFoldable (map (foreignHandleKey dotted) (foreignUnboundTypes source ""))
+      , opaqueEmptyTypesForModules singleList
+      ]
+    shapes = ASTCollector.collectRecordShapesModule mod
+    classShapes = Array.mapMaybe (\cd ->
+      let labels = map (\(Tuple n _) -> n) (Array.concat [ superclassFields cd, cd.methods ])
+      in if Array.null labels then Nothing else Just (String.joinWith "," labels)
+    ) m.classDecls
+    classLabels = Array.concatMap (\cd ->
+      map (\(Tuple n _) -> n) (Array.concat [ superclassFields cd, cd.methods ])
+    ) m.classDecls
+    ffiThreadingReason =
+      if ffiRequiresThreaded ffiContent then Just (dotted <> ".rs async FFI") else Nothing
+    ffiRecordStructs =
+      if ffiContent == "" then []
+      else Array.mapMaybe (\tok ->
+        if String.take 2 tok == "S:" then Just (String.drop 2 tok) else Nothing
+      ) (scanPurustCoreUsageRaw [ ffiContent ])
+  monoSigHash <- if devMode then pure "" else computeMonoSigHash mod arities
+  recordTypesHash <- if devMode then pure "" else computeRecordTypesHash mod
+  pure
+    { exports: map unwrap m.exports
+    , imports: map (unwrap <<< importName) m.imports
+    , ffiThreadingReason
+    , ffiRecordStructs
+    , arities
+    , classFields
+    , valueEnums
+    , uncurriedFns
+    , shapes
+    , classShapes
+    , classLabels
+    , monoSigHash
+    , recordTypesHash
+    }
+
+computeMonoSigHash :: Module Ann -> Map String ExprType -> Effect String
+computeMonoSigHash (Module m) arities = do
+  tc <- Bin.newTypeHashCache
+  w <- Bin.newHashWriter tc
+  writeArray w (\w' d -> do
+    Bin.writeStr w' d.name
+    writeArray w' Bin.writeStr d.vars
+    writeArray w' (\w'' c -> Bin.writeStr w'' c.name *> writeArray w'' writeExprType c.fields) d.constructors
+  ) m.dataDecls
+  writeArray w (\w' c -> do
+    Bin.writeStr w' c.name
+    writeArray w' (\w'' (Tuple n t) -> Bin.writeStr w'' n *> writeExprType w'' t) c.methods
+  ) m.classDecls
+  let polyArities = Map.filter isPolyOrConstrained arities
+  writeMap w Bin.writeStr writeExprType polyArities
+  let extRefs = collectExtRefs (unwrap m.name) m.decls
+  writeSet w Bin.writeStr extRefs
+  Bin.sha256BinBytes <$> Bin.finishWriter w
+
+isPolyOrConstrained :: ExprType -> Boolean
+isPolyOrConstrained = go
+  where
+  go = case _ of
+    ForAll _ _ -> true
+    ConstrainedType cs _ | not (Array.null cs) -> true
+    TypeVar _ -> true
+    Func as r -> Array.any go as || go r
+    ADT _ _ as -> Array.any go as
+    Array t -> go t
+    Record r -> go r
+    Row ps tl -> Array.any (\(Tuple _ t) -> go t) ps || fromMaybe false (map go tl)
+    TypeApp f as -> go f || Array.any go as
+    TypeLam _ t -> go t
+    _ -> false
+
+collectExtRefs :: String -> Array (Bind Ann) -> Set String
+collectExtRefs selfMod decls = foldl onBind Set.empty decls
+  where
+  onBind acc = case _ of
+    NonRec (Binding _ _ e) -> onExpr acc e
+    Rec bs -> foldl (\a (Binding _ _ e) -> onExpr a e) acc bs
+  onExpr acc = case _ of
+    ExprVar _ (Qualified (Just (ModuleName mn)) (Ident id_))
+      | mn /= selfMod -> Set.insert (mn <> "." <> id_) acc
+    ExprVar _ _ -> acc
+    ExprLit _ lit -> foldl onExpr acc lit
+    ExprApp _ f x -> onExpr (onExpr acc f) x
+    ExprAbs _ _ b -> onExpr acc b
+    ExprTypeApp _ i _ -> onExpr acc i
+    ExprAccessor _ i _ -> onExpr acc i
+    ExprUpdate _ b ps -> foldl (\a (Prop _ v) -> onExpr a v) (onExpr acc b) ps
+    ExprConstructor _ _ _ _ -> acc
+    ExprLet _ bs b -> onExpr (foldl onBind acc bs) b
+    ExprCase _ ss alts ->
+      let acc1 = foldl onExpr acc ss
+      in foldl (\a (CaseAlternative _ g) -> case g of
+           Unconditional e -> onExpr a e
+           Guarded gs -> foldl (\a2 (Guard c e) -> onExpr (onExpr a2 c) e) a gs
+         ) acc1 alts
+
+computeRecordTypesHash :: Module Ann -> Effect String
+computeRecordTypesHash (Module m) = do
+  tc <- Bin.newTypeHashCache
+  w <- Bin.newHashWriter tc
+  Array.foldM (\_ bn -> emitRecBind w bn) unit m.decls
+  Array.foldM (\_ (Tuple _ mbTy) -> case mbTy of
+    Just ty -> emitRecTypes w ty
+    Nothing -> pure unit
+  ) unit (Map.toUnfoldable m.foreign :: Array _)
+  Array.foldM (\_ d -> Array.foldM (\_ c -> Array.foldM (\_ t -> emitRecTypes w t) unit c.fields) unit d.constructors) unit m.dataDecls
+  Array.foldM (\_ c -> Array.foldM (\_ (Tuple _ t) -> emitRecTypes w t) unit c.methods) unit m.classDecls
+  Bin.sha256BinBytes <$> Bin.finishWriter w
+
+emitRecTypes :: Bin.BinWriter -> ExprType -> Effect Unit
+emitRecTypes w ty = case ty of
+  Record row -> writeExprType w (Record row)
+  Row _ _ -> writeExprType w ty
+  Array t -> emitRecTypes w t
+  ADT _ _ as -> Array.foldM (\_ a -> emitRecTypes w a) unit as
+  TypeApp f as -> emitRecTypes w f *> Array.foldM (\_ a -> emitRecTypes w a) unit as
+  Func as r -> Array.foldM (\_ a -> emitRecTypes w a) unit as *> emitRecTypes w r
+  ForAll _ t -> emitRecTypes w t
+  TypeLam _ t -> emitRecTypes w t
+  ConstrainedType cs t ->
+    Array.foldM (\_ (Tuple _ as) -> Array.foldM (\_ a -> emitRecTypes w a) unit as) unit cs *> emitRecTypes w t
+  _ -> pure unit
+
+emitRecAnn :: Bin.BinWriter -> Ann -> Effect Unit
+emitRecAnn w (Ann a) = case a.type of
+  Just ty -> emitRecTypes w ty
+  Nothing -> pure unit
+
+emitRecBinder :: Bin.BinWriter -> Binder Ann -> Effect Unit
+emitRecBinder w = case _ of
+  BinderNull ann -> emitRecAnn w ann
+  BinderVar ann _ -> emitRecAnn w ann
+  BinderNamed ann _ b -> emitRecAnn w ann *> emitRecBinder w b
+  BinderConstructor ann _ _ bs -> emitRecAnn w ann *> Array.foldM (\_ b -> emitRecBinder w b) unit bs
+  BinderLit ann lit -> emitRecAnn w ann *> Array.foldM (\_ b -> emitRecBinder w b) unit (Array.fromFoldable lit)
+
+emitRecBind :: Bin.BinWriter -> Bind Ann -> Effect Unit
+emitRecBind w = case _ of
+  NonRec (Binding ann _ e) -> emitRecAnn w ann *> emitRecExpr w e
+  Rec bs -> Array.foldM (\_ (Binding ann _ e) -> emitRecAnn w ann *> emitRecExpr w e) unit bs
+
+emitRecExpr :: Bin.BinWriter -> Expr Ann -> Effect Unit
+emitRecExpr w = case _ of
+  ExprVar ann _ -> emitRecAnn w ann
+  ExprLit ann lit -> emitRecAnn w ann *> Array.foldM (\_ e -> emitRecExpr w e) unit (Array.fromFoldable lit)
+  ExprApp ann f x -> emitRecAnn w ann *> emitRecExpr w f *> emitRecExpr w x
+  ExprAbs ann _ b -> emitRecAnn w ann *> emitRecExpr w b
+  ExprTypeApp ann i ty -> emitRecAnn w ann *> emitRecTypes w ty *> emitRecExpr w i
+  ExprAccessor ann i _ -> emitRecAnn w ann *> emitRecExpr w i
+  ExprUpdate ann b ps -> emitRecAnn w ann *> emitRecExpr w b *> Array.foldM (\_ (Prop _ v) -> emitRecExpr w v) unit ps
+  ExprConstructor ann _ _ _ -> emitRecAnn w ann
+  ExprLet ann bs b -> emitRecAnn w ann *> Array.foldM (\_ bn -> emitRecBind w bn) unit bs *> emitRecExpr w b
+  ExprCase ann ss alts ->
+    emitRecAnn w ann
+      *> Array.foldM (\_ s -> emitRecExpr w s) unit ss
+      *> Array.foldM (\_ (CaseAlternative bs g) ->
+           Array.foldM (\_ b -> emitRecBinder w b) unit bs *> case g of
+             Unconditional e -> emitRecExpr w e
+             Guarded gs -> Array.foldM (\_ (Guard c e) -> emitRecExpr w c *> emitRecExpr w e) unit gs
+         ) unit alts
+
+hashGlobalLayout
+  :: Boolean
+  -> Map String String
+  -> Set String
+  -> TypedRecordLayouts
+  -> String
+hashGlobalLayout threaded fieldRenameMap activeKnownRecordShapes typedRecordLayouts =
+  let
+    renStr = String.joinWith "," $ map (\(Tuple k v) -> k <> "=" <> v) (Map.toUnfoldable fieldRenameMap :: Array _)
+    shapesStr = String.joinWith ";" (Set.toUnfoldable activeKnownRecordShapes :: Array _)
+    kindTag = case _ of
+      FieldInt -> "I"
+      FieldNumber -> "N"
+      FieldBoolean -> "B"
+      FieldChar -> "C"
+      FieldValueEnum mn en id_ -> "E:" <> mn <> ":" <> en <> ":" <> show id_
+    layoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
+      sn <> ":" <> String.joinWith "," (map (\(Tuple f fk) -> f <> "=" <> kindTag fk) (Map.toUnfoldable fm :: Array _))
+    ) (Map.toUnfoldable typedRecordLayouts :: Array _)
+  in
+    Bin.sha256Utf8 (String.joinWith "\x00" [ show threaded, renStr, shapesStr, layoutsStr ])
+
+emptyStubModule :: String -> Array String -> Module Ann
+emptyStubModule name imports =
+  let emptySpan = { path: "", start: { line: 0, column: 0 }, end: { line: 0, column: 0 } }
+  in Module
+    { name: ModuleName name
+    , path: ""
+    , span: emptySpan
+    , comments: []
+    , imports: map (\dep -> Import (Ann { span: emptySpan, meta: Nothing, type: Nothing, sourceUsage: Nothing }) (ModuleName dep)) imports
+    , exports: []
+    , reExports: []
+    , decls: []
+    , foreign: Map.empty
+    , dataDecls: []
+    , classDecls: []
+    }

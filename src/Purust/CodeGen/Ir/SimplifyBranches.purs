@@ -91,9 +91,9 @@ detectBoxedAdtSwitch valueEnums currentMod reuseContext aritiesMap globalClassFi
             Local mbId lvl -> identOf mbId lvl /= targetVar
             Let mbId lvl v b -> go v && (identOf mbId lvl == targetVar || go b)
             EffectBind mbId lvl v b -> go v && (identOf mbId lvl == targetVar || go b)
-            Abs ps b -> Array.any (\(Tuple m l) -> identOf m l == targetVar) (NonEmptyArray.toArray ps) || go b
-            UncurriedAbs ps b -> Array.any (\(Tuple m l) -> identOf m l == targetVar) ps || go b
-            UncurriedEffectAbs ps b -> Array.any (\(Tuple m l) -> identOf m l == targetVar) ps || go b
+            Abs _ _ -> not (Set.member targetVar (freeVariables e))
+            UncurriedAbs _ _ -> not (Set.member targetVar (freeVariables e))
+            UncurriedEffectAbs _ _ -> not (Set.member targetVar (freeVariables e))
             LetRec _ bs b ->
               Array.any (\(Tuple (Ident n) _) -> sanitizeIdent n == targetVar) (NonEmptyArray.toArray bs)
                 || (Array.all (\(Tuple _ v) -> go v) (NonEmptyArray.toArray bs) && go b)

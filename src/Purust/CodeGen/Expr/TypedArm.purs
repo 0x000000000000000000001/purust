@@ -20,7 +20,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Expr.AbsEmit (genAbs, genEffectAbs, tryEmitAdaptedAbs)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, copyScalarType)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, annotateScopedResult, inferTypeExpr, printAST)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, annotateScopedResult, inferTypeExpr)
 import Purust.CodeGen.ReuseContextOps (firstLazy)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, UnboxedRetKind(..))
@@ -115,7 +115,7 @@ emitTypedAbs { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCon
               else []
         in Tuple (implicitParams <> p1) body
     actualTy = buildAbsActualTy effectiveTy paramsArr
-  in "/* Typed Abs */" <> boxUnbox renames valueEnums globalClassFields currentMod effectiveTy actualTy
+  in boxUnbox renames valueEnums globalClassFields currentMod effectiveTy actualTy
     (genAbs emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive paramsArr actualTy innerBody)
 
 emitTypedUncurriedAbs
@@ -129,13 +129,12 @@ emitTypedUncurriedAbs { emitExpr, renames, valueEnums, currentMod, allZeroArity,
   let
     paramsArr = map (\(Tuple mbId lvl) -> localIdentOf mbId lvl) params
     actualTy = buildAbsActualTy effectiveTy paramsArr
-    tag = if isEffect then "/* Typed UncurriedEffectAbs */" else "/* Typed UncurriedAbs */"
     emitted =
       if isEffect then
         genEffectAbs emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive paramsArr actualTy body
       else
         genAbs emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive paramsArr actualTy body
-  in tag <> boxUnbox renames valueEnums globalClassFields currentMod effectiveTy actualTy emitted
+  in boxUnbox renames valueEnums globalClassFields currentMod effectiveTy actualTy emitted
 
 buildAbsActualTy :: ExprType -> Array String -> ExprType
 buildAbsActualTy effectiveTy paramsArr =
@@ -148,9 +147,33 @@ buildAbsActualTy effectiveTy paramsArr =
   in Func filledArgTys finalRetTy
 
 emitTypedRecordLit :: ExprCtx -> ExprType -> NeutralExpr -> Array (Prop NeutralExpr) -> String
-emitTypedRecordLit { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } ty inner props =
+emitTypedRecordLit { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } ty inner props =
   case unwrapType ty of
     Unit | Array.null props -> "()"
+    ADT _ [ "Foreign", "Foreign" ] _ ->
+      -- A record literal coerced to `Foreign` (`unsafeToForeign`, `Yoga.JSON`,
+      -- etc.) can have its own-property order observed by JS-compatible FFI
+      -- (`JSON.stringify`, `Object.keys`). Emit an ordered `DynamicRecord` in
+      -- `props` order rather than collapsing into a shared fixed-order struct.
+      let
+        propsArr = Array.fromFoldable props
+      in
+        if Array.null propsArr then
+          "purust_core::Value::DynamicRecord(perceus_ptr::PerceusPtr::new(purust_core::RecordFields::new()))"
+        else
+          let
+            inserts = Array.mapWithIndex (\i (Prop p val) ->
+              let
+                subsequentProps = Array.drop (i + 1) propsArr
+                aliveForProp = Set.union alive (Array.foldl (\acc (Prop _ sv) -> Set.union acc (freeVariables sv)) Set.empty subsequentProps)
+                valCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForProp false val
+                valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
+                boxed = boxUnbox renames valueEnums globalClassFields currentMod Any valTy valCode
+              in
+                "__fields.insert_static(" <> show p <> ", " <> boxed <> ");"
+            ) propsArr
+          in
+            "{ let mut __fields = purust_core::RecordFields::with_capacity(" <> show (Array.length propsArr) <> "); " <> String.joinWith " " inserts <> " purust_core::Value::DynamicRecord(perceus_ptr::PerceusPtr::new(__fields)) }"
     ADT _ fqnParts _
       | Array.length fqnParts >= 2
       , codegenExprTypeWithValueEnums valueEnums currentMod false ty /= "crate::UnknownType" ->
@@ -198,7 +221,7 @@ emitTypedRecordLit { emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     _ ->
       let innerCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock inner
           innerTy = inferTypeExpr currentMod aritiesMap globalClassFields bound inner
-      in "/* Typed " <> codegenExprTypeWithValueEnums valueEnums currentMod true ty <> " <- " <> codegenExprTypeWithValueEnums valueEnums currentMod true innerTy <> " : " <> printAST inner <> " */" <> boxUnbox renames valueEnums globalClassFields currentMod ty innerTy innerCode
+      in boxUnbox renames valueEnums globalClassFields currentMod ty innerTy innerCode
 
 emitTypedGeneral :: ExprCtx -> ExprType -> NeutralExpr -> String
 emitTypedGeneral ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } ty inner =
@@ -243,4 +266,4 @@ emitTypedGeneral ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, 
     Just code -> code
     Nothing ->
       let innerCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock inner
-      in "/* Typed " <> codegenExprTypeWithValueEnums valueEnums currentMod true ty <> " <- " <> codegenExprTypeWithValueEnums valueEnums currentMod true innerTy <> " : " <> printAST inner <> " */" <> boxUnbox renames valueEnums globalClassFields currentMod fixedTy innerTy innerCode
+      in boxUnbox renames valueEnums globalClassFields currentMod fixedTy innerTy innerCode

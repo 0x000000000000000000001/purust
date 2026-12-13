@@ -39,6 +39,7 @@ Protocol: frozen release builds via `bin/purust-native`, 3 independent sequentia
   - `npm run test:native`: **312 / 312** byte-identical generated files across 152 fresh TAST modules.
   - `node tests/tast/idiomatic-ffi.mjs`: PASS (Rc, Arc, `cargo test`, async `Aff` + `CancelToken`).
   - `node tools/release-smoke.mjs --bin bin/purust-native --require-examples`: PASS.
+  - Sibling `purust-*` library ecosystem (`./bin/modtest` and GitHub Actions CI): **57 / 57** passing on both native and JS compiler hosts (all earlier gaps resolved, including `purust-yoga-json` and `purust-argonaut-core`).
 
 ## 2026-12-09: v1.0.0 Official Release Qualification (146/146 Stable + Maintainability Refactor)
 
@@ -220,9 +221,9 @@ Protocol: frozen release builds, 3 independent processes per campaign, exact ora
 ### Sibling Rust library ecosystem (`./bin/modtest`)
 
 - **53 / 54** Rust-ported `purust-*` libraries pass their complete PureScript + Rust test suites (`PURS=/Users/0x1/.local/bin/purs ./bin/modtest`).
-- **Known remaining gaps (2 of 55 sibling repos)**:
-  - `purust-yoga-json`: **60 / 61** passing; the single remaining test (`roundtrips Either`) is a JSON object key serialization ordering difference (`{"type":"right","value":3}` vs `{"value":3,"type":"right"}`) from `Record.Builder` insertion order vs record struct field order.
-  - `purust-argonaut-core`: `bin/test` still points to the legacy `gopurs` test runner and has not been switched to `purust` yet.
+- **Known remaining gaps at the 2026-12-06 snapshot (2 of 55 sibling repos; both resolved in subsequent releases, now 57 / 57 passing)**:
+  - `purust-yoga-json`: **60 / 61** passing at 2026-12-06 (resolved); the single remaining test (`roundtrips Either`) was a JSON object key serialization ordering difference (`{"type":"right","value":3}` vs `{"value":3,"type":"right"}`) from `Record.Builder` insertion order vs record struct field order.
+  - `purust-argonaut-core`: at 2026-12-06 `bin/test` still pointed to the legacy `gopurs` test runner (resolved and switched to `purust`).
 
 ### `altbak.pub` 106-benchmark validated runtime campaign
 

@@ -8,26 +8,47 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { threadedRust, threadedPrelude } from '../../src/Purust/Threading.js';
 import { codegenPrelude } from '../../output/Purust.CodeGen/index.js';
+import { empty as emptyMap, fromFoldable as mapFromFoldable } from '../../output/Data.Map/index.js';
 import { empty } from '../../output/Data.Set/index.js';
+import { foldableArray } from '../../output/Data.Foldable/index.js';
+import { ordString } from '../../output/Data.Ord/index.js';
+import { Just } from '../../output/Data.Maybe/index.js';
+import { Tuple } from '../../output/Data.Tuple/index.js';
+import { ADT, Number as NumberType } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
+import { adaptFfi } from '../../output/Purust.IdiomaticFfi/index.js';
 
-const ffi = readFileSync(new URL('../../../purust-now/src/Effect/Now.rs', import.meta.url), 'utf8');
+const rawFfi = readFileSync(new URL('../../../purust-now/src/Effect/Now.rs', import.meta.url), 'utf8');
+const nowForeigns = mapFromFoldable(ordString)(foldableArray)([
+  new Tuple('now', new Just(new ADT('Effect', ['Effect', 'Effect'], [NumberType.value]))),
+  new Tuple('getTimezoneOffset', new Just(new ADT('Effect', ['Effect', 'Effect'], [NumberType.value]))),
+]);
+const nowSourceWithCheck = `${rawFfi}
+pub fn check_epoch_conversion() {
+    use std::time::Duration;
+    assert_eq!(epoch_milliseconds(UNIX_EPOCH), 0.0);
+    assert_eq!(epoch_milliseconds(UNIX_EPOCH + Duration::from_millis(1234)), 1234.0);
+    assert_eq!(epoch_milliseconds(UNIX_EPOCH - Duration::from_millis(1234)), -1234.0);
+    assert_eq!(epoch_milliseconds(UNIX_EPOCH + Duration::from_nanos(1234999999)), 1234.0);
+}
+`;
+const adaptedNow = (threaded) => adaptFfi({
+  modName: 'Effect_Now', modPrefix: 'Effect_Now_', threaded,
+  valueEnums: emptyMap, fieldRenames: emptyMap, knownRecordShapes: empty, foreignDataNames: [],
+})(nowForeigns)(nowSourceWithCheck).code;
 const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const effect = readFileSync(new URL('../../../purust-effect/src/Effect.rs', import.meta.url), 'utf8');
 
 function source(threaded) {
   const prelude = codegenPrelude(empty);
+  const adapted = adaptedNow(threaded);
   return `${threaded ? threadedPrelude(prelude) : prelude}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}]
 mod perceus_ptr;
 mod clock_ffi {
-    ${threaded ? threadedRust(ffi) : ffi}
+    ${threaded ? threadedRust(adapted) : adapted}
     pub fn check_epoch_conversion() {
-        use std::time::Duration;
-        assert_eq!(purust_now_milliseconds(UNIX_EPOCH), 0.0);
-        assert_eq!(purust_now_milliseconds(UNIX_EPOCH + Duration::from_millis(1234)), 1234.0);
-        assert_eq!(purust_now_milliseconds(UNIX_EPOCH - Duration::from_millis(1234)), -1234.0);
-        assert_eq!(purust_now_milliseconds(UNIX_EPOCH + Duration::from_nanos(1234999999)), 1234.0);
+        __purust_ffi::check_epoch_conversion();
     }
 }
 mod effect_ffi {

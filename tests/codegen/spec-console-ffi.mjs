@@ -6,14 +6,28 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { threadedRust, threadedPrelude } from '../../src/Purust/Threading.js';
 import { codegenPrelude } from '../../output/Purust.CodeGen/index.js';
+import { empty as emptyMap, fromFoldable as mapFromFoldable } from '../../output/Data.Map/index.js';
 import { empty } from '../../output/Data.Set/index.js';
+import { foldableArray } from '../../output/Data.Foldable/index.js';
+import { ordString } from '../../output/Data.Ord/index.js';
+import { Just } from '../../output/Data.Maybe/index.js';
+import { Tuple } from '../../output/Data.Tuple/index.js';
+import { ADT, Func, String as StringType, Unit } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
+import { adaptFfi } from '../../output/Purust.IdiomaticFfi/index.js';
 
-const ffi = readFileSync(new URL('../../../purust-spec/src/Test/Spec/Console.rs', import.meta.url), 'utf8');
+const rawFfi = readFileSync(new URL('../../../purust-spec/src/Test/Spec/Console.rs', import.meta.url), 'utf8');
+const consoleForeigns = mapFromFoldable(ordString)(foldableArray)([
+  new Tuple('write', new Just(new Func([StringType.value], new ADT('Effect', ['Effect', 'Effect'], [Unit.value])))),
+]);
 const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 
 function source(threaded) {
   const prelude = codegenPrelude(empty);
-  const body = threaded ? threadedRust(ffi) : ffi;
+  const adapted = adaptFfi({
+    modName: 'Test_Spec_Console', modPrefix: 'Test_Spec_Console_', threaded,
+    valueEnums: emptyMap, fieldRenames: emptyMap, knownRecordShapes: empty, foreignDataNames: [],
+  })(consoleForeigns)(rawFfi).code;
+  const body = threaded ? threadedRust(adapted) : adapted;
   return `${threaded ? threadedPrelude(prelude) : prelude}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}]

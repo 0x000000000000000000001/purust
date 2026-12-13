@@ -210,11 +210,6 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                   let kCode = emitBoxed Int alive key
                       maybePfx = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
                   in retMaybe ("{ match " <> lm.varName <> ".get(&(" <> kCode <> ")) { std::option::Option::Some(__mv) => std::rc::Rc::new(" <> maybePfx <> "Maybe::Just(__mv.clone())), std::option::Option::None => std::rc::Rc::new(" <> maybePfx <> "Maybe::Nothing) } }")
-                Just OrdInt, Just lm | lm.kind == LinearIntFlagMap ->
-                  let kCode = emitBoxed Int alive key
-                      maybePfx = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
-                      tuplePfx = if currentMod == "Data_Tuple" then "crate::" else "Purs_Data_Tuple::"
-                  in retMaybe ("{ match " <> lm.varName <> ".get(&(" <> kCode <> ")) { std::option::Option::Some((__mf, __ms)) => std::rc::Rc::new(" <> maybePfx <> "Maybe::Just(purust_core::Value::box_shared(std::rc::Rc::new(" <> tuplePfx <> "Tuple::Tuple(crate::mk_bool(__mf), __ms.clone()))))), std::option::Option::None => std::rc::Rc::new(" <> maybePfx <> "Maybe::Nothing) } }")
                 Just OrdString, Just lm | lm.kind == LinearStringMap ->
                   let kc = emitBorrowedKeyAndCmp keyKind ord key alive
                       maybePfx = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"

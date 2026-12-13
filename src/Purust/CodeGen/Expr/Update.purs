@@ -24,13 +24,29 @@ import Purust.Opt.UnboxedRecState (computeMovableRecFields)
 
 emitUpdateArm :: ExprCtx -> NeutralExpr -> Array (Prop NeutralExpr) -> String
 emitUpdateArm ctx base props =
-  case tryEmitUrecUpdateArm ctx base props of
+  if ctx.reuseContext.devMode then
+    emitDevUpdateArm ctx base props
+  else case tryEmitUrecUpdateArm ctx base props of
     Just code -> code
     Nothing ->
       let normalCode = emitNormalUpdateArm ctx base props
       in case ctx.reuseContext.targetUnboxedRet of
         Just uk -> unboxRet ctx.renames ctx.valueEnums ctx.globalClassFields ctx.currentMod uk normalCode
         Nothing -> normalCode
+
+emitDevUpdateArm :: ExprCtx -> NeutralExpr -> Array (Prop NeutralExpr) -> String
+emitDevUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } base props =
+  let
+    propVars = Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) Set.empty props
+    baseStr = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.union alive propVars) false base
+    staged = Array.mapWithIndex (\i (Prop k v) ->
+      let laterVars = Array.foldl (\acc (Prop _ sv) -> Set.union acc (freeVariables sv)) (Set.insert "_base" alive) (Array.drop (i + 1) props)
+          vCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound laterVars false v
+          vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
+          boxed = boxUnbox renames valueEnums globalClassFields currentMod Any vTy vCode
+      in { bind: "let __du_" <> show i <> " = " <> boxed <> ";", set: "_base = _base.__purust_set_field(" <> show k <> ", __du_" <> show i <> ");" }
+    ) props
+  in "{\n    let mut _base = " <> baseStr <> ";\n    " <> String.joinWith "\n    " (map _.bind staged <> map _.set staged) <> "\n    _base\n}"
 
 tryEmitUrecUpdateArm :: ExprCtx -> NeutralExpr -> Array (Prop NeutralExpr) -> Maybe String
 tryEmitUrecUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive } base props =
@@ -142,10 +158,10 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                      detachedVarNames = map (\k -> "__purust_upd_" <> fieldBase renames k) detachedList
                      allBoundInStaged = Array.foldl (\acc (Tuple _ v) -> Set.union acc (boundNames v)) Set.empty staged
                      hygienic = not (Array.null detachedList)
+                       && not (Set.member "_base" baseVars)
                        && not (Set.member "_base" propVars)
-                       && not (Set.member "_base" alive)
                        && not (Set.member "_base" allBoundInStaged)
-                       && Array.all (\vn -> not (Set.member vn propVars) && not (Set.member vn alive) && not (Set.member vn allBoundInStaged)) detachedVarNames
+                       && Array.all (\vn -> not (Set.member vn baseVars) && not (Set.member vn propVars) && not (Set.member vn allBoundInStaged)) detachedVarNames
                  in if hygienic then
                       Just { detachedList, detachedVarNames, rewrittenStaged: map (\r -> Tuple r.name r.expr) rwItems }
                     else Nothing
@@ -161,6 +177,18 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
         in boxUnbox renames valueEnums globalClassFields currentMod targetTy valTy valCode
       boxedValue = boxedValueWith reuseContext bound
       stageValues = moveAfterProps || isFlatDirectClosed
+      detachedBoundFor dp =
+        let
+          lookupDetachedTy k = case unwrapType baseTy of
+            Record (Row fs _) -> case Array.find (\(Tuple fk _) -> fk == k) fs of
+              Just (Tuple _ ft) -> case unwrapType ft of
+                Record (Row _ Nothing) -> ft
+                Array el | Record (Row _ Nothing) <- unwrapType el -> ft
+                _ -> Any
+              Nothing -> Any
+            _ -> Any
+        in Array.foldl (\b k -> Map.insert ("__purust_upd_" <> fieldBase renames k) (lookupDetachedTy k) b)
+             (Map.insert "_base" baseTy bound) dp.detachedList
       stagedTargetTys =
         if not isFlatDirectClosed then []
         else
@@ -177,13 +205,13 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                   in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
           in case detachPlan of
             Just dp ->
-              let stagedBound = Array.foldl (\b vn -> Map.insert vn Any b) (Map.insert "_base" baseTy bound) dp.detachedVarNames
+              let stagedBound = detachedBoundFor dp
               in Array.mapWithIndex (\i (Tuple _ v) -> resolveTarget i stagedBound v) dp.rewrittenStaged
             Nothing ->
               Array.mapWithIndex (\i (Tuple _ v) -> resolveTarget i bound v) staged
       propsCode = case detachPlan of
         Just dp ->
-          let stagedBound = Array.foldl (\b vn -> Map.insert vn Any b) (Map.insert "_base" baseTy bound) dp.detachedVarNames
+          let stagedBound = detachedBoundFor dp
               detachedPayloadTys = case unwrapType baseTy of
                 Record (Row fs _) ->
                   Array.foldl (\m k -> case Array.find (\(Tuple fk _) -> fk == k) fs of

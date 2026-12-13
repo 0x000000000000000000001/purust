@@ -499,12 +499,49 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                              Just fusedMap -> fusedMap
                              Nothing -> case tryEmitFusedLetLeaf emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound vAlive lName lVal lBody true (\nr nb b -> emitLeafUpdate nr nb curAlive b) of
                                Just fused -> fused
-                               Nothing ->
-                                 let vRaw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound vAlive false lVal
-                                     vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound lVal
-                                     nextBound = Map.insert lName vTy curBound
-                                     nextCtx = curCtx { borrowedStrVars = Set.delete lName curCtx.borrowedStrVars, stackStrVars = Set.delete lName curCtx.stackStrVars, packedStr7Vars = Map.delete lName curCtx.packedStr7Vars }
-                                 in "{ let mut " <> lName <> " = " <> vRaw <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
+                               Nothing -> case localVarName lVal of
+                                 Just srcNm | Set.member srcNm curCtx.borrowedAdtVars ->
+                                   let nextBound = Map.insert lName (fromMaybe Any (Map.lookup srcNm curBound)) curBound
+                                       nextCtx = curCtx
+                                         { borrowedAdtVars = Set.insert lName curCtx.borrowedAdtVars
+                                         , borrowedStrVars = Set.delete lName curCtx.borrowedStrVars
+                                         , borrowedRefValVars = Set.delete lName curCtx.borrowedRefValVars
+                                         , stackStrVars = Set.delete lName curCtx.stackStrVars
+                                         , packedStr7Vars = Map.delete lName curCtx.packedStr7Vars
+                                         }
+                                   in "{ let " <> lName <> " = " <> srcNm <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
+                                 Just srcNm | Set.member srcNm curCtx.borrowedStrVars ->
+                                   let nextBound = Map.insert lName String curBound
+                                       nextCtx = curCtx
+                                         { borrowedStrVars = Set.insert lName curCtx.borrowedStrVars
+                                         , borrowedAdtVars = Set.delete lName curCtx.borrowedAdtVars
+                                         , borrowedRefValVars = Set.delete lName curCtx.borrowedRefValVars
+                                         , stackStrVars = Set.delete lName curCtx.stackStrVars
+                                         , packedStr7Vars = Map.delete lName curCtx.packedStr7Vars
+                                         }
+                                   in "{ let mut " <> lName <> ": &str = " <> srcNm <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
+                                 Just srcNm | Set.member srcNm curCtx.borrowedRefValVars ->
+                                   let nextBound = Map.insert lName (fromMaybe Any (Map.lookup srcNm curBound)) curBound
+                                       nextCtx = curCtx
+                                         { borrowedRefValVars = Set.insert lName curCtx.borrowedRefValVars
+                                         , borrowedAdtVars = Set.delete lName curCtx.borrowedAdtVars
+                                         , borrowedStrVars = Set.delete lName curCtx.borrowedStrVars
+                                         , stackStrVars = Set.delete lName curCtx.stackStrVars
+                                         , packedStr7Vars = Map.delete lName curCtx.packedStr7Vars
+                                         }
+                                   in "{ let " <> lName <> " = " <> srcNm <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
+                                 _ ->
+                                   let vRaw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound vAlive false lVal
+                                       vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound lVal
+                                       nextBound = Map.insert lName vTy curBound
+                                       nextCtx = curCtx
+                                         { borrowedAdtVars = Set.delete lName curCtx.borrowedAdtVars
+                                         , borrowedStrVars = Set.delete lName curCtx.borrowedStrVars
+                                         , borrowedRefValVars = Set.delete lName curCtx.borrowedRefValVars
+                                         , stackStrVars = Set.delete lName curCtx.stackStrVars
+                                         , packedStr7Vars = Map.delete lName curCtx.packedStr7Vars
+                                         }
+                                   in "{ let mut " <> lName <> " = " <> vRaw <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
                      _ -> ""
                  emitLitRecordFields curCtx curBound curAlive skipVar outProps =
                    let propMap = Map.fromFoldable (map (\(Prop k v) -> Tuple k v) outProps)
