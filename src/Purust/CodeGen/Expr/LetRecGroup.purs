@@ -56,7 +56,11 @@ tryEmitInlinedMapMapValues { emitExpr, renames, valueEnums, currentMod, allZeroA
               findTypedLocal targetVar = go
                 where
                 go e@(NeutralExpr syn) = case syn of
-                  Typed ty inner | localVarName inner == Just targetVar, unwrapType ty /= Any -> Just ty
+                  Typed ty inner
+                    | localVarName inner == Just targetVar, unwrapType ty /= Any -> Just ty
+                    | NeutralExpr (Update base _) <- stripCodegenWrappers inner
+                    , localVarName base == Just targetVar
+                    , isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes ty) -> Just ty
                   _ -> Array.findMap go (exprChildren e)
               returnsPlaceholder targetVar = go
                 where
@@ -81,7 +85,7 @@ tryEmitInlinedMapMapValues { emitExpr, renames, valueEnums, currentMod, allZeroA
                             _ -> Nothing
                         else Nothing
               valClosedRecTy = valPayloadTy >>= \t ->
-                if isJust (closedRecordStruct renames reuseContext.knownRecordShapes t) then Just t else Nothing
+                if isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes t) then Just t else Nothing
               vBound = Map.insert mm.valPlaceholder (fromMaybe Any valClosedRecTy) bound
               vReuse = case valPayloadTy of
                 Just pTy | isNothing valClosedRecTy ->
@@ -168,7 +172,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    capPairs = map (\c -> Tuple c (fromMaybe Any (Map.lookup c bound))) capturedArr
                    linearMapParam =
                      if isJust viewCandidate then Nothing
-                     else analyzeLinearLoopMap valueEnums currentMod reuseContext.localOrdKinds aritiesMap globalClassFields innerBound (sanitizeIdent n) paramPairs innerExpr
+                     else analyzeLinearLoopMap valueEnums currentMod reuseContext.localOrdKinds aritiesMap globalClassFields bound innerBound [] (sanitizeIdent n) paramPairs innerExpr
                    roDenseMaps =
                      if isJust viewCandidate then []
                      else
@@ -185,7 +189,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      if isJust viewCandidate || isJust stackListParam || not (Map.member "Data_List_Types_Cons" aritiesMap) then Nothing
                      else analyzeTwoListQueueParam valueEnums currentMod reuseContext.localCtorHelpers aritiesMap globalClassFields innerBound (sanitizeIdent n) paramPairs innerExpr
                    genWorkerReuse =
-                     let baseGenCtx = boxCtx { intArraySliceVars = Map.empty, int32SliceVars = Set.empty, sliceOnlyIntVars = Set.empty }
+                     let baseGenCtx = boxCtx { intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty }
                          r1 = case linearMapParam of
                            Just lm -> baseGenCtx { linearLoopMaps = Map.insert lm.paramName { kind: lm.kind, varName: lm.varName } baseGenCtx.linearLoopMaps }
                            Nothing -> baseGenCtx
@@ -202,7 +206,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                        Nothing -> "")
                      <> String.joinWith "" (map (emitLinearLoopMapInit currentMod) roDenseMaps)
                      <> (case stackListParam of
-                       Just sl -> emitStackListInit currentMod sl
+                       Just sl -> emitStackListInit currentMod false sl
                        Nothing -> "")
                      <> (case twoListQueueParam of
                        Just ql -> emitTwoListQueueInit renames reuseContext.knownRecordShapes currentMod ql
@@ -294,7 +298,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    capturedClones = String.joinWith "\n        " (map (\c -> "let mut " <> sanitizeIdent c <> " = " <> sanitizeIdent c <> ".clone();") capturedArr)
                in "let val_" <> sanitizeIdent n <> " = {\n        " <> clonesCode <> "\n        " <> capturedClones <> "\n        " <> fnCode <> "\n        " <> viewFnCode <> "\n        " <> finalBridgeCode <> "\n    };"
              else
-               let valCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty }) Nothing aritiesMap globalClassFields bound aliveForVal false val
+               let valCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty }) Nothing aritiesMap globalClassFields bound aliveForVal false val
                    boxedValCode = boxUnbox renames valueEnums globalClassFields currentMod Any valTy valCode
                in "let val_" <> sanitizeIdent n <> " = {\n        " <> clonesCode <> "\n        " <> boxedValCode <> "\n    };"
             ) bindsArray)
@@ -368,23 +372,35 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                 Set.isEmpty effNamesSet
                   || (allGroupEffCallsDirect currentMod effNamesSet inEffectBlock body
                       && Array.all (\it -> allGroupEffCallsDirect currentMod effNamesSet (Set.member it.nSan effNamesSet) it.innerExpr) items)
-              localDirectSliceCompatible c =
+              localDirectSliceCompatible isBoxed c =
                 Array.all (\it ->
                   let fvs = freeVariables it.val
                   in Array.all (\(Tuple lNm lInfo) ->
-                       not (Set.member lNm fvs) || not (Array.elem c lInfo.captures) || Set.member c lInfo.intSliceCaps
+                       not (Set.member lNm fvs) || not (Array.elem c lInfo.captures) || Set.member c (if isBoxed then lInfo.boxedSliceCaps else lInfo.intSliceCaps)
                      ) (Map.toUnfoldable reuseContext.localDirectFns :: Array (Tuple String _))
                 ) items
               intSliceCapSet =
                 if not effCallsDirectOk then Set.empty
                 else Set.fromFoldable (Array.filter (\c ->
                   Map.member c reuseContext.intArraySliceVars
-                    && localDirectSliceCompatible c
+                    && localDirectSliceCompatible false c
                     && Array.all (\it ->
                          Array.elem c (map sanitizeIdent it.dedupedParams)
                            || onlyUsedAsIntArraySlice currentMod c it.innerExpr
                        ) items
                 ) groupCaptures)
+              boxedSliceCapSet =
+                if not effCallsDirectOk then Set.empty
+                else Set.fromFoldable (Array.filter (\c ->
+                  Map.member c reuseContext.boxedArraySliceVars
+                    && not (Set.member c intSliceCapSet)
+                    && localDirectSliceCompatible true c
+                    && Array.all (\it ->
+                         Array.elem c (map sanitizeIdent it.dedupedParams)
+                           || onlyUsedAsIntArraySlice currentMod c it.innerExpr
+                       ) items
+                ) groupCaptures)
+              allSliceCapSet = Set.union intSliceCapSet boxedSliceCapSet
               blockedCaptureVars = Set.unions
                 [ reuseContext.borrowedAdtVars
                 , reuseContext.stackStrVars
@@ -397,7 +413,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                 , Map.keys reuseContext.twoListQueues
                 , Map.keys reuseContext.intRefVars
                 , Map.keys reuseContext.intSTArrVars
-                , Set.difference reuseContext.sliceOnlyIntVars intSliceCapSet
+                , Set.difference reuseContext.sliceOnlyIntVars allSliceCapSet
                 , Map.keys reuseContext.numArraySliceVars
                 , Map.keys reuseContext.scalarizedRecExitVars
                 , Map.keys reuseContext.unboxedVars
@@ -464,15 +480,16 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                else
                  let
                    hasBorrowedStr = Array.any (\c -> Set.member c reuseContext.borrowedStrVars) groupCaptures
-                   hasIntSliceCap = not (Set.isEmpty intSliceCapSet)
+                   hasIntSliceCap = not (Set.isEmpty allSliceCapSet)
                    ltParts = (if hasBorrowedStr then [ "'__ps" ] else []) <> (if hasIntSliceCap then [ "'__sl" ] else [])
                    ltDecl = if Array.null ltParts then "" else "<" <> String.joinWith ", " ltParts <> ">"
                    strTyRef = if hasBorrowedStr then "&'__ps str" else "&str"
                    intSliceTyOf c = if Set.member c reuseContext.int32SliceVars then "&'__sl [i32]" else "&'__sl [i64]"
                    intSliceArgName c = "__purust_isl_" <> sanitizeIdent c
+                   boxedSliceArgName c = "__purust_bsl_" <> sanitizeIdent c
                    itemUnboxedMap = Map.fromFoldable (Array.mapMaybe (\it ->
                      if Set.member it.nSan effNamesSet || not (Set.member it.nSan (freeVariables it.val)) then Nothing
-                     else map (Tuple it.nSan) (analyzeDirectGroupUnboxedRecRet renames reuseContext.knownRecordShapes it.nSan (Array.length it.lrInfo.argTypes) it.lrInfo.retType it.innerExpr)
+                     else map (Tuple it.nSan) (analyzeDirectGroupUnboxedRecRet reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes it.nSan (Array.length it.lrInfo.argTypes) it.lrInfo.retType it.innerExpr)
                    ) items)
                    groupEntries = Map.fromFoldable (map (\it ->
                      let isEff = Set.member it.nSan effNamesSet
@@ -485,6 +502,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                           , isEffect: isEff
                           , isST: isST
                           , intSliceCaps: intSliceCapSet
+                          , boxedSliceCaps: boxedSliceCapSet
                           , unboxedRet: if isEff then Nothing else Map.lookup it.nSan itemUnboxedMap
                           }
                    ) items)
@@ -518,7 +536,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                      let bExpr = fromMaybe (NeutralExpr PrimUndefined) (Map.lookup nm stItemBodyMap)
                          bCaps = Set.fromFoldable (Array.filter (\c ->
                            not (Set.member c reuseContext.borrowedStrVars)
-                             && not (Set.member c intSliceCapSet)
+                             && not (Set.member c allSliceCapSet)
                              && not (Map.member c reuseContext.intSTArrVars)
                              && not (Set.member c (activeInt32Vars reuseContext mbLoop))
                              && codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound)) == "crate::UnknownType"
@@ -532,6 +550,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                      }
                    capturedArgs = map (\c ->
                      if Set.member c intSliceCapSet then intSliceArgName c <> ": " <> intSliceTyOf c
+                     else if Set.member c boxedSliceCapSet then boxedSliceArgName c <> ": &'__sl [crate::UnknownType]"
                      else
                        let tyStr = if Set.member c reuseContext.borrowedStrVars then strTyRef
                                    else codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))
@@ -539,6 +558,9 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                    ) groupCaptures
                    sliceCapMap = Map.fromFoldable (Array.mapMaybe (\c ->
                      if Set.member c intSliceCapSet then Just (Tuple c (intSliceArgName c)) else Nothing
+                   ) groupCaptures)
+                   boxedSliceCapMap = Map.fromFoldable (Array.mapMaybe (\c ->
+                     if Set.member c boxedSliceCapSet then Just (Tuple c (boxedSliceArgName c)) else Nothing
                    ) groupCaptures)
                    sliceCapI32 = Set.intersection intSliceCapSet reuseContext.int32SliceVars
                    loopBodyAlive = Set.fromFoldable groupCaptures
@@ -563,9 +585,9 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                            , borrowedFlagTupleVars = Map.empty
                            , intArraySliceVars = sliceCapMap
                            , int32SliceVars = sliceCapI32
-                           , sliceOnlyIntVars = intSliceCapSet
+                           , sliceOnlyIntVars = allSliceCapSet
                            , numArraySliceVars = Map.empty
-                           , boxedArraySliceVars = Map.empty
+                           , boxedArraySliceVars = boxedSliceCapMap
                            , adtArraySliceVars = Map.empty
                            , countedLoopBounds = Nothing
                            , localInt32Vars = Set.empty
@@ -597,6 +619,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                                <> (if hasIntSliceCap then [ "'__sl" ] else [])
                                <> [ "'__st" ]
                                <> (if isJust stSpec.borrowedAdtParam then [ "'__fa" ] else [])
+                               <> (if not (Set.isEmpty stSpec.borrowedRefParams) then [ "'__rb" ] else [])
                              stLtDecl = "<" <> String.joinWith ", " stLtParts <> ">"
                              stFuncArgs = Array.mapWithIndex (\i (Tuple p ty) ->
                                let pSan = sanitizeIdent p
@@ -605,11 +628,14 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                                  Nothing -> case stSpec.borrowedAdtParam of
                                    Just ab | i == ab.paramIdx -> "mut " <> pSan <> ": &'__fa " <> ab.innerAdt
                                    _ ->
-                                     let tyStr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
-                                     in (if pSan == "_" then "" else "mut ") <> pSan <> ": " <> tyStr
+                                     if Set.member i stSpec.borrowedRefParams then pSan <> ": &'__rb crate::UnknownType"
+                                     else
+                                       let tyStr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
+                                       in (if pSan == "_" then "" else "mut ") <> pSan <> ": " <> tyStr
                              ) paramPairs
                              stCapturedArgs = map (\c ->
                                if Set.member c intSliceCapSet then intSliceArgName c <> ": " <> intSliceTyOf c
+                               else if Set.member c boxedSliceCapSet then boxedSliceArgName c <> ": &'__sl [crate::UnknownType]"
                                else if Set.member c stSpec.borrowedRefCaps then
                                  sanitizeIdent c <> ": &'__st crate::UnknownType"
                                else
@@ -624,9 +650,12 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                                  in Tuple p { vecVar: "__purust_starr_vec_" <> p, elemKind: sp.elemKind, readOnly: sp.readOnly }
                                ) (Array.index it.dedupedParams sp.paramIdx)
                              ) stSpec.stParams
+                             stBorrowedRefParamNames = Set.fromFoldable $ Array.catMaybes (Array.mapWithIndex (\i p ->
+                               if Set.member i stSpec.borrowedRefParams then Just (sanitizeIdent p) else Nothing
+                             ) it.dedupedParams)
                              stFnReuseBase = stWorkerApplyTargetRet stSpec.retKind (fnReuse0
                                { intSTArrVars = Map.union (Map.fromFoldable stEntries) fnReuse0.intSTArrVars
-                               , borrowedRefValVars = Set.union stSpec.borrowedRefCaps fnReuse0.borrowedRefValVars
+                               , borrowedRefValVars = Set.union (Set.union stSpec.borrowedRefCaps stBorrowedRefParamNames) fnReuse0.borrowedRefValVars
                                })
                              stFnReuse = case stSpec.borrowedAdtParam of
                                Just ab ->
@@ -681,13 +710,14 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                              wrapperCapArgs = map (\c ->
                                let cs = sanitizeIdent c
                                in if Set.member c intSliceCapSet then intSliceArgName c
+                                  else if Set.member c boxedSliceCapSet then boxedSliceArgName c
                                   else if Set.member c stSpec.borrowedRefCaps then "&" <> cs else cs
                              ) groupCaptures
                              wrapperParamArgs = Array.mapWithIndex (\i p ->
                                let ps = sanitizeIdent p
                                in case stSpec.borrowedAdtParam of
                                  Just ab | i == ab.paramIdx -> ps <> ".as_ref()"
-                                 _ -> ps
+                                 _ -> if Set.member i stSpec.borrowedRefParams then "&" <> ps else ps
                              ) it.dedupedParams
                              wrapperBodyCode = wrapSTWorkerLockBlock reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod stSpec.workerName stSpec.retKind wrapperCapArgs wrapperParamArgs stSpec.stParams fallbackBodyCode
                              stWorkerInline = if exprSizeWithin 220 expandedEffInner && not (String.contains (Pattern (stSpec.workerName <> "(")) stBodyCode) then "#[inline]\n    " else ""

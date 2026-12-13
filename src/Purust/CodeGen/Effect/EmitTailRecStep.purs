@@ -192,7 +192,7 @@ emitTailRecStepBody cfg = genStepBody
                         boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound action)
                           (emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields curBound aliveForAct false action)
                     actCode = if actExecInline then rawAct else evalEffectCode rawAct
-                    bindAct = if Set.member rightVar rightVars then "    let mut " <> rightVar <> ": crate::UnknownType = " <> actCode <> ";\n" else "    drop(" <> actCode <> ");\n"
+                    bindAct = if Set.member rightVar rightVars then "    let mut " <> rightVar <> ": crate::UnknownType = " <> actCode <> ";\n" else "    (" <> actCode <> ").drop_fast();\n"
                 in "{\n" <> bindAct <> "    " <> genStepBody mbRange rReuse (Map.insert rightVar Any curBound) curAlive branches.rightArm <> "\n}"
           else
             let
@@ -261,7 +261,7 @@ emitTailRecStepBody cfg = genStepBody
               Boolean -> true
               Char -> true
               String -> true
-              _ -> isJust (closedRecordStruct renames curReuse.knownRecordShapes t)
+              _ -> isJust (closedRecordStruct curReuse.typedRecordLayouts renames curReuse.knownRecordShapes t)
             letTy =
               if unwrapType jTy == Any && isSimpleValTy nTy then nTy
               else if unwrapType nTy == Any && isSimpleValTy jTy then jTy
@@ -274,7 +274,7 @@ emitTailRecStepBody cfg = genStepBody
             nothingRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields curBound armAlive false pl.nothingVal
             nothingCode = boxUnbox renames valueEnums globalClassFields currentMod letTy nTy nothingRaw
             mbPeekRecStruct =
-              if localVarName pl.justVal == Just fieldVar then map _.structName (closedRecordStruct renames curReuse.knownRecordShapes letTy)
+              if localVarName pl.justVal == Just fieldVar then map _.structName (closedRecordStruct curReuse.typedRecordLayouts renames curReuse.knownRecordShapes letTy)
               else Nothing
             peekOptExpr = case mbStInfo of
               Just stInfo -> stArrGetOptTyped mbPeekRecStruct stInfo idxCode
@@ -341,7 +341,7 @@ emitTailRecStepBody cfg = genStepBody
                     valCode = if valExecutesInline then rawValCode else evalEffectCode rawValCode
                 in if Set.member bName contVars
                      then "    let __purust_eff_val = " <> valCode <> ";\n    if purust_core::fast_exn::has_pending() { " <> exnBreak <> " }\n    let mut " <> bName <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod boundTy Any "__purust_eff_val" <> ";\n"
-                     else "    drop(" <> valCode <> ");\n    if purust_core::fast_exn::has_pending() { " <> exnBreak <> " }\n"
+                     else "    (" <> valCode <> ").drop_fast();\n    if purust_core::fast_exn::has_pending() { " <> exnBreak <> " }\n"
               else
                 if Set.member bName contVars then
                   case mbIntReadVar, mbUnboxedMaybeEff, mbUnboxedSTRecEff, mbUnboxedScalarEff of
@@ -381,7 +381,7 @@ emitTailRecStepBody cfg = genStepBody
                                   boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound realVal)
                                     (emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields curBound aliveForVal true realVal)
                               valCode = if valExecutesInline then rawValCode else evalEffectCode rawValCode
-                          in "    drop(" <> valCode <> ");\n"
+                          in "    (" <> valCode <> ").drop_fast();\n"
             baseNextReuse = shadowReuseVars [ bName ] curReuse
             nextReuse = case mbUnboxedMaybeEff of
               Just uk -> baseNextReuse { unboxedVars = Map.insert bName uk baseNextReuse.unboxedVars }

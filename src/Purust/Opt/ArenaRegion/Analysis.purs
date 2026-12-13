@@ -66,19 +66,21 @@ collectArenaAdts valueEnums modNameStr hasStandardMap dataDecls =
                       Any -> true
                       TypeVar _ -> true
                       _ -> false
-                in if isDirectRec then Just { idx: i, rec: true }
+                in if isDirectRec then Just { idx: i, rec: true, isStr: false }
                    else if not mentions && not isOpaqueAny && not (String.contains (Pattern ("crate::" <> rustEnumName)) fRepr) then
-                     Just { idx: i, rec: false }
+                     Just { idx: i, rec: false, isStr: unwrapType fTy == String && fRepr == "String" }
                    else Nothing
               ) ctor.fields
           in if Array.any isNothing fieldInfos then Nothing
              else
                let recIdxs = Set.fromFoldable (Array.mapMaybe (\mb -> mb >>= \x -> if x.rec then Just x.idx else Nothing) fieldInfos)
+                   strIdxs = Set.fromFoldable (Array.mapMaybe (\mb -> mb >>= \x -> if x.isStr then Just x.idx else Nothing) fieldInfos)
                in Just
                  { rawName: ctor.name
                  , rustName: sanitizeIdent ctor.name
                  , fieldTys: ctor.fields
                  , recFieldIdxs: recIdxs
+                 , strFieldIdxs: strIdxs
                  }
     ctors <- Array.foldr (\c acc -> case analyzeCtor c, acc of
       Just x, Just xs -> Just (Array.cons x xs)
@@ -86,6 +88,7 @@ collectArenaAdts valueEnums modNameStr hasStandardMap dataDecls =
     guard (Array.any (\c -> Set.size c.recFieldIdxs >= 2) ctors)
     let nullaryCtors = Set.fromFoldable (Array.mapMaybe (\c -> if Array.null c.fieldTys then Just c.rustName else Nothing) ctors)
         recFieldMap = Map.fromFoldable (map (\c -> Tuple c.rustName c.recFieldIdxs) ctors)
+        strFieldMap = Map.fromFoldable (map (\c -> Tuple c.rustName c.strFieldIdxs) ctors)
     pure (Tuple rustEnumName
       { rawName: decl.name
       , rustEnumName
@@ -94,6 +97,7 @@ collectArenaAdts valueEnums modNameStr hasStandardMap dataDecls =
       , ctors
       , nullaryCtors
       , recFieldMap
+      , strFieldMap
       })
 
 collectArenaFns

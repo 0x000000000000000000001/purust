@@ -133,22 +133,25 @@ matchStackListUpdate currentMod spec pName expr =
           Nothing -> Nothing
         Nothing -> Nothing
 
-emitStackListInit :: String -> StackListInfo -> String
-emitStackListInit currentMod sl =
+emitStackListInit :: String -> Boolean -> StackListInfo -> String
+emitStackListInit currentMod useVec sl =
   let adtPrefix = if sl.spec.adtMod == currentMod then "crate::" else "Purs_" <> sl.spec.adtMod <> "::"
       adtPath = adtPrefix <> sanitizeIdent sl.spec.adtTypeName
-      Tuple enumDecl ovTy = case sl.unboxedAdt of
+      Tuple enumDecl (Tuple elTy inlineCap) = case sl.unboxedAdt of
         Just ua | ua.hasIntPayload && ua.valIsRef ->
-          Tuple ("const __PURUST_STK_UNIT: purust_core::Value = purust_core::Value::Unit;\n        #[derive(Clone, Copy)]\n        enum " <> sl.elEnumName <> "<'__stk> { Int(u8, i64), Val(u8, &'__stk crate::UnknownType) }\n        ") ("Vec<" <> sl.elEnumName <> "<'_>>")
+          Tuple ("const __PURUST_STK_UNIT: purust_core::Value = purust_core::Value::Unit;\n        #[derive(Clone, Copy)]\n        enum " <> sl.elEnumName <> "<'__stk> { Int(u8, i64), Val(u8, &'__stk crate::UnknownType) }\n        ") (Tuple (sl.elEnumName <> "<'_>") 128)
         Just ua | ua.hasIntPayload ->
-          Tuple ("enum " <> sl.elEnumName <> " { Int(u8, i64), Val(u8, crate::UnknownType) }\n        ") ("Vec<" <> sl.elEnumName <> ">")
+          Tuple ("enum " <> sl.elEnumName <> " { Int(u8, i64), Val(u8, crate::UnknownType) }\n        ") (Tuple sl.elEnumName 64)
         Just ua | ua.valIsRef ->
-          Tuple "const __PURUST_STK_UNIT: purust_core::Value = purust_core::Value::Unit;\n        " "Vec<(u8, &crate::UnknownType)>"
-        Just _ -> Tuple "" "Vec<(u8, crate::UnknownType)>"
-        Nothing -> Tuple "" ("Vec<" <> sl.spec.payloadRepr <> ">")
+          Tuple "const __PURUST_STK_UNIT: purust_core::Value = purust_core::Value::Unit;\n        " (Tuple "(u8, &crate::UnknownType)" 128)
+        Just _ -> Tuple "" (Tuple "(u8, crate::UnknownType)" 64)
+        Nothing -> Tuple "" (Tuple sl.spec.payloadRepr (if sl.spec.payloadIsValue then 64 else 128))
+      ovDecl =
+        if useVec then "let mut " <> sl.ovVar <> ": Vec<" <> elTy <> "> = Vec::with_capacity(256);\n        "
+        else "let mut " <> sl.ovVar <> ": purust_core::SmallStack<" <> elTy <> ", " <> show inlineCap <> "> = purust_core::SmallStack::new();\n        "
   in enumDecl
      <> "let mut " <> sl.baseVar <> ": &" <> adtPath <> " = " <> sl.paramName <> ".as_ref();\n        "
-     <> "let mut " <> sl.ovVar <> ": " <> ovTy <> " = Vec::with_capacity(256);\n        "
+     <> ovDecl
 
 emitStackListPop :: String -> StackListInfo -> String
 emitStackListPop currentMod sl =

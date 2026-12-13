@@ -272,7 +272,7 @@ tryEmitFusedFindMinMaxAlter ctx justReuse justBound newMbLoop spec = do
   guard (not (Set.member recNm ctx.reuseContext.borrowedRefValVars))
   recTy <- Map.lookup recNm ctx.bound
   guard (codegenExprTypeWithValueEnums ctx.valueEnums ctx.currentMod false recTy == "crate::UnknownType")
-  rec <- closedRecordStruct ctx.renames ctx.reuseContext.knownRecordShapes recTy
+  rec <- closedRecordStruct ctx.reuseContext.typedRecordLayouts ctx.renames ctx.reuseContext.knownRecordShapes recTy
   guard (Set.member fieldName rec.fieldSet)
   guard (isNothing (lookupRecordFieldKind ctx.reuseContext.typedRecordLayouts rec.structName fieldName))
   let Tuple lets core = peelLeadingLets spec.thenArm
@@ -415,7 +415,7 @@ tryEmitFusedFindMinMaxAlter ctx justReuse justBound newMbLoop spec = do
       "    let __fmm_guard = |mut " <> spec.kVar <> ": i64| " <> gCode <> ";\n" <>
       "    let __fmm_alter = |mut " <> spec.kVar <> ": i64, mut " <> spec.vVar <> ": crate::UnknownType| { " <> letsCode <> "let __fmm_nv: std::option::Option<crate::UnknownType> = " <> nvCode <> "; (__fmm_nv, " <> extraTupleExpr <> ") };\n" <>
       "    let __fmm_res = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = __fmm_base {\n" <>
-      "        let __rm = perceus_ptr::PerceusPtr::make_mut(__rr);\n" <>
+      "        let __rm = purust_core::RecordSlot::rec_make_mut(__rr);\n" <>
       "        let __fmm_m = __rm." <> rField <> ".take().unwrap();\n" <>
       "        let (__fmm_new_m, __fmm_r) = " <> spec.mapPrefix <> alterFn <> "(__fmm_guard, __fmm_alter, (__fmm_m).into_class_shared::<" <> spec.mapPrefix <> "Map>());\n" <>
       "        std::mem::forget(std::mem::replace(&mut __rm." <> rField <> ", std::option::Option::Some(purust_core::Value::box_shared(__fmm_new_m))));\n" <>
@@ -464,7 +464,7 @@ tryEmitFusedFindMinMaxPop ctx justReuse justBound spec = do
   guard (not (Set.member recNm ctx.reuseContext.borrowedRefValVars))
   recTy <- Map.lookup recNm ctx.bound
   guard (codegenExprTypeWithValueEnums ctx.valueEnums ctx.currentMod false recTy == "crate::UnknownType")
-  rec <- closedRecordStruct ctx.renames ctx.reuseContext.knownRecordShapes recTy
+  rec <- closedRecordStruct ctx.reuseContext.typedRecordLayouts ctx.renames ctx.reuseContext.knownRecordShapes recTy
   guard (Set.member fieldName rec.fieldSet)
   guard (isNothing (lookupRecordFieldKind ctx.reuseContext.typedRecordLayouts rec.structName fieldName))
   let targetKeyOrd = if spec.kIsInt then OrdInt else OrdTuple OrdInt OrdInt
@@ -557,7 +557,7 @@ tryEmitFusedFindMinMaxPop ctx justReuse justBound spec = do
       "{\n" <>
       "    let mut __fmm_base = " <> recNm <> ";\n" <>
       "    let __fmm_opt = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = __fmm_base {\n" <>
-      "        let __rm = perceus_ptr::PerceusPtr::make_mut(__rr);\n" <>
+      "        let __rm = purust_core::RecordSlot::rec_make_mut(__rr);\n" <>
       "        let __fmm_m = __rm." <> rField <> ".take().unwrap();\n" <>
       "        let (__fmm_new_m, __fmm_o) = " <> spec.mapPrefix <> popFn <> "((__fmm_m).into_class_shared::<" <> spec.mapPrefix <> "Map>());\n" <>
       "        std::mem::forget(std::mem::replace(&mut __rm." <> rField <> ", std::option::Option::Some(purust_core::Value::box_shared(__fmm_new_m))));\n" <>

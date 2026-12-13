@@ -1,29 +1,33 @@
--- | Producer family verification and algebra-substituting rewriter for catamorphism fusion.
+-- | Producer family discovery, pre-pass normalization, and fixpoint verification for catamorphism fusion.
 module Purust.Opt.CatamorphismFusion.Producer
   ( buildFusionPlan
   ) where
 
 import Prelude
 import Control.Alternative (guard)
-import Control.Monad.State (StateT, evalStateT, get, modify_, put)
-import Control.Monad.Trans.Class (lift)
+import Control.Monad.State (evalStateT, get)
 import Data.Array as Array
 import Data.Array.NonEmpty as NEA
-import Data.Foldable (all, any, foldl, foldr)
+import Data.Foldable (all, any, foldl)
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..))
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
+import Data.String as String
+import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Traversable (traverse)
-import Data.Tuple (Tuple(..), fst, snd)
+import Data.Tuple (Tuple(..), snd)
 import PureScript.Backend.Optimizer.Convert (BackendModule)
-import PureScript.Backend.Optimizer.CoreFn (ConstructorType(..), ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName, Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(Typed, Branch, EffectBind, UncurriedAbs, Abs, LetRec, Let, Local, Accessor, PrimOp, UncurriedApp, App, Var, PrimEffect, UncurriedEffectApp, UncurriedEffectAbs, EffectDefer, EffectPure, CtorSaturated, CtorDef, Update, Fail, Lit), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(Abs, App, EffectBind, EffectDefer, EffectPure, Let, LetRec, Local, PrimEffect, UncurriedAbs, UncurriedApp, UncurriedEffectAbs, UncurriedEffectApp, Var, Typed))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Opt.CatamorphismFusion.Analysis (Algebra(..), CandidateInfo, Consumer, FusionPlan, Ref, VerifiedProducer, abstractions, annotation, application, arrow, buildWorkerFnType, canStripParam, deleteLevel, floatAbsOverLetRec, inlinePartialAppLets, instantiateAlgebra, isCarrierType, isLocal, isProducerFnType, isProducerFnTypeWithUsage, isTrivialPureArg, isWrapperCtor, maximumLevel, mentionsLevel, mentionsRef, mentionsType, peelArrow, projectExpectedField, projectWrapperField, refineWithExpected, strip, substType, typed)
+import Purust.Analysis.LocalNames (renameLocals)
+import Purust.CodeGen.Expr.CtorHelperExpand (expandLocalCtorHelpers)
+import Purust.Opt.CatamorphismFusion.Analysis (CandidateInfo, Consumer, FusionPlan, ParamMode(..), Ref, Shape, VerifiedProducer, abstractions, annotation, application, arrow, buildWorkerFnType, hasTargetInspect, isLocal, isShapeProducerFnTypeWithUsage, isTrivialPureArg, maximumLevel, mentionsLevel, mentionsRef, mentionsShape, strip, typed)
+import Purust.Opt.CatamorphismFusion.Rewrite (rewriteProducerTop)
 
 freshWorkerIdent :: (String -> String) -> Set String -> Ident -> { worker :: Ident, reserved :: Set String }
 freshWorkerIdent sanitize reserved orig =
@@ -47,32 +51,65 @@ buildFusionPlan
   -> Maybe { plan :: FusionPlan, reserved :: Set String }
 buildFusionPlan sanitize mod reserved0 allBindings consumer =
   let
-    target = consumer.shape.ty
+    shape = consumer.shape
+    modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap mod.name)
     localArities = Map.fromFoldable $ Array.mapMaybe
       (\(Tuple name e) -> map (\ty -> Tuple name (Array.length (arrow ty).args)) (annotation e))
       allBindings
-    rawCandidates = Array.mapMaybe
+    rawCandidates0 = Array.mapMaybe
       (\(Tuple name expr0) -> do
         guard (name /= consumer.name && not (Map.member name mod.foreign))
-        let expr = floatAbsOverLetRec (inlinePartialAppLets mod.name localArities expr0)
+        let expanded = expandLocalCtorHelpers modNameStr Map.empty Map.empty (renameLocals expr0)
+        let expr = floatAbsOverLetRec (inlinePartialAppLets mod.name localArities expanded)
         ty <- annotation expr
         let lam = abstractions expr
         let sig = arrow ty
-        guard (Array.length lam.args == Array.length sig.args)
-        let usedParams = map (\ref -> mentionsRef ref lam.body) lam.args
-        guard (isProducerFnTypeWithUsage target usedParams ty)
+        let prefixLen = Array.length lam.args
+        let arity = Array.length sig.args
+        guard (prefixLen >= 1 && prefixLen <= arity)
+        let
+          usedPrefix = map (\ref -> mentionsRef ref lam.body) lam.args
+          usedParams = usedPrefix <> Array.replicate (arity - prefixLen) true
+        guard (isShapeProducerFnTypeWithUsage shape usedParams ty)
         guard (not (hasEffectSyntax expr))
         let
           usedArgTypes = Array.mapMaybe (\(Tuple t u) -> if u then Just t else Nothing) (Array.zip sig.args usedParams)
-          isEntry = not (any (mentionsType target) usedArgTypes) && mentionsType target sig.result
-          arity = Array.length sig.args
+          directTransform = hasTargetInspect shape lam.body && any (mentionsShape shape) usedArgTypes && mentionsShape shape sig.result
           keptCandidate = Array.mapWithIndex
-            (\i isUsed -> isUsed || not (canStripParam mod.name allBindings name arity i))
+            (\i isUsed -> i >= prefixLen || isUsed || not (canStripParam mod.name allBindings name arity i))
             usedParams
           keptParams = if any identity keptCandidate then keptCandidate else Array.replicate arity true
-          workerType = buildWorkerFnType target Int usedParams keptParams ty
-        Just { name, origType: ty, argTypes: sig.args, usedParams, keptParams, workerType, retType: sig.result, isEntry, origExpr: expr })
+        Just { name, origType: ty, argTypes: sig.args, usedParams, keptParams, retType: sig.result, directTransform, origExpr: expr })
       allBindings
+    transformNames = propagateTransforms mod.name shape rawCandidates0
+    rawCandidates = map
+      (\c ->
+        let
+          isTransform = Set.member c.name transformNames
+          paramModes = Array.zipWith
+            (\ty isUsed ->
+              if not isUsed || not (mentionsShape shape ty) then ParamKeep
+              else if isTransform then ParamInput
+              else ParamOutput)
+            c.argTypes
+            c.usedParams
+          usedArgTypes = Array.mapMaybe (\(Tuple t u) -> if u then Just t else Nothing) (Array.zip c.argTypes c.usedParams)
+          isEntry = mentionsShape shape c.retType && (isTransform || not (any (mentionsShape shape) usedArgTypes))
+          workerType = buildWorkerFnType shape Int paramModes c.keptParams c.origType
+        in
+          { name: c.name
+          , origType: c.origType
+          , argTypes: c.argTypes
+          , usedParams: c.usedParams
+          , keptParams: c.keptParams
+          , paramModes
+          , isTransform
+          , workerType
+          , retType: c.retType
+          , isEntry
+          , origExpr: c.origExpr
+          })
+      rawCandidates0
   in
     if Array.null rawCandidates then
       Nothing
@@ -89,6 +126,8 @@ buildFusionPlan sanitize mod reserved0 allBindings consumer =
                 , argTypes: c.argTypes
                 , usedParams: c.usedParams
                 , keptParams: c.keptParams
+                , paramModes: c.paramModes
+                , isTransform: c.isTransform
                 , workerType: c.workerType
                 , retType: c.retType
                 , isEntry: c.isEntry
@@ -112,6 +151,33 @@ buildFusionPlan sanitize mod reserved0 allBindings consumer =
             { plan: { consumer, entries, allProducers: productive }
             , reserved: named.reserved
             }
+
+propagateTransforms
+  :: forall r
+   . ModuleName
+  -> Shape
+  -> Array { name :: Ident, argTypes :: Array ExprType, usedParams :: Array Boolean, retType :: ExprType, directTransform :: Boolean, origExpr :: NeutralExpr | r }
+  -> Set Ident
+propagateTransforms modName shape cands =
+  let
+    init = Set.fromFoldable (Array.mapMaybe (\c -> if c.directTransform then Just c.name else Nothing) cands)
+    callsAny active (NeutralExpr syn) = case syn of
+      Var (Qualified mbOwner n) | (mbOwner == Just modName || mbOwner == Nothing) && Set.member n active -> true
+      other -> any (callsAny active) other
+    go active =
+      let
+        added = Array.mapMaybe
+          (\c ->
+            if Set.member c.name active then Nothing
+            else
+              let usedArgTys = Array.mapMaybe (\(Tuple t u) -> if u then Just t else Nothing) (Array.zip c.argTypes c.usedParams)
+              in if mentionsShape shape c.retType && any (mentionsShape shape) usedArgTys && callsAny active c.origExpr
+                   then Just c.name
+                   else Nothing)
+          cands
+      in if Array.null added then active
+         else go (foldl (\s x -> Set.insert x s) active added)
+  in go init
 
 filterProductive :: Map Ident VerifiedProducer -> Map Ident VerifiedProducer
 filterProductive verified =
@@ -145,20 +211,6 @@ pruneFixpoint modName consumer cands =
     else
       pruneFixpoint modName consumer (Map.filterWithKey (\k _ -> Map.member k results) cands)
 
-type RewriteSt =
-  { nextLevel :: Int
-  , ctorCount :: Int
-  , callees :: Set Ident
-  }
-
-type RewriteM = StateT RewriteSt Maybe
-
-freshLevel :: RewriteM Level
-freshLevel = do
-  st <- get
-  put (st { nextLevel = st.nextLevel + 1 })
-  pure (Level st.nextLevel)
-
 verifyCandidate :: ModuleName -> Consumer -> Map Ident CandidateInfo -> CandidateInfo -> Maybe VerifiedProducer
 verifyCandidate modName consumer cands info =
   let
@@ -177,560 +229,6 @@ verifyCandidate modName consumer cands info =
           , callees: res.callees
           }
 
-rewriteProducerTop
-  :: ModuleName
-  -> Consumer
-  -> Map Ident CandidateInfo
-  -> CandidateInfo
-  -> Map Ref ExprType
-  -> NeutralExpr
-  -> RewriteM NeutralExpr
-rewriteProducerTop modName consumer cands info env origExpr =
-  let
-    lam = abstractions origExpr
-    keptRefs = Array.mapMaybe
-      (\(Tuple i r) -> if fromMaybe true (Array.index info.keptParams i) then Just r else Nothing)
-      (Array.mapWithIndex Tuple lam.args)
-    env' = bindParams env lam.args info.argTypes
-  in do
-    keptNE <- lift (NEA.fromArray keptRefs)
-    body' <- rewriteProducerExpr modName consumer cands env' (Just info.retType) lam.body
-    pure (typed info.workerType (NeutralExpr (Abs keptNE body')))
-
-rewriteProducerWithType
-  :: ModuleName
-  -> Consumer
-  -> Map Ident CandidateInfo
-  -> Map Ref ExprType
-  -> Maybe ExprType
-  -> NeutralExpr
-  -> RewriteM NeutralExpr
-rewriteProducerWithType modName consumer cands env mbTy expr@(NeutralExpr syntax) =
-  let target = consumer.shape.ty
-  in case syntax of
-    Typed ty inner -> do
-      let refinedTy = refineFnType target mbTy ty
-      inner' <- rewriteProducerWithType modName consumer cands env (Just refinedTy) inner
-      pure (typed (substType target Int refinedTy) inner')
-    Syn.TypeApp inner ty -> do
-      inner' <- rewriteProducerWithType modName consumer cands env mbTy inner
-      pure (NeutralExpr (Syn.TypeApp inner' (substType target Int ty)))
-    Abs params body -> do
-      let
-        pArr = NEA.toArray params
-        peeled = case mbTy of
-          Just ty -> peelArrow (Array.length pArr) ty
-          Nothing -> { args: Array.replicate (Array.length pArr) Any, result: Any }
-      lift (guard (all (isCarrierType target) peeled.args))
-      let env' = bindParams env pArr peeled.args
-      body' <- rewriteProducerWithType modName consumer cands env' (Just peeled.result) body
-      pure (NeutralExpr (Abs params body'))
-    UncurriedAbs params body -> do
-      let
-        peeled = case mbTy of
-          Just ty -> peelArrow (Array.length params) ty
-          Nothing -> { args: Array.replicate (Array.length params) Any, result: Any }
-      lift (guard (all (isCarrierType target) peeled.args))
-      let env' = bindParams env params peeled.args
-      body' <- rewriteProducerWithType modName consumer cands env' (Just peeled.result) body
-      pure (NeutralExpr (UncurriedAbs params body'))
-    _ -> rewriteProducerExpr modName consumer cands env mbTy expr
-
-bindParams :: Map Ref ExprType -> Array Ref -> Array ExprType -> Map Ref ExprType
-bindParams env params types =
-  foldl
-    (\m (Tuple ref@(Tuple _ lvl) ty) -> Map.insert ref ty (deleteLevel lvl m))
-    env
-    (Array.zip params types)
-
-inferOrigType :: ModuleName -> Consumer -> Map Ident CandidateInfo -> Map Ref ExprType -> NeutralExpr -> ExprType
-inferOrigType modName consumer cands env = go
-  where
-  go (NeutralExpr syntax) = case syntax of
-    Typed ty inner | ty /= Any ->
-      case ty, strip inner of
-        ADT "Data.Tuple.Tuple" _ [ t0, t1 ], CtorSaturated _ _ _ _ [ Tuple _ a, Tuple _ b ]
-          | isUnknownTy t0 || isUnknownTy t1 ->
-              let
-                fa = if isUnknownTy t0 then go a else t0
-                fb = if isUnknownTy t1 then go b else t1
-              in ADT "Data.Tuple.Tuple" [ "Data", "Tuple", "Tuple" ] [ fa, fb ]
-        _, _ -> ty
-    Typed _ inner -> go inner
-    Syn.TypeApp inner _ -> go inner
-    Local mb lvl -> fromMaybe Any (Map.lookup (Tuple mb lvl) env)
-    Var (Qualified mbOwner name) | mbOwner == Just modName || mbOwner == Nothing ->
-      case Map.lookup name cands of
-        Just info -> info.origType
-        Nothing -> Any
-    CtorSaturated ctor _ _ _ fields ->
-      if Map.member ctor consumer.cases then
-        consumer.shape.ty
-      else case ctor, fields of
-        Qualified (Just (ModuleName "Data.Tuple")) (Ident "Tuple"), [ Tuple _ a, Tuple _ b ] ->
-          ADT "Data.Tuple.Tuple" [ "Data", "Tuple", "Tuple" ] [ go a, go b ]
-        Qualified (Just (ModuleName "Data.Maybe")) (Ident "Just"), [ Tuple _ a ] ->
-          ADT "Data.Maybe.Maybe" [ "Data", "Maybe", "Maybe" ] [ go a ]
-        Qualified (Just (ModuleName "Data.Either")) (Ident "Right"), [ Tuple _ a ] ->
-          ADT "Data.Either.Either" [ "Data", "Either", "Either" ] [ Any, go a ]
-        Qualified (Just (ModuleName "Data.Either")) (Ident "Left"), [ Tuple _ a ] ->
-          ADT "Data.Either.Either" [ "Data", "Either", "Either" ] [ go a, Any ]
-        _, _ -> Any
-    Accessor src (GetCtorField ctor _ _ _ _ idx) ->
-      fromMaybe Any (projectWrapperField ctor idx (go src))
-    App fn args ->
-      (peelArrow (NEA.length args) (go fn)).result
-    UncurriedApp fn args ->
-      (peelArrow (Array.length args) (go fn)).result
-    Branch pairs _ ->
-      go (case NEA.head pairs of Pair _ body -> body)
-    Let mb lvl rhs body ->
-      let rhsTy = go rhs
-      in inferOrigType modName consumer cands (Map.insert (Tuple mb lvl) rhsTy (deleteLevel lvl env)) body
-    Lit (LitInt _) -> Int
-    Lit (LitBoolean _) -> Boolean
-    Lit (LitString _) -> String
-    Lit (LitChar _) -> Char
-    Lit (LitNumber _) -> Number
-    _ -> Any
-
-  isUnknownTy = case _ of
-    Any -> true
-    TypeVar _ -> true
-    _ -> false
-
-exprTouchesTarget :: ModuleName -> Consumer -> Map Ident CandidateInfo -> Map Ref ExprType -> NeutralExpr -> Boolean
-exprTouchesTarget modName consumer cands env = go
-  where
-  target = consumer.shape.ty
-  go (NeutralExpr syntax) = case syntax of
-    Typed ty inner -> mentionsType target ty || go inner
-    Syn.TypeApp inner ty -> mentionsType target ty || go inner
-    Local mb lvl -> case Map.lookup (Tuple mb lvl) env of
-      Just ty -> mentionsType target ty
-      Nothing -> false
-    Var (Qualified mbOwner name) | mbOwner == Just modName || mbOwner == Nothing ->
-      Map.member name cands || name == consumer.name
-    CtorSaturated ctor _ _ _ fields ->
-      Map.member ctor consumer.cases || any (go <<< snd) fields
-    Accessor src (GetCtorField ctor _ _ _ _ _) ->
-      Map.member ctor consumer.cases || go src
-    PrimOp (Op1 (OpIsTag ctor) src) ->
-      Map.member ctor consumer.cases || go src
-    Let mb lvl rhs body ->
-      let
-        rhsTy = inferOrigType modName consumer cands env rhs
-        env' = Map.insert (Tuple mb lvl) rhsTy (deleteLevel lvl env)
-      in go rhs || exprTouchesTarget modName consumer cands env' body
-    LetRec lvl binds body ->
-      let
-        env' = foldl
-          (\m (Tuple n rhs) -> Map.insert (Tuple (Just n) lvl) (fromMaybe Any (annotation rhs)) m)
-          (deleteLevel lvl env)
-          (NEA.toArray binds)
-      in any (exprTouchesTarget modName consumer cands env' <<< snd) (NEA.toArray binds)
-        || exprTouchesTarget modName consumer cands env' body
-    Abs params body ->
-      let env' = foldl (\m (Tuple _ l) -> deleteLevel l m) env (NEA.toArray params)
-      in exprTouchesTarget modName consumer cands env' body
-    UncurriedAbs params body ->
-      let env' = foldl (\m (Tuple _ l) -> deleteLevel l m) env params
-      in exprTouchesTarget modName consumer cands env' body
-    other -> any go other
-
-rewriteProducerExpr
-  :: ModuleName
-  -> Consumer
-  -> Map Ident CandidateInfo
-  -> Map Ref ExprType
-  -> Maybe ExprType
-  -> NeutralExpr
-  -> RewriteM NeutralExpr
-rewriteProducerExpr modName consumer cands env mbExp expr@(NeutralExpr syntax) =
-  let
-    target = consumer.shape.ty
-    recur = rewriteProducerExpr modName consumer cands env Nothing
-    recurExp e = rewriteProducerExpr modName consumer cands env e
-    touches = exprTouchesTarget modName consumer cands env
-  in case syntax of
-    Typed ty inner -> do
-      let refinedTy = refineWithExpected target mbExp ty
-      lift (guard (not (mentionsType target refinedTy) || isCarrierType target refinedTy || isProducerFnType target refinedTy))
-      inner' <- case strip inner of
-        Abs _ _ -> rewriteProducerWithType modName consumer cands env (Just refinedTy) inner
-        UncurriedAbs _ _ -> rewriteProducerWithType modName consumer cands env (Just refinedTy) inner
-        _ -> recurExp (Just refinedTy) inner
-      pure (typed (substType target Int refinedTy) inner')
-
-    Syn.TypeApp inner ty -> do
-      lift (guard (not (mentionsType target ty) || isCarrierType target ty))
-      inner' <- recurExp mbExp inner
-      pure (NeutralExpr (Syn.TypeApp inner' (substType target Int ty)))
-
-    Lit _ -> do
-      lift (guard (not (touches expr)))
-      pure expr
-
-    Local mb lvl -> do
-      case Map.lookup (Tuple mb lvl) env of
-        Just ty -> lift (guard (isCarrierType target ty || isProducerFnType target ty))
-        Nothing -> pure unit
-      pure (NeutralExpr (Local mb lvl))
-
-    Var (Qualified mbOwner name) ->
-      if (mbOwner == Just modName || mbOwner == Nothing) && Map.member name cands then
-        case Map.lookup name cands of
-          Just info -> do
-            lift (guard (all identity info.keptParams))
-            modify_ (\st -> st { callees = Set.insert name st.callees })
-            pure (NeutralExpr (Var (Qualified (Just modName) info.worker)))
-          Nothing -> lift Nothing
-      else do
-        lift (guard (not ((mbOwner == Just modName || mbOwner == Nothing) && name == consumer.name)))
-        pure expr
-
-    CtorSaturated ctor kind typeName ctorName fields ->
-      case Map.lookup ctor consumer.cases, Map.lookup ctor consumer.shape.constructors of
-        Just algebra, Just fieldTypes -> do
-          let shape = consumer.shape
-          lift (guard (kind == shape.constructorType
-            && typeName == ProperName shape.name
-            && Qualified (Just modName) ctorName == ctor
-            && Array.length fields == Array.length fieldTypes
-            && map fst fields == Array.mapWithIndex (\i _ -> "value" <> show i) fieldTypes))
-          case algebra, fields of
-            Field 0, [ Tuple _ fExpr ] -> do
-              f' <- recurExp (Array.index fieldTypes 0) fExpr
-              modify_ (\st -> st { ctorCount = st.ctorCount + 1 })
-              pure f'
-            _, _ -> do
-              boundFields <- traverse
-                (\(Tuple fTy (Tuple _ fExpr)) -> do
-                  f' <- recurExp (Just fTy) fExpr
-                  lvl <- freshLevel
-                  pure (Tuple (Tuple Nothing lvl) f'))
-                (Array.zip fieldTypes fields)
-              algExpr <- lift (instantiateAlgebra (map fst boundFields) algebra)
-              modify_ (\st -> st { ctorCount = st.ctorCount + 1 })
-              pure (foldr (\(Tuple (Tuple mb l) rhs) acc -> typed Int (NeutralExpr (Let mb l rhs acc))) algExpr boundFields)
-        _, _ ->
-          if isWrapperCtor ctor then do
-            fields' <- traverse
-              (\(Tuple idx (Tuple lbl fExpr)) ->
-                Tuple lbl <$> recurExp (projectExpectedField ctor idx mbExp) fExpr)
-              (Array.mapWithIndex Tuple fields)
-            let ctorNode = NeutralExpr (CtorSaturated ctor kind typeName ctorName fields')
-            pure (case mbExp of
-              Just exp | mentionsType target exp -> typed (substType target Int exp) ctorNode
-              _ -> ctorNode)
-          else do
-            lift (guard (not (touches expr)))
-            pure expr
-
-    Accessor src acc -> case acc of
-      GetCtorField ctor _ _ _ _ _ ->
-        if Map.member ctor consumer.cases then
-          lift Nothing
-        else if isWrapperCtor ctor then do
-          src' <- recur src
-          pure (NeutralExpr (Accessor src' acc))
-        else do
-          lift (guard (not (touches expr)))
-          pure expr
-      _ -> do
-        lift (guard (not (touches expr)))
-        pure expr
-
-    PrimOp (Op1 (OpIsTag ctor) src) ->
-      if Map.member ctor consumer.cases then
-        lift Nothing
-      else if isWrapperCtor ctor then do
-        src' <- recur src
-        pure (NeutralExpr (PrimOp (Op1 (OpIsTag ctor) src')))
-      else do
-        lift (guard (not (touches expr)))
-        pure expr
-
-    PrimOp _ -> do
-      lift (guard (not (touches expr)))
-      pure expr
-
-    App fn args ->
-      rewriteCallApp modName consumer cands env mbExp false expr fn (NEA.toArray args)
-
-    UncurriedApp fn args ->
-      rewriteCallApp modName consumer cands env mbExp true expr fn args
-
-    Let mb lvl rhs body ->
-      case strip body of
-        CtorSaturated ctor kind typeName ctorName [ Tuple lbl arg ]
-          | isWrapperCtor ctor && isLocal (Tuple mb lvl) arg ->
-              case strip rhs of
-                CtorSaturated innerCtor _ _ _ _ | isWrapperCtor innerCtor ->
-                  recurExp mbExp (NeutralExpr (CtorSaturated ctor kind typeName ctorName [ Tuple lbl rhs ]))
-                _ -> rewriteLetDefault mb lvl rhs body
-        _ -> rewriteLetDefault mb lvl rhs body
-      where
-      rewriteLetDefault mb' lvl' rhs' body' = do
-        let rhsOrigTy = inferOrigType modName consumer cands env rhs'
-        lift (guard (isCarrierType target rhsOrigTy || isProducerFnType target rhsOrigTy))
-        rhsNew <- recurExp (if mentionsType target rhsOrigTy then Just rhsOrigTy else Nothing) rhs'
-        let env' = Map.insert (Tuple mb' lvl') rhsOrigTy (deleteLevel lvl' env)
-        bodyNew <- rewriteProducerExpr modName consumer cands env' mbExp body'
-        pure (collapseIdentityLet (Tuple mb' lvl') rhsNew bodyNew)
-
-    LetRec lvl binds body -> do
-      let bindArr = NEA.toArray binds
-      typedBinds <- lift $ traverse
-        (\(Tuple name rhs) -> do
-          ty <- annotation rhs
-          let expRet = if isTailCalledIn name lvl body then mbExp else Nothing
-          let refined = refineFnType target expRet ty
-          guard (isProducerFnType target refined || not (mentionsType target refined))
-          pure (Tuple name { ty: refined, rhs }))
-        bindArr
-      let
-        env' = foldl
-          (\m (Tuple name info) -> Map.insert (Tuple (Just name) lvl) info.ty m)
-          (deleteLevel lvl env)
-          typedBinds
-      binds' <- traverse
-        (\(Tuple name info) -> do
-          rhs' <- rewriteProducerWithType modName consumer cands env' (Just info.ty) info.rhs
-          pure (Tuple name rhs'))
-        typedBinds
-      bindsNE <- lift (NEA.fromArray binds')
-      body' <- rewriteProducerExpr modName consumer cands env' mbExp body
-      pure (NeutralExpr (LetRec lvl bindsNE body'))
-
-    Branch pairs fallback -> do
-      pairs' <- traverse
-        (\(Pair cond arm) -> do
-          cond' <- recur cond
-          arm' <- recurExp mbExp arm
-          pure (Pair cond' arm'))
-        pairs
-      fallback' <- recurExp mbExp fallback
-      let brNode = NeutralExpr (Branch pairs' fallback')
-      pure (case mbExp of
-        Just exp | mentionsType target exp -> typed (substType target Int exp) brNode
-        _ -> brNode)
-
-    Fail msg ->
-      pure (NeutralExpr (Fail msg))
-
-    Abs _ _ -> do
-      lift (guard (not (touches expr)))
-      pure expr
-
-    UncurriedAbs _ _ -> do
-      lift (guard (not (touches expr)))
-      pure expr
-
-    Update _ _ -> do
-      lift (guard (not (touches expr)))
-      pure expr
-
-    CtorDef _ _ _ _ -> do
-      lift (guard (not (touches expr)))
-      pure expr
-
-    EffectBind _ _ _ _ -> lift Nothing
-    EffectPure _ -> lift Nothing
-    EffectDefer _ -> lift Nothing
-    UncurriedEffectAbs _ _ -> lift Nothing
-    UncurriedEffectApp _ _ -> lift Nothing
-    PrimEffect _ -> lift Nothing
-    Syn.PrimUndefined -> pure expr
-
-isTailCalledIn :: Ident -> Level -> NeutralExpr -> Boolean
-isTailCalledIn name lvl = go
-  where
-  go expr = case strip expr of
-    App _ _ -> isSelfCall expr
-    UncurriedApp _ _ -> isSelfCall expr
-    Let _ l _ b -> l /= lvl && go b
-    Branch pairs fallback -> any (\(Pair _ arm) -> go arm) pairs || go fallback
-    _ -> false
-  isSelfCall e = case strip (application e).head of
-    Local (Just n) l -> n == name && l == lvl
-    _ -> false
-
-refineFnType :: ExprType -> Maybe ExprType -> ExprType -> ExprType
-refineFnType target mbExp ty = case mbExp of
-  Nothing -> ty
-  Just expected -> go expected ty
-  where
-  go exp t = case exp, t of
-    Func a1 r1, Func a2 r2 | Array.length a1 == Array.length a2 ->
-      Func (Array.zipWith (\e x -> refineWithExpected target (Just e) x) a1 a2) (go r1 r2)
-    Func _ r1, _ -> go r1 t
-    _, Func a2 r2 -> Func a2 (go exp r2)
-    _, _ -> refineWithExpected target (Just exp) t
-
-collapseIdentityLet :: Ref -> NeutralExpr -> NeutralExpr -> NeutralExpr
-collapseIdentityLet ref@(Tuple mb lvl) rhs body =
-  if isIdentityReconstruct ref body then rhs
-  else NeutralExpr (Let mb lvl rhs body)
-  where
-  unwrapLocal :: Map Ref NeutralExpr -> NeutralExpr -> NeutralExpr
-  unwrapLocal aliases e = case strip e of
-    Local m l -> case Map.lookup (Tuple m l) aliases of
-      Just target -> unwrapLocal aliases target
-      Nothing -> e
-    _ -> e
-
-  isFieldOf :: Map Ref NeutralExpr -> Qualified Ident -> Int -> NeutralExpr -> NeutralExpr -> Boolean
-  isFieldOf aliases ctor idx target expr = case strip (unwrapLocal aliases expr) of
-    Accessor src (GetCtorField c _ _ _ _ i) ->
-      c == ctor && i == idx && sameLocalOrField aliases target src
-    _ -> false
-
-  sameLocalOrField :: Map Ref NeutralExpr -> NeutralExpr -> NeutralExpr -> Boolean
-  sameLocalOrField aliases a b = case strip (unwrapLocal aliases a), strip (unwrapLocal aliases b) of
-    Local m1 l1, Local m2 l2 -> m1 == m2 && l1 == l2
-    Accessor s1 (GetCtorField c1 _ _ _ _ i1), Accessor s2 (GetCtorField c2 _ _ _ _ i2) ->
-      c1 == c2 && i1 == i2 && sameLocalOrField aliases s1 s2
-    _, _ -> false
-
-  peelAliases :: Map Ref NeutralExpr -> NeutralExpr -> { aliases :: Map Ref NeutralExpr, inner :: NeutralExpr }
-  peelAliases aliases e = case strip e of
-    Let m l r b -> peelAliases (Map.insert (Tuple m l) r aliases) b
-    _ -> { aliases, inner: e }
-
-  reconstructs :: Map Ref NeutralExpr -> Qualified Ident -> NeutralExpr -> NeutralExpr -> Boolean
-  reconstructs aliases ctor src armExpr =
-    let peeled = peelAliases aliases armExpr
-    in case strip peeled.inner of
-      CtorSaturated c _ _ _ []
-        | c == ctor && c == Qualified (Just (ModuleName "Data.Maybe")) (Ident "Nothing") ->
-            true
-      CtorSaturated c _ _ _ [ Tuple _ f0 ] | c == ctor ->
-        isFieldOf peeled.aliases ctor 0 src f0
-          || case strip (unwrapLocal peeled.aliases f0) of
-               CtorSaturated tc _ _ _ [ Tuple _ t0, Tuple _ t1 ]
-                 | tc == Qualified (Just (ModuleName "Data.Tuple")) (Ident "Tuple") ->
-                     let
-                       innerSrc = NeutralExpr (Accessor src (GetCtorField ctor SumType (ProperName "") (Ident "") "value0" 0))
-                     in isFieldOf peeled.aliases tc 0 innerSrc t0
-                       && isFieldOf peeled.aliases tc 1 innerSrc t1
-               _ -> false
-      _ -> false
-
-  wrapperComplement :: Qualified Ident -> Maybe (Qualified Ident)
-  wrapperComplement (Qualified (Just (ModuleName m)) (Ident n)) = case m, n of
-    "Data.Either", "Right" -> Just (Qualified (Just (ModuleName "Data.Either")) (Ident "Left"))
-    "Data.Either", "Left" -> Just (Qualified (Just (ModuleName "Data.Either")) (Ident "Right"))
-    "Data.Maybe", "Just" -> Just (Qualified (Just (ModuleName "Data.Maybe")) (Ident "Nothing"))
-    "Data.Maybe", "Nothing" -> Just (Qualified (Just (ModuleName "Data.Maybe")) (Ident "Just"))
-    _, _ -> Nothing
-  wrapperComplement _ = Nothing
-
-  preservesArm :: Ref -> Qualified Ident -> NeutralExpr -> NeutralExpr -> Boolean
-  preservesArm vRef ctor src arm = isLocal vRef arm || reconstructs Map.empty ctor src arm
-
-  isIdentityReconstruct :: Ref -> NeutralExpr -> Boolean
-  isIdentityReconstruct vRef e = case strip e of
-    Branch pairs fallback -> case NEA.toArray pairs of
-      [ Pair cond arm ] ->
-        case strip cond of
-          PrimOp (Op1 (OpIsTag ctor) src) | isLocal vRef src ->
-            case wrapperComplement ctor of
-              Just otherCtor ->
-                preservesArm vRef ctor src arm && preservesArm vRef otherCtor src fallback
-              Nothing -> false
-          _ -> false
-      [ Pair cond1 arm1, Pair cond2 arm2 ] ->
-        case strip cond1, strip cond2 of
-          PrimOp (Op1 (OpIsTag c1) s1), PrimOp (Op1 (OpIsTag c2) s2)
-            | isLocal vRef s1 && isLocal vRef s2 && wrapperComplement c1 == Just c2 ->
-                preservesArm vRef c1 s1 arm1 && preservesArm vRef c2 s2 arm2
-          _, _ -> false
-      _ -> false
-    _ -> false
-
-rewriteCallApp
-  :: ModuleName
-  -> Consumer
-  -> Map Ident CandidateInfo
-  -> Map Ref ExprType
-  -> Maybe ExprType
-  -> Boolean
-  -> NeutralExpr
-  -> NeutralExpr
-  -> Array NeutralExpr
-  -> RewriteM NeutralExpr
-rewriteCallApp modName consumer cands env mbExp isUncurried wholeExpr fn args =
-  let
-    target = consumer.shape.ty
-    recur = rewriteProducerExpr modName consumer cands env Nothing
-    fullCall = application wholeExpr
-    mbDirectCand = case strip fullCall.head of
-      Var (Qualified mbOwner name)
-        | (mbOwner == Just modName || mbOwner == Nothing) -> Map.lookup name cands
-      _ -> Nothing
-    mbKnownLocalTy = case strip fullCall.head of
-      Local mb lvl -> case Map.lookup (Tuple mb lvl) env of
-        Just ty | isProducerFnType target ty -> Just ty
-        _ -> Nothing
-      _ -> Nothing
-    buildApp fn' args' =
-      if isUncurried then
-        pure (NeutralExpr (UncurriedApp fn' args'))
-      else do
-        ne <- lift (NEA.fromArray args')
-        pure (NeutralExpr (App fn' ne))
-    rebuildApp innerFn remArgs =
-      if Array.null remArgs then innerFn
-      else if isUncurried then NeutralExpr (UncurriedApp innerFn remArgs)
-      else case NEA.fromArray remArgs of
-        Just ne -> NeutralExpr (App innerFn ne)
-        Nothing -> innerFn
-  in
-    case strip fn of
-      Let mb lvl rhs innerFn | not (any (mentionsLevel lvl) args) ->
-        rewriteProducerExpr modName consumer cands env mbExp
-          (NeutralExpr (Let mb lvl rhs (rebuildApp innerFn args)))
-      Abs params body | Array.length args >= NEA.length params ->
-        let
-          pArr = NEA.toArray params
-          k = Array.length pArr
-          bound = Array.zip pArr (Array.take k args)
-          restArgs = Array.drop k args
-          inner = rebuildApp body restArgs
-          reduced = foldr (\(Tuple (Tuple mb l) a) acc -> NeutralExpr (Let mb l a acc)) inner bound
-        in rewriteProducerExpr modName consumer cands env mbExp reduced
-      UncurriedAbs params body | Array.length args == Array.length params ->
-        let
-          bound = Array.zip params args
-          reduced = foldr (\(Tuple (Tuple mb l) a) acc -> NeutralExpr (Let mb l a acc)) body bound
-        in rewriteProducerExpr modName consumer cands env mbExp reduced
-      _ -> case mbDirectCand of
-        Just info | Array.length fullCall.args == Array.length info.argTypes -> do
-          let
-            paired = Array.mapWithIndex Tuple fullCall.args
-            droppedOk = all
-              (\(Tuple i a) -> fromMaybe true (Array.index info.keptParams i) || isTrivialPureArg a)
-              paired
-          lift (guard droppedOk)
-          let keptArgs = Array.mapMaybe (\(Tuple i a) -> if fromMaybe true (Array.index info.keptParams i) then Just a else Nothing) paired
-          args' <- traverse recur keptArgs
-          modify_ (\st -> st { callees = Set.insert info.name st.callees })
-          let workerFn = typed info.workerType (NeutralExpr (Var (Qualified (Just modName) info.worker)))
-          buildApp workerFn args'
-        _ ->
-          case mbKnownLocalTy of
-            Just localTy -> do
-              fn' <- rewriteProducerExpr modName consumer cands env (Just localTy) fn
-              args' <- traverse recur args
-              buildApp fn' args'
-            Nothing -> do
-              lift (guard (not (exprTouchesTarget modName consumer cands env fn)))
-              lift (guard (not (any (exprTouchesTarget modName consumer cands env) args)))
-              fn' <- recur fn
-              args' <- traverse recur args
-              buildApp fn' args'
-
 hasEffectSyntax :: NeutralExpr -> Boolean
 hasEffectSyntax (NeutralExpr syntax) = case syntax of
   EffectBind _ _ _ _ -> true
@@ -740,3 +238,132 @@ hasEffectSyntax (NeutralExpr syntax) = case syntax of
   UncurriedEffectApp _ _ -> true
   PrimEffect _ -> true
   other -> any hasEffectSyntax other
+
+canStripParam :: ModuleName -> Array (Tuple Ident NeutralExpr) -> Ident -> Int -> Int -> Boolean
+canStripParam modName allBindings fnName arity paramIdx =
+  all (\b -> go (snd b)) allBindings
+  where
+  isTargetVar e = case strip e of
+    Var (Qualified mbOwner n) -> (mbOwner == Just modName || mbOwner == Nothing) && n == fnName
+    _ -> false
+
+  go expr@(NeutralExpr syntax) = case syntax of
+    App _ _ -> checkCall expr
+    UncurriedApp _ _ -> checkCall expr
+    Var _ -> not (isTargetVar expr)
+    _ -> all go syntax
+
+  checkCall expr =
+    let call = application expr
+    in if isTargetVar call.head then
+      Array.length call.args == arity
+        && (case Array.index call.args paramIdx of
+              Just arg -> isTrivialPureArg arg
+              Nothing -> false)
+        && all go call.args
+    else
+      go call.head && all go call.args
+
+-- | Float inner lambdas past pure local LetRec groups when the LetRec bindings
+-- | do not capture the inner parameters.
+floatAbsOverLetRec :: NeutralExpr -> NeutralExpr
+floatAbsOverLetRec expr@(NeutralExpr syntax) = case syntax of
+  Typed ty inner -> typed ty (floatAbsOverLetRec inner)
+  Syn.TypeApp inner ty -> NeutralExpr (Syn.TypeApp (floatAbsOverLetRec inner) ty)
+  Abs params body ->
+    let body' = floatAbsOverLetRec body
+    in case peelLetRecAbs body' of
+         Just { wrapLetRec, innerParams, innerBody } ->
+           case NEA.fromArray (NEA.toArray params <> innerParams) of
+             Just allParams -> NeutralExpr (Abs allParams (wrapLetRec innerBody))
+             Nothing -> NeutralExpr (Abs params body')
+         Nothing -> NeutralExpr (Abs params body')
+  _ -> expr
+  where
+  peelLetRecAbs :: NeutralExpr -> Maybe { wrapLetRec :: NeutralExpr -> NeutralExpr, innerParams :: Array Ref, innerBody :: NeutralExpr }
+  peelLetRecAbs (NeutralExpr s) = case s of
+    Typed _ inner -> peelLetRecAbs inner
+    Syn.TypeApp inner _ -> peelLetRecAbs inner
+    LetRec lvl binds inner ->
+      let lam = abstractions inner
+      in if Array.null lam.args then Nothing
+         else if any (\p -> any (mentionsLevel (snd p) <<< snd) (NEA.toArray binds)) lam.args then Nothing
+         else Just
+           { wrapLetRec: \b -> NeutralExpr (LetRec lvl binds b)
+           , innerParams: lam.args
+           , innerBody: lam.body
+           }
+    _ -> Nothing
+
+-- | Inline `let v = f a1..ak in body` when `f` is a known module binding with
+-- | arity > k, every `ai` is trivially pure, and every occurrence of `v` in
+-- | `body` is in call-head position.
+inlinePartialAppLets :: ModuleName -> Map Ident Int -> NeutralExpr -> NeutralExpr
+inlinePartialAppLets modName arities = go
+  where
+  go (NeutralExpr syntax) = case syntax of
+    Let mb lvl rhs body ->
+      let
+        rhs' = go rhs
+        body' = go body
+        call = application rhs'
+      in case strip call.head of
+        Var (Qualified mbOwner fnName)
+          | (mbOwner == Just modName || mbOwner == Nothing)
+          , Just arity <- Map.lookup fnName arities
+          , not (Array.null call.args)
+          , Array.length call.args < arity
+          , all isTrivialPureArg call.args
+          , not (any (mentionsLevel lvl) call.args)
+          , Just rewritten <- substPartialCalls (Tuple mb lvl) call.head call.args body' ->
+              rewritten
+        _ -> NeutralExpr (Let mb lvl rhs' body')
+    _ -> NeutralExpr (map go syntax)
+
+  substPartialCalls :: Ref -> NeutralExpr -> Array NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
+  substPartialCalls ref@(Tuple _ targetLvl) fnHead pArgs = sub
+    where
+    sub e@(NeutralExpr s) = case s of
+      Local mb l ->
+        if Tuple mb l == ref then Nothing else Just e
+      App f args ->
+        if isLocal ref f then do
+          args' <- traverse sub args
+          ne <- NEA.fromArray (pArgs <> NEA.toArray args')
+          Just (NeutralExpr (App fnHead ne))
+        else do
+          f' <- sub f
+          args' <- traverse sub args
+          Just (NeutralExpr (App f' args'))
+      UncurriedApp f args ->
+        if isLocal ref f then do
+          args' <- traverse sub args
+          Just (NeutralExpr (UncurriedApp fnHead (pArgs <> args')))
+        else do
+          f' <- sub f
+          args' <- traverse sub args
+          Just (NeutralExpr (UncurriedApp f' args'))
+      Abs params body ->
+        if any (\p -> snd p == targetLvl) (NEA.toArray params) then Just e
+        else map (NeutralExpr <<< Abs params) (sub body)
+      UncurriedAbs params body ->
+        if any (\p -> snd p == targetLvl) params then Just e
+        else map (NeutralExpr <<< UncurriedAbs params) (sub body)
+      UncurriedEffectAbs params body ->
+        if any (\p -> snd p == targetLvl) params then Just e
+        else map (NeutralExpr <<< UncurriedEffectAbs params) (sub body)
+      Let mb l r b -> do
+        r' <- sub r
+        if l == targetLvl then Just (NeutralExpr (Let mb l r' b))
+        else map (NeutralExpr <<< Let mb l r') (sub b)
+      EffectBind mb l r b -> do
+        r' <- sub r
+        if l == targetLvl then Just (NeutralExpr (EffectBind mb l r' b))
+        else map (NeutralExpr <<< EffectBind mb l r') (sub b)
+      LetRec l binds b ->
+        if l == targetLvl then Just e
+        else do
+          binds' <- traverse (\(Tuple n r) -> Tuple n <$> sub r) binds
+          b' <- sub b
+          Just (NeutralExpr (LetRec l binds' b'))
+      _ -> map NeutralExpr (traverse sub s)

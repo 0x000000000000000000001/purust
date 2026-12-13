@@ -24,7 +24,7 @@ import Data.Maybe (Maybe(..))
 import Purust.CodeGen.Types (CyclicViewLoopSpec, FusedOptCall(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (boundNames, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, localVarName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
-import Purust.CodeGen.Ir.Analysis (matchFusedOptCall)
+import Purust.CodeGen.Ir.Analysis (matchFusedOptCall, wrapColdFallback)
 
 -- Array operands of direct index reads, in no particular order.
 indexReadArrays :: String -> NeutralExpr -> Array NeutralExpr
@@ -349,11 +349,12 @@ wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields reuseContext 
       in if s0.kind == "int" then
            let r32 = addSlice true reuseContext s0 sv0
                r64 = addSlice false reuseContext s0 sv0
-           in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ").int32_array_slice_now() {\n        " <> wrapAdtVec s0 sv0 emitLoop r32 <> "\n    } else if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ").int_array_slice_now() {\n        " <> wrapAdtVec s0 sv0 emitLoop r64 <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+               slowBranch = "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ").int_array_slice_now() {\n        " <> wrapAdtVec s0 sv0 emitLoop r64 <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+           in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ").int32_array_slice_now() {\n        " <> wrapAdtVec s0 sv0 emitLoop r32 <> "\n    } else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
          else
            let m0 = sliceMethodFor false s0
                fastReuse = addSlice false reuseContext s0 sv0
-           in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ")." <> m0 <> "() {\n        " <> wrapAdtVec s0 sv0 emitLoop fastReuse <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+           in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ")." <> m0 <> "() {\n        " <> wrapAdtVec s0 sv0 emitLoop fastReuse <> "\n    } else {\n        " <> wrapColdFallback (emitLoop reuseContext) <> "\n    }"
     [ s0, s1 ] ->
       let sv0 = sliceVarFor s0
           sv1 = sliceVarFor s1
@@ -364,10 +365,11 @@ wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields reuseContext 
                m1_64 = sliceMethodFor false s1
                r32 = addSlice true (addSlice true reuseContext s0 sv0) s1 sv1
                r64 = addSlice false (addSlice false reuseContext s0 sv0) s1 sv1
-           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0_32 <> "(), (" <> s1.varName <> ")." <> m1_32 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) r32 <> "\n    } else if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0_64 <> "(), (" <> s1.varName <> ")." <> m1_64 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) r64 <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+               slowBranch = "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0_64 <> "(), (" <> s1.varName <> ")." <> m1_64 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) r64 <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0_32 <> "(), (" <> s1.varName <> ")." <> m1_32 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) r32 <> "\n    } else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
          else
            let m0 = sliceMethodFor false s0
                m1 = sliceMethodFor false s1
                fastReuse = addSlice false (addSlice false reuseContext s0 sv0) s1 sv1
-           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0 <> "(), (" <> s1.varName <> ")." <> m1 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) fastReuse <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0 <> "(), (" <> s1.varName <> ")." <> m1 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) fastReuse <> "\n    } else {\n        " <> wrapColdFallback (emitLoop reuseContext) <> "\n    }"
     _ -> emitLoop reuseContext

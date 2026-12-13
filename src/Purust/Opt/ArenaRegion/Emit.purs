@@ -26,10 +26,11 @@ import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, emitBorrowedStrArg)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, inlineLeadingJoins, localVarName, sanitizeIdent, stripCodegenWrappers)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, inlineLeadingJoins, localVarName, sanitizeIdent, stripCodegenWrappers)
 import Purust.CodeGen.Types (ActiveArenaSpec, ArenaAdtSpec, EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.ArenaRegion.Analysis (findRegionCandidate, isArenaValueExpr, isRcInExpr, unboxedRetRustTypeInArena)
+import Purust.Opt.ScopedEnvMap (extractScopedInsertChain)
 
 emitArenaAdtDefs :: ValueEnums -> String -> Map.Map String ArenaAdtSpec -> String
 emitArenaAdtDefs valueEnums modNameStr arenaAdts =
@@ -43,6 +44,7 @@ emitArenaAdtDefs valueEnums modNameStr arenaAdts =
       ctors = map (\c ->
         let fields = Array.mapWithIndex (\i fTy ->
               if Set.member i c.recFieldIdxs then "&'__a crate::" <> arenaName <> "<'__a>"
+              else if Set.member i c.strFieldIdxs then "&'__a str"
               else repr fTy
             ) c.fieldTys
         in "    " <> c.rustName <> if Array.null fields then "" else "(" <> String.joinWith ", " fields <> ")"
@@ -62,6 +64,7 @@ emitArenaAdtDefs valueEnums modNameStr arenaAdts =
           let patVars = Array.mapWithIndex (\i _ -> "__f" <> show i) c.fieldTys
               convArgs = Array.mapWithIndex (\i _ ->
                 if Set.member i c.recFieldIdxs then "__f" <> show i <> ".__purust_to_arena(__purust_arena)"
+                else if Set.member i c.strFieldIdxs then "__purust_arena.alloc_str(__f" <> show i <> ".as_str())"
                 else "__f" <> show i <> ".clone()"
               ) c.fieldTys
           in "            crate::" <> enumName <> "::" <> c.rustName <> "(" <> String.joinWith ", " patVars <> ") => __purust_arena.alloc(crate::" <> arenaName <> "::" <> c.rustName <> "(" <> String.joinWith ", " convArgs <> ")),"
@@ -172,12 +175,21 @@ emitArenaCompanions emitExpr renames valueEnums modNameStr allZeroArity reuseCon
       asciiMap = Map.fromFoldable $ Array.mapMaybe (\i ->
         map (\p -> Tuple (sanitizeIdent p) ("__purust_ascii_" <> show i)) (Array.index deduped i)
       ) sp.asciiIdxs
+      mbScopedSpec =
+        if isRcIn || isJust sp.unboxedRet then Nothing
+        else do
+          seSpec <- Map.lookup fullName reuseContext.scopedEnvFns
+          envRaw <- Array.index deduped seSpec.envIdx
+          let envParam = sanitizeIdent envRaw
+          if envParam == "_" || Set.member seSpec.envIdx sp.arenaParamIdxs || Set.member seSpec.envIdx sp.strBorrowIdxs then Nothing
+          else Just { seSpec, envParam }
       ar = mkFnActiveArena adt arenaParamNames rcInParamNames
       workerReuse = reuseContext
         { activeArena = Just ar
         , borrowedStrVars = Set.union reuseContext.borrowedStrVars strParamNames
         , knownAsciiStrVars = Map.union asciiMap reuseContext.knownAsciiStrVars
         , targetUnboxedRet = sp.unboxedRet
+        , activeScopedEnv = map (\s -> { fnName: fullName, envParam: s.envParam, envIdx: s.seSpec.envIdx, seVar: "__purust_se", valIsInt: s.seSpec.valIsInt, isArena: true }) mbScopedSpec
         }
       mbLoop0 = if isSelfRec then Just { name: fullName, params: deduped, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.empty } else Nothing
       hasTail = isSelfRec && hasTailSelfCall modNameStr mbLoop0 body
@@ -215,7 +227,23 @@ emitArenaCompanions emitExpr renames valueEnums modNameStr allZeroArity reuseCon
         Nothing -> if sp.returnsArena then ar.arenaRefTy else codegenExprTypeWithValueEnums valueEnums modNameStr true retType
       fnSuffix = if isRcIn then "__arena_rc_in" else "__arena"
       inlineAttr = if not isSelfRec && exprSizeWithin 60 body then "#[inline]\n" else ""
-    in inlineAttr <> "fn " <> fullName <> fnSuffix <> ltDecl <> "(" <> paramsDecl <> ")" <> (if retTyStr == "" then "" else " -> " <> retTyStr) <> " {\n    " <> bodyFinal <> "\n}\n\n"
+    in case mbScopedSpec of
+      Just { seSpec, envParam } ->
+        let mapPrefix = if modNameStr == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
+            seTyName = if seSpec.valIsInt then "__PurustScopedStrIntEnv" else "__PurustScopedStrEnv"
+            scLtDecl = "<" <> String.joinWith ", " ([ "'__a", "'__se" ] <> (if hasStrBorrow then [ "'__ps" ] else [])) <> ">"
+            nonEnvDecls = Array.catMaybes (Array.mapWithIndex (\i d -> if i == seSpec.envIdx then Nothing else Just d) valParamDecls)
+            seParamDecl = "__purust_se: &mut " <> mapPrefix <> seTyName <> "<'__se>"
+            scParamsDecl = String.joinWith ", " (arenaArgDecl <> nonEnvDecls <> asciiDecls <> [ seParamDecl ])
+            scBody = "let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = " <> bodyFinal <> ";\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res"
+            arenaPass = if sp.allocates then [ "__purust_arena" ] else []
+            nonEnvPass = Array.catMaybes (Array.mapWithIndex (\i p -> if i == seSpec.envIdx then Nothing else Just (sanitizeIdent p)) deduped)
+            asciiPass = map (\i -> "__purust_ascii_" <> show i) sp.asciiIdxs
+            wrapBody = "let mut __purust_se_owner = " <> mapPrefix <> seTyName <> "::new(" <> envParam <> ".as_ref());\n    " <> fullName <> "__arena__scoped(" <> String.joinWith ", " (arenaPass <> nonEnvPass <> asciiPass <> [ "&mut __purust_se_owner" ]) <> ")"
+        in "fn " <> fullName <> "__arena__scoped" <> scLtDecl <> "(" <> scParamsDecl <> ")" <> (if retTyStr == "" then "" else " -> " <> retTyStr) <> " {\n    " <> scBody <> "\n}\n\n" <>
+           "#[inline]\nfn " <> fullName <> fnSuffix <> ltDecl <> "(" <> paramsDecl <> ")" <> (if retTyStr == "" then "" else " -> " <> retTyStr) <> " {\n    " <> wrapBody <> "\n}\n\n"
+      Nothing ->
+        inlineAttr <> "fn " <> fullName <> fnSuffix <> ltDecl <> "(" <> paramsDecl <> ")" <> (if retTyStr == "" then "" else " -> " <> retTyStr) <> " {\n    " <> bodyFinal <> "\n}\n\n"
 
 -- | Emits a borrowed `&crate::<T>` expression for an `rcIn` or outer `Rc<T>`/`Any` expression.
 emitArenaRcInRef
@@ -329,42 +357,73 @@ tryEmitArenaTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, r
             if isArenaValueExpr ar valueEnums modNameStr argBaseCtx aritiesMap globalClassFields bound argRc then Nothing
             else map (\rcRef -> { rcIdx, rcRef }) (emitArenaRcInRef ar valueEnums modNameStr bound argRc)
           useRcIn = isJust mbRcInUse
+          activeSeMb = case reuseContext.activeScopedEnv of
+            Just ase | ase.isArena && ase.fnName == fullName && not useRcIn ->
+              map (\inserts -> { ase, inserts }) (Array.index argsArray ase.envIdx >>= extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.envParam)
+            _ -> Nothing
           renderedArgs = Array.mapWithIndex (\i argExpr ->
-            let aAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
-                expTy = fromMaybe Any (Array.index expectedArgTys i)
-            in case mbRcInUse of
-              Just u | u.rcIdx == i -> u.rcRef
+            case activeSeMb of
+              Just s | s.ase.envIdx == i -> ""
               _ ->
-                if Set.member i sp.arenaParamIdxs then
-                  emitArenaValueArg ar emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx mbLoop aritiesMap globalClassFields bound aAlive expTy argExpr
-                else if Set.member i sp.strBorrowIdxs then
-                  emitBorrowedStrArg borrowEnv (Array.null sp.asciiIdxs) argExpr aAlive
-                else
-                  let raw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aAlive false argExpr
-                      actTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound argExpr
-                  in boxUnbox renames valueEnums globalClassFields modNameStr expTy actTy raw
+                let aAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
+                    expTy = fromMaybe Any (Array.index expectedArgTys i)
+                in case mbRcInUse of
+                  Just u | u.rcIdx == i -> u.rcRef
+                  _ ->
+                    if Set.member i sp.arenaParamIdxs then
+                      emitArenaValueArg ar emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx mbLoop aritiesMap globalClassFields bound aAlive expTy argExpr
+                    else if Set.member i sp.strBorrowIdxs then
+                      emitBorrowedStrArg borrowEnv (Array.null sp.asciiIdxs) argExpr aAlive
+                    else
+                      let raw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aAlive false argExpr
+                          actTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound argExpr
+                      in boxUnbox renames valueEnums globalClassFields modNameStr expTy actTy raw
           ) argsArray
-          calleeName = fullName <> (if useRcIn then "__arena_rc_in" else "__arena")
+          calleeName = case activeSeMb of
+            Just _ -> fullName <> "__arena__scoped"
+            Nothing -> fullName <> (if useRcIn then "__arena_rc_in" else "__arena")
           arenaLead = if sp.allocates then [ ar.arenaVar ] else []
-          rawCall =
-            if Array.null sp.asciiIdxs then
-              calleeName <> "(" <> String.joinWith ", " (arenaLead <> renderedArgs) <> ")"
-            else
-              let prepared = Array.mapWithIndex (\i cArg ->
-                    if Array.elem i sp.asciiIdxs then
-                      case Array.index argsArray i >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
-                        Just av -> { pre: "", arg: cArg, asc: Just (Tuple i av) }
-                        Nothing ->
-                          let tmp = "__purust_ar_as_" <> show i
-                          in { pre: "let " <> tmp <> ": &str = " <> cArg <> "; ", arg: tmp, asc: Just (Tuple i (tmp <> ".is_ascii()")) }
-                    else { pre: "", arg: cArg, asc: Nothing }
-                  ) renderedArgs
-                  preCode = String.joinWith "" (map _.pre prepared)
-                  ascMap = Map.fromFoldable (Array.mapMaybe _.asc prepared)
-                  ascArgs = map (\i -> fromMaybe "false" (Map.lookup i ascMap)) sp.asciiIdxs
-                  allC = arenaLead <> map _.arg prepared <> ascArgs
-              in if preCode == "" then calleeName <> "(" <> String.joinWith ", " allC <> ")"
-                 else "{ " <> preCode <> calleeName <> "(" <> String.joinWith ", " allC <> ") }"
+          rawCall = case activeSeMb of
+            Just { ase, inserts } ->
+              let mapPrefix = if modNameStr == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
+                  nonEnvRendered = Array.catMaybes (Array.mapWithIndex (\i c -> if i == ase.envIdx then Nothing else Just (Tuple i c)) renderedArgs)
+              in if Array.null inserts then
+                   calleeName <> "(" <> String.joinWith ", " (arenaLead <> map (\(Tuple _ c) -> c) nonEnvRendered <> [ ase.seVar ]) <> ")"
+                 else
+                   let envRestFree = Array.foldl Set.union Set.empty (Array.drop (ase.envIdx + 1) argsFree)
+                       insDecls = String.joinWith "" $ Array.mapWithIndex (\j ins ->
+                         let afterIns = Array.foldl (\s x -> Set.union s (Set.union (freeVariables x.key) (freeVariables x.val))) Set.empty (Array.drop (j + 1) inserts)
+                             vAlive = Set.union alive (Set.union envRestFree afterIns)
+                             kAlive = Set.union vAlive (freeVariables ins.val)
+                             kCode = emitBorrowedStrArg borrowEnv true ins.key kAlive
+                             vRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound vAlive false ins.val
+                             vTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound ins.val
+                             vConv = boxUnbox renames valueEnums globalClassFields modNameStr (if ase.valIsInt then Int else Any) vTy vRaw
+                         in "let __se_k_" <> show j <> " = " <> mapPrefix <> "__PurustScopedKey::from_str(" <> kCode <> "); let __se_v_" <> show j <> " = " <> vConv <> "; "
+                       ) inserts
+                       argBinds = String.joinWith "" (map (\(Tuple i c) -> "let __se_a_" <> show i <> " = " <> c <> "; ") nonEnvRendered)
+                       argVars = map (\(Tuple i _) -> "__se_a_" <> show i) nonEnvRendered
+                       pushStmts = String.joinWith "" (Array.mapWithIndex (\j _ -> ase.seVar <> ".push_key(__se_k_" <> show j <> ", __se_v_" <> show j <> "); ") inserts)
+                   in "{ " <> insDecls <> argBinds <> "let __se_cm = " <> ase.seVar <> ".mark(); " <> pushStmts <> "let __se_r = " <> calleeName <> "(" <> String.joinWith ", " (arenaLead <> argVars <> [ ase.seVar ]) <> "); " <> ase.seVar <> ".truncate(__se_cm); __se_r }"
+            Nothing ->
+              if Array.null sp.asciiIdxs then
+                calleeName <> "(" <> String.joinWith ", " (arenaLead <> renderedArgs) <> ")"
+              else
+                let prepared = Array.mapWithIndex (\i cArg ->
+                      if Array.elem i sp.asciiIdxs then
+                        case Array.index argsArray i >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+                          Just av -> { pre: "", arg: cArg, asc: Just (Tuple i av) }
+                          Nothing ->
+                            let tmp = "__purust_ar_as_" <> show i
+                            in { pre: "let " <> tmp <> ": &str = " <> cArg <> "; ", arg: tmp, asc: Just (Tuple i (tmp <> ".is_ascii()")) }
+                      else { pre: "", arg: cArg, asc: Nothing }
+                    ) renderedArgs
+                    preCode = String.joinWith "" (map _.pre prepared)
+                    ascMap = Map.fromFoldable (Array.mapMaybe _.asc prepared)
+                    ascArgs = map (\i -> fromMaybe "false" (Map.lookup i ascMap)) sp.asciiIdxs
+                    allC = arenaLead <> map _.arg prepared <> ascArgs
+                in if preCode == "" then calleeName <> "(" <> String.joinWith ", " allC <> ")"
+                   else "{ " <> preCode <> calleeName <> "(" <> String.joinWith ", " allC <> ") }"
         in if readOnlyOnOuterRc then Nothing
            else case sp.unboxedRet, targetUnboxed of
           Just fnUk, Just uk ->

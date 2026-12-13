@@ -36,7 +36,9 @@ codegenPreludeWithLayouts :: RecordNames -> TypedRecordLayouts -> Array String -
 codegenPreludeWithLayouts recordNames typedLayouts shapes =
   let
     { recordStructs
-    , recordVariants
+    , inlineRecordVariants
+    , inlineCopyPat
+    , boxedRecordVariants
     , recordCloneArms
     , getMethods
     , dynamicGetMethod
@@ -126,7 +128,7 @@ codegenPreludeWithLayouts recordNames typedLayouts shapes =
   in
   "#![allow(warnings)]\n\n" <>
   "use perceus_ptr::PerceusPtr;\n" <>
-  "pub use perceus_ptr::LazyCell;\n\n" <>
+  "pub use perceus_ptr::{LazyCell, LazyThunk};\n\n" <>
   "#[derive(Clone)]\npub enum Void {}\n\n" <>
   "pub struct PurustStr {\n" <>
   "    pub text: String,\n" <>
@@ -174,6 +176,7 @@ codegenPreludeWithLayouts recordNames typedLayouts shapes =
   "    Number(f64),\n" <>
   "    Bool(bool),\n" <>
   "    Char(char),\n" <>
+  inlineRecordVariants <>
   -- An Arc/Rc-owned payload (a native ADT or class dictionary) is erased
   -- unsized. Boxing keeps the existing allocation instead of nesting a second
   -- Rc around the owner; unwrapping hands the owner back with one refcount.
@@ -194,18 +197,15 @@ codegenPreludeWithLayouts recordNames typedLayouts shapes =
   "    NativeRecord(std::rc::Rc<dyn NativeRecord>),\n" <>
   "    NativeArray(std::rc::Rc<NativeArrayOwner>),\n" <>
   "    NativeElement(std::rc::Rc<NativeArrayOwner>, usize),\n" <>
-  recordVariants <>
-  "}\n\n" <>
+  boxedRecordVariants <>
+  "}\n" <>
+  "#[cfg(target_pointer_width = \"64\")]\n" <>
+  "const _: () = assert!(std::mem::size_of::<Value>() == 24);\n\n" <>
   "impl Clone for Value {\n" <>
   "    #[inline(always)]\n" <>
   "    fn clone(&self) -> Self {\n" <>
-  "        if let Value::Int(v) = *self { return Value::Int(v); }\n" <>
+  "        if self.is_copy_value() { return unsafe { std::ptr::read(self) }; }\n" <>
   "        match self {\n" <>
-  "            Value::Unit => Value::Unit,\n" <>
-  "            Value::Null => Value::Null,\n" <>
-  "            Value::Number(v) => Value::Number(*v),\n" <>
-  "            Value::Bool(v) => Value::Bool(*v),\n" <>
-  "            Value::Char(v) => Value::Char(*v),\n" <>
   "            Value::FastClass(v) => Value::FastClass(v.clone()),\n" <>
   "            Value::ClassShared(v) => Value::ClassShared(std::rc::Rc::clone(v)),\n" <>
   "            Value::Class(v) => Value::Class(std::rc::Rc::clone(v)),\n" <>
@@ -219,6 +219,10 @@ codegenPreludeWithLayouts recordNames typedLayouts shapes =
   "    }\n" <>
   "}\n\n" <>
   "impl Value {\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn is_copy_value(&self) -> bool {\n" <>
+  "        matches!(self, " <> inlineCopyPat <> ")\n" <>
+  "    }\n" <>
   "    #[inline(never)]\n" <>
   "    fn clone_slow(&self) -> Self {\n" <>
   "        match self {\n" <>

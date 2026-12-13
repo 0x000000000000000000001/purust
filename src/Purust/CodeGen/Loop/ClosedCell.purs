@@ -306,7 +306,10 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
       mergeInfo = Map.unionWith mergeEntry
       mergeRes a b = { info: mergeInfo a.info b.info, perms: a.perms <> b.perms }
       recOp nm writes mbHint =
-        { info: Map.singleton nm { writes, hints: fromMaybe Set.empty (map Set.singleton mbHint) }, perms: [] }
+        if Set.member nm targetSet then
+          { info: Map.singleton nm { writes, hints: fromMaybe Set.empty (map Set.singleton mbHint) }, perms: [] }
+        else emptyRes
+      isTrackedArr nm = Set.member nm targetSet || Map.member nm reuseContext.intSTArrVars
       checkSelfCallArgsSet argsArr =
         case mbSelfLoop of
           Just sl | Array.length argsArr == Array.length sl.params ->
@@ -378,47 +381,47 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
                      _ -> Nothing
                  _ -> case directCallName currentMod fn, argsArr of
                    Just "Data_Array_ST_poke", [ idxE, valE, arrE ]
-                     | Just nm <- localVarName arrE, Set.member nm targetSet
+                     | Just nm <- localVarName arrE, isTrackedArr nm
                      , isClosedPureExprSet targetSet idxE && isClosedPureExprSet targetSet valE ->
                          Just (recOp nm true (hintFromExprType (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
                    Just "Data_Array_ST_push", [ valE, arrE ]
-                     | Just nm <- localVarName arrE, Set.member nm targetSet
+                     | Just nm <- localVarName arrE, isTrackedArr nm
                      , isClosedPureExprSet targetSet valE ->
                          Just (recOp nm true (hintFromExprType (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
                    Just "Data_Array_ST_length", [ arrE ]
-                     | Just nm <- localVarName arrE, Set.member nm targetSet ->
+                     | Just nm <- localVarName arrE, isTrackedArr nm ->
                          Just (recOp nm false Nothing)
                    Just "Data_Array_ST_peek", [ idxE, arrE ]
-                     | not inTail, Just nm <- localVarName arrE, Set.member nm targetSet
+                     | not inTail, Just nm <- localVarName arrE, isTrackedArr nm
                      , isClosedPureExprSet targetSet idxE ->
                          Just (recOp nm false Nothing)
                    Just "Data_Array_ST_pop", [ arrE ]
-                     | not inTail, Just nm <- localVarName arrE, Set.member nm targetSet ->
+                     | not inTail, Just nm <- localVarName arrE, isTrackedArr nm ->
                          Just (recOp nm true Nothing)
                    _, _ -> Nothing
         NeutralExpr (UncurriedEffectApp fn args) ->
           case directCallName currentMod fn, args of
             Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]
-              | Just nm <- localVarName arrE, Set.member nm targetSet
+              | Just nm <- localVarName arrE, isTrackedArr nm
               , isClosedPureExprSet targetSet idxE && isClosedPureExprSet targetSet valE ->
                   Just (recOp nm true (hintFromExprType (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
             Just "Data_Array_ST_pushImpl", [ valE, arrE ]
-              | Just nm <- localVarName arrE, Set.member nm targetSet
+              | Just nm <- localVarName arrE, isTrackedArr nm
               , isClosedPureExprSet targetSet valE ->
                   Just (recOp nm true (hintFromExprType (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
             Just "Data_Array_ST_lengthImpl", [ arrE ]
-              | Just nm <- localVarName arrE, Set.member nm targetSet ->
+              | Just nm <- localVarName arrE, isTrackedArr nm ->
                   Just (recOp nm false Nothing)
             _, _ -> case extractPeekImplCall currentMod (NeutralExpr (UncurriedEffectApp fn args)) of
               Just pc
                 | not inTail, hasMaybe
-                , Just nm <- localVarName pc.arr, Set.member nm targetSet
+                , Just nm <- localVarName pc.arr, isTrackedArr nm
                 , isClosedPureExprSet targetSet pc.idx ->
                     Just (recOp nm false Nothing)
               _ -> case extractPopImplCall currentMod (NeutralExpr (UncurriedEffectApp fn args)) of
                 Just popc
                   | not inTail, hasMaybe
-                  , Just nm <- localVarName popc.arr, Set.member nm targetSet ->
+                  , Just nm <- localVarName popc.arr, isTrackedArr nm ->
                       Just (recOp nm true Nothing)
                 _ -> Nothing
         NeutralExpr (EffectBind mbId lvl val cont) -> do
@@ -428,7 +431,7 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
           case extractPeekImplCall currentMod realVal of
             Just pc -> do
               arrNm <- localVarName pc.arr
-              guard (Set.member arrNm targetSet && isClosedPureExprSet targetSet pc.idx)
+              guard (isTrackedArr arrNm && isClosedPureExprSet targetSet pc.idx)
               let fv = "__purust_peek_" <> bName
                   declTy = fromMaybe Any (map stArrElemType (declaredSTArrHint arrNm))
               case extractFusedPeekBranch bName fv cont of
@@ -519,9 +522,10 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
         && case Map.lookup nm loopBound of
              Just ty -> codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType"
              Nothing -> false
-    arrVars = Array.fromFoldable cells.stArr
+    arrVars = Array.filter (\nm -> not (Map.member nm reuseContext.intSTArrVars)) (Array.fromFoldable cells.stArr)
+    arrSet = Set.fromFoldable arrVars
   in if Set.isEmpty cells.st && Set.isEmpty cells.eff && not (Array.null arrVars) && Array.length arrVars <= 6 && Array.all eligibleVar arrVars then
-       case checkClosedSTArrs cells.stArr loopBound rootBody of
+       case checkClosedSTArrs arrSet loopBound rootBody of
          Just stRes ->
            let seedMap = Array.foldl (\acc nm ->
                  case declaredSTArrHint nm of

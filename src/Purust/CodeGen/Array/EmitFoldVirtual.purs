@@ -6,10 +6,12 @@ module Purust.CodeGen.Array.EmitFoldVirtual
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendOperatorNum(..), BackendOperatorOrd(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Newtype (unwrap)
+import Data.String as String
+import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
@@ -17,9 +19,10 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.Int.Bits ((.&.))
 import Purust.CodeGen.Types (ArrayIntrinsic(..), SortOrdKind(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, inferTypeExpr, isNativeInt32Expr, unsafeInt32Vars)
+import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, inferTypeExpr, isNativeInt32Expr, unsafeInt32Vars)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
+import Purust.CodeGen.Array.EmitUnfold (emitPairMapValuesBuild, matchPairMapValuesFold)
 
 tryEmitFoldVirtualProd :: FoldCtx -> Maybe String
 tryEmitFoldVirtualProd fc =
@@ -113,15 +116,220 @@ tryEmitFoldVirtualProd fc =
                 Just SortStrAsc -> "    __sw_pairs.sort_unstable();\n"
                 Just SortNumAsc -> "    __sw_pairs.sort_unstable_by(|__a, __b| (if __a.0 < __b.0 { std::cmp::Ordering::Less } else if __a.0 > __b.0 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }).then_with(|| __a.1.cmp(&__b.1)));\n"
                 Nothing -> "    __sw_pairs.sort_unstable_by(|__a, __b| match __sw_cmp(__a.0.clone(), __b.0.clone()) { " <> orderingPrefix <> "Ordering::LT => std::cmp::Ordering::Less, " <> orderingPrefix <> "Ordering::EQ => __a.1.cmp(&__b.1), " <> orderingPrefix <> "Ordering::GT => std::cmp::Ordering::Greater });\n"
-          in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __sw_arr = (" <> innerArrCode <> ").unwrap_array();\n" <> dictBind <> fnBind <> "    let __sw_len = __sw_arr.len();\n    let mut __sw_pairs: std::vec::Vec<(" <> keyTyStr <> ", usize)> = std::vec::Vec::with_capacity(__sw_len);\n    for (__sw_i, __sw_el) in __sw_arr.iter().enumerate() {\n        __sw_pairs.push((" <> keyExpr <> ", __sw_i));\n    }\n" <> sortStmt <> "    for (_, __sw_i) in __sw_pairs {\n        let __fl_el = &__sw_arr[__sw_i];\n" <> bindAcc <> bindRefEl <> "        __fl_acc = " <> (mkStepBody unit) <> ";\n    }\n    __fl_acc\n}")
+              mbInnerMapFold = case stripCodegenWrappers innerArr of
+                NeutralExpr (App pFn pArgs) -> case arrayIntrinsicCall currentMod false pFn (NonEmptyArray.toArray pArgs) of
+                  Just (FromFoldableMapValuesArray mp) -> matchPairMapValuesFold renames currentMod cleanedReuse aritiesMap mp
+                  _ -> Nothing
+                NeutralExpr (UncurriedApp pFn pArgs) -> case arrayIntrinsicCall currentMod false pFn pArgs of
+                  Just (FromFoldableMapValuesArray mp) -> matchPairMapValuesFold renames currentMod cleanedReuse aritiesMap mp
+                  _ -> Nothing
+                _ -> Nothing
+          in case mbInnerMapFold of
+            Just pf ->
+              let buildCode = emitPairMapValuesBuild emitExpr renames valueEnums currentMod allZeroArity cleanedReuse Nothing aritiesMap globalClassFields bound (Set.union foldAlive (Set.union keyFree ordFree)) pf
+                  sortEntriesStmt = case ordKind of
+                    Just SortIntAsc -> "    __sw_entries.sort_unstable_by(|__a, __b| __a.0.cmp(&__b.0).then_with(|| __a.1.cmp(&__b.1)));\n"
+                    Just SortIntDesc -> "    __sw_entries.sort_unstable_by(|__a, __b| __b.0.cmp(&__a.0).then_with(|| __a.1.cmp(&__b.1)));\n"
+                    Just SortStrAsc -> "    __sw_entries.sort_unstable_by(|__a, __b| __a.0.cmp(&__b.0).then_with(|| __a.1.cmp(&__b.1)));\n"
+                    Just SortNumAsc -> "    __sw_entries.sort_unstable_by(|__a, __b| (if __a.0 < __b.0 { std::cmp::Ordering::Less } else if __a.0 > __b.0 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }).then_with(|| __a.1.cmp(&__b.1)));\n"
+                    Nothing -> "    __sw_entries.sort_unstable_by(|__a, __b| match __sw_cmp(__a.0.clone(), __b.0.clone()) { " <> orderingPrefix <> "Ordering::LT => std::cmp::Ordering::Less, " <> orderingPrefix <> "Ordering::EQ => __a.1.cmp(&__b.1), " <> orderingPrefix <> "Ordering::GT => std::cmp::Ordering::Greater });\n"
+              in case pf.mbScalarRec of
+                Just sRec ->
+                  let Tuple sFnBind sKeyExpr = case extractAbsParams 1 keyFn of
+                        Just (Tuple params kBody) ->
+                          let p0 = fromMaybe "_" (Array.index params 0)
+                              swElTy = fromMaybe Any (Array.index (extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound keyFn)) 0)
+                              kBound = if p0 /= "_" then Map.insert p0 swElTy bound else bound
+                              kOuterFree = Set.delete p0 (freeVariables kBody)
+                              kAlive = Set.delete p0 (Set.union foldAlive kOuterFree)
+                              swElRepr = codegenExprTypeWithValueEnums valueEnums currentMod true swElTy
+                              onlyRecPropSw targetVar = goSw
+                                where
+                                goSw ex = case stripCodegenWrappers ex of
+                                  NeutralExpr (Accessor base (GetProp _)) | localVarName base == Just targetVar -> true
+                                  NeutralExpr (Local mbId lvl) ->
+                                    let nm = case mbId of
+                                          Just (Ident n) -> sanitizeIdent n
+                                          Nothing -> "lvl_" <> show (unwrap lvl)
+                                    in nm /= targetVar
+                                  NeutralExpr (Abs _ _) -> not (Set.member targetVar (freeVariables ex))
+                                  NeutralExpr (UncurriedAbs _ _) -> not (Set.member targetVar (freeVariables ex))
+                                  NeutralExpr (UncurriedEffectAbs _ _) -> not (Set.member targetVar (freeVariables ex))
+                                  NeutralExpr (LetRec _ _ _) -> not (Set.member targetVar (freeVariables ex))
+                                  _ -> Array.all goSw (exprChildren ex)
+                          in if p0 /= "_" && swElRepr == "crate::UnknownType" && onlyRecPropSw p0 kBody && allDirectRecPropsValid p0 sRec.fieldSet kBody then
+                               let drReuse = cleanedReuse { directRecPtrVars = Map.insert p0 { structName: sRec.structName, fieldSet: sRec.fieldSet, ptrVar: "__sw_rr", isMut: false, stSlot: Nothing } cleanedReuse.directRecPtrVars }
+                                   raw = emitExpr renames valueEnums currentMod allZeroArity drReuse Nothing aritiesMap globalClassFields kBound kAlive false kBody
+                                   kCode = boxUnbox renames valueEnums globalClassFields currentMod keyTy (inferTypeExpr currentMod aritiesMap globalClassFields kBound kBody) raw
+                               in Tuple "" ("{ let __sw_rr = &__mv; " <> kCode <> " }")
+                             else
+                               Tuple fnBind ("{ let __sw_box = purust_core::" <> sRec.structName <> "::into_value(__mv); let __sw_el = &__sw_box; " <> keyExpr <> " }")
+                        Nothing ->
+                          Tuple fnBind ("{ let __sw_box = purust_core::" <> sRec.structName <> "::into_value(__mv); let __sw_el = &__sw_box; " <> keyExpr <> " }")
+                      directFoldBody =
+                        if elParam == "_" || (borrowRecordEl && allDirectRecPropsValid elParam sRec.fieldSet body) then
+                          let drStepReuse =
+                                if elParam == "_" then stepReuseContext
+                                else stepReuseContext
+                                  { borrowedRefValVars = Set.delete elParam stepReuseContext.borrowedRefValVars
+                                  , directRecPtrVars = Map.insert elParam { structName: sRec.structName, fieldSet: sRec.fieldSet, ptrVar: "__fl_rr", isMut: false, stSlot: Nothing } stepReuseContext.directRecPtrVars
+                                  }
+                              rawStep = emitExpr renames valueEnums currentMod allZeroArity drStepReuse Nothing aritiesMap globalClassFields loopBound loopAlive false body
+                              convStep = boxUnbox renames valueEnums globalClassFields currentMod accTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) rawStep
+                          in "        let __fl_rr = &__mv;\n" <> bindAcc <> "        __fl_acc = " <> convStep <> ";\n"
+                        else
+                          "        let __fl_box = purust_core::" <> sRec.structName <> "::into_value(__mv);\n        let __fl_el = &__fl_box;\n" <> bindAcc <> bindRefEl <> "        __fl_acc = " <> (mkStepBody unit) <> ";\n"
+                  in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <> buildCode <> dictBind <> sFnBind <> "    let mut __sw_entries: std::vec::Vec<(" <> keyTyStr <> ", (i64, i64), " <> sRec.structName <> ")> = __mv_hm.into_iter().map(|(__mk, __mv)| (" <> sKeyExpr <> ", __mk, __mv)).collect();\n" <> sortEntriesStmt <> "    for (_, _, __mv) in __sw_entries {\n" <> directFoldBody <> "    }\n    __fl_acc\n}")
+                Nothing ->
+                  Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <> buildCode <> dictBind <> fnBind <> "    let mut __sw_entries: std::vec::Vec<(" <> keyTyStr <> ", (i64, i64), crate::UnknownType)> = __mv_hm.into_iter().map(|(__mk, __mv)| ({ let __sw_el = &__mv; " <> keyExpr <> " }, __mk, __mv)).collect();\n" <> sortEntriesStmt <> "    for (_, _, __mv) in __sw_entries {\n        let __fl_el = &__mv;\n" <> bindAcc <> bindRefEl <> "        __fl_acc = " <> (mkStepBody unit) <> ";\n    }\n    __fl_acc\n}")
+            Nothing ->
+              Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __sw_arr = (" <> innerArrCode <> ").unwrap_array();\n" <> dictBind <> fnBind <> "    let __sw_len = __sw_arr.len();\n    let mut __sw_pairs: std::vec::Vec<(" <> keyTyStr <> ", usize)> = std::vec::Vec::with_capacity(__sw_len);\n    for (__sw_i, __sw_el) in __sw_arr.iter().enumerate() {\n        __sw_pairs.push((" <> keyExpr <> ", __sw_i));\n    }\n" <> sortStmt <> "    for (_, __sw_i) in __sw_pairs {\n        let __fl_el = &__sw_arr[__sw_i];\n" <> bindAcc <> bindRefEl <> "        __fl_acc = " <> (mkStepBody unit) <> ";\n    }\n    __fl_acc\n}")
         Just (SortArray { ordKind: Just SortStrAsc, arr: innerArr }) | borrowStrEl ->
           let innerArrCode = boxToWithAlive Any bound (Set.union alive (freeVariables fExpr)) innerArr
               stepBodyStr = mkStepBody unit
           in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __sa_arr = " <> innerArrCode <> ";\n    if let std::option::Option::Some(__sa_slice) = __sa_arr.boxed_array_slice_now() {\n        let mut __sa_refs: std::vec::Vec<&str> = __sa_slice.iter().map(|__v| __v.unwrap_string_ref()).collect();\n        __sa_refs.sort_unstable();\n        for __fl_s in __sa_refs {\n" <> bindAcc <> "            let mut " <> elParam <> ": &str = __fl_s;\n            __fl_acc = " <> stepBodyStr <> ";\n        }\n    } else {\n        let mut __sa_out = __sa_arr.unwrap_array().as_ref().clone();\n        __sa_out.sort_by(|__sa_l, __sa_r| __sa_l.unwrap_string_ref().cmp(__sa_r.unwrap_string_ref()));\n        for __fl_el in __sa_out.iter() {\n" <> bindAcc <> strSliceBindEl <> "            __fl_acc = " <> stepBodyStr <> ";\n        }\n    }\n    __fl_acc\n}")
         _ -> Nothing
-  in case tryEmitFoldSort of
-    Just code -> Just code
-    Nothing -> if isRight || borrowStrEl || isJust borrowAdtTy || borrowRecordEl || isJust borrowScalarSliceMethod then Nothing
+    isTupleCtor fnExpr =
+      directCallName currentMod fnExpr == Just "Data_Tuple_Tuple"
+        || case extractDirectAbsParams 2 fnExpr of
+             Just (Tuple [ p0, p1 ] gb) -> case stripCodegenWrappers gb of
+               NeutralExpr (CtorSaturated _ _ (ProperName "Tuple") (Ident "Tuple") [ Tuple _ e0, Tuple _ e1 ]) ->
+                 localVarName e0 == Just p0 && localVarName e1 == Just p1
+               _ -> false
+             _ -> false
+    onlyTupleFieldProj targetVar = goT
+      where
+      goT ex = case stripCodegenWrappers ex of
+        NeutralExpr (Accessor b (GetCtorField (Qualified mbM _) _ _ (Ident cn) _ idx))
+          | localVarName b == Just targetVar
+          , m <- case mbM of
+              Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+              Nothing -> currentMod
+          , m == "Data_Tuple" && sanitizeIdent cn == "Tuple" && (idx == 0 || idx == 1) -> true
+        NeutralExpr (Local mbId lvl) ->
+          let nm = case mbId of
+                Just (Ident n) -> sanitizeIdent n
+                Nothing -> "lvl_" <> show (unwrap lvl)
+          in nm /= targetVar
+        NeutralExpr (Abs _ _) -> not (Set.member targetVar (freeVariables ex))
+        NeutralExpr (UncurriedAbs _ _) -> not (Set.member targetVar (freeVariables ex))
+        NeutralExpr (UncurriedEffectAbs _ _) -> not (Set.member targetVar (freeVariables ex))
+        NeutralExpr (LetRec _ _ _) -> not (Set.member targetVar (freeVariables ex))
+        _ -> Array.all goT (exprChildren ex)
+    matchZipProd e = case stripCodegenWrappers e of
+      NeutralExpr (App zFn zArgs)
+        | directCallName currentMod zFn == Just "Data_Array_zip"
+        , [ xs, ys ] <- NonEmptyArray.toArray zArgs ->
+            Just { mbFn: Nothing, xs, ys }
+        | (directCallName currentMod zFn == Just "Data_Array_zipWith" || directCallName currentMod zFn == Just "Data_Array_zipWithImpl")
+        , [ g, xs, ys ] <- NonEmptyArray.toArray zArgs ->
+            if isTupleCtor g then Just { mbFn: Nothing, xs, ys }
+            else Just { mbFn: Just g, xs, ys }
+      NeutralExpr (UncurriedApp zFn zArgs)
+        | (directCallName currentMod zFn == Just "Data_Array_zipWith" || directCallName currentMod zFn == Just "Data_Array_zipWithImpl")
+        , [ g, xs, ys ] <- zArgs ->
+            if isTupleCtor g then Just { mbFn: Nothing, xs, ys }
+            else Just { mbFn: Just g, xs, ys }
+      _ -> Nothing
+    tryEmitFoldZip =
+      if isRight then Nothing
+      else case matchZipProd arr of
+        Nothing -> Nothing
+        Just { mbFn: Nothing, xs, ys } ->
+          let useVirtualTuple = elParam == "_" || onlyTupleFieldProj elParam body
+          in if not useVirtualTuple then Nothing
+             else
+               let foldAlive = Set.union alive (freeVariables fExpr)
+                   xsCode = boxToWithAlive Any bound (Set.union foldAlive (freeVariables ys)) xs
+                   ysCode = boxToWithAlive Any bound foldAlive ys
+                   tupReuse =
+                     if elParam == "_" then cleanedReuse
+                     else cleanedReuse { borrowedTupleVars = Map.insert elParam { kVar: "__zw_a", vVar: "__zw_b", kIsStr: false } cleanedReuse.borrowedTupleVars }
+                   rawStep = emitExpr renames valueEnums currentMod allZeroArity tupReuse Nothing aritiesMap globalClassFields loopBound loopAlive false body
+                   stepCode = boxUnbox renames valueEnums globalClassFields currentMod accTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) rawStep
+               in Just $
+                 "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <>
+                 "    let __zw_xs = " <> xsCode <> ";\n" <>
+                 "    let __zw_ys = " <> ysCode <> ";\n" <>
+                 "    if let (std::option::Option::Some(__zw_sa), std::option::Option::Some(__zw_sb)) = (__zw_xs.boxed_array_slice_now(), __zw_ys.boxed_array_slice_now()) {\n" <>
+                 "        let __zw_len = __zw_sa.len().min(__zw_sb.len());\n" <>
+                 "        for __zw_i in 0..__zw_len {\n" <>
+                 "            let __zw_a: &crate::UnknownType = &__zw_sa[__zw_i];\n" <>
+                 "            let __zw_b: &crate::UnknownType = &__zw_sb[__zw_i];\n" <>
+                 bindAcc <> "            __fl_acc = " <> stepCode <> ";\n" <>
+                 "        }\n" <>
+                 "    } else {\n" <>
+                 "        let __zw_len = __zw_xs.array_len().min(__zw_ys.array_len());\n" <>
+                 "        for __zw_i in 0..__zw_len {\n" <>
+                 "            let __zw_ao = __zw_xs.array_get(__zw_i);\n" <>
+                 "            let __zw_bo = __zw_ys.array_get(__zw_i);\n" <>
+                 "            let __zw_a: &crate::UnknownType = &__zw_ao;\n" <>
+                 "            let __zw_b: &crate::UnknownType = &__zw_bo;\n" <>
+                 bindAcc <> "            __fl_acc = " <> stepCode <> ";\n" <>
+                 "        }\n" <>
+                 "    }\n" <>
+                 "    __fl_acc\n}"
+        Just { mbFn: Just g, xs, ys } ->
+          if borrowStrEl || isJust borrowAdtTy || borrowRecordEl || isJust borrowScalarSliceMethod then Nothing
+          else case extractDirectAbsParams 2 g of
+            Just (Tuple [ p0, p1 ] gBody) | p0 == "_" || p0 /= p1 ->
+              let gArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound g)
+                  t0 = fromMaybe Any (Array.index gArgTys 0)
+                  t1 = fromMaybe Any (Array.index gArgTys 1)
+                  gFvs = Set.delete p0 (Set.delete p1 (freeVariables gBody))
+                  foldAlive = Set.union alive (freeVariables fExpr)
+                  xsCode = boxToWithAlive Any bound (Set.unions [ foldAlive, gFvs, freeVariables ys ]) xs
+                  ysCode = boxToWithAlive Any bound (Set.union foldAlive gFvs) ys
+                  gB0 = if p0 /= "_" then Map.insert p0 t0 bound else bound
+                  gBound = if p1 /= "_" then Map.insert p1 t1 gB0 else gB0
+                  gAlive = Set.delete p0 (Set.delete p1 (Set.union foldAlive gFvs))
+                  gRaw = emitExpr renames valueEnums currentMod allZeroArity cleanedReuse Nothing aritiesMap globalClassFields gBound gAlive false gBody
+                  gRetTy = inferTypeExpr currentMod aritiesMap globalClassFields gBound gBody
+                  gValExpr = boxUnbox renames valueEnums globalClassFields currentMod elTy gRetTy gRaw
+                  stepStr = mkStepBody unit
+                  mkIterStep bind0 bind1 =
+                    (if elParam /= "_" then
+                       "            let mut " <> elParam <> " = { " <> bind0 <> bind1 <> gValExpr <> " };\n"
+                     else
+                       "            drop({ " <> bind0 <> bind1 <> gValExpr <> " });\n") <>
+                    bindAcc <> "            __fl_acc = " <> stepStr <> ";\n"
+                  bindGen0 = if p0 /= "_" then "let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t0 Any "__zw_xs.array_get(__zw_i)" <> "; " else ""
+                  bindGen1 = if p1 /= "_" then "let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t1 Any "__zw_ys.array_get(__zw_i)" <> "; " else ""
+                  genLoop =
+                    "        let __zw_len = __zw_xs.array_len().min(__zw_ys.array_len());\n" <>
+                    "        for __zw_i in 0..__zw_len {\n" <> mkIterStep bindGen0 bindGen1 <> "        }\n"
+                  bodyBlock =
+                    if unwrapType t0 == Int && unwrapType t1 == Int then
+                      let bInt0 = if p0 /= "_" then "let mut " <> p0 <> ": i64 = __zw_a; " else ""
+                          bInt1 = if p1 /= "_" then "let mut " <> p1 <> ": i64 = __zw_b; " else ""
+                          intStep = mkIterStep bInt0 bInt1
+                      in "    match (purust_core::IntItemsRef::from(&__zw_xs), purust_core::IntItemsRef::from(&__zw_ys)) {\n" <>
+                         "        (purust_core::IntItemsRef::Ints32(__zw_sa), purust_core::IntItemsRef::Ints32(__zw_sb)) => {\n" <>
+                         "            for (&__zw_a32, &__zw_b32) in __zw_sa.iter().zip(__zw_sb.iter()) {\n" <>
+                         "                let __zw_a: i64 = __zw_a32 as i64; let __zw_b: i64 = __zw_b32 as i64;\n" <> intStep <> "            }\n        }\n" <>
+                         "        (purust_core::IntItemsRef::Ints(__zw_sa), purust_core::IntItemsRef::Ints(__zw_sb)) => {\n" <>
+                         "            for (&__zw_a, &__zw_b) in __zw_sa.iter().zip(__zw_sb.iter()) {\n" <> intStep <> "            }\n        }\n" <>
+                         "        _ => {\n" <> genLoop <> "        }\n    }\n"
+                    else if unwrapType t0 == Number && unwrapType t1 == Number then
+                      let bNum0 = if p0 /= "_" then "let mut " <> p0 <> ": f64 = __zw_a; " else ""
+                          bNum1 = if p1 /= "_" then "let mut " <> p1 <> ": f64 = __zw_b; " else ""
+                          numStep = mkIterStep bNum0 bNum1
+                      in "    match (purust_core::IntItemsRef::from(&__zw_xs), purust_core::IntItemsRef::from(&__zw_ys)) {\n" <>
+                         "        (purust_core::IntItemsRef::Numbers(__zw_sa), purust_core::IntItemsRef::Numbers(__zw_sb)) => {\n" <>
+                         "            for (&__zw_a, &__zw_b) in __zw_sa.iter().zip(__zw_sb.iter()) {\n" <> numStep <> "            }\n        }\n" <>
+                         "        _ => {\n" <> genLoop <> "        }\n    }\n"
+                    else
+                      "    {\n" <> genLoop <> "    }\n"
+              in Just $
+                "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <>
+                "    let __zw_xs = " <> xsCode <> ";\n" <>
+                "    let __zw_ys = " <> ysCode <> ";\n" <>
+                bodyBlock <> "    __fl_acc\n}"
+            _ -> Nothing
+  in case tryEmitFoldSort, tryEmitFoldZip of
+    Just code, _ -> Just code
+    Nothing, Just code -> Just code
+    Nothing, Nothing -> if isRight || borrowStrEl || isJust borrowAdtTy || borrowRecordEl || isJust borrowScalarSliceMethod then Nothing
     else
       let matchRangeProd e = case stripCodegenWrappers e of
             NeutralExpr (UncurriedApp pFn pArgs)

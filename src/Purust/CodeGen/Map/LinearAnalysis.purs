@@ -13,7 +13,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
@@ -23,7 +23,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), LinearLoopMapInfo, LinearLoopMapKind(..), LinearMapUpdate(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractFoldStep2, freeVariables, inlineJoinThunk, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
@@ -41,13 +41,13 @@ matchLinearLoopMapUpdate currentMod localOrdKinds linearMaps lm expr =
         Just info -> info.varName == lm.varName
         Nothing -> false
       fromCall fn args = case MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds true true fn args of
-        Just (MapInsert { keyKind: Just OrdInt, key, val, map: mp }) | lm.kind /= LinearStringMap && hasSameAlias mp ->
+        Just (MapInsert { keyKind: Just OrdInt, key, val, map: mp }) | lm.kind /= LinearStringMap && lm.kind /= LinearStringIntMap && hasSameAlias mp ->
           Just (LinearUpdInsert key val)
-        Just (MapDelete { keyKind: Just OrdInt, key, map: mp }) | lm.kind /= LinearStringMap && hasSameAlias mp ->
+        Just (MapDelete { keyKind: Just OrdInt, key, map: mp }) | lm.kind /= LinearStringMap && lm.kind /= LinearStringIntMap && hasSameAlias mp ->
           Just (LinearUpdDelete key)
-        Just (MapInsert { keyKind: Just OrdString, key, val, map: mp }) | lm.kind == LinearStringMap && hasSameAlias mp ->
+        Just (MapInsert { keyKind: Just OrdString, key, val, map: mp }) | (lm.kind == LinearStringMap || lm.kind == LinearStringIntMap) && hasSameAlias mp ->
           Just (LinearUpdInsert key val)
-        Just (MapDelete { keyKind: Just OrdString, key, map: mp }) | lm.kind == LinearStringMap && hasSameAlias mp ->
+        Just (MapDelete { keyKind: Just OrdString, key, map: mp }) | (lm.kind == LinearStringMap || lm.kind == LinearStringIntMap) && hasSameAlias mp ->
           Just (LinearUpdDelete key)
         _ -> Nothing
   in if hasSameAlias expr then Just LinearUpdSame
@@ -72,6 +72,8 @@ emitLinearLoopMapInit currentMod lm =
       "let " <> lm.varName <> ": " <> mapPrefix <> "__PurustRoStrHashMap<'_> = " <> mapPrefix <> "__PurustRoStrHashMap::from_map(" <> lm.paramName <> ".as_ref());\n        "
     LinearStringMap ->
       "let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::from_map(" <> lm.paramName <> ".as_ref());\n        "
+    LinearStringIntMap ->
+      "let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearStringMap<i64> = " <> mapPrefix <> "__PurustLinearStringMap::from_map_int(" <> lm.paramName <> ".as_ref());\n        "
     LinearTupleIntStrMap -> ""
     LinearTupleIntStrMapFlat -> ""
     LinearTupleIntStrMapBorrowedInt -> ""
@@ -283,11 +285,13 @@ analyzeLinearLoopMap
   -> Map String ExprType
   -> Map String (Array (Tuple String ExprType))
   -> Map String ExprType
+  -> Map String ExprType
+  -> Array (Array NeutralExpr)
   -> String
   -> Array (Tuple String ExprType)
   -> NeutralExpr
   -> Maybe { paramIdx :: Int, paramName :: String, kind :: LinearLoopMapKind, varName :: String }
-analyzeLinearLoopMap valueEnums currentMod localOrdKinds aritiesMap globalClassFields innerBound fnName paramPairs innerExpr =
+analyzeLinearLoopMap valueEnums currentMod localOrdKinds aritiesMap globalClassFields outerBound innerBound entryCalls fnName paramPairs innerExpr =
   let
     hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap
       && Map.member "Data_Tuple_Tuple" aritiesMap
@@ -308,9 +312,9 @@ analyzeLinearLoopMap valueEnums currentMod localOrdKinds aritiesMap globalClassF
     mergeKeyOrd Nothing x = Just x
     mergeKeyOrd x Nothing = Just x
     mergeKeyOrd (Just a) (Just b) = if a == b then Just (Just a) else Nothing
-    mergeStM a b = map (\ko -> { sawLookup: a.sawLookup || b.sawLookup, sawUpdate: a.sawUpdate || b.sawUpdate, sawExitReturn: a.sawExitReturn || b.sawExitReturn, keyOrd: ko }) (mergeKeyOrd a.keyOrd b.keyOrd)
+    mergeStM a b = map (\ko -> { sawLookup: a.sawLookup || b.sawLookup, sawUpdate: a.sawUpdate || b.sawUpdate, sawExitReturn: a.sawExitReturn || b.sawExitReturn, allIntInserts: a.allIntInserts && b.allIntInserts, keyOrd: ko }) (mergeKeyOrd a.keyOrd b.keyOrd)
     foldStM initSt xs = Array.foldl (\acc r -> acc >>= \a -> mergeStM a r) (Just initSt) xs
-    zeroSt = { sawLookup: false, sawUpdate: false, sawExitReturn: false, keyOrd: Nothing }
+    zeroSt = { sawLookup: false, sawUpdate: false, sawExitReturn: false, allIntInserts: true, keyOrd: Nothing }
 
     -- Verify every occurrence of `fnName` in `innerExpr` is a saturated tail self-call.
     checkTailOnlyCalls isTail e@(NeutralExpr syn) =
@@ -405,11 +409,12 @@ analyzeLinearLoopMap valueEnums currentMod localOrdKinds aritiesMap globalClassF
                       rk <- checkReadOnly aliases key
                       rv <- checkReadOnly aliases val
                       rkv <- mergeStM rk rv
-                      mergeStM rkv { sawLookup: not (isUnitExpr val), sawUpdate: true, sawExitReturn: false, keyOrd: Just ko }
+                      let valIsInt = unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields innerBound val) == Int
+                      mergeStM rkv { sawLookup: not (isUnitExpr val), sawUpdate: true, sawExitReturn: false, allIntInserts: valIsInt, keyOrd: Just ko }
                 Just (MapDelete { keyKind: Just ko, key, map: mp })
                   | (ko == OrdInt || ko == OrdString), Just nm <- localVarName mp, Set.member nm aliases -> do
                       rk <- checkReadOnly aliases key
-                      mergeStM rk { sawLookup: false, sawUpdate: true, sawExitReturn: false, keyOrd: Just ko }
+                      mergeStM rk { sawLookup: false, sawUpdate: true, sawExitReturn: false, allIntInserts: true, keyOrd: Just ko }
                 _ -> Nothing
           in case stripCodegenWrappers e of
             NeutralExpr (App fn args) -> fromCall fn (NonEmptyArray.toArray args)
@@ -595,10 +600,45 @@ analyzeLinearLoopMap valueEnums currentMod localOrdKinds aritiesMap globalClassF
        in if pSan /= "_" && repr == mapRustRepr then
             case checkTail i (Set.singleton pSan) innerExpr of
               Just st | st.sawUpdate && st.keyOrd == Just OrdString ->
-                Just
+                let stripFA' (ForAll _ inner) = stripFA' inner
+                    stripFA' t = t
+                    isIntValMapTy ty = case stripFA' ty of
+                      ADT "Map" _ [ _, el ] -> unwrapType el == Int
+                      CoreFn.TypeApp f [ _, el ] -> case unwrapType f of
+                        ADT "Map" _ _ -> unwrapType el == Int
+                        _ -> false
+                      CoreFn.TypeApp f [ el ] -> case stripFA' f of
+                        CoreFn.TypeApp g _ -> case unwrapType g of
+                          ADT "Map" _ _ -> unwrapType el == Int
+                          _ -> false
+                        ADT "Map" _ _ -> unwrapType el == Int
+                        _ -> false
+                      _ -> false
+                    isMapMod mbM = mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
+                    isLeafE leafAliases e0 = case stripCodegenWrappers e0 of
+                      NeutralExpr (Var (Qualified mbM (Ident "empty"))) -> isMapMod mbM
+                      NeutralExpr (CtorSaturated (Qualified mbM _) _ (ProperName "Map") (Ident "Leaf") []) -> isMapMod mbM
+                      _ -> maybe false (\nm -> Set.member nm leafAliases) (localVarName e0)
+                    matchSingletonVal leafAliases e0 = case stripCodegenWrappers e0 of
+                      NeutralExpr (Let lId lLvl lVal lBody) | isLeafE leafAliases lVal ->
+                        matchSingletonVal (Set.insert (identOf lId lLvl) leafAliases) lBody
+                      NeutralExpr (CtorSaturated (Qualified mbM _) _ (ProperName "Map") (Ident "Node") [ _, _, _, Tuple _ vE, Tuple _ lE, Tuple _ rE ])
+                        | isMapMod mbM && isLeafE leafAliases lE && isLeafE leafAliases rE -> Just vE
+                      NeutralExpr (App fn as)
+                        | directCallName currentMod fn == Just "Data_Map_Internal_singleton"
+                        , [ _, vE ] <- NonEmptyArray.toArray as -> Just vE
+                      _ -> Nothing
+                    entryArgIsIntMap argE =
+                      isLeafE Set.empty argE
+                      || case matchSingletonVal Set.empty argE of
+                           Just vE -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields outerBound vE) == Int
+                           Nothing -> isIntValMapTy (inferTypeExpr currentMod aritiesMap globalClassFields outerBound argE)
+                    entryArgsAllInt = not (Array.null entryCalls) && Array.all (\cArgs -> maybe false entryArgIsIntMap (Array.index cArgs i)) entryCalls
+                    strKind = if isIntValMapTy pTy || (st.allIntInserts && entryArgsAllInt) then LinearStringIntMap else LinearStringMap
+                in Just
                   { paramIdx: i
                   , paramName: pSan
-                  , kind: LinearStringMap
+                  , kind: strKind
                   , varName: "__lm_" <> pSan
                   }
               Just st | st.sawUpdate && not st.sawExitReturn && st.keyOrd /= Just OrdString ->

@@ -5,6 +5,7 @@ module Purust.CodeGen.Ir.Simplify
   , hoistLoopAsciiStrs
   , expandLocalFnCaptures
   , bodyMayThrowWith
+  , alphaRenameLocal
   , module SimplifyBranchesReExport
   , module SimplifyWorkersReExport
   , module SimplifyRecordsReExport
@@ -22,10 +23,10 @@ import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
 import Data.String.CodeUnits as SCU
-import Data.Tuple (Tuple(..))
+import Data.Tuple (Tuple(..), fst, snd)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level(..), Pair(..))
 import Purust.CodeGen.Ir.Analysis (matchFusedOptCall, stripEffectWrappers, tailRecEffectCall)
 import Purust.CodeGen.Ir.SimplifyBranches (detectBoxedAdtSwitch, hoistBranchCtorFields, rewriteDeadRecordBaseAccesses) as SimplifyBranchesReExport
 import Purust.CodeGen.Ir.SimplifyLazy (extractInlineLazyDeferBody, inlineLocalCtorHelperLet, inlineSingleUseLazyLet, rewriteLazyDictApp, rewriteLazyForceApp, simplifyEffectBindCtorProj) as SimplifyLazyReExport
@@ -182,6 +183,70 @@ bodyMayThrowWith currentMod safeNames = go
         Nothing -> true
     NeutralExpr (Fail _) -> false
     _ -> true
+
+-- | Capture-avoiding alpha-renaming of a binder `(mbId, lvl)` inside `body` to
+-- | `newName`. Returns `Nothing` if `body` references an outer binding with the
+-- | same sanitized name at a different de Bruijn level (or if `lvl == -1` with
+-- | an anonymous binder), keeping substitution strictly sound.
+alphaRenameLocal :: Maybe Ident -> Level -> String -> NeutralExpr -> Maybe NeutralExpr
+alphaRenameLocal mbId lvl newName body =
+  let
+    oldName = case mbId of
+      Just (Ident n) -> sanitizeIdent n
+      Nothing -> "lvl_" <> show (unwrap lvl)
+    bName mb l = case mb of
+      Just (Ident n) -> sanitizeIdent n
+      Nothing -> "lvl_" <> show (unwrap l)
+    isSynth = lvl == Level (-1)
+    hasNameClash (NeutralExpr syn) = case syn of
+      Local mb l ->
+        if isSynth then false
+        else bName mb l == oldName && l /= lvl && l /= Level (-1)
+      Let mb2 l2 v b ->
+        hasNameClash v || (l2 /= lvl && bName mb2 l2 /= oldName && hasNameClash b)
+      EffectBind mb2 l2 v b ->
+        hasNameClash v || (l2 /= lvl && bName mb2 l2 /= oldName && hasNameClash b)
+      Abs ps b ->
+        not (Array.any (\p -> snd p == lvl || bName (fst p) (snd p) == oldName) (NonEmptyArray.toArray ps)) && hasNameClash b
+      UncurriedAbs ps b ->
+        not (Array.any (\p -> snd p == lvl || bName (fst p) (snd p) == oldName) ps) && hasNameClash b
+      UncurriedEffectAbs ps b ->
+        not (Array.any (\p -> snd p == lvl || bName (fst p) (snd p) == oldName) ps) && hasNameClash b
+      LetRec l2 bs b ->
+        l2 /= lvl
+          && not (Array.any (\(Tuple (Ident n) _) -> sanitizeIdent n == oldName) (NonEmptyArray.toArray bs))
+          && (Array.any (hasNameClash <<< snd) (NonEmptyArray.toArray bs) || hasNameClash b)
+      _ -> Array.any hasNameClash (exprChildren (NeutralExpr syn))
+    go (NeutralExpr syn) = NeutralExpr $ case syn of
+      Local mb l ->
+        if isSynth then
+          if bName mb l == oldName then Local (Just (Ident newName)) l else syn
+        else if l == lvl || (l == Level (-1) && bName mb l == oldName) then
+          Local (Just (Ident newName)) lvl
+        else syn
+      Let mb2 l2 v b ->
+        if l2 == lvl || bName mb2 l2 == oldName then Let mb2 l2 (go v) b
+        else Let mb2 l2 (go v) (go b)
+      EffectBind mb2 l2 v b ->
+        if l2 == lvl || bName mb2 l2 == oldName then EffectBind mb2 l2 (go v) b
+        else EffectBind mb2 l2 (go v) (go b)
+      Abs ps b ->
+        if Array.any (\p -> snd p == lvl || bName (fst p) (snd p) == oldName) (NonEmptyArray.toArray ps) then Abs ps b
+        else Abs ps (go b)
+      UncurriedAbs ps b ->
+        if Array.any (\p -> snd p == lvl || bName (fst p) (snd p) == oldName) ps then UncurriedAbs ps b
+        else UncurriedAbs ps (go b)
+      UncurriedEffectAbs ps b ->
+        if Array.any (\p -> snd p == lvl || bName (fst p) (snd p) == oldName) ps then UncurriedEffectAbs ps b
+        else UncurriedEffectAbs ps (go b)
+      LetRec l2 bs b ->
+        if l2 == lvl || Array.any (\(Tuple (Ident n) _) -> sanitizeIdent n == oldName) (NonEmptyArray.toArray bs) then
+          LetRec l2 bs b
+        else LetRec l2 (map (\(Tuple n v) -> Tuple n (go v)) bs) (go b)
+      _ -> map go syn
+  in
+    if (isSynth && mbId == Nothing) || hasNameClash body then Nothing
+    else Just (go body)
 
 -- Beta-apply top-level synthetic eta arguments directly into a singleton
 -- `LetRec` helper (e.g. `let go = ... in go`, `let go = ... in go Nil`, or

@@ -28,7 +28,7 @@ import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.LetFusedBranches (matchRegexMatchVal, matchSplitFoldLet, matchUnconsVal)
 import Purust.CodeGen.Expr.LetMapLookup (isMapFindMinMaxExpr, isMapLookupExpr)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, extractFusedPeekBranch, extractFusedPeekBranchGuarded, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, matchUnboxedVarAccess, resolveAffineOffset, resolveCountedOffset, stripEffectWrappers, tailRecEffectCall, unboxedAccessFieldTy)
+import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, extractFusedPeekBranch, extractFusedPeekBranchGuarded, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, matchUnboxedVarAccess, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, stripEffectWrappers, tailRecEffectCall, unboxedAccessFieldTy)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, checkAltJoinTree, inferTypeExpr, isDeadPureNullary, matchAltJoinBody, shadowReuseVars)
 import Purust.CodeGen.Ir.Simplify (inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.List.Analysis (matchTwoListPopLet)
@@ -159,9 +159,11 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
           , isNothing (matchUnboxedVarAccess currentMod reuseContext.unboxedVars chainValue >>= unboxedAccessFieldTy >>= \t -> if unwrapType t /= Any then Just t else Nothing)
           , not (Map.member cName reuseContext.unboxedVars)
           , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveCountedOffset clb chainValue)
+          , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveBoundedRoIdx clb chainValue)
+          , not (maybe false (\clb -> Set.member cName clb.boundedRoVars) reuseContext.countedLoopBounds)
           , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveAffineOffset currentMod clb chainValue)
           , not (not (Set.member cName (freeVariables chainBody)) && isDeadPureNullary chainValue)
-          , not (maybe false (\v -> Set.member v reuseContext.borrowedStrVars) (localVarName chainValue)) ->
+          , not (maybe false (\v -> Set.member v reuseContext.borrowedStrVars || Map.member v reuseContext.intSTArrVars) (localVarName chainValue)) ->
               let entry = { ident: chainIdent, level: chainLevel, value: chainValue, body: chainBody }
               in case stripCodegenWrappers chainBody of
                 NeutralExpr (Let _ _ _ _) -> collectLetChain (Array.snoc acc entry) chainBody
@@ -282,7 +284,7 @@ tryEmitTwoListPopLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
 tryEmitAltJoinTco :: ExprCtx -> String -> Level -> Map.Map String ExprType -> Maybe LoopContext -> NeutralExpr -> NeutralExpr -> Maybe String
 tryEmitAltJoinTco { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name lvl newBound newMbLoop val body = do
   guard (not inEffectBlock)
-  guard (isNothing reuseContext.altFailJoin && isNothing reuseContext.countedLoopBounds && isNothing reuseContext.targetArrayPush && isNothing reuseContext.targetUnboxedEffScalar && Map.isEmpty reuseContext.scalarizedRecExitVars)
+  guard (isNothing reuseContext.altFailJoin && isNothing reuseContext.activeScopedEnv && isNothing reuseContext.countedLoopBounds && isNothing reuseContext.targetArrayPush && isNothing reuseContext.targetUnboxedEffScalar && Map.isEmpty reuseContext.scalarizedRecExitVars)
   loop <- newMbLoop
   guard loop.tco
   aj <- matchAltJoinBody currentMod name body

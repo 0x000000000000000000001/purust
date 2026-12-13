@@ -134,14 +134,19 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
       in case Map.lookup identName reuseContext.stWorkerSpecs of
         Just stSpec ->
           let stParamMap = Map.fromFoldable (map (\sp -> Tuple sp.paramIdx sp) stSpec.stParams)
-              stLtDecl = if isJust stSpec.borrowedAdtParam then "<'__st, '__fa>" else "<'__st>"
+              stLtParts = [ "'__st" ]
+                <> (if isJust stSpec.borrowedAdtParam then [ "'__fa" ] else [])
+                <> (if not (Set.isEmpty stSpec.borrowedRefParams) then [ "'__rb" ] else [])
+              stLtDecl = "<" <> String.joinWith ", " stLtParts <> ">"
               stPCode = String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
                 let p = sanitizeIdent pName
                 in case Map.lookup i stParamMap of
                   Just sp -> "mut __purust_starr_vec_" <> p <> ": " <> stArrParamRustType "'__st" sp.elemKind sp.readOnly
                   Nothing -> case stSpec.borrowedAdtParam of
                     Just ab | i == ab.paramIdx -> "mut " <> p <> ": &'__fa " <> ab.innerAdt
-                    _ -> (if p == "_" then "" else "mut ") <> p <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+                    _ ->
+                      if Set.member i stSpec.borrowedRefParams then p <> ": &'__rb crate::UnknownType"
+                      else (if p == "_" then "" else "mut ") <> p <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty
               ) paramPairs
               stEntries = Array.mapMaybe (\sp ->
                 map (\pName ->
@@ -149,7 +154,13 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                   in Tuple p { vecVar: "__purust_starr_vec_" <> p, elemKind: sp.elemKind, readOnly: sp.readOnly }
                 ) (Array.index deduped sp.paramIdx)
               ) stSpec.stParams
-              stReuseBase = stWorkerApplyTargetRet stSpec.retKind (fnReuseContext { intSTArrVars = Map.union (Map.fromFoldable stEntries) fnReuseContext.intSTArrVars })
+              stBorrowedRefParamNames = Set.fromFoldable $ Array.catMaybes (Array.mapWithIndex (\i p ->
+                if Set.member i stSpec.borrowedRefParams then Just (sanitizeIdent p) else Nothing
+              ) deduped)
+              stReuseBase = stWorkerApplyTargetRet stSpec.retKind (fnReuseContext
+                { intSTArrVars = Map.union (Map.fromFoldable stEntries) fnReuseContext.intSTArrVars
+                , borrowedRefValVars = Set.union stBorrowedRefParamNames fnReuseContext.borrowedRefValVars
+                })
               stReuse = case stSpec.borrowedAdtParam of
                 Just ab ->
                   let pSan = sanitizeIdent (fromMaybe "" (Array.index deduped ab.paramIdx))
@@ -184,7 +195,7 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                 let ps = sanitizeIdent p
                 in case stSpec.borrowedAdtParam of
                   Just ab | i == ab.paramIdx -> ps <> ".as_ref()"
-                  _ -> ps
+                  _ -> if Set.member i stSpec.borrowedRefParams then "&" <> ps else ps
               ) deduped
               wrappedEffBody = wrapSTWorkerLockBlock fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr stSpec.workerName stSpec.retKind [] wrapperParamArgs stSpec.stParams fallbackBodyStr
               stWorkerInline =

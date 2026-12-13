@@ -8,7 +8,7 @@ import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Foldable (foldMap)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
@@ -162,7 +162,7 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
       then Nothing else Map.lookup identName reuseContext.strBorrowFns
     mbAdtBorrow = if isJust nativeOverride || isJust mbDirectEff || isJust mbStrBorrow || rawIdentName == "main"
       then Nothing else Map.lookup identName reuseContext.adtBorrowFns
-    mbUnboxedRet = if isJust nativeOverride || isJust mbDirectEff || isJust mbAdtBorrow || rawIdentName == "main" || Set.member identName reuseContext.privateWorkers || Set.member identName reuseContext.functionIterators
+    mbUnboxedRet = if isJust nativeOverride || isJust mbDirectEff || maybe false _.rcBorrow mbAdtBorrow || rawIdentName == "main" || Set.member identName reuseContext.privateWorkers || Set.member identName reuseContext.functionIterators
       then Nothing else Map.lookup identName reuseContext.unboxedRetFns
     fnReuseContext0 = case mbStrBorrow, mbAdtBorrow of
       Just sIdxs, _ ->
@@ -188,6 +188,8 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
       Just xs -> Just xs
       Nothing -> mbSborrowAscii
     fnAsciiMap = case mbFnAscii of
+      Just [ i0 ] ->
+        maybe Map.empty (\pNm -> Map.singleton (sanitizeIdent pNm) ("__PURUST_ASCII_" <> show i0)) (Array.index deduped i0)
       Just aIdxs -> Map.fromFoldable $ Array.mapMaybe (\i ->
         map (\pNm -> Tuple (sanitizeIdent pNm) ("__purust_ascii_" <> show i)) (Array.index deduped i)
       ) aIdxs
@@ -210,11 +212,85 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
                         else codegenExprTypeWithValueEnums valueEnums modNameStr true ty
           in (if p == "_" then "" else "mut ") <> p <> ": " <> tyStr) paramPairs
       Nothing, Nothing -> pCode
-    Tuple bodyCodeRaw topWrappedLoop = emitFunctionBody
-      { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
-      , rawIdentName, identName, inferredType, expr, isSelfRecursive, mbLoop, deduped, argTypes, paramPairs, retType, extracted
-      , nativeOverride, mbDirectEffName: map (_.info.effName) mbDirectEff, mbStrBorrow, mbAdtBorrow, mbUnboxedRet, mbFnAscii
-      }
+    mbScopedEnv =
+      if isJust nativeOverride || isJust mbDirectEff || isJust mbUnboxedRet || isJust mbStrBorrow || isNothing extracted then Nothing
+      else do
+        seSpec <- Map.lookup identName reuseContext.scopedEnvFns
+        envRaw <- Array.index deduped seSpec.envIdx
+        let envParam = sanitizeIdent envRaw
+        if envParam == "_" || not (maybe true (\ab -> not ab.rcBorrow && ab.paramIdx /= seSpec.envIdx) mbAdtBorrow) then Nothing
+        else Just { seSpec, envParam }
+    Tuple scopedComp (Tuple bodyCodeRaw topWrappedLoop) = case mbScopedEnv of
+      Just { seSpec, envParam } ->
+        let mapPrefix = if modNameStr == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
+            seTyName = if seSpec.valIsInt then "__PurustScopedStrIntEnv" else "__PurustScopedStrEnv"
+            scReuse = fnReuseContext { activeScopedEnv = Just { fnName: identName, envParam, envIdx: seSpec.envIdx, seVar: "__purust_se", valIsInt: seSpec.valIsInt, isArena: false } }
+            Tuple scRaw scWrapped = emitFunctionBody
+              { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext: scReuse, mergedArities, globalClassFields, bound
+              , rawIdentName, identName, inferredType, expr, isSelfRecursive, mbLoop, deduped, argTypes, paramPairs, retType, extracted
+              , nativeOverride, mbDirectEffName: Nothing, mbStrBorrow, mbAdtBorrow, mbUnboxedRet, mbFnAscii
+              }
+            scInner = if isSelfRecursive && not scWrapped then "loop {\n        break " <> scRaw <> ";\n    }" else scRaw
+            scLt = case mbAdtBorrow of
+              Just _ -> "<'__se, '__pa>"
+              Nothing -> "<'__se>"
+            scValDecls = Array.catMaybes $ Array.mapWithIndex (\i (Tuple pName ty) ->
+              if i == seSpec.envIdx then Nothing
+              else
+                let p = sanitizeIdent pName
+                    tyStr = case mbAdtBorrow of
+                      Just ab | i == ab.paramIdx -> "&'__pa " <> ab.innerAdt
+                      _ -> codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+                in Just ((if p == "_" then "" else "mut ") <> p <> ": " <> tyStr)
+            ) paramPairs
+            scParams = String.joinWith ", " (Array.snoc scValDecls ("__purust_se: &mut " <> mapPrefix <> seTyName <> "<'__se>"))
+            retCodeStr = codegenExprTypeWithValueEnums valueEnums modNameStr true retType
+            scFn = "fn " <> identName <> "__scoped" <> scLt <> "(" <> scParams <> ")" <> (if retCodeStr == "" then "" else " -> " <> retCodeStr) <> " {\n    let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = " <> scInner <> ";\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res\n}\n\n"
+            nonEnvPass = Array.catMaybes (Array.mapWithIndex (\i p -> if i == seSpec.envIdx then Nothing else Just (sanitizeIdent p)) deduped)
+            wrapBody = "    let mut __purust_se_owner = " <> mapPrefix <> seTyName <> "::new(" <> envParam <> ".as_ref());\n    " <> identName <> "__scoped(" <> String.joinWith ", " (Array.snoc nonEnvPass "&mut __purust_se_owner") <> ")"
+        in Tuple scFn (Tuple wrapBody true)
+      Nothing -> case Map.lookup identName reuseContext.cowStrTupleFns, mbUnboxedRet, mbStrBorrow of
+        Just cs, Just (UnboxedTuple t0 t1), Just sIdxs | isNothing nativeOverride && isNothing mbDirectEff ->
+          let cowReuse = fnReuseContext { targetCowStr = true }
+              Tuple cowRaw cowWrapped = emitFunctionBody
+                { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext: cowReuse, mergedArities, globalClassFields, bound
+                , rawIdentName, identName, inferredType, expr, isSelfRecursive, mbLoop, deduped, argTypes, paramPairs, retType, extracted
+                , nativeOverride, mbDirectEffName: Nothing, mbStrBorrow, mbAdtBorrow, mbUnboxedRet, mbFnAscii
+                }
+              cowInner = if isSelfRecursive && not cowWrapped then "loop {\n        break " <> cowRaw <> ";\n    }" else cowRaw
+              asciiIdxs = fromMaybe [] mbUnboxedAscii
+              cowValDecls = Array.mapWithIndex (\i (Tuple pName ty) ->
+                let p = sanitizeIdent pName
+                    tyStr = if Set.member i sIdxs then "&'__ps str"
+                            else codegenExprTypeWithValueEnums valueEnums modNameStr true ty
+                in (if p == "_" then "" else "mut ") <> p <> ": " <> tyStr
+              ) paramPairs
+              asciiDecls = case asciiIdxs of
+                [ _ ] -> []
+                _ -> map (\i -> "__purust_ascii_" <> show i <> ": bool") asciiIdxs
+              cowParams = String.joinWith ", " (cowValDecls <> asciiDecls)
+              cowGenerics = case asciiIdxs of
+                [ i0 ] -> "<'__ps, const __PURUST_ASCII_" <> show i0 <> ": bool>"
+                _ -> "<'__ps>"
+              cowTurbofish = case asciiIdxs of
+                [ i0 ] -> "::<__PURUST_ASCII_" <> show i0 <> ">"
+                _ -> ""
+              r0 = if cs.strSlot == 0 then "std::borrow::Cow<'__ps, str>" else codegenExprTypeWithValueEnums valueEnums modNameStr true t0
+              r1 = if cs.strSlot == 1 then "std::borrow::Cow<'__ps, str>" else codegenExprTypeWithValueEnums valueEnums modNameStr true t1
+              cowFn = "#[inline]\nfn " <> identName <> "__unboxed_cow" <> cowGenerics <> "(" <> cowParams <> ") -> (" <> r0 <> ", " <> r1 <> ") {\n    " <> cowInner <> "\n}\n\n"
+              callArgs = case asciiIdxs of
+                [ _ ] -> map sanitizeIdent deduped
+                _ -> map sanitizeIdent deduped <> map (\i -> "__purust_ascii_" <> show i) asciiIdxs
+              e0 = if cs.strSlot == 0 then "__cw_0.into_owned()" else "__cw_0"
+              e1 = if cs.strSlot == 1 then "__cw_1.into_owned()" else "__cw_1"
+              wrapBody = "    let (__cw_0, __cw_1) = " <> identName <> "__unboxed_cow" <> cowTurbofish <> "(" <> String.joinWith ", " callArgs <> ");\n    (" <> e0 <> ", " <> e1 <> ")"
+          in Tuple cowFn (Tuple wrapBody true)
+        _, _, _ ->
+          Tuple "" (emitFunctionBody
+            { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
+            , rawIdentName, identName, inferredType, expr, isSelfRecursive, mbLoop, deduped, argTypes, paramPairs, retType, extracted
+            , nativeOverride, mbDirectEffName: map (_.info.effName) mbDirectEff, mbStrBorrow, mbAdtBorrow, mbUnboxedRet, mbFnAscii
+            })
     comp = buildBorrowCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
       , identName, isSelfRecursive, mbLoop, deduped, pCode, borrowedPCode, retType, extracted
@@ -256,7 +332,7 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
     , isFunc: true
     , alreadyWrappedLoop: topWrappedLoop
     , borrowCompanion: comp
-    , hoCompanion: hoComp <> roStrMapComp <> spineComp <> urecComp <> recValComp <> strIntoComp
+    , hoCompanion: hoComp <> scopedComp <> roStrMapComp <> spineComp <> urecComp <> recValComp <> strIntoComp
     , effCompanion: effComp
     }
 
@@ -324,6 +400,9 @@ renderBindingRust isGroupRec isSelfRecursive reuseContext globalClassFields rawI
           || (case Map.lookup identName reuseContext.unboxedRetFns of
                 Just (UnboxedRecord _) -> exprSizeWithin 120 expr
                 Just UnboxedStrArray -> exprSizeWithin 140 expr
+                Just (UnboxedTuple _ _) -> exprSizeWithin 80 expr
+                Just (UnboxedEitherTuple _ _ _) -> exprSizeWithin 90 expr
+                Just (UnboxedEither _ _) -> exprSizeWithin 80 expr
                 _ -> false)
           || (not isSelfRecursive && not isGroupRec
               && (exprSizeWithin 40 expr
@@ -336,7 +415,7 @@ renderBindingRust isGroupRec isSelfRecursive reuseContext globalClassFields rawI
           sMiddle = case bc.sborrowMiddle of
             Just sm ->
               "#[inline]\n" <>
-              (if Set.member identName reuseContext.privateWorkers then "fn " else "pub fn ") <> identName <> "__sborrow" <> sm.lifetime <> "(" <> sm.params <> ")" <> (if retCode == "" then "" else " -> " <> retCode) <> " {\n" <>
+              (if sm.isPub && not (Set.member identName reuseContext.privateWorkers) then "pub fn " else "fn ") <> identName <> sm.suffix <> sm.lifetime <> "(" <> sm.params <> ")" <> (if retCode == "" then "" else " -> " <> retCode) <> " {\n" <>
               "    " <> sm.body <> "\n" <>
               "}\n\n"
             Nothing -> ""

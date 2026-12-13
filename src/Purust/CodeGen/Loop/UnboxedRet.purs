@@ -2,6 +2,7 @@
 module Purust.CodeGen.Loop.UnboxedRet
   ( convertUnboxedRet
   , computeUnboxedRetFns
+  , computeCowStrTupleFns
   , detectUnboxedLetKind
   , matchUnboxedVarTagTest
   , emitUnboxedVarAs
@@ -27,7 +28,7 @@ import Data.Set as Set
 import Data.Map (Map)
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), FusedOptCall(..), ReuseContext, UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, classifyExprTypeUnboxed, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, leadingAbsArity, localVarName, normalizeUnboxedFieldTy, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, inferTypeExpr, isStateIdAppExpr, unboxRet)
@@ -45,9 +46,11 @@ convertUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod s
       UnboxedTuple s0 s1, UnboxedTuple d0 d1 ->
         "{ let (__uc_0, __uc_1) = " <> code <> "; (" <> conv d0 s0 "__uc_0" <> ", " <> conv d1 s1 "__uc_1" <> ") }"
       UnboxedEither sl sr, UnboxedEither dl dr ->
-        "{ match " <> code <> " { std::result::Result::Ok(__uc_r) => std::result::Result::Ok(" <> conv dr sr "__uc_r" <> "), std::result::Result::Err(__uc_l) => std::result::Result::Err(" <> conv dl sl "__uc_l" <> ") } }"
+        let lConv = if unwrapType dl == Unit then "()" else conv dl sl "__uc_l"
+        in "{ match " <> code <> " { std::result::Result::Ok(__uc_r) => std::result::Result::Ok(" <> conv dr sr "__uc_r" <> "), std::result::Result::Err(__uc_l) => std::result::Result::Err(" <> lConv <> ") } }"
       UnboxedEitherTuple sl s0 s1, UnboxedEitherTuple dl d0 d1 ->
-        "{ match " <> code <> " { std::result::Result::Ok((__uc_0, __uc_1)) => std::result::Result::Ok((" <> conv d0 s0 "__uc_0" <> ", " <> conv d1 s1 "__uc_1" <> ")), std::result::Result::Err(__uc_l) => std::result::Result::Err(" <> conv dl sl "__uc_l" <> ") } }"
+        let lConv = if unwrapType dl == Unit then "()" else conv dl sl "__uc_l"
+        in "{ match " <> code <> " { std::result::Result::Ok((__uc_0, __uc_1)) => std::result::Result::Ok((" <> conv d0 s0 "__uc_0" <> ", " <> conv d1 s1 "__uc_1" <> ")), std::result::Result::Err(__uc_l) => std::result::Result::Err(" <> lConv <> ") } }"
       UnboxedMaybe s, UnboxedMaybe d ->
         "{ match " <> code <> " { std::option::Option::Some(__uc_v) => std::option::Option::Some(" <> conv d s "__uc_v" <> "), std::option::Option::None => std::option::Option::None } }"
       UnboxedMaybeRef, UnboxedMaybe d ->
@@ -139,7 +142,7 @@ computeUnboxedRetFns renames valueEnums modNameStr aritiesMap globalClassFields 
               && not (isCtorDefExpr expr)
               && not (Set.member identName privateWorkers)
               && not (Set.member identName functionIterators)
-              && not (Map.member identName adtBorrowFns)
+              && maybe true (\ab -> not ab.rcBorrow && isJust extracted) (Map.lookup identName adtBorrowFns)
               && Array.all (_ /= "_") deduped
               && supportedShape
               && (g.recursive || Set.member identName calledFns)
@@ -264,11 +267,11 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
                 _ -> norm (inferTypeExpr currentMod aritiesMap globalClassFields curBound ex)
         in if m == "Data_Tuple" && c == "Tuple" && Array.length fields == 2 then
              case fields of
-               [ Tuple _ f0, Tuple _ f1 ] -> Just { uk: UnboxedTuple (tyOf f0) (tyOf f1), isLeftOnly: false }
+               [ Tuple _ f0, Tuple _ f1 ] -> Just { uk: UnboxedTuple (tyOf f0) (tyOf f1), hasLeft: true, hasRight: true }
                _ -> Nothing
            else if m == "Data_Either" && c == "Left" && Array.length fields == 1 then
              case fields of
-               [ Tuple _ f0 ] -> Just { uk: UnboxedEither (tyOf f0) Any, isLeftOnly: true }
+               [ Tuple _ f0 ] -> Just { uk: UnboxedEither (tyOf f0) Any, hasLeft: true, hasRight: false }
                _ -> Nothing
            else if m == "Data_Either" && c == "Right" && Array.length fields == 1 then
              case Array.index fields 0 of
@@ -277,36 +280,57 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
                    | (rMbMod == Just (ModuleName "Data.Tuple") || (isNothing rMbMod && currentMod == "Data_Tuple"))
                    , sanitizeIdent rCn == "Tuple"
                    , [ Tuple _ t0e, Tuple _ t1e ] <- rFields ->
-                       Just { uk: UnboxedEitherTuple Any (tyOf t0e) (tyOf t1e), isLeftOnly: false }
-                 _ -> Just { uk: UnboxedEither Any (tyOf rExpr), isLeftOnly: false }
+                       Just { uk: UnboxedEitherTuple Any (tyOf t0e) (tyOf t1e), hasLeft: false, hasRight: true }
+                 _ -> Just { uk: UnboxedEither Any (tyOf rExpr), hasLeft: false, hasRight: true }
                Nothing -> Nothing
            else Nothing
       _ -> Nothing
 
-    mergeK a b = case a.isLeftOnly, b.isLeftOnly, a.uk, b.uk of
-      true, true, UnboxedEither l1 _, UnboxedEither l2 _ ->
-        Just { uk: UnboxedEither (mergeTy l1 l2) Any, isLeftOnly: true }
-      true, false, UnboxedEither l1 _, UnboxedEither l2 r2 ->
-        Just { uk: UnboxedEither (mergeTy l1 l2) r2, isLeftOnly: false }
-      true, false, UnboxedEither l1 _, UnboxedEitherTuple l2 t0 t1 ->
-        Just { uk: UnboxedEitherTuple (mergeTy l1 l2) t0 t1, isLeftOnly: false }
-      false, true, UnboxedEither l1 r1, UnboxedEither l2 _ ->
-        Just { uk: UnboxedEither (mergeTy l1 l2) r1, isLeftOnly: false }
-      false, true, UnboxedEitherTuple l1 t0 t1, UnboxedEither l2 _ ->
-        Just { uk: UnboxedEitherTuple (mergeTy l1 l2) t0 t1, isLeftOnly: false }
-      false, false, UnboxedTuple a0 a1, UnboxedTuple b0 b1 ->
-        Just { uk: UnboxedTuple (mergeTy a0 b0) (mergeTy a1 b1), isLeftOnly: false }
-      false, false, UnboxedEither l1 r1, UnboxedEither l2 r2 ->
-        Just { uk: UnboxedEither (mergeTy l1 l2) (mergeTy r1 r2), isLeftOnly: false }
-      false, false, UnboxedEitherTuple l1 a0 a1, UnboxedEitherTuple l2 b0 b1 ->
-        Just { uk: UnboxedEitherTuple (mergeTy l1 l2) (mergeTy a0 b0) (mergeTy a1 b1), isLeftOnly: false }
+    mergeSide ha hb ta tb =
+      if not ha then tb
+      else if not hb then ta
+      else mergeTy ta tb
+
+    mergeK a b = case a.hasRight, b.hasRight, a.uk, b.uk of
+      false, false, UnboxedEither l1 _, UnboxedEither l2 _ ->
+        Just { uk: UnboxedEither (mergeSide a.hasLeft b.hasLeft l1 l2) Any, hasLeft: a.hasLeft || b.hasLeft, hasRight: false }
+      false, true, UnboxedEither l1 _, UnboxedEither l2 r2 ->
+        Just { uk: UnboxedEither (mergeSide a.hasLeft b.hasLeft l1 l2) r2, hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
+      false, true, UnboxedEither l1 _, UnboxedEitherTuple l2 t0 t1 ->
+        Just { uk: UnboxedEitherTuple (mergeSide a.hasLeft b.hasLeft l1 l2) t0 t1, hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
+      true, false, UnboxedEither l1 r1, UnboxedEither l2 _ ->
+        Just { uk: UnboxedEither (mergeSide a.hasLeft b.hasLeft l1 l2) r1, hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
+      true, false, UnboxedEitherTuple l1 t0 t1, UnboxedEither l2 _ ->
+        Just { uk: UnboxedEitherTuple (mergeSide a.hasLeft b.hasLeft l1 l2) t0 t1, hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
+      true, true, UnboxedTuple a0 a1, UnboxedTuple b0 b1 ->
+        Just { uk: UnboxedTuple (mergeTy a0 b0) (mergeTy a1 b1), hasLeft: true, hasRight: true }
+      true, true, UnboxedEither l1 r1, UnboxedEither l2 r2 ->
+        Just { uk: UnboxedEither (mergeSide a.hasLeft b.hasLeft l1 l2) (mergeTy r1 r2), hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
+      true, true, UnboxedEitherTuple l1 a0 a1, UnboxedEitherTuple l2 b0 b1 ->
+        Just { uk: UnboxedEitherTuple (mergeSide a.hasLeft b.hasLeft l1 l2) (mergeTy a0 b0) (mergeTy a1 b1), hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
       _, _, _, _ -> Nothing
+    optCallKind e = case matchFusedOptCall currentMod e of
+      Just optCall | Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap ->
+        case optCall of
+          OptFromString _ -> Just (UnboxedMaybe Number)
+          OptIntFromString _ _ -> Just (UnboxedMaybe Int)
+          OptStrIndexOf _ _ -> Just (UnboxedMaybe Int)
+          OptCharToEnum _ -> Just (UnboxedMaybe Char)
+          OptCharAt _ _ -> Just (UnboxedMaybe Char)
+          OptArrayIndex arrExpr _ -> case localVarName arrExpr of
+            Just nm | Map.member nm reuseContext.intArraySliceVars -> Just (UnboxedMaybe Int)
+            Just nm | Map.member nm reuseContext.numArraySliceVars -> Just (UnboxedMaybe Number)
+            Just nm | Just ai <- Map.lookup nm reuseContext.adtArraySliceVars -> Just (UnboxedMaybeAdtRef ai.innerAdt)
+            Just nm | Map.member nm reuseContext.boxedArraySliceVars -> Just UnboxedMaybeRef
+            _ -> Just (UnboxedMaybe Any)
+          OptForeignObjectLookup _ _ -> Just (UnboxedMaybe Any)
+      _ -> Nothing
     inferTree depth curBound curUnboxed e
       | depth <= 0 = Nothing
       | otherwise = case stripCodegenWrappers e of
-          NeutralExpr (App fn args) -> map (\uk -> { uk, isLeftOnly: false }) (callKind fn (NonEmptyArray.toArray args))
-          NeutralExpr (UncurriedApp fn args) -> map (\uk -> { uk, isLeftOnly: false }) (callKind fn args)
-          NeutralExpr (Local _ _) -> localVarName e >>= \nm -> Map.lookup nm curUnboxed <#> \uk -> { uk, isLeftOnly: false }
+          NeutralExpr (App fn args) -> map (\uk -> { uk, hasLeft: true, hasRight: true }) (callKind fn (NonEmptyArray.toArray args))
+          NeutralExpr (UncurriedApp fn args) -> map (\uk -> { uk, hasLeft: true, hasRight: true }) (callKind fn args)
+          NeutralExpr (Local _ _) -> localVarName e >>= \nm -> Map.lookup nm curUnboxed <#> \uk -> { uk, hasLeft: true, hasRight: true }
           NeutralExpr (CtorSaturated _ _ _ _ _) -> ctorKind curBound curUnboxed e
           NeutralExpr (Branch pairs def) -> do
             let arms = Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray pairs)) def
@@ -320,35 +344,33 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
                   Just (Ident s) -> sanitizeIdent s
                   Nothing -> "lvl_" <> show (unwrap lvl)
                 vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
-                vUk = case stripCodegenWrappers v of
-                  NeutralExpr (App fn args) -> callKind fn (NonEmptyArray.toArray args)
-                  NeutralExpr (UncurriedApp fn args) -> callKind fn args
-                  _ -> Nothing
+                vUk = case optCallKind v of
+                  Just uk -> Just uk
+                  Nothing -> case stripCodegenWrappers v of
+                    NeutralExpr (App fn args) -> callKind fn (NonEmptyArray.toArray args)
+                    NeutralExpr (UncurriedApp fn args) -> callKind fn args
+                    _ -> Nothing
                 curUnboxed' = case vUk of
                   Just uk -> Map.insert nm uk curUnboxed
                   Nothing -> Map.delete nm curUnboxed
             in inferTree (depth - 1) (Map.insert nm vTy curBound) curUnboxed' b
           _ -> Nothing
-  in case matchFusedOptCall currentMod expr of
-    Just optCall | Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap ->
-      case optCall of
-        OptFromString _ -> Just (UnboxedMaybe Number)
-        OptIntFromString _ _ -> Just (UnboxedMaybe Int)
-        OptStrIndexOf _ _ -> Just (UnboxedMaybe Int)
-        OptCharToEnum _ -> Just (UnboxedMaybe Char)
-        OptCharAt _ _ -> Just (UnboxedMaybe Char)
-        OptArrayIndex arrExpr _ -> case localVarName arrExpr of
-          Just nm | Map.member nm reuseContext.intArraySliceVars -> Just (UnboxedMaybe Int)
-          Just nm | Map.member nm reuseContext.numArraySliceVars -> Just (UnboxedMaybe Number)
-          Just nm | Just ai <- Map.lookup nm reuseContext.adtArraySliceVars -> Just (UnboxedMaybeAdtRef ai.innerAdt)
-          Just nm | Map.member nm reuseContext.boxedArraySliceVars -> Just UnboxedMaybeRef
-          _ -> Just (UnboxedMaybe Any)
-        OptForeignObjectLookup _ _ -> Just (UnboxedMaybe Any)
-    _ -> case stripCodegenWrappers expr of
+    finalizeTree r =
+      if not r.hasRight then
+        classifyExprTypeUnboxed valueEnums currentMod aritiesMap globalClassFields (inferTypeExpr currentMod aritiesMap globalClassFields bound expr)
+      else if not r.hasLeft then
+        case classifyExprTypeUnboxed valueEnums currentMod aritiesMap globalClassFields (inferTypeExpr currentMod aritiesMap globalClassFields bound expr), r.uk of
+          Just (UnboxedEitherTuple lTy _ _), UnboxedEitherTuple _ t0 t1 -> Just (UnboxedEitherTuple lTy t0 t1)
+          Just (UnboxedEither lTy _), UnboxedEither _ rTy -> Just (UnboxedEither lTy rTy)
+          _, uk -> Just uk
+      else Just r.uk
+  in case optCallKind expr of
+    Just uk -> Just uk
+    Nothing -> case stripCodegenWrappers expr of
       NeutralExpr (App fn args) -> callKind fn (NonEmptyArray.toArray args)
       NeutralExpr (UncurriedApp fn args) -> callKind fn args
-      NeutralExpr (Branch _ _) -> inferTree 8 bound reuseContext.unboxedVars expr >>= \r -> if r.isLeftOnly then classifyExprTypeUnboxed valueEnums currentMod aritiesMap globalClassFields (inferTypeExpr currentMod aritiesMap globalClassFields bound expr) else Just r.uk
-      NeutralExpr (Let _ _ _ _) -> inferTree 8 bound reuseContext.unboxedVars expr >>= \r -> if r.isLeftOnly then classifyExprTypeUnboxed valueEnums currentMod aritiesMap globalClassFields (inferTypeExpr currentMod aritiesMap globalClassFields bound expr) else Just r.uk
+      NeutralExpr (Branch _ _) -> inferTree 8 bound reuseContext.unboxedVars expr >>= finalizeTree
+      NeutralExpr (Let _ _ _ _) -> inferTree 8 bound reuseContext.unboxedVars expr >>= finalizeTree
       _ -> Nothing
 
 matchUnboxedVarTagTest :: Map String UnboxedRetKind -> String -> String -> NeutralExpr -> Maybe String
@@ -533,3 +555,67 @@ matchUnboxedVarField renames valueEnums currentMod globalClassFields unboxedVars
           if not isAlive then Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((_, __uf)) => " <> toAny fTy "__uf" <> ", _ => unreachable!() } }")
           else Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => " <> toAny fTy refExtract <> ", _ => unreachable!() } }")
         _ -> Nothing
+
+computeCowStrTupleFns
+  :: String
+  -> Map String ExprType
+  -> Map String UnboxedRetKind
+  -> Map String (Set Int)
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map String { strSlot :: Int, strParamIdx :: Int }
+computeCowStrTupleFns modNameStr aritiesMap unboxedRetFns strBorrowFns groups =
+  if Map.isEmpty unboxedRetFns || Map.isEmpty strBorrowFns then Map.empty
+  else Map.fromFoldable (Array.concatMap (\g -> Array.mapMaybe analyze g.bindings) groups)
+  where
+  analyze (Tuple (Ident rawName) expr) =
+    let identName = modNameStr <> "_" <> sanitizeIdent rawName
+    in case Map.lookup identName unboxedRetFns, Map.lookup identName strBorrowFns, Map.lookup identName aritiesMap of
+      Just (UnboxedTuple t0 t1), Just sIdxs, Just fnTy ->
+        let strSlot =
+              if unwrapType t0 == String && unwrapType t1 /= String then 0
+              else if unwrapType t1 == String && unwrapType t0 /= String then 1
+              else -1
+            sArr = Array.fromFoldable sIdxs
+            arity = Array.length (extractAllArgTypes fnTy)
+            innerE = case expr of
+              NeutralExpr (Typed _ i) -> i
+              _ -> expr
+        in case sArr, extractAbsParams arity innerE of
+          [ sIdx ], Just (Tuple rawPs body) | strSlot >= 0 ->
+            let deduped = dedupArgs rawPs
+                sParam = sanitizeIdent (fromMaybe "_" (Array.index deduped sIdx))
+                isSliceOnS e = case stripCodegenWrappers e of
+                  NeutralExpr (App f as) | directCallName modNameStr f == Just "Data_String_CodeUnits_slice", [ _, _, sA ] <- NonEmptyArray.toArray as -> localVarName sA == Just sParam
+                  NeutralExpr (UncurriedApp f as) | directCallName modNameStr f == Just "Data_String_CodeUnits_slice", [ _, _, sA ] <- as -> localVarName sA == Just sParam
+                  _ -> false
+                checkStrSlot e =
+                  if isSliceOnS e then { ok: true, hasSlice: true }
+                  else case stripCodegenWrappers e of
+                    NeutralExpr (Lit (LitString _)) -> { ok: true, hasSlice: false }
+                    _ -> if localVarName e == Just sParam then { ok: true, hasSlice: false } else { ok: false, hasSlice: false }
+                merge a b = { ok: a.ok && b.ok, hasSlice: a.hasSlice || b.hasSlice }
+                walkTail e = case stripCodegenWrappers e of
+                  NeutralExpr (Fail _) -> { ok: true, hasSlice: false }
+                  NeutralExpr (Branch brs def) ->
+                    let brRes = Array.foldl (\acc (Pair _ arm) -> if acc.ok then merge acc (walkTail arm) else acc) { ok: true, hasSlice: false } (NonEmptyArray.toArray brs)
+                    in if brRes.ok then merge brRes (walkTail def) else brRes
+                  NeutralExpr (Let mbId lvl _ b) ->
+                    let nm = case mbId of
+                          Just (Ident n) -> sanitizeIdent n
+                          Nothing -> "lvl_" <> show (unwrap lvl)
+                    in if nm == sParam then { ok: false, hasSlice: false } else walkTail b
+                  NeutralExpr (CtorSaturated (Qualified mbM _) _ _ (Ident cn) [ Tuple _ e0, Tuple _ e1 ])
+                    | (mbM == Just (ModuleName "Data.Tuple") || (isNothing mbM && modNameStr == "Data_Tuple"))
+                    , sanitizeIdent cn == "Tuple" ->
+                        checkStrSlot (if strSlot == 0 then e0 else e1)
+                  NeutralExpr (App f as)
+                    | directCallName modNameStr f == Just identName
+                    , arr <- NonEmptyArray.toArray as
+                    , Array.length arr == arity
+                    , (Array.index arr sIdx >>= localVarName) == Just sParam ->
+                        { ok: true, hasSlice: false }
+                  _ -> { ok: false, hasSlice: false }
+                res = walkTail body
+            in if sParam /= "_" && res.ok && res.hasSlice then Just (Tuple identName { strSlot, strParamIdx: sIdx }) else Nothing
+          _, _ -> Nothing
+      _, _, _ -> Nothing

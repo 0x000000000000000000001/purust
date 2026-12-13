@@ -336,6 +336,22 @@ emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
                 { prep: "let __lm_k_" <> tag <> ": String = " <> ksCode <> "; let __lm_v_" <> tag <> " = " <> vCode <> "; "
                 , apply: lm.varName <> ".insert_owned(__lm_k_" <> tag <> ", __lm_v_" <> tag <> "); "
                 }
+        LinearStringIntMap ->
+          let vRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive false val
+              vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
+              vCode = boxUnbox renames valueEnums globalClassFields currentMod Int vTy vRaw
+          in case localVarName key of
+            Just kn | Set.member kn reuseContext.borrowedStrVars ->
+              Just
+                { prep: "let __lm_v_" <> tag <> ": i64 = " <> vCode <> "; "
+                , apply: lm.varName <> ".insert_str(" <> kn <> ", __lm_v_" <> tag <> "); "
+                }
+            _ ->
+              let ksCode = boxUnbox renames valueEnums globalClassFields currentMod String kTy kRaw
+              in Just
+                { prep: "let __lm_k_" <> tag <> ": String = " <> ksCode <> "; let __lm_v_" <> tag <> ": i64 = " <> vCode <> "; "
+                , apply: lm.varName <> ".insert_owned(__lm_k_" <> tag <> ", __lm_v_" <> tag <> "); "
+                }
         LinearTupleIntStrMap -> Nothing
         LinearTupleIntStrMapFlat -> Nothing
         LinearTupleIntStrMapBorrowedInt -> Nothing
@@ -344,7 +360,7 @@ emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
         LinearPairIntHashMap -> Nothing
     Just (LinearUpdDelete key) ->
       if lm.kind == LinearRoDenseIntMap || lm.kind == LinearRoStrHashMap || lm.kind == LinearPairIntHashMap || lm.kind == LinearTupleIntStrMap || lm.kind == LinearTupleIntStrMapFlat || lm.kind == LinearTupleIntStrMapBorrowedInt then Nothing
-      else if lm.kind == LinearStringMap then
+      else if lm.kind == LinearStringMap || lm.kind == LinearStringIntMap then
         case localVarName key of
           Just kn | Set.member kn reuseContext.borrowedStrVars ->
             Just { prep: "", apply: lm.varName <> ".remove(" <> kn <> "); " }

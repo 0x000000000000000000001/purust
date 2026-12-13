@@ -31,7 +31,7 @@ type BorrowCompanionSpec =
   , lifetime :: String
   , borrowedParams :: String
   , workerRetCode :: Maybe String
-  , sborrowMiddle :: Maybe { lifetime :: String, params :: String, body :: String }
+  , sborrowMiddle :: Maybe { suffix :: String, isPub :: Boolean, lifetime :: String, params :: String, body :: String }
   , wrapperCall :: String
   , wrapperInline :: Boolean
   }
@@ -74,19 +74,50 @@ buildBorrowCompanion
             let p = sanitizeIdent pName
             in if Set.member i sIdxs then p <> ".as_str()" else p) deduped
           asciiIdxs = fromMaybe [] mbUnboxedAscii
-          asciiParamDecls = map (\i -> "__purust_ascii_" <> show i <> ": bool") asciiIdxs
-          asciiInitArgs = map (\i -> sanitizeIdent (fromMaybe "" (Array.index deduped i)) <> ".is_ascii()") asciiIdxs
-          uParams = if Array.null asciiParamDecls then borrowedPCode else borrowedPCode <> ", " <> String.joinWith ", " asciiParamDecls
-          uCallArgs = map sanitizeIdent deduped <> asciiInitArgs
           lt = if isSelfRecursive then "<'__ps>" else ""
+          uRetCode = unboxedRetRustType valueEnums modNameStr urk
+          Tuple workerLt (Tuple uParams middleCall) = case asciiIdxs of
+            [ i0 ] ->
+              let cName = "__PURUST_ASCII_" <> show i0
+                  wLt = if isSelfRecursive then "<'__ps, const " <> cName <> ": bool>" else "<const " <> cName <> ": bool>"
+                  p0 = sanitizeIdent (fromMaybe "" (Array.index deduped i0))
+                  aList = String.joinWith ", " (map sanitizeIdent deduped)
+                  disp = "(if " <> p0 <> ".is_ascii() { " <> identName <> "__unboxed::<true>(" <> aList <> ") } else { " <> identName <> "__unboxed::<false>(" <> aList <> ") })"
+              in Tuple wLt (Tuple borrowedPCode disp)
+            _ ->
+              let asciiParamDecls = map (\i -> "__purust_ascii_" <> show i <> ": bool") asciiIdxs
+                  asciiInitArgs = map (\i -> sanitizeIdent (fromMaybe "" (Array.index deduped i)) <> ".is_ascii()") asciiIdxs
+                  paramsS = if Array.null asciiParamDecls then borrowedPCode else borrowedPCode <> ", " <> String.joinWith ", " asciiParamDecls
+                  uCallArgs = map sanitizeIdent deduped <> asciiInitArgs
+              in Tuple lt (Tuple paramsS (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")"))
+      in Just
+        { suffix: "__unboxed"
+        , lifetime: workerLt
+        , borrowedParams: uParams
+        , workerRetCode: Just uRetCode
+        , sborrowMiddle: Just { suffix: "__sborrow", isPub: true, lifetime: lt, params: borrowedPCode, body: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk middleCall }
+        , wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " sCallArgs <> ")"
+        , wrapperInline: true
+        }
+    Just urk, Nothing, Just ab | not ab.rcBorrow ->
+      let aCallArgs = Array.mapWithIndex (\i pName ->
+            let p = sanitizeIdent pName
+            in if i == ab.paramIdx then p <> ".as_ref()" else p) deduped
+          uCallArgs = map sanitizeIdent deduped
           uRetCode = unboxedRetRustType valueEnums modNameStr urk
       in Just
         { suffix: "__unboxed"
-        , lifetime: lt
-        , borrowedParams: uParams
+        , lifetime: "<'__pa>"
+        , borrowedParams: borrowedPCode
         , workerRetCode: Just uRetCode
-        , sborrowMiddle: Just { lifetime: lt, params: borrowedPCode, body: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")") }
-        , wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " sCallArgs <> ")"
+        , sborrowMiddle: Just
+            { suffix: "__aborrow"
+            , isPub: false
+            , lifetime: "<'__pa>"
+            , params: borrowedPCode
+            , body: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")")
+            }
+        , wrapperCall: identName <> "__aborrow(" <> String.joinWith ", " aCallArgs <> ")"
         , wrapperInline: true
         }
     Just urk, Nothing, _ ->
@@ -107,6 +138,20 @@ buildBorrowCompanion
             in if Set.member i sIdxs then p <> ".as_str()" else p) deduped
           lt = if isSelfRecursive then "<'__ps>" else ""
       in case mbSborrowAscii of
+        Just [ i0 ] ->
+          let cName = "__PURUST_ASCII_" <> show i0
+              workerLt = if isSelfRecursive then "<'__ps, const " <> cName <> ": bool>" else "<const " <> cName <> ": bool>"
+              p0 = sanitizeIdent (fromMaybe "" (Array.index deduped i0))
+              aList = String.joinWith ", " (map sanitizeIdent deduped)
+          in Just
+            { suffix: "__sborrow_ascii"
+            , lifetime: workerLt
+            , borrowedParams: borrowedPCode
+            , workerRetCode: Nothing
+            , sborrowMiddle: Just { suffix: "__sborrow", isPub: true, lifetime: lt, params: borrowedPCode, body: "if " <> p0 <> ".is_ascii() { " <> identName <> "__sborrow_ascii::<true>(" <> aList <> ") } else { " <> identName <> "__sborrow_ascii::<false>(" <> aList <> ") }" }
+            , wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " callArgs <> ")"
+            , wrapperInline: true
+            }
         Just aIdxs | not (Array.null aIdxs) ->
           let asciiParamDecls = map (\i -> "__purust_ascii_" <> show i <> ": bool") aIdxs
               asciiInitArgs = map (\i -> sanitizeIdent (fromMaybe "" (Array.index deduped i)) <> ".is_ascii()") aIdxs
@@ -117,7 +162,7 @@ buildBorrowCompanion
             , lifetime: lt
             , borrowedParams: uParams
             , workerRetCode: Nothing
-            , sborrowMiddle: Just { lifetime: lt, params: borrowedPCode, body: identName <> "__sborrow_ascii(" <> String.joinWith ", " uCallArgs <> ")" }
+            , sborrowMiddle: Just { suffix: "__sborrow", isPub: true, lifetime: lt, params: borrowedPCode, body: identName <> "__sborrow_ascii(" <> String.joinWith ", " uCallArgs <> ")" }
             , wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " callArgs <> ")"
             , wrapperInline: true
             }

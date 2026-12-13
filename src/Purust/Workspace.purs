@@ -18,7 +18,8 @@ import Node.FS.Sync as FS
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Module(..))
 import Purust.CodeGen (codegenPreludeWithRenamesAndLayouts)
 import Purust.Dependencies as Dependencies
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, valueEnumFieldsFromLayouts)
+import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
 import Purust.Runtime (writeRuntime, writeTextFileIfChanged, runtimeDependency, microtasksSource)
 import Purust.Threading (threadedRust, threadedPrelude)
 
@@ -79,7 +80,22 @@ emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts
   let workspaceMembers = "\"perceus_ptr\", \"purust_core\", " <> String.joinWith ", " (map (\(Tuple k _) -> "\"Purs_" <> k <> "\"") (Map.toUnfoldable allModules :: Array (Tuple String GeneratedModule)))
   let runsAff = threaded && Map.member "Effect_Aff" allModules
   let affDependency = if runsAff then "Purs_Effect_Aff = { path = \"Purs_Effect_Aff\" }\n" else ""
-  let rootCargoToml = "[workspace]\nmembers = [\n  " <> workspaceMembers <> "\n]\n\n[package]\nname = \"purust_output\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[profile.release]\ndebug = false\nopt-level = 3\nlto = \"thin\"\n\n[dependencies]\nmimalloc = \"0.1.32\"\nPurs_" <> mainModuleSanitized <> " = { path = \"Purs_" <> mainModuleSanitized <> "\" }\npurust_core = { path = \"purust_core\" }\n" <> registrationDeps <> runtimeDependency threaded "perceus_ptr"
+  let usedValueEnums = valueEnumFieldsFromLayouts typedRecordLayouts
+  let alreadyRootDeps = Set.fromFoldable $
+        [ mainModuleSanitized ]
+          <> (if Array.null specModules then [] else [ "Test_Spec_Discovery" ] <> map (\(Tuple _ key) -> key) specModules)
+          <> (if runsAff then [ "Effect_Aff" ] else [])
+  let valueEnumDepMods = Array.fromFoldable $ Set.difference
+        (Set.fromFoldable (Array.filter (\m -> Map.member m allModules) (map _.modName usedValueEnums)))
+        alreadyRootDeps
+  let valueEnumDeps = String.joinWith "" (map (\m -> "Purs_" <> m <> " = { path = \"Purs_" <> m <> "\" }\n") valueEnumDepMods)
+  let valueEnumInit =
+        if Array.null usedValueEnums then ""
+        else
+          let boxers = String.joinWith ", " (map (\e -> "Purs_" <> e.modName <> "::" <> sanitizeIdentPure e.enumName <> "::__purust_box_u8") usedValueEnums)
+              unboxers = String.joinWith ", " (map (\e -> "Purs_" <> e.modName <> "::" <> sanitizeIdentPure e.enumName <> "::__purust_unbox_u8") usedValueEnums)
+          in "    purust_core::__purust_init_value_enums([" <> boxers <> "], [" <> unboxers <> "]);\n"
+  let rootCargoToml = "[workspace]\nmembers = [\n  " <> workspaceMembers <> "\n]\n\n[package]\nname = \"purust_output\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[profile.release]\ndebug = false\nopt-level = 3\nlto = \"thin\"\n\n[dependencies]\nmimalloc = \"0.1.32\"\nPurs_" <> mainModuleSanitized <> " = { path = \"Purs_" <> mainModuleSanitized <> "\" }\npurust_core = { path = \"purust_core\" }\n" <> registrationDeps <> valueEnumDeps <> runtimeDependency threaded "perceus_ptr"
   writeTextFileIfChanged (outDir <> "/Cargo.toml") (configureThreading threaded (rootCargoToml <> affDependency))
 
   -- `main :: Unit -> Unit` (an `Effect Unit` is opaque, but the tests of
@@ -96,6 +112,7 @@ emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts
   let mainEntry =
         "#[global_allocator]\nstatic GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;\n\n"
         <> "fn main() {\n"
+        <> valueEnumInit
         <> "    // Deeply recursive PureScript programs (and their drops) need more than\n"
         <> "    // the platform default; run on a thread with a large, configurable stack.\n"
         <> "    let stack_size = std::env::var(\"PURUST_STACK_SIZE\")\n"

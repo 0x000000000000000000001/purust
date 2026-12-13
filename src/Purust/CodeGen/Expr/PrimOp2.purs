@@ -4,7 +4,7 @@ module Purust.CodeGen.Expr.PrimOp2
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator2(..), BackendOperatorNum(..), BackendOperatorOrd(..), BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendOperatorOrd(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.Utf16 (rustStrLiteral)
@@ -126,7 +126,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     declaredFieldTy = case Map.lookup ctorFqn aritiesMap of
                       Just ctorTy -> fromMaybe Any (Array.index (extractAllArgTypes ctorTy) fieldIdx)
                       Nothing -> Any
-                    fieldBorrow = if unwrapType declaredFieldTy == String then "__f.as_str()" else "__f.unwrap_string_ref()"
+                    fieldBorrow = if unwrapType declaredFieldTy == String then "&**__f" else "__f.unwrap_string_ref()"
                     defaultMatch refE = "match " <> refE <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fieldBorrow <> ", _ => unreachable!() }"
                 in case String.stripPrefix (Pattern "__LOCAL:") baseRefExpr of
                   Nothing -> defaultMatch baseRefExpr
@@ -144,8 +144,8 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                           in "match " <> nm <> " { std::result::Result::Err(ref __f) => " <> fb <> ", _ => unreachable!() }"
                         Just (UnboxedTuple t0 t1) | modName == "Data_Tuple" && cName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) ->
                           let fTy = if fieldIdx == 0 then t0 else t1
-                              fb = if unwrapType fTy == String then ".as_str()" else ".unwrap_string_ref()"
-                          in "(" <> nm <> ")." <> show fieldIdx <> fb
+                          in if unwrapType fTy == String then "&*(" <> nm <> ")." <> show fieldIdx
+                             else "(" <> nm <> ")." <> show fieldIdx <> ".unwrap_string_ref()"
                         Just (UnboxedMaybe fTy) | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
                           let fb = if unwrapType fTy == String then "__f.as_str()" else "__f.unwrap_string_ref()"
                           in "match " <> nm <> " { std::option::Option::Some(ref __f) => " <> fb <> ", _ => unreachable!() }"
@@ -186,9 +186,9 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                       nRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound nAlive false td.nArg
                       nCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound td.nArg) nRaw
                       fnBase = if td.isTake then "purust_core::str_cu_take_slice" else "purust_core::purust_str_cu_drop_ref"
-                      fnAscii = if td.isTake then "purust_core::str_cu_take_slice_ascii" else "purust_core::str_cu_drop_slice_ascii"
+                      fnAscii = if td.isTake then "purust_core::str_cu_take_slice_ascii_unchecked" else "purust_core::str_cu_drop_slice_ascii_unchecked"
                   in case localVarName td.sArg >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
-                    Just av -> "(if " <> av <> " { " <> fnAscii <> "(" <> nCode <> ", " <> sRef <> ") } else { " <> fnBase <> "(" <> nCode <> ", " <> sRef <> ") })"
+                    Just av -> "(if " <> av <> " { unsafe { " <> fnAscii <> "(" <> nCode <> ", " <> sRef <> ") } } else { " <> fnBase <> "(" <> nCode <> ", " <> sRef <> ") })"
                     Nothing -> fnBase <> "(" <> nCode <> ", " <> sRef <> ")"
                 Nothing -> "(" <> mkFallbackStr unit <> ").as_str()"
             Nothing -> case localVarName operand of
@@ -288,6 +288,21 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
             isZeroInt e = case stripCodegenWrappers e of
               NeutralExpr (Lit (LitInt 0)) -> true
               _ -> false
+            modZeroArg e = case stripCodegenWrappers e of
+              NeutralExpr (PrimOp (Op2 (OpIntNum OpMod) lhs rhs))
+                | NeutralExpr (Lit (LitInt k)) <- stripCodegenWrappers rhs
+                , (k >= 2 && k <= top) || (k <= -2 && k >= bottom)
+                , isNothing (literalPowerOfTwoMask rhs) -> Just { lhs, k }
+              _ -> Nothing
+            emitModZeroCheck eqOp lhs k =
+              let lhsI32 =
+                    if hasInt32 && isNative32 lhs then emitI32 alive lhs
+                    else
+                      let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false lhs
+                          ty = inferTypeExpr currentMod aritiesMap globalClassFields bound lhs
+                      in "((" <> boxUnbox renames valueEnums globalClassFields currentMod Int ty raw <> ") as i32)"
+                  kLit = if k == bottom then "i32::MIN" else show k <> "_i32"
+              in "((" <> lhsI32 <> ").wrapping_rem(" <> kLit <> ") " <> eqOp <> " 0_i32)"
             emitEmptyCheck neg sArg =
               let pfx = if neg then "!" else ""
               in case localVarName sArg of
@@ -312,8 +327,14 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
           OpNotEq, _, _, true, Just sArg -> emitEmptyCheck true sArg
           OpGt, Just sArg, true, _, _ -> emitEmptyCheck true sArg
           OpLt, _, _, true, Just sArg -> emitEmptyCheck true sArg
-          OpEq, _, _, _, _ -> intOrdCode "=="
-          OpNotEq, _, _, _, _ -> intOrdCode "!="
+          OpEq, _, _, _, _ -> case modZeroArg a, isZeroInt b, isZeroInt a, modZeroArg b of
+            Just m, true, _, _ -> emitModZeroCheck "==" m.lhs m.k
+            _, _, true, Just m -> emitModZeroCheck "==" m.lhs m.k
+            _, _, _, _ -> intOrdCode "=="
+          OpNotEq, _, _, _, _ -> case modZeroArg a, isZeroInt b, isZeroInt a, modZeroArg b of
+            Just m, true, _, _ -> emitModZeroCheck "!=" m.lhs m.k
+            _, _, true, Just m -> emitModZeroCheck "!=" m.lhs m.k
+            _, _, _, _ -> intOrdCode "!="
           OpGt, _, _, _, _ -> intOrdCode ">"
           OpGte, _, _, _, _ -> intOrdCode ">="
           OpLt, _, _, _, _ -> intOrdCode "<"

@@ -21,10 +21,12 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe)
-import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, isEffectNode, leadingAbsArity, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, isEffectNode, leadingAbsArity, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, uncurriedFnSignature, unwrapType)
+import Purust.CodeGen.Expr.CtorHelperExpand (expandLocalCtorHelpers)
 import Purust.CodeGen.Ir.Core (dedupArgs, hasTailSelfCall)
 import Purust.CodeGen.Ir.Analysis (copyScalarType)
+import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift)
 import Purust.CodeGen.Loop.ScalarRec (betaApplyTopLetRec)
 
 computeStrBorrowFns
@@ -137,7 +139,7 @@ computeAdtBorrowFns
   -> Map.Map String (Array (Tuple String ExprType))
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map.Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
-computeAdtBorrowFns valueEnums modNameStr aritiesMap _globalClassFields groups =
+computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields groups =
   let
     isScalarRet ty = case unwrapType ty of
       Int -> true
@@ -153,7 +155,8 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap _globalClassFields groups =
 
     analyzeBinding g = case g.recursive, g.bindings of
       true, [ Tuple (Ident rawNm) expr ] ->
-        let identName = modNameStr <> "_" <> sanitizeIdent rawNm
+        let rawIdentName = sanitizeIdent rawNm
+            identName = modNameStr <> "_" <> rawIdentName
             fnTy = fromMaybe Any (Map.lookup identName aritiesMap)
             argTypes = extractAllArgTypes fnTy
             retType = extractFinalRetType fnTy
@@ -161,11 +164,17 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap _globalClassFields groups =
               NeutralExpr (Typed _ inner) -> inner
               _ -> expr
             retRepr = codegenExprTypeWithValueEnums valueEnums modNameStr true retType
+            extracted = case extractAbsParams (Array.length argTypes) innerExpr of
+              Just res -> Just res
+              Nothing -> tryBranchEtaLift modNameStr identName rawIdentName aritiesMap globalClassFields argTypes innerExpr
         in if rawNm == "main" || Array.null argTypes || not (isScalarRet retType || String.indexOf (Pattern "std::rc::Rc<") retRepr == Just 0) then Nothing
-           else case extractAbsParams (Array.length argTypes) innerExpr of
+           else case extracted of
              Nothing -> Nothing
-             Just (Tuple params body) ->
-               let deduped = dedupArgs params
+             Just (Tuple params rawBody) ->
+               let body =
+                     if Array.any (isJust <<< uncurriedFnSignature) argTypes then rawBody
+                     else expandLocalCtorHelpers modNameStr Map.empty Map.empty rawBody
+                   deduped = dedupArgs params
                    arity = Array.length argTypes
                    mbLoop = Just { name: identName, params: deduped, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.empty }
                    hasTailSelf = hasTailSelfCall modNameStr mbLoop body

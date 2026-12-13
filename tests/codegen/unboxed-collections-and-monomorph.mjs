@@ -376,6 +376,7 @@ mod Purs_Data_Map_Internal {
         PairTree(__PurustPairMap),
         FlatStr(Vec<(crate::UnknownType, crate::UnknownType)>),
         FlatStr7(Vec<(u64, crate::UnknownType)>),
+        FlatStr7Int(Vec<(u64, i64)>),
     }
     ${mapMod.replace(/std::rc::Rc/g, rc).replace(/crate::Map/g, 'Map').replace(/Purs_Data_Maybe::/g, 'Purs_Data_Maybe::')}
 }
@@ -421,12 +422,13 @@ fn main() {
     assert_eq!(vs.unwrap_string_ref(), long_s);
     assert_eq!(vs.clone().into_string(), long_s);
 
-    // 4. Typed uniform-scalar closed record + DynamicRecord widening fallback
-    let mut r = Value::Record_flag_score_tag(perceus_ptr::PerceusPtr::new(Record_flag_score_tag {
+    // 4. Typed uniform-scalar closed record (<= 16B InlineRec + i32 FieldInt) + DynamicRecord widening fallback
+    assert_eq!(std::mem::size_of::<Value>(), 24);
+    let mut r = Record_flag_score_tag::into_value(Record_flag_score_tag {
         flag: true,
         score: 3.5,
         tag: 42,
-    }));
+    });
     assert_eq!(r.get_flag().unwrap_bool(), true);
     assert_eq!(r.get_score().unwrap_number(), 3.5);
     assert_eq!(r.get_tag().unwrap_int(), 42);
@@ -437,7 +439,7 @@ fn main() {
     assert_eq!(r.get_score().unwrap_number(), 3.5);
 
     // 5. FlatIntHashMap + FromFoldableMapValuesArray
-    let rec = |k: i64, v: i64| Value::Record_k_v(perceus_ptr::PerceusPtr::new(Record_k_v { k, v }));
+    let rec = |k: i64, v: i64| Record_k_v::into_value(Record_k_v { k: k as i32, v: v as i32 });
     let xs = mk_array(vec![rec(30, 300), rec(10, 100), rec(20, 200), rec(10, 101)]);
     match &*Wave8To11Gen_flatIntLookup(xs.clone(), 10) {
         Purs_Data_Maybe::Maybe::Just(v) => assert_eq!(v.get_v().unwrap_int(), 101),

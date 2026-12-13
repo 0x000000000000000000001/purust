@@ -42,6 +42,7 @@ import Purust.MapIntrinsics.LinearStringMaps (linearStringMapLines)
 import Purust.MapIntrinsics.AvlOps (avlOpsLines)
 import Purust.MapIntrinsics.AvlVecOps (avlVecOpsLines)
 import Purust.MapIntrinsics.FlatMaps (flatMapLines)
+import Purust.MapIntrinsics.ScopedMaps (scopedMapLines)
 
 data KeyOrd
   = OrdInt
@@ -354,4 +355,4 @@ overrideMapUncurriedBinding rawName params = case rawName, params of
   _, _ -> Nothing
 
 emitMapRuntimeHelpers :: String
-emitMapRuntimeHelpers = String.joinWith "\n" (denseIntWinLines <> cowMapLines <> pairIntFlatLines <> cowMapOpsLines <> cowMapMinMaxLines <> cowMapStrOpsLines <> avlCoreLines <> avlMutateLines <> avlAlterLines <> linearMapLines <> avlOpsLines <> avlVecOpsLines <> flatMapLines <> linearStringMapLines)
+emitMapRuntimeHelpers = String.joinWith "\n" (denseIntWinLines <> cowMapLines <> pairIntFlatLines <> cowMapOpsLines <> cowMapMinMaxLines <> cowMapStrOpsLines <> avlCoreLines <> avlMutateLines <> avlAlterLines <> linearMapLines <> avlOpsLines <> avlVecOpsLines <> flatMapLines <> linearStringMapLines <> scopedMapLines)

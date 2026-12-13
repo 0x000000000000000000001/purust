@@ -332,6 +332,8 @@ expandLocalCtorHelpers currentMod helpers recHelpers root = go 12 root
           _ -> NeutralExpr (App (go fuel fn) (map (go fuel) args))
       Typed ty inner -> NeutralExpr (Typed ty (go fuel inner))
       Syn.TypeApp inner t -> NeutralExpr (Syn.TypeApp (go fuel inner) t)
+      Abs ps body -> NeutralExpr (Abs ps (go fuel body))
+      UncurriedAbs ps body -> NeutralExpr (UncurriedAbs ps (go fuel body))
       EffectDefer inner -> NeutralExpr (EffectDefer (go fuel inner))
       EffectBind mbId lvl val cont -> NeutralExpr (EffectBind mbId lvl (go fuel val) (go fuel cont))
       Branch bs def -> NeutralExpr (Branch (map (\(Pair c b) -> Pair c (go fuel b)) bs) (go fuel def))

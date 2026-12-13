@@ -213,7 +213,7 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
                     let emitCore r =
                           let stepStmt = case if isClosed then emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r aritiesMap globalClassFields loopBound loopAlive innerReal else Nothing of
                                 Just s -> "        " <> s <> ";\n"
-                                Nothing -> "        drop(" <> execEff r loopBound loopAlive innerReal <> ");\n"
+                                Nothing -> "        (" <> execEff r loopBound loopAlive innerReal <> ").drop_fast();\n"
                               chk = if isClosed then "" else exnCheck
                           in "for __purust_for_i in __purust_for_lo..__purust_for_hi {\n" <> bindIdx <> stepStmt <> chk <> "    }\n    crate::Value::Unit"
                     in if isClosed || not hasCell then
@@ -224,7 +224,7 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
         _ ->
           let fnRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false body
               fnCode = boxUnbox renames valueEnums globalClassFields currentMod (Func [ Int ] Any) (inferTypeExpr currentMod aritiesMap globalClassFields bound body) fnRaw
-          in "{\n    let __purust_for_lo: i64 = " <> loCode <> ";\n    let __purust_for_hi: i64 = " <> hiCode <> ";\n    let __purust_for_fn = " <> fnCode <> ";\n    for __purust_for_i in __purust_for_lo..__purust_for_hi {\n        drop(" <> evalEffectCode "(__purust_for_fn)(__purust_for_i)" <> ");\n" <> exnCheck <> "    }\n    crate::Value::Unit\n}"
+          in "{\n    let __purust_for_lo: i64 = " <> loCode <> ";\n    let __purust_for_hi: i64 = " <> hiCode <> ";\n    let __purust_for_fn = " <> fnCode <> ";\n    for __purust_for_i in __purust_for_lo..__purust_for_hi {\n        (" <> evalEffectCode "(__purust_for_fn)(__purust_for_i)" <> ").drop_fast();\n" <> exnCheck <> "    }\n    crate::Value::Unit\n}"
     InlineWhileLoop isEff cond body ->
       let condReal = stripEffectLambda cond
           bodyReal = stripEffectLambda body
@@ -232,9 +232,9 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
           condCode = execEff reuseContext bound loopAlive condReal
           bodyCode = execEff reuseContext bound loopAlive bodyReal
       in if isEff then
-        "{\n    loop {\n        let __purust_w_cond = " <> condCode <> ";\n        if purust_core::fast_exn::has_pending() || !__purust_w_cond.unwrap_bool() { break; }\n        drop(" <> bodyCode <> ");\n        if purust_core::fast_exn::has_pending() { break; }\n    }\n    crate::Value::Unit\n}"
+        "{\n    loop {\n        let __purust_w_cond = " <> condCode <> ";\n        if purust_core::fast_exn::has_pending() || !__purust_w_cond.unwrap_bool() { break; }\n        (" <> bodyCode <> ").drop_fast();\n        if purust_core::fast_exn::has_pending() { break; }\n    }\n    crate::Value::Unit\n}"
       else
-        "{\n    while (" <> condCode <> ").unwrap_bool() {\n        drop(" <> bodyCode <> ");\n    }\n    crate::Value::Unit\n}"
+        "{\n    while (" <> condCode <> ").unwrap_bool() {\n        (" <> bodyCode <> ").drop_fast();\n    }\n    crate::Value::Unit\n}"
     InlineUntilLoop isEff cond ->
       let condReal = stripEffectLambda cond
           loopAlive = Set.union alive (freeVariables condReal)
@@ -267,7 +267,7 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
                     let emitCore r =
                           let stepStmt = case if isClosed then emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r aritiesMap globalClassFields loopBound loopAlive innerReal else Nothing of
                                 Just s -> "            " <> s <> ";\n"
-                                Nothing -> "            drop(" <> execEff r loopBound loopAlive innerReal <> ");\n"
+                                Nothing -> "            (" <> execEff r loopBound loopAlive innerReal <> ").drop_fast();\n"
                               chk = if isClosed then "" else exnCheck
                           in "match purust_core::IntItemsRef::from(&__purust_fe_arr) {\n        purust_core::IntItemsRef::Ints32(__purust_fe_ints) => {\n            for &__purust_fe_el32 in __purust_fe_ints.iter() {\n                let __purust_fe_el: i64 = __purust_fe_el32 as i64;\n" <> bindElInt <> stepStmt <> chk <> "            }\n        }\n        purust_core::IntItemsRef::Ints(__purust_fe_ints) => {\n            for &__purust_fe_el in __purust_fe_ints.iter() {\n" <> bindElInt <> stepStmt <> chk <> "            }\n        }\n        _ => {\n            for __purust_fe_el in __purust_fe_arr.array_iter() {\n" <> bindElBoxed <> stepStmt <> chk <> "            }\n        }\n    }\n    crate::Value::Unit"
                     in if isClosed || not hasCell then
@@ -278,7 +278,7 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
         _ ->
           let fnRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false body
               fnCode = boxUnbox renames valueEnums globalClassFields currentMod (Func [ Any ] Any) (inferTypeExpr currentMod aritiesMap globalClassFields bound body) fnRaw
-          in "{\n    let __purust_fe_arr = " <> arrCode <> ";\n    let __purust_fe_fn = " <> fnCode <> ";\n    for __purust_fe_el in __purust_fe_arr.array_iter() {\n        drop(" <> evalEffectCode "(__purust_fe_fn)(__purust_fe_el)" <> ");\n" <> exnCheck <> "    }\n    crate::Value::Unit\n}"
+          in "{\n    let __purust_fe_arr = " <> arrCode <> ";\n    let __purust_fe_fn = " <> fnCode <> ";\n    for __purust_fe_el in __purust_fe_arr.array_iter() {\n        (" <> evalEffectCode "(__purust_fe_fn)(__purust_fe_el)" <> ").drop_fast();\n" <> exnCheck <> "    }\n    crate::Value::Unit\n}"
 
 emitScalarLoopAssign
   :: EmitExprFn -> Map.Map String String

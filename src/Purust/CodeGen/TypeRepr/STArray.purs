@@ -30,7 +30,7 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
-import Purust.Analysis.RecordLayouts (RecordFieldKind, TypedRecordLayouts, fieldKindExprType, fieldKindUnwrapMethod)
+import Purust.Analysis.RecordLayouts (RecordFieldKind, TypedRecordLayouts, fieldKindMatchesType, fieldKindStoreExpr, fieldKindStoreFromValue)
 import Purust.CodeGen.TypeRepr.Boxing (boxUnboxPure)
 import Purust.CodeGen.TypeRepr.Render (codegenExprTypeWithValueEnumsPure, unwrapType)
 import Purust.CodeGen.TypeRepr.UnboxedRet (boxUnboxedRet, sharedAdtUnboxInner, unboxedRetRustType)
@@ -135,10 +135,10 @@ isUnboxedRecordScalarTy t = case unwrapType t of
 emitRecordFieldMut :: Maybe RecordFieldKind -> String -> String -> ExprType -> String -> String
 emitRecordFieldMut mbFk rmVar fIdent valTy valExpr = case mbFk of
   Just fk ->
-    let rhs =
-          if unwrapType valTy == fieldKindExprType fk then valExpr
-          else "(" <> valExpr <> ")." <> fieldKindUnwrapMethod fk <> "()"
-    in rmVar <> "." <> fIdent <> " = " <> rhs <> ";"
+    if fieldKindMatchesType fk valTy then
+      rmVar <> "." <> fIdent <> " = " <> fieldKindStoreExpr fk valExpr <> ";"
+    else
+      rmVar <> "." <> fIdent <> " = " <> fieldKindStoreFromValue fk valExpr <> ";"
   Nothing -> case unwrapType valTy of
     Int -> "if let std::option::Option::Some(purust_core::Value::Int(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_int(" <> valExpr <> ")); }"
     Number -> "if let std::option::Option::Some(purust_core::Value::Number(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_number(" <> valExpr <> ")); }"

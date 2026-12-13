@@ -208,7 +208,7 @@ tryEmitFusedMapFindMinMax exprCtx@{ emitExpr, renames, valueEnums, currentMod, a
                 | Just bNm <- localVarName recBase
                 , Just bTy <- Map.lookup bNm bound
                 , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
-                , Just rec <- closedRecordStruct renames reuseContext.knownRecordShapes bTy
+                , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
                 , Set.member k rec.fieldSet ->
                     let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
                     in Tuple ("let __fmm_m_cow: std::borrow::Cow<'_, crate::UnknownType> = match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" <> fieldBase renames k <> "()) }; ") ("__fmm_m_cow.unwrap_class::<" <> mapPrefix <> "Map>()")

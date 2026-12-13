@@ -21,6 +21,7 @@ import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
 import Purust.CodeGen.Expr.LetMapAlter (MapLookupInfo, tryEmitFusedInPlaceMapUpdate)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, extractTupleCtorArgs)
@@ -129,13 +130,24 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
         | Just bNm <- localVarName recBase
         , Just rs <- Map.lookup bNm reuseContext.unboxedRecStateVars
         , Just f <- Array.find (\x -> x.prop == k) rs.fields
-        , codegenExprTypeWithValueEnums valueEnums currentMod true f.ty == mapRustRepr ->
-            Tuple "" (f.varName <> ".as_ref()")
+        , fRepr <- codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
+        , fRepr == mapRustRepr || fRepr == "crate::UnknownType" ->
+            if fRepr == mapRustRepr then Tuple "" (f.varName <> ".as_ref()")
+            else Tuple "" (f.varName <> ".unwrap_class::<" <> mapPrefix <> "Map>()")
       NeutralExpr (Accessor recBase (GetProp k))
         | Just bNm <- localVarName recBase
+        , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+        , Set.member k dr.fieldSet
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+            Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> mapPrefix <> "Map>()")
+      NeutralExpr (Accessor recBase (GetProp k))
+        | Just bNm <- localVarName recBase
+        , not (Map.member bNm reuseContext.unboxedVars)
+        , not (Map.member bNm reuseContext.unboxedRecStateVars)
+        , not (Map.member bNm reuseContext.directRecPtrVars)
         , Just bTy <- Map.lookup bNm bound
         , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
-        , Just rec <- closedRecordStruct renames reuseContext.knownRecordShapes bTy
+        , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
         , Set.member k rec.fieldSet ->
             let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
             in Tuple ("let __mk_m_cow: std::borrow::Cow<'_, crate::UnknownType> = match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" <> fieldBase renames k <> "()) }; ") ("__mk_m_cow.unwrap_class::<" <> mapPrefix <> "Map>()")
@@ -180,7 +192,7 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
                   isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
                   isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
                   isBorrowedRc = Set.member bNm reuseContext.borrowedRcAdtVars
-                  fExpr = if fieldRepr == "String" then "__f.as_str()"
+                  fExpr = if fieldRepr == "String" then "&**__f"
                           else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                           else ""
               in if fExpr /= "" && (isRc || isBorrowed || isBorrowedRc) then
@@ -221,6 +233,9 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
         let ordCode = emitBoxed ordTy (Set.union afterKeyAlive (freeVariables info.key)) info.ord
             kCode = emitBoxed Any afterKeyAlive info.key
         in { bind: "let __mk_ord = " <> ordCode <> "; let __mk_cmp = " <> mapPrefix <> "__purust_map_ord_cmp(&__mk_ord); let __mk_k = " <> kCode <> "; ", cmpExpr: "__mk_cmp", keyRef: "&__mk_k" }
+    scopedLookupHit = case info.keyKind, reuseContext.activeScopedEnv of
+      Just OrdString, Just ase | localVarName info.mp == Just ase.envParam -> Just ase
+      _, _ -> Nothing
     linearLookupVar = case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
       Just OrdInt, Just lm | lm.kind == LinearIntMap || lm.kind == LinearIntFlagMap || lm.kind == LinearRoDenseIntMap ->
         Just { varName: lm.varName, isFlagMap: lm.kind == LinearIntFlagMap }
@@ -230,11 +245,18 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
       Nothing -> case localVarName info.key >>= \nm -> Map.lookup nm reuseContext.unboxedVars of
         Just (UnboxedTuple Int Int) -> fromMaybe "__mk_kt" (localVarName info.key)
         _ -> "{ let " <> tupleRust <> "::Tuple(ref __p0, ref __p1) = *" <> kc.keyRef <> "; (__p0.unwrap_int(), __p1.unwrap_int()) }"
-    lookupExprCode = case linearLookupVar of
-      Just lv | not lv.isFlagMap -> "let __purust_mlookup_opt = " <> lv.varName <> ".get(&__mk_k).cloned();\n"
-      _ -> case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
-        Just OrdString, Just lm | lm.kind == LinearStringMap || lm.kind == LinearRoStrHashMap ->
+    lookupExprCode = case scopedLookupHit, linearLookupVar of
+      Just ase, _ ->
+        if ase.valIsInt then "let __purust_mlookup_opt = " <> ase.seVar <> ".get_str(" <> kc.keyRef <> ");\n"
+        else "let __purust_mlookup_opt = " <> ase.seVar <> ".get_str_cow(" <> kc.keyRef <> ").map(|__v| __v.into_owned());\n"
+      Nothing, Just lv | not lv.isFlagMap -> "let __purust_mlookup_opt = " <> lv.varName <> ".get(&__mk_k).cloned();\n"
+      _, _ -> case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
+        Just OrdString, Just lm | lm.kind == LinearStringMap ->
           "let __purust_mlookup_opt = " <> lm.varName <> ".get(" <> kc.keyRef <> ").cloned();\n"
+        Just OrdString, Just lm | lm.kind == LinearStringIntMap ->
+          "let __purust_mlookup_opt = " <> lm.varName <> ".get(" <> kc.keyRef <> ").copied();\n"
+        Just OrdString, Just lm | lm.kind == LinearRoStrHashMap ->
+          "let __purust_mlookup_opt = " <> lm.varName <> ".get_cow(" <> kc.keyRef <> ").map(|__v| __v.into_owned());\n"
         Just OrdTupleIntStr, Just lm | lm.kind == LinearTupleIntStrMap ->
           "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = *" <> kc.keyRef <> "; let __purust_mlookup_opt = " <> lm.varName <> ".get(&(__lk0.unwrap_int(), " <> mapPrefix <> "__PurustFlatStrKey::from_str(__lk1.unwrap_string_ref()))).map(|__e| __e.1.clone());\n"
         Just OrdTupleIntStr, Just lm | lm.kind == LinearTupleIntStrMapFlat ->
@@ -242,7 +264,9 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
         Just OrdTupleIntStr, Just lm | lm.kind == LinearTupleIntStrMapBorrowedInt ->
           "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = *" <> kc.keyRef <> "; let __purust_mlookup_opt = " <> lm.varName <> ".get(&(__lk0.unwrap_int(), __lk1.unwrap_string_ref())).copied();\n"
         Just (OrdTuple OrdInt OrdInt), Just lm | lm.kind == LinearPairIntHashMap ->
-          "let __purust_mlookup_opt = " <> lm.varName <> ".get(&" <> pairKeyExpr <> ").cloned();\n"
+          case localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearMapScalarRec of
+            Just sRec -> "let __purust_mlookup_opt = " <> lm.varName <> ".get(&" <> pairKeyExpr <> ").map(|__e| purust_core::" <> sRec.structName <> "::into_value(*__e));\n"
+            Nothing -> "let __purust_mlookup_opt = " <> lm.varName <> ".get(&" <> pairKeyExpr <> ").cloned();\n"
         _, _ -> case info.keyKind, localVarName info.mp >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.flatMapVars) of
           Just OrdInt, Just (Tuple fmNm FlatIntHashMap) -> "let __purust_mlookup_opt = " <> fmNm <> ".get(&__mk_k).cloned();\n"
           Just OrdString, Just (Tuple fmNm FlatStrHashMap) -> "let __purust_mlookup_opt = " <> fmNm <> ".get(" <> kc.keyRef <> ").cloned();\n"
@@ -259,10 +283,11 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
             in case info.keyKind of
               Just OrdInt -> mBind <> "let __purust_mlookup_opt = " <> mapPrefix <> "__purust_map_lookup_int_ref(__mk_k, " <> mRef <> ").cloned();\n"
               Just (OrdTuple OrdInt OrdInt) -> mBind <> "let __purust_mlookup_opt = " <> mapPrefix <> "__purust_map_lookup_pair_ref(" <> pairKeyExpr <> ", " <> mRef <> ").map(|__v| __v.into_owned());\n"
-              Just OrdString -> mBind <> "let __purust_mlookup_opt = " <> mapPrefix <> "__purust_map_lookup_str_ref(" <> kc.keyRef <> ", " <> mRef <> ").cloned();\n"
+              Just OrdString -> mBind <> "let __purust_mlookup_opt = " <> mapPrefix <> "__purust_map_lookup_str_cow(" <> kc.keyRef <> ", " <> mRef <> ").map(|__v| __v.into_owned());\n"
               _ -> mBind <> "let __purust_mlookup_opt = " <> mapPrefix <> "__purust_map_lookup_cow_by(" <> kc.cmpExpr <> ", " <> kc.keyRef <> ", " <> mRef <> ").map(|__v| __v.into_owned());\n"
-    lookupValIsInt = case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
+    lookupValIsInt = maybe false _.valIsInt scopedLookupHit || case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
       Just OrdTupleIntStr, Just lm | lm.kind == LinearTupleIntStrMapBorrowedInt -> true
+      Just OrdString, Just lm | lm.kind == LinearStringIntMap -> true
       _, _ -> case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.flatMapVars of
         Just OrdString, Just FlatStrIntBorrowedHashMap -> true
         Just OrdTupleIntStr, Just FlatTupleBorrowedIntHashMap -> true
@@ -312,7 +337,7 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
       , \_ -> extractMapValPayloadTy (inferTypeExpr currentMod aritiesMap globalClassFields bound info.mp) >>= nonAny
       , \_ -> extractRecordPropTy info.mp >>= extractMapValPayloadTy >>= nonAny
       ]
-    lookupClosedRecTy = lookupPayloadTy >>= \t -> if isJust (closedRecordStruct renames reuseContext.knownRecordShapes t) then Just t else Nothing
+    lookupClosedRecTy = lookupPayloadTy >>= \t -> if isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes t) then Just t else Nothing
     justBound = Map.insert info.fieldVar (if lookupValIsInt then Int else fromMaybe Any lookupClosedRecTy) bound
     justReuse = case lookupPayloadTy of
       Just pTy | not lookupValIsInt && isNothing lookupClosedRecTy ->
@@ -398,13 +423,34 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
         let flagVar = "__fl_b_" <> info.fieldVar
             sndVar = "__fl_s_" <> info.fieldVar
             flagReuse = justReuse { borrowedFlagTupleVars = Map.insert info.fieldVar { flagVar, sndVar } justReuse.borrowedFlagTupleVars }
-            guardAlive = Set.insert info.fieldVar (Set.union alive (Set.union (freeVariables thenArm) (freeVariables elseArm)))
-            guardRaw = emitExpr renames valueEnums currentMod allZeroArity (flagReuse { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing }) (argLoopContext newMbLoop) aritiesMap globalClassFields justBound guardAlive false guardCond
-            guardCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields justBound guardCond) guardRaw
-        in "{\n    " <> kc.bind <>
-           "    if let std::option::Option::Some((" <> flagVar <> ", " <> sndVar <> ")) = " <> lv.varName <> ".get(&__mk_k) {\n" <>
-           "        if " <> guardCode <> " {\n            " <> genArmWith flagReuse justBound thenArm <> "\n        } else {\n            " <> genArm bound elseArm <> "\n        }\n" <>
-           "    } else {\n        " <> nothingCode <> "\n    }\n}"
+            isFstOfField e = case stripCodegenWrappers e of
+              NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ _ (Ident cn) _ 0))
+                | localVarName base == Just info.fieldVar
+                , (mbM == Just (ModuleName "Data.Tuple") || (isNothing mbM && currentMod == "Data_Tuple"))
+                , sanitizeIdent cn == "Tuple" -> true
+              _ -> false
+            mbExpectedFlag = case stripCodegenWrappers guardCond of
+              NeutralExpr (PrimOp (Op1 OpBooleanNot inner)) | isFstOfField inner -> Just false
+              other | isFstOfField other -> Just true
+              _ -> Nothing
+        in case mbExpectedFlag of
+          Just expected ->
+            let expLit = if expected then "true" else "false"
+            in "{\n    " <> kc.bind <>
+               "    match " <> lv.varName <> ".get_snd_if_flag(&__mk_k, " <> expLit <> ") {\n" <>
+               "        std::option::Option::Some(std::result::Result::Ok(" <> sndVar <> ")) => {\n" <>
+               "            let " <> flagVar <> ": bool = " <> expLit <> ";\n" <>
+               "            " <> genArmWith flagReuse justBound thenArm <> "\n        }\n" <>
+               "        std::option::Option::Some(std::result::Result::Err(())) => {\n            " <> genArm bound elseArm <> "\n        }\n" <>
+               "        std::option::Option::None => {\n            " <> nothingCode <> "\n        }\n    }\n}"
+          Nothing ->
+            let guardAlive = Set.insert info.fieldVar (Set.union alive (Set.union (freeVariables thenArm) (freeVariables elseArm)))
+                guardRaw = emitExpr renames valueEnums currentMod allZeroArity (flagReuse { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing }) (argLoopContext newMbLoop) aritiesMap globalClassFields justBound guardAlive false guardCond
+                guardCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields justBound guardCond) guardRaw
+            in "{\n    " <> kc.bind <>
+               "    if let std::option::Option::Some((" <> flagVar <> ", " <> sndVar <> ")) = " <> lv.varName <> ".get(&__mk_k) {\n" <>
+               "        if " <> guardCode <> " {\n            " <> genArmWith flagReuse justBound thenArm <> "\n        } else {\n            " <> genArm bound elseArm <> "\n        }\n" <>
+               "    } else {\n        " <> nothingCode <> "\n    }\n}"
       else
         let guardAlive = Set.insert info.fieldVar (Set.union alive (Set.union (freeVariables thenArm) (freeVariables elseArm)))
             guardRaw = emitExpr renames valueEnums currentMod allZeroArity (justReuse { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing }) (argLoopContext newMbLoop) aritiesMap globalClassFields justBound guardAlive false guardCond
@@ -454,16 +500,21 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
                 _ -> Array.all go (exprChildren e)
             roBorrowLookup =
               if isJust info.continuation || lookupValIsInt || not (onlyBorrowedRefPropUses info.fieldVar info.justArm) then Nothing
+              else if isJust scopedLookupHit then
+                case scopedLookupHit of
+                  Just ase | not (Set.member ase.envParam (freeVariables info.justArm)) ->
+                    Just (Tuple true (ase.seVar <> ".get_str_cow(" <> kc.keyRef <> ")"))
+                  _ -> Nothing
               else case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
-                Just OrdInt, Just lm | lm.kind == LinearRoDenseIntMap -> Just (lm.varName <> ".get(&__mk_k)")
-                Just OrdString, Just lm | lm.kind == LinearRoStrHashMap -> Just (lm.varName <> ".get(" <> kc.keyRef <> ")")
+                Just OrdInt, Just lm | lm.kind == LinearRoDenseIntMap -> Just (Tuple false (lm.varName <> ".get(&__mk_k)"))
+                Just OrdString, Just lm | lm.kind == LinearRoStrHashMap -> Just (Tuple true (lm.varName <> ".get_cow(" <> kc.keyRef <> ")"))
                 _, _ -> case info.keyKind, localVarName info.mp >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.flatMapVars) of
-                  Just OrdInt, Just (Tuple fmNm FlatIntHashMap) -> Just (fmNm <> ".get(&__mk_k)")
-                  Just OrdString, Just (Tuple fmNm FlatStrHashMap) -> Just (fmNm <> ".get(" <> kc.keyRef <> ")")
-                  Just OrdString, Just (Tuple fmNm FlatStrBorrowedHashMap) -> Just (fmNm <> ".get(" <> kc.keyRef <> ")")
+                  Just OrdInt, Just (Tuple fmNm FlatIntHashMap) -> Just (Tuple false (fmNm <> ".get(&__mk_k)"))
+                  Just OrdString, Just (Tuple fmNm FlatStrHashMap) -> Just (Tuple false (fmNm <> ".get(" <> kc.keyRef <> ")"))
+                  Just OrdString, Just (Tuple fmNm FlatStrBorrowedHashMap) -> Just (Tuple false (fmNm <> ".get(" <> kc.keyRef <> ")"))
                   _, _ -> Nothing
             rcMapBorrowLookup =
-              if isJust roBorrowLookup || isJust info.continuation || lookupValIsInt || isJust linearLookupVar then Nothing
+              if isJust roBorrowLookup || isJust scopedLookupHit || isJust info.continuation || lookupValIsInt || isJust linearLookupVar then Nothing
               else case localVarName info.mp of
                 Just mpNm
                   | isNothing (Map.lookup mpNm reuseContext.linearLoopMaps)
@@ -474,14 +525,15 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
                       let Tuple mBind mRef = emitBorrowedMap aliveAfterLookup info.mp
                       in if mBind /= "" then Nothing
                          else case info.keyKind of
-                           Just OrdString -> Just (mapPrefix <> "__purust_map_lookup_str_ref(" <> kc.keyRef <> ", " <> mRef <> ")")
-                           Just OrdInt -> Just (mapPrefix <> "__purust_map_lookup_int_ref(__mk_k, " <> mRef <> ")")
+                           Just OrdString -> Just (Tuple true (mapPrefix <> "__purust_map_lookup_str_cow(" <> kc.keyRef <> ", " <> mRef <> ")"))
+                           Just OrdInt -> Just (Tuple false (mapPrefix <> "__purust_map_lookup_int_ref(__mk_k, " <> mRef <> ")"))
                            _ -> Nothing
                 _ -> Nothing
-        in map (\getExpr ->
+        in map (\(Tuple isCow getExpr) ->
           let bReuse = justReuse { borrowedRefValVars = Set.insert info.fieldVar justReuse.borrowedRefValVars }
+              bindHead = if isCow then "if let std::option::Option::Some(__purust_b_cow) = " <> getExpr <> " {\n        let " <> info.fieldVar <> ": &crate::UnknownType = __purust_b_cow.as_ref();\n        " else "if let std::option::Option::Some(" <> info.fieldVar <> ") = " <> getExpr <> " {\n        "
           in "{\n    " <> kc.bind <>
-             "    if let std::option::Option::Some(" <> info.fieldVar <> ") = " <> getExpr <> " {\n        " <> genArmWith bReuse justBound info.justArm <> "\n    } else {\n        " <> nothingCode <> "\n    }\n}"
+             "    " <> bindHead <> genArmWith bReuse justBound info.justArm <> "\n    } else {\n        " <> nothingCode <> "\n    }\n}"
         ) (firstLazy [ \_ -> roBorrowLookup, \_ -> rcMapBorrowLookup ])
     emitStandardLookup _ =
       let justCode = genArmWith justReuse justBound info.justArm

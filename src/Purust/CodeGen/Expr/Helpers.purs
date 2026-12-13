@@ -9,7 +9,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(.
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.Analysis.RecordBorrows (recordProjection)
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, fieldKindUnwrapFromValue, lookupRecordFieldKind)
 import Purust.DataLayout (isValueEnum)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
@@ -62,18 +62,38 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
         , Just cTy <- Map.lookup ctorFqn aritiesMap
         , Just fTy <- Array.index (extractAllArgTypes cTy) fieldIdx
         , codegenExprTypeWithValueEnums valueEnums currentMod false fTy == "crate::UnknownType"
-        , Just rec <- closedRecordStruct renames reuseContext.knownRecordShapes fTy
+        , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes fTy
         , Set.member field rec.fieldSet ->
             let enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
                 matchArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "ref __rf" else "_") (Array.range 0 fieldIdx)) <> (if fieldIdx >= 0 then ", .." else "")
                 directVal = case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName field of
                   Just fk ->
-                    if fieldKindExprType fk == unwrapType expected then "__rr." <> recordFieldIdent renames field
+                    if fieldKindMatchesType fk expected then fieldKindReadExpr currentMod fk ("__rr." <> recordFieldIdent renames field)
                     else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames field) <> "." <> method <> "()"
                   Nothing -> "__rr." <> recordFieldIdent renames field <> ".as_ref().unwrap()." <> method <> "()"
                 innerMatch = "match __rf { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames field <> "_slow())." <> method <> "() }"
             in Just (emitBorrowedAdt ctorBase modName tyNameStr enumName alive (\refExpr ->
                  "/* purust record: ctor direct scalar */{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> innerMatch <> ", _ => unreachable!() } }"))
+      NeutralExpr (Accessor recBase (GetProp k))
+        | ADT _ _ _ <- unwrapType expected
+        , Just name <- localName recBase
+        , not (Map.member name reuseContext.unboxedVars)
+        , not (Map.member name reuseContext.unboxedRecStateVars)
+        , not (Array.elem k [ "", "unwrap", "clone", "as_ref", "vals", "call" ]) ->
+            case Map.lookup name reuseContext.directRecPtrVars of
+              Just dr | Set.member k dr.fieldSet -> case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k of
+                Just fk | fieldKindMatchesType fk expected ->
+                  Just ("/* purust record: direct slot enum */(" <> fieldKindReadExpr currentMod fk (dr.ptrVar <> "." <> recordFieldIdent renames k) <> ")")
+                _ -> Nothing
+              _ ->
+                let rootTy = inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+                in case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes rootTy of
+                  Just rec | Set.member k rec.fieldSet -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                    Just fk | fieldKindMatchesType fk expected ->
+                      let refE = if Set.member name reuseContext.borrowedRefValVars then name else "&(" <> name <> ")"
+                      in Just ("/* purust record: direct enum */(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> fieldKindReadExpr currentMod fk ("__rr." <> recordFieldIdent renames k) <> ", __rb => " <> fieldKindUnwrapFromValue currentMod fk ("__rb.__purust_borrow_" <> fieldBase renames k <> "_slow()") <> " })")
+                    _ -> Nothing
+                  _ -> Nothing
       NeutralExpr (Accessor _ (GetProp _)) -> do
         method <- case expected of
           Int -> Just "unwrap_int"
@@ -105,18 +125,18 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 , Set.member k dr.fieldSet ->
                     let directVal = case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k of
                           Just fk ->
-                            if fieldKindExprType fk == unwrapType expected then dr.ptrVar <> "." <> recordFieldIdent renames k
+                            if fieldKindMatchesType fk expected then fieldKindReadExpr currentMod fk (dr.ptrVar <> "." <> recordFieldIdent renames k)
                             else fieldKindBoxExpr fk (dr.ptrVar <> "." <> recordFieldIdent renames k) <> "." <> method <> "()"
                           Nothing -> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> method <> "()"
                     in pure ("/* purust record: direct slot scalar */(" <> directVal <> ")")
               [ k ]
                 | rootTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound projection.root
-                , Just rec <- closedRecordStruct renames reuseContext.knownRecordShapes rootTy
+                , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes rootTy
                 , Set.member k rec.fieldSet ->
                     let refE = if Set.member name reuseContext.borrowedRefValVars then name else "&(" <> name <> ")"
                         directVal = case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
                           Just fk ->
-                            if fieldKindExprType fk == unwrapType expected then "__rr." <> recordFieldIdent renames k
+                            if fieldKindMatchesType fk expected then fieldKindReadExpr currentMod fk ("__rr." <> recordFieldIdent renames k)
                             else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames k) <> "." <> method <> "()"
                           Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> method <> "()"
                     in pure ("/* purust record: direct scalar */(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames k <> "_slow())." <> method <> "() })")
@@ -268,9 +288,10 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
              NeutralExpr (Accessor recBase (GetProp propK))
                | Just recNm <- localVarName recBase
                , not (Map.member recNm reuseContext.unboxedVars)
+               , not (Map.member recNm reuseContext.unboxedRecStateVars)
                , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
                , operandType recBase == "crate::UnknownType"
-               , Just rec <- closedRecordStruct renames reuseContext.knownRecordShapes recBaseTy
+               , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
                , Set.member propK rec.fieldSet
                , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName propK) ->
                    let recRef = if Set.member recNm reuseContext.borrowedRefValVars then recNm else "&" <> recNm
@@ -309,9 +330,10 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
              NeutralExpr (Accessor recBase (GetProp propK))
                | Just recNm <- localVarName recBase
                , not (Map.member recNm reuseContext.unboxedVars)
+               , not (Map.member recNm reuseContext.unboxedRecStateVars)
                , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
                , operandType recBase == "crate::UnknownType"
-               , Just rec <- closedRecordStruct renames reuseContext.knownRecordShapes recBaseTy
+               , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
                , Set.member propK rec.fieldSet
                , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName propK) ->
                    let recRef = if Set.member recNm reuseContext.borrowedRefValVars then recNm else "&" <> recNm

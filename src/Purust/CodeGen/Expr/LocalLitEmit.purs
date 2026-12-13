@@ -20,7 +20,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level)
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, matchesTargetRecordStruct, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, copyScalarType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, boxedTyForUnboxed, inferTypeExpr, shadowReuseVars, unboxRet, viewSliceOf)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, rewriteDeadRecordBaseAccesses)
@@ -52,7 +52,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               _ -> Just boundTy
           cloneExpr =
             if not isUnknownVal then sv <> ".clone()"
-            else case payloadTy >>= closedRecordStruct renames reuseContext.knownRecordShapes of
+            else case payloadTy >>= closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes of
               Just rec | rec.structName /= "Record_a" ->
                 "match &" <> sv <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => purust_core::Value::" <> rec.structName <> "(__rr.clone()), __rb => __rb.clone() }"
               _ -> case map unwrapType payloadTy of
@@ -72,6 +72,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , hoistedCtorFields = Map.empty
       , intArraySliceVars = Map.empty
       , int32SliceVars = Set.empty
+      , boxedArraySliceVars = Map.empty
       , sliceOnlyIntVars = Set.empty
       , adtArraySliceVars = Map.empty
       , countedLoopBounds = Nothing
@@ -83,6 +84,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , directRecPtrVars = Map.empty
       , activeArena = Nothing
       , localArenaRecLoops = Map.empty
+      , activeScopedEnv = Nothing
       }
     bodyCode = emitExpr renames valueEnums currentMod allZeroArity bodyReuse Nothing aritiesMap globalClassFields bound bodyAlive true expr
   in
@@ -162,7 +164,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
               let directSetters = String.joinWith " " (map (\f ->
                     emitRecordFieldMut (lookupRecordFieldKind reuseContext.typedRecordLayouts sn f.prop) "__nr" (recordFieldIdent renames f.prop) (scalarTyOf f.ty) (vExprFor f)
                   ) sr.fields)
-              in "{ if " <> sr.dirtyVar <> " { match " <> name <> " { purust_core::Value::" <> sn <> "(ref __rr) => { let mut __nr = (**__rr).clone(); " <> directSetters <> " purust_core::Value::" <> sn <> "(perceus_ptr::PerceusPtr::new(__nr)) }, __rb => { let mut __tsr_out = __rb.clone(); " <> slowSetters "__tsr_out" <> " __tsr_out } } } else { match " <> name <> " { purust_core::Value::" <> sn <> "(ref __rr) => purust_core::Value::" <> sn <> "(__rr.clone()), __rb => __rb.clone() } } }"
+              in "{ if " <> sr.dirtyVar <> " { match " <> name <> " { purust_core::Value::" <> sn <> "(ref __rr) => { let mut __nr = (**__rr).clone(); " <> directSetters <> " purust_core::" <> sn <> "::into_value(__nr) }, __rb => { let mut __tsr_out = __rb.clone(); " <> slowSetters "__tsr_out" <> " __tsr_out } } } else { match " <> name <> " { purust_core::Value::" <> sn <> "(ref __rr) => purust_core::Value::" <> sn <> "(__rr.clone()), __rb => __rb.clone() } } }"
             Nothing -> "{ let mut __tsr_out = (*" <> name <> ").clone(); if " <> sr.dirtyVar <> " { " <> slowSetters "__tsr_out" <> " } __tsr_out }"
         else
           let updBlock = case sr.structName of
@@ -170,7 +172,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
                   let fastSetters = String.joinWith " " (map (\f ->
                         emitRecordFieldMut (lookupRecordFieldKind reuseContext.typedRecordLayouts sn f.prop) "__rm" (recordFieldIdent renames f.prop) (scalarTyOf f.ty) (vExprFor f)
                       ) sr.fields)
-                  in "if let purust_core::Value::" <> sn <> "(ref mut __rr) = __tsr_out { let __rm = perceus_ptr::PerceusPtr::make_mut(__rr); " <> fastSetters <> " } else { " <> slowSetters "__tsr_out" <> " }"
+                  in "if let purust_core::Value::" <> sn <> "(ref mut __rr) = __tsr_out { let __rm = purust_core::RecordSlot::rec_make_mut(__rr); " <> fastSetters <> " } else { " <> slowSetters "__tsr_out" <> " }"
                 Nothing -> slowSetters "__tsr_out"
           in "{ let mut __tsr_out = " <> baseExpr <> "; if " <> sr.dirtyVar <> " { " <> updBlock <> " } __tsr_out }"
       Nothing ->
@@ -186,6 +188,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
               "{ " <> ip.vecVar <> ".truncate(" <> ip.writeVar <> "); *std::rc::Rc::get_mut(&mut " <> ip.rcVar <> ").unwrap() = " <> ip.vecVar <> "; purust_core::Value::Array(" <> ip.rcVar <> ") }"
             _ -> "crate::mk_array(" <> vecVar <> ")"
           Nothing, Nothing, Just lm | lm.kind == LinearStringMap -> lm.varName <> ".into_map()"
+          Nothing, Nothing, Just lm | lm.kind == LinearStringIntMap -> lm.varName <> ".into_map_int()"
           _, _, _ -> case reuseContext.activeArena of
             Just ar | Set.member name ar.localArenaVars -> name
             Just ar | Set.member name ar.rcInParams -> name <> ".__purust_to_arena(" <> ar.arenaVar <> ")"
@@ -228,7 +231,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
         if tk == UnboxedStrArray && Map.member name reuseContext.snocStrParams then
           case reuseContext.fusedInlineStr of
             Just fis | fis.accParam == name ->
-              "purust_core::InlineStrArray::Inline { buf: __fia_buf, byte_len: __fia_blen as u8, ends: __fia_ends, count: __fia_cnt as u8, ascii: true }"
+              "{ __fia_out.finish_inline(__fia_blen as u8, __fia_ends, __fia_cnt as u8); __fia_out }"
             _ -> localBase
         else case Map.lookup name reuseContext.scalarizedRecExitVars, tk of
           Just sr, UnboxedScalarDelta _ ->
@@ -324,10 +327,27 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
               ) fieldExprs
           in "(" <> String.joinWith ", " vals <> (if Array.length vals == 1 then ",)" else ")")
         Nothing -> "unreachable!()"
+    Just (UnboxedClosedRecord targetSn) | matchesTargetRecordStruct (recordStructName renames) reuseContext.typedRecordLayouts targetSn (map (\(Prop k _) -> k) props) && targetSn /= "Record_a" ->
+      let fields = String.joinWith ", " (Array.mapWithIndex (\i (Prop k v) ->
+            let subsequent = Array.drop (i + 1) props
+                aliveForV = Set.union alive (Array.foldl Set.union Set.empty (map (\(Prop _ sv) -> freeVariables sv) subsequent))
+                vCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForV false v
+                vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
+                targetTy = case lookupRecordFieldKind reuseContext.typedRecordLayouts targetSn k of
+                  Just fk -> fieldKindExprType fk
+                  Nothing -> Any
+                vFinal = boxUnbox renames valueEnums globalClassFields currentMod targetTy vTy vCode
+            in case lookupRecordFieldKind reuseContext.typedRecordLayouts targetSn k of
+              Just fk -> recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk vFinal
+              Nothing -> recordFieldIdent renames k <> ": Some(" <> vFinal <> ")"
+          ) props)
+      in targetSn <> " { " <> fields <> (if Array.length props > 0 then ", " else "") <> "..Default::default() }"
     _ ->
       let
         arrProps = props
-        structName = recordStructName renames (map (\(Prop k _) -> k) arrProps)
+        baseStructName = recordStructName renames (map (\(Prop k _) -> k) arrProps)
+        propTys = map (\(Prop k v) -> Tuple k (unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound v))) arrProps
+        structName = resolveSpecializedRecordStruct reuseContext.typedRecordLayouts baseStructName propTys
         propVars = Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) Set.empty arrProps
         allBoundInProps = Array.foldl (\acc (Prop _ v) -> Set.union acc (boundNames v)) Set.empty arrProps
         collectPropBases e@(NeutralExpr syn') = case syn' of
@@ -370,7 +390,7 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
           let detachedKeys = Array.foldl (\acc r -> Set.union acc r.detached) Set.empty rwProps
               detachedList = Array.fromFoldable detachedKeys
               detachedVarNames = map (\k -> "__purust_upd_" <> fieldBase renames k) detachedList
-              mbSrcClosed = closedRecordStruct renames reuseContext.knownRecordShapes srcTy
+              mbSrcClosed = closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes srcTy
               sameStruct = case mbSrcClosed of
                 Just rec -> rec.structName == structName
                   && Array.length arrProps == Set.size rec.fieldSet
@@ -397,7 +417,7 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
             "(" <> show k <> ", " <> boxUnbox renames valueEnums globalClassFields currentMod Any vTy vCode <> ")"
           else case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of
             Just fk ->
-              recordFieldIdent renames k <> ": " <> boxUnbox renames valueEnums globalClassFields currentMod (fieldKindExprType fk) vTy vCode
+              recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk (boxUnbox renames valueEnums globalClassFields currentMod (fieldKindExprType fk) vTy vCode)
             Nothing ->
               recordFieldIdent renames k <> ": Some(" <> boxUnbox renames valueEnums globalClassFields currentMod Any vTy vCode <> ")"
       in case deadRecPlan of
@@ -424,7 +444,7 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                         slowRet = case dp.detachedList of
                           [ _ ] -> "__d0"
                           ks -> "(" <> String.joinWith ", " (Array.mapWithIndex (\i _ -> "__d" <> show i) ks) <> ")"
-                    in "    " <> lhs <> " = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base { let __rm = perceus_ptr::PerceusPtr::make_mut(__rr); " <> fastBody <> " } else { " <> String.joinWith " " slowBinds <> " " <> slowRet <> " };\n"
+                    in "    " <> lhs <> " = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base { let __rm = purust_core::RecordSlot::rec_make_mut(__rr); " <> fastBody <> " } else { " <> String.joinWith " " slowBinds <> " " <> slowRet <> " };\n"
                   _ ->
                     let stmts = Array.concatMap (\k ->
                           let fk = fieldBase renames k
@@ -443,9 +463,9 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 in "    let _lit_v_" <> show i <> " = " <> vFinal <> ";\n") rwArr
               valStmts = emitValStmtsWith stagedReuse
               fieldInits = String.joinWith ", " (Array.mapWithIndex (\i (Prop k _) -> case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of
-                Just _ -> recordFieldIdent renames k <> ": _lit_v_" <> show i
+                Just fk -> recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk ("_lit_v_" <> show i)
                 Nothing -> recordFieldIdent renames k <> ": Some(_lit_v_" <> show i <> ")") rwArr)
-              buildNew = "purust_core::Value::" <> structName <> "(perceus_ptr::PerceusPtr::new(" <> structName <> " { " <> fieldInits <> ", ..Default::default() }))"
+              buildNew = "purust_core::" <> structName <> "::into_value(" <> structName <> " { " <> fieldInits <> ", ..Default::default() })"
               canHoistSameStructMatch = dp.sameStruct && Array.null dp.detachedList && case dp.mbSrcClosed of
                 Just rec | rec.structName == structName && structName /= "Record_a" ->
                   Array.all (\(Prop _ v) -> onlyBorrowedRefPropUses "_base" v && allDirectRecPropsValid "_base" rec.fieldSet v) rwArr
@@ -453,13 +473,13 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
               finishCode = if dp.sameStruct then
                 let detachedSet = Set.fromFoldable dp.detachedList
                     fastAssigns = Array.mapWithIndex (\i (Prop k _) -> case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of
-                      Just _ -> "__rm." <> recordFieldIdent renames k <> " = _lit_v_" <> show i <> ";"
+                      Just fk -> "__rm." <> recordFieldIdent renames k <> " = " <> fieldKindStoreExpr fk ("_lit_v_" <> show i) <> ";"
                       Nothing ->
                         if Set.member k detachedSet then
                           "std::mem::forget(std::mem::replace(&mut __rm." <> recordFieldIdent renames k <> ", std::option::Option::Some(_lit_v_" <> show i <> ")));"
                         else
                           "__rm." <> recordFieldIdent renames k <> " = std::option::Option::Some(_lit_v_" <> show i <> ");") rwArr
-                in "    if let purust_core::Value::" <> structName <> "(ref mut __rr) = _base {\n        let __rm = perceus_ptr::PerceusPtr::make_mut(__rr);\n        " <> String.joinWith "\n        " fastAssigns <> "\n        _base\n    } else {\n        " <> buildNew <> "\n    }\n"
+                in "    if let purust_core::Value::" <> structName <> "(ref mut __rr) = _base {\n        let __rm = purust_core::RecordSlot::rec_make_mut(__rr);\n        " <> String.joinWith "\n        " fastAssigns <> "\n        _base\n    } else {\n        " <> buildNew <> "\n    }\n"
               else
                 "    drop(_base);\n    " <> buildNew <> "\n"
           in if canHoistSameStructMatch then
@@ -469,12 +489,12 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 fastValCtx = stagedReuse { directRecPtrVars = Map.insert "_base" { structName, fieldSet: recFieldSet, ptrVar: "__rr", isMut: false, stSlot: Nothing } stagedReuse.directRecPtrVars }
                 fastValStmts = emitValStmtsWith fastValCtx
                 fastAssigns = Array.mapWithIndex (\i (Prop k _) -> case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of
-                  Just _ -> "__rm." <> recordFieldIdent renames k <> " = _lit_v_" <> show i <> ";"
+                  Just fk -> "__rm." <> recordFieldIdent renames k <> " = " <> fieldKindStoreExpr fk ("_lit_v_" <> show i) <> ";"
                   Nothing -> "__rm." <> recordFieldIdent renames k <> " = std::option::Option::Some(_lit_v_" <> show i <> ");") rwArr
             in "{\n" <> baseCode <>
                "    if let purust_core::Value::" <> structName <> "(ref mut __rr) = _base {\n" <>
                String.joinWith "" fastValStmts <>
-               "        let __rm = perceus_ptr::PerceusPtr::make_mut(__rr);\n        " <> String.joinWith "\n        " fastAssigns <> "\n        _base\n    } else {\n" <>
+               "        let __rm = purust_core::RecordSlot::rec_make_mut(__rr);\n        " <> String.joinWith "\n        " fastAssigns <> "\n        _base\n    } else {\n" <>
                String.joinWith "" valStmts <>
                "        " <> buildNew <> "\n    }\n}"
           else
@@ -486,4 +506,4 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
             String.joinWith ", " (Array.mapWithIndex (propCodeWith boxCtx bound arrProps true) arrProps) <>
             "])))"
           else
-            "purust_core::Value::" <> structName <> "(perceus_ptr::PerceusPtr::new(" <> structName <> " { " <> fields <> (if Array.length props > 0 then ", " else "") <> "..Default::default() }))"
+            "purust_core::" <> structName <> "::into_value(" <> structName <> " { " <> fields <> (if Array.length props > 0 then ", " else "") <> "..Default::default() })"

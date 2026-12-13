@@ -9,7 +9,7 @@ import Prelude
 import Control.Alternative (guard)
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendEffect(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (fieldKindExprType, lookupRecordFieldKind)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import Data.String as String
@@ -23,7 +23,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec, UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (boxSTWorkerRet, boxScalarForRecordSetter, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxSTWorkerRet, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (eqPureKeyExpr, extractStateValueBody, inferTypeExpr, isNativeInt32ExprWith, matchIntRefRead)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, countedUsizeExpr, resolveCountedOffset, stripEffectLambda)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
@@ -60,7 +60,9 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
                     let laterVars = Array.foldl (\acc (Prop _ sv) -> Set.union acc (freeVariables sv)) alive (Array.drop (i + 1) props)
                         vRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound laterVars false v
                         vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
-                        sTy = if isUnboxedRecordScalarTy vTy then unwrapType vTy else Any
+                        sTy = case lookupRecordFieldKind boxCtx.typedRecordLayouts dr.structName k of
+                          Just fk -> fieldKindExprType fk
+                          Nothing -> if isUnboxedRecordScalarTy vTy then unwrapType vTy else Any
                     in { idx: i, key: k, sTy, decl: "let __st_u_" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod sTy vTy vRaw <> ";" }
                   ) props
                   directAssigns = map (\m ->
@@ -108,25 +110,28 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
             , not (Set.member baseNm boxCtx.borrowedRcAdtVars)
             , codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound baseE) == "crate::UnknownType" ->
                 let propsArr = props
+                    baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound baseE
+                    mbClosedRec = closedRecordStruct boxCtx.typedRecordLayouts renames boxCtx.knownRecordShapes baseTy
                     stagedMeta = Array.mapWithIndex (\i (Prop k v) ->
                       let laterVars = Array.foldl (\acc (Prop _ sv) -> Set.union acc (freeVariables sv)) (Set.insert baseNm alive) (Array.drop (i + 1) propsArr)
                           vRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound laterVars false v
                           vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
-                          sTy = if isUnboxedRecordScalarTy vTy then unwrapType vTy else Any
+                          sTy = case mbClosedRec >>= \rec -> lookupRecordFieldKind boxCtx.typedRecordLayouts rec.structName k of
+                            Just fk -> fieldKindExprType fk
+                            Nothing -> if isUnboxedRecordScalarTy vTy then unwrapType vTy else Any
                       in { idx: i, key: k, sTy, decl: "let __st_u_" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod sTy vTy vRaw <> ";" }
                     ) propsArr
                     stagedVals = map _.decl stagedMeta
                     fallbackSetters = map (\m ->
-                      "_base.set_" <> fieldBase renames m.key <> "(" <> boxScalarForRecordSetter m.sTy ("__st_u_" <> show m.idx) <> ");"
+                      "_base.set_" <> fieldBase renames m.key <> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any m.sTy ("__st_u_" <> show m.idx) <> ");"
                     ) stagedMeta
-                    baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound baseE
-                    slotBody = case closedRecordStruct renames boxCtx.knownRecordShapes baseTy of
+                    slotBody = case mbClosedRec of
                       Just rec | Array.all (\m -> Set.member m.key rec.fieldSet) stagedMeta ->
                         let directAssigns = map (\m ->
                               emitRecordFieldMut (lookupRecordFieldKind boxCtx.typedRecordLayouts rec.structName m.key) "__rm" (recordFieldIdent renames m.key) m.sTy ("__st_u_" <> show m.idx)
                             ) stagedMeta
                             directStr = String.joinWith " " directAssigns
-                        in "match (&mut *__slot, " <> baseNm <> ") { (purust_core::Value::" <> rec.structName <> "(ref mut __sr), purust_core::Value::" <> rec.structName <> "(__br)) if std::ptr::eq(&**__sr, &*__br) => { drop(__br); let __rm = perceus_ptr::PerceusPtr::make_mut(__sr); " <> directStr <> " } (__s, mut _base) => { *__s = purust_core::Value::Unit; if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base { let __rm = perceus_ptr::PerceusPtr::make_mut(__rr); " <> directStr <> " } else { " <> String.joinWith " " fallbackSetters <> " } std::mem::forget(std::mem::replace(__s, _base)); } }"
+                        in "match (&mut *__slot, " <> baseNm <> ") { (purust_core::Value::" <> rec.structName <> "(ref mut __sr), purust_core::Value::" <> rec.structName <> "(__br)) if std::ptr::eq(&**__sr, &*__br) => { drop(__br); let __rm = purust_core::RecordSlot::rec_make_mut(__sr); " <> directStr <> " } (__s, mut _base) => { *__s = purust_core::Value::Unit; if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base { let __rm = purust_core::RecordSlot::rec_make_mut(__rr); " <> directStr <> " } else { " <> String.joinWith " " fallbackSetters <> " } std::mem::forget(std::mem::replace(__s, _base)); } }"
                       _ ->
                         "*__slot = purust_core::Value::Unit; let mut _base = " <> baseNm <> "; " <> String.joinWith " " fallbackSetters <> " std::mem::forget(std::mem::replace(__slot, _base));"
                 in "{ let __st_i: i64 = " <> idxInt <> "; " <> String.joinWith " " stagedVals <> " if let std::result::Result::Ok(__u) = usize::try_from(__st_i) { if let std::option::Option::Some(__slot) = " <> stInfo.vecVar <> ".get_mut(__u) { " <> slotBody <> " " <> retTrue <> " }" <> elseArm <> " }" <> elseArm <> " }"
@@ -216,7 +221,25 @@ tryEmitSTWorkerCall emitExpr renames valueEnums currentMod allZeroArity reuseCon
                                           "{ match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf.as_ref(), _ => unreachable!() } }"
                                         else "(" <> emitOwnedArg <> ").as_ref()"
                                _ -> "(" <> emitOwnedArg <> ").as_ref()"
-                         _ -> emitOwnedArg
+                         _ ->
+                           if Set.member i stSpec.borrowedRefParams then
+                             case localVarName arg of
+                               Just nm | Set.member nm boxCtx.borrowedRefValVars -> nm
+                               Just nm
+                                 | not (Map.member nm boxCtx.unboxedVars)
+                                 , not (Map.member nm boxCtx.stackListParams)
+                                 , not (Map.member nm boxCtx.unboxedRecStateVars)
+                                 , not (Map.member nm boxCtx.scalarizedRecExitVars)
+                                 , not (Map.member nm boxCtx.directRecPtrVars)
+                                 , not (Map.member nm boxCtx.snocVecParams)
+                                 , not (Map.member nm boxCtx.snocStrParams)
+                                 , not (Map.member nm boxCtx.twoListQueues)
+                                 , not (Map.member nm boxCtx.worklistStrIntParams)
+                                 , not (Map.member nm boxCtx.intSTArrVars)
+                                 , codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound)) == "crate::UnknownType" ->
+                                   "&" <> nm
+                               _ -> "&(" <> emitOwnedArg <> ")"
+                           else emitOwnedArg
                  ) argsArr
                  rawCall = stSpec.workerName <> "(" <> String.joinWith ", " (capCodes <> argCodes) <> ")"
                  wantsUnboxed = case stSpec.retKind, reuseContext.targetUnboxedEffScalar, reuseContext.targetUnboxedRet of

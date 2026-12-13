@@ -3,6 +3,7 @@ module Purust.CodeGen.Array.ExnEffectAnalysis
   ( maySetFastExnWith
   , maySetFastExn
   , mayThrowInTryWith
+  , pureExprMayThrowWith
   , inlineEffectLetWith
   , inlineEffectLet
   , inlineSingleCurriedEffectLet
@@ -133,7 +134,10 @@ maySetFastExn currentMod expr = case stripCodegenWrappers expr of
 
 mayThrowInTryWith :: ReuseContext -> String -> NeutralExpr -> Boolean
 mayThrowInTryWith reuseContext currentMod expr =
-  maySetFastExnWith reuseContext currentMod expr || pureExprMayThrow expr
+  maySetFastExnWith reuseContext currentMod expr || pureExprMayThrowWith currentMod expr
+
+pureExprMayThrowWith :: String -> NeutralExpr -> Boolean
+pureExprMayThrowWith currentMod = pureExprMayThrow
   where
   -- Pure subexpressions inside `Exception.try` can still unwind via
   -- `unsafeThrowException` / `unsafePerformEffect` (or any function calling them).
@@ -199,7 +203,8 @@ mayThrowInTryWith reuseContext currentMod expr =
       || name == "Control_Monad_ST_Internal_modify_"
       || name == "Control_Monad_ST_Internal_modifyImpl"
   isFirstOrderNonThrowing name =
-    name == "Effect_Ref_new"
+    name == "Data_Unit_unit"
+      || name == "Effect_Ref_new"
       || name == "Effect_Ref_read"
       || name == "Effect_Ref_write"
       || name == "Control_Monad_ST_Internal_new"

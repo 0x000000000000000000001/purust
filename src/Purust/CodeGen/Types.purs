@@ -60,6 +60,8 @@ module Purust.CodeGen.Types
   , ArenaCtorSpec
   , ArenaAdtSpec
   , ArenaFnSpec
+  , ScopedEnvFnSpec
+  , ActiveScopedEnv
   , ActiveArenaSpec
   , EmitExprFn
   , ExprCtx
@@ -99,6 +101,7 @@ data LinearLoopMapKind
   | LinearIntMap
   | LinearIntFlagMap
   | LinearStringMap
+  | LinearStringIntMap
   | LinearTupleIntStrMap
   | LinearTupleIntStrMapFlat
   | LinearTupleIntStrMapBorrowedInt
@@ -255,6 +258,8 @@ type CountedLoopBounds =
   , provenInvIntReads :: Map (Tuple String (Tuple String Int)) String
   , guardedInvIntReads :: Set (Tuple String (Tuple String Int))
   , provenInvNumReads :: Map (Tuple String (Tuple String Int)) String
+  , boundedRoVars :: Set String
+  , boundedRoIdxAliases :: Map String { base :: Maybe String, local :: String }
   }
 
 type DirectEffFnInfo =
@@ -434,6 +439,7 @@ type ReuseContext =
   , hoistedForeignObjVars :: Map String String
   , flatMapFoldLoops :: Map String { mapIdx :: Int, flatKind :: FlatMapKind }
   , linearLoopMaps :: Map String LinearLoopMapInfo
+  , linearMapScalarRec :: Map String { structName :: String, fieldSet :: Set String }
   , stackListParams :: Map String StackListInfo
   , localStackAdts :: Map String StackAdtSpec
   , spineProducers :: Map String SpineProducerInfo
@@ -455,6 +461,7 @@ type ReuseContext =
   , localStrAsciiLoops :: Map String (Array Int)
   , localCapAsciiLoops :: Map String (Array String)
   , knownAsciiStrVars :: Map String String
+  , knownAsciiCharVars :: Set String
   , unboxedVars :: Map String UnboxedRetKind
   , unboxedRecStateVars :: Map String UnboxedRecStateVar
   , unboxedRecStateFns :: Map String UnboxedRecStateFnSpec
@@ -467,7 +474,7 @@ type ReuseContext =
   , hoParamVars :: Map String { argTys :: Array ExprType, retTy :: ExprType }
   , directEffFns :: Map String DirectEffFnInfo
   , deferredDirectEffVars :: Map String { effName :: String, arity :: Int, isST :: Boolean }
-  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
+  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, boxedSliceCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
   , stWorkerSpecs :: Map String STWorkerSpec
   , deadCellCandidates :: Map String String
   , knownValPayloadTys :: Map String ExprType
@@ -487,6 +494,10 @@ type ReuseContext =
   , localInt32Vars :: Set String
   , smallMulIntVars :: Set String
   , smallMulMaybeIntVars :: Set String
+  , scopedEnvFns :: Map String ScopedEnvFnSpec
+  , activeScopedEnv :: Maybe ActiveScopedEnv
+  , cowStrTupleFns :: Map String { strSlot :: Int, strParamIdx :: Int }
+  , targetCowStr :: Boolean
   }
 
 type StringIntoSpec =
@@ -711,6 +722,7 @@ type ArenaCtorSpec =
   , rustName :: String
   , fieldTys :: Array ExprType
   , recFieldIdxs :: Set Int
+  , strFieldIdxs :: Set Int
   }
 
 type ArenaAdtSpec =
@@ -721,6 +733,7 @@ type ArenaAdtSpec =
   , ctors :: Array ArenaCtorSpec
   , nullaryCtors :: Set String
   , recFieldMap :: Map String (Set Int)
+  , strFieldMap :: Map String (Set Int)
   }
 
 type ArenaFnSpec =
@@ -736,6 +749,10 @@ type ArenaFnSpec =
   , rcInParamIdx :: Maybe Int
   }
 
+type ScopedEnvFnSpec = { fullName :: String, arity :: Int, envIdx :: Int, valIsInt :: Boolean }
+
+type ActiveScopedEnv = { fnName :: String, envParam :: String, envIdx :: Int, seVar :: String, valIsInt :: Boolean, isArena :: Boolean }
+
 type ActiveArenaSpec =
   { adt :: ArenaAdtSpec
   , arenaVar :: String
@@ -746,22 +763,11 @@ type ActiveArenaSpec =
   , localArenaVars :: Set String
   }
 
--- | Recursive callback for expression emission passed into specialized emitter
--- | submodules so the CodeGen module graph stays strictly acyclic.
+-- | Recursive expression-emission callback keeping the CodeGen module graph acyclic.
 type EmitExprFn =
-  Map String String
-  -> ValueEnums
-  -> String
-  -> Set String
-  -> ReuseContext
-  -> Maybe LoopContext
-  -> Map String ExprType
-  -> Map String (Array (Tuple String ExprType))
-  -> Map String ExprType
-  -> Set String
-  -> Boolean
-  -> NeutralExpr
-  -> String
+  Map String String -> ValueEnums -> String -> Set String -> ReuseContext -> Maybe LoopContext
+  -> Map String ExprType -> Map String (Array (Tuple String ExprType)) -> Map String ExprType
+  -> Set String -> Boolean -> NeutralExpr -> String
 
 -- | Bundled expression-emission environment passed from `Purust.CodeGen.Expr`
 -- | into per-construct expression submodules (`Expr.Let`, `Expr.LetRec`, etc.).

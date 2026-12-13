@@ -126,7 +126,7 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
 
       arity = Array.length paramsArr
       isFuncN = arity > 0 && arity <= maxNativeFunctionArity && arity == Array.length expectedArgTys
-      absReuse = (shadowReuseVars paramsArr reuseContext) { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty }
+      absReuse = (shadowReuseVars paramsArr reuseContext) { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing }
     in if isFuncN then
       let
         bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
@@ -240,7 +240,7 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
       let pTy = fromMaybe Any (Array.index innerArgTys i)
       in if p == "_" then b else Map.insert (sanitizeIdent p) pTy b
     ) bound (Array.mapWithIndex Tuple paramsArr)
-    absReuse = (shadowReuseVars paramsArr reuseContext) { activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty }
+    absReuse = (shadowReuseVars paramsArr reuseContext) { activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing }
     boxedBody = if executeEffect then
         let rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
         in boxUnbox renames valueEnums globalClassFields currentMod outerRetTy Any ("(" <> rawCode <> ").unwrap_func1()(purust_core::Value::Unit)")

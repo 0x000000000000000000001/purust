@@ -74,9 +74,9 @@ emitFlatMapProducer emitExpr renames valueEnums currentMod allZeroArity reuseCon
                 kCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields elBound keyExpr) kRaw
                 vCode =
                   if isBorrowedRef && localVarName valExpr == Just elParam then
-                    case closedRecordStruct renames reuseContext.knownRecordShapes elTy of
+                    case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes elTy of
                       Just rec ->
-                        "match " <> elParam <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => purust_core::Value::" <> rec.structName <> "(perceus_ptr::PerceusPtr::clone(__rr)), __rb => __rb.clone() }"
+                        "match " <> elParam <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => purust_core::Value::" <> rec.structName <> "(std::clone::Clone::clone(__rr)), __rb => __rb.clone() }"
                       Nothing ->
                         let vRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields elBound vAlive false valExpr
                         in boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields elBound valExpr) vRaw
@@ -210,21 +210,33 @@ emitFlatMapProducer emitExpr renames valueEnums currentMod allZeroArity reuseCon
           kSlow = "__fmk_" <> bindName <> "_slow"
           initDecl = if emptyInit then "" else "    let " <> kInit <> ": " <> mapRustRepr <> " = " <> initCode <> ";\n"
           initCapExpr = if emptyInit then "0usize" else mapPrefix <> "__purust_map_sz(" <> kInit <> ".as_ref()) as usize"
-          initFill = if emptyInit then "" else
-            if isIntVal then
-              "        " <> mapPrefix <> "__purust_map_visit_entries_str(" <> kInit <> ".as_ref(), &mut |__k, __v| { __mb_tbl.insert(__k, __v.unwrap_int()); });\n"
+      in if isIntVal then
+        let initTbl = if emptyInit then
+              "        let __mb_cap = (__fl_slice.len().saturating_mul(2)).max(64);\n" <>
+              "        let mut __mb_tbl = " <> mapPrefix <> "__PurustLinearStringMap::<i64>::with_capacity(__mb_cap);\n"
             else
+              "        let mut __mb_tbl = " <> mapPrefix <> "__PurustLinearStringMap::<i64>::from_map_int(" <> kInit <> ".as_ref());\n"
+        in { decls:
+               initDecl <>
+               "    let " <> kArr <> " = " <> arrCode <> ";\n" <>
+               "    let mut " <> kSlow <> ": std::vec::Vec<crate::UnknownType> = std::vec::Vec::new();\n"
+           , expr:
+               "{\n" <>
+               "        " <> combCode.bind <>
+               "        let __mb_comb = " <> combCode.ref <> ";\n" <>
+               "        let __fl_slice: &[crate::UnknownType] = if let std::option::Option::Some(__s) = " <> kArr <> ".boxed_array_slice_now() { __s } else { " <> kSlow <> " = " <> kArr <> ".array_iter().collect(); &" <> kSlow <> " };\n" <>
+               initTbl <>
+               "        for __fl_el in __fl_slice.iter() {\n" <>
+               "            let __mb_m = __fl_el.unwrap_class::<" <> mapPrefix <> "Map>();\n" <>
+               "            __mb_tbl.combine_from_map(__mb_m, &__mb_comb);\n" <>
+               "        }\n" <>
+               "        __mb_tbl\n" <>
+               "    }"
+           }
+      else
+        let initFill = if emptyInit then "" else
               "        " <> mapPrefix <> "__purust_map_visit_entries_str(" <> kInit <> ".as_ref(), &mut |__k, __v| { __mb_tbl.insert(__k, __v.clone()); });\n"
-          tblValType = if isIntVal then "i64" else "crate::UnknownType"
-          entryCode =
-            if isIntVal then
-              "                match __mb_tbl.entry(__k) {\n" <>
-              "                    std::collections::hash_map::Entry::Occupied(mut __e) => {\n" <>
-              "                        *__e.get_mut() = __mb_comb(*__e.get(), __v.unwrap_int());\n" <>
-              "                    }\n" <>
-              "                    std::collections::hash_map::Entry::Vacant(__e) => { __e.insert(__v.unwrap_int()); }\n" <>
-              "                }\n"
-            else
+            entryCode =
               "                match __mb_tbl.entry(__k) {\n" <>
               "                    std::collections::hash_map::Entry::Occupied(mut __e) => {\n" <>
               "                        let __old = std::mem::replace(__e.get_mut(), purust_core::Value::Unit);\n" <>
@@ -232,24 +244,24 @@ emitFlatMapProducer emitExpr renames valueEnums currentMod allZeroArity reuseCon
               "                    }\n" <>
               "                    std::collections::hash_map::Entry::Vacant(__e) => { __e.insert(__v.clone()); }\n" <>
               "                }\n"
-      in { decls:
-             initDecl <>
-             "    let " <> kArr <> " = " <> arrCode <> ";\n" <>
-             "    let mut " <> kSlow <> ": std::vec::Vec<crate::UnknownType> = std::vec::Vec::new();\n"
-         , expr:
-             "{\n" <>
-             "        " <> combCode.bind <>
-             "        let __mb_comb = " <> combCode.ref <> ";\n" <>
-             "        let __fl_slice: &[crate::UnknownType] = if let std::option::Option::Some(__s) = " <> kArr <> ".boxed_array_slice_now() { __s } else { " <> kSlow <> " = " <> kArr <> ".array_iter().collect(); &" <> kSlow <> " };\n" <>
-             "        let __mb_cap = (" <> initCapExpr <> ").max(__fl_slice.len() / 2).min(512).max(64);\n" <>
-             "        let mut __mb_tbl: std::collections::HashMap<std::borrow::Cow<'_, str>, " <> tblValType <> ", purust_core::PurustFxBuildHasher> = std::collections::HashMap::with_capacity_and_hasher(__mb_cap, Default::default());\n" <>
-             initFill <>
-             "        for __fl_el in __fl_slice.iter() {\n" <>
-             "            let __mb_m = __fl_el.unwrap_class::<" <> mapPrefix <> "Map>();\n" <>
-             "            " <> mapPrefix <> "__purust_map_visit_entries_str(__mb_m, &mut |__k, __v| {\n" <>
-             entryCode <>
-             "            });\n" <>
-             "        }\n" <>
-             "        __mb_tbl\n" <>
-             "    }"
-         }
+        in { decls:
+               initDecl <>
+               "    let " <> kArr <> " = " <> arrCode <> ";\n" <>
+               "    let mut " <> kSlow <> ": std::vec::Vec<crate::UnknownType> = std::vec::Vec::new();\n"
+           , expr:
+               "{\n" <>
+               "        " <> combCode.bind <>
+               "        let __mb_comb = " <> combCode.ref <> ";\n" <>
+               "        let __fl_slice: &[crate::UnknownType] = if let std::option::Option::Some(__s) = " <> kArr <> ".boxed_array_slice_now() { __s } else { " <> kSlow <> " = " <> kArr <> ".array_iter().collect(); &" <> kSlow <> " };\n" <>
+               "        let __mb_cap = (" <> initCapExpr <> ").max(__fl_slice.len() / 2).min(512).max(64);\n" <>
+               "        let mut __mb_tbl: std::collections::HashMap<std::borrow::Cow<'_, str>, crate::UnknownType, purust_core::PurustFxBuildHasher> = std::collections::HashMap::with_capacity_and_hasher(__mb_cap, Default::default());\n" <>
+               initFill <>
+               "        for __fl_el in __fl_slice.iter() {\n" <>
+               "            let __mb_m = __fl_el.unwrap_class::<" <> mapPrefix <> "Map>();\n" <>
+               "            " <> mapPrefix <> "__purust_map_visit_entries_str(__mb_m, &mut |__k, __v| {\n" <>
+               entryCode <>
+               "            });\n" <>
+               "        }\n" <>
+               "        __mb_tbl\n" <>
+               "    }"
+           }

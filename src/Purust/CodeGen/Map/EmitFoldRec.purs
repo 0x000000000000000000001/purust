@@ -442,7 +442,7 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                                , Just (MapMember { keyKind: Just OrdString, key: cKey, map: cMap }) <- matchMapCallE cond
                                , Just mVar <- localVarName cMap
                                , Just lm <- Map.lookup mVar curCtx.linearLoopMaps
-                               , lm.kind == LinearStringMap
+                               , lm.kind == LinearStringMap || lm.kind == LinearStringIntMap
                                , Just mf <- Array.find (\f -> f.varName == mVar) fieldEntries
                                , Just (Prop _ mUpd) <- Array.find (\(Prop k _) -> k == mf.key) outProps
                                , Just (MapInsert { keyKind: Just OrdString, key: iKey, val: iVal, map: iMap }) <- matchMapCallE mUpd
@@ -452,7 +452,8 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                                    let defFvs = freeVariables def
                                        iValRaw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound (Set.union curAlive defFvs) false iVal
                                        iValTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound iVal
-                                       iValCode = boxUnbox renames valueEnums globalClassFields currentMod Any iValTy iValRaw
+                                       iTargetTy = if lm.kind == LinearStringIntMap then Int else Any
+                                       iValCode = boxUnbox renames valueEnums globalClassFields currentMod iTargetTy iValTy iValRaw
                                        restCode = emitLitRecordFields curCtx curBound curAlive (Just mVar) outProps
                                        mbPk = case localVarName cKey of
                                          Just knm | Set.member knm curCtx.borrowedStrVars ->
@@ -539,8 +540,8 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                                             iCode = boxUnbox renames valueEnums globalClassFields currentMod Int iTy iRaw
                                         in case mbPk of
                                           Just (Tuple snm pkVar) ->
-                                            { prep: "let __wl_sn_s_" <> show i <> " = purust_core::SmallStr::from_packed7_or_str(" <> pkVar <> ", " <> snm <> "); let __wl_sn_i_" <> show i <> ": i64 = " <> iCode <> "; "
-                                            , apply: wl.nextVar <> ".push((__wl_sn_s_" <> show i <> ", __wl_sn_i_" <> show i <> ")); "
+                                            { prep: "let __wl_sn_i_" <> show i <> ": i64 = " <> iCode <> "; "
+                                            , apply: wl.nextVar <> ".push_packed_or_str(" <> pkVar <> ", " <> snm <> ", __wl_sn_i_" <> show i <> "); "
                                             }
                                           Nothing ->
                                             let sRes = emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union aAlive (freeVariables tp.snd)) ("__wl_sn_ks_" <> show i) tp.fst
@@ -665,7 +666,7 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                      let kCode = boxToFold Int bound (Set.union foldAlive (freeVariables fSpec.fn)) lkExpr
                          refLoopBody =
                            if unwrapType elTy == Int then
-                             "        match purust_core::IntItemsRef::from(__fl_arr_ref) {\n" <>
+                             "        match purust_core::IntItemsRef::from(&*__fl_arr_ref) {\n" <>
                              "            purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <>
                              "                for &__fl_el32 in __fl_ints.iter() {\n                    let __fl_el: i64 = __fl_el32 as i64;\n" <>
                              intBindEl <>

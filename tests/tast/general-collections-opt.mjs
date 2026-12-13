@@ -133,7 +133,7 @@ try {
     const genCode = readFileSync(join(rustDir, 'Purs_GeneralCollectionsOpt/src/lib.rs'), 'utf8');
     // Structural checks proving the general optimizations fired on real PureScript!
     assert.match(genCode, /__purust_intset_/, `${mode}: must use two-mode __PurustIntSet helpers`);
-    assert.match(genCode, /HashMap<&str, i64/, `${mode}: must lower string-int unionWith to FlatStrIntBorrowedHashMap`);
+    assert.match(genCode, /__PurustLinearStringMap<i64>/, `${mode}: must lower string-int unionWith to __PurustLinearStringMap<i64>`);
     assert.match(genCode, /HashMap<\(i64, &str\), i64/, `${mode}: must lower tuple (Int, String) -> Int map to borrowed-str i64 HashMap`);
     assert.match(genCode, /__purust_efold/, `${mode}: must deforest Endo list builder into __purust_efold`);
     assert.match(genCode, /__PurustLinearInt(?:Flag)?Map/, `${mode}: must lower linear Int Map to general __PurustLinearInt(Flag)Map`);

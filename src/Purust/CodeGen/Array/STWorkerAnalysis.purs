@@ -25,7 +25,7 @@ import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, e
 import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, extractPeekImplCall, extractPopImplCall, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, tailRecEffectCall)
 import Purust.CodeGen.Array.ExnEffectAnalysis (inlineEffectLet)
-import Purust.CodeGen.Array.STWorkerHelpers (inferSTWorkerBorrowedAdtParam)
+import Purust.CodeGen.Array.STWorkerHelpers (inferSTWorkerBorrowedAdtParam, inferSTWorkerBorrowedRefParams)
 
 analyzeSTWorkerGroup
   :: ValueEnums
@@ -695,13 +695,15 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                     in if next == rm then rm else verifyRetMap (depth - 1) next
                 finalRetMap = verifyRetMap (Array.length baseChecked + 2) candRetMap
             in Map.fromFoldable $ map (\b ->
-                 Tuple b.ch.name
+                 let mbAdt = inferSTWorkerBorrowedAdtParam valueEnums currentMod aritiesMap b
+                 in Tuple b.ch.name
                    { workerName: b.it.workerName
                    , arity: Array.length b.it.params
                    , captures: b.it.captures
                    , borrowedRefCaps: Set.empty
+                   , borrowedRefParams: inferSTWorkerBorrowedRefParams valueEnums currentMod existingSpecs (map _.paramIdx mbAdt) b
                    , stParams: b.stParams
-                   , borrowedAdtParam: inferSTWorkerBorrowedAdtParam valueEnums currentMod aritiesMap b
+                   , borrowedAdtParam: mbAdt
                    , retKind: fromMaybe STRetBoxed (Map.lookup b.ch.name finalRetMap)
                    }
                ) baseChecked

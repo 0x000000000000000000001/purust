@@ -73,7 +73,7 @@ fn constructors() {
     let ptr = Rc::as_ptr(&seed);
     let before = ALLOCS.load(Ordering::Relaxed);
     let mixed = KnownNullaries_mixed(seed);
-    assert_eq!(ALLOCS.load(Ordering::Relaxed) - before, 2);
+    assert_eq!(ALLOCS.load(Ordering::Relaxed) - before, 1);
     let Mixed::Mixed(a, b, c, d) = mixed.as_ref();
     assert_eq!(Rc::as_ptr(a), ptr);
     assert!(Rc::ptr_eq(a, c) && Rc::ptr_eq(b, d));
@@ -145,6 +145,11 @@ fn calls() {
 }
 
 fn main() {
+    // Nullary constructors use thread-local Rc singletons; prime them before
+    // measuring so per-call allocations and frees match exactly.
+    let _ = Tree::__purust_ctor_Empty();
+    let _ = Tree::__purust_ctor_End();
+    let _ = Purs_OtherNullaries::Other::__purust_ctor_Empty();
     let a = ALLOCS.load(Ordering::Relaxed);
     let f = FREES.load(Ordering::Relaxed);
     seeds();

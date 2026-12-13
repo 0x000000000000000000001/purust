@@ -27,6 +27,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Analysis (copyScalarType, extractTupleCtorArgs, paramIsInvariantInSelfCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.CodeGen.TypeRepr (localIdentOf, boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, fieldBase, freeVariables, localVarName, normalizeUnboxedFieldTy, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, ReuseContext, UnboxedRecStateFnSpec, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
@@ -142,7 +143,8 @@ computeMovableRecFields baseNm baseAlive props curIdx =
     in Set.fromFoldable (Array.filter isMovable updatedKeys)
 
 analyzeUnboxedRecStateFns
-  :: Map String String
+  :: TypedRecordLayouts
+  -> Map String String
   -> ValueEnums
   -> String
   -> Set String
@@ -151,7 +153,7 @@ analyzeUnboxedRecStateFns
   -> Set String
   -> Array { recursive :: Boolean, bindings :: Array (Tuple Ident NeutralExpr) }
   -> Map String UnboxedRecStateFnSpec
-analyzeUnboxedRecStateFns renames valueEnums modNameStr knownRecordShapes aritiesMap globalClassFields excludedFns groups =
+analyzeUnboxedRecStateFns typedLayouts renames valueEnums modNameStr knownRecordShapes aritiesMap globalClassFields excludedFns groups =
   Map.fromFoldable $ Array.concatMap (\g ->
     Array.mapMaybe (\(Tuple (Ident rawName) expr) -> do
       let identName = modNameStr <> "_" <> sanitizeIdent rawName
@@ -164,7 +166,7 @@ analyzeUnboxedRecStateFns renames valueEnums modNameStr knownRecordShapes aritie
       Tuple rawParams body <- extractAbsParams arity expr
       let deduped = dedupArgs rawParams
           paramPairs = Array.zip deduped argTypes
-      rec <- closedRecordStruct renames knownRecordShapes retType
+      rec <- closedRecordStruct typedLayouts renames knownRecordShapes retType
       guard (rec.structName /= "Record_a")
       rowFields <- case unwrapType retType of
         Record (Row fs Nothing) | Array.length fs >= 2 && Array.length fs <= 6 -> Just fs
@@ -180,7 +182,7 @@ analyzeUnboxedRecStateFns renames valueEnums modNameStr knownRecordShapes aritie
             ADT _ _ _ -> true
             _ -> false) stateFields
       guard (hasNonAny && hasAdtField)
-      let matchesStateTy ty = case closedRecordStruct renames knownRecordShapes ty, unwrapType ty of
+      let matchesStateTy ty = case closedRecordStruct typedLayouts renames knownRecordShapes ty, unwrapType ty of
             Just r2, Record (Row fs2 Nothing) | r2.structName == rec.structName ->
               let s2 = Array.sortBy (\(Tuple k1 _) (Tuple k2 _) -> compare k1 k2) fs2
               in Array.length s2 == Array.length stateFields
@@ -203,14 +205,14 @@ analyzeUnboxedRecStateFns renames valueEnums modNameStr knownRecordShapes aritie
           fnBound = Map.fromFoldable (Array.filter (\(Tuple nm _) -> nm /= "_") (map (\(Tuple p t) -> Tuple (sanitizeIdent p) t) paramPairs))
           scalarRecParam =
             if isSelfRec then
-              map _.param (analyzeTcoScalarRecordParam Map.empty renames modNameStr knownRecordShapes aritiesMap globalClassFields fnBound identName paramPairs body)
+              map _.param (analyzeTcoScalarRecordParam typedLayouts renames modNameStr knownRecordShapes aritiesMap globalClassFields fnBound identName paramPairs body)
             else Nothing
           borrowedRefParamIdxs = Set.fromFoldable $ Array.mapMaybe (\(Tuple i (Tuple pName pTy)) ->
             let pSan = sanitizeIdent pName
             in if i /= stCand.idx
                   && pSan /= "_"
                   && codegenExprTypeWithValueEnums valueEnums modNameStr false pTy == "crate::UnknownType"
-                  && isJust (closedRecordStruct renames knownRecordShapes pTy)
+                  && isJust (closedRecordStruct typedLayouts renames knownRecordShapes pTy)
                   && noClosureCapture pSan body
                   && (not isSelfRec
                       || paramIsInvariantInSelfCalls modNameStr identName i pSan body
@@ -313,7 +315,7 @@ emitUnboxedRecStateCompanion emitExpr renames valueEnums modNameStr allZeroArity
     wrappedBody =
       if isSelfRecursive then srInitCode <> "loop {\n        break " <> bodyCode <> ";\n    }"
       else srInitCode <> bodyCode
-  in "pub fn " <> spec.urecName <> "(" <> String.joinWith ", " paramDecls <> ") -> " <> retTyStr <> " {\n    " <> wrappedBody <> "\n}\n\n"
+  in "#[inline]\npub fn " <> spec.urecName <> "(" <> String.joinWith ", " paramDecls <> ") -> " <> retTyStr <> " {\n    " <> wrappedBody <> "\n}\n\n"
 
 tryEmitFoldUnboxedRecState
   :: EmitExprFn
@@ -459,14 +461,21 @@ tryEmitFoldUnboxedRecState emitExpr renames valueEnums currentMod allZeroArity r
     nextPat = "(" <> String.joinWith ", " (Array.mapWithIndex (\i _ -> "__fl_u_" <> show i) fields) <> ")"
     assigns = String.joinWith " " (Array.mapWithIndex (\i f -> f.varName <> " = __fl_u_" <> show i <> ";") fields)
     stepStmt = "        let " <> nextPat <> " = " <> stepCode <> ";\n        " <> assigns <> "\n"
+    tupleExpr = "(" <> String.joinWith ", " (map _.varName fields) <> ")"
+    coldShadows = String.joinWith " " (map (\f -> "let mut " <> f.varName <> " = " <> f.varName <> ";") fields)
     loopCode = case canBorrowEl, borrowAdtInner of
       true, _ ->
         "    if let std::option::Option::Some(__fl_sl) = __fl_arr.boxed_array_slice_now() {\n" <>
         "        for " <> elParam <> " in __fl_sl.iter() {\n" <> stepStmt <> "        }\n" <>
         "    } else {\n" <>
-        "        for __fl_el in __fl_arr.array_iter() {\n" <>
-        "            let " <> elParam <> " = &__fl_el;\n" <> stepStmt <>
-        "        }\n" <>
+        "        let " <> nextPat <> " = purust_core::cold_call(|| {\n" <>
+        "            " <> coldShadows <> "\n" <>
+        "            for __fl_el in __fl_arr.array_iter() {\n" <>
+        "                let " <> elParam <> " = &__fl_el;\n" <> stepStmt <>
+        "            }\n" <>
+        "            " <> tupleExpr <> "\n" <>
+        "        });\n" <>
+        "        " <> assigns <> "\n" <>
         "    }\n"
       false, Just innerAdt ->
         "    if let std::option::Option::Some(__fl_sl) = __fl_arr.boxed_array_slice_now() {\n" <>
@@ -474,15 +483,19 @@ tryEmitFoldUnboxedRecState emitExpr renames valueEnums currentMod allZeroArity r
         "            let " <> elParam <> ": &" <> innerAdt <> " = (__fl_el_v).unwrap_class::<" <> innerAdt <> ">();\n" <> stepStmt <>
         "        }\n" <>
         "    } else {\n" <>
-        "        for __fl_el in __fl_arr.array_iter() {\n" <>
-        "            let __fl_own = (__fl_el).into_class_shared::<" <> innerAdt <> ">();\n" <>
-        "            let " <> elParam <> ": &" <> innerAdt <> " = __fl_own.as_ref();\n" <> stepStmt <>
-        "        }\n" <>
+        "        let " <> nextPat <> " = purust_core::cold_call(|| {\n" <>
+        "            " <> coldShadows <> "\n" <>
+        "            for __fl_el in __fl_arr.array_iter() {\n" <>
+        "                let __fl_own = (__fl_el).into_class_shared::<" <> innerAdt <> ">();\n" <>
+        "                let " <> elParam <> ": &" <> innerAdt <> " = __fl_own.as_ref();\n" <> stepStmt <>
+        "            }\n" <>
+        "            " <> tupleExpr <> "\n" <>
+        "        });\n" <>
+        "        " <> assigns <> "\n" <>
         "    }\n"
       false, Nothing ->
         let elBind = if elParam == "_" then "" else "        let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n"
         in "    for __fl_el in __fl_arr.array_iter() {\n" <> elBind <> stepStmt <> "    }\n"
-    tupleExpr = "(" <> String.joinWith ", " (map _.varName fields) <> ")"
     boxedOut = boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod (UnboxedRecord stateFs) tupleExpr
   pure ("{\n" <> initDecls <> "    let __fl_arr = " <> arrCode <> ";\n" <> loopCode <> "    " <> boxedOut <> "\n}")
 
@@ -615,7 +628,7 @@ tryEmitUrecMapAlterInPlace c = do
           _ -> Array.all go (exprChildren e)
       entryDeadRecStructMb = do
         recTy <- c.lookupClosedRecTy
-        entryRec <- closedRecordStruct c.renames c.reuseContext.knownRecordShapes recTy
+        entryRec <- closedRecordStruct c.reuseContext.typedRecordLayouts c.renames c.reuseContext.knownRecordShapes recTy
         guard (not (Set.member c.fieldVar (freeVariables jIns.val)))
         guard (Array.all (\l -> onlyPropReadsOf c.fieldVar l.val) lets)
         guard (Array.all (\(Prop _ pv) -> onlyPropReadsOf c.fieldVar pv) otherProps)

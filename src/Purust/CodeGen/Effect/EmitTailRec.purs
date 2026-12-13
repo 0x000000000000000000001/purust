@@ -58,17 +58,22 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
           Nothing -> stepBody
         outerFree = Set.delete trParamName (freeVariables stepBody)
         seedAlive = Set.union alive outerFree
-        preludeNames = map _.name preludeLets
-        baseReuse = if Array.null preludeNames then reuseContext else shadowReuseVars preludeNames reuseContext
-        preludeCode =
-          let emitPre i accBound = case Array.index preludeLets i of
-                Nothing -> ""
-                Just pl ->
-                  let remFree = Array.foldl (\s p -> Set.union s (freeVariables p.val)) (Set.union (freeVariables seed) outerFree) (Array.drop (i + 1) preludeLets)
-                      plAlive = Set.union alive remFree
-                      plRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields accBound plAlive false pl.val
-                  in "    let mut " <> pl.name <> " = " <> plRaw <> ";\n" <> emitPre (i + 1) (Map.insert pl.name pl.ty accBound)
-          in emitPre 0 bound
+        preludeRes = Array.foldl (\acc (Tuple i pl) ->
+          case localVarName pl.val >>= \orig -> Map.lookup orig acc.reuse.intSTArrVars of
+            Just stInfo ->
+              let shadowed = shadowReuseVars [ pl.name ] acc.reuse
+              in { code: acc.code, bound: Map.insert pl.name pl.ty acc.bound, reuse: shadowed { intSTArrVars = Map.insert pl.name stInfo shadowed.intSTArrVars } }
+            Nothing ->
+              let remFree = Array.foldl (\s p -> Set.union s (freeVariables p.val)) (Set.union (freeVariables seed) outerFree) (Array.drop (i + 1) preludeLets)
+                  plAlive = Set.union alive remFree
+                  plRaw = emitExpr renames valueEnums currentMod allZeroArity acc.reuse Nothing aritiesMap globalClassFields acc.bound plAlive false pl.val
+              in { code: acc.code <> "    let mut " <> pl.name <> " = " <> plRaw <> ";\n"
+                 , bound: Map.insert pl.name pl.ty acc.bound
+                 , reuse: shadowReuseVars [ pl.name ] acc.reuse
+                 }
+        ) { code: "", bound, reuse: reuseContext } (Array.mapWithIndex Tuple preludeLets)
+        baseReuse = preludeRes.reuse
+        preludeCode = preludeRes.code
         scalarFieldVars = case scalarPlan of
           Just sp -> Set.fromFoldable (map _.varName sp.fields)
           Nothing -> Set.empty

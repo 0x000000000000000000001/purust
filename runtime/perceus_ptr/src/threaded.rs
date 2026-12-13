@@ -100,6 +100,38 @@ impl<F, T> LazyCell<F, T> {
     }
 }
 
+/// Thread-safe lazy thunk matching the single-threaded `LazyThunk` API.
+pub struct LazyThunk<T>(LazyCell<Box<dyn Fn() -> T + Send + Sync>, T>);
+
+impl<T> LazyThunk<T> {
+    #[inline]
+    pub fn new<F: Fn() -> T + Send + Sync + 'static>(f: F) -> Self {
+        Self(LazyCell::new(Box::new(f)))
+    }
+
+    #[inline]
+    pub fn force(&self) -> T
+    where
+        T: Clone,
+    {
+        self.0.force(|f| f())
+    }
+
+    #[inline]
+    pub fn into_value(self) -> T
+    where
+        T: Clone,
+    {
+        match self.0.state.into_inner().unwrap_or_else(|p| p.into_inner()) {
+            ThreadedLazyState::Ready(v) => v,
+            ThreadedLazyState::Pending(f) => f(),
+            ThreadedLazyState::Evaluating(_) => {
+                panic!("Data.Lazy.force: reentrant evaluation");
+            }
+        }
+    }
+}
+
 /// Shared immutable data with copy-on-write updates in concurrent programs.
 pub struct PerceusPtr<T>(Arc<T>);
 
@@ -248,5 +280,30 @@ mod tests {
             handle.join().unwrap();
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn test_lazy_thunk_single_eval_consume_and_panic_recovery() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let lazy = Arc::new(LazyThunk::new(move || {
+            let n = calls_ref.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                panic!("boom");
+            }
+            77_i64
+        }));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lazy.force())).is_err());
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let cloned = lazy.clone();
+            handles.push(thread::spawn(move || assert_eq!(cloned.force(), 77)));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let unique = LazyThunk::new(|| 123_i64);
+        assert_eq!(unique.into_value(), 123);
     }
 }

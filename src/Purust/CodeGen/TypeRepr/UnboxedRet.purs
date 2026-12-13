@@ -17,7 +17,7 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindExprType, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, resolveSpecializedRecordStruct)
 import Purust.CodeGen.TypeRepr.Boxing (boxUnboxPure)
 import Purust.CodeGen.TypeRepr.Names (recordFieldIdentReference, recordStructNameReference, sanitizeIdentPure)
 import Purust.CodeGen.TypeRepr.Render (codegenExprTypeWithValueEnumsPure, unwrapType)
@@ -98,16 +98,17 @@ boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod uk co
     UnboxedMaybeAdtRef _ ->
       "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::box_shared(std::rc::Rc::new((*__ub_v).clone())))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) } }"
     UnboxedRecord fs ->
-      let structName = recordStructNameReference renames (map (\(Tuple k _) -> k) fs)
+      let baseStructName = recordStructNameReference renames (map (\(Tuple k _) -> k) fs)
+          structName = resolveSpecializedRecordStruct typedLayouts baseStructName (map (\(Tuple k t) -> Tuple k (unwrapType t)) fs)
           binds = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__ub_" <> show i) fs)
           pat = if Array.length fs == 1 then "(" <> binds <> ",)" else "(" <> binds <> ")"
           fieldInits = String.joinWith ", " (Array.mapWithIndex (\i (Tuple k t) ->
             case lookupRecordFieldKind typedLayouts structName k of
-              Just fk -> recordFieldIdentReference renames k <> ": " <> boxUnboxPure renames valueEnums globalClassFields currentMod (fieldKindExprType fk) t ("__ub_" <> show i)
+              Just fk -> recordFieldIdentReference renames k <> ": " <> fieldKindStoreExpr fk (boxUnboxPure renames valueEnums globalClassFields currentMod (fieldKindExprType fk) t ("__ub_" <> show i))
               Nothing -> recordFieldIdentReference renames k <> ": Some(" <> toAny t ("__ub_" <> show i) <> ")"
           ) fs)
-      in "{ let " <> pat <> " = " <> code <> "; purust_core::Value::" <> structName <> "(perceus_ptr::PerceusPtr::new(" <> structName <> " { " <> fieldInits <> ", ..Default::default() })) }"
-    UnboxedClosedRecord sn -> "purust_core::Value::" <> sn <> "(perceus_ptr::PerceusPtr::new(" <> code <> "))"
+      in "{ let " <> pat <> " = " <> code <> "; purust_core::" <> structName <> "::into_value(" <> structName <> " { " <> fieldInits <> ", ..Default::default() }) }"
+    UnboxedClosedRecord sn -> "purust_core::" <> sn <> "::into_value(" <> code <> ")"
     UnboxedScalarDelta _ -> "unreachable!()"
     UnboxedStrArray -> "(" <> code <> ").into_value()"
 

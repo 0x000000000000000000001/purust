@@ -13,7 +13,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindBoxExpr, fieldKindExprType, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, lookupRecordFieldKind)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..), Qualified(..))
 import Data.String as String
 import Data.String.CodeUnits as SCU
@@ -77,7 +77,7 @@ analyzeTcoScalarRecordParam typedLayouts renames currentMod knownRecordShapes ar
               Just (Tuple _ ft) | isSupportedScalarTy ft -> Just (unwrapType ft)
               _ -> Nothing
             _ -> Nothing
-          mbStruct = map _.structName (closedRecordStruct renames knownRecordShapes pTy)
+          mbStruct = map _.structName (closedRecordStruct typedLayouts renames knownRecordShapes pTy)
       in if p == "_" || not isRecLike || Set.member p (boundNames body) then Nothing
          else
            let
@@ -344,7 +344,7 @@ analyzeTcoScalarRecordParam typedLayouts renames currentMod knownRecordShapes ar
                               Just sn ->
                                 let directVal = case lookupRecordFieldKind typedLayouts sn f.prop of
                                       Just fk ->
-                                        if fieldKindExprType fk == unwrapType f.ty then "__rr." <> recordFieldIdent renames f.prop
+                                        if fieldKindMatchesType fk f.ty then fieldKindReadExpr currentMod fk ("__rr." <> recordFieldIdent renames f.prop)
                                         else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames f.prop) <> "." <> unwrapOf f.ty
                                       Nothing -> "__rr." <> recordFieldIdent renames f.prop <> ".as_ref().unwrap()." <> unwrapOf f.ty
                                 in "match " <> pRef <> " { purust_core::Value::" <> sn <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames f.prop <> "_slow())." <> unwrapOf f.ty <> " }"
@@ -504,7 +504,7 @@ computeTcoRecValFns typedLayouts renames valueEnums modNameStr knownRecordShapes
       let isAllParam = allExitsAreParam modNameStr identName sr.param (Array.length argTypes + Array.length sr.extraParams) sr.body
           deltaFields = if isAllParam then Just (map (\f -> Tuple f.prop f.ty) sr.exitFields) else Nothing
           mbClosedSn = do
-            recRet <- closedRecordStruct renames knownRecordShapes retType
+            recRet <- closedRecordStruct typedLayouts renames knownRecordShapes retType
             guard (recRet.structName /= "Record_a" && sr.structName == Just recRet.structName)
             pure recRet.structName
       guard (isJust deltaFields || isJust mbClosedSn)

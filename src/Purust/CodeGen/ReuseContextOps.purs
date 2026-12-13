@@ -20,7 +20,7 @@ import Data.Array.NonEmpty as NonEmptyArray
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isJust)
+import Data.Maybe (Maybe(..), isJust, maybe)
 import Purust.CodeGen.Types (ActiveArenaSpec, CountedAffineIdx(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (stripCodegenWrappers, freeVariables, localIdentOf, sanitizeIdent)
 
@@ -54,6 +54,7 @@ shadowReuseVars names ctx =
           || Set.member s r.stackStrVars
           || Map.member s r.packedStr7Vars
           || Map.member s r.knownAsciiStrVars
+          || Set.member s r.knownAsciiCharVars
           || Set.member s r.borrowedAdtVars
           || Set.member s r.borrowedRcAdtVars
           || Set.member s r.borrowedRefValVars
@@ -66,6 +67,7 @@ shadowReuseVars names ctx =
           || Map.member s r.flatMapVars
           || Map.member s r.hoistedForeignObjVars
           || Map.member s r.linearLoopMaps
+          || Map.member s r.linearMapScalarRec
           || Map.member s r.stackListParams
           || Map.member s r.twoListQueues
           || Map.member s r.unboxedVars
@@ -99,12 +101,14 @@ shadowReuseVars names ctx =
           || Map.member s r.localArenaRecLoops
           || Set.member s r.localInt32Vars
           || Set.member s r.smallMulIntVars
-          || Set.member s r.smallMulMaybeIntVars then
+          || Set.member s r.smallMulMaybeIntVars
+          || maybe false (\ase -> ase.envParam == s) r.activeScopedEnv then
           r
             { borrowedStrVars = Set.delete s r.borrowedStrVars
             , stackStrVars = Set.delete s r.stackStrVars
             , packedStr7Vars = Map.delete s r.packedStr7Vars
             , knownAsciiStrVars = Map.delete s r.knownAsciiStrVars
+            , knownAsciiCharVars = Set.delete s r.knownAsciiCharVars
             , borrowedAdtVars = Set.delete s r.borrowedAdtVars
             , borrowedRcAdtVars = Set.delete s r.borrowedRcAdtVars
             , borrowedRefValVars = Set.delete s r.borrowedRefValVars
@@ -117,6 +121,7 @@ shadowReuseVars names ctx =
             , flatMapVars = Map.delete s r.flatMapVars
             , hoistedForeignObjVars = Map.delete s r.hoistedForeignObjVars
             , linearLoopMaps = Map.delete s r.linearLoopMaps
+            , linearMapScalarRec = Map.delete s r.linearMapScalarRec
             , stackListParams = Map.delete s r.stackListParams
             , twoListQueues = Map.delete s r.twoListQueues
             , unboxedVars = Map.delete s r.unboxedVars
@@ -136,7 +141,7 @@ shadowReuseVars names ctx =
                         AffRowMajor x -> x.rowVar /= s && x.strideVar /= s
                         AffColMajor x -> x.strideVar /= s && x.colVar /= s
                       ) (Map.delete s clb.affineAliases)
-                  in Just (clb { invariantIntVars = Set.delete s clb.invariantIntVars, idxAliases = Map.filter (\co -> co.base /= Just s) (Map.delete s clb.idxAliases), affineAliases = affClean, provenSTRoSlices = Map.filterWithKey (\(Tuple arrNm mbBase) _ -> arrNm /= s && mbBase /= Just s) clb.provenSTRoSlices, guardedInvIntReads = Set.filter (\(Tuple arrNm (Tuple bv _)) -> arrNm /= s && bv /= s) clb.guardedInvIntReads })
+                  in Just (clb { invariantIntVars = Set.delete s clb.invariantIntVars, idxAliases = Map.filter (\co -> co.base /= Just s) (Map.delete s clb.idxAliases), affineAliases = affClean, boundedRoVars = Set.delete s clb.boundedRoVars, boundedRoIdxAliases = Map.filter (\br -> br.base /= Just s && br.local /= s) (Map.delete s clb.boundedRoIdxAliases), provenSTRoSlices = Map.filterWithKey (\(Tuple arrNm mbBase) _ -> arrNm /= s && mbBase /= Just s) clb.provenSTRoSlices, guardedInvIntReads = Set.filter (\(Tuple arrNm (Tuple bv _)) -> arrNm /= s && bv /= s) clb.guardedInvIntReads })
             , downcastAdtVars = Map.delete s r.downcastAdtVars
             , downcastMaybeAdtVars = Map.delete s r.downcastMaybeAdtVars
             , hoistedCtorFields = Map.filter (\hf -> hf.baseVar /= s) r.hoistedCtorFields
@@ -156,6 +161,7 @@ shadowReuseVars names ctx =
             , localInt32Vars = Set.delete s r.localInt32Vars
             , smallMulIntVars = Set.delete s r.smallMulIntVars
             , smallMulMaybeIntVars = Set.delete s r.smallMulMaybeIntVars
+            , activeScopedEnv = r.activeScopedEnv >>= \ase -> if ase.envParam == s then Nothing else Just ase
             }
         else r
   ) ctx names
@@ -280,6 +286,7 @@ emptyReuseContext =
   , hoistedForeignObjVars: Map.empty
   , flatMapFoldLoops: Map.empty
   , linearLoopMaps: Map.empty
+  , linearMapScalarRec: Map.empty
   , stackListParams: Map.empty
   , localStackAdts: Map.empty
   , spineProducers: Map.empty
@@ -301,6 +308,7 @@ emptyReuseContext =
   , localStrAsciiLoops: Map.empty
   , localCapAsciiLoops: Map.empty
   , knownAsciiStrVars: Map.empty
+  , knownAsciiCharVars: Set.empty
   , unboxedVars: Map.empty
   , unboxedRecStateVars: Map.empty
   , unboxedRecStateFns: Map.empty
@@ -333,4 +341,8 @@ emptyReuseContext =
   , localInt32Vars: Set.empty
   , smallMulIntVars: Set.empty
   , smallMulMaybeIntVars: Set.empty
+  , scopedEnvFns: Map.empty
+  , activeScopedEnv: Nothing
+  , cowStrTupleFns: Map.empty
+  , targetCowStr: false
   }

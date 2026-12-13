@@ -20,7 +20,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(Typed, Branch, EffectBind, UncurriedAbs, Abs, LetRec, Let, Local, Accessor, PrimOp, UncurriedApp, App, Var, CtorSaturated, Fail), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Opt.CatamorphismFusion.Analysis (Consumer, FusionPlan, Ref, annotation, application, compatible, deleteLevel, globalIdent, isTrivialPureArg, isWrapperCtor, maximumLevel, mentionsType, projectWrapperField, substType, typed)
+import Purust.Opt.CatamorphismFusion.Analysis (Consumer, FusionPlan, Ref, annotation, application, compatible, deleteLevel, globalIdent, isShapeTarget, isTrivialPureArg, isWrapperCtor, maximumLevel, mentionsShape, normalizeShapeTy, projectWrapperField, substShape, typed)
 
 type SiteResult =
   { expr :: NeutralExpr
@@ -41,7 +41,8 @@ rewriteExprWithPlans modName plans = go
           let children = map go syntax
           in { expr: NeutralExpr (map _.expr children), used: foldMap _.used children }
 
--- | Pattern A: `eval (prod args...)` where `prod` returns `T` directly.
+-- | Pattern A: `eval (prod args...)` or `eval (proj_k (... (proj_1 (prod args...))))`
+-- | where each `proj_i` is a standard wrapper projection (e.g. `Tuple.0` from `evalState`).
 tryFuseDirect :: ModuleName -> Array FusionPlan -> NeutralExpr -> Maybe SiteResult
 tryFuseDirect modName plans expr = do
   let call = application expr
@@ -49,11 +50,17 @@ tryFuseDirect modName plans expr = do
   arg <- case call.args of
     [ a ] -> Just a
     _ -> Nothing
-  let prodCall = application arg
+  let peeled = peelWrapperProjs arg
+  let prodCall = application peeled.inner
   prodName <- globalIdent modName prodCall.head
   plan <- Array.find (\p -> p.consumer.name == consumerName && Map.member prodName p.entries) plans
   prod <- Map.lookup prodName plan.entries
-  guard (prod.info.retType == plan.consumer.shape.ty)
+  let shape = plan.consumer.shape
+  projTy <- Array.foldM
+    (\curTy step -> projectWrapperField step.ctor step.idx (normalizeShapeTy shape curTy))
+    prod.info.retType
+    peeled.projs
+  guard (isShapeTarget shape projTy)
   guard (Array.length prodCall.args == Array.length prod.info.argTypes)
   guard (compatible Int expr)
   let
@@ -64,8 +71,29 @@ tryFuseDirect modName plans expr = do
     rewrittenArgs = map (rewriteExprWithPlans modName plans) keptArgs
     argExprs = map _.expr rewrittenArgs
     argUsed = foldMap _.used rewrittenArgs
-  workerCallExpr <- buildWorkerApp modName prod.info.worker prod.info.workerType Int argExprs
-  pure { expr: workerCallExpr, used: Set.insert prod.info.worker argUsed }
+    workerRetTy = substShape shape Int prod.info.retType
+  workerCallExpr <- buildWorkerApp modName prod.info.worker prod.info.workerType workerRetTy argExprs
+  let
+    finalExpr = foldl
+      (\acc step ->
+        let wrapped = NeutralExpr (Accessor acc step.acc)
+        in case step.outerTy of
+          Just t -> typed (substShape shape Int t) wrapped
+          Nothing -> wrapped)
+      workerCallExpr
+      peeled.projs
+  pure { expr: typed Int finalExpr, used: Set.insert prod.info.worker argUsed }
+  where
+  peelWrapperProjs = go []
+    where
+    go acc e = case e of
+      NeutralExpr (Typed outerTy (NeutralExpr (Accessor src a@(GetCtorField ctor _ _ _ _ idx))))
+        | isWrapperCtor ctor -> go (Array.cons { ctor, idx, acc: a, outerTy: Just outerTy } acc) src
+      NeutralExpr (Accessor src a@(GetCtorField ctor _ _ _ _ idx))
+        | isWrapperCtor ctor -> go (Array.cons { ctor, idx, acc: a, outerTy: Nothing } acc) src
+      NeutralExpr (Typed _ inner) -> go acc inner
+      NeutralExpr (Syn.TypeApp inner _) -> go acc inner
+      _ -> { inner: e, projs: acc }
 
 -- | Pattern B: `let v = prod args... in body` where `prod` returns `T` or wrapper `W[T]`
 -- | and every `T`-typed projection of `v` in `body` flows solely into `eval`.
@@ -141,8 +169,8 @@ fuseLet modName plans mb lvl rhs body = do
       guard (Array.length prodCall.args == Array.length prod.info.argTypes)
       let paired = Array.mapWithIndex Tuple prodCall.args
       guard (all (\(Tuple i a) -> fromMaybe true (Array.index prod.info.keptParams i) || isTrivialPureArg a) paired)
-      let target = plan.consumer.shape.ty
-      let newRetTy = substType target Int prod.info.retType
+      let shape = plan.consumer.shape
+      let newRetTy = substShape shape Int prod.info.retType
       let initTracked = Map.singleton (Tuple mb lvl) prod.info.retType
       res <- rewriteConsumerBody modName plan.consumer initTracked body
       guard (res.evalCount >= 1)
@@ -172,22 +200,22 @@ type BodyRes =
 rewriteConsumerBody :: ModuleName -> Consumer -> Map Ref ExprType -> NeutralExpr -> Maybe BodyRes
 rewriteConsumerBody modName consumer = go
   where
-  target = consumer.shape.ty
+  shape = consumer.shape
 
   matchTrackedPath :: Map Ref ExprType -> NeutralExpr -> Maybe { origTy :: ExprType, rewritten :: NeutralExpr }
   matchTrackedPath tracked (NeutralExpr syntax) = case syntax of
     Typed ty inner -> do
       r <- matchTrackedPath tracked inner
-      pure { origTy: r.origTy, rewritten: typed (substType target Int ty) r.rewritten }
+      pure { origTy: r.origTy, rewritten: typed (substShape shape Int ty) r.rewritten }
     Syn.TypeApp inner ty -> do
       r <- matchTrackedPath tracked inner
-      pure { origTy: r.origTy, rewritten: NeutralExpr (Syn.TypeApp r.rewritten (substType target Int ty)) }
+      pure { origTy: r.origTy, rewritten: NeutralExpr (Syn.TypeApp r.rewritten (substShape shape Int ty)) }
     Local mb lvl -> do
       ty <- Map.lookup (Tuple mb lvl) tracked
       pure { origTy: ty, rewritten: NeutralExpr (Local mb lvl) }
     Accessor src acc@(GetCtorField ctor _ _ _ _ idx) | isWrapperCtor ctor -> do
       r <- matchTrackedPath tracked src
-      fieldTy <- projectWrapperField ctor idx r.origTy
+      fieldTy <- projectWrapperField ctor idx (normalizeShapeTy shape r.origTy)
       pure { origTy: fieldTy, rewritten: NeutralExpr (Accessor r.rewritten acc) }
     _ -> Nothing
 
@@ -200,11 +228,11 @@ rewriteConsumerBody modName consumer = go
     Nothing -> case e of
       NeutralExpr (Typed ty inner) -> do
         r <- matchTrackedCarrier tracked (Just ty) inner
-        let origTy = if mentionsType target ty then ty else r.origTy
-        pure { origTy, rewritten: typed (substType target Int ty) r.rewritten }
+        let origTy = if mentionsShape shape ty then ty else r.origTy
+        pure { origTy, rewritten: typed (substShape shape Int ty) r.rewritten }
       NeutralExpr (Syn.TypeApp inner ty) -> do
         r <- matchTrackedCarrier tracked mbOuterTy inner
-        pure { origTy: r.origTy, rewritten: NeutralExpr (Syn.TypeApp r.rewritten (substType target Int ty)) }
+        pure { origTy: r.origTy, rewritten: NeutralExpr (Syn.TypeApp r.rewritten (substShape shape Int ty)) }
       NeutralExpr (CtorSaturated ctor kind typeName ctorName fields) | isWrapperCtor ctor -> do
         rewrittenFields <- traverse
           (\(Tuple lbl fExpr) -> case matchTrackedCarrier tracked Nothing fExpr of
@@ -216,7 +244,7 @@ rewriteConsumerBody modName consumer = go
           fields
         let ctorExpr = NeutralExpr (CtorSaturated ctor kind typeName ctorName (map (\f -> Tuple f.lbl f.expr) rewrittenFields))
         let inferredTy = case mbOuterTy of
-              Just t | mentionsType target t -> Just t
+              Just t | mentionsShape shape t -> Just t
               _ -> inferWrapperCtorTy ctor (map _.ty rewrittenFields)
         origTy <- inferredTy
         pure { origTy, rewritten: ctorExpr }
@@ -231,16 +259,16 @@ rewriteConsumerBody modName consumer = go
         rFall <- case fallback of
           NeutralExpr (Fail msg) -> Just { rewritten: NeutralExpr (Fail msg), ty: Nothing }
           NeutralExpr (Typed ty (NeutralExpr (Fail msg))) ->
-            Just { rewritten: typed (substType target Int ty) (NeutralExpr (Fail msg)), ty: Nothing }
+            Just { rewritten: typed (substShape shape Int ty) (NeutralExpr (Fail msg)), ty: Nothing }
           _ -> do
             rf <- matchTrackedCarrier tracked mbOuterTy fallback
             Just { rewritten: rf.rewritten, ty: Just rf.origTy }
-        let candTys = Array.mapMaybe (\p -> if mentionsType target p.ty then Just p.ty else Nothing) (NEA.toArray rPairs)
+        let candTys = Array.mapMaybe (\p -> if mentionsShape shape p.ty then Just p.ty else Nothing) (NEA.toArray rPairs)
               <> case rFall.ty of
-                   Just t | mentionsType target t -> [ t ]
+                   Just t | mentionsShape shape t -> [ t ]
                    _ -> []
         origTy <- case mbOuterTy of
-          Just t | mentionsType target t -> Just t
+          Just t | mentionsShape shape t -> Just t
           _ -> Array.head candTys
         pure { origTy, rewritten: NeutralExpr (Branch (map _.pair rPairs) rFall.rewritten) }
       _ -> Nothing
@@ -266,12 +294,12 @@ rewriteConsumerBody modName consumer = go
         PrimOp (Op1 (OpIsTag ctor) src)
           | isWrapperCtor ctor
           , Just r <- matchTrackedPath tracked src
-          , r.origTy /= target ->
+          , not (isShapeTarget shape r.origTy) ->
               Just { expr: NeutralExpr (PrimOp (Op1 (OpIsTag ctor) r.rewritten)), evalCount: 0 }
 
         Accessor _ (GetCtorField _ _ _ _ _ _)
           | Just r <- matchTrackedPath tracked expr ->
-              if not (mentionsType target r.origTy) then
+              if not (mentionsShape shape r.origTy) then
                 Just { expr: r.rewritten, evalCount: 0 }
               else
                 Nothing
@@ -282,7 +310,7 @@ rewriteConsumerBody modName consumer = go
 
         Let mb lvl rhs body ->
           case matchTrackedCarrier tracked Nothing rhs of
-            Just r | mentionsType target r.origTy -> do
+            Just r | mentionsShape shape r.origTy -> do
               let tracked' = Map.insert (Tuple mb lvl) r.origTy (deleteLevel lvl tracked)
               rb <- go tracked' body
               Just { expr: NeutralExpr (Let mb lvl r.rewritten rb.expr), evalCount: rb.evalCount }
@@ -329,7 +357,7 @@ rewriteConsumerBody modName consumer = go
 
         Typed ty inner -> do
           case matchTrackedPath tracked inner of
-            Just r | not (mentionsType target r.origTy) ->
+            Just r | not (mentionsShape shape r.origTy) ->
               Just { expr: typed ty r.rewritten, evalCount: 0 }
             _ -> do
               ri <- go tracked inner
@@ -353,5 +381,5 @@ rewriteConsumerBody modName consumer = go
       [ a ] -> Just a
       _ -> Nothing
     r <- matchTrackedPath tracked arg
-    guard (r.origTy == target)
+    guard (isShapeTarget shape r.origTy)
     Just { expr: typed Int r.rewritten, evalCount: 1 }

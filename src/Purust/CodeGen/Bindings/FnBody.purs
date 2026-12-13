@@ -19,10 +19,10 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Array.Analysis (collectHoistableLoopArrays, wrapHoistedLoopArraySlices)
-import Purust.CodeGen.Array.IntSliceCaps (collectTopLevelIntSliceParams)
+import Purust.CodeGen.Array.IntSliceCaps (collectTopLevelBoxedSliceParams, collectTopLevelIntSliceParams)
 import Purust.CodeGen.Expr.CpsDefuncEmit (tryEmitCpsDefunc)
 import Purust.CodeGen.Expr.CtorHelperExpand (analyzeInvariantIntArrayParam, expandLocalCtorHelpers)
-import Purust.CodeGen.Ir.Analysis (continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapInt32LoopBodies)
+import Purust.CodeGen.Ir.Analysis (continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapColdFallback, wrapInt32LoopBodies)
 import Purust.CodeGen.Ir.Core (buildCallBindingGroupAt, dedupArgs, hasDirectUncurriedVarCall, hasTailSelfCall, inferTypeExpr, shapeFunctionType)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, tryCurriedEffectWorker)
 import Purust.CodeGen.List.TrmcEmit (tryEmitTopTrmcSpine)
@@ -277,6 +277,14 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
     topNonRecIntSlices =
       if isSelfRecursive || isJust mbDirectEffName || not (Array.null ufnEntries) then []
       else collectTopLevelIntSliceParams valueEnums modNameStr effParamPairs effTopBody
+    topNonRecBoxedSlices =
+      if isSelfRecursive || isJust mbDirectEffName || not (Array.null ufnEntries) then []
+      else collectTopLevelBoxedSliceParams valueEnums modNameStr effParamPairs effTopBody
+    wrapNonRecBoxedSlices slices curReuse emitCore = case slices of
+      [ s0 ] ->
+        let rBox = curReuse { boxedArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.boxedArraySliceVars }
+        in "if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").boxed_array_slice_now() {\n        " <> emitCore rBox <> "\n    } else {\n        " <> wrapColdFallback (emitCore curReuse) <> "\n    }"
+      _ -> emitCore curReuse
     wrapNonRecIntSlices slices curReuse emitCore = case slices of
       [] -> emitCore curReuse
       [ s0 ] ->
@@ -292,8 +300,8 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
   in if Array.null i32Names then
     if hasTopWrapper then
       Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice (\curReuse -> wrapLoop (renderTopBodyWith curReuse effMbLoop)))) true
-    else if not (Array.null topNonRecIntSlices) then
-      Tuple (ufnDecls <> wrapNonRecIntSlices topNonRecIntSlices topLoopReuse (\curReuse -> renderTopBodyWith curReuse effMbLoop)) false
+    else if not (Array.null topNonRecIntSlices) || not (Array.null topNonRecBoxedSlices) then
+      Tuple (ufnDecls <> wrapNonRecIntSlices topNonRecIntSlices topLoopReuse (\r1 -> wrapNonRecBoxedSlices topNonRecBoxedSlices r1 (\curReuse -> renderTopBodyWith curReuse effMbLoop))) false
     else if Array.null ufnEntries then Tuple i64Code false
     else if isSelfRecursive then Tuple (ufnDecls <> "loop {\n            break " <> i64Code <> ";\n        }") true
     else Tuple (ufnDecls <> i64Code) false
@@ -360,10 +368,12 @@ emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity,
               aliases = Array.mapWithIndex (\i name -> if name == "_" then "" else "    let " <> name <> " = a" <> show i <> ";\n") prefixNames
               argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) remainingTypes
               sIdxSet = fromMaybe Set.empty mbStrBorrow
-              asciiIdxSet = Set.fromFoldable (fromMaybe [] mbFnAscii)
+              asciiList = fromMaybe [] mbFnAscii
+              asciiIdxSet = Set.fromFoldable asciiList
+              asciiSym i = if Array.length asciiList == 1 then "__PURUST_ASCII_" <> show i else "__purust_ascii_" <> show i
               prefixBorrowed = Array.foldl (\s (Tuple i name) -> if name /= "_" && Set.member i sIdxSet then Set.insert (sanitizeIdent name) s else s) fnReuseContext.borrowedStrVars (Array.mapWithIndex Tuple prefixNames)
-              prefixAscii = Array.foldl (\mp (Tuple i name) -> if name /= "_" && Set.member i asciiIdxSet then Map.insert (sanitizeIdent name) ("__purust_ascii_" <> show i) mp else mp) fnReuseContext.knownAsciiStrVars (Array.mapWithIndex Tuple prefixNames)
-              lrAscii = Array.foldl (\mp i -> if Set.member (prefixArity + i) asciiIdxSet then Map.insert ("__purust_arg_" <> show i) ("__purust_ascii_" <> show (prefixArity + i)) mp else mp) prefixAscii (Array.range 0 (Array.length remainingTypes - 1))
+              prefixAscii = Array.foldl (\mp (Tuple i name) -> if name /= "_" && Set.member i asciiIdxSet then Map.insert (sanitizeIdent name) (asciiSym i) mp else mp) fnReuseContext.knownAsciiStrVars (Array.mapWithIndex Tuple prefixNames)
+              lrAscii = Array.foldl (\mp i -> if Set.member (prefixArity + i) asciiIdxSet then Map.insert ("__purust_arg_" <> show i) (asciiSym (prefixArity + i)) mp else mp) prefixAscii (Array.range 0 (Array.length remainingTypes - 1))
               lrReuse = fnReuseContext
                 { borrowedStrVars = Array.foldl (\s i -> if Set.member (prefixArity + i) sIdxSet then Set.insert ("__purust_arg_" <> show i) s else s) prefixBorrowed (Array.range 0 (Array.length remainingTypes - 1))
                 , knownAsciiStrVars = lrAscii
@@ -395,10 +405,12 @@ emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity,
       else
         let argNames = Array.mapWithIndex (\i _ -> "__purust_arg_" <> show i) argTypes
             sIdxSet = fromMaybe Set.empty mbStrBorrow
-            asciiIdxSet = Set.fromFoldable (fromMaybe [] mbFnAscii)
+            asciiList = fromMaybe [] mbFnAscii
+            asciiIdxSet = Set.fromFoldable asciiList
+            asciiSym i = if Array.length asciiList == 1 then "__PURUST_ASCII_" <> show i else "__purust_ascii_" <> show i
             lrReuse = fnReuseContext
               { borrowedStrVars = Array.foldl (\s i -> if Set.member i sIdxSet then Set.insert ("__purust_arg_" <> show i) s else s) fnReuseContext.borrowedStrVars (Array.range 0 (Array.length argTypes - 1))
-              , knownAsciiStrVars = Array.foldl (\mp i -> if Set.member i asciiIdxSet then Map.insert ("__purust_arg_" <> show i) ("__purust_ascii_" <> show i) mp else mp) fnReuseContext.knownAsciiStrVars (Array.range 0 (Array.length argTypes - 1))
+              , knownAsciiStrVars = Array.foldl (\mp i -> if Set.member i asciiIdxSet then Map.insert ("__purust_arg_" <> show i) (asciiSym i) mp else mp) fnReuseContext.knownAsciiStrVars (Array.range 0 (Array.length argTypes - 1))
               }
         in map (\appliedLetRec ->
           let extBound = Map.fromFoldable (Array.zip argNames argTypes)

@@ -52,9 +52,9 @@ codegenExpr_
 codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr@(NeutralExpr syn) =
   let
     boxCtx =
-      if isNothing reuseContext.targetUnboxedRet && isNothing reuseContext.targetUnboxedEffScalar && Map.isEmpty reuseContext.deadCellCandidates && isNothing reuseContext.targetArrayPush && isNothing reuseContext.altFailJoin
+      if isNothing reuseContext.targetUnboxedRet && not reuseContext.targetCowStr && isNothing reuseContext.targetUnboxedEffScalar && Map.isEmpty reuseContext.deadCellCandidates && isNothing reuseContext.targetArrayPush && isNothing reuseContext.altFailJoin
         then reuseContext
-        else reuseContext { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing }
+        else reuseContext { targetUnboxedRet = Nothing, targetCowStr = false, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing }
     exprCtx = { emitExpr: codegenExpr_, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr }
   in
     if isJust reuseContext.targetUnboxedRet && not (isTailUnboxedNode currentMod reuseContext boxCtx mbLoop aritiesMap expr) then
@@ -132,6 +132,7 @@ isTailUnboxedNode currentMod reuseContext boxCtx mbLoop aritiesMap expr@(Neutral
       Branch _ _ -> true
       Let _ _ _ _ -> true
       Local _ _ -> true
+      Lit (LitRecord _) -> true
       Fail _ -> true
       App _ _ -> continuesLoop currentMod mbLoop expr || maybe false (\m -> isNothing m.deltaFields && m.structName == Just targetSn) (matchTcoRecValCall currentMod reuseContext.tcoRecValFns expr)
       UncurriedApp _ _ -> continuesLoop currentMod mbLoop expr || maybe false (\m -> isNothing m.deltaFields && m.structName == Just targetSn) (matchTcoRecValCall currentMod reuseContext.tcoRecValFns expr)

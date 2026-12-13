@@ -36,6 +36,7 @@ import Purust.Opt.DecoderSchemas (specializeDecoderSchemas)
 import Purust.Opt.BalancedLoop (prepareBalancedLoops)
 import Purust.Opt.ArenaRegion.Analysis (collectArenaAdts, collectArenaFns)
 import Purust.Opt.ArenaRegion.Emit (emitArenaAdtDefs, emitArenaCompanions)
+import Purust.Opt.ScopedEnvMap (collectScopedEnvFns)
 import Purust.Opt.GenericFusion (optimizeGenericInstances)
 import Purust.Opt.EndoWorkers (optimizeEndoWorkers)
 import Purust.Opt.CatamorphismFusion (optimizeCatamorphismFusion)
@@ -68,7 +69,7 @@ import Purust.CodeGen.Map.Analysis (computeLocalFoldStepFns)
 import Purust.CodeGen.Map.RoAnalysis (computeRoStrMapFns)
 import Purust.CodeGen.List.SpineFusion (analyzeSpineConsumers, analyzeSpineProducers)
 import Purust.CodeGen.List.FilterAnalysis (computeEndoListBuilders)
-import Purust.CodeGen.Loop.Analysis (computeDirectEffFns, computeStrBorrowFns, computeAdtBorrowFns, computeUnboxedRetFns)
+import Purust.CodeGen.Loop.Analysis (computeDirectEffFns, computeStrBorrowFns, computeAdtBorrowFns, computeUnboxedRetFns, computeCowStrTupleFns)
 import Purust.CodeGen.Loop.TcoRecordParam (computeTcoRecValFns)
 import Purust.CodeGen.CompanionAnalysis (computeHoSpecFns, computeLocalEqWorkers, computeRevAccListBuilders)
 import Purust.CodeGen.Bindings (codegenBindingGroup)
@@ -154,6 +155,7 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
               , "    PairTree(__PurustPairMap)"
               , "    FlatStr(Vec<(crate::UnknownType, crate::UnknownType)>)"
               , "    FlatStr7(Vec<(u64, crate::UnknownType)>)"
+              , "    FlatStr7Int(Vec<(u64, i64)>)"
               ]
           else baseCtors
         takeBody = case takeDummyForDecl decl of
@@ -165,7 +167,18 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
           if isValueEnum valueEnums modNameStr decl.name && not (Array.null decl.constructors) then
             if Array.all (Array.null <<< _.fields) decl.constructors then
               let entries = map (\ctor -> "purust_core::Value::box_shared(std::rc::Rc::new(" <> enumName <> "::" <> sanitizeIdent ctor.name <> "))") decl.constructors
-              in "impl " <> enumName <> " { #[inline] pub fn __purust_box(self) -> purust_core::Value { std::thread_local! { static __PURUST_BOXED: [purust_core::Value; " <> show (Array.length entries) <> "] = [ " <> String.joinWith ", " entries <> " ]; } __PURUST_BOXED.with(|arr| arr[self as usize].clone()) } }\n"
+                  u8Methods =
+                    if Array.length decl.constructors <= 255 then
+                      let firstCtor = fromMaybe "" (map (\c -> "Self::" <> sanitizeIdent c.name) (Array.head decl.constructors))
+                          fromU8Body = case Array.uncons decl.constructors of
+                            Just { head: _, tail } | not (Array.null tail) ->
+                              "match v { " <> String.joinWith " " (Array.mapWithIndex (\i c -> show (i + 1) <> " => Self::" <> sanitizeIdent c.name <> ",") tail) <> " _ => " <> firstCtor <> " }"
+                            _ -> "{ let _ = v; " <> firstCtor <> " }"
+                      in " #[inline(always)] pub fn __purust_from_u8(v: u8) -> Self { " <> fromU8Body <> " }" <>
+                         " pub fn __purust_box_u8(v: u8) -> purust_core::Value { Self::__purust_from_u8(v).__purust_box() }" <>
+                         " pub fn __purust_unbox_u8(v: &purust_core::Value) -> std::option::Option<u8> { v.try_unwrap_class::<Self>().map(|r| *r as u8) }"
+                    else ""
+              in "impl " <> enumName <> " { #[inline] pub fn __purust_box(self) -> purust_core::Value { std::thread_local! { static __PURUST_BOXED: [purust_core::Value; " <> show (Array.length entries) <> "] = [ " <> String.joinWith ", " entries <> " ]; } __PURUST_BOXED.with(|arr| arr[self as usize].clone()) }" <> u8Methods <> " }\n"
             else
               "impl " <> enumName <> " { #[inline] pub fn __purust_box(self) -> purust_core::Value { purust_core::Value::box_shared(std::rc::Rc::new(self)) } }\n"
           else ""
@@ -510,6 +523,7 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
       (Set.map (\(Ident name) -> modNameStr <> "_" <> sanitizeIdent name) (Set.union endoFused.workers (Set.union fused.workers scalarized.workers)))
     fnIterSet = Set.map (\(Ident name) -> modNameStr <> "_" <> sanitizeIdent name) (countedFunctionProducers backendMod.name namedGroups)
     unboxedRetFns = computeUnboxedRetFns renames valueEnums modNameStr globalAritiesMap globalClassFields adtBorrowFns privateWorkerSet fnIterSet namedGroups
+    cowStrTupleFns = computeCowStrTupleFns modNameStr globalAritiesMap unboxedRetFns strBorrowFns namedGroups
     invariantStrIdxs isSelfRec idNm bExpr sIdxs =
       let sorted = Array.sort (Array.fromFoldable sIdxs)
       in if not isSelfRec then sorted
@@ -575,7 +589,7 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
     roStrMapForeachStrFns = computeRoStrMapForeachStrFns modNameStr roStrMapFns globalAritiesMap namedGroups
     spineProducers = analyzeSpineProducers valueEnums modNameStr globalAritiesMap globalClassFields namedGroups
     spineConsumers = analyzeSpineConsumers valueEnums modNameStr localStackAdts globalAritiesMap globalClassFields namedGroups
-    unboxedRecStateFns = analyzeUnboxedRecStateFns renames valueEnums modNameStr options.knownRecordShapes globalAritiesMap globalClassFields (Set.unions [ effBlockedNames, Map.keys directEffFns, Map.keys roStrMapFns ]) namedGroups
+    unboxedRecStateFns = analyzeUnboxedRecStateFns typedRecordLayouts renames valueEnums modNameStr options.knownRecordShapes globalAritiesMap globalClassFields (Set.unions [ effBlockedNames, Map.keys directEffFns, Map.keys roStrMapFns ]) namedGroups
     tcoRecValFns = computeTcoRecValFns typedRecordLayouts renames valueEnums modNameStr options.knownRecordShapes globalAritiesMap globalClassFields (Set.unions [ effBlockedNames, Map.keys directEffFns, Map.keys roStrMapFns, Map.keys unboxedRecStateFns, Map.keys localUncurriedFns, Map.keys globalUncurriedFns ]) (hasStandardMap || hasStandardListTypes || hasStandardListMod) namedGroups
     constCharArrays = computeConstCharArrays modNameStr namedGroups
     localEqAliases = Map.fromFoldable $ Array.concatMap (\g ->
@@ -595,6 +609,7 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
       , Map.keys spineProducers, Map.keys spineConsumers, Map.keys endoListBuilders
       ]
     arenaInfo = collectArenaFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns unboxedRetFns unboxedAsciiFns sborrowAsciiFns arenaBlockedNames localEqWorkers localEqAliases candArenaAdts namedGroups
+    scopedEnvFns = collectScopedEnvFns valueEnums modNameStr globalAritiesMap localOrdKinds (Set.unions [ arenaBlockedNames, Map.keys unboxedRetFns, Map.keys strBorrowFns ]) namedGroups
     stringIntoFns = computeStringIntoFns modNameStr globalAritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns (Set.unions [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys hoSpecFns, Map.keys unboxedRetFns, Map.keys roStrMapFns ]) namedGroups
     arenaEnumsCode = emitArenaAdtDefs valueEnums modNameStr arenaInfo.arenaAdts
     baseReuseContext = emptyReuseContext
@@ -641,6 +656,7 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
       , endoListBuilders = endoListBuilders
       , revAccListBuilders = computeRevAccListBuilders modNameStr globalAritiesMap globalClassFields namedGroups
       , unboxedRetFns = unboxedRetFns
+      , cowStrTupleFns = cowStrTupleFns
       , unboxedAsciiFns = unboxedAsciiFns
       , sborrowAsciiFns = sborrowAsciiFns
       , unboxedRecStateFns = unboxedRecStateFns
@@ -654,6 +670,7 @@ codegenModuleWithLayoutsAndEffs externalDirectEffFns typedRecordLayouts options 
       , arenaAdts = arenaInfo.arenaAdts
       , arenaFns = arenaInfo.arenaFns
       , arenaEqWorkers = arenaInfo.arenaEqWorkers
+      , scopedEnvFns = scopedEnvFns
       , stringIntoFns = stringIntoFns
       }
     workerGroups = map (\worker -> { recursive: worker.recursive, bindings: [Tuple (Ident worker.name) worker.expr] }) workers

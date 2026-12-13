@@ -22,7 +22,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (CountedAffineIdx(..), CountedLoopBounds, EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, STArrElemKind)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildren, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemRustType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (bodyUsesInt32Ops, exprSmallIntBound, extractPeekImplCall, hasTailSelfCall, inferTypeExpr, isExactInt32Mul)
-import Purust.CodeGen.Ir.Analysis (activeInt32Vars, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, matchFusedOptCall, resolveAffineOffsetWith, resolveCountedOffsetWith, resolveInvariantOffsetWith)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, matchBoundedLocalExpr, matchFusedOptCall, resolveAffineOffsetWith, resolveBoundedRoIdxWith, resolveCountedOffsetWith, resolveInvariantOffsetWith, wrapColdFallback)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, maySetFastExnWith)
 
 emitSTCountedLoop
@@ -125,7 +125,17 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
         guard (Array.all (\v -> v == idxVar || isCopyScalarVar v) (Array.fromFoldable effVarying))
         guard (not (hasTailSelfCall currentMod stLoop hdr.exitArm))
         guard (not (maySetFastExnWith r currentMod hdr.contArm))
-        let allTailStepByOne inv aliases expr = case stripEff expr of
+        let stepFail = { ok: false, hasStep: false, hasEarlyExit: false }
+            mergeSteps a b = { ok: a.ok && b.ok, hasStep: a.hasStep || b.hasStep, hasEarlyExit: a.hasEarlyExit || b.hasEarlyExit }
+            checkSelfCall inv aliases argsArr =
+              let ok = Array.length argsArr == Array.length sanParams
+                    && Array.all (\a -> not (containsSelfRef a)) argsArr
+                    && (Array.index argsArr idxParamIdx >>= resolveCountedOffsetWith idxVar inv aliases) == Just { base: Nothing, off: 1 }
+                    && Array.all (\(Tuple i p) ->
+                         i == idxParamIdx || p == "_" || Set.member p effVarying || (Array.index argsArr i >>= localVarName) == Just p
+                       ) (Array.mapWithIndex Tuple sanParams)
+              in { ok, hasStep: ok, hasEarlyExit: false }
+            checkTailSteps inv aliases expr = case stripEff expr of
               NeutralExpr (Let mbId lvl val body) ->
                 let nm = identOf mbId lvl
                     inv' = Set.delete nm inv
@@ -133,39 +143,30 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                     aliases' = case resolveCountedOffsetWith idxVar inv aliases val of
                       Just co | co.base /= Just nm -> Map.insert nm co cleanAliases
                       _ -> cleanAliases
-                in nm /= idxVar && nm /= loopName && not (containsSelfRef val) && allTailStepByOne inv' aliases' body
+                in if nm /= idxVar && nm /= loopName && not (containsSelfRef val) then checkTailSteps inv' aliases' body else stepFail
               NeutralExpr (EffectBind mbId lvl val body) ->
                 let nm = identOf mbId lvl
                     inv' = Set.delete nm inv
                     aliases' = Map.filter (\co -> co.base /= Just nm) (Map.delete nm aliases)
-                in nm /= idxVar && nm /= loopName && not (containsSelfRef val) && allTailStepByOne inv' aliases' body
+                in if nm /= idxVar && nm /= loopName && not (containsSelfRef val) then checkTailSteps inv' aliases' body else stepFail
               NeutralExpr (LetRec _ bs body) ->
                 let names = map (\(Tuple (Ident n) _) -> sanitizeIdent n) (NonEmptyArray.toArray bs)
                     valsOk = Array.all (\(Tuple _ v) -> not (containsSelfRef v)) (NonEmptyArray.toArray bs)
                     inv' = Array.foldl (\s nm -> Set.delete nm s) inv names
                     aliases' = Array.foldl (\m nm -> Map.filter (\co -> co.base /= Just nm) (Map.delete nm m)) aliases names
-                in not (Array.elem idxVar names) && not (Array.elem loopName names) && valsOk && allTailStepByOne inv' aliases' body
+                in if not (Array.elem idxVar names) && not (Array.elem loopName names) && valsOk then checkTailSteps inv' aliases' body else stepFail
               NeutralExpr (Branch bs fb) ->
-                allTailStepByOne inv aliases fb && Array.all (\(Pair c b) -> not (containsSelfRef c) && allTailStepByOne inv aliases b) (NonEmptyArray.toArray bs)
-              NeutralExpr (App fn args) ->
-                let argsArr = NonEmptyArray.toArray args
-                in isSelfRef fn
-                  && Array.length argsArr == Array.length sanParams
-                  && Array.all (\a -> not (containsSelfRef a)) argsArr
-                  && (Array.index argsArr idxParamIdx >>= resolveCountedOffsetWith idxVar inv aliases) == Just { base: Nothing, off: 1 }
-                  && Array.all (\(Tuple i p) ->
-                       i == idxParamIdx || p == "_" || Set.member p effVarying || (Array.index argsArr i >>= localVarName) == Just p
-                     ) (Array.mapWithIndex Tuple sanParams)
-              NeutralExpr (UncurriedApp fn argsArr) ->
-                isSelfRef fn
-                  && Array.length argsArr == Array.length sanParams
-                  && Array.all (\a -> not (containsSelfRef a)) argsArr
-                  && (Array.index argsArr idxParamIdx >>= resolveCountedOffsetWith idxVar inv aliases) == Just { base: Nothing, off: 1 }
-                  && Array.all (\(Tuple i p) ->
-                       i == idxParamIdx || p == "_" || Set.member p effVarying || (Array.index argsArr i >>= localVarName) == Just p
-                     ) (Array.mapWithIndex Tuple sanParams)
-              _ -> false
-        guard (allTailStepByOne invariantIntVars Map.empty hdr.contArm)
+                Array.foldl (\acc (Pair c b) ->
+                  if not (containsSelfRef c) then mergeSteps acc (checkTailSteps inv aliases b) else stepFail
+                ) (checkTailSteps inv aliases fb) (NonEmptyArray.toArray bs)
+              NeutralExpr (App fn args) | isSelfRef fn -> checkSelfCall inv aliases (NonEmptyArray.toArray args)
+              NeutralExpr (UncurriedApp fn argsArr) | isSelfRef fn -> checkSelfCall inv aliases argsArr
+              leaf ->
+                if not (containsSelfRef leaf) && (isEffectNode leaf || executesInEffectBlockWith r currentMod leaf)
+                  then { ok: true, hasStep: false, hasEarlyExit: true }
+                  else stepFail
+            tailStepInfo = checkTailSteps invariantIntVars Map.empty hdr.contArm
+        guard (tailStepInfo.ok && tailStepInfo.hasStep)
         let emptyAcc =
               { intSlices: Map.empty
               , numSlices: Map.empty
@@ -174,6 +175,7 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
               , stAffine: Set.empty :: Set (Tuple String CountedAffineIdx)
               , invIntReads: Set.empty :: Set (Tuple String (Tuple String Int))
               , invNumReads: Set.empty :: Set (Tuple String (Tuple String Int))
+              , boundedUsed: Map.empty :: Map.Map String { needEqHi :: Set String, needEqHiConst :: Set Int, needInRange :: Set String }
               , badInt: Set.empty
               , badNum: Set.empty
               , badST: Set.empty
@@ -198,6 +200,7 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                  , stAffine: Set.union a.stAffine b.stAffine
                  , invIntReads: Set.union a.invIntReads b.invIntReads
                  , invNumReads: Set.union a.invNumReads b.invNumReads
+                 , boundedUsed: Map.unionWith (\x y -> { needEqHi: Set.union x.needEqHi y.needEqHi, needEqHiConst: Set.union x.needEqHiConst y.needEqHiConst, needInRange: Set.union x.needInRange y.needInRange }) a.boundedUsed b.boundedUsed
                  , badInt: Set.union cInt (Set.union a.badInt b.badInt)
                  , badNum: Set.union cNum (Set.union a.badNum b.badNum)
                  , badST: Set.union cST (Set.union a.badST b.badST)
@@ -211,7 +214,9 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
               AffRowMajor x -> x.rowVar /= nm && x.strideVar /= nm
               AffColMajor x -> x.strideVar /= nm && x.colVar /= nm
             ) (Map.delete nm affMap)
-            scan inv aliases affAliases e = case stripCodegenWrappers e of
+            cleanBound nm bMap = Map.filter (\req -> not (Set.member nm req.needEqHi) && not (Set.member nm req.needInRange)) (Map.delete nm bMap)
+            cleanBAlias nm baMap = Map.filter (\br -> br.base /= Just nm && br.local /= nm) (Map.delete nm baMap)
+            scan inv aliases affAliases bVars bAliases e = case stripCodegenWrappers e of
               NeutralExpr (EffectBind mbId lvl val body) ->
                 let nm = identOf mbId lvl
                     realVal = stripEffectDefer val
@@ -226,10 +231,12 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                     inv' = Set.delete nm inv
                     aliases' = Map.filter (\co -> co.base /= Just nm) (Map.delete nm aliases)
                     affAliases' = cleanAff nm affAliases
+                    bVars' = cleanBound nm bVars
+                    bAliases' = cleanBAlias nm bAliases
                     shadowBad = if Map.member nm r.intSTArrVars then Set.singleton nm else Set.empty
                 in case isFusedPeek, extractPeekImplCall currentMod realVal of
                   true, Just pk ->
-                    let idxAcc = scan inv aliases affAliases pk.idx
+                    let idxAcc = scan inv aliases affAliases bVars bAliases pk.idx
                         arrAcc = case localVarName pk.arr >>= \arrNm -> map (Tuple arrNm) (Map.lookup arrNm r.intSTArrVars) of
                           Just (Tuple arrNm si) ->
                             case resolveCountedOffsetWith idxVar inv aliases pk.idx of
@@ -238,21 +245,28 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                                   { stArrs = Map.singleton arrNm { base: co.base, minOff: co.off, maxOff: co.off }
                                   , stRoSlices = if si.readOnly then Map.singleton (Tuple arrNm co.base) { minOff: co.off, maxOff: co.off } else Map.empty
                                   }
-                              Nothing -> case resolveAffineOffsetWith currentMod idxVar inv aliases affAliases pk.idx of
-                                Just aff | si.readOnly -> emptyAcc { stAffine = Set.singleton (Tuple arrNm aff), badST = Set.singleton arrNm }
-                                _ -> emptyAcc { badST = Set.singleton arrNm }
-                          _ -> scan inv aliases affAliases pk.arr
-                        bodyAcc = scan inv' aliases' affAliases' body
+                              Nothing -> case resolveBoundedRoIdxWith inv (Map.keys bVars) bAliases pk.idx of
+                                Just br | si.readOnly, Just req <- Map.lookup br.local bVars ->
+                                  emptyAcc
+                                    { stArrs = Map.singleton arrNm { base: br.base, minOff: 0, maxOff: 0 }
+                                    , stRoSlices = Map.singleton (Tuple arrNm br.base) { minOff: 0, maxOff: 0 }
+                                    , boundedUsed = Map.singleton br.local req
+                                    }
+                                _ -> case resolveAffineOffsetWith currentMod idxVar inv aliases affAliases pk.idx of
+                                  Just aff | si.readOnly -> emptyAcc { stAffine = Set.singleton (Tuple arrNm aff), badST = Set.singleton arrNm }
+                                  _ -> emptyAcc { badST = Set.singleton arrNm }
+                          _ -> scan inv aliases affAliases bVars bAliases pk.arr
+                        bodyAcc = scan inv' aliases' affAliases' bVars' bAliases' body
                         res = mergeAcc (mergeAcc idxAcc arrAcc) bodyAcc
                     in res { badST = Set.union shadowBad res.badST, shadowedST = Set.union shadowBad res.shadowedST }
                   _, _ ->
-                    let valAcc = scan inv aliases affAliases realVal
-                        bodyAcc = scan inv' aliases' affAliases' body
+                    let valAcc = scan inv aliases affAliases bVars bAliases realVal
+                        bodyAcc = scan inv' aliases' affAliases' bVars' bAliases' body
                         res = mergeAcc valAcc bodyAcc
                     in res { badST = Set.union shadowBad res.badST, shadowedST = Set.union shadowBad res.shadowedST }
               NeutralExpr (Let mbId lvl val body) ->
                 let nm = identOf mbId lvl
-                    valAcc = scan inv aliases affAliases val
+                    valAcc = scan inv aliases affAliases bVars bAliases val
                     inv' = Set.delete nm inv
                     cleanAliases = Map.filter (\co -> co.base /= Just nm) (Map.delete nm aliases)
                     aliases' = case resolveCountedOffsetWith idxVar inv aliases val of
@@ -262,8 +276,16 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                     affAliases' = case resolveAffineOffsetWith currentMod idxVar inv aliases affAliases val of
                       Just aff -> Map.insert nm aff cAff
                       Nothing -> cAff
+                    cBV = cleanBound nm bVars
+                    bVars' = case matchBoundedLocalExpr idxVar inv val of
+                      Just req -> Map.insert nm req cBV
+                      Nothing -> cBV
+                    cBA = cleanBAlias nm bAliases
+                    bAliases' = case resolveBoundedRoIdxWith inv (Map.keys bVars) bAliases val of
+                      Just br | br.base /= Just nm && br.local /= nm -> Map.insert nm br cBA
+                      _ -> cBA
                     shadowBad = if Map.member nm r.intSTArrVars then Set.singleton nm else Set.empty
-                    bodyAcc = scan inv' aliases' affAliases' body
+                    bodyAcc = scan inv' aliases' affAliases' bVars' bAliases' body
                     res = mergeAcc valAcc bodyAcc
                 in res { badST = Set.union shadowBad res.badST, shadowedST = Set.union shadowBad res.shadowedST }
               NeutralExpr (Abs _ _) -> disqualifyFvs e emptyAcc
@@ -276,19 +298,19 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
               NeutralExpr (App fn args) | isSelfRef fn && NonEmptyArray.length args == Array.length sanParams ->
                 Array.foldl (\acc (Tuple i a) ->
                   case Array.index sanParams i of
-                    Just p | p /= idxVar && Set.member p effVarying -> mergeAcc acc (scan inv aliases affAliases a)
+                    Just p | p /= idxVar && Set.member p effVarying -> mergeAcc acc (scan inv aliases affAliases bVars bAliases a)
                     _ -> acc
                 ) emptyAcc (Array.mapWithIndex Tuple (NonEmptyArray.toArray args))
               NeutralExpr (UncurriedApp fn args) | isSelfRef fn && Array.length args == Array.length sanParams ->
                 Array.foldl (\acc (Tuple i a) ->
                   case Array.index sanParams i of
-                    Just p | p /= idxVar && Set.member p effVarying -> mergeAcc acc (scan inv aliases affAliases a)
+                    Just p | p /= idxVar && Set.member p effVarying -> mergeAcc acc (scan inv aliases affAliases bVars bAliases a)
                     _ -> acc
                 ) emptyAcc (Array.mapWithIndex Tuple args)
               stripped -> case extractPokeCall stripped of
                 Just pk ->
-                  let idxAcc = scan inv aliases affAliases pk.idx
-                      valAcc = scan inv aliases affAliases pk.val
+                  let idxAcc = scan inv aliases affAliases bVars bAliases pk.idx
+                      valAcc = scan inv aliases affAliases bVars bAliases pk.val
                       arrAcc = case localVarName pk.arr of
                         Just arrNm | Just si <- Map.lookup arrNm r.intSTArrVars, not si.readOnly ->
                           case resolveCountedOffsetWith idxVar inv aliases pk.idx of
@@ -296,7 +318,7 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                             Nothing -> emptyAcc { badST = Set.singleton arrNm }
                         Just arrNm | Map.member arrNm r.intSTArrVars ->
                           emptyAcc { badST = Set.singleton arrNm }
-                        _ -> scan inv aliases affAliases pk.arr
+                        _ -> scan inv aliases affAliases bVars bAliases pk.arr
                   in mergeAcc (mergeAcc idxAcc valAcc) arrAcc
                 Nothing ->
                   let optAcc = case matchFusedOptCall currentMod stripped of
@@ -314,8 +336,8 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                               _ -> emptyAcc
                             _, _ -> emptyAcc
                         _ -> emptyAcc
-                  in Array.foldl (\acc ch -> mergeAcc acc (scan inv aliases affAliases ch)) optAcc (exprChildren stripped)
-            scanned = scan invariantIntVars Map.empty Map.empty hdr.contArm
+                  in Array.foldl (\acc ch -> mergeAcc acc (scan inv aliases affAliases bVars bAliases ch)) optAcc (exprChildren stripped)
+            scanned = scan invariantIntVars Map.empty Map.empty Map.empty Map.empty hdr.contArm
             provenIntEntries = Array.mapMaybe (\(Tuple arrNm rng) ->
               if Set.member arrNm scanned.badInt then Nothing
               else map (\sv -> Tuple arrNm { srcVar: sv, sliceVar: "__st_ub_i_" <> arrNm, base: rng.base, minOff: rng.minOff, maxOff: rng.maxOff })
@@ -474,6 +496,11 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                    AffRowMajor a -> a.off
                    AffColMajor a -> a.off) provenSTAffineEntries
             minStart = Array.foldl (\m off -> max m (-off)) 0 allMinOffs
+            provenBoundedVars = Map.keys scanned.boundedUsed
+            boundedEqHi = Array.foldl (\s req -> Set.union s req.needEqHi) Set.empty (Array.fromFoldable (Map.values scanned.boundedUsed))
+            boundedEqHiConst = Array.foldl (\s req -> Set.union s req.needEqHiConst) Set.empty (Array.fromFoldable (Map.values scanned.boundedUsed))
+            boundedInRange = Array.foldl (\s req -> Set.union s req.needInRange) Set.empty (Array.fromFoldable (Map.values scanned.boundedUsed))
+            needZeroStart = not (Set.isEmpty provenBoundedVars)
             clb :: CountedLoopBounds
             clb =
               { idxVar
@@ -489,8 +516,10 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
               , provenInvIntReads: Map.fromFoldable (map (\x -> Tuple (Tuple x.arrNm (Tuple x.baseVar x.off)) x.hoistedVar) provenInvIntEntries)
               , guardedInvIntReads: Set.empty
               , provenInvNumReads: Map.fromFoldable (map (\x -> Tuple (Tuple x.arrNm (Tuple x.baseVar x.off)) x.hoistedVar) provenInvNumEntries)
+              , boundedRoVars: provenBoundedVars
+              , boundedRoIdxAliases: Map.empty
               }
-        pure { idxVar, hdr, minStart, provenIntEntries, provenNumEntries, provenSTEntries, provenSTRoEntries, provenSTAffineEntries, provenInvIntEntries, provenInvNumEntries, clb, narrowI32Vars, mulInvVars: collectMulHits.vars, mulInvReads: collectMulHits.reads }
+        pure { idxVar, hdr, minStart, hasEarlyExit: tailStepInfo.hasEarlyExit, provenIntEntries, provenNumEntries, provenSTEntries, provenSTRoEntries, provenSTAffineEntries, provenInvIntEntries, provenInvNumEntries, clb, narrowI32Vars, mulInvVars: collectMulHits.vars, mulInvReads: collectMulHits.reads, needZeroStart, boundedEqHi, boundedEqHiConst, boundedInRange }
   in case mbPlan of
     Nothing -> fallbackLoop
     Just plan ->
@@ -566,10 +595,16 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
             <> map (\(Tuple _ x) -> endExprFor x.base x.maxOff <> " < " <> x.srcVar <> ".len()") plan.provenNumEntries
             <> map (\(Tuple _ x) -> endExprFor x.base x.maxOff <> " < " <> x.srcVar <> ".len()") plan.provenSTEntries
           i32Guards = map (\v -> "((" <> v <> " as i32) as i64) == " <> v) plan.narrowI32Vars
+          boundedGuards =
+            (if plan.needZeroStart then [ plan.idxVar <> " == 0_i64" ] else [])
+            <> map (\v -> v <> " == __st_hi_incl") (Array.fromFoldable plan.boundedEqHi)
+            <> map (\k -> show k <> "_i64 == __st_hi_incl") (Array.fromFoldable plan.boundedEqHiConst)
+            <> map (\v -> v <> " >= 0_i64 && " <> v <> " <= __st_hi_incl") (Array.fromFoldable plan.boundedInRange)
           condExpr =
             plan.idxVar <> " >= " <> show plan.minStart <> "_i64"
             <> " && __st_hi_incl >= " <> plan.idxVar
             <> " && __st_hi_incl < " <> hiMaxBound
+            <> foldMap (\c -> " && " <> c) boundedGuards
             <> foldMap (\c -> " && " <> c) i32Guards
             <> foldMap (\c -> " && " <> c) baseGuards
             <> foldMap (\c -> " && " <> c) lenChecks
@@ -628,8 +663,8 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
             ) plan.provenSTRoEntries
             <> affSliceBinds
             <> invHoistBinds
-          startBind = if Array.null plan.provenSTRoEntries then "" else "        let __rng_start: usize = " <> plan.idxVar <> " as usize;\n"
-          loopStartExpr = if Array.null plan.provenSTRoEntries then "(" <> plan.idxVar <> " as usize)" else "__rng_start"
+          startBind = if Array.null plan.provenSTRoEntries then "" else "        let __rng_start: usize = " <> (if plan.needZeroStart then "0_usize" else plan.idxVar <> " as usize") <> ";\n"
+          loopStartExpr = if plan.needZeroStart then "0_usize" else if Array.null plan.provenSTRoEntries then "(" <> plan.idxVar <> " as usize)" else "__rng_start"
           narrowI32Decls = foldMap (\v -> "        let mut " <> v <> ": i32 = " <> v <> " as i32;\n") plan.narrowI32Vars
           widenI32Decls = foldMap (\v -> "        let mut " <> v <> ": i64 = " <> v <> " as i64;\n") plan.narrowI32Vars
           baseContReuse = r
@@ -638,11 +673,21 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
             }
           emitForWith ctx =
             let bodyCode = emitExpr renames valueEnums currentMod allZeroArity ctx stLoop aritiesMap globalClassFields effBound loopBodyAlive true plan.hdr.contArm
-            in "        for __rng_j in " <> loopStartExpr <> "..__rng_end_excl {\n"
-               <> "            let mut " <> plan.idxVar <> ": i64 = __rng_j as i64;\n"
-               <> "            #[allow(unreachable_code)]\n"
-               <> "            let _ = { " <> bodyCode <> " };\n"
-               <> "        }\n"
+            in if plan.hasEarlyExit then
+                 "'__purust_rng_early: {\n"
+                 <> "            for __rng_j in " <> loopStartExpr <> "..__rng_end_excl {\n"
+                 <> "                let mut " <> plan.idxVar <> ": i64 = __rng_j as i64;\n"
+                 <> "                #[allow(unreachable_code)]\n"
+                 <> "                { let __rng_ret = { " <> bodyCode <> " }; break '__purust_rng_early std::option::Option::Some(__rng_ret); }\n"
+                 <> "            }\n"
+                 <> "            std::option::Option::None\n"
+                 <> "        }"
+               else
+                 "        for __rng_j in " <> loopStartExpr <> "..__rng_end_excl {\n"
+                 <> "            let mut " <> plan.idxVar <> ": i64 = __rng_j as i64;\n"
+                 <> "            #[allow(unreachable_code)]\n"
+                 <> "            let _ = { " <> bodyCode <> " };\n"
+                 <> "        }\n"
           smallMulConds =
             map (\v -> "((" <> v <> ".wrapping_add(2097152_i64) as u64) <= 4194304_u64)") (Array.fromFoldable plan.mulInvVars)
             <> Array.mapMaybe (\x ->
@@ -652,7 +697,9 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
             ) plan.provenInvIntEntries
           forLoopCode =
             if Array.null smallMulConds then
-              narrowI32Decls <> emitForWith baseContReuse <> widenI32Decls
+              narrowI32Decls
+              <> (if plan.hasEarlyExit then "        let __rng_early = " <> emitForWith baseContReuse <> ";\n" else emitForWith baseContReuse)
+              <> widenI32Decls
             else
               let fastMulReuse = baseContReuse
                     { countedLoopBounds = Just (plan.clb { guardedInvIntReads = plan.mulInvReads })
@@ -661,17 +708,29 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                   mulGuard = String.joinWith " && " smallMulConds
               in "        let __st_small_mul: bool = " <> mulGuard <> ";\n"
                  <> narrowI32Decls
-                 <> "        if __st_small_mul {\n"
+                 <> (if plan.hasEarlyExit then "        let __rng_early = if __st_small_mul {\n            " else "        if __st_small_mul {\n")
                  <> emitForWith fastMulReuse
-                 <> "        } else {\n"
+                 <> (if plan.hasEarlyExit then "\n        } else {\n            " else "        } else {\n")
                  <> emitForWith baseContReuse
-                 <> "        }\n"
+                 <> (if plan.hasEarlyExit then "\n        };\n" else "        }\n")
                  <> widenI32Decls
           exitLoop = map (\l -> l { tco = false }) stLoop
           exitRaw = emitExpr renames valueEnums currentMod allZeroArity r exitLoop aritiesMap globalClassFields effBound loopBodyAlive true plan.hdr.exitArm
           exitCode =
             if executesInEffectBlockWith r currentMod plan.hdr.exitArm || isEffectNode plan.hdr.exitArm || isJust r.targetUnboxedEffScalar || isJust r.targetUnboxedRet then exitRaw
             else evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields effBound plan.hdr.exitArm) exitRaw)
+          afterLoopCode =
+            if plan.hasEarlyExit then
+              "        match __rng_early {\n"
+              <> "            std::option::Option::Some(__rng_v) => __rng_v,\n"
+              <> "            std::option::Option::None => {\n"
+              <> "                " <> plan.idxVar <> " = __rng_end_excl as i64;\n"
+              <> "                " <> exitCode <> "\n"
+              <> "            }\n"
+              <> "        }\n"
+            else
+              "        " <> plan.idxVar <> " = __rng_end_excl as i64;\n"
+              <> "        " <> exitCode <> "\n"
       in "{\n"
          <> "    let __st_hi_raw: i64 = " <> hiCode <> ";\n"
          <> "    let __st_hi_incl: i64 = " <> hiInclExpr <> ";\n"
@@ -680,9 +739,8 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
          <> startBind
          <> sliceBinds
          <> forLoopCode
-         <> "        " <> plan.idxVar <> " = __rng_end_excl as i64;\n"
-         <> "        " <> exitCode <> "\n"
+         <> afterLoopCode
          <> "    } else {\n"
-         <> "        " <> fallbackLoop <> "\n"
+         <> "        " <> wrapColdFallback fallbackLoop <> "\n"
          <> "    }\n"
          <> "}"

@@ -5,7 +5,7 @@ module Purust.CodeGen.Map.EmitStreams
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..), MapStream(..))
@@ -20,7 +20,8 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Types (EmitExprFn, FlatMapKind(..), LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
@@ -115,13 +116,24 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
         | Just bNm <- localVarName recBase
         , Just rs <- Map.lookup bNm reuseContext.unboxedRecStateVars
         , Just f <- Array.find (\x -> x.prop == k) rs.fields
-        , codegenExprTypeWithValueEnums valueEnums currentMod true f.ty == mapRustRepr ->
-            Tuple "" (f.varName <> ".as_ref()")
+        , fRepr <- codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
+        , fRepr == mapRustRepr || fRepr == "crate::UnknownType" ->
+            if fRepr == mapRustRepr then Tuple "" (f.varName <> ".as_ref()")
+            else Tuple "" (f.varName <> ".unwrap_class::<" <> mapPrefix <> "Map>()")
       NeutralExpr (Accessor recBase (GetProp k))
         | Just bNm <- localVarName recBase
+        , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+        , Set.member k dr.fieldSet
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+            Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> mapPrefix <> "Map>()")
+      NeutralExpr (Accessor recBase (GetProp k))
+        | Just bNm <- localVarName recBase
+        , not (Map.member bNm reuseContext.unboxedVars)
+        , not (Map.member bNm reuseContext.unboxedRecStateVars)
+        , not (Map.member bNm reuseContext.directRecPtrVars)
         , Just bTy <- Map.lookup bNm bound
         , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
-        , Just rec <- closedRecordStruct renames reuseContext.knownRecordShapes bTy
+        , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
         , Set.member k rec.fieldSet ->
             let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
             in Tuple ("let " <> tag <> "_cow: std::borrow::Cow<'_, crate::UnknownType> = match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" <> fieldBase renames k <> "()) }; ") (tag <> "_cow.unwrap_class::<" <> mapPrefix <> "Map>()")
@@ -165,7 +177,7 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                   isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
                   isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
                   isBorrowedRc = Set.member bNm reuseContext.borrowedRcAdtVars
-                  fExpr = if fieldRepr == "String" then "__f.as_str()"
+                  fExpr = if fieldRepr == "String" then "&**__f"
                           else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                           else ""
               in if fExpr /= "" && (isRc || isBorrowed || isBorrowedRc) then
@@ -478,10 +490,35 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
             rHm = emitMapStreamToStrHm stAlive right
         in "{ let __ms_l = " <> lHm <> "; let __ms_r = " <> rHm <> "; " <> mapPrefix <> "__purust_strhm_union(__ms_l, __ms_r) }"
       StreamUnionWith { combine, left, right } ->
-        let comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, streamFreeVars right ])
-            lHm = emitMapStreamToStrHm (Set.union stAlive (streamFreeVars right)) left
-            rHm = emitMapStreamToStrHm stAlive right
-        in "{ " <> comb.bind <> "let __ms_l = " <> lHm <> "; let __ms_r = " <> rHm <> "; " <> mapPrefix <> "__purust_strhm_union_with(" <> comb.ref <> ", __ms_l, __ms_r) }"
+        let assocCommOp e = case directCallName currentMod e of
+              Just "Data_Semiring_intAdd" -> Just "add"
+              Just "Data_Int_Bits_xor" -> Just "xor"
+              Just "Data_Int_Bits_or" -> Just "or"
+              Just "Data_Int_Bits_and" -> Just "and"
+              _ -> case extractDirectAbsParams 2 e of
+                Just (Tuple [ p0, p1 ] cBody) -> case stripCodegenWrappers cBody of
+                  NeutralExpr (PrimOp (Op2 op a b))
+                    | (localVarName a == Just p0 && localVarName b == Just p1)
+                      || (localVarName a == Just p1 && localVarName b == Just p0) ->
+                        case op of
+                          OpIntNum OpAdd -> Just "add"
+                          OpIntBitXor -> Just "xor"
+                          OpIntBitOr -> Just "or"
+                          OpIntBitAnd -> Just "and"
+                          _ -> Nothing
+                  _ -> Nothing
+                _ -> Nothing
+        in case right, assocCommOp combine of
+          StreamFromArrayWith { combine: rComb, arr }, Just op | assocCommOp rComb == Just op ->
+            let comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, freeVariables arr ])
+                lHm = emitMapStreamToStrHm (Set.union stAlive (freeVariables arr)) left
+                aCode = emitBoxed Any stAlive arr
+            in "{ " <> comb.bind <> "let __ms_l = " <> lHm <> "; let __ms_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_strhm_extend_array_with(" <> comb.ref <> ", __ms_l, &__ms_arr) }"
+          _, _ ->
+            let comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, streamFreeVars right ])
+                lHm = emitMapStreamToStrHm (Set.union stAlive (streamFreeVars right)) left
+                rHm = emitMapStreamToStrHm stAlive right
+            in "{ " <> comb.bind <> "let __ms_l = " <> lHm <> "; let __ms_r = " <> rHm <> "; " <> mapPrefix <> "__purust_strhm_union_with(" <> comb.ref <> ", __ms_l, __ms_r) }"
       StreamFilterWithKey { pred, source } ->
         let srcHm = emitMapStreamToStrHm (Set.union stAlive (freeVariables pred)) source
             p = emitPredStrClosure pred stAlive

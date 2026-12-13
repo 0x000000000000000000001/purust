@@ -22,6 +22,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), ModuleName(..), Qualified(..))
 import PureScript.Backend.Optimizer.CoreFn as CoreFn
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.TypeRepr.Names (recordStructNameReference, sanitizeIdentPure)
 import Purust.DataLayout (isOpaqueForeignType, isValueEnum)
@@ -100,13 +101,18 @@ codegenExprTypeWithValueEnumsPure enums currentMod _ ty = case unwrapType ty of
 -- A tail-call jump has no value to box. Detect it from the expression rather
 -- than the emitted Rust suffix: moving constructor fields can add outer blocks.
 
-closedRecordStruct :: Map.Map String String -> Set.Set String -> ExprType -> Maybe { structName :: String, fieldSet :: Set.Set String }
-closedRecordStruct renames knownShapes ty = case unwrapType ty of
+closedRecordStruct :: TypedRecordLayouts -> Map.Map String String -> Set.Set String -> ExprType -> Maybe { structName :: String, fieldSet :: Set.Set String }
+closedRecordStruct typedLayouts renames knownShapes ty = case unwrapType ty of
   Record (Row rowFields Nothing) ->
-    let labels = Array.nub (Array.sortBy compare (map (\(Tuple k _) -> k) rowFields))
+    let sortedFields = Array.sortWith (\(Tuple k _) -> k) rowFields
+        labels = Array.nub (map (\(Tuple k _) -> k) sortedFields)
         shapeKey = String.joinWith "," labels
-        structName = recordStructNameReference renames labels
-    in if not (Array.null labels) && structName /= "Record_a" && Set.member shapeKey knownShapes
+        baseName = recordStructNameReference renames labels
+        structName =
+          if Array.length labels == Array.length sortedFields
+          then resolveSpecializedRecordStruct typedLayouts baseName (map (\(Tuple k t) -> Tuple k (unwrapType t)) sortedFields)
+          else baseName
+    in if not (Array.null labels) && baseName /= "Record_a" && Set.member shapeKey knownShapes
          then Just { structName, fieldSet: Set.fromFoldable labels }
          else Nothing
   _ -> Nothing

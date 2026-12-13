@@ -24,6 +24,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import Purust.CodeGen.Ir.Analysis (argLoopContext, extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, StringIntoSpec, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
@@ -136,7 +137,8 @@ emitBorrowedStrArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
                 Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                 Nothing -> modNameStr
               bCtor = sanitizeIdent bCn
-              bEnum = if bMod == modNameStr then "crate::" <> sanitizeIdent bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent bTy
+              baseEnum = if bMod == modNameStr then "crate::" <> sanitizeIdent bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent bTy
+              bEnum = arenaEnumForVar reuseContext.activeArena bNm baseEnum
               bFqn = bMod <> "_" <> bCtor
               fTy = case Map.lookup bFqn aritiesMap of
                 Just cT -> fromMaybe Any (Array.index (extractAllArgTypes cT) fIdx)
@@ -144,11 +146,11 @@ emitBorrowedStrArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
               fRepr = codegenExprTypeWithValueEnums valueEnums modNameStr false fTy
               bRepr = operandTypeOf env base
               mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-              mbBRef = if Set.member bNm reuseContext.borrowedAdtVars then Just bNm
+              mbBRef = if Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm then Just bNm
                        else if Set.member bNm reuseContext.borrowedRcAdtVars then Just ("(" <> bNm <> ").as_ref()")
-                       else if bRepr == "std::rc::Rc<" <> bEnum <> ">" then Just ("(" <> bNm <> ").as_ref()")
+                       else if bRepr == "std::rc::Rc<" <> baseEnum <> ">" then Just ("(" <> bNm <> ").as_ref()")
                        else Nothing
-              mbLeaf = if fRepr == "String" then Just "__bf.as_str()"
+              mbLeaf = if fRepr == "String" then Just "&**__bf"
                        else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then Just "__bf.unwrap_string_ref()"
                        else Nothing
           in case mbBRef, mbLeaf of

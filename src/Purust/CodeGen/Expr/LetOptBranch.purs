@@ -22,7 +22,7 @@ import Purust.CodeGen.Types (UnboxedRetKind(..), FusedOptCall(..), LoopContext, 
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, freeVariables, isEffectNode, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, hasLitRecordMentioning, inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, continuesLoop, countedUsizeExpr, evalEffectCode, extractFusedPeekBranchGuarded, matchFusedOptCall, resolveCountedOffset, stripEffectWrappers, varUsesTagOrField)
-import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, maySetFastExnWith)
+import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, maySetFastExnWith, onlyBorrowedRefValUses)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses, detectUnboxedLetKind)
 import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr)
 import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
@@ -32,7 +32,6 @@ tryEmitFusedOptBranch :: ExprCtx -> String -> Map.Map String ExprType -> Maybe L
 tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newBound newMbLoop val body =
   let
       fusedOptBranch = case matchFusedOptCall currentMod val of
-        Nothing -> Nothing
         Just optCall ->
           let fieldVar = "__purust_opt_" <> name
           in case extractFusedPeekBranchGuarded name fieldVar body of
@@ -46,6 +45,17 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                           Nothing -> "lvl_" <> show (unwrap nextLvl)
                     in Just { optCall, fieldVar, guard: br.guard, justArm: br.justArm, nothingArm: br.nothingArm, continuation: Just { nextName, nextVal, nextBody } }
               _ -> Nothing
+        Nothing -> case stripCodegenWrappers val of
+          NeutralExpr (Let innerMbId innerLvl innerVal innerBody)
+            | Just optCall <- matchFusedOptCall currentMod innerVal ->
+                let innerName = case innerMbId of
+                      Just (Ident nn) -> sanitizeIdent nn
+                      Nothing -> "lvl_" <> show (unwrap innerLvl)
+                    fieldVar = "__purust_opt_" <> innerName
+                in case extractFusedPeekBranchGuarded innerName fieldVar innerBody of
+                  Just br -> Just { optCall, fieldVar, guard: br.guard, justArm: br.justArm, nothingArm: br.nothingArm, continuation: Just { nextName: name, nextVal: val, nextBody: body } }
+                  Nothing -> Nothing
+          _ -> Nothing
       emitFusedOptBranch info =
         let guardVars = case info.guard of
               Just g -> freeVariables g
@@ -90,6 +100,25 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                   in Just { kind: if ai.isScalarAdt then "adt_scalar" else "adt_ref", sv: ai.sliceVar, idxExpr, adtElTy: elTy }
                 Just arrNm | Just sv <- Map.lookup arrNm reuseContext.boxedArraySliceVars ->
                   Just { kind: "boxed", sv, idxExpr, adtElTy: Nothing }
+                Just arrNm
+                  | isNothing info.continuation
+                  , isNothing info.guard
+                  , noClosureCaptureOpt info.fieldVar info.justArm
+                  , onlyBorrowedRefValUses currentMod reuseContext.stWorkerSpecs info.fieldVar info.justArm
+                  , Set.member arrNm reuseContext.borrowedRefValVars
+                      || (not (Set.member arrNm (freeVariables info.justArm))
+                          && not (case newMbLoop of
+                               Just l -> l.tco && Array.elem arrNm l.params
+                               Nothing -> false))
+                  , codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup arrNm bound)) == "crate::UnknownType"
+                  , not (Map.member arrNm reuseContext.unboxedVars)
+                  , not (Map.member arrNm reuseContext.snocVecParams)
+                  , not (Map.member arrNm reuseContext.snocStrParams)
+                  , not (Map.member arrNm reuseContext.stackListParams)
+                  , not (Map.member arrNm reuseContext.twoListQueues)
+                  , not (Map.member arrNm reuseContext.worklistStrIntParams)
+                  , not (Map.member arrNm reuseContext.intSTArrVars) ->
+                    Just { kind: "arr_cow", sv: arrNm, idxExpr, adtElTy: Nothing }
                 _ -> Nothing
               OptForeignObjectLookup keyExpr objExpr -> case localVarName objExpr of
                 Just objNm
@@ -134,6 +163,11 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                 let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveAfterOpt false idxExpr
                     idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxExpr) idxRaw
                 in Tuple "" ("{ let __ba_i: i64 = " <> idxCode <> "; if __ba_i >= 0 { " <> sv <> ".get(__ba_i as usize).copied() } else { std::option::Option::None } }")
+              Just { kind: "arr_cow", sv: arrNm, idxExpr } ->
+                let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveAfterOpt false idxExpr
+                    idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxExpr) idxRaw
+                    recv = if Set.member arrNm boxCtx.borrowedRefValVars then arrNm else "(&" <> arrNm <> ")"
+                in Tuple "" (recv <> ".array_get_cow(" <> idxCode <> ")")
               Just { sv, idxExpr } ->
                 let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveAfterOpt false idxExpr
                     idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxExpr) idxRaw
@@ -145,16 +179,19 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                 let stripFA (ForAll _ inner) = stripFA inner
                     stripFA t = t
                     fromArr = case stripFA (inferTypeExpr currentMod aritiesMap globalClassFields bound arrExpr) of
-                      Array el | isJust (closedRecordStruct renames reuseContext.knownRecordShapes el) -> Just el
+                      Array el | isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes el) -> Just el
                       _ -> Nothing
                 in case fromArr of
                   Just rTy -> Just rTy
-                  Nothing -> case stripFA (inferTypeExpr currentMod aritiesMap globalClassFields bound val) of
-                    ADT "Maybe" _ [ el ] | isJust (closedRecordStruct renames reuseContext.knownRecordShapes el) -> Just el
-                    CoreFn.TypeApp f [ el ] | isJust (closedRecordStruct renames reuseContext.knownRecordShapes el) -> case unwrapType f of
-                      ADT "Maybe" _ _ -> Just el
+                  Nothing ->
+                    let valTy = stripFA (inferTypeExpr currentMod aritiesMap globalClassFields bound val)
+                    in case valTy of
+                      ADT "Maybe" _ [ el ] | isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes el) -> Just el
+                      CoreFn.TypeApp f [ el ] | isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes el) -> case unwrapType f of
+                        ADT "Maybe" _ _ -> Just el
+                        _ -> Nothing
+                      _ | isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes valTy) -> Just valTy
                       _ -> Nothing
-                    _ -> Nothing
               _ -> Nothing
             justBound = case arrSliceOptMode of
               Just { kind: "int32" } -> Map.insert info.fieldVar Int bound
@@ -174,6 +211,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
               Just { kind: "int32" } -> "let mut " <> info.fieldVar <> ": i64 = __purust_opt_raw;\n        "
               Just { kind: "int" } -> "let mut " <> info.fieldVar <> ": i64 = __purust_opt_raw;\n        "
               Just { kind: "num" } -> "let mut " <> info.fieldVar <> ": f64 = __purust_opt_raw;\n        "
+              Just { kind: "arr_cow" } -> "let " <> info.fieldVar <> ": &crate::UnknownType = &*__purust_opt_cow;\n        "
               Just _ -> ""
               Nothing -> case info.optCall of
                 OptFromString _ -> "let mut " <> info.fieldVar <> " = crate::mk_number(__purust_opt_raw);\n        "
@@ -188,6 +226,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
               Just { kind: "int32" } -> "__purust_opt_raw"
               Just { kind: "int" } -> "__purust_opt_raw"
               Just { kind: "num" } -> "__purust_opt_raw"
+              Just { kind: "arr_cow" } -> "__purust_opt_cow"
               Just _ -> info.fieldVar
               Nothing -> case info.optCall of
                 OptArrayIndex _ _ -> "mut " <> info.fieldVar
@@ -197,6 +236,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
               Just { kind: "int32" } -> "__purust_opt_raw"
               Just { kind: "int" } -> "__purust_opt_raw"
               Just { kind: "num" } -> "__purust_opt_raw"
+              Just { kind: "arr_cow" } -> "__purust_opt_cow"
               Just _ -> info.fieldVar
               Nothing -> case info.optCall of
                 OptArrayIndex _ _ -> info.fieldVar
@@ -247,6 +287,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
               _ -> Nothing
             armReuse = boxCtx
               { targetUnboxedRet = branchUnboxedRet
+              , targetCowStr = if isJust branchUnboxedRet then reuseContext.targetCowStr else false
               , targetUnboxedEffScalar = case effContPlan, info.continuation of
                   _, Nothing -> reuseContext.targetUnboxedEffScalar
                   Just (Left _), _ -> reuseContext.targetUnboxedEffScalar
@@ -254,12 +295,17 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                   _, _ -> Nothing
               , altFailJoin = ajOpt
               }
-            justArmReuse = case arrSliceOptMode of
+            justArmReuse0 = case arrSliceOptMode of
               Just { kind: "boxed" } -> armReuse { borrowedRefValVars = Set.insert info.fieldVar armReuse.borrowedRefValVars }
+              Just { kind: "arr_cow" } -> armReuse { borrowedRefValVars = Set.insert info.fieldVar armReuse.borrowedRefValVars }
               Just { kind: "fo_ref" } -> armReuse { borrowedRefValVars = Set.insert info.fieldVar armReuse.borrowedRefValVars }
               Just { kind: "adt_scalar", adtElTy: Just _ } -> armReuse { borrowedAdtVars = Set.insert info.fieldVar armReuse.borrowedAdtVars }
               Just { kind: "adt_ref", adtElTy: Just _ } -> armReuse { borrowedAdtVars = Set.insert info.fieldVar armReuse.borrowedAdtVars }
               _ -> armReuse
+            justArmReuse = case info.optCall of
+              OptCharAt _ sExpr | (localVarName sExpr >>= \nm -> Map.lookup nm armReuse.knownAsciiStrVars) == Just "true" ->
+                justArmReuse0 { knownAsciiCharVars = Set.insert info.fieldVar justArmReuse0.knownAsciiCharVars }
+              _ -> justArmReuse0
             guardReuse = case arrSliceOptMode of
               Just { kind: "boxed" } -> boxCtx { borrowedRefValVars = Set.insert info.fieldVar boxCtx.borrowedRefValVars }
               Just { kind: "fo_ref" } -> boxCtx { borrowedRefValVars = Set.insert info.fieldVar boxCtx.borrowedRefValVars }
@@ -441,9 +487,10 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                     , not (case contMbLoop of
                         Just l -> l.tco && Array.elem c.nextName l.params
                         Nothing -> false)
-                    , onlyBorrowedRefPropUses c.nextName c.nextBody ->
+                    , onlyBorrowedRefValUses currentMod reuseContext.stWorkerSpecs c.nextName c.nextBody ->
                         let mbRec = do
-                              rec <- closedRecordStruct renames reuseContext.knownRecordShapes branchExprTy
+                              guard (onlyBorrowedRefPropUses c.nextName c.nextBody)
+                              rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes branchExprTy
                               guard (rec.structName /= "Record_a")
                               guard (allDirectRecPropsValid c.nextName rec.fieldSet c.nextBody)
                               guard (not (hasLitRecordMentioning c.nextName c.nextBody))

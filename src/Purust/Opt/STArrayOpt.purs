@@ -10,6 +10,9 @@ module Purust.Opt.STArrayOpt
   , extractReadOnlyBoxedPeekArr
   , varDeadBeforeSTArrMutation
   , matchSTArrSwapBind
+  , SameIdxScalarPokeItem
+  , SameIdxScalarPokeGroup
+  , matchSameIdxScalarPokeGroup
   , shiftFromPowerOfTwoMask
   ) where
 
@@ -24,11 +27,13 @@ import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (Ident(..), ModuleName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level, Pair(..))
 import Purust.CodeGen.Ir.Core (alwaysDiverges, eqPureKeyExpr, extractPeekImplCall, extractPopImplCall, isMaybeNothing)
-import Purust.CodeGen.TypeRepr (directCallName, exprChildren, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers)
+import Purust.CodeGen.Ir.FusedBranches (extractFusedPeekLet)
+import Purust.CodeGen.TypeRepr (directCallName, exprChildren, freeVariables, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers)
 import Purust.CodeGen.Types (STArrElemKind(..))
 
 type STArrInfo = { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
@@ -42,6 +47,19 @@ type STArrSwapPlan =
   , idxB :: NeutralExpr
   , mbCond :: Maybe { cond :: NeutralExpr, elseArm :: NeutralExpr }
   , rest :: NeutralExpr
+  }
+
+type SameIdxScalarPokeItem =
+  { arrNm :: String
+  , stInfo :: STArrInfo
+  , letName :: String
+  , valExpr :: NeutralExpr
+  }
+
+type SameIdxScalarPokeGroup =
+  { idxNm :: String
+  , items :: Array SameIdxScalarPokeItem
+  , tailRest :: NeutralExpr
   }
 
 peelImmediateAbs :: Int -> NeutralExpr -> Maybe NeutralExpr
@@ -93,31 +111,64 @@ isUnboxedMaybeEffExpr currentMod expr = case stripEffDefer expr of
       && Array.any (isUnboxedMaybeEffExpr currentMod) arms
   other -> isJust (extractPeekImplCall currentMod other) || isJust (extractPopImplCall currentMod other)
 
-extractUnboxedMaybeElemKind :: String -> Map String STArrInfo -> NeutralExpr -> Maybe STArrElemKind
-extractUnboxedMaybeElemKind currentMod stArrs expr = go expr
+peelImmediateAbsBindings :: Array NeutralExpr -> NeutralExpr -> Maybe { binds :: Array (Tuple String NeutralExpr), body :: NeutralExpr }
+peelImmediateAbsBindings args0 fn0 = go args0 [] fn0
   where
-  go e = case stripEffDefer e of
+  go args acc e =
+    if Array.null args then Just { binds: acc, body: e }
+    else case stripCodegenWrappers e of
+      NeutralExpr (Abs ps inner) ->
+        let pArr = NonEmptyArray.toArray ps
+            len = Array.length pArr
+        in if Array.length args >= len then
+             let zipped = Array.zipWith (\(Tuple mbId lvl) arg -> Tuple (binderName mbId lvl) arg) pArr (Array.take len args)
+             in go (Array.drop len args) (acc <> zipped) inner
+           else Nothing
+      NeutralExpr (UncurriedAbs ps inner) | Array.length ps == Array.length args ->
+        let zipped = Array.zipWith (\(Tuple mbId lvl) arg -> Tuple (binderName mbId lvl) arg) ps args
+        in Just { binds: acc <> zipped, body: inner }
+      _ -> Nothing
+
+extractUnboxedMaybeElemKind :: String -> Map String STArrInfo -> NeutralExpr -> Maybe STArrElemKind
+extractUnboxedMaybeElemKind currentMod stArrs expr = go stArrs expr
+  where
+  bindAlias env nm valE = case localVarName valE >>= \a -> Map.lookup a env of
+    Just info -> Map.insert nm info env
+    Nothing -> Map.delete nm env
+  go env e = case stripEffDefer e of
     NeutralExpr (App fn args) ->
-      peelImmediateAbs (NonEmptyArray.length args) fn >>= go
-    NeutralExpr (Let _ _ _ b) -> go b
+      peelImmediateAbsBindings (NonEmptyArray.toArray args) fn >>= \{ binds, body } ->
+        let env' = Array.foldl (\m (Tuple nm arg) -> bindAlias m nm arg) env binds
+        in go env' body
+    NeutralExpr (UncurriedApp fn args) ->
+      peelImmediateAbsBindings args fn >>= \{ binds, body } ->
+        let env' = Array.foldl (\m (Tuple nm arg) -> bindAlias m nm arg) env binds
+        in go env' body
+    NeutralExpr (Let mbId lvl v b) ->
+      go (bindAlias env (binderName mbId lvl) v) b
     NeutralExpr (EffectBind mbId lvl v b) ->
       let nm = binderName mbId lvl
-      in if returnsPureVar nm b then go v else go b
+      in if returnsPureVar nm b then go env v
+         else
+           let env' = case stripEffDefer v of
+                 NeutralExpr (EffectPure p) -> bindAlias env nm p
+                 _ -> Map.delete nm env
+           in go env' b
     NeutralExpr (Branch bs def) ->
       let arms = Array.snoc (map (\(Pair _ a) -> a) (NonEmptyArray.toArray bs)) def
           isNothingOrDiv a = alwaysDiverges a || case stripEffDefer a of
             NeutralExpr (EffectPure p) -> isMaybeNothing currentMod p
             _ -> false
-          ks = Array.mapMaybe (\a -> if isNothingOrDiv a then Nothing else go a) arms
-      in if Array.all (\a -> isNothingOrDiv a || isJust (go a)) arms then
+          ks = Array.mapMaybe (\a -> if isNothingOrDiv a then Nothing else go env a) arms
+      in if Array.all (\a -> isNothingOrDiv a || isJust (go env a)) arms then
            case Array.nub ks of
              [ single ] -> Just single
              _ -> Nothing
          else Nothing
     other -> case extractPeekImplCall currentMod other of
-      Just pc -> localVarName pc.arr >>= \nm -> map _.elemKind (Map.lookup nm stArrs)
+      Just pc -> localVarName pc.arr >>= \nm -> map _.elemKind (Map.lookup nm env)
       Nothing -> case extractPopImplCall currentMod other of
-        Just popc -> localVarName popc.arr >>= \nm -> map _.elemKind (Map.lookup nm stArrs)
+        Just popc -> localVarName popc.arr >>= \nm -> map _.elemKind (Map.lookup nm env)
         Nothing -> Nothing
 
 extractReadOnlyBoxedPeekArr :: String -> Map String STArrInfo -> NeutralExpr -> Maybe String
@@ -268,3 +319,97 @@ shiftFromPowerOfTwoMask mask = go 0 mask
     | m == 0 = Just k
     | m > 0 && mod m 2 == 1 = go (k + 1) (div m 2)
     | otherwise = Nothing
+
+-- | Match 1 or more consecutive same-index scalar STArray peeks on distinct
+-- | mutable arrays followed by matching pokes on those exact arrays at the same
+-- | index. Each item's update expression must only read its own peeked scalar
+-- | (independent per-array read-modify-write), preserving exact out-of-bounds
+-- | semantics even if the arrays have different lengths.
+matchSameIdxScalarPokeGroup
+  :: String
+  -> (NeutralExpr -> Boolean)
+  -> Map String STArrInfo
+  -> { arr :: NeutralExpr, idx :: NeutralExpr }
+  -> String
+  -> { letName :: String, justVal :: NeutralExpr, nothingVal :: NeutralExpr, rest :: NeutralExpr }
+  -> Maybe SameIdxScalarPokeGroup
+matchSameIdxScalarPokeGroup currentMod mayThrow stArrs firstPeek firstFieldVar firstPl = do
+  let
+    isMutableScalar info =
+      not info.readOnly && (info.elemKind == STArrInt || info.elemKind == STArrNumber || info.elemKind == STArrBool)
+  idxNm <- localVarName firstPeek.idx
+  arr0 <- localVarName firstPeek.arr
+  st0 <- Map.lookup arr0 stArrs
+  guard (isMutableScalar st0)
+  guard (localVarName firstPl.justVal == Just firstFieldVar && firstPl.letName /= idxNm && firstPl.letName /= arr0 && not (mayThrow firstPl.nothingVal))
+  let
+    stripEff e = case stripCodegenWrappers e of
+      NeutralExpr (EffectDefer inner) -> stripEff inner
+      NeutralExpr (Abs _ inner) -> stripEff inner
+      NeutralExpr (UncurriedEffectAbs _ inner) -> stripEff inner
+      NeutralExpr (Let ident l v innerBody) -> NeutralExpr (Let ident l v (stripEff innerBody))
+      NeutralExpr (LetRec l bindings innerBody) -> NeutralExpr (LetRec l bindings (stripEff innerBody))
+      other -> other
+    extractPoke e = case stripEff e of
+      NeutralExpr (UncurriedEffectApp fn [ iE, vE, aE ])
+        | directCallName currentMod fn == Just "Data_Array_ST_pokeImpl" -> Just { iE, vE, aE }
+      NeutralExpr (App fn args)
+        | directCallName currentMod fn == Just "Data_Array_ST_poke"
+        , [ iE, vE, aE ] <- NonEmptyArray.toArray args -> Just { iE, vE, aE }
+      NeutralExpr (EffectBind bId bLvl pVal pCont) ->
+        let bNm = binderName bId bLvl
+            contPure = case stripCodegenWrappers pCont of
+              NeutralExpr (EffectPure v) -> not (isEffectNode v) && not (mayThrow v)
+              other -> not (isEffectNode other) && not (mayThrow other)
+        in if not (Set.member bNm (freeVariables pCont)) && contPure then extractPoke pVal else Nothing
+      _ -> Nothing
+    collectPeeks acc seenArrs seenLets curE =
+      if Array.length acc >= 6 then { peeks: acc, rest: curE }
+      else case stripCodegenWrappers curE of
+        NeutralExpr (EffectBind mbId lvl v b) ->
+          let nm = binderName mbId lvl
+              rv = stripEff v
+              fv = "__purust_peek_" <> nm
+              nextPeek = do
+                pk <- extractPeekImplCall currentMod rv
+                guard (localVarName pk.idx == Just idxNm)
+                aNm <- localVarName pk.arr
+                guard (not (Set.member aNm seenArrs))
+                stInfo <- Map.lookup aNm stArrs
+                guard (isMutableScalar stInfo)
+                pl <- extractFusedPeekLet nm fv b
+                guard (not (isEffectNode pl.justVal) && not (isEffectNode pl.nothingVal))
+                guard (localVarName pl.justVal == Just fv && pl.letName /= idxNm && not (Set.member pl.letName seenLets) && not (Set.member pl.letName seenArrs) && pl.letName /= aNm)
+                guard (not (mayThrow pl.nothingVal))
+                pure { arrNm: aNm, stInfo, letName: pl.letName, rest: pl.rest }
+          in case nextPeek of
+            Just p -> collectPeeks (Array.snoc acc { arrNm: p.arrNm, stInfo: p.stInfo, letName: p.letName }) (Set.insert p.arrNm seenArrs) (Set.insert p.letName seenLets) p.rest
+            Nothing -> { peeks: acc, rest: curE }
+        _ -> { peeks: acc, rest: curE }
+    collected = collectPeeks [ { arrNm: arr0, stInfo: st0, letName: firstPl.letName } ] (Set.singleton arr0) (Set.singleton firstPl.letName) firstPl.rest
+    peekByArr = Map.fromFoldable (map (\p -> Tuple p.arrNm p) collected.peeks)
+    allArrSet = Set.fromFoldable (map _.arrNm collected.peeks)
+    allLetSet = Set.fromFoldable (map _.letName collected.peeks)
+    n = Array.length collected.peeks
+    collectPokes rem pokedArrs items curE
+      | rem == 0 = Just { items, tailRest: curE }
+      | otherwise = case stripCodegenWrappers curE of
+          NeutralExpr (EffectBind bId bLvl pVal tRest) -> do
+            let bNm = binderName bId bLvl
+            guard (not (Set.member bNm (freeVariables tRest)))
+            pk <- extractPoke pVal
+            guard (localVarName pk.iE == Just idxNm)
+            aNm <- localVarName pk.aE
+            guard (not (Set.member aNm pokedArrs))
+            pInfo <- Map.lookup aNm peekByArr
+            let vFvs = freeVariables pk.vE
+            guard (Set.isEmpty (Set.intersection allArrSet vFvs))
+            guard (not (isEffectNode pk.vE) && not (mayThrow pk.vE))
+            let otherLets = Set.delete pInfo.letName allLetSet
+            guard (Set.isEmpty (Set.intersection otherLets vFvs))
+            collectPokes (rem - 1) (Set.insert aNm pokedArrs) (Array.snoc items { arrNm: aNm, stInfo: pInfo.stInfo, letName: pInfo.letName, valExpr: pk.vE }) tRest
+          _ -> Nothing
+  res <- collectPokes n Set.empty [] collected.rest
+  let tailFvs = freeVariables res.tailRest
+  guard (Set.isEmpty (Set.intersection allLetSet tailFvs))
+  pure { idxNm, items: res.items, tailRest: res.tailRest }

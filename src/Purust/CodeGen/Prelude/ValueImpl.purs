@@ -50,7 +50,7 @@ valueCoreMethodsSource funcUnwraps =
   "    fn into_unit_slow(self) { self.unwrap_unit(); }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn drop_fast(self) {\n" <>
-  "        if matches!(self, Value::Unit | Value::Null | Value::Int(_) | Value::Number(_) | Value::Bool(_) | Value::Char(_)) { std::mem::forget(self); return; }\n" <>
+  "        if self.is_copy_value() { std::mem::forget(self); return; }\n" <>
   "        self.drop_slow();\n" <>
   "    }\n" <>
   "    #[cold]\n    #[inline(never)]\n" <>
@@ -391,6 +391,24 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline(always)]\n" <>
   "    pub fn box_shared<T: std::any::Any + 'static>(rc: std::rc::Rc<T>) -> Value {\n" <>
   "        Value::FastClass(PurustShared::from_rc(rc))\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn try_unwrap_class<T: 'static>(&self) -> Option<&T> {\n" <>
+  "        if let Value::FastClass(ref v) = *self {\n" <>
+  "            return v.downcast_ref::<T>();\n" <>
+  "        }\n" <>
+  "        self.try_unwrap_class_slow::<T>()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn try_unwrap_class_slow<T: 'static>(&self) -> Option<&T> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::FastClass(v) => v.downcast_ref::<T>(),\n" <>
+  "            Value::ClassShared(v) => v.downcast_ref::<T>(),\n" <>
+  "            Value::Class(v) => match v.downcast_ref::<T>() { Some(r) => Some(r), None => v.downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref()) },\n" <>
+  "            Value::NativeElement(v, index) => match v.class(*index).downcast_ref::<T>() { Some(r) => Some(r), None => v.class(*index).downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref()) },\n" <>
+  "            _ => None,\n" <>
+  "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn unwrap_class<T: 'static>(&self) -> &T {\n" <>

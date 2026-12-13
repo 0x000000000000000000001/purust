@@ -129,7 +129,21 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
               in boxUnbox renames valueEnums globalClassFields currentMod Any arrTy arrRaw
           stRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables fArg)) false stArg
           stInitCode = boxUnbox renames valueEnums globalClassFields currentMod stTy stRawTy stRaw
-          resArrExpr = "crate::mk_array(" <> outVar <> ")"
+          mbDirectOutKind = directStateFn >>= \df -> case Map.lookup df.name reuseContext.unboxedRetFns of
+            Just (UnboxedTuple d0 _) ->
+              case unwrapType d0 of
+                Int -> Just Int
+                Number -> Just Number
+                _ -> Nothing
+            _ -> Nothing
+          outVecDecl = case mbDirectOutKind of
+            Just Int -> "let mut " <> outVar <> ": std::vec::Vec<i32> = std::vec::Vec::with_capacity(" <> arrVar <> ".array_len());\n"
+            Just Number -> "let mut " <> outVar <> ": std::vec::Vec<f64> = std::vec::Vec::with_capacity(" <> arrVar <> ".array_len());\n"
+            _ -> "let mut " <> outVar <> ": std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(" <> arrVar <> ".array_len());\n"
+          resArrExpr = case mbDirectOutKind of
+            Just Int -> "crate::mk_int32_array(" <> outVar <> ")"
+            Just Number -> "crate::mk_number_array(" <> outVar <> ")"
+            _ -> "crate::mk_array(" <> outVar <> ")"
           finalRet = case mbUnboxedTuple of
             Just (Tuple t0 t1) ->
               let r0 = boxUnbox renames valueEnums globalClassFields currentMod t0 Any resArrExpr
@@ -139,32 +153,53 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
               let stBoxedFinal = boxUnbox renames valueEnums globalClassFields currentMod Any stTy stVar
               in "std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(" <> resArrExpr <> ", " <> stBoxedFinal <> "))"
           wrapResult body =
-            let fullCode = "{\n    let " <> arrVar <> " = " <> arrCode <> ";\n    let mut " <> stVar <> ": " <> stTyStr <> " = " <> stInitCode <> ";\n    let mut " <> outVar <> ": std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(" <> arrVar <> ".array_len());\n" <> body <> "    " <> finalRet <> "\n}"
+            let fullCode = "{\n    let " <> arrVar <> " = " <> arrCode <> ";\n    let mut " <> stVar <> ": " <> stTyStr <> " = " <> stInitCode <> ";\n    " <> outVecDecl <> body <> "    " <> finalRet <> "\n}"
             in Just (if isJust mbUnboxedTuple then fullCode else boxUnbox renames valueEnums globalClassFields currentMod appTy tupleTy fullCode)
         in case directStateFn of
           Just df ->
             let elRepr = codegenExprTypeWithValueEnums valueEnums currentMod false df.elArgTy
                 elBorrowOk = Array.elem elRepr [ "i64", "f64", "bool", "char", "()" ]
-                elArgCode = boxUnbox renames valueEnums globalClassFields currentMod df.elArgTy Any elVar
+                mbDfAdtBorrow =
+                  if Map.member df.name reuseContext.strBorrowFns then Nothing
+                  else case Map.lookup df.name reuseContext.adtBorrowFns of
+                    Just ab | not ab.rcBorrow && ab.paramIdx == 0 -> Just ab
+                    _ -> Nothing
+                elArgCode = case mbDfAdtBorrow of
+                  Just _ -> "__ta_b"
+                  Nothing -> boxUnbox renames valueEnums globalClassFields currentMod df.elArgTy Any elVar
                 stArgCode = boxUnbox renames valueEnums globalClassFields currentMod df.stArgTy stTy stVar
                 stepStmt = case Map.lookup df.name reuseContext.unboxedRetFns of
                   Just (UnboxedTuple d0 d1) ->
-                    let vBox = boxUnbox renames valueEnums globalClassFields currentMod Any d0 "__st_v"
+                    let vPush = case mbDirectOutKind of
+                          Just Int -> "(__st_v as i32)"
+                          Just Number -> "__st_v"
+                          _ -> boxUnbox renames valueEnums globalClassFields currentMod Any d0 "__st_v"
                         sConv = boxUnbox renames valueEnums globalClassFields currentMod stTy d1 "__st_s"
-                    in "{ let (__st_v, __st_s) = " <> df.name <> "__unboxed(" <> elArgCode <> ", " <> stArgCode <> "); " <> stVar <> " = " <> sConv <> "; " <> outVar <> ".push(" <> vBox <> "); }"
+                    in "{ let (__st_v, __st_s) = " <> df.name <> "__unboxed(" <> elArgCode <> ", " <> stArgCode <> "); " <> stVar <> " = " <> sConv <> "; " <> outVar <> ".push(" <> vPush <> "); }"
                   _ ->
-                    let stUnbox = boxUnbox renames valueEnums globalClassFields currentMod stTy Any "__st_s"
+                    let callExpr = case mbDfAdtBorrow of
+                          Just _ -> df.name <> "__aborrow(" <> elArgCode <> ", " <> stArgCode <> ")"
+                          Nothing -> df.name <> "(" <> elArgCode <> ", " <> stArgCode <> ")"
+                        stUnbox = boxUnbox renames valueEnums globalClassFields currentMod stTy Any "__st_s"
                         stUnboxClone = boxUnbox renames valueEnums globalClassFields currentMod stTy Any "__st_s.clone()"
-                    in "{ let __st_tup = " <> df.name <> "(" <> elArgCode <> ", " <> stArgCode <> "); let (__st_v, __st_next) = match std::rc::Rc::try_unwrap(__st_tup) { std::result::Result::Ok(" <> tuplePrefix <> "Tuple::Tuple(__st_a, __st_s)) => (__st_a, " <> stUnbox <> "), std::result::Result::Err(__st_r) => match __st_r.as_ref() { " <> tuplePrefix <> "Tuple::Tuple(__st_a, __st_s) => (__st_a.clone(), " <> stUnboxClone <> ") } }; " <> stVar <> " = __st_next; " <> outVar <> ".push(__st_v); }"
-                sliceLoop = if elBorrowOk then
-                  "        for " <> elVar <> " in __ta_sl.iter() { " <> stepStmt <> " }\n"
-                else
-                  "        for __ta_ref in __ta_sl.iter() { let " <> elVar <> " = __ta_ref.clone(); " <> stepStmt <> " }\n"
+                    in "{ let __st_tup = " <> callExpr <> "; let (__st_v, __st_next) = match std::rc::Rc::try_unwrap(__st_tup) { std::result::Result::Ok(" <> tuplePrefix <> "Tuple::Tuple(__st_a, __st_s)) => (__st_a, " <> stUnbox <> "), std::result::Result::Err(__st_r) => match __st_r.as_ref() { " <> tuplePrefix <> "Tuple::Tuple(__st_a, __st_s) => (__st_a.clone(), " <> stUnboxClone <> ") } }; " <> stVar <> " = __st_next; " <> outVar <> ".push(__st_v); }"
+                sliceLoop = case mbDfAdtBorrow of
+                  Just ab ->
+                    "        for " <> elVar <> " in __ta_sl.iter() { let __ta_b = (" <> elVar <> ").unwrap_class::<" <> ab.innerAdt <> ">(); " <> stepStmt <> " }\n"
+                  Nothing -> if elBorrowOk then
+                    "        for " <> elVar <> " in __ta_sl.iter() { " <> stepStmt <> " }\n"
+                  else
+                    "        for __ta_ref in __ta_sl.iter() { let " <> elVar <> " = __ta_ref.clone(); " <> stepStmt <> " }\n"
+                fallbackLoop = case mbDfAdtBorrow of
+                  Just ab ->
+                    "        for " <> elVar <> " in " <> arrVar <> ".array_iter() { let __ta_b = (&" <> elVar <> ").unwrap_class::<" <> ab.innerAdt <> ">(); " <> stepStmt <> " }\n"
+                  Nothing ->
+                    "        for " <> elVar <> " in " <> arrVar <> ".array_iter() { " <> stepStmt <> " }\n"
                 body =
                   "    if let std::option::Option::Some(__ta_sl) = " <> arrVar <> ".boxed_array_slice_now() {\n" <>
                   sliceLoop <>
                   "    } else {\n" <>
-                  "        for " <> elVar <> " in " <> arrVar <> ".array_iter() { " <> stepStmt <> " }\n" <>
+                  fallbackLoop <>
                   "    }\n"
             in wrapResult body
           Nothing -> case extractDirectAbsParams 1 fArg of
@@ -279,22 +314,36 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
                "std::result::Result::Err(__st_r) => match __st_r.as_ref() { " <> tuplePrefix <> "Tuple::Tuple(__st_a, __st_s) => (__st_a.clone(), " <> stUnboxClone <> ") } }; " <>
                stVar <> " = __st_next; __st_v }"
 
+          mbDirectAdtBorrow = directStateFn >>= \df ->
+            if Map.member df.name reuseContext.strBorrowFns then Nothing
+            else case Map.lookup df.name reuseContext.adtBorrowFns of
+              Just ab | not ab.rcBorrow && ab.paramIdx == 0 -> Just ab
+              _ -> Nothing
+
           emitStateCall curReuse curBound curAlive argExpr =
             case directStateFn of
               Just df ->
                 let argTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound argExpr
                     typedArgExpr = if unwrapType df.elArgTy /= Any && unwrapType argTy == Any then NeutralExpr (Typed df.elArgTy argExpr) else argExpr
+                    isAlreadyBorrowed = case mbDirectAdtBorrow, localVarName argExpr of
+                      Just _, Just nm -> Set.member nm curReuse.borrowedAdtVars
+                      _, _ -> false
                     argRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields curBound curAlive false typedArgExpr
-                    argConv = if unwrapType df.elArgTy /= Any && unwrapType argTy == Any then argRaw
+                    argConv = if isAlreadyBorrowed then argRaw
+                              else if unwrapType df.elArgTy /= Any && unwrapType argTy == Any then argRaw
                               else boxUnbox renames valueEnums globalClassFields currentMod df.elArgTy argTy argRaw
+                    argPass = case mbDirectAdtBorrow of
+                      Just _ | not isAlreadyBorrowed -> "(" <> argConv <> ").as_ref()"
+                      _ -> argConv
                     stConv = boxUnbox renames valueEnums globalClassFields currentMod df.stArgTy stTy stVar
                 in case Map.lookup df.name reuseContext.unboxedRetFns of
                      Just (UnboxedTuple d0 d1) ->
                        let stUnbox = boxUnbox renames valueEnums globalClassFields currentMod stTy d1 "__st_s"
                            valBox = boxUnbox renames valueEnums globalClassFields currentMod Any d0 "__st_v"
-                       in "{ let (__st_v, __st_s) = " <> df.name <> "__unboxed(" <> argConv <> ", " <> stConv <> "); " <> stVar <> " = " <> stUnbox <> "; " <> valBox <> " }"
-                     _ ->
-                       emitUnpackTuple (df.name <> "(" <> argConv <> ", " <> stConv <> ")")
+                       in "{ let (__st_v, __st_s) = " <> df.name <> "__unboxed(" <> argPass <> ", " <> stConv <> "); " <> stVar <> " = " <> stUnbox <> "; " <> valBox <> " }"
+                     _ -> case mbDirectAdtBorrow of
+                       Just _ -> emitUnpackTuple (df.name <> "__aborrow(" <> argPass <> ", " <> stConv <> ")")
+                       Nothing -> emitUnpackTuple (df.name <> "(" <> argPass <> ", " <> stConv <> ")")
               Nothing ->
                 let argRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields curBound curAlive false argExpr
                     argTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound argExpr
@@ -439,12 +488,17 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
                                 map (\innerAdt -> { innerAdt, elArgTy: df.elArgTy }) (sharedAdtUnboxInner valueEnums currentMod globalClassFields df.elArgTy)
                               sliceLoop = if elBorrowOk then
                                 "for " <> elVar <> " in __ta_sl.iter() { " <> outVar <> ".push(" <> callEl <> "); } "
-                              else case elSharedAdtMb of
-                                Just adtInfo ->
-                                  let callElAdt = emitStateCall curReuse (Map.insert elVar adtInfo.elArgTy curBound) curAlive (NeutralExpr (Local (Just (Ident elVar)) (Level (-960 - depth))))
-                                  in "for __ta_ref in __ta_sl.iter() { let " <> elVar <> " = (__ta_ref).unwrap_class_shared::<" <> adtInfo.innerAdt <> ">(); " <> outVar <> ".push(" <> callElAdt <> "); } "
-                                Nothing ->
-                                  "for __ta_ref in __ta_sl.iter() { let " <> elVar <> " = __ta_ref.clone(); " <> outVar <> ".push(" <> callEl <> "); } "
+                              else case mbDirectAdtBorrow of
+                                Just ab ->
+                                  let borrowReuse = curReuse { borrowedAdtVars = Set.insert elVar curReuse.borrowedAdtVars }
+                                      callElBorrow = emitStateCall borrowReuse (Map.insert elVar (fromMaybe Any (map _.elArgTy directStateFn)) curBound) curAlive (NeutralExpr (Local (Just (Ident elVar)) (Level (-960 - depth))))
+                                  in "for __ta_ref in __ta_sl.iter() { let " <> elVar <> " = (__ta_ref).unwrap_class::<" <> ab.innerAdt <> ">(); " <> outVar <> ".push(" <> callElBorrow <> "); } "
+                                Nothing -> case elSharedAdtMb of
+                                  Just adtInfo ->
+                                    let callElAdt = emitStateCall curReuse (Map.insert elVar adtInfo.elArgTy curBound) curAlive (NeutralExpr (Local (Just (Ident elVar)) (Level (-960 - depth))))
+                                    in "for __ta_ref in __ta_sl.iter() { let " <> elVar <> " = (__ta_ref).unwrap_class_shared::<" <> adtInfo.innerAdt <> ">(); " <> outVar <> ".push(" <> callElAdt <> "); } "
+                                  Nothing ->
+                                    "for __ta_ref in __ta_sl.iter() { let " <> elVar <> " = __ta_ref.clone(); " <> outVar <> ".push(" <> callEl <> "); } "
                           in Just $
                             "{ let " <> arrVar <> " = " <> arrCode <> "; " <>
                             "let mut " <> outVar <> ": std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(" <> arrVar <> ".array_len()); " <>

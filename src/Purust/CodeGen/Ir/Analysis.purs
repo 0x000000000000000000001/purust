@@ -7,6 +7,7 @@ module Purust.CodeGen.Ir.Analysis
   , activeInt32Vars
   , argLoopContext
   , selectInt32LoopVars
+  , wrapColdFallback
   , wrapInt32LoopBodies
   , smallAdditiveModFactor
   , emitFastRemEuclidI32
@@ -35,8 +36,8 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (OwnedFields)
-import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, unsafeInt32Vars)
-import Purust.CodeGen.Ir.CountedLoop (countedUsizeExpr, resolveAffineOffset, resolveAffineOffsetWith, resolveCountedOffset, resolveCountedOffsetWith, resolveInvariantOffsetWith, varyingLoopParams) as CountedLoopReExport
+import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, unsafeInt32Vars, varsUsedInInt32Ops)
+import Purust.CodeGen.Ir.CountedLoop (countedUsizeExpr, matchBoundedLocalExpr, resolveAffineOffset, resolveAffineOffsetWith, resolveBoundedRoIdx, resolveBoundedRoIdxWith, resolveCountedOffset, resolveCountedOffsetWith, resolveInvariantOffsetWith, varyingLoopParams) as CountedLoopReExport
 import Purust.CodeGen.Ir.EffTailRec (evalEffectCode, expandSmallDirectEffCalls, extractTailRecCallback, isEffectOrSTType, isEffectType, mergePayload, stripEffectLambda, stripEffectWrappers, tailRecEffectCall) as EffTailRecReExport
 import Purust.CodeGen.Ir.FusedBranches (allNonRecLeavesHaveCtor, canHitFailCtor, extractFusedPeekBranch, extractFusedPeekBranchGuarded, extractFusedPeekLet, extractFusedTryBranch, replaceEitherField, replaceJustField) as FusedBranchesReExport
 import Purust.CodeGen.Ir.UnboxedVars (computeLocalCtorHelpers, computeLocalRecordHelpers, copyScalarType, disjointTupleMoveVars, extractTupleCtorArgs, matchFusedOptCall, matchUnboxedAdtCtorExpr, matchUnboxedVarAccess, onlyCtorFieldOrTagReads, unboxedAccessFieldTy, varUsesTagOrField) as UnboxedVarsReExport
@@ -124,15 +125,25 @@ selectInt32LoopVars currentMod loopName paramPairs capPairs body =
   else
     let shadowed = boundNames body
         unsafe = unsafeInt32Vars currentMod loopName body
+        usedI32 = varsUsedInInt32Ops currentMod body
         isCandidate (Tuple nm ty) =
           let san = sanitizeIdent nm
           in san /= "_"
             && unwrapType ty == Int
+            && Set.member san usedI32
             && not (Set.member san shadowed)
             && not (Set.member san unsafe)
         allVars = Array.nub (Array.mapMaybe (\p@(Tuple nm _) -> if isCandidate p then Just (sanitizeIdent nm) else Nothing) (capPairs <> paramPairs))
         hasIntParam = Array.any isCandidate paramPairs
     in if hasIntParam then allVars else []
+
+wrapColdFallback :: String -> String
+wrapColdFallback blk =
+  if String.contains (Pattern "return ") blk
+    || String.contains (Pattern "break '") blk
+    || String.contains (Pattern "continue '") blk
+  then blk
+  else "purust_core::cold_call(|| {\n            " <> blk <> "\n        })"
 
 wrapInt32LoopBodies :: Array String -> String -> String -> String
 wrapInt32LoopBodies i32Names i32Block i64Block =
@@ -141,7 +152,7 @@ wrapInt32LoopBodies i32Names i32Block i64Block =
   else
     let guardCond = String.joinWith " && " (map (\v -> "((" <> v <> " as i32) as i64) == " <> v) i32Names)
         narrowDecls = String.joinWith "\n            " (map (\v -> "let mut " <> v <> ": i32 = " <> v <> " as i32;") i32Names)
-    in "if " <> guardCond <> " {\n            " <> narrowDecls <> "\n            " <> i32Block <> "\n        } else {\n            " <> i64Block <> "\n        }"
+    in "if " <> guardCond <> " {\n            " <> narrowDecls <> "\n            " <> i32Block <> "\n        } else {\n            " <> wrapColdFallback i64Block <> "\n        }"
 
 -- | Upper bound on constant multiplicative factor inside an additive/subtractive
 -- | modular reduction LHS (`a + b`, `a * 3 + b`, etc.). Returns `Nothing` for

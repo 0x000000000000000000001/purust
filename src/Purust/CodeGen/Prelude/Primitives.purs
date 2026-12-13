@@ -45,6 +45,14 @@ primitivesRuntimeSource =
   "pub fn str_cu_drop_slice_ascii(n: i64, s: &str) -> &str {\n" <>
   "    if n <= 0 { s } else { let idx = (n as usize).min(s.len()); &s[idx..] }\n" <>
   "}\n" <>
+  "#[inline(always)]\n" <>
+  "pub unsafe fn str_cu_take_slice_ascii_unchecked(n: i64, s: &str) -> &str {\n" <>
+  "    if n <= 0 { \"\" } else { let idx = (n as usize).min(s.len()); std::str::from_utf8_unchecked(s.as_bytes().get_unchecked(..idx)) }\n" <>
+  "}\n" <>
+  "#[inline(always)]\n" <>
+  "pub unsafe fn str_cu_drop_slice_ascii_unchecked(n: i64, s: &str) -> &str {\n" <>
+  "    if n <= 0 { s } else { let idx = (n as usize).min(s.len()); std::str::from_utf8_unchecked(s.as_bytes().get_unchecked(idx..)) }\n" <>
+  "}\n" <>
   stackStringsRuntimeSource <>
   "#[inline]\n" <>
   "pub fn str_split_ref(pat: &str, s: &str) -> UnknownType {\n" <>
@@ -107,6 +115,35 @@ primitivesRuntimeSource =
   "    }\n" <>
   "    (total + cu - pairs) as i64\n" <>
   "}\n" <>
+  "#[inline(always)]\n" <>
+  "fn str_cp_take_step<const CHUNK: usize>(bytes: &[u8], len: usize, pos: &mut usize, taken: &mut usize) {\n" <>
+  "    let p = *pos;\n" <>
+  "    let b0 = &bytes[p..p + CHUNK];\n" <>
+  "    let b1 = &bytes[p + 1..p + CHUNK + 1];\n" <>
+  "    let b3 = &bytes[p + 3..p + CHUNK + 3];\n" <>
+  "    let b4 = &bytes[p + 4..p + CHUNK + 4];\n" <>
+  "    let mut cu: u8 = 0;\n" <>
+  "    let mut pairs: u8 = 0;\n" <>
+  "    for i in 0..CHUNK {\n" <>
+  "        let c = b0[i];\n" <>
+  "        cu += ((c as i8) >= -64) as u8;\n" <>
+  "        pairs += ((c == 0xEE) & ((b1[i] & 0xF0) == 0x80) & (b3[i] == 0xEE) & ((b4[i] & 0xF0) == 0x90)) as u8;\n" <>
+  "    }\n" <>
+  "    let mut next_pos = p + CHUNK;\n" <>
+  "    while next_pos < len && (bytes[next_pos] as i8) < -64 {\n" <>
+  "        next_pos += 1;\n" <>
+  "    }\n" <>
+  "    let mut extra_pair = 0usize;\n" <>
+  "    if next_pos >= 3 && next_pos + 2 < len\n" <>
+  "        && bytes[next_pos - 3] == 0xEE && (bytes[next_pos - 2] & 0xF0) == 0x80\n" <>
+  "        && bytes[next_pos] == 0xEE && (bytes[next_pos + 1] & 0xF0) == 0x90\n" <>
+  "    {\n" <>
+  "        next_pos += 3;\n" <>
+  "        extra_pair = 1;\n" <>
+  "    }\n" <>
+  "    *pos = next_pos;\n" <>
+  "    *taken += (cu as usize) - ((pairs as usize) - extra_pair);\n" <>
+  "}\n" <>
   "    #[inline]\n" <>
   "pub fn str_cp_take_slice(count: i64, s: &str) -> &str {\n" <>
   "    if count <= 0 { return \"\"; }\n" <>
@@ -117,38 +154,11 @@ primitivesRuntimeSource =
   "    if bytes[..limit].is_ascii() { return &s[..limit]; }\n" <>
   "    let mut pos = 0usize;\n" <>
   "    let mut taken = 0usize;\n" <>
-  "    while taken + 64 <= limit && pos + 69 <= len {\n" <>
-  "        let b0 = &bytes[pos..pos + 64];\n" <>
-  "        let b1 = &bytes[pos + 1..pos + 65];\n" <>
-  "        let b3 = &bytes[pos + 3..pos + 67];\n" <>
-  "        let b4 = &bytes[pos + 4..pos + 68];\n" <>
-  "        let mut cu: u8 = 0;\n" <>
-  "        let mut pairs: u8 = 0;\n" <>
-  "        let mut has_ee: u8 = 0;\n" <>
-  "        for i in 0..64 {\n" <>
-  "            let c = b0[i];\n" <>
-  "            cu += ((c as i8) >= -64) as u8;\n" <>
-  "            has_ee |= (c == 0xEE) as u8;\n" <>
-  "            pairs += ((c == 0xEE) & ((b1[i] & 0xF0) == 0x80) & (b3[i] == 0xEE) & ((b4[i] & 0xF0) == 0x90)) as u8;\n" <>
-  "        }\n" <>
-  "        let mut extra_pairs = 0usize;\n" <>
-  "        if has_ee != 0 {\n" <>
-  "            for off in (pos + 61)..(pos + 64) {\n" <>
-  "                extra_pairs += ((bytes[off] == 0xEE) & ((bytes[off + 1] & 0xF0) == 0x80) & (bytes[off + 3] == 0xEE) & ((bytes[off + 4] & 0xF0) == 0x90)) as usize;\n" <>
-  "            }\n" <>
-  "        }\n" <>
-  "        let mut next_pos = pos + 64;\n" <>
-  "        while next_pos < len && (bytes[next_pos] as i8) < -64 {\n" <>
-  "            next_pos += 1;\n" <>
-  "        }\n" <>
-  "        if has_ee != 0 && next_pos >= 3 && next_pos + 2 < len\n" <>
-  "            && bytes[next_pos - 3] == 0xEE && (bytes[next_pos - 2] & 0xF0) == 0x80\n" <>
-  "            && bytes[next_pos] == 0xEE && (bytes[next_pos + 1] & 0xF0) == 0x90\n" <>
-  "        {\n" <>
-  "            next_pos += 3;\n" <>
-  "        }\n" <>
-  "        pos = next_pos;\n" <>
-  "        taken += (cu as usize) - ((pairs as usize) - extra_pairs);\n" <>
+  "    while taken + 128 <= limit && pos + 133 <= len {\n" <>
+  "        str_cp_take_step::<128>(bytes, len, &mut pos, &mut taken);\n" <>
+  "    }\n" <>
+  "    while taken + 16 <= limit && pos + 21 <= len {\n" <>
+  "        str_cp_take_step::<16>(bytes, len, &mut pos, &mut taken);\n" <>
   "    }\n" <>
   "    while taken < limit && pos < len {\n" <>
   "        let b = bytes[pos];\n" <>
@@ -652,28 +662,34 @@ primitivesRuntimeSource =
   "}\n\n" <>
   "#[inline(always)]\npub fn purust_decode_code_point_bytes(bytes: &[u8], pos: &mut usize) -> Option<i64> {\n" <>
   "    let p = *pos;\n" <>
-  "    if p >= bytes.len() { return None; }\n" <>
-  "    let rem = &bytes[p..];\n" <>
-  "    let b0 = rem[0];\n" <>
+  "    let len = bytes.len();\n" <>
+  "    if p >= len { return None; }\n" <>
+  "    let b0 = unsafe { *bytes.get_unchecked(p) };\n" <>
   "    if b0 < 0x80 {\n" <>
   "        *pos = p + 1;\n" <>
   "        return Some(b0 as i64);\n" <>
   "    }\n" <>
   "    if b0 < 0xE0 {\n" <>
-  "        if rem.len() < 2 { return None; }\n" <>
+  "        if p + 2 > len { return None; }\n" <>
+  "        let b1 = unsafe { *bytes.get_unchecked(p + 1) };\n" <>
   "        *pos = p + 2;\n" <>
-  "        return Some((((b0 & 0x1F) as i64) << 6) | ((rem[1] & 0x3F) as i64));\n" <>
+  "        return Some((((b0 & 0x1F) as i64) << 6) | ((b1 & 0x3F) as i64));\n" <>
   "    }\n" <>
   "    if b0 < 0xF0 {\n" <>
-  "        if rem.len() < 3 { return None; }\n" <>
-  "        let b1 = rem[1];\n" <>
-  "        let b2 = rem[2];\n" <>
+  "        if p + 3 > len { return None; }\n" <>
+  "        let b1 = unsafe { *bytes.get_unchecked(p + 1) };\n" <>
+  "        let b2 = unsafe { *bytes.get_unchecked(p + 2) };\n" <>
   "        if b0 == 0xEE && (b1 & 0xF0) == 0x80 {\n" <>
   "            let hi = (((b1 & 0x0F) as i64) << 6) | ((b2 & 0x3F) as i64);\n" <>
-  "            if rem.len() >= 6 && rem[3] == 0xEE && (rem[4] & 0xF0) == 0x90 {\n" <>
-  "                let lo = (((rem[4] & 0x0F) as i64) << 6) | ((rem[5] & 0x3F) as i64);\n" <>
-  "                *pos = p + 6;\n" <>
-  "                return Some(0x10000 + (hi << 10) + lo);\n" <>
+  "            if p + 6 <= len {\n" <>
+  "                let b3 = unsafe { *bytes.get_unchecked(p + 3) };\n" <>
+  "                let b4 = unsafe { *bytes.get_unchecked(p + 4) };\n" <>
+  "                if b3 == 0xEE && (b4 & 0xF0) == 0x90 {\n" <>
+  "                    let b5 = unsafe { *bytes.get_unchecked(p + 5) };\n" <>
+  "                    let lo = (((b4 & 0x0F) as i64) << 6) | ((b5 & 0x3F) as i64);\n" <>
+  "                    *pos = p + 6;\n" <>
+  "                    return Some(0x10000 + (hi << 10) + lo);\n" <>
+  "                }\n" <>
   "            }\n" <>
   "            *pos = p + 3;\n" <>
   "            return Some(0xD800 + hi);\n" <>
@@ -682,8 +698,8 @@ primitivesRuntimeSource =
   "        *pos = p + 3;\n" <>
   "        return Some((if c < 0xD800 { c } else { c - 0x800 }) as i64);\n" <>
   "    }\n" <>
-  "    if rem.len() < 4 { return None; }\n" <>
-  "    let c = (((b0 & 0x07) as u32) << 18) | (((rem[1] & 0x3F) as u32) << 12) | (((rem[2] & 0x3F) as u32) << 6) | ((rem[3] & 0x3F) as u32);\n" <>
+  "    if p + 4 > len { return None; }\n" <>
+  "    let c = (((b0 & 0x07) as u32) << 18) | (((unsafe { *bytes.get_unchecked(p + 1) } & 0x3F) as u32) << 12) | (((unsafe { *bytes.get_unchecked(p + 2) } & 0x3F) as u32) << 6) | ((unsafe { *bytes.get_unchecked(p + 3) } & 0x3F) as u32);\n" <>
   "    *pos = p + 4;\n" <>
   "    Some((c - 0x800) as i64)\n" <>
   "}\n\n" <>

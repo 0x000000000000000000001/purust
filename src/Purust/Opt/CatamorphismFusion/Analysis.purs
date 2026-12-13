@@ -1,6 +1,10 @@
 -- | Analysis helpers for general catamorphism-producer fusion (hylomorphism deforestation).
 module Purust.Opt.CatamorphismFusion.Analysis
   ( Algebra(..)
+  , FoldAlgebra(..)
+  , FoldElemShape(..)
+  , FoldVar(..)
+  , ParamMode(..)
   , CandidateInfo
   , Consumer
   , FusionPlan
@@ -9,27 +13,33 @@ module Purust.Opt.CatamorphismFusion.Analysis
   , VerifiedProducer
   , abstractions
   , buildWorkerFnType
-  , canStripParam
   , closeReachable
   , compatible
-  , floatAbsOverLetRec
+  , compatibleShape
   , globalIdent
-  , inlinePartialAppLets
+  , hasTargetInspect
   , instantiateAlgebra
   , isCarrierType
   , isLocal
   , isProducerFnType
   , isProducerFnTypeWithUsage
+  , isShapeCarrierType
+  , isShapeProducerFnType
+  , isShapeProducerFnTypeWithUsage
+  , isShapeTarget
   , isTrivialPureArg
   , isWrapperCtor
   , maximumLevel
   , mentionsLevel
   , mentionsRef
+  , mentionsShape
   , mentionsType
+  , normalizeShapeTy
   , projectExpectedField
   , projectWrapperField
   , recognizeConsumer
   , refineWithExpected
+  , substShape
   , substType
   , module IrReExport
   ) where
@@ -45,13 +55,15 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
+import Data.String as String
+import Data.String.Pattern (Pattern(..))
 import Data.Traversable (traverse)
-import Data.Tuple (Tuple(..), snd)
+import Data.Tuple (Tuple(..), fst, snd)
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (ConstructorType(..), ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(LetRec, EffectBind, Let, UncurriedEffectAbs, UncurriedAbs, Abs, Local, Var, UncurriedApp, App, CtorSaturated, Lit, PrimOp, Accessor, Fail, Branch, Typed), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(LetRec, EffectBind, Let, UncurriedEffectAbs, UncurriedAbs, Abs, Local, CtorSaturated, Var, Lit, Accessor, PrimOp, App, Fail, Branch), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Opt.IrHelpers (abstractionsAll, annotation, application, arrow, strip, typed)
 import Purust.Opt.IrHelpers (annotation, application, arrow, deleteLevel, peelArrow, strip, typed) as IrReExport
@@ -60,16 +72,47 @@ type Ref = Tuple (Maybe Ident) Level
 
 type Shape =
   { ty :: ExprType
+  , aliases :: Array ExprType
   , name :: String
   , constructorType :: ConstructorType
   , constructors :: Map (Qualified Ident) (Array ExprType)
   }
+
+data FoldElemShape
+  = ElemSelf
+  | ElemInt
+  | ElemPairSelf
+  | ElemPairIntSelf
+  | ElemPairSelfInt
+
+data FoldVar
+  = FvAcc
+  | FvElem
+  | FvFst
+  | FvSnd
+
+data FoldAlgebra
+  = FVar FoldVar
+  | FConst Int
+  | FUnary BackendOperator1 FoldAlgebra
+  | FBinary BackendOperator2 FoldAlgebra FoldAlgebra
 
 data Algebra
   = Field Int
   | Constant Int
   | Unary BackendOperator1 Algebra
   | Binary BackendOperator2 Algebra Algebra
+  | FoldArray
+      { arrField :: Int
+      , elemShape :: FoldElemShape
+      , init :: Algebra
+      , step :: FoldAlgebra
+      }
+
+data ParamMode
+  = ParamKeep
+  | ParamInput
+  | ParamOutput
 
 type Consumer =
   { name :: Ident
@@ -84,6 +127,8 @@ type CandidateInfo =
   , argTypes :: Array ExprType
   , usedParams :: Array Boolean
   , keptParams :: Array Boolean
+  , paramModes :: Array ParamMode
+  , isTransform :: Boolean
   , workerType :: ExprType
   , retType :: ExprType
   , isEntry :: Boolean
@@ -139,6 +184,13 @@ compatible ty value = case annotation value of
   Nothing -> true
   Just actual -> actual == ty
 
+compatibleShape :: Shape -> ExprType -> NeutralExpr -> Boolean
+compatibleShape shape ty value = case annotation value of
+  Nothing -> true
+  Just Any -> true
+  Just (TypeVar _) -> true
+  Just actual -> normalizeShapeTy shape actual == normalizeShapeTy shape ty
+
 globalIdent :: ModuleName -> NeutralExpr -> Maybe Ident
 globalIdent owner value = case strip value of
   Var (Qualified actual name) | actual == Just owner || actual == Nothing -> Just name
@@ -155,6 +207,66 @@ isLocal ref value = case strip value of
 integer :: Int -> NeutralExpr
 integer value = typed Int (NeutralExpr (Lit (LitInt value)))
 
+isShapeTarget :: Shape -> ExprType -> Boolean
+isShapeTarget shape t =
+  t == shape.ty
+    || Array.elem t shape.aliases
+    || (not (Array.null shape.aliases) && case shape.ty, t of
+          ADT full1 _ args1, ADT full2 _ args2 ->
+            full1 == full2 && Array.length args1 == Array.length args2
+              && all (\(Tuple a1 a2) -> a1 == a2 || (Array.elem a1 shape.aliases && isShapeTarget shape a2)) (Array.zip args1 args2)
+          _, _ -> false)
+
+normalizeShapeTy :: Shape -> ExprType -> ExprType
+normalizeShapeTy shape = go
+  where
+  go ty
+    | isShapeTarget shape ty = shape.ty
+    | otherwise = case ty of
+        Array a -> Array (go a)
+        ADT full path args -> ADT full path (map go args)
+        CoreFn.TypeApp f args -> CoreFn.TypeApp (go f) (map go args)
+        Func args ret -> Func (map go args) (go ret)
+        Row props tail -> Row (map (\(Tuple k v) -> Tuple k (go v)) props) (map go tail)
+        Record inner -> Record (go inner)
+        ForAll vs inner -> ForAll vs (go inner)
+        ConstrainedType cs inner ->
+          ConstrainedType (map (\(Tuple c args) -> Tuple c (map go args)) cs) (go inner)
+        other -> other
+
+mentionsShape :: Shape -> ExprType -> Boolean
+mentionsShape shape ty =
+  mentionsType shape.ty ty || any (\a -> mentionsType a ty) shape.aliases
+
+substShape :: Shape -> ExprType -> ExprType -> ExprType
+substShape shape repl = go
+  where
+  go ty
+    | isShapeTarget shape ty = repl
+    | otherwise = case ty of
+        Array a -> Array (go a)
+        ADT full path args -> ADT full path (map go args)
+        CoreFn.TypeApp f args -> CoreFn.TypeApp (go f) (map go args)
+        Func args ret -> Func (map go args) (go ret)
+        Row props tail -> Row (map (\(Tuple k v) -> Tuple k (go v)) props) (map go tail)
+        Record inner -> Record (go inner)
+        ForAll vs inner -> ForAll vs (go inner)
+        ConstrainedType cs inner ->
+          ConstrainedType (map (\(Tuple c args) -> Tuple c (map go args)) cs) (go inner)
+        other -> other
+
+classifyArrayField :: ExprType -> ExprType -> Maybe FoldElemShape
+classifyArrayField targetTy field = case field of
+  Array elem
+    | elem == targetTy -> Just ElemSelf
+    | elem == Int -> Just ElemInt
+    | ADT "Data.Tuple.Tuple" _ [ a, b ] <- elem ->
+        if a == targetTy && b == targetTy then Just ElemPairSelf
+        else if a == Int && b == targetTy then Just ElemPairIntSelf
+        else if a == targetTy && b == Int then Just ElemPairSelfInt
+        else Nothing
+  _ -> Nothing
+
 treeShape :: BackendModule -> ExprType -> Maybe Shape
 treeShape mod ty = do
   info <- case ty of
@@ -162,20 +274,36 @@ treeShape mod ty = do
     _ -> Nothing
   decl <- Array.find (\d -> unwrap mod.name <> "." <> d.name == info.full) mod.dataDecls
   guard (not (Array.null decl.constructors) && Array.length decl.vars == Array.length info.args)
-  guard (all (_ == Int) info.args)
   let
-    variables = Map.fromFoldable (Array.zip decl.vars info.args)
+    modDot = unwrap mod.name <> "."
+    dataNames = Set.fromFoldable (map _.name mod.dataDecls)
+    isFixAlias = case _ of
+      ADT f _ [] ->
+        String.indexOf (Pattern modDot) f == Just 0
+          && not (Set.member (String.drop (String.length modDot) f) dataNames)
+      _ -> false
+    aliases = Array.filter isFixAlias info.args
+  guard (Array.length aliases <= 1)
+  guard (all (\a -> a == Int || isFixAlias a) info.args)
+  let
+    argRepl a = if isFixAlias a then ty else a
+    variables = Map.fromFoldable (Array.zip decl.vars (map argRepl info.args))
     substitute = case _ of
       TypeVar name -> fromMaybe (TypeVar name) (Map.lookup name variables)
+      Array a -> Array (substitute a)
       ADT full path args -> ADT full path (map substitute args)
       other -> other
     constructors = Map.fromFoldable
       (map (\ctor -> Tuple (Qualified (Just mod.name) (Ident ctor.name)) (map substitute ctor.fields)) decl.constructors)
     fields = Array.concatMap (map substitute <<< _.fields) decl.constructors
+    isAllowedField f = f == Int || f == ty || case classifyArrayField ty f of
+      Just _ -> true
+      Nothing -> false
   guard (Map.size constructors == Array.length decl.constructors)
-  guard (all (\field -> field == Int || field == ty) fields && any (_ == ty) fields)
+  guard (all isAllowedField fields && any (mentionsType ty) fields)
   pure
     { ty
+    , aliases
     , name: decl.name
     , constructors
     , constructorType: if Array.length decl.constructors == 1 then ProductType else SumType
@@ -204,12 +332,32 @@ recognizeConsumer mod name value = do
         _ -> Nothing
       fields <- Map.lookup ctor shape.constructors
       algebra <- recognizeAlgebra mod.name name shape ctor fields input body
-      guard (fieldOrder algebra == Array.mapWithIndex (\index _ -> index) fields)
+      guard (validAlgebraFields fields algebra)
       pure (Tuple ctor algebra))
     branches
   let indexed = Map.fromFoldable cases
   guard (Map.size indexed == Array.length cases && Map.keys indexed == Map.keys shape.constructors)
   pure { name, shape, cases: indexed }
+
+validAlgebraFields :: Array ExprType -> Algebra -> Boolean
+validAlgebraFields fields alg =
+  let
+    n = Array.length fields
+    usedArrs = collectArrFields alg
+    inBounds = all (\i -> i >= 0 && i < n) (fieldIndices alg)
+  in inBounds && Array.length (Array.nub usedArrs) == Array.length usedArrs
+  where
+  fieldIndices = case _ of
+    Field i -> [ i ]
+    Constant _ -> []
+    Unary _ c -> fieldIndices c
+    Binary _ l r -> fieldIndices l <> fieldIndices r
+    FoldArray fa -> [ fa.arrField ] <> fieldIndices fa.init
+  collectArrFields = case _ of
+    FoldArray fa -> [ fa.arrField ] <> collectArrFields fa.init
+    Unary _ c -> collectArrFields c
+    Binary _ l r -> collectArrFields l <> collectArrFields r
+    _ -> []
 
 fieldIndex :: Shape -> Qualified Ident -> Array ExprType -> Ref -> NeutralExpr -> Maybe Int
 fieldIndex shape ctor fields input value = case strip value of
@@ -218,9 +366,62 @@ fieldIndex shape ctor fields input value = case strip value of
     guard (typeName == ProperName shape.name && Qualified (case ctor of Qualified owner _ -> owner) ctorName == ctor)
     guard (label == "value" <> show index)
     ty <- Array.index fields index
-    guard (compatible ty value)
+    guard (compatibleShape shape ty value)
     pure index
   _ -> Nothing
+
+isFoldlArrayVar :: NeutralExpr -> Boolean
+isFoldlArrayVar e = case strip e of
+  Var (Qualified (Just (ModuleName "Data.Foldable")) (Ident "foldlArray")) -> true
+  _ -> false
+
+recognizeFoldStep :: ModuleName -> Ident -> Ref -> Ref -> FoldElemShape -> NeutralExpr -> Maybe FoldAlgebra
+recognizeFoldStep owner self accRef elemRef elemShape = goStep Map.empty
+  where
+  isTupleProj idx e = case strip e of
+    Accessor src (GetCtorField (Qualified (Just (ModuleName "Data.Tuple")) (Ident "Tuple")) _ _ _ _ i) ->
+      i == idx && isLocal elemRef src
+    _ -> false
+  goStep aliases expr = case strip expr of
+    Let mb lvl rhs body ->
+      if isTupleProj 0 rhs then goStep (Map.insert (Tuple mb lvl) 0 aliases) body
+      else if isTupleProj 1 rhs then goStep (Map.insert (Tuple mb lvl) 1 aliases) body
+      else Nothing
+    Lit (LitInt n) -> Just (FConst n)
+    Local _ _ | isLocal accRef expr -> Just (FVar FvAcc)
+    Local _ _ -> case elemShape of
+      ElemInt | isLocal elemRef expr -> Just (FVar FvElem)
+      ElemPairIntSelf | matchAlias 0 aliases expr -> Just (FVar FvFst)
+      ElemPairSelfInt | matchAlias 1 aliases expr -> Just (FVar FvSnd)
+      _ -> Nothing
+    Accessor _ _ -> case elemShape of
+      ElemPairIntSelf | isTupleProj 0 expr -> Just (FVar FvFst)
+      ElemPairSelfInt | isTupleProj 1 expr -> Just (FVar FvSnd)
+      _ -> Nothing
+    App _ _ -> do
+      let call = application expr
+      guard (globalIdent owner call.head == Just self)
+      arg <- case call.args of
+        [ a ] -> Just a
+        _ -> Nothing
+      case elemShape of
+        ElemSelf | isLocal elemRef arg -> Just (FVar FvElem)
+        ElemPairSelf
+          | isTupleProj 0 arg || matchAlias 0 aliases arg -> Just (FVar FvFst)
+          | isTupleProj 1 arg || matchAlias 1 aliases arg -> Just (FVar FvSnd)
+        ElemPairIntSelf
+          | isTupleProj 1 arg || matchAlias 1 aliases arg -> Just (FVar FvSnd)
+        ElemPairSelfInt
+          | isTupleProj 0 arg || matchAlias 0 aliases arg -> Just (FVar FvFst)
+        _ -> Nothing
+    PrimOp (Op1 op child) | op == OpIntNegate || op == OpIntBitNot ->
+      FUnary op <$> goStep aliases child
+    PrimOp (Op2 op left right) | totalIntOperator op ->
+      FBinary op <$> goStep aliases left <*> goStep aliases right
+    _ -> Nothing
+  matchAlias idx aliases e = case strip e of
+    Local mb lvl -> Map.lookup (Tuple mb lvl) aliases == Just idx
+    _ -> false
 
 recognizeAlgebra :: ModuleName -> Ident -> Shape -> Qualified Ident -> Array ExprType -> Ref -> NeutralExpr -> Maybe Algebra
 recognizeAlgebra owner self shape ctor fields input value = do
@@ -231,15 +432,29 @@ recognizeAlgebra owner self shape ctor fields input value = do
       index <- fieldIndex shape ctor fields input value
       guard (Array.index fields index == Just Int)
       pure (Field index)
-    App _ _ -> do
+    App _ _ ->
       let call = application value
-      guard (globalIdent owner call.head == Just self)
-      child <- case call.args of
-        [ arg ] -> Just arg
+      in if globalIdent owner call.head == Just self then do
+        child <- case call.args of
+          [ arg ] -> Just arg
+          _ -> Nothing
+        index <- fieldIndex shape ctor fields input child
+        guard (Array.index fields index == Just shape.ty)
+        pure (Field index)
+      else if isFoldlArrayVar call.head then case call.args of
+        [ stepExpr, initExpr, arrExpr ] -> do
+          arrField <- fieldIndex shape ctor fields input arrExpr
+          arrTy <- Array.index fields arrField
+          elemShape <- classifyArrayField shape.ty arrTy
+          let stepLam = abstractions stepExpr
+          Tuple accRef elemRef <- case stepLam.args of
+            [ a, e ] -> Just (Tuple a e)
+            _ -> Nothing
+          step <- recognizeFoldStep owner self accRef elemRef elemShape stepLam.body
+          init <- go initExpr
+          pure (FoldArray { arrField, elemShape, init, step })
         _ -> Nothing
-      index <- fieldIndex shape ctor fields input child
-      guard (Array.index fields index == Just shape.ty)
-      pure (Field index)
+      else Nothing
     PrimOp (Op1 op child) | op == OpIntNegate || op == OpIntBitNot ->
       Unary op <$> go child
     PrimOp (Op2 op left right) | totalIntOperator op ->
@@ -248,18 +463,13 @@ recognizeAlgebra owner self shape ctor fields input value = do
   where
   go = recognizeAlgebra owner self shape ctor fields input
 
-fieldOrder :: Algebra -> Array Int
-fieldOrder = case _ of
-  Field index -> [ index ]
-  Constant _ -> []
-  Unary _ child -> fieldOrder child
-  Binary _ left right -> fieldOrder left <> fieldOrder right
-
 totalIntOperator :: BackendOperator2 -> Boolean
 totalIntOperator = case _ of
   OpIntNum OpAdd -> true
   OpIntNum OpSubtract -> true
   OpIntNum OpMultiply -> true
+  OpIntNum OpDivide -> true
+  OpIntNum OpMod -> true
   OpIntBitAnd -> true
   OpIntBitOr -> true
   OpIntBitXor -> true
@@ -268,15 +478,53 @@ totalIntOperator = case _ of
   OpIntBitZeroFillShiftRight -> true
   _ -> false
 
-instantiateAlgebra :: Array Ref -> Algebra -> Maybe NeutralExpr
-instantiateAlgebra refs = case _ of
-  Field index -> localInt <$> Array.index refs index
-  Constant n -> Just (integer n)
-  Unary op child -> typed Int <<< NeutralExpr <<< PrimOp <<< Op1 op <$> instantiateAlgebra refs child
-  Binary op left right -> do
-    a <- instantiateAlgebra refs left
-    b <- instantiateAlgebra refs right
-    pure (typed Int (NeutralExpr (PrimOp (Op2 op a b))))
+instantiateFoldAlgebra :: Ref -> Ref -> FoldElemShape -> FoldAlgebra -> NeutralExpr
+instantiateFoldAlgebra accRef elemRef _elemShape = goF
+  where
+  tupleMod = Just (ModuleName "Data.Tuple")
+  tupleQ = Qualified tupleMod (Ident "Tuple")
+  projPair idx = typed Int (NeutralExpr (Accessor (NeutralExpr (Local (fst elemRef) (snd elemRef))) (GetCtorField tupleQ ProductType (ProperName "Tuple") (Ident "Tuple") ("value" <> show idx) idx)))
+  goF = case _ of
+    FVar FvAcc -> localInt accRef
+    FVar FvElem -> localInt elemRef
+    FVar FvFst -> projPair 0
+    FVar FvSnd -> projPair 1
+    FConst n -> integer n
+    FUnary op c -> typed Int (NeutralExpr (PrimOp (Op1 op (goF c))))
+    FBinary op l r -> typed Int (NeutralExpr (PrimOp (Op2 op (goF l) (goF r))))
+
+instantiateAlgebra :: Int -> Array Ref -> Algebra -> Maybe (Tuple Int NeutralExpr)
+instantiateAlgebra lvl0 refs = go lvl0
+  where
+  go lvl = case _ of
+    Field index -> map (\r -> Tuple lvl (localInt r)) (Array.index refs index)
+    Constant n -> Just (Tuple lvl (integer n))
+    Unary op child -> do
+      Tuple l1 c' <- go lvl child
+      pure (Tuple l1 (typed Int (NeutralExpr (PrimOp (Op1 op c')))))
+    Binary op left right -> do
+      Tuple l1 a <- go lvl left
+      Tuple l2 b <- go l1 right
+      pure (Tuple l2 (typed Int (NeutralExpr (PrimOp (Op2 op a b)))))
+    FoldArray { arrField, elemShape, init, step } -> do
+      arrRef <- Array.index refs arrField
+      Tuple l1 initExpr <- go lvl init
+      let
+        accRef = Tuple Nothing (Level l1)
+        elemRef = Tuple Nothing (Level (l1 + 1))
+        elemTy = case elemShape of
+          ElemSelf -> Int
+          ElemInt -> Int
+          ElemPairSelf -> ADT "Data.Tuple.Tuple" [ "Data", "Tuple", "Tuple" ] [ Int, Int ]
+          ElemPairIntSelf -> ADT "Data.Tuple.Tuple" [ "Data", "Tuple", "Tuple" ] [ Int, Int ]
+          ElemPairSelfInt -> ADT "Data.Tuple.Tuple" [ "Data", "Tuple", "Tuple" ] [ Int, Int ]
+        stepBody = instantiateFoldAlgebra accRef elemRef elemShape step
+        stepFnTy = Func [ Int, elemTy ] Int
+        stepFn = typed stepFnTy (NeutralExpr (Abs (NEA.cons' accRef [ elemRef ]) stepBody))
+        foldVar = NeutralExpr (Var (Qualified (Just (ModuleName "Data.Foldable")) (Ident "foldlArray")))
+        arrLocal = typed (Array elemTy) (NeutralExpr (Local (fst arrRef) (snd arrRef)))
+        foldCall = typed Int (NeutralExpr (App foldVar (NEA.cons' stepFn [ initExpr, arrLocal ])))
+      pure (Tuple (l1 + 2) foldCall)
 
 mentionsType :: ExprType -> ExprType -> Boolean
 mentionsType target ty
@@ -312,19 +560,26 @@ substType target repl ty
       other -> other
 
 -- | A carrier type is T-free, T itself, or composed from standard polymorphic
--- | wrapper ADTs (Either, Maybe, Tuple) around carrier types.
+-- | wrapper ADTs (Either, Maybe, Tuple, Array) around carrier types.
 isCarrierType :: ExprType -> ExprType -> Boolean
 isCarrierType target ty
   | ty == target = true
   | not (mentionsType target ty) = true
   | otherwise = case ty of
+      Array a -> isCarrierType target a
       ADT "Data.Either.Either" _ [ l, r ] ->
         isCarrierType target l && isCarrierType target r
       ADT "Data.Maybe.Maybe" _ [ a ] ->
         isCarrierType target a
       ADT "Data.Tuple.Tuple" _ [ a, b ] ->
         isCarrierType target a && isCarrierType target b
+      CoreFn.TypeApp f args ->
+        (not (mentionsType target f) || isCarrierType target f || isProducerFnType target f)
+          && all (isCarrierType target) args
       _ -> false
+
+isShapeCarrierType :: Shape -> ExprType -> Boolean
+isShapeCarrierType shape = isCarrierType shape.ty <<< normalizeShapeTy shape
 
 isProducerFnTypeWithUsage :: ExprType -> Array Boolean -> ExprType -> Boolean
 isProducerFnTypeWithUsage target usedMask ty =
@@ -338,6 +593,9 @@ isProducerFnTypeWithUsage target usedMask ty =
     && all (isCarrierType target) usedArgTypes
     && isCarrierType target sig.result
 
+isShapeProducerFnTypeWithUsage :: Shape -> Array Boolean -> ExprType -> Boolean
+isShapeProducerFnTypeWithUsage shape usedMask = isProducerFnTypeWithUsage shape.ty usedMask <<< normalizeShapeTy shape
+
 isProducerFnType :: ExprType -> ExprType -> Boolean
 isProducerFnType target ty =
   let sig = arrow ty
@@ -346,21 +604,34 @@ isProducerFnType target ty =
     && all (isCarrierType target) sig.args
     && isCarrierType target sig.result
 
-buildWorkerFnType :: ExprType -> ExprType -> Array Boolean -> Array Boolean -> ExprType -> ExprType
-buildWorkerFnType target repl usedMask keptMask origTy =
+isShapeProducerFnType :: Shape -> ExprType -> Boolean
+isShapeProducerFnType shape = isProducerFnType shape.ty <<< normalizeShapeTy shape
+
+buildWorkerFnType :: Shape -> ExprType -> Array ParamMode -> Array Boolean -> ExprType -> ExprType
+buildWorkerFnType shape repl paramModes keptMask origTy =
   let
     sig = arrow origTy
     keptArgs = Array.mapMaybe
       (\(Tuple i ty) ->
         if fromMaybe true (Array.index keptMask i) then
-          Just (if fromMaybe true (Array.index usedMask i) then substType target repl ty else ty)
+          Just $ case Array.index paramModes i of
+            Just ParamOutput -> substShape shape repl ty
+            _ -> ty
         else
           Nothing)
       (Array.mapWithIndex Tuple sig.args)
-    ret' = substType target repl sig.result
+    ret' = substShape shape repl sig.result
   in
     if Array.null keptArgs then ret'
     else Func keptArgs ret'
+
+hasTargetInspect :: Shape -> NeutralExpr -> Boolean
+hasTargetInspect shape = go
+  where
+  go (NeutralExpr syn) = case syn of
+    PrimOp (Op1 (OpIsTag ctor) _) | Map.member ctor shape.constructors -> true
+    Accessor _ (GetCtorField ctor _ _ _ _ _) | Map.member ctor shape.constructors -> true
+    other -> any go other
 
 isTrivialPureArg :: NeutralExpr -> Boolean
 isTrivialPureArg expr = case strip expr of
@@ -377,31 +648,6 @@ isTrivialPureArg expr = case strip expr of
   CtorSaturated _ _ _ _ fields -> all (isTrivialPureArg <<< snd) fields
   _ -> false
 
-canStripParam :: ModuleName -> Array (Tuple Ident NeutralExpr) -> Ident -> Int -> Int -> Boolean
-canStripParam modName allBindings fnName arity paramIdx =
-  all (\b -> go (snd b)) allBindings
-  where
-  isTargetVar e = case strip e of
-    Var (Qualified mbOwner n) -> (mbOwner == Just modName || mbOwner == Nothing) && n == fnName
-    _ -> false
-
-  go expr@(NeutralExpr syntax) = case syntax of
-    App _ _ -> checkCall expr
-    UncurriedApp _ _ -> checkCall expr
-    Var _ -> not (isTargetVar expr)
-    _ -> all go syntax
-
-  checkCall expr =
-    let call = application expr
-    in if isTargetVar call.head then
-      Array.length call.args == arity
-        && (case Array.index call.args paramIdx of
-              Just arg -> isTrivialPureArg arg
-              Nothing -> false)
-        && all go call.args
-    else
-      go call.head && all go call.args
-
 refineWithExpected :: ExprType -> Maybe ExprType -> ExprType -> ExprType
 refineWithExpected _ mbExpected ty = case mbExpected of
   Nothing -> ty
@@ -410,6 +656,7 @@ refineWithExpected _ mbExpected ty = case mbExpected of
   isUnk = case _ of
     Any -> true
     TypeVar _ -> true
+    CoreFn.TypeApp _ _ -> true
     _ -> false
   go exp t
     | isUnk t && not (isUnk exp) = exp
@@ -471,107 +718,3 @@ mentionsLevel targetLvl = go
     EffectBind _ lvl rhs body -> go rhs || (lvl /= targetLvl && go body)
     LetRec lvl binds body -> lvl /= targetLvl && (any (go <<< snd) (NEA.toArray binds) || go body)
     other -> any go other
-
--- | Float inner lambdas past pure local LetRec groups when the LetRec bindings
--- | do not capture the inner parameters.
-floatAbsOverLetRec :: NeutralExpr -> NeutralExpr
-floatAbsOverLetRec expr@(NeutralExpr syntax) = case syntax of
-  Typed ty inner -> typed ty (floatAbsOverLetRec inner)
-  Syn.TypeApp inner ty -> NeutralExpr (Syn.TypeApp (floatAbsOverLetRec inner) ty)
-  Abs params body ->
-    let body' = floatAbsOverLetRec body
-    in case peelLetRecAbs body' of
-         Just { wrapLetRec, innerParams, innerBody } ->
-           case NEA.fromArray (NEA.toArray params <> innerParams) of
-             Just allParams -> NeutralExpr (Abs allParams (wrapLetRec innerBody))
-             Nothing -> NeutralExpr (Abs params body')
-         Nothing -> NeutralExpr (Abs params body')
-  _ -> expr
-  where
-  peelLetRecAbs :: NeutralExpr -> Maybe { wrapLetRec :: NeutralExpr -> NeutralExpr, innerParams :: Array Ref, innerBody :: NeutralExpr }
-  peelLetRecAbs (NeutralExpr s) = case s of
-    Typed _ inner -> peelLetRecAbs inner
-    Syn.TypeApp inner _ -> peelLetRecAbs inner
-    LetRec lvl binds inner ->
-      let lam = abstractions inner
-      in if Array.null lam.args then Nothing
-         else if any (\p -> any (mentionsLevel (snd p) <<< snd) (NEA.toArray binds)) lam.args then Nothing
-         else Just
-           { wrapLetRec: \b -> NeutralExpr (LetRec lvl binds b)
-           , innerParams: lam.args
-           , innerBody: lam.body
-           }
-    _ -> Nothing
-
--- | Inline `let v = f a1..ak in body` when `f` is a known module binding with
--- | arity > k, every `ai` is trivially pure, and every occurrence of `v` in
--- | `body` is in call-head position.
-inlinePartialAppLets :: ModuleName -> Map Ident Int -> NeutralExpr -> NeutralExpr
-inlinePartialAppLets modName arities = go
-  where
-  go (NeutralExpr syntax) = case syntax of
-    Let mb lvl rhs body ->
-      let
-        rhs' = go rhs
-        body' = go body
-        call = application rhs'
-      in case strip call.head of
-        Var (Qualified mbOwner fnName)
-          | (mbOwner == Just modName || mbOwner == Nothing)
-          , Just arity <- Map.lookup fnName arities
-          , not (Array.null call.args)
-          , Array.length call.args < arity
-          , all isTrivialPureArg call.args
-          , not (any (mentionsLevel lvl) call.args)
-          , Just rewritten <- substPartialCalls (Tuple mb lvl) call.head call.args body' ->
-              rewritten
-        _ -> NeutralExpr (Let mb lvl rhs' body')
-    _ -> NeutralExpr (map go syntax)
-
-  substPartialCalls :: Ref -> NeutralExpr -> Array NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
-  substPartialCalls ref@(Tuple _ targetLvl) fnHead pArgs = sub
-    where
-    sub e@(NeutralExpr s) = case s of
-      Local mb l ->
-        if Tuple mb l == ref then Nothing else Just e
-      App f args ->
-        if isLocal ref f then do
-          args' <- traverse sub args
-          ne <- NEA.fromArray (pArgs <> NEA.toArray args')
-          Just (NeutralExpr (App fnHead ne))
-        else do
-          f' <- sub f
-          args' <- traverse sub args
-          Just (NeutralExpr (App f' args'))
-      UncurriedApp f args ->
-        if isLocal ref f then do
-          args' <- traverse sub args
-          Just (NeutralExpr (UncurriedApp fnHead (pArgs <> args')))
-        else do
-          f' <- sub f
-          args' <- traverse sub args
-          Just (NeutralExpr (UncurriedApp f' args'))
-      Abs params body ->
-        if any (\p -> snd p == targetLvl) (NEA.toArray params) then Just e
-        else map (NeutralExpr <<< Abs params) (sub body)
-      UncurriedAbs params body ->
-        if any (\p -> snd p == targetLvl) params then Just e
-        else map (NeutralExpr <<< UncurriedAbs params) (sub body)
-      UncurriedEffectAbs params body ->
-        if any (\p -> snd p == targetLvl) params then Just e
-        else map (NeutralExpr <<< UncurriedEffectAbs params) (sub body)
-      Let mb l r b -> do
-        r' <- sub r
-        if l == targetLvl then Just (NeutralExpr (Let mb l r' b))
-        else map (NeutralExpr <<< Let mb l r') (sub b)
-      EffectBind mb l r b -> do
-        r' <- sub r
-        if l == targetLvl then Just (NeutralExpr (EffectBind mb l r' b))
-        else map (NeutralExpr <<< EffectBind mb l r') (sub b)
-      LetRec l binds b ->
-        if l == targetLvl then Just e
-        else do
-          binds' <- traverse (\(Tuple n r) -> Tuple n <$> sub r) binds
-          b' <- sub b
-          Just (NeutralExpr (LetRec l binds' b'))
-      _ -> map NeutralExpr (traverse sub s)

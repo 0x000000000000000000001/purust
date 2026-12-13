@@ -1,6 +1,8 @@
 -- | Specialized FoldArray emitters for batch Map updates and defunctionalized closure-composition folds.
 module Purust.CodeGen.Array.EmitFoldMapBatch
-  ( tryEmitFoldMapBatch
+  ( LinearStrMapBuildSpec
+  , tryEmitLinearStrMapFoldBuild
+  , tryEmitFoldMapBatch
   , tryEmitFoldCompose
   ) where
 
@@ -8,9 +10,11 @@ import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
+import Purust.MapIntrinsics as MapIntrinsics
 import Purust.Utf16 (rustCharLiteral, rustStrLiteral)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.Array as Array
@@ -19,19 +23,282 @@ import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
-import Purust.CodeGen.Types (LinearLoopMapKind(..))
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Purust.Analysis.RecordLayouts (resolveSpecializedRecordStruct)
+import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LinearLoopMapKind(..), ReuseContext)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, recordStructName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Map.Analysis (extractMapAlterOpt, isLinearStringMapBody, matchTupleMapBatchPipelineFrom, matchTupleMapBatchStep)
 import Purust.CodeGen.Map.Emit (emitLinearStringMapStandaloneLeaf)
 import Purust.CodeGen.Map.BatchEmit (emitTupleMapBatchPipeline)
 import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
 
+type LinearStrMapBuildSpec =
+  { lsmVar :: String
+  , initCode :: String
+  , loopCode :: String
+  , mbScalarRec :: Maybe { structName :: String, fieldSet :: Set.Set String }
+  }
+
+isMapEmptyExpr :: String -> NeutralExpr -> Boolean
+isMapEmptyExpr currentMod e = case stripCodegenWrappers e of
+  NeutralExpr (Var (Qualified mbM (Ident "empty"))) ->
+    mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
+  NeutralExpr (CtorSaturated (Qualified mbM _) _ (ProperName "Map") (Ident "Leaf") []) ->
+    mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
+  _ -> false
+
+inferLinearStrMapScalarRec
+  :: Map.Map String String
+  -> String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> String
+  -> NeutralExpr
+  -> NeutralExpr
+  -> Maybe { structName :: String, fieldSet :: Set.Set String }
+inferLinearStrMapScalarRec renames currentMod reuseContext aritiesMap globalClassFields loopBound accParam initExpr body =
+  if not (isMapEmptyExpr currentMod initExpr) then Nothing
+  else
+    let
+      matchCall e = case stripCodegenWrappers e of
+        NeutralExpr (App fn args) -> MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds true true fn (NonEmptyArray.toArray args)
+        NeutralExpr (UncurriedApp fn args) -> MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds true true fn args
+        _ -> Nothing
+      collectOps e = case matchCall e of
+        Just (MapInsert ir) | ir.keyKind == Just OrdString, localVarName ir.map == Just accParam ->
+          { hasBad: false, vals: [ ir.val ] }
+        Just (MapAlter ar) | ar.keyKind == Just OrdString, localVarName ar.map == Just accParam ->
+          { hasBad: true, vals: [] }
+        Just (MapInsertWith ir) | ir.keyKind == Just OrdString, localVarName ir.map == Just accParam ->
+          { hasBad: true, vals: [] }
+        _ -> Array.foldl (\acc ch ->
+          let r = collectOps ch
+          in { hasBad: acc.hasBad || r.hasBad, vals: acc.vals <> r.vals }
+        ) { hasBad: false, vals: [] } (exprChildren e)
+      collected = collectOps body
+      recShapeOf v = case stripCodegenWrappers v of
+        NeutralExpr (Lit (LitRecord props)) | not (Array.null props) ->
+          let ks = map (\(Prop k _) -> k) props
+              labels = Array.nub (Array.sortBy compare ks)
+              shapeKey = String.joinWith "," labels
+              baseSn = recordStructName renames ks
+              propTys = map (\(Prop k pv) -> Tuple k (unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields loopBound pv))) props
+              sn = resolveSpecializedRecordStruct reuseContext.typedRecordLayouts baseSn propTys
+          in if baseSn /= "Record_a" && Array.length labels == Array.length props && Set.member shapeKey reuseContext.knownRecordShapes then
+               case Map.lookup sn reuseContext.typedRecordLayouts of
+                 Just fldMap | Array.all (\k -> Map.member k fldMap) ks ->
+                   Just { structName: sn, fieldSet: Set.fromFoldable ks }
+                 _ -> Nothing
+             else Nothing
+        NeutralExpr (Update base _) ->
+          let bTy = inferTypeExpr currentMod aritiesMap globalClassFields loopBound base
+          in case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy of
+            Just rec | rec.structName /= "Record_a" ->
+              case Map.lookup rec.structName reuseContext.typedRecordLayouts of
+                Just fldMap | Array.all (\k -> Map.member k fldMap) (Array.fromFoldable rec.fieldSet) ->
+                  Just rec
+                _ -> Nothing
+            _ -> Nothing
+        _ -> Nothing
+    in if collected.hasBad || Array.null collected.vals then Nothing
+       else case Array.head collected.vals >>= recShapeOf of
+         Just firstRec | Array.all (\v -> map _.structName (recShapeOf v) == Just firstRec.structName) collected.vals ->
+           Just firstRec
+         _ -> Nothing
+
+emitLinearStrMapFoldCore :: FoldCtx -> Maybe LinearStrMapBuildSpec
+emitLinearStrMapFoldCore fc =
+  let
+    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, fExpr, init, arr, boxToWithAlive, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowRecordEl, stepReuseContext, loopBound, loopAlive, boxedBindEl, sliceBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mapPrefix } = fc
+  in
+    if accParam == "_" || not (Map.member "Data_Ord_ordString" aritiesMap) || not (isLinearStringMapBody currentMod reuseContext.localOrdKinds accParam body) then Nothing
+    else
+      let lsmVar = "__fl_sm_" <> accParam
+          mbScalarRec = inferLinearStrMapScalarRec renames currentMod reuseContext aritiesMap globalClassFields loopBound accParam init body
+          scalarRecMap = case mbScalarRec of
+            Just sr -> Map.insert accParam sr stepReuseContext.linearMapScalarRec
+            Nothing -> Map.delete accParam stepReuseContext.linearMapScalarRec
+          lsmReuse = stepReuseContext
+            { linearLoopMaps = Map.insert accParam { kind: LinearStringMap, varName: lsmVar } stepReuseContext.linearLoopMaps
+            , linearMapScalarRec = scalarRecMap
+            }
+          lsmStep = emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZeroArity lsmReuse aritiesMap globalClassFields loopBound loopAlive accParam lsmVar body
+          splitArrMb = if borrowStrEl then
+            case stripCodegenWrappers arr of
+              NeutralExpr (App sFn sArgs)
+                | directCallName currentMod sFn == Just "Data_String_Common_split"
+                , [ sepE, textE ] <- NonEmptyArray.toArray sArgs -> Just { sep: sepE, text: textE }
+              _ -> Nothing
+            else Nothing
+          emitLsmStrRef tag argAlive e = case stripCodegenWrappers e of
+            NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
+            _ -> case localVarName e of
+              Just nm | Set.member nm reuseContext.borrowedStrVars -> Tuple "" nm
+              Just nm -> case map unwrapType (Map.lookup nm bound) of
+                Just String -> Tuple "" (nm <> ".as_str()")
+                Just Any -> Tuple "" (nm <> ".unwrap_string_ref()")
+                _ -> Tuple ("    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n") (tag <> ".as_str()")
+              Nothing ->
+                let ty = inferTypeExpr currentMod aritiesMap globalClassFields bound e
+                in if unwrapType ty == String then
+                     Tuple ("    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n") (tag <> ".as_str()")
+                   else
+                     Tuple ("    let " <> tag <> " = " <> boxToWithAlive Any bound argAlive e <> ";\n") (tag <> ".unwrap_string_ref()")
+          lsmLoop = case splitArrMb of
+            Just sp ->
+              let Tuple sepBind sepRef = emitLsmStrRef "__lsm_sep_owned" (Set.unions [ alive, freeVariables fExpr, freeVariables sp.text ]) sp.sep
+                  Tuple txtBind txtRef = emitLsmStrRef "__lsm_txt_owned" (Set.union alive (freeVariables fExpr)) sp.text
+                  lsmReuseAscii = lsmReuse { knownAsciiStrVars = Map.insert elParam "true" lsmReuse.knownAsciiStrVars }
+                  lsmStepAscii = emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZeroArity lsmReuseAscii aritiesMap globalClassFields loopBound loopAlive accParam lsmVar body
+                  lsmReuseNonAscii = lsmReuse { knownAsciiStrVars = Map.insert elParam "false" lsmReuse.knownAsciiStrVars }
+                  lsmStepNonAscii = emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZeroArity lsmReuseNonAscii aritiesMap globalClassFields loopBound loopAlive accParam lsmVar body
+                  sepSingleChar = case stripCodegenWrappers sp.sep of
+                    NeutralExpr (Lit (LitString s)) -> case SCU.toCharArray s of
+                      [ c ] -> Just (rustCharLiteral c)
+                      _ -> Nothing
+                    _ -> Nothing
+                  sepKnownNonEmpty = case stripCodegenWrappers sp.sep of
+                    NeutralExpr (Lit (LitString s)) | s /= "" -> true
+                    _ -> false
+                  splitArg = fromMaybe "__lsm_sep" sepSingleChar
+                  txtAsciiCond = fromMaybe "__lsm_txt.is_ascii()" (localVarName sp.text >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars)
+                  splitFastBody =
+                    "        if " <> txtAsciiCond <> " {\n" <>
+                    "            for " <> elParam <> " in __lsm_txt.split(" <> splitArg <> ") {\n" <>
+                    "                " <> lsmStepAscii <> "\n            }\n" <>
+                    "        } else {\n" <>
+                    "            for " <> elParam <> " in __lsm_txt.split(" <> splitArg <> ") {\n" <>
+                    "                " <> lsmStepNonAscii <> "\n            }\n" <>
+                    "        }\n"
+              in sepBind <> txtBind <>
+                 "    let __lsm_sep: &str = " <> sepRef <> ";\n" <>
+                 "    let __lsm_txt: &str = " <> txtRef <> ";\n" <>
+                 (if sepKnownNonEmpty then
+                    splitFastBody
+                  else
+                    "    if !__lsm_sep.is_empty() {\n" <>
+                    splitFastBody <>
+                    "    } else {\n" <>
+                    "        let __fl_arr = purust_core::str_split_ref(__lsm_sep, __lsm_txt);\n" <>
+                    "        if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                    "            for __fl_el in __fl_slice.iter() {\n" <> strSliceBindEl <> "                " <> lsmStep <> "\n            }\n" <>
+                    "        } else {\n" <>
+                    "            for __fl_el in __fl_arr.array_iter() {\n" <> strOwnedBindEl <> "                " <> lsmStep <> "\n            }\n        }\n    }\n")
+            Nothing ->
+              "    let __fl_arr = " <> arrCode <> ";\n" <>
+              (if unwrapType elTy == Int then
+                 "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                 "        purust_core::IntItemsRef::Ints32(__fl_ints) => { for &__fl_el32 in __fl_ints.iter() { let __fl_el: i64 = __fl_el32 as i64; " <> intBindEl <> lsmStep <> " } }\n" <>
+                 "        purust_core::IntItemsRef::Ints(__fl_ints) => { for &__fl_el in __fl_ints.iter() { " <> intBindEl <> lsmStep <> " } }\n" <>
+                 "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> lsmStep <> " } }\n    }\n"
+               else if unwrapType elTy == Number then
+                 "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                 "        purust_core::IntItemsRef::Numbers(__fl_nums) => { for &__fl_el in __fl_nums.iter() { " <> numBindEl <> lsmStep <> " } }\n" <>
+                 "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> lsmStep <> " } }\n    }\n"
+               else case borrowAdtTy of
+                 Just adtTyStr ->
+                   "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                   "        for __fl_el in __fl_slice.iter() {\n            let " <> elParam <> ": &" <> adtTyStr <> " = (__fl_el).unwrap_class::<" <> adtTyStr <> ">();\n            " <> lsmStep <> "\n        }\n" <>
+                   "    } else {\n" <>
+                   "        for __fl_el in __fl_arr.array_iter() {\n            let __fl_adt_owned = (__fl_el).unwrap_class_shared::<" <> adtTyStr <> ">();\n            let " <> elParam <> ": &" <> adtTyStr <> " = __fl_adt_owned.as_ref();\n            " <> lsmStep <> "\n        }\n    }\n"
+                 Nothing -> if borrowStrEl then
+                   "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                   "        for __fl_el in __fl_slice.iter() {\n" <> strSliceBindEl <> "            " <> lsmStep <> "\n        }\n" <>
+                   "    } else {\n" <>
+                   "        for __fl_el in __fl_arr.array_iter() {\n" <> strOwnedBindEl <> "            " <> lsmStep <> "\n        }\n    }\n"
+                 else if borrowRecordEl then
+                   "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                   "        for __fl_el in __fl_slice.iter() {\n" <> sliceBindEl <> "            " <> lsmStep <> "\n        }\n" <>
+                   "    } else {\n" <>
+                   "        for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <> "            " <> lsmStep <> "\n        }\n    }\n"
+                 else
+                   "    for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <> "        " <> lsmStep <> "\n    }\n")
+          valParamStr = case mbScalarRec of
+            Just sr -> "<" <> sr.structName <> ">"
+            Nothing -> ""
+          initLsmCode =
+            if isMapEmptyExpr currentMod init then
+              "    let mut " <> lsmVar <> ": " <> mapPrefix <> "__PurustLinearStringMap" <> valParamStr <> " = " <> mapPrefix <> "__PurustLinearStringMap::new();\n"
+            else
+              "    let __fl_sm_init: " <> accTyStr <> " = " <> initCode <> ";\n    let mut " <> lsmVar <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::from_map(__fl_sm_init.as_ref());\n    drop(__fl_sm_init);\n"
+      in Just { lsmVar, initCode: initLsmCode, loopCode: lsmLoop, mbScalarRec }
+
+tryEmitLinearStrMapFoldBuild
+  :: EmitExprFn
+  -> Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> NeutralExpr
+  -> Maybe LinearStrMapBuildSpec
+tryEmitLinearStrMapFoldBuild emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive mpExpr =
+  let
+    foldSpecMb = case stripCodegenWrappers mpExpr of
+      NeutralExpr (App fFn fArgs) -> case arrayIntrinsicCall currentMod false fFn (NonEmptyArray.toArray fArgs) of
+        Just (FoldArray r) | not r.isRight -> Just r
+        _ -> Nothing
+      NeutralExpr (UncurriedApp fFn fArgs) -> case arrayIntrinsicCall currentMod false fFn fArgs of
+        Just (FoldArray r) | not r.isRight -> Just r
+        _ -> Nothing
+      _ -> Nothing
+  in case foldSpecMb of
+    Nothing -> Nothing
+    Just r -> case extractFoldStep2 r.fn of
+      Nothing -> Nothing
+      Just (Tuple params body) ->
+        let accParam = sanitizeIdent (fromMaybe "_" (Array.index params 0))
+            elParam = sanitizeIdent (fromMaybe "_" (Array.index params 1))
+            fnArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound r.fn)
+            accTy = fromMaybe Any (Array.index fnArgTys 0)
+            elTy = fromMaybe Any (Array.index fnArgTys 1)
+            accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+            elTyStr = codegenExprTypeWithValueEnums valueEnums currentMod false elTy
+            boxCtx = reuseContext { targetArrayPush = Nothing, targetUnboxedRet = Nothing }
+            boxToWithAlive targetTy curBound curAlive expr =
+              let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields curBound curAlive false expr
+              in boxUnbox renames valueEnums globalClassFields currentMod targetTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound expr) raw
+            outerFree = Set.delete accParam (Set.delete elParam (freeVariables body))
+            initCode = boxToWithAlive accTy bound (Set.unions [ alive, freeVariables r.arr, outerFree ]) r.init
+            arrCode = boxToWithAlive Any bound (Set.union alive outerFree) r.arr
+            loopBound0 = if accParam /= "_" then Map.insert accParam accTy bound else bound
+            loopBound = if elParam /= "_" then Map.insert elParam elTy loopBound0 else loopBound0
+            loopAlive = Set.delete accParam (Set.delete elParam (Set.union alive outerFree))
+            borrowStrEl = elParam /= "_" && unwrapType elTy == String && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing elParam body
+            borrowRecordEl = false
+            borrowAdtTy = Nothing
+            cleanedReuse = boxCtx
+              { borrowedStrVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedStrVars)
+              , borrowedAdtVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedAdtVars)
+              , borrowedRefValVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedRefValVars)
+              , stackStrVars = Set.delete accParam (Set.delete elParam boxCtx.stackStrVars)
+              , unboxedVars = Map.delete accParam (Map.delete elParam boxCtx.unboxedVars)
+              }
+            stepReuseContext = if borrowStrEl then cleanedReuse { borrowedStrVars = Set.insert elParam cleanedReuse.borrowedStrVars } else cleanedReuse
+            boxedBindEl = if elParam /= "_" then "        let mut " <> elParam <> ": " <> elTyStr <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n" else ""
+            sliceBindEl = if elParam /= "_" then "            let " <> elParam <> " = __fl_el;\n" else ""
+            strSliceBindEl = if elParam /= "_" then "            let mut " <> elParam <> ": &str = (__fl_el).unwrap_string_ref();\n" else ""
+            strOwnedBindEl = if elParam /= "_" then "            let __fl_own_s: String = (__fl_el).into_string(); let mut " <> elParam <> ": &str = __fl_own_s.as_str();\n" else ""
+            intBindEl = if elParam /= "_" then "let mut " <> elParam <> ": i64 = __fl_el; " else ""
+            numBindEl = if elParam /= "_" then "let mut " <> elParam <> ": f64 = __fl_el; " else ""
+            mapPrefix = if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
+            tupleRust = if currentMod == "Data_Tuple" then "crate::Tuple" else "Purs_Data_Tuple::Tuple"
+            hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap && Map.member "Data_Tuple_Tuple" aritiesMap && Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Ord_ordInt" aritiesMap
+            fc =
+              { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight: false, fExpr: r.fn, init: r.init, arr: r.arr, boxToWithAlive, accTy, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowScalarSliceMethod: Nothing, borrowRecordEl, cleanedReuse, stepReuseContext, loopBound, loopAlive, bindAcc: "", mkStepBody: \_ -> "", mkBoxedIter: \_ -> "", boxedBindEl, sliceBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mapPrefix, tupleRust, hasMapAdt, mapRustRepr: "std::rc::Rc<" <> mapPrefix <> "Map>", isMapAcc: true, bodyMapCall: Nothing }
+        in emitLinearStrMapFoldCore fc
+
 tryEmitFoldMapBatch :: FoldCtx -> Maybe String
 tryEmitFoldMapBatch fc =
   let
-    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight, fExpr, init, arr, boxToWithAlive, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowRecordEl, stepReuseContext, loopBound, loopAlive, mkStepBody, mkBoxedIter, boxedBindEl, sliceBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mapPrefix, tupleRust, hasMapAdt, isMapAcc, bodyMapCall } = fc
+    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight, fExpr, init, arr, boxToWithAlive, accTyStr, initCode, arrCode, accParam, elParam, mkStepBody, mkBoxedIter, mapPrefix, tupleRust, hasMapAdt, isMapAcc, bodyMapCall } = fc
   in
   case bodyMapCall of
     Just (MapUnionWith { keyKind: Just OrdString, combine, left, right })
@@ -166,107 +433,12 @@ tryEmitFoldMapBatch fc =
             let pipe = matchTupleMapBatchPipelineFrom currentMod reuseContext.localOrdKinds hasMapAdt [ outerStep ] init
             in Just (emitTupleMapBatchPipeline emitExpr false renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive pipe)
           Nothing ->
-            if accParam /= "_" && Map.member "Data_Ord_ordString" aritiesMap && isLinearStringMapBody currentMod reuseContext.localOrdKinds accParam body then
-              let lsmVar = "__fl_sm_" <> accParam
-                  lsmReuse = stepReuseContext { linearLoopMaps = Map.insert accParam { kind: LinearStringMap, varName: lsmVar } stepReuseContext.linearLoopMaps }
-                  lsmStep = emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZeroArity lsmReuse aritiesMap globalClassFields loopBound loopAlive accParam lsmVar body
-                  splitArrMb = if borrowStrEl then
-                    case stripCodegenWrappers arr of
-                      NeutralExpr (App sFn sArgs)
-                        | directCallName currentMod sFn == Just "Data_String_Common_split"
-                        , [ sepE, textE ] <- NonEmptyArray.toArray sArgs -> Just { sep: sepE, text: textE }
-                      _ -> Nothing
-                    else Nothing
-                  emitLsmStrRef tag argAlive e = case stripCodegenWrappers e of
-                    NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
-                    _ -> case localVarName e of
-                      Just nm | Set.member nm reuseContext.borrowedStrVars -> Tuple "" nm
-                      Just nm -> case map unwrapType (Map.lookup nm bound) of
-                        Just String -> Tuple "" (nm <> ".as_str()")
-                        Just Any -> Tuple "" (nm <> ".unwrap_string_ref()")
-                        _ -> Tuple ("    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n") (tag <> ".as_str()")
-                      Nothing ->
-                        let ty = inferTypeExpr currentMod aritiesMap globalClassFields bound e
-                        in if unwrapType ty == String then
-                             Tuple ("    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n") (tag <> ".as_str()")
-                           else
-                             Tuple ("    let " <> tag <> " = " <> boxToWithAlive Any bound argAlive e <> ";\n") (tag <> ".unwrap_string_ref()")
-                  lsmLoop = case splitArrMb of
-                    Just sp ->
-                      let Tuple sepBind sepRef = emitLsmStrRef "__lsm_sep_owned" (Set.unions [ alive, freeVariables fExpr, freeVariables sp.text ]) sp.sep
-                          Tuple txtBind txtRef = emitLsmStrRef "__lsm_txt_owned" (Set.union alive (freeVariables fExpr)) sp.text
-                          lsmReuseAscii = lsmReuse { knownAsciiStrVars = Map.insert elParam "true" lsmReuse.knownAsciiStrVars }
-                          lsmStepAscii = emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZeroArity lsmReuseAscii aritiesMap globalClassFields loopBound loopAlive accParam lsmVar body
-                          lsmReuseNonAscii = lsmReuse { knownAsciiStrVars = Map.insert elParam "false" lsmReuse.knownAsciiStrVars }
-                          lsmStepNonAscii = emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZeroArity lsmReuseNonAscii aritiesMap globalClassFields loopBound loopAlive accParam lsmVar body
-                          sepSingleChar = case stripCodegenWrappers sp.sep of
-                            NeutralExpr (Lit (LitString s)) -> case SCU.toCharArray s of
-                              [ c ] -> Just (rustCharLiteral c)
-                              _ -> Nothing
-                            _ -> Nothing
-                          sepKnownNonEmpty = case stripCodegenWrappers sp.sep of
-                            NeutralExpr (Lit (LitString s)) | s /= "" -> true
-                            _ -> false
-                          splitArg = fromMaybe "__lsm_sep" sepSingleChar
-                          txtAsciiCond = fromMaybe "__lsm_txt.is_ascii()" (localVarName sp.text >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars)
-                          splitFastBody =
-                            "        if " <> txtAsciiCond <> " {\n" <>
-                            "            for " <> elParam <> " in __lsm_txt.split(" <> splitArg <> ") {\n" <>
-                            "                " <> lsmStepAscii <> "\n            }\n" <>
-                            "        } else {\n" <>
-                            "            for " <> elParam <> " in __lsm_txt.split(" <> splitArg <> ") {\n" <>
-                            "                " <> lsmStepNonAscii <> "\n            }\n" <>
-                            "        }\n"
-                      in sepBind <> txtBind <>
-                         "    let __lsm_sep: &str = " <> sepRef <> ";\n" <>
-                         "    let __lsm_txt: &str = " <> txtRef <> ";\n" <>
-                         (if sepKnownNonEmpty then
-                            splitFastBody
-                          else
-                            "    if !__lsm_sep.is_empty() {\n" <>
-                            splitFastBody <>
-                            "    } else {\n" <>
-                            "        let __fl_arr = purust_core::str_split_ref(__lsm_sep, __lsm_txt);\n" <>
-                            "        if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                            "            for __fl_el in __fl_slice.iter() {\n" <> strSliceBindEl <> "                " <> lsmStep <> "\n            }\n" <>
-                            "        } else {\n" <>
-                            "            for __fl_el in __fl_arr.array_iter() {\n" <> strOwnedBindEl <> "                " <> lsmStep <> "\n            }\n        }\n    }\n")
-                    Nothing ->
-                      "    let __fl_arr = " <> arrCode <> ";\n" <>
-                      (if unwrapType elTy == Int then
-                         "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
-                         "        purust_core::IntItemsRef::Ints32(__fl_ints) => { for &__fl_el32 in __fl_ints.iter() { let __fl_el: i64 = __fl_el32 as i64; " <> intBindEl <> lsmStep <> " } }\n" <>
-                         "        purust_core::IntItemsRef::Ints(__fl_ints) => { for &__fl_el in __fl_ints.iter() { " <> intBindEl <> lsmStep <> " } }\n" <>
-                         "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> lsmStep <> " } }\n    }\n"
-                       else if unwrapType elTy == Number then
-                         "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
-                         "        purust_core::IntItemsRef::Numbers(__fl_nums) => { for &__fl_el in __fl_nums.iter() { " <> numBindEl <> lsmStep <> " } }\n" <>
-                         "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> lsmStep <> " } }\n    }\n"
-                       else case borrowAdtTy of
-                         Just adtTyStr ->
-                           "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                           "        for __fl_el in __fl_slice.iter() {\n            let " <> elParam <> ": &" <> adtTyStr <> " = (__fl_el).unwrap_class::<" <> adtTyStr <> ">();\n            " <> lsmStep <> "\n        }\n" <>
-                           "    } else {\n" <>
-                           "        for __fl_el in __fl_arr.array_iter() {\n            let __fl_adt_owned = (__fl_el).unwrap_class_shared::<" <> adtTyStr <> ">();\n            let " <> elParam <> ": &" <> adtTyStr <> " = __fl_adt_owned.as_ref();\n            " <> lsmStep <> "\n        }\n    }\n"
-                         Nothing -> if borrowStrEl then
-                           "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                           "        for __fl_el in __fl_slice.iter() {\n" <> strSliceBindEl <> "            " <> lsmStep <> "\n        }\n" <>
-                           "    } else {\n" <>
-                           "        for __fl_el in __fl_arr.array_iter() {\n" <> strOwnedBindEl <> "            " <> lsmStep <> "\n        }\n    }\n"
-                         else if borrowRecordEl then
-                           "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                           "        for __fl_el in __fl_slice.iter() {\n" <> sliceBindEl <> "            " <> lsmStep <> "\n        }\n" <>
-                           "    } else {\n" <>
-                           "        for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <> "            " <> lsmStep <> "\n        }\n    }\n"
-                         else
-                           "    for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <> "        " <> lsmStep <> "\n    }\n")
-                  initLsmCode =
-                    if directCallName currentMod init == Just "Data_Map_Internal_empty" then
-                      "    let mut " <> lsmVar <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::new();\n"
-                    else
-                      "    let __fl_sm_init: " <> accTyStr <> " = " <> initCode <> ";\n    let mut " <> lsmVar <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::from_map(__fl_sm_init.as_ref());\n    drop(__fl_sm_init);\n"
-              in Just ("{\n" <> initLsmCode <> lsmLoop <> "    " <> lsmVar <> ".into_map()\n}")
-            else Nothing
+            map (\b ->
+              let finishExpr = case b.mbScalarRec of
+                    Just sr -> b.lsmVar <> ".into_map_with(|__v| purust_core::" <> sr.structName <> "::into_value(__v))"
+                    Nothing -> b.lsmVar <> ".into_map()"
+              in "{\n" <> b.initCode <> b.loopCode <> "    " <> finishExpr <> "\n}"
+            ) (emitLinearStrMapFoldCore fc)
       else Nothing
 
 -- | General defunctionalization of `foldl (\f el -> \x -> step(f x, el)) init arr`:

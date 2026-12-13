@@ -13,6 +13,7 @@ module Purust.CodeGen.Ir.Int32
   , flattenLambda
   , paramName
   , bodyUsesInt32Ops
+  , varsUsedInInt32Ops
   , unsafeInt32Vars
   , bodyTooLargeOrNestedForInt32
   , isNativeInt32Expr
@@ -156,12 +157,53 @@ bodyUsesInt32Ops currentMod = go
     UncurriedApp producer _ | directCallName currentMod producer == Just "Data_Array_unsafeIndexImpl" -> true
     _ -> Array.any go (exprChildren expr)
 
+varsUsedInInt32Ops :: String -> NeutralExpr -> Set.Set String
+varsUsedInInt32Ops currentMod = go
+  where
+  go expr@(NeutralExpr syn) = case syn of
+    PrimOp (Op1 OpIntNegate a) -> freeVariables a
+    PrimOp (Op1 OpIntBitNot a) -> freeVariables a
+    PrimOp (Op2 (OpIntNum OpAdd) a b) -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 (OpIntNum OpSubtract) a b) -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 (OpIntNum OpMultiply) a b) | isExactInt32Mul a b -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 (OpIntNum OpMod) a b) | isJust (literalPositiveInt32 b) -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 OpIntBitAnd a b) -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 OpIntBitOr a b) -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 OpIntBitXor a b) -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 OpIntBitShiftLeft a b) -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 OpIntBitShiftRight a b) -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 OpIntBitZeroFillShiftRight a b) -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 (OpIntOrd _) a b) -> Set.union (freeVariables a) (freeVariables b)
+    PrimOp (Op2 OpArrayIndex a b) -> Set.union (go a) (freeVariables b)
+    UncurriedApp producer args | directCallName currentMod producer == Just "Data_Array_unsafeIndexImpl" ->
+      Array.foldl (\acc a -> Set.union acc (freeVariables a)) Set.empty args
+    Let mbId lvl val body ->
+      let nm = case mbId of
+            Just (Ident n) -> sanitizeIdent n
+            Nothing -> "lvl_" <> show (unwrap lvl)
+          bodyUsed = go body
+          valUsed = if Set.member nm bodyUsed then Set.union (go val) (freeVariables val) else go val
+      in Set.union valUsed (Set.delete nm bodyUsed)
+    _ -> Array.foldl (\acc ch -> Set.union acc (go ch)) Set.empty (exprChildren expr)
+
 -- Free variables that cross into a subexpression whose codegen drops `mbLoop`
 -- or captures into a nested closure. Keeping those variables as `i64` guarantees
 -- narrowed `i32` locals never escape the loop's `mbLoop` scope.
 unsafeInt32Vars :: String -> String -> NeutralExpr -> Set.Set String
 unsafeInt32Vars currentMod loopName = go
   where
+  isInt32SafeCall fn = case directCallName currentMod fn of
+    Just "Data_Array_unsafeIndexImpl" -> true
+    Just "Data_String_CodeUnits__charAt" -> true
+    Just "Data_String_CodeUnits_charAt" -> true
+    Just "Data_String_CodeUnits_slice" -> true
+    Just "Data_String_CodeUnits_take" -> true
+    Just "Data_String_CodeUnits_drop" -> true
+    Just "Data_String_CodeUnits_length" -> true
+    Just "Data_Char_toCharCode" -> true
+    Just "Data_Enum_fromEnum" -> true
+    Just "Data_Enum_toEnum" -> true
+    _ -> false
   go expr@(NeutralExpr syn) = case syn of
     Typed _ inner -> go inner
     Syn.TypeApp inner _ -> go inner
@@ -178,12 +220,11 @@ unsafeInt32Vars currentMod loopName = go
     Let _ _ val body ->
       if isEffectNode expr then freeVariables expr else Set.union (go val) (go body)
     App fn args ->
-      if localVarName fn == Just loopName || directCallName currentMod fn == Just loopName
+      if localVarName fn == Just loopName || directCallName currentMod fn == Just loopName || isInt32SafeCall fn
         then Array.foldl (\acc a -> Set.union acc (go a)) Set.empty (NonEmptyArray.toArray args)
         else freeVariables expr
     UncurriedApp fn args ->
-      if localVarName fn == Just loopName || directCallName currentMod fn == Just loopName
-         || directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl"
+      if localVarName fn == Just loopName || directCallName currentMod fn == Just loopName || isInt32SafeCall fn
         then Array.foldl (\acc a -> Set.union acc (go a)) Set.empty args
         else freeVariables expr
     Accessor base (GetIndex _) -> go base

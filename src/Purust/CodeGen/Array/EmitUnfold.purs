@@ -1,6 +1,9 @@
 -- | Emits fromFoldable, unfoldr, and partial foldWithIndex array intrinsics.
 module Purust.CodeGen.Array.EmitUnfold
-  ( emitArrayUnfold
+  ( PairMapFoldSpec
+  , matchPairMapValuesFold
+  , emitPairMapValuesBuild
+  , emitArrayUnfold
   ) where
 
 import Prelude
@@ -10,7 +13,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
@@ -19,12 +22,218 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Purust.Analysis.RecordLayouts (resolveSpecializedRecordStruct)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LinearLoopMapKind(..), LoopContext, PayloadGuess(..), ReuseContext)
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, recordStructName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, mergePayload)
 import Purust.CodeGen.Map.Analysis (inlineFoldStepFn)
 import Purust.CodeGen.Array.TraverseEmit (emitArrayTraverseOrFoldM)
+
+type PairMapFoldSpec =
+  { arr :: NeutralExpr
+  , fn :: NeutralExpr
+  , accParam :: String
+  , elParam :: String
+  , stepBody :: NeutralExpr
+  , mbScalarRec :: Maybe { structName :: String, fieldSet :: Set.Set String }
+  }
+
+matchPairMapValuesFold
+  :: Map.Map String String
+  -> String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> NeutralExpr
+  -> Maybe PairMapFoldSpec
+matchPairMapValuesFold renames currentMod reuseContext aritiesMap mp =
+  let
+    foldSpecMb = case stripCodegenWrappers mp of
+      NeutralExpr (App fFn fArgs) -> case arrayIntrinsicCall currentMod false fFn (NonEmptyArray.toArray fArgs) of
+        Just (FoldArray r) | not r.isRight -> Just r
+        _ -> Nothing
+      NeutralExpr (UncurriedApp fFn fArgs) -> case arrayIntrinsicCall currentMod false fFn fArgs of
+        Just (FoldArray r) | not r.isRight -> Just r
+        _ -> Nothing
+      _ -> Nothing
+    isMapEmptyE e = case stripCodegenWrappers e of
+      NeutralExpr (Var (Qualified mbM (Ident "empty"))) ->
+        mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
+      NeutralExpr (CtorSaturated (Qualified mbM _) _ (ProperName "Map") (Ident "Leaf") []) ->
+        mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
+      _ -> false
+    hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap
+      && Map.member "Data_Tuple_Tuple" aritiesMap
+      && Map.member "Data_Maybe_Just" aritiesMap
+      && Map.member "Data_Ord_ordInt" aritiesMap
+    matchMapCall e = case stripCodegenWrappers e of
+      NeutralExpr (App cFn cAs) -> MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds hasMapAdt true cFn (NonEmptyArray.toArray cAs)
+      NeutralExpr (UncurriedApp cFn cAs) -> MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds hasMapAdt true cFn cAs
+      _ -> Nothing
+    identOf mbId lvl = case mbId of
+      Just (Ident s) -> sanitizeIdent s
+      Nothing -> "lvl_" <> show (unwrap lvl)
+    checkNonTail accNm e@(NeutralExpr syn) =
+      if not (Set.member accNm (freeVariables e)) then true
+      else case matchMapCall e of
+        Just (MapLookup lr) | lr.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName lr.map == Just accNm ->
+          not (Set.member accNm (freeVariables lr.key))
+        Just (MapMember lr) | lr.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName lr.map == Just accNm ->
+          not (Set.member accNm (freeVariables lr.key))
+        _ -> case syn of
+          Typed _ inner -> checkNonTail accNm inner
+          Syn.TypeApp inner _ -> checkNonTail accNm inner
+          Abs _ _ -> false
+          UncurriedAbs _ _ -> false
+          UncurriedEffectAbs _ _ -> false
+          LetRec _ _ _ -> false
+          Local _ _ -> false
+          Let mbId lvl v b ->
+            checkNonTail accNm v && (identOf mbId lvl == accNm || checkNonTail accNm b)
+          _ -> Array.all (checkNonTail accNm) (exprChildren e)
+    checkTail accNm e@(NeutralExpr syn) = case stripCodegenWrappers e of
+      NeutralExpr (Fail _) -> true
+      NeutralExpr (Local _ _) -> localVarName e == Just accNm
+      NeutralExpr (Branch pairs def) ->
+        Array.all (\(Pair c b) -> checkNonTail accNm c && checkTail accNm b) (NonEmptyArray.toArray pairs)
+          && checkTail accNm def
+      NeutralExpr (Let mbId lvl v b) ->
+        checkNonTail accNm v && (identOf mbId lvl /= accNm && checkTail accNm b)
+      stripped -> case matchMapCall stripped of
+        Just (MapInsert ir) | ir.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName ir.map == Just accNm ->
+          checkNonTail accNm ir.key && checkNonTail accNm ir.val
+        Just (MapDelete dr) | dr.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName dr.map == Just accNm ->
+          checkNonTail accNm dr.key
+        _ -> case syn of
+          Typed _ inner -> checkTail accNm inner
+          Syn.TypeApp inner _ -> checkTail accNm inner
+          _ -> false
+    collectInsertVals accNm e = case matchMapCall e of
+      Just (MapInsert ir) | ir.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName ir.map == Just accNm ->
+        [ ir.val ]
+      _ -> Array.concatMap (collectInsertVals accNm) (exprChildren e)
+    usesPairMap accNm e = case matchMapCall e of
+      Just (MapInsert ir) | ir.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName ir.map == Just accNm -> true
+      Just (MapDelete dr) | dr.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName dr.map == Just accNm -> true
+      _ -> Array.any (usesPairMap accNm) (exprChildren e)
+    inferScalarRec accNm stepBody =
+      let insVals = collectInsertVals accNm stepBody
+          recOf v = case stripCodegenWrappers v of
+            NeutralExpr (Lit (LitRecord props)) | not (Array.null props) ->
+              let ks = map (\(Prop k _) -> k) props
+                  labels = Array.nub (Array.sortBy compare ks)
+                  shapeKey = String.joinWith "," labels
+                  baseSn = recordStructName renames ks
+                  propTys = map (\(Prop k pv) -> Tuple k (unwrapType (inferTypeExpr currentMod aritiesMap Map.empty Map.empty pv))) props
+                  sn = resolveSpecializedRecordStruct reuseContext.typedRecordLayouts baseSn propTys
+              in if baseSn /= "Record_a" && Set.member shapeKey reuseContext.knownRecordShapes then
+                   case Map.lookup sn reuseContext.typedRecordLayouts of
+                     Just fldMap | Array.all (\k -> Map.member k fldMap) ks ->
+                       Just { structName: sn, fieldSet: Set.fromFoldable ks }
+                     _ -> Nothing
+                 else Nothing
+            _ -> Nothing
+      in case Array.head insVals >>= recOf of
+        Just firstRec | Array.all (\v -> map _.structName (recOf v) == Just firstRec.structName) insVals ->
+          Just firstRec
+        _ -> Nothing
+  in case foldSpecMb of
+    Just r | hasMapAdt && isMapEmptyE r.init ->
+      let stepMb = case inlineFoldStepFn currentMod reuseContext.localFoldStepFns r.fn of
+            Just s -> Just s
+            Nothing -> extractFoldStep2 r.fn
+      in case stepMb of
+        Just (Tuple params stepBody)
+          | Just accP <- Array.index params 0
+          , Just elP <- Array.index params 1
+          , accSan <- sanitizeIdent accP
+          , elSan <- sanitizeIdent elP
+          , accSan /= "_" && accSan /= elSan
+          , checkTail accSan stepBody
+          , usesPairMap accSan stepBody ->
+              Just { arr: r.arr, fn: r.fn, accParam: accSan, elParam: elSan, stepBody, mbScalarRec: inferScalarRec accSan stepBody }
+        _ -> Nothing
+    _ -> Nothing
+
+emitPairMapValuesBuild
+  :: EmitExprFn
+  -> Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Maybe LoopContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> PairMapFoldSpec
+  -> String
+emitPairMapValuesBuild emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive pf =
+  let
+    argLoop = argLoopContext mbLoop
+    baseCtx = reuseContext { targetArrayPush = Nothing, targetUnboxedRet = Nothing }
+    boxToWithAlive targetTy curBound curAlive expr =
+      let raw = emitExpr renames valueEnums currentMod allZeroArity baseCtx argLoop aritiesMap globalClassFields curBound curAlive false expr
+      in boxUnbox renames valueEnums globalClassFields currentMod targetTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound expr) raw
+    fnArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound pf.fn)
+    elTy = fromMaybe Any (Array.index fnArgTys 1)
+    elRepr = codegenExprTypeWithValueEnums valueEnums currentMod false elTy
+    stepBound = Map.insert pf.accParam Unit (if pf.elParam == "_" then bound else Map.insert pf.elParam elTy bound)
+    outerFree = Set.delete pf.accParam (Set.delete pf.elParam (freeVariables pf.stepBody))
+    arrCode = boxToWithAlive Any bound (Set.union alive outerFree) pf.arr
+    stepAlive = Set.delete pf.accParam (Set.delete pf.elParam (Set.union alive outerFree))
+    elCaptured ce =
+      if not (Set.member pf.elParam (freeVariables ce)) then false
+      else case stripCodegenWrappers ce of
+        NeutralExpr (Abs _ _) -> true
+        NeutralExpr (UncurriedAbs _ _) -> true
+        NeutralExpr (UncurriedEffectAbs _ _) -> true
+        NeutralExpr (LetRec _ _ _) -> true
+        _ -> Array.any elCaptured (exprChildren ce)
+    canBorrowEl = pf.elParam /= "_" && elRepr == "crate::UnknownType" && not (elCaptured pf.stepBody)
+    scalarRecMap = case pf.mbScalarRec of
+      Just sr -> Map.insert pf.accParam sr reuseContext.linearMapScalarRec
+      Nothing -> Map.delete pf.accParam reuseContext.linearMapScalarRec
+    stepReuse0 = reuseContext
+      { linearLoopMaps = Map.insert pf.accParam { kind: LinearPairIntHashMap, varName: "__mv_hm" } reuseContext.linearLoopMaps
+      , linearMapScalarRec = scalarRecMap
+      , borrowedStrVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedStrVars)
+      , borrowedAdtVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedAdtVars)
+      , borrowedRefValVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedRefValVars)
+      , unboxedVars = Map.delete pf.accParam (Map.delete pf.elParam reuseContext.unboxedVars)
+      , directRecPtrVars = Map.delete pf.accParam (Map.delete pf.elParam reuseContext.directRecPtrVars)
+      }
+    emitStep isBorrowed =
+      let sr = if isBorrowed then stepReuse0 { borrowedRefValVars = Set.insert pf.elParam stepReuse0.borrowedRefValVars } else stepReuse0
+      in emitExpr renames valueEnums currentMod allZeroArity sr Nothing aritiesMap globalClassFields stepBound stepAlive false pf.stepBody
+    loopCode =
+      if canBorrowEl then
+        "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+        "        for __fl_el in __fl_slice.iter() {\n" <>
+        "            let mut " <> pf.accParam <> ": () = ();\n" <>
+        "            let " <> pf.elParam <> " = __fl_el;\n" <>
+        "            let _ = " <> emitStep true <> ";\n" <>
+        "        }\n" <>
+        "    } else {\n" <>
+        "        for __fl_el in __fl_arr.array_iter() {\n" <>
+        "            let mut " <> pf.accParam <> ": () = ();\n" <>
+        "            let mut " <> pf.elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n" <>
+        "            let _ = " <> emitStep false <> ";\n" <>
+        "        }\n" <>
+        "    }\n"
+      else
+        "    for __fl_el in __fl_arr.array_iter() {\n" <>
+        "        let mut " <> pf.accParam <> ": () = ();\n" <>
+        (if pf.elParam == "_" then "" else "        let mut " <> pf.elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n") <>
+        "        let _ = " <> emitStep false <> ";\n" <>
+        "    }\n"
+    valRustTy = case pf.mbScalarRec of
+      Just sr -> sr.structName
+      Nothing -> "crate::UnknownType"
+  in "    let mut __mv_hm: std::collections::HashMap<(i64, i64), " <> valRustTy <> ", purust_core::PurustFxBuildHasher> = std::collections::HashMap::with_capacity_and_hasher(64, Default::default());\n" <>
+     "    let __fl_arr = " <> arrCode <> ";\n" <>
+     loopCode
 
 emitArrayUnfold ::
   EmitExprFn ->
@@ -59,146 +268,21 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
     FromFoldableMapValuesArray mp ->
       let mapPfx = if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
           mapTy = ADT "Map" [ "Data", "Map", "Internal", "Map" ] []
-          mbPairFold =
-            let foldSpecMb = case stripCodegenWrappers mp of
-                  NeutralExpr (App fFn fArgs) -> case arrayIntrinsicCall currentMod false fFn (NonEmptyArray.toArray fArgs) of
-                    Just (FoldArray r) | not r.isRight -> Just r
-                    _ -> Nothing
-                  NeutralExpr (UncurriedApp fFn fArgs) -> case arrayIntrinsicCall currentMod false fFn fArgs of
-                    Just (FoldArray r) | not r.isRight -> Just r
-                    _ -> Nothing
-                  _ -> Nothing
-                isMapEmptyE e = case stripCodegenWrappers e of
-                  NeutralExpr (Var (Qualified mbM (Ident "empty"))) ->
-                    mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
-                  NeutralExpr (CtorSaturated (Qualified mbM _) _ (ProperName "Map") (Ident "Leaf") []) ->
-                    mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
-                  _ -> false
-                hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap
-                  && Map.member "Data_Tuple_Tuple" aritiesMap
-                  && Map.member "Data_Maybe_Just" aritiesMap
-                  && Map.member "Data_Ord_ordInt" aritiesMap
-                matchMapCall e = case stripCodegenWrappers e of
-                  NeutralExpr (App cFn cAs) -> MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds hasMapAdt true cFn (NonEmptyArray.toArray cAs)
-                  NeutralExpr (UncurriedApp cFn cAs) -> MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds hasMapAdt true cFn cAs
-                  _ -> Nothing
-                identOf mbId lvl = case mbId of
-                  Just (Ident s) -> sanitizeIdent s
-                  Nothing -> "lvl_" <> show (unwrap lvl)
-                checkNonTail accNm e@(NeutralExpr syn) =
-                  if not (Set.member accNm (freeVariables e)) then true
-                  else case matchMapCall e of
-                    Just (MapLookup lr) | lr.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName lr.map == Just accNm ->
-                      not (Set.member accNm (freeVariables lr.key))
-                    Just (MapMember lr) | lr.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName lr.map == Just accNm ->
-                      not (Set.member accNm (freeVariables lr.key))
-                    _ -> case syn of
-                      Typed _ inner -> checkNonTail accNm inner
-                      Syn.TypeApp inner _ -> checkNonTail accNm inner
-                      Abs _ _ -> false
-                      UncurriedAbs _ _ -> false
-                      UncurriedEffectAbs _ _ -> false
-                      LetRec _ _ _ -> false
-                      Local _ _ -> false
-                      Let mbId lvl v b ->
-                        checkNonTail accNm v && (identOf mbId lvl == accNm || checkNonTail accNm b)
-                      _ -> Array.all (checkNonTail accNm) (exprChildren e)
-                checkTail accNm e@(NeutralExpr syn) = case stripCodegenWrappers e of
-                  NeutralExpr (Fail _) -> true
-                  NeutralExpr (Local _ _) -> localVarName e == Just accNm
-                  NeutralExpr (Branch pairs def) ->
-                    Array.all (\(Pair c b) -> checkNonTail accNm c && checkTail accNm b) (NonEmptyArray.toArray pairs)
-                      && checkTail accNm def
-                  NeutralExpr (Let mbId lvl v b) ->
-                    checkNonTail accNm v && (identOf mbId lvl /= accNm && checkTail accNm b)
-                  stripped -> case matchMapCall stripped of
-                    Just (MapInsert ir) | ir.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName ir.map == Just accNm ->
-                      checkNonTail accNm ir.key && checkNonTail accNm ir.val
-                    Just (MapDelete dr) | dr.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName dr.map == Just accNm ->
-                      checkNonTail accNm dr.key
-                    _ -> case syn of
-                      Typed _ inner -> checkTail accNm inner
-                      Syn.TypeApp inner _ -> checkTail accNm inner
-                      _ -> false
-                usesPairMap accNm e = case matchMapCall e of
-                  Just (MapInsert ir) | ir.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName ir.map == Just accNm -> true
-                  Just (MapDelete dr) | dr.keyKind == Just (OrdTuple OrdInt OrdInt), localVarName dr.map == Just accNm -> true
-                  _ -> Array.any (usesPairMap accNm) (exprChildren e)
-            in case foldSpecMb of
-              Just r | hasMapAdt && isMapEmptyE r.init ->
-                let stepMb = case inlineFoldStepFn currentMod reuseContext.localFoldStepFns r.fn of
-                      Just s -> Just s
-                      Nothing -> extractFoldStep2 r.fn
-                in case stepMb of
-                  Just (Tuple params stepBody)
-                    | Just accP <- Array.index params 0
-                    , Just elP <- Array.index params 1
-                    , accSan <- sanitizeIdent accP
-                    , elSan <- sanitizeIdent elP
-                    , accSan /= "_" && accSan /= elSan
-                    , checkTail accSan stepBody
-                    , usesPairMap accSan stepBody ->
-                        Just { arr: r.arr, fn: r.fn, accParam: accSan, elParam: elSan, stepBody }
-                  _ -> Nothing
-              _ -> Nothing
-      in case mbPairFold of
+      in case matchPairMapValuesFold renames currentMod reuseContext aritiesMap mp of
         Just pf ->
-          let fnArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound pf.fn)
-              elTy = fromMaybe Any (Array.index fnArgTys 1)
-              elRepr = codegenExprTypeWithValueEnums valueEnums currentMod false elTy
-              stepBound = Map.insert pf.accParam Unit (if pf.elParam == "_" then bound else Map.insert pf.elParam elTy bound)
-              outerFree = Set.delete pf.accParam (Set.delete pf.elParam (freeVariables pf.stepBody))
-              arrCode = boxToWithAlive Any bound (Set.union alive outerFree) pf.arr
-              stepAlive = Set.delete pf.accParam (Set.delete pf.elParam (Set.union alive outerFree))
-              elCaptured ce =
-                if not (Set.member pf.elParam (freeVariables ce)) then false
-                else case stripCodegenWrappers ce of
-                  NeutralExpr (Abs _ _) -> true
-                  NeutralExpr (UncurriedAbs _ _) -> true
-                  NeutralExpr (UncurriedEffectAbs _ _) -> true
-                  NeutralExpr (LetRec _ _ _) -> true
-                  _ -> Array.any elCaptured (exprChildren ce)
-              canBorrowEl = pf.elParam /= "_" && elRepr == "crate::UnknownType" && not (elCaptured pf.stepBody)
-              stepReuse0 = reuseContext
-                { linearLoopMaps = Map.insert pf.accParam { kind: LinearPairIntHashMap, varName: "__mv_hm" } reuseContext.linearLoopMaps
-                , borrowedStrVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedStrVars)
-                , borrowedAdtVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedAdtVars)
-                , borrowedRefValVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedRefValVars)
-                , unboxedVars = Map.delete pf.accParam (Map.delete pf.elParam reuseContext.unboxedVars)
-                , directRecPtrVars = Map.delete pf.accParam (Map.delete pf.elParam reuseContext.directRecPtrVars)
-                }
-              emitStep isBorrowed =
-                let sr = if isBorrowed then stepReuse0 { borrowedRefValVars = Set.insert pf.elParam stepReuse0.borrowedRefValVars } else stepReuse0
-                in emitExpr renames valueEnums currentMod allZeroArity sr Nothing aritiesMap globalClassFields stepBound stepAlive false pf.stepBody
-              loopCode =
-                if canBorrowEl then
-                  "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                  "        for __fl_el in __fl_slice.iter() {\n" <>
-                  "            let mut " <> pf.accParam <> ": () = ();\n" <>
-                  "            let " <> pf.elParam <> " = __fl_el;\n" <>
-                  "            let _ = " <> emitStep true <> ";\n" <>
-                  "        }\n" <>
-                  "    } else {\n" <>
-                  "        for __fl_el in __fl_arr.array_iter() {\n" <>
-                  "            let mut " <> pf.accParam <> ": () = ();\n" <>
-                  "            let mut " <> pf.elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n" <>
-                  "            let _ = " <> emitStep false <> ";\n" <>
-                  "        }\n" <>
-                  "    }\n"
-                else
-                  "    for __fl_el in __fl_arr.array_iter() {\n" <>
-                  "        let mut " <> pf.accParam <> ": () = ();\n" <>
-                  (if pf.elParam == "_" then "" else "        let mut " <> pf.elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n") <>
-                  "        let _ = " <> emitStep false <> ";\n" <>
-                  "    }\n"
+          let buildCode = emitPairMapValuesBuild emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive pf
+              valRustTy = case pf.mbScalarRec of
+                Just sr -> sr.structName
+                Nothing -> "crate::UnknownType"
+              wrapVal = case pf.mbScalarRec of
+                Just sr -> "purust_core::" <> sr.structName <> "::into_value(__v)"
+                Nothing -> "__v"
               fusedCode =
                 "{\n" <>
-                "    let mut __mv_hm: std::collections::HashMap<(i64, i64), crate::UnknownType, purust_core::PurustFxBuildHasher> = std::collections::HashMap::with_capacity_and_hasher(64, Default::default());\n" <>
-                "    let __fl_arr = " <> arrCode <> ";\n" <>
-                loopCode <>
-                "    let mut __mv_es: std::vec::Vec<((i64, i64), crate::UnknownType)> = __mv_hm.into_iter().collect();\n" <>
+                buildCode <>
+                "    let mut __mv_es: std::vec::Vec<((i64, i64), " <> valRustTy <> ")> = __mv_hm.into_iter().collect();\n" <>
                 "    __mv_es.sort_unstable_by_key(|__e| __e.0);\n" <>
-                "    let __mv_out: std::vec::Vec<crate::UnknownType> = __mv_es.into_iter().map(|(_, __v)| __v).collect();\n" <>
+                "    let __mv_out: std::vec::Vec<crate::UnknownType> = __mv_es.into_iter().map(|(_, __v)| " <> wrapVal <> ").collect();\n" <>
                 "    crate::mk_array(__mv_out)\n" <>
                 "}"
           in boxUnbox renames valueEnums globalClassFields currentMod appTy Any fusedCode

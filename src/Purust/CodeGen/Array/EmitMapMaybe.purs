@@ -82,19 +82,20 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                 PayloadType Number -> true
                 _ -> false
               outElemTy = if outIsInt then Int else if outIsNum then Number else Any
+              useRawPtr = isNothing reuseContext.targetArrayPush && (outIsInt || outIsNum)
               outDecl = if outIsInt then "std::vec::Vec<i32>" else if outIsNum then "std::vec::Vec<f64>" else "std::vec::Vec<crate::UnknownType>"
               outWrap = if outIsInt then "crate::mk_int32_array(__mm_out)" else if outIsNum then "crate::mk_number_array(__mm_out)" else "crate::mk_array(__mm_out)"
               emitMmPush curCtx curBound curAlive v = case reuseContext.targetArrayPush of
                 Just (PushVec pv) -> case localVarName v >>= \nm -> Map.lookup nm curCtx.packedStr7Vars of
                   Just pkVar | outElemTy == Any ->
-                    "{ let __pk_b = " <> pkVar <> ".to_be_bytes(); let __pk_s = unsafe { std::str::from_utf8_unchecked(&__pk_b[..((__pk_b[7] as usize) - 1)]) }; " <> pv <> ".push(purust_core::mk_shared_string(__pk_s.to_owned())); }"
+                    "{ let __pk_b = " <> pkVar <> ".to_be_bytes(); let __pk_s = unsafe { std::str::from_utf8_unchecked(__pk_b.get_unchecked(..((__pk_b[7] as usize) - 1))) }; " <> pv <> ".push(purust_core::mk_shared_string(__pk_s.to_owned())); }"
                   _ ->
                     let raw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound curAlive false v
                         act = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
                     in pv <> ".push(" <> boxUnbox renames valueEnums globalClassFields currentMod outElemTy act raw <> ");"
                 Just (YieldStr cb) -> case localVarName v of
                   Just nm | Just pkVar <- Map.lookup nm curCtx.packedStr7Vars ->
-                    "{ let __pk_b = " <> pkVar <> ".to_be_bytes(); let __pk_s = unsafe { std::str::from_utf8_unchecked(&__pk_b[..((__pk_b[7] as usize) - 1)]) }; " <> cb <> "(" <> pkVar <> ", __pk_s); }"
+                    "{ let __pk_b = " <> pkVar <> ".to_be_bytes(); let __pk_s = unsafe { std::str::from_utf8_unchecked(__pk_b.get_unchecked(..((__pk_b[7] as usize) - 1))) }; " <> cb <> "(" <> pkVar <> ", __pk_s); }"
                   Just nm | Set.member nm curCtx.stackStrVars -> cb <> "(0u64, " <> nm <> ".as_str());"
                   Just nm | Set.member nm curCtx.borrowedStrVars -> cb <> "(0u64, " <> nm <> ");"
                   _ ->
@@ -103,16 +104,25 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                     in cb <> "(0u64, (" <> boxUnbox renames valueEnums globalClassFields currentMod String act raw <> ").as_str());"
                 Nothing -> case localVarName v >>= \nm -> Map.lookup nm curCtx.packedStr7Vars of
                   Just pkVar | outElemTy == Any ->
-                    "{ let __pk_b = " <> pkVar <> ".to_be_bytes(); let __pk_s = unsafe { std::str::from_utf8_unchecked(&__pk_b[..((__pk_b[7] as usize) - 1)]) }; __mm_out.push(purust_core::mk_shared_string(__pk_s.to_owned())); }"
+                    "{ let __pk_b = " <> pkVar <> ".to_be_bytes(); let __pk_s = unsafe { std::str::from_utf8_unchecked(__pk_b.get_unchecked(..((__pk_b[7] as usize) - 1))) }; __mm_out.push(purust_core::mk_shared_string(__pk_s.to_owned())); }"
                   _ ->
                     let raw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound curAlive false v
                         act = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
                         valCode = boxUnbox renames valueEnums globalClassFields currentMod outElemTy act raw
-                    in "__mm_out.push(" <> (if outIsInt then "(" <> valCode <> ") as i32" else valCode) <> ");"
+                        storeExpr = if outIsInt then "(" <> valCode <> ") as i32" else valCode
+                    in if useRawPtr then
+                         "{ let __mm_v = " <> storeExpr <> "; unsafe { *__mm_ptr.add(__mm_len) = __mm_v; } __mm_len += 1; }"
+                       else
+                         "__mm_out.push(" <> storeExpr <> ");"
               emitMmPushVal valExpr = case reuseContext.targetArrayPush of
                 Just (PushVec pv) -> pv <> ".push(" <> valExpr <> ".clone());"
                 Just (YieldStr cb) -> cb <> "(0u64, " <> valExpr <> ".unwrap_string_ref());"
-                Nothing -> "__mm_out.push(" <> (if outIsInt then "(" <> valExpr <> ").unwrap_int() as i32" else if outIsNum then "(" <> valExpr <> ").unwrap_number()" else valExpr <> ".clone()") <> ");"
+                Nothing ->
+                  let storeExpr = if outIsInt then "(" <> valExpr <> ").unwrap_int() as i32" else if outIsNum then "(" <> valExpr <> ").unwrap_number()" else valExpr <> ".clone()"
+                  in if useRawPtr then
+                       "{ let __mm_v = " <> storeExpr <> "; unsafe { *__mm_ptr.add(__mm_len) = __mm_v; } __mm_len += 1; }"
+                     else
+                       "__mm_out.push(" <> storeExpr <> ");"
               genStep tplMap curCtx curBound curAlive stepExpr =
                 let boxStepWith ty cb ca e =
                       let raw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields cb ca false e
@@ -160,7 +170,8 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                                 chExpr = if unwrapType elTy == Char then elParam else "(" <> elParam <> ").unwrap_char()"
                                 fastArm = genStep Map.empty pkCtx (Map.insert nm String curBound) curAlive b
                                 slowArm = genStep Map.empty ssCtx (Map.insert nm String curBound) curAlive b
-                            in "{ let " <> pkVar <> ": u64 = " <> tplVar <> ".pack_char(" <> chExpr <> "); if " <> pkVar <> " != 0 { " <> fastArm <> " } else { let mut " <> nm <> " = " <> ssCode <> "; " <> slowArm <> " } }"
+                                coldShadow = if unwrapType elTy == Char then "let mut " <> elParam <> " = " <> elParam <> "; " else ""
+                            in "{ let " <> pkVar <> ": u64 = " <> tplVar <> ".pack_char(" <> chExpr <> "); if " <> pkVar <> " != 0 { " <> fastArm <> " } else { " <> coldShadow <> "purust_core::cold_call(|| { let mut " <> nm <> " = " <> ssCode <> "; " <> slowArm <> " }); } }"
                       Just ssCode, _ ->
                         let nextCtx = curCtx
                               { stackStrVars = Set.insert nm curCtx.stackStrVars
@@ -241,12 +252,19 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                         "        " <> charStepCode <> "\n    }\n"
                   in case reuseContext.targetArrayPush of
                     Just _ -> "{\n" <> charLoop <> "}"
-                    Nothing -> "{\n    let mut __mm_out: " <> outDecl <> " = std::vec::Vec::with_capacity(" <> show (Array.length cs) <> ");\n" <> charLoop <> "    " <> outWrap <> "\n}"
+                    Nothing ->
+                      if useRawPtr then
+                        "{\n    let mut __mm_out: " <> outDecl <> " = std::vec::Vec::with_capacity(" <> show (Array.length cs) <> ");\n    let __mm_ptr = __mm_out.as_mut_ptr();\n    let mut __mm_len: usize = 0;\n" <> charLoop <> "    unsafe { __mm_out.set_len(__mm_len); }\n    " <> outWrap <> "\n}"
+                      else
+                        "{\n    let mut __mm_out: " <> outDecl <> " = std::vec::Vec::with_capacity(" <> show (Array.length cs) <> ");\n" <> charLoop <> "    " <> outWrap <> "\n}"
                 _ -> case reuseContext.targetArrayPush of
                   Just _ ->
                     "{\n    let __mm_arr = " <> arrCode <> ";\n" <> loopCore <> "}"
                   Nothing ->
-                    "{\n    let __mm_arr = " <> arrCode <> ";\n    let mut __mm_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__mm_arr.array_len());\n" <> loopCore <> "    " <> outWrap <> "\n}"
+                    if useRawPtr then
+                      "{\n    let __mm_arr = " <> arrCode <> ";\n    let mut __mm_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__mm_arr.array_len());\n    let __mm_ptr = __mm_out.as_mut_ptr();\n    let mut __mm_len: usize = 0;\n" <> loopCore <> "    unsafe { __mm_out.set_len(__mm_len); }\n    " <> outWrap <> "\n}"
+                    else
+                      "{\n    let __mm_arr = " <> arrCode <> ";\n    let mut __mm_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__mm_arr.array_len());\n" <> loopCore <> "    " <> outWrap <> "\n}"
           in if isJust reuseContext.targetArrayPush then code else boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
         Nothing -> "unimplemented!()"
 

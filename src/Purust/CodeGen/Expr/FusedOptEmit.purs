@@ -78,7 +78,7 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
                 Just ctorTy -> fromMaybe Any (Array.index (extractAllArgTypes ctorTy) fieldIdx)
                 Nothing -> Any
               baseVar = "__ord_b_" <> tagPrefix
-              fieldBorrow = if unwrapType declaredFieldTy == String then "__f.as_str()" else "__f.unwrap_string_ref()"
+              fieldBorrow = if unwrapType declaredFieldTy == String then "&**__f" else "__f.unwrap_string_ref()"
           in case localVarName base of
                Just bNm | Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm ->
                  let effEnum = arenaEnumForVar reuseContext.activeArena bNm enumName
@@ -157,7 +157,7 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
                Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") (tag <> ".unwrap_string_ref()")
     emitBorrowedAny tag argAlive e = case localVarName e of
       Just nm | codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound)) == "crate::UnknownType" ->
-        Tuple "" ("(&" <> nm <> ")")
+        Tuple "" (if Set.member nm reuseContext.borrowedRefValVars then nm else "(&" <> nm <> ")")
       _ -> Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") ("(&" <> tag <> ")")
   in case optCall of
     OptFromString sExpr ->

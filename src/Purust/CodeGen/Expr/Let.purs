@@ -10,9 +10,9 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust)
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident)
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident, Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level, Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level, Pair(..))
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
@@ -21,8 +21,8 @@ import Purust.CodeGen.Expr.LetFusedBranches (tryEmitFusedMapFindMinMax, tryEmitF
 import Purust.CodeGen.Expr.LetMapLookup (tryEmitFusedMapLookup)
 import Purust.CodeGen.Expr.LetOptBranch (tryEmitFusedOptBranch)
 import Purust.CodeGen.Expr.LetUnboxed (shadowLetReuseContext, tryEmitBorrowedRefOrAdtLet, tryEmitCuSliceOrStackStrLet, tryEmitDeadCellTransfer, tryEmitDeferredDirectEffLet, tryEmitLinearOrQueueLet, tryEmitRecDeltaOrDirectRecLet, tryEmitUnboxedFieldLet, tryEmitUnboxedLet)
-import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, canHitFailCtor, continuesLoop, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, resolveAffineOffset, resolveCountedOffset, tailRecEffectCall)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, unboxRet)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, canHitFailCtor, continuesLoop, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, tailRecEffectCall)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Simplify (inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.ReuseContextOps (firstLazyOr)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildren, freeVariables, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, stripCodegenWrappers, unwrapType)
@@ -40,6 +40,22 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
       _ -> bodyVars)
     valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
     newBound = Map.insert name valTy bound
+    isDeadPureValue :: NeutralExpr -> Boolean
+    isDeadPureValue e = case stripCodegenWrappers e of
+      NeutralExpr (Local _ _) -> true
+      NeutralExpr (Lit (LitArray xs)) -> Array.all isDeadPureValue xs
+      NeutralExpr (Lit (LitRecord ps)) -> Array.all (\(Prop _ v) -> isDeadPureValue v) ps
+      NeutralExpr (Lit _) -> true
+      NeutralExpr (Abs _ _) -> true
+      NeutralExpr (UncurriedAbs _ _) -> true
+      NeutralExpr (UncurriedEffectAbs _ _) -> true
+      NeutralExpr (CtorDef _ _ _ _) -> true
+      NeutralExpr PrimUndefined -> true
+      NeutralExpr (Accessor base _) -> isDeadPureValue base
+      NeutralExpr (PrimOp (Op1 _ a)) -> isDeadPureValue a
+      NeutralExpr (PrimOp (Op2 _ a b)) -> isDeadPureValue a && isDeadPureValue b
+      NeutralExpr (CtorSaturated _ _ _ _ fields) -> Array.all (\(Tuple _ v) -> isDeadPureValue v) fields
+      _ -> false
     deadCode = if Set.member name bodyVars then "" else "    drop(" <> name <> ");\n"
     newMbLoop = case mbLoop of
       Just l | l.name == name -> Nothing
@@ -101,6 +117,15 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                   Just ps -> co.off >= ps.minOff && co.off <= ps.maxOff
                   Nothing -> false
                 Nothing -> false)
+              || (case resolveBoundedRoIdx clb' idxE of
+                Just br ->
+                  (case Map.lookup (Tuple arrNm br.base) clb'.provenSTRoSlices of
+                    Just ps -> ps.minOff <= 0 && ps.maxOff >= 0
+                    Nothing -> false)
+                  || (case Map.lookup arrNm clb'.provenSTArrs of
+                    Just ps -> ps.readOnly && ps.base == br.base && ps.minOff <= 0 && ps.maxOff >= 0
+                    Nothing -> false)
+                Nothing -> false)
               || (case resolveAffineOffset currentMod clb' idxE of
                 Just aff -> Map.member (Tuple arrNm aff) clb'.provenSTAffine
                 Nothing -> false)
@@ -150,7 +175,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                 _ -> false
           skipDeadCountedIdxLet = case reuseContext.countedLoopBounds, bodyReuse.countedLoopBounds of
             Just clb, Just clb'
-              | (isJust (resolveCountedOffset clb val) || isJust (resolveAffineOffset currentMod clb val))
+              | (isJust (resolveCountedOffset clb val) || isJust (resolveBoundedRoIdx clb val) || isJust (resolveAffineOffset currentMod clb val))
               , onlyUsedInProvenCountedIdx clb' body ->
                   Just (emitExpr renames valueEnums currentMod allZeroArity bodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body)
             _, _ -> Nothing
@@ -225,6 +250,12 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     , \_ -> tryEmitDeadCellTransfer exprCtx val
     , \_ -> tryEmitLinearOrQueueLet exprCtx name newBound newMbLoop aliveForVal deadCode val body
     , \_ -> tryEmitCuSliceOrStackStrLet exprCtx name newMbLoop bodyVars aliveForVal val body
-    , \_ -> if not (Set.member name bodyVars) && isDeadPureNullary val then Just (reEmitInCtx body) else Nothing
+    , \_ -> case localVarName val >>= \orig -> Map.lookup orig reuseContext.intSTArrVars of
+        Just stInfo ->
+          let shadowed = shadowReuseVars [ name ] reuseContext
+              aliasReuse = shadowed { intSTArrVars = Map.insert name stInfo shadowed.intSTArrVars }
+          in Just (emitExpr renames valueEnums currentMod allZeroArity aliasReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body)
+        Nothing -> Nothing
+    , \_ -> if not (Set.member name bodyVars) && (isDeadPureNullary val || isDeadPureValue val) then Just (reEmitInCtx body) else Nothing
     , \_ -> if isJust reuseContext.targetUnboxedRet && localVarName body == Just name then Just (reEmitInCtx val) else Nothing
     ] emitAfterBodyReuse

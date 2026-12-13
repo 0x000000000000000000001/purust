@@ -15,7 +15,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, lookupRecordFieldKind)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32Mul)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers)
@@ -71,14 +71,14 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
                   Just dr | Set.member f dr.fieldSet ->
                     case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName f of
                       Just fk ->
-                        if fieldKindExprType fk == expected then dr.ptrVar <> "." <> recordFieldIdent renames f
+                        if fieldKindMatchesType fk expected then fieldKindReadExpr modNameStr fk (dr.ptrVar <> "." <> recordFieldIdent renames f)
                         else fieldKindBoxExpr fk (dr.ptrVar <> "." <> recordFieldIdent renames f) <> "." <> um <> "()"
                       Nothing -> dr.ptrVar <> "." <> recordFieldIdent renames f <> ".as_ref().unwrap()." <> um <> "()"
-                  _ -> case closedRecordStruct renames reuseContext.knownRecordShapes recTy of
+                  _ -> case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy of
                     Just rec | Set.member f rec.fieldSet ->
                       let directVal = case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName f of
                             Just fk ->
-                              if fieldKindExprType fk == expected then "__rr." <> recordFieldIdent renames f
+                              if fieldKindMatchesType fk expected then fieldKindReadExpr modNameStr fk ("__rr." <> recordFieldIdent renames f)
                               else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames f) <> "." <> um <> "()"
                             Nothing -> "__rr." <> recordFieldIdent renames f <> ".as_ref().unwrap()." <> um <> "()"
                       in "match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames f <> "_slow())." <> um <> "() }"

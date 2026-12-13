@@ -326,6 +326,7 @@ mod Purs_Data_Map_Internal {
         PairTree(__PurustPairMap),
         FlatStr(Vec<(crate::UnknownType, crate::UnknownType)>),
         FlatStr7(Vec<(u64, crate::UnknownType)>),
+        FlatStr7Int(Vec<(u64, i64)>),
     }
     ${mapMod.replace(/std::rc::Rc/g, rc).replace(/crate::Map/g, 'Map')}
 }

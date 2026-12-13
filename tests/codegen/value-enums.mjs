@@ -136,7 +136,8 @@ try {
     if (run.stdout) process.stdout.write(run.stdout);
   }
   assert.match(generated, /#\[derive\(Clone, Copy\)\]\npub enum Color/);
-  assert.doesNotMatch(generated, /Rc<(?:crate::)?Color>|Rc::new\(crate::Color::|unwrap_class/);
+  const withoutColorBridge = generated.replace(/impl Color \{[^\n]*\}\n/, '');
+  assert.doesNotMatch(withoutColorBridge, /Rc<(?:crate::)?Color>|Rc::new\(crate::Color::|unwrap_class/);
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

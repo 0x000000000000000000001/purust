@@ -28,7 +28,7 @@ try {
   const types = readFileSync(join(rust, 'Purs_EnumTypes/src/lib.rs'), 'utf8');
   const consumer = readFileSync(join(rust, 'Purs_EnumConsumer/src/lib.rs'), 'utf8');
   assert.match(types, /#\[derive\(Clone, Copy\)\]\npub enum Color/);
-  assert.match(types, /Value::Class\(std::rc::Rc::new\(Color::/);
+  assert.match(types, /Value::box_shared\(std::rc::Rc::new\(Color::/);
   assert.match(consumer, /\.__purust_box\(\)/);
   assert.match(consumer, /unwrap_class::<Purs_EnumTypes::Color>/);
   assert.doesNotMatch(consumer, /Rc<Purs_EnumTypes::Color>/);

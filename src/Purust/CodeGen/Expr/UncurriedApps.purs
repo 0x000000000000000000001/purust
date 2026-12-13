@@ -74,6 +74,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
               let argsFree = map freeVariables args
                   capCodes = map (\c ->
                     if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
+                    else if Set.member c lInfo.boxedSliceCaps then fromMaybe c (Map.lookup c reuseContext.boxedArraySliceVars)
                     else if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                     else if Set.member c reuseContext.borrowedStrVars then c
                     else c <> ".clone()"
@@ -83,6 +84,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                       Map.lookup lNm reuseContext.stWorkerSpecs >>= \stSpec ->
                         let stCapCodes = map (\c ->
                               if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
+                              else if Set.member c lInfo.boxedSliceCaps then fromMaybe c (Map.lookup c reuseContext.boxedArraySliceVars)
                               else if Set.member c stSpec.borrowedRefCaps then
                                 if Set.member c reuseContext.borrowedRefValVars then c else "&" <> c
                               else if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"

@@ -50,7 +50,7 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
     reRustRepr = codegenExprTypeWithValueEnums valueEnums currentMod false reTy
     maybeTy = ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
     emitBoxed expectedTy argAlive e =
-      let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false e
+      let raw = emitExpr renames valueEnums currentMod allZeroArity (if reuseContext.targetCowStr then reuseContext { targetCowStr = false } else reuseContext) (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false e
           actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound e
       in boxUnbox renames valueEnums globalClassFields currentMod expectedTy actualTy raw
     reInnerType = if currentMod == "Data_String_Regex" then "crate::Regex" else "Purs_Data_String_Regex::Regex"
@@ -123,10 +123,14 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                bCode = emitBoxed Int bAlive bArg
                eCode = emitBoxed Int eAlive eArg
                Tuple sBind sRef = emitBorrowedStr "__sl_s" alive sArg
-               call = case localVarName sArg >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
-                 Just av -> "{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_ref_ascii(__sl_b, __sl_e, " <> sRef <> ", " <> av <> ") }"
-                 Nothing -> "{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_ref(__sl_b, __sl_e, " <> sRef <> ") }"
-           in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String call)
+               call =
+                 if reuseContext.targetCowStr then
+                   let av = fromMaybe "false" (localVarName sArg >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars)
+                   in "{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_cow_ascii(__sl_b, __sl_e, " <> sRef <> ", " <> av <> ") }"
+                 else case localVarName sArg >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+                   Just av -> "{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_ref_ascii(__sl_b, __sl_e, " <> sRef <> ", " <> av <> ") }"
+                   Nothing -> "{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_ref(__sl_b, __sl_e, " <> sRef <> ") }"
+           in Just (if reuseContext.targetCowStr then call else boxUnbox renames valueEnums globalClassFields currentMod appTy String call)
     Just "Data_String_CodeUnits_fromCharArray", [ arrArg ] ->
       let matchMapToChar e =
             let matchMap mFn mArgs = case directCallName currentMod mFn, mArgs of

@@ -6,6 +6,9 @@ module Purust.CodeGen.Ir.CountedLoop
   , resolveInvariantOffsetWith
   , resolveAffineOffsetWith
   , resolveAffineOffset
+  , matchBoundedLocalExpr
+  , resolveBoundedRoIdxWith
+  , resolveBoundedRoIdx
   , countedUsizeExpr
   ) where
 
@@ -18,7 +21,7 @@ import Data.Set as Set
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (Literal(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendOperatorOrd(..), BackendSyntax(..), Pair(..))
 import Purust.CodeGen.TypeRepr (directCallName, exprChildren, localVarName, sanitizeIdent, stripCodegenWrappers)
 import Purust.CodeGen.Types (CountedAffineIdx(..), CountedLoopBounds, CountedOffset)
 
@@ -145,6 +148,111 @@ resolveAffineOffsetWith currentMod idxVar invariantIntVars idxAliases affineAlia
 
 resolveAffineOffset :: String -> CountedLoopBounds -> NeutralExpr -> Maybe CountedAffineIdx
 resolveAffineOffset currentMod clb = resolveAffineOffsetWith currentMod clb.idxVar clb.invariantIntVars clb.idxAliases clb.affineAliases
+
+-- | Recognizes pure branch expressions whose result is provably within `[0, __st_hi_incl]`
+-- | on every iteration of a 0-based counted loop (e.g. toroidal wrap-around or clamped stencil edges).
+matchBoundedLocalExpr
+  :: String
+  -> Set.Set String
+  -> NeutralExpr
+  -> Maybe { needEqHi :: Set.Set String, needEqHiConst :: Set.Set Int, needInRange :: Set.Set String }
+matchBoundedLocalExpr idxVar invariantIntVars expr =
+  let emptyReq = { needEqHi: Set.empty, needEqHiConst: Set.empty, needInRange: Set.empty }
+      mergeReq a b =
+        { needEqHi: Set.union a.needEqHi b.needEqHi
+        , needEqHiConst: Set.union a.needEqHiConst b.needEqHiConst
+        , needInRange: Set.union a.needInRange b.needInRange
+        }
+      isIdx e = localVarName e == Just idxVar
+      isZero e = case stripCodegenWrappers e of
+        NeutralExpr (Lit (LitInt 0)) -> true
+        _ -> false
+      isOne e = case stripCodegenWrappers e of
+        NeutralExpr (Lit (LitInt 1)) -> true
+        _ -> false
+      isIdxSub1 e = case stripCodegenWrappers e of
+        NeutralExpr (PrimOp (Op2 (OpIntNum OpSubtract) a b)) -> isIdx a && isOne b
+        NeutralExpr (PrimOp (Op2 (OpIntNum OpAdd) a b)) ->
+          (isIdx a && case stripCodegenWrappers b of
+            NeutralExpr (Lit (LitInt (-1))) -> true
+            _ -> false)
+          || (isIdx b && case stripCodegenWrappers a of
+            NeutralExpr (Lit (LitInt (-1))) -> true
+            _ -> false)
+        _ -> false
+      isIdxAdd1 e = case stripCodegenWrappers e of
+        NeutralExpr (PrimOp (Op2 (OpIntNum OpAdd) a b)) -> (isIdx a && isOne b) || (isOne a && isIdx b)
+        _ -> false
+      checkInRangeArm e = case stripCodegenWrappers e of
+        NeutralExpr (Lit (LitInt 0)) -> Just emptyReq
+        _ -> case localVarName e of
+          Just v | v == idxVar -> Just emptyReq
+          Just v | Set.member v invariantIntVars -> Just (emptyReq { needInRange = Set.singleton v })
+          _ -> Nothing
+      matchHiBound e = case stripCodegenWrappers e of
+        NeutralExpr (Lit (LitInt k)) | k >= 0 -> Just (emptyReq { needEqHiConst = Set.singleton k })
+        _ -> case localVarName e of
+          Just v | Set.member v invariantIntVars -> Just (emptyReq { needEqHi = Set.singleton v })
+          _ -> Nothing
+      checkPair cond tArm fArm = case stripCodegenWrappers cond of
+        NeutralExpr (PrimOp (Op2 (OpIntOrd OpEq) a b))
+          | (isIdx a && isZero b) || (isZero a && isIdx b) ->
+              if isIdxSub1 fArm || isIdx fArm then checkInRangeArm tArm else Nothing
+          | isIdx a, Just reqHi <- matchHiBound b ->
+              if isIdxAdd1 fArm || isIdx fArm then map (mergeReq reqHi) (checkInRangeArm tArm) else Nothing
+          | isIdx b, Just reqHi <- matchHiBound a ->
+              if isIdxAdd1 fArm || isIdx fArm then map (mergeReq reqHi) (checkInRangeArm tArm) else Nothing
+        NeutralExpr (PrimOp (Op2 (OpIntOrd OpNotEq) a b))
+          | (isIdx a && isZero b) || (isZero a && isIdx b) ->
+              if isIdxSub1 tArm || isIdx tArm then checkInRangeArm fArm else Nothing
+          | isIdx a, Just reqHi <- matchHiBound b ->
+              if isIdxAdd1 tArm || isIdx tArm then map (mergeReq reqHi) (checkInRangeArm fArm) else Nothing
+          | isIdx b, Just reqHi <- matchHiBound a ->
+              if isIdxAdd1 tArm || isIdx tArm then map (mergeReq reqHi) (checkInRangeArm fArm) else Nothing
+        NeutralExpr (PrimOp (Op2 (OpIntOrd OpLte) a b))
+          | isIdx a && isZero b ->
+              if isIdxSub1 fArm || isIdx fArm then checkInRangeArm tArm else Nothing
+        NeutralExpr (PrimOp (Op2 (OpIntOrd OpLt) a b))
+          | isIdx a && isOne b ->
+              if isIdxSub1 fArm || isIdx fArm then checkInRangeArm tArm else Nothing
+          | isIdx a, Just reqHi <- matchHiBound b ->
+              if isIdxAdd1 tArm || isIdx tArm then map (mergeReq reqHi) (checkInRangeArm fArm) else Nothing
+        NeutralExpr (PrimOp (Op2 (OpIntOrd OpGt) a b))
+          | isIdx a && isZero b ->
+              if isIdxSub1 tArm || isIdx tArm then checkInRangeArm fArm else Nothing
+        NeutralExpr (PrimOp (Op2 (OpIntOrd OpGte) a b))
+          | isIdx a && isOne b ->
+              if isIdxSub1 tArm || isIdx tArm then checkInRangeArm fArm else Nothing
+          | isIdx a, Just reqHi <- matchHiBound b ->
+              if isIdxAdd1 fArm || isIdx fArm then map (mergeReq reqHi) (checkInRangeArm tArm) else Nothing
+        _ -> Nothing
+  in case stripCodegenWrappers expr of
+    NeutralExpr (Branch branches fallback) -> case NonEmptyArray.toArray branches of
+      [ Pair cond arm0 ] -> checkPair cond arm0 fallback
+      _ -> Nothing
+    _ -> Nothing
+
+resolveBoundedRoIdxWith
+  :: Set.Set String
+  -> Set.Set String
+  -> Map.Map String { base :: Maybe String, local :: String }
+  -> NeutralExpr
+  -> Maybe { base :: Maybe String, local :: String }
+resolveBoundedRoIdxWith invariantIntVars boundedVars boundedAliases expr = case stripCodegenWrappers expr of
+  NeutralExpr (Local _ _) -> case localVarName expr of
+    Just nm | Set.member nm boundedVars -> Just { base: Nothing, local: nm }
+    Just nm -> Map.lookup nm boundedAliases
+    Nothing -> Nothing
+  NeutralExpr (PrimOp (Op2 (OpIntNum OpAdd) a b)) ->
+    case localVarName a, localVarName b of
+      Just va, Just vb
+        | Set.member va invariantIntVars && Set.member vb boundedVars -> Just { base: Just va, local: vb }
+        | Set.member vb invariantIntVars && Set.member va boundedVars -> Just { base: Just vb, local: va }
+      _, _ -> Nothing
+  _ -> Nothing
+
+resolveBoundedRoIdx :: CountedLoopBounds -> NeutralExpr -> Maybe { base :: Maybe String, local :: String }
+resolveBoundedRoIdx clb = resolveBoundedRoIdxWith clb.invariantIntVars clb.boundedRoVars clb.boundedRoIdxAliases
 
 countedUsizeExpr :: CountedLoopBounds -> Int -> String
 countedUsizeExpr clb off

@@ -93,6 +93,36 @@ arrayAndShowRuntimeSource =
   "        }\n" <>
   "    }\n" <>
   "}\n\n" <>
+  "#[inline]\npub fn purust_array_into_int32_vec(v: UnknownType) -> Vec<i32> {\n" <>
+  "    match v {\n" <>
+  "        Value::Int32Array(rc) => std::rc::Rc::try_unwrap(rc).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::IntArray(rc) => rc.iter().map(|&x| x as i32).collect(),\n" <>
+  "        Value::Array(rc) => rc.iter().map(|x| x.unwrap_int() as i32).collect(),\n" <>
+  "        other => other.array_iter().map(|x| x.unwrap_int() as i32).collect(),\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_array_into_number_vec(v: UnknownType) -> Vec<f64> {\n" <>
+  "    match v {\n" <>
+  "        Value::NumberArray(rc) => std::rc::Rc::try_unwrap(rc).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::Array(rc) => rc.iter().map(|x| x.unwrap_number()).collect(),\n" <>
+  "        other => other.array_iter().map(|x| x.unwrap_number()).collect(),\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_array_into_bool_vec(v: UnknownType) -> Vec<bool> {\n" <>
+  "    match v {\n" <>
+  "        Value::Array(rc) => rc.iter().map(|x| x.unwrap_bool()).collect(),\n" <>
+  "        other => other.array_iter().map(|x| x.unwrap_bool()).collect(),\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_array_into_boxed_vec(v: UnknownType) -> Vec<UnknownType> {\n" <>
+  "    match v {\n" <>
+  "        Value::Array(rc) => std::rc::Rc::try_unwrap(rc).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::Int32Array(rc) => rc.iter().map(|&x| Value::Int(x as i64)).collect(),\n" <>
+  "        Value::IntArray(rc) => rc.iter().map(|&x| Value::Int(x)).collect(),\n" <>
+  "        Value::NumberArray(rc) => rc.iter().map(|&x| Value::Number(x)).collect(),\n" <>
+  "        other => other.array_iter().collect(),\n" <>
+  "    }\n" <>
+  "}\n\n" <>
   "#[inline]\npub fn purust_show_int_into(out: &mut String, mut n: i64) {\n" <>
   "    if n == 0 { out.push('0'); return; }\n" <>
   "    let mut buf = [0u8; 24];\n" <>

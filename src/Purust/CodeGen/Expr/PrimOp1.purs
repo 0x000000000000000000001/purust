@@ -6,7 +6,7 @@ module Purust.CodeGen.Expr.PrimOp1
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator1(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), lookupRecordFieldKind)
 import Purust.DataLayout (isValueEnum)
 import Purust.Utf16 (rustStrLiteral)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Qualified(..))
@@ -176,9 +176,10 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                   NeutralExpr (Accessor recBase (GetProp k))
                     | Just bNm <- localVarName recBase
                     , not (Map.member bNm reuseContext.unboxedVars)
+                    , not (Map.member bNm reuseContext.unboxedRecStateVars)
                     , bTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
                     , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
-                    , Just rec <- closedRecordStruct renames reuseContext.knownRecordShapes bTy
+                    , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
                     , Set.member k rec.fieldSet
                     , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                         let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
@@ -187,7 +188,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     Just wl -> "(" <> wl.curVar <> ".len() as i64)"
                     Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
                       Just (Tuple aNm UnboxedStrArray) -> "(" <> aNm <> ".len() as i64)"
-                      _ -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.intArraySliceVars of
+                      _ -> case localVarName a >>= \nm -> Array.head (Array.catMaybes [ Map.lookup nm reuseContext.intArraySliceVars, Map.lookup nm reuseContext.boxedArraySliceVars, Map.lookup nm reuseContext.numArraySliceVars ]) of
                         Just sv -> "(" <> sv <> ".len() as i64)"
                         Nothing -> case localVarName a of
                           Just aNm
@@ -230,14 +231,34 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         | Just bNm <- localVarName recBase
                         , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
                         , Set.member k dr.fieldSet
+                        , Just (FieldValueEnum fMod fEnum _) <- lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k
+                        , fMod == modName && fEnum == actualClassName && not hasArgs ->
+                            debugComment <> "(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> " == (" <> enumName <> "::" <> cName <> " as u8))"
+                      NeutralExpr (Accessor recBase (GetProp k))
+                        | Just bNm <- localVarName recBase
+                        , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+                        , Set.member k dr.fieldSet
                         , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
                             debugComment <> "matches!(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> suffix <> ")"
                       NeutralExpr (Accessor recBase (GetProp k))
                         | Just bNm <- localVarName recBase
                         , not (Map.member bNm reuseContext.unboxedVars)
+                        , not (Map.member bNm reuseContext.unboxedRecStateVars)
                         , bTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
                         , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
-                        , Just rec <- closedRecordStruct renames reuseContext.knownRecordShapes bTy
+                        , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
+                        , Set.member k rec.fieldSet
+                        , Just (FieldValueEnum fMod fEnum _) <- lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k
+                        , fMod == modName && fEnum == actualClassName && not hasArgs ->
+                            let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+                            in debugComment <> "match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> recordFieldIdent renames k <> " == (" <> enumName <> "::" <> cName <> " as u8), __rb => matches!(__rb.__purust_borrow_" <> fieldBase renames k <> "().unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> ") }"
+                      NeutralExpr (Accessor recBase (GetProp k))
+                        | Just bNm <- localVarName recBase
+                        , not (Map.member bNm reuseContext.unboxedVars)
+                        , not (Map.member bNm reuseContext.unboxedRecStateVars)
+                        , bTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+                        , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
+                        , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
                         , Set.member k rec.fieldSet
                         , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                             let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"

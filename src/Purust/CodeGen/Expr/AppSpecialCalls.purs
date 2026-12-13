@@ -22,7 +22,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
-import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, emitBorrowedStrArg)
+import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, emitBorrowedAdtArg, emitBorrowedStrArg)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr, unsafeInt32Vars)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
@@ -84,8 +84,37 @@ tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, tar
                         in emitBorrowedStrArg borrowEnv false argExpr aAlive
                       Nothing -> bArg
                   else bArg) boxedArgs
-                Nothing -> boxedArgs
+                Nothing -> case Map.lookup fullName reuseContext.adtBorrowFns of
+                  Just ab | not ab.rcBorrow -> Array.mapWithIndex (\i bArg ->
+                    if i == ab.paramIdx then
+                      case Array.index argsArray i of
+                        Just argExpr ->
+                          let aAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
+                          in emitBorrowedAdtArg borrowEnv ab argExpr aAlive
+                        Nothing -> bArg
+                    else bArg) boxedArgs
+                  _ -> boxedArgs
+              useCowCall = reuseContext.targetCowStr && Map.member fullName reuseContext.cowStrTupleFns
+              calleeSuffix = if useCowCall then "__unboxed_cow" else "__unboxed"
+              isConstAsciiExpr s = s == "true" || s == "false" || String.indexOf (Pattern "__PURUST_ASCII_") s == Just 0
               rawCall = case Map.lookup fullName reuseContext.unboxedAsciiFns of
+                Just [ i0 ] ->
+                  let mbAv = Array.index argsArray i0 >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars
+                  in case mbAv of
+                    Just av | isConstAsciiExpr av ->
+                      fullName <> calleeSuffix <> "::<" <> av <> ">(" <> String.joinWith ", " callArgs <> ")"
+                    Just av ->
+                      let argDecls = Array.mapWithIndex (\i cArg ->
+                            "let __purust_cg_a_" <> show i <> (if i == i0 then ": &str" else "") <> " = " <> cArg <> "; "
+                          ) callArgs
+                          aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) callArgs)
+                      in "{ let __purust_cg_asc: bool = " <> av <> "; " <> String.joinWith "" argDecls <> "if __purust_cg_asc { " <> fullName <> calleeSuffix <> "::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> calleeSuffix <> "::<false>(" <> aList <> ")) } }"
+                    Nothing ->
+                      let argDecls = Array.mapWithIndex (\i cArg ->
+                            "let __purust_cg_a_" <> show i <> (if i == i0 then ": &str" else "") <> " = " <> cArg <> "; "
+                          ) callArgs
+                          aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) callArgs)
+                      in "{ " <> String.joinWith "" argDecls <> "if __purust_cg_a_" <> show i0 <> ".is_ascii() { " <> fullName <> calleeSuffix <> "::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> calleeSuffix <> "::<false>(" <> aList <> ")) } }"
                 Just aIdxs | not (Array.null aIdxs) ->
                   let prepared = Array.mapWithIndex (\i cArg ->
                         if Array.elem i aIdxs then
@@ -100,10 +129,10 @@ tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, tar
                       ascMap = Map.fromFoldable (Array.mapMaybe _.asc prepared)
                       ascArgs = map (\i -> fromMaybe "false" (Map.lookup i ascMap)) aIdxs
                       allC = map _.arg prepared <> ascArgs
-                  in if preCode == "" then fullName <> "__unboxed(" <> String.joinWith ", " allC <> ")"
-                     else "{ " <> preCode <> fullName <> "__unboxed(" <> String.joinWith ", " allC <> ") }"
-                _ -> fullName <> "__unboxed(" <> String.joinWith ", " callArgs <> ")"
-          in Just (convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr fnUk uk rawCall)
+                  in if preCode == "" then fullName <> calleeSuffix <> "(" <> String.joinWith ", " allC <> ")"
+                     else "{ " <> preCode <> fullName <> calleeSuffix <> "(" <> String.joinWith ", " allC <> ") }"
+                _ -> fullName <> calleeSuffix <> "(" <> String.joinWith ", " callArgs <> ")"
+          in Just (if useCowCall then rawCall else convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr fnUk uk rawCall)
         _ -> Nothing
     _, _ -> Nothing
 

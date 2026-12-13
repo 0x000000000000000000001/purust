@@ -12,6 +12,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Set as Set
 import Data.String as String
+import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
@@ -28,6 +29,7 @@ import Purust.CodeGen.Types (EmitExprFn, FlatMapKind(..), LinearLoopMapKind(..),
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.LoopVecOpt (matchArraySnoc, matchStackStrAppend)
 import Purust.Opt.ArenaRegion.Emit (emitArenaRcInRef, emitArenaValueArg)
+import Purust.Opt.ScopedEnvMap (extractScopedInsertChain)
 import Purust.Opt.UnboxedRecState (computeMovableRecFields)
 import Purust.Utf16 (rustStrLiteral)
 
@@ -91,6 +93,26 @@ emitTcoTemps env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
         worklistParamMb = paramNameMb >>= \name -> Map.lookup (sanitizeIdent name) reuseContext.worklistStrIntParams
         stackStrAccMb = paramNameMb >>= \name -> let sn = sanitizeIdent name in if Set.member sn reuseContext.stackStrAccParams then Just sn else Nothing
         urecStateParamMb = paramNameMb >>= \name -> map (Tuple (sanitizeIdent name)) (Map.lookup (sanitizeIdent name) reuseContext.unboxedRecStateVars)
+        scopedEnvMb = case reuseContext.activeScopedEnv, mbLoop of
+          Just ase, Just l | l.tco && l.name == ase.fnName && i == ase.envIdx -> Just ase
+          _, _ -> Nothing
+        scopedEnvTempCode = case scopedEnvMb, argExprMb of
+          Just ase, Just argExpr ->
+            let mapPrefix = if modNameStr == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
+                inserts = fromMaybe [] (extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.envParam argExpr)
+            in String.joinWith "" $ Array.mapWithIndex (\j ins ->
+              let restFree = Array.foldl (\s x -> Set.union s (Set.union (freeVariables x.key) (freeVariables x.val))) Set.empty (Array.drop (j + 1) inserts)
+                  vAlive = Set.union aliveForArg restFree
+                  kAlive = Set.union vAlive (freeVariables ins.val)
+                  kCode = emitBorrowedStrArg borrowEnv true ins.key kAlive
+                  vRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound vAlive false ins.val
+                  vTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound ins.val
+                  vConv = boxUnbox renames valueEnums globalClassFields modNameStr (if ase.valIsInt then Int else Any) vTy vRaw
+                  vTyAnn = if ase.valIsInt then ": i64" else ": crate::UnknownType"
+              in "        let _tco_se_k_" <> show i <> "_" <> show j <> " = " <> mapPrefix <> "__PurustScopedKey::from_str(" <> kCode <> ");\n" <>
+                 "        let _tco_se_v_" <> show i <> "_" <> show j <> vTyAnn <> " = " <> vConv <> ";\n"
+            ) inserts
+          _, _ -> ""
         urecTempMb = case urecStateParamMb, argExprMb of
           Just (Tuple pSan rs), Just argExpr ->
             Just $
@@ -124,7 +146,8 @@ emitTcoTemps env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
           stA <- Map.lookup aNm reuseContext.intSTArrVars
           pure stA.vecVar
         _ = env
-      in if isJust worklistParamMb then ""
+      in if isJust scopedEnvMb then scopedEnvTempCode
+         else if isJust worklistParamMb then ""
          else if isJust urecTempMb then fromMaybe "" urecTempMb
          else case stArrSwapArgMb, snocStrParamMb, stackStrAccMb, snocVecParamMb, argExprMb of
            Just aVecVar, _, _, _, _ -> "        let _tco_temp_" <> show i <> " = " <> aVecVar <> ";\n"
@@ -232,7 +255,18 @@ emitTcoAssigns { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseC
     ) params
     restAssigns = Array.mapWithIndex (\i pName ->
       let pSan = sanitizeIdent pName
+          scopedEnvMb = case reuseContext.activeScopedEnv, mbLoop of
+            Just ase, Just l | l.tco && l.name == ase.fnName && i == ase.envIdx -> Just ase
+            _, _ -> Nothing
       in if isInvariantTcoArg params i || Map.member pSan reuseContext.snocStrParams then ""
+      else if isJust scopedEnvMb then
+        case scopedEnvMb of
+          Just ase ->
+            let inserts = fromMaybe [] (Array.index argsArray i >>= extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.envParam)
+            in String.joinWith "" $ Array.mapWithIndex (\j _ ->
+              "        " <> ase.seVar <> ".push_key(_tco_se_k_" <> show i <> "_" <> show j <> ", _tco_se_v_" <> show i <> "_" <> show j <> ");\n"
+            ) inserts
+          Nothing -> ""
       else if Map.member pSan reuseContext.unboxedRecStateVars then
         case Map.lookup pSan reuseContext.unboxedRecStateVars, Array.index argsArray i of
           Just rs, Just argExpr ->
@@ -260,12 +294,15 @@ emitTcoAssigns { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseC
               _ -> case matchStackStrAppend modNameStr pSan argExpr of
                 Just { kind: "lit", rhs } -> case stripCodegenWrappers rhs of
                   NeutralExpr (Lit (LitString lit)) ->
-                    "        { let __fb = " <> rustStrLiteral lit <> ".as_bytes(); if " <> rustStrLiteral lit <> ".is_ascii() && __fia_blen + __fb.len() <= 128 { unsafe { std::ptr::copy_nonoverlapping(__fb.as_ptr(), __fia_buf.as_mut_ptr().add(__fia_blen) as *mut u8, __fb.len()); } __fia_blen += __fb.len(); } else { break '" <> fis.spillLabel <> "; } }\n"
+                    "        { let __fb = " <> rustStrLiteral lit <> ".as_bytes(); if " <> rustStrLiteral lit <> ".is_ascii() && __fia_blen + __fb.len() <= 128 { unsafe { std::ptr::copy_nonoverlapping(__fb.as_ptr(), __fia_buf.add(__fia_blen), __fb.len()); } __fia_blen += __fb.len(); } else { break '" <> fis.spillLabel <> "; } }\n"
                   _ -> ""
-                Just { kind: "char" } ->
-                  "        if (_tco_ssc_" <> show i <> " as u32) < 128 && __fia_blen < 128 { unsafe { *(__fia_buf.as_mut_ptr().add(__fia_blen) as *mut u8) = _tco_ssc_" <> show i <> " as u8; } __fia_blen += 1; } else { break '" <> fis.spillLabel <> "; }\n"
+                Just { kind: "char", rhs } ->
+                  let asciiCond = case localVarName rhs of
+                        Just cnm | Set.member cnm reuseContext.knownAsciiCharVars -> ""
+                        _ -> "(_tco_ssc_" <> show i <> " as u32) < 128 && "
+                  in "        if " <> asciiCond <> "__fia_blen < 128 { unsafe { *__fia_buf.add(__fia_blen) = _tco_ssc_" <> show i <> " as u8; } __fia_blen += 1; } else { break '" <> fis.spillLabel <> "; }\n"
                 Just { kind: "str" } ->
-                  "        { let __fb = _tco_sss_" <> show i <> ".as_bytes(); if _tco_sss_" <> show i <> ".is_ascii() && __fia_blen + __fb.len() <= 128 { unsafe { std::ptr::copy_nonoverlapping(__fb.as_ptr(), __fia_buf.as_mut_ptr().add(__fia_blen) as *mut u8, __fb.len()); } __fia_blen += __fb.len(); } else { break '" <> fis.spillLabel <> "; } }\n"
+                  "        { let __fb = _tco_sss_" <> show i <> ".as_bytes(); if _tco_sss_" <> show i <> ".is_ascii() && __fia_blen + __fb.len() <= 128 { unsafe { std::ptr::copy_nonoverlapping(__fb.as_ptr(), __fia_buf.add(__fia_blen), __fb.len()); } __fia_blen += __fb.len(); } else { break '" <> fis.spillLabel <> "; } }\n"
                 _ -> ""
           _, Just argExpr ->
             if localVarName argExpr == Just pSan then ""
@@ -368,10 +405,35 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
         localAsciiIdxs = fromMaybe [] (Map.lookup n reuseContext.localStrAsciiLoops)
         localCapAsciis = fromMaybe [] (Map.lookup n reuseContext.localCapAsciiLoops)
         capAsciiArgs = map (\c -> fromMaybe (c <> ".is_ascii()") (Map.lookup c reuseContext.knownAsciiStrVars)) localCapAsciis
-        callArgs = arenaLead <> capturedArgs <> Array.mapWithIndex (\i _ -> convertArg i) argsCodeArray <> capAsciiArgs
-        callWithAscii =
-          if Array.null localAsciiIdxs then implName.name <> "(" <> String.joinWith ", " callArgs <> ")"
-          else
+        isConstAsciiExpr s = s == "true" || s == "false" || String.indexOf (Pattern "__PURUST_ASCII_") s == Just 0
+        convertedArgs = Array.mapWithIndex (\i _ -> convertArg i) argsCodeArray
+        callWithAscii = case localCapAsciis, localAsciiIdxs of
+          [ _ ], [] ->
+            let baseArgs = arenaLead <> capturedArgs <> convertedArgs
+                ascExpr = fromMaybe "false" (Array.head capAsciiArgs)
+            in if isConstAsciiExpr ascExpr then implName.name <> "::<" <> ascExpr <> ">(" <> String.joinWith ", " baseArgs <> ")"
+               else
+                 let decls = Array.mapWithIndex (\i a -> "let __purust_lc_a_" <> show i <> " = " <> a <> "; ") baseArgs
+                     aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_lc_a_" <> show i) baseArgs)
+                 in "{ let __purust_lc_asc: bool = " <> ascExpr <> "; " <> String.joinWith "" decls <> "if __purust_lc_asc { " <> implName.name <> "::<true>(" <> aList <> ") } else { " <> implName.name <> "::<false>(" <> aList <> ") } }"
+          [], [ i0 ] ->
+            let mbAv = Array.index argsArray i0 >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars
+                baseArgs = arenaLead <> capturedArgs <> convertedArgs
+                strPos = Array.length arenaLead + Array.length capturedArgs + i0
+            in case mbAv of
+              Just av | isConstAsciiExpr av ->
+                implName.name <> "::<" <> av <> ">(" <> String.joinWith ", " baseArgs <> ")"
+              Just av ->
+                let decls = Array.mapWithIndex (\i a -> "let __purust_lc_a_" <> show i <> (if i == strPos then ": &str" else "") <> " = " <> a <> "; ") baseArgs
+                    aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_lc_a_" <> show i) baseArgs)
+                in "{ let __purust_lc_asc: bool = " <> av <> "; " <> String.joinWith "" decls <> "if __purust_lc_asc { " <> implName.name <> "::<true>(" <> aList <> ") } else { " <> implName.name <> "::<false>(" <> aList <> ") } }"
+              Nothing ->
+                let decls = Array.mapWithIndex (\i a -> "let __purust_lc_a_" <> show i <> (if i == strPos then ": &str" else "") <> " = " <> a <> "; ") baseArgs
+                    aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_lc_a_" <> show i) baseArgs)
+                in "{ " <> String.joinWith "" decls <> "if __purust_lc_a_" <> show strPos <> ".is_ascii() { " <> implName.name <> "::<true>(" <> aList <> ") } else { " <> implName.name <> "::<false>(" <> aList <> ") } }"
+          _, [] ->
+            implName.name <> "(" <> String.joinWith ", " (arenaLead <> capturedArgs <> convertedArgs <> capAsciiArgs) <> ")"
+          _, _ ->
             let bindAndPass = Array.mapWithIndex (\i argC ->
                   if Array.elem i localAsciiIdxs then
                     case Array.index argsArray i >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
@@ -380,7 +442,7 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                         let tmp = "__purust_lc_as_" <> show i
                         in { pre: "let " <> tmp <> ": &str = " <> argC <> "; ", arg: tmp, asc: Just (Tuple i (tmp <> ".is_ascii()")) }
                   else { pre: "", arg: argC, asc: Nothing }
-                ) (Array.mapWithIndex (\i _ -> convertArg i) argsCodeArray)
+                ) convertedArgs
                 preCode = String.joinWith "" (map _.pre bindAndPass)
                 ascMap = Map.fromFoldable (Array.mapMaybe _.asc bindAndPass)
                 ascArgs = map (\i -> fromMaybe "false" (Map.lookup i ascMap)) localAsciiIdxs

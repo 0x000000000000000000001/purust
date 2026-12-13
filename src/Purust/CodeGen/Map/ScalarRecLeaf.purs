@@ -226,7 +226,7 @@ tryEmitScalarRecMapLeaf emitExpr renames valueEnums currentMod allZeroArity reus
                 Just t -> Just t
                 Nothing -> if unwrapType jValTy /= Any then Just jValTy else Nothing
           lookupClosedRecTy = lookupPayloadTy >>= \t ->
-            case closedRecordStruct renames reuseContext.knownRecordShapes t of
+            case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes t of
               Just rec | rec.structName /= "Record_a" -> Just t
               _ -> Nothing
           unboxedAdtMb = do
@@ -240,7 +240,7 @@ tryEmitScalarRecMapLeaf emitExpr renames valueEnums currentMod allZeroArity reus
             Nothing -> Map.insert fieldVar (fromMaybe Any lookupClosedRecTy) curBound
           entryDeadRecStructMb = do
             recTy <- lookupClosedRecTy
-            entryRec <- closedRecordStruct renames reuseContext.knownRecordShapes recTy
+            entryRec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy
             guard (not (Set.member fieldVar (freeVariables jIns.val)))
             guard (Array.all (\l -> onlyPropReadsOf fieldVar l.val) lets)
             guard (fromMaybe true (map (\g -> onlyPropReadsOf fieldVar g.cond) mbGuard))

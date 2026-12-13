@@ -1,6 +1,7 @@
 use std::ptr::NonNull;
 use std::alloc::{alloc, dealloc, Layout};
-use std::cell::{RefCell, RefMut};
+use std::cell::{Cell, RefCell, RefMut, UnsafeCell};
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ops::Deref;
 
 /// Single-threaded interior-mutable lock matching the threaded `Mutex` API.
@@ -69,6 +70,174 @@ impl<F, T> LazyCell<F, T> {
                 drop(cb);
                 value
             }
+        }
+    }
+}
+
+const LAZY_THUNK_PENDING: u8 = 0;
+const LAZY_THUNK_EVALUATING: u8 = 1;
+const LAZY_THUNK_READY: u8 = 2;
+const LAZY_THUNK_EMPTY: u8 = 3;
+
+struct InlineThunk<T> {
+    storage: [MaybeUninit<u64>; 4],
+    call: unsafe fn(*const u8) -> T,
+    drop_fn: unsafe fn(*mut u8),
+}
+
+impl<T> InlineThunk<T> {
+    #[inline(always)]
+    fn new<F: Fn() -> T + 'static>(f: F) -> Self {
+        let mut storage = [MaybeUninit::<u64>::uninit(); 4];
+        if std::mem::size_of::<F>() <= std::mem::size_of::<[u64; 4]>()
+            && std::mem::align_of::<F>() <= std::mem::align_of::<u64>()
+        {
+            unsafe {
+                std::ptr::write(storage.as_mut_ptr() as *mut F, f);
+            }
+            unsafe fn call_inline<F: Fn() -> T, T>(ptr: *const u8) -> T {
+                unsafe { (&*(ptr as *const F))() }
+            }
+            unsafe fn drop_inline<F>(ptr: *mut u8) {
+                unsafe { std::ptr::drop_in_place(ptr as *mut F) }
+            }
+            Self {
+                storage,
+                call: call_inline::<F, T>,
+                drop_fn: drop_inline::<F>,
+            }
+        } else {
+            let boxed: *mut F = Box::into_raw(Box::new(f));
+            unsafe {
+                std::ptr::write(storage.as_mut_ptr() as *mut *mut F, boxed);
+            }
+            unsafe fn call_boxed<F: Fn() -> T, T>(ptr: *const u8) -> T {
+                unsafe { (&**(ptr as *const *mut F))() }
+            }
+            unsafe fn drop_boxed<F>(ptr: *mut u8) {
+                unsafe { drop(Box::from_raw(*(ptr as *mut *mut F))) }
+            }
+            Self {
+                storage,
+                call: call_boxed::<F, T>,
+                drop_fn: drop_boxed::<F>,
+            }
+        }
+    }
+}
+
+union LocalThunkPayload<T> {
+    thunk: ManuallyDrop<InlineThunk<T>>,
+    ready: ManuallyDrop<T>,
+}
+
+/// Single-threaded inline-SBO lazy thunk cell (one allocation with outer `Rc`, zero `RefCell`).
+pub struct LazyThunk<T> {
+    state: Cell<u8>,
+    payload: UnsafeCell<LocalThunkPayload<T>>,
+}
+
+impl<T> LazyThunk<T> {
+    #[inline(always)]
+    pub fn new<F: Fn() -> T + 'static>(f: F) -> Self {
+        Self {
+            state: Cell::new(LAZY_THUNK_PENDING),
+            payload: UnsafeCell::new(LocalThunkPayload {
+                thunk: ManuallyDrop::new(InlineThunk::new(f)),
+            }),
+        }
+    }
+
+    #[inline(always)]
+    pub fn force(&self) -> T
+    where
+        T: Clone,
+    {
+        let st = self.state.get();
+        if st == LAZY_THUNK_READY {
+            return unsafe { (&*(*self.payload.get()).ready).clone() };
+        }
+        self.force_pending(st)
+    }
+
+    #[inline]
+    fn force_pending(&self, st: u8) -> T
+    where
+        T: Clone,
+    {
+        if st == LAZY_THUNK_EVALUATING {
+            panic!("Data.Lazy.force: reentrant evaluation");
+        }
+        if st != LAZY_THUNK_PENDING {
+            panic!("Data.Lazy.force: invalid state");
+        }
+        self.state.set(LAZY_THUNK_EVALUATING);
+        struct Restore<'a>(&'a Cell<u8>);
+        impl Drop for Restore<'_> {
+            #[inline]
+            fn drop(&mut self) {
+                self.0.set(LAZY_THUNK_PENDING);
+            }
+        }
+        let guard = Restore(&self.state);
+        let value = unsafe {
+            let thunk = &(*self.payload.get()).thunk;
+            (thunk.call)(thunk.storage.as_ptr() as *const u8)
+        };
+        std::mem::forget(guard);
+        let memo = value.clone();
+        self.state.set(LAZY_THUNK_EMPTY);
+        unsafe {
+            let thunk = &mut (*self.payload.get()).thunk;
+            (thunk.drop_fn)(thunk.storage.as_mut_ptr() as *mut u8);
+            (*self.payload.get()).ready = ManuallyDrop::new(memo);
+        }
+        self.state.set(LAZY_THUNK_READY);
+        value
+    }
+
+    /// Consumes a uniquely-owned `LazyThunk`, avoiding both cloning and memo storage.
+    #[inline]
+    pub fn into_value(self) -> T {
+        let st = self.state.get();
+        if st == LAZY_THUNK_READY {
+            self.state.set(LAZY_THUNK_EMPTY);
+            return unsafe { ManuallyDrop::take(&mut (*self.payload.get()).ready) };
+        }
+        if st == LAZY_THUNK_EVALUATING {
+            panic!("Data.Lazy.force: reentrant evaluation");
+        }
+        if st != LAZY_THUNK_PENDING {
+            panic!("Data.Lazy.force: invalid state");
+        }
+        self.state.set(LAZY_THUNK_EMPTY);
+        unsafe {
+            let thunk = &mut (*self.payload.get()).thunk;
+            struct DropThunk<'a, T>(&'a mut InlineThunk<T>);
+            impl<T> Drop for DropThunk<'_, T> {
+                #[inline(always)]
+                fn drop(&mut self) {
+                    unsafe { (self.0.drop_fn)(self.0.storage.as_mut_ptr() as *mut u8) };
+                }
+            }
+            let guard = DropThunk(thunk);
+            (guard.0.call)(guard.0.storage.as_ptr() as *const u8)
+        }
+    }
+}
+
+impl<T> Drop for LazyThunk<T> {
+    #[inline]
+    fn drop(&mut self) {
+        match self.state.get() {
+            LAZY_THUNK_PENDING => unsafe {
+                let thunk = &mut (*self.payload.get()).thunk;
+                (thunk.drop_fn)(thunk.storage.as_mut_ptr() as *mut u8);
+            },
+            LAZY_THUNK_READY => unsafe {
+                ManuallyDrop::drop(&mut (*self.payload.get()).ready);
+            },
+            _ => {}
         }
     }
 }
@@ -298,5 +467,49 @@ mod tests {
         assert_eq!(lazy.force(|f| f()), 42);
         assert_eq!(lazy.force(|f| f()), 42);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn test_lazy_thunk_inline_boxed_consume_and_panic_recovery() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        // Inline closure (<= 32 bytes) with panic recovery and memoization.
+        let calls_ref = calls.clone();
+        let tracker = DropTracker(dropped.clone());
+        let lazy = LazyThunk::new(move || {
+            let _keep = &tracker;
+            let n = calls_ref.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                panic!("boom");
+            }
+            42_i64
+        });
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lazy.force())).is_err());
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        assert_eq!(lazy.force(), 42);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        assert_eq!(lazy.force(), 42);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(lazy.into_value(), 42);
+
+        // Large closure (> 32 bytes) spilling to Box + unique consume without memoization.
+        let big = [7_u64; 8];
+        let tracker2 = DropTracker(dropped.clone());
+        let big_lazy = LazyThunk::new(move || {
+            let _keep = &tracker2;
+            big.iter().sum::<u64>()
+        });
+        assert_eq!(big_lazy.into_value(), 56);
+        assert_eq!(dropped.load(Ordering::SeqCst), 2);
+
+        // Unforced thunk still drops captured values on drop.
+        let tracker3 = DropTracker(dropped.clone());
+        {
+            let _unused = LazyThunk::new(move || {
+                let _keep = &tracker3;
+                1_i64
+            });
+        }
+        assert_eq!(dropped.load(Ordering::SeqCst), 3);
     }
 }

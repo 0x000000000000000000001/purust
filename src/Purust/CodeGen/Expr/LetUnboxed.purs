@@ -22,16 +22,16 @@ import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Level(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.Analysis.ReturnCells (reuseNestedConstructor)
 import Purust.CodeGen.Expr.LetFlatChain (matchDeferredDirectEffLet)
 import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr, tryEmitStackStrAppend)
-import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, continuesLoop, countedUsizeExpr, matchFusedOptCall, matchUnboxedVarAccess, ownedFieldsPattern, resolveAffineOffset, resolveCountedOffset, resolveInvariantOffsetWith, unboxedAccessFieldTy, varUsesTagOrField)
-import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, countDirectPropReads, hasLitRecordMentioning, hasTailSelfCall, inferTypeExpr, matchLinearLetUpdate, shadowReuseVars, shouldUseStackStr, varUsedOnlyAsOrdTupleIntIntKey)
+import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, continuesLoop, countedUsizeExpr, matchBoundedLocalExpr, matchFusedOptCall, matchUnboxedVarAccess, ownedFieldsPattern, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, resolveInvariantOffsetWith, unboxedAccessFieldTy, varUsesTagOrField)
+import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, countDirectPropReads, exprSizeWithin, hasLitRecordMentioning, hasTailSelfCall, inferTypeExpr, matchLinearLetUpdate, shadowReuseVars, shouldUseStackStr, varUsedOnlyAsOrdTupleIntIntKey)
 import Purust.CodeGen.List.Analysis (matchStackListHeadAccess, matchTwoListQueueLetUpdate)
 import Purust.CodeGen.List.Emit (emitTwoListQueueUpdate)
 import Purust.CodeGen.Loop.Analysis (detectUnboxedLetKind, emitUnboxedVarAs, onlyBorrowedRefPropUses, ownedFieldSources, rewriteOwnedFields)
@@ -82,7 +82,8 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
     || Map.member name reuseContext.localArenaRecLoops
     || Set.member name reuseContext.localInt32Vars
     || Set.member name reuseContext.smallMulIntVars
-    || Set.member name reuseContext.smallMulMaybeIntVars then
+    || Set.member name reuseContext.smallMulMaybeIntVars
+    || maybe false (\ase -> ase.envParam == name) reuseContext.activeScopedEnv then
     let valFvsForDead = Set.insert name (freeVariables val)
     in reuseContext
       { borrowedStrVars = Set.delete name reuseContext.borrowedStrVars
@@ -122,7 +123,14 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
                 nextAff = case resolveAffineOffset currentMod clb val of
                   Just aff -> Map.insert name aff cleanAff
                   Nothing -> cleanAff
-            in Just (clb { invariantIntVars = cleanInv, idxAliases = nextIdx, affineAliases = nextAff, guardedInvIntReads = Set.filter (\(Tuple arrNm (Tuple bv _)) -> arrNm /= name && bv /= name) clb.guardedInvIntReads })
+                nextBV =
+                  if Set.member name clb.boundedRoVars && isJust (matchBoundedLocalExpr clb.idxVar clb.invariantIntVars val) then clb.boundedRoVars
+                  else Set.delete name clb.boundedRoVars
+                cleanBA = Map.filter (\br -> br.base /= Just name && br.local /= name) (Map.delete name clb.boundedRoIdxAliases)
+                nextBA = case resolveBoundedRoIdx clb val of
+                  Just br | br.base /= Just name && br.local /= name -> Map.insert name br cleanBA
+                  _ -> cleanBA
+            in Just (clb { invariantIntVars = cleanInv, idxAliases = nextIdx, affineAliases = nextAff, boundedRoVars = nextBV, boundedRoIdxAliases = nextBA, guardedInvIntReads = Set.filter (\(Tuple arrNm (Tuple bv _)) -> arrNm /= name && bv /= name) clb.guardedInvIntReads })
       , downcastAdtVars = Map.delete name reuseContext.downcastAdtVars
       , downcastMaybeAdtVars = Map.delete name reuseContext.downcastMaybeAdtVars
       , hoistedCtorFields = Map.filter (\hf -> hf.baseVar /= name) reuseContext.hoistedCtorFields
@@ -141,6 +149,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       , localInt32Vars = Set.delete name reuseContext.localInt32Vars
       , smallMulIntVars = Set.delete name reuseContext.smallMulIntVars
       , smallMulMaybeIntVars = Set.delete name reuseContext.smallMulMaybeIntVars
+      , activeScopedEnv = reuseContext.activeScopedEnv >>= \ase -> if ase.envParam == name then Nothing else Just ase
       }
   else reuseContext
 
@@ -152,7 +161,7 @@ tryEmitDeadCellTransfer { emitExpr, renames, valueEnums, currentMod, allZeroArit
       isBuilder qualified = Array.any (\helper -> helper.name == qualified) (Array.fromFoldable (Map.values reuseContext.constructors))
       representation = codegenExprTypeWithValueEnums valueEnums currentMod false
       candidates =
-        let rawCands = ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars ]) (projectionChain val)
+        let rawCands = ownedFieldSources valueEnums currentMod aritiesMap globalClassFields bound (Set.unions [ alive, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, Map.keys reuseContext.stackListParams, Map.keys reuseContext.unboxedVars, Map.keys reuseContext.borrowedTupleVars, Map.keys reuseContext.borrowedFlagTupleVars ]) (projectionChain val)
         in case reuseContext.activeArena of
           Just ar -> Array.filter (\f -> f.nativeType /= "crate::" <> ar.adt.rustEnumName) rawCands
           Nothing -> rawCands
@@ -207,17 +216,15 @@ tryEmitLinearOrQueueLet { emitExpr, renames, valueEnums, currentMod, allZeroArit
 tryEmitCuSliceOrStackStrLet
   :: ExprCtx -> String -> Maybe LoopContext -> Set.Set String -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe String
 tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newMbLoop bodyVars aliveForVal val body =
-  let pickCuFn base sE = case localVarName sE >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
-        Just "true" -> base <> "_ascii"
-        _ -> base
+  let isKnownAscii sE = (localVarName sE >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars) == Just "true"
       matchCu e = case stripCodegenWrappers e of
         NeutralExpr (App cFn cArgs) -> case directCallName currentMod cFn, NonEmptyArray.toArray cArgs of
-          Just "Data_String_CodeUnits_take", [ nE, sE ] -> Just { fn: pickCuFn "purust_core::str_cu_take_slice" sE, nE, sE }
-          Just "Data_String_CodeUnits_drop", [ nE, sE ] -> Just { fn: pickCuFn "purust_core::str_cu_drop_slice" sE, nE, sE }
+          Just "Data_String_CodeUnits_take", [ nE, sE ] -> Just { base: "purust_core::str_cu_take_slice", isAscii: isKnownAscii sE, nE, sE }
+          Just "Data_String_CodeUnits_drop", [ nE, sE ] -> Just { base: "purust_core::str_cu_drop_slice", isAscii: isKnownAscii sE, nE, sE }
           _, _ -> Nothing
         NeutralExpr (UncurriedApp cFn cArgs) -> case directCallName currentMod cFn, cArgs of
-          Just "Data_String_CodeUnits_take", [ nE, sE ] -> Just { fn: pickCuFn "purust_core::str_cu_take_slice" sE, nE, sE }
-          Just "Data_String_CodeUnits_drop", [ nE, sE ] -> Just { fn: pickCuFn "purust_core::str_cu_drop_slice" sE, nE, sE }
+          Just "Data_String_CodeUnits_take", [ nE, sE ] -> Just { base: "purust_core::str_cu_take_slice", isAscii: isKnownAscii sE, nE, sE }
+          Just "Data_String_CodeUnits_drop", [ nE, sE ] -> Just { base: "purust_core::str_cu_drop_slice", isAscii: isKnownAscii sE, nE, sE }
           _, _ -> Nothing
         _ -> Nothing
       tcoParams = case mbLoop of
@@ -267,13 +274,17 @@ tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZero
             sIsOwnedStr = map unwrapType (Map.lookup sNm bound) == Just String
         guard (sIsBorrowed || sIsStackStr || sIsOwnedStr)
         guard (not (Set.member sNm tcoParams) && not (Set.member sNm (boundNames body)) && not (capturedByClosure name body))
-        pure { fn: cs.fn, nE: cs.nE, sNm, sRef: if sIsBorrowed then sNm else sNm <> ".as_str()" }
+        pure { base: cs.base, isAscii: cs.isAscii, nE: cs.nE, sNm, sRef: if sIsBorrowed then sNm else sNm <> ".as_str()" }
   in case mbCuSliceBorrow of
     Just cs ->
       let nRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.insert cs.sNm aliveForVal) false cs.nE
           nCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound cs.nE) nRaw
-          nextReuse = reuseContext { borrowedStrVars = Set.insert name reuseContext.borrowedStrVars, stackStrVars = Set.delete name reuseContext.stackStrVars, knownAsciiStrVars = Map.delete name reuseContext.knownAsciiStrVars, unboxedVars = Map.delete name reuseContext.unboxedVars }
-      in Just ("{\n    let mut " <> name <> ": &str = " <> cs.fn <> "(" <> nCode <> ", " <> cs.sRef <> ");\n    " <> emitExpr renames valueEnums currentMod allZeroArity nextReuse newMbLoop aritiesMap globalClassFields (Map.insert name String bound) (Set.insert cs.sNm alive) inEffectBlock body <> "\n}")
+          callCode =
+            if cs.isAscii then "unsafe { " <> cs.base <> "_ascii_unchecked(" <> nCode <> ", " <> cs.sRef <> ") }"
+            else cs.base <> "(" <> nCode <> ", " <> cs.sRef <> ")"
+          nextAscii = if cs.isAscii then Map.insert name "true" reuseContext.knownAsciiStrVars else Map.delete name reuseContext.knownAsciiStrVars
+          nextReuse = reuseContext { borrowedStrVars = Set.insert name reuseContext.borrowedStrVars, stackStrVars = Set.delete name reuseContext.stackStrVars, knownAsciiStrVars = nextAscii, unboxedVars = Map.delete name reuseContext.unboxedVars }
+      in Just ("{\n    let mut " <> name <> ": &str = " <> callCode <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity nextReuse newMbLoop aritiesMap globalClassFields (Map.insert name String bound) (Set.insert cs.sNm alive) inEffectBlock body <> "\n}")
     Nothing ->
       if not (Set.member name bodyVars) || not (shouldUseStackStr currentMod aritiesMap reuseContext.strBorrowFns name body) then Nothing
       else map (\ssCode ->
@@ -284,7 +295,47 @@ tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZero
 tryEmitUnboxedLet
   :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Set.Set String -> String -> NeutralExpr -> NeutralExpr -> Maybe String
 tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bodyReuse name newBound newMbLoop aliveForVal deadCode val body =
-  let mbUnboxedVal = case detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFields bound val of
+  let isLeftTagOf targetVar cond = case stripCodegenWrappers cond of
+        NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified mbM (Ident cn))) a)) ->
+          localVarName a == Just targetVar
+            && (mbM == Just (ModuleName "Data.Either") || (isNothing mbM && currentMod == "Data_Either"))
+            && sanitizeIdent cn == "Left"
+        _ -> false
+      isLeftFailJoinArm targetVar arm = case stripCodegenWrappers arm of
+        NeutralExpr (CtorSaturated (Qualified mbM _) _ _ (Ident cn) _) ->
+          (mbM == Just (ModuleName "Data.Either") || (isNothing mbM && currentMod == "Data_Either"))
+            && sanitizeIdent cn == "Left"
+        _ -> localVarName arm == Just targetVar
+      isAltFailLeft = maybe false (\aj -> aj.failCtor == "Left" && aj.okCtor == "Right") reuseContext.altFailJoin
+      onlyTagOrRightUses targetVar = go
+        where
+        go e = case stripCodegenWrappers e of
+          NeutralExpr (PrimOp (Op1 (OpIsTag _) a)) | localVarName a == Just targetVar -> true
+          NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ _ (Ident cn) _ 0))
+            | localVarName base == Just targetVar
+            , (mbM == Just (ModuleName "Data.Either") || (isNothing mbM && currentMod == "Data_Either"))
+            , sanitizeIdent cn == "Right" -> true
+          NeutralExpr (Branch bs def) | isAltFailLeft ->
+            Array.all (\(Syn.Pair c a) ->
+              if isLeftTagOf targetVar c && isLeftFailJoinArm targetVar a then true
+              else go c && go a
+            ) (NonEmptyArray.toArray bs) && go def
+          NeutralExpr (Local mbId (Level lvl)) ->
+            let nm = case mbId of
+                  Just (Ident n) -> sanitizeIdent n
+                  Nothing -> "lvl_" <> show lvl
+            in nm /= targetVar
+          NeutralExpr (Let mbId (Level lvl) lVal lBody) ->
+            let nm = case mbId of
+                  Just (Ident n) -> sanitizeIdent n
+                  Nothing -> "lvl_" <> show lvl
+            in go lVal && (nm == targetVar || go lBody)
+          _ -> Array.all go (exprChildren e)
+      shrinkUnusedLeft uk = case uk of
+        UnboxedEither lTy rTy | unwrapType lTy /= Unit && onlyTagOrRightUses name body -> UnboxedEither Unit rTy
+        UnboxedEitherTuple lTy t0 t1 | unwrapType lTy /= Unit && onlyTagOrRightUses name body -> UnboxedEitherTuple Unit t0 t1
+        _ -> uk
+      mbUnboxedVal = map shrinkUnusedLeft $ case detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFields bound val of
         Just UnboxedStrArray -> if onlyBorrowingArrayReads currentMod name body then Just UnboxedStrArray else Nothing
         Just uk | varUsesTagOrField name body -> Just uk
         _ -> case stripCodegenWrappers val of
@@ -353,9 +404,57 @@ tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           UnboxedMaybe _, Just optCall ->
             Tuple false (emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal optCall)
           _, _ ->
-            Tuple false (Tuple "" (emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just uk }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val))
+            let mbCowCall = case uk, stripCodegenWrappers val of
+                  UnboxedTuple t0 t1, NeutralExpr (App cFn cArgs)
+                    | Just fnNm <- directCallName currentMod cFn
+                    , Just cs <- Map.lookup fnNm reuseContext.cowStrTupleFns
+                    , Just sArg <- Array.index (NonEmptyArray.toArray cArgs) cs.strParamIdx
+                    , (case stripCodegenWrappers sArg of
+                        NeutralExpr (Lit (LitString _)) -> true
+                        _ -> maybe false (\v -> Set.member v reuseContext.borrowedStrVars) (localVarName sArg)) ->
+                        let isTupleAcc slot e = case stripCodegenWrappers e of
+                              NeutralExpr (Accessor b (GetCtorField (Qualified mbM _) _ _ (Ident cn) _ fi))
+                                | localVarName b == Just name
+                                , (mbM == Just (ModuleName "Data.Tuple") || (isNothing mbM && currentMod == "Data_Tuple"))
+                                , sanitizeIdent cn == "Tuple" && fi == slot -> true
+                              _ -> false
+                            onlyCowUses e = case stripCodegenWrappers e of
+                              NeutralExpr (CtorSaturated (Qualified mbM _) _ (ProperName tyNm) (Ident cn) fs)
+                                | Just ar <- reuseContext.activeArena
+                                , (case mbM of
+                                    Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                                    Nothing -> currentMod) == currentMod
+                                , sanitizeIdent tyNm == ar.adt.rustEnumName ->
+                                    let sSet = fromMaybe Set.empty (Map.lookup (sanitizeIdent cn) ar.adt.strFieldMap)
+                                    in Array.all (\(Tuple fi (Tuple _ fv)) -> (Set.member fi sSet && isTupleAcc cs.strSlot fv) || onlyCowUses fv) (Array.mapWithIndex Tuple fs)
+                              NeutralExpr (PrimOp (Op2 (OpStringOrd _) a b)) ->
+                                (isTupleAcc cs.strSlot a || onlyCowUses a) && (isTupleAcc cs.strSlot b || onlyCowUses b)
+                              _ | isTupleAcc (1 - cs.strSlot) e -> true
+                              NeutralExpr (Local mbId (Level lvl)) ->
+                                let nm = case mbId of
+                                      Just (Ident n) -> sanitizeIdent n
+                                      Nothing -> "lvl_" <> show lvl
+                                in nm /= name
+                              NeutralExpr (Let mbId (Level lvl) lV lB) ->
+                                let nm = case mbId of
+                                      Just (Ident n) -> sanitizeIdent n
+                                      Nothing -> "lvl_" <> show lvl
+                                in onlyCowUses lV && (nm == name || onlyCowUses lB)
+                              _ -> Array.all onlyCowUses (exprChildren e)
+                        in if onlyCowUses body then
+                             let ty0 = if cs.strSlot == 0 then "std::borrow::Cow<'_, str>" else codegenTypeInArena reuseContext.activeArena valueEnums currentMod true t0
+                                 ty1 = if cs.strSlot == 1 then "std::borrow::Cow<'_, str>" else codegenTypeInArena reuseContext.activeArena valueEnums currentMod true t1
+                             in Just { tyStr: "(" <> ty0 <> ", " <> ty1 <> ")", code: emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just uk, targetCowStr = true }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val }
+                           else Nothing
+                  _, _ -> Nothing
+            in case mbCowCall of
+              Just cw -> Tuple false (Tuple ("__COW_TY:" <> cw.tyStr <> "\n") cw.code)
+              Nothing -> Tuple false (Tuple "" (emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just uk }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val))
         nextSmallMaybe = if isSmallMulMaybe then Set.insert name bodyReuse.smallMulMaybeIntVars else bodyReuse.smallMulMaybeIntVars
-    in "{\n    " <> optPre <> "let mut " <> name <> ": " <> unboxedRetRustTypeInArena reuseContext.activeArena valueEnums currentMod uk <> " = " <> optValCode <> ";\n" <>
+        Tuple declOptPre declTyStr = case String.stripPrefix (Pattern "__COW_TY:") optPre of
+          Just rest -> Tuple "" (String.trim rest)
+          Nothing -> Tuple optPre (unboxedRetRustTypeInArena reuseContext.activeArena valueEnums currentMod uk)
+    in "{\n    " <> declOptPre <> "let mut " <> name <> ": " <> declTyStr <> " = " <> optValCode <> ";\n" <>
        deadCode <> "    " <> emitExpr renames valueEnums currentMod allZeroArity (bodyReuse { unboxedVars = Map.insert name uk bodyReuse.unboxedVars, smallMulMaybeIntVars = nextSmallMaybe }) newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
   ) mbUnboxedVal
 
@@ -493,7 +592,7 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
       mbDirectRecLet = do
         guard (Set.member name bodyVars)
         let vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
-        rec <- closedRecordStruct renames reuseContext.knownRecordShapes vTy
+        rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes vTy
         guard (rec.structName /= "Record_a" && codegenExprTypeWithValueEnums valueEnums currentMod false vTy == "crate::UnknownType")
         guard (onlyBorrowedRefPropUses name body && allDirectRecPropsValid name rec.fieldSet body && not (hasLitRecordMentioning name body))
         let isRv = maybe false (\m -> isNothing m.deltaFields && m.structName == Just rec.structName) mbRecValCall
@@ -517,7 +616,7 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
             let rTy = case Map.lookup rInNm bound of
                   Just t | unwrapType t /= Any -> t
                   _ -> fromMaybe Any (Map.lookup rInNm reuseContext.knownValPayloadTys)
-            rec <- closedRecordStruct renames reuseContext.knownRecordShapes rTy
+            rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes rTy
             guard (rec.structName /= "Record_a" && codegenExprTypeWithValueEnums valueEnums currentMod false rTy == "crate::UnknownType")
             guard (onlyBorrowedRefPropUses rInNm rwBody && allDirectRecPropsValid rInNm rec.fieldSet rwBody)
             guard (not (hasLitRecordMentioning rInNm rwBody) && countDirectPropReads rInNm rwBody >= 2)
@@ -526,15 +625,28 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
         Just { rInNm, rec } ->
           let ptrVar = "__purust_dr_" <> rInNm
               slowVar = "__purust_dr_slow_" <> rInNm
-              refExpr = if Set.member rInNm reuseContext.borrowedRefValVars then rInNm else "&" <> rInNm
+              isBorrowed = Set.member rInNm reuseContext.borrowedRefValVars
+              refExpr = if isBorrowed then rInNm else "&" <> rInNm
               drReuse = deltaReuse0 { directRecPtrVars = Map.insert rInNm { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar, isMut: false, stSlot: Nothing } deltaReuse0.directRecPtrVars }
-              hoistPrefix =
-                "    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
-                "    let " <> ptrVar <> ": &" <> rec.structName <> " = match " <> refExpr <> " {\n" <>
-                "        purust_core::Value::" <> rec.structName <> "(ref __r) => &**__r,\n" <>
-                "        __other => { " <> slowVar <> " = std::option::Option::Some(__other.clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() }\n" <>
-                "    };\n"
-          in "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n" <> hoistPrefix <> "    " <> emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields deltaBound alive inEffectBlock rwBody <> "\n}"
+              bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields deltaBound alive inEffectBlock rwBody
+          in if not isBorrowed && not (Set.member rInNm alive) && exprSizeWithin 140 rwBody then
+               "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n" <>
+               "    match " <> rInNm <> " {\n" <>
+               "        purust_core::Value::" <> rec.structName <> "(__r) => {\n" <>
+               "            let " <> ptrVar <> ": &" <> rec.structName <> " = &*__r;\n" <>
+               "            " <> bodyCode <> "\n        }\n" <>
+               "        __other => {\n" <>
+               "            let " <> slowVar <> " = __other.__purust_materialize_" <> rec.structName <> "();\n" <>
+               "            let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n" <>
+               "            " <> bodyCode <> "\n        }\n    }\n}"
+             else
+               let hoistPrefix =
+                     "    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
+                     "    let " <> ptrVar <> ": &" <> rec.structName <> " = match " <> refExpr <> " {\n" <>
+                     "        purust_core::Value::" <> rec.structName <> "(ref __r) => &**__r,\n" <>
+                     "        __other => { " <> slowVar <> " = std::option::Option::Some(__other.clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() }\n" <>
+                     "    };\n"
+               in "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n" <> hoistPrefix <> "    " <> bodyCode <> "\n}"
         Nothing ->
           "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity deltaReuse0 newMbLoop aritiesMap globalClassFields deltaBound alive inEffectBlock rwBody <> "\n}"
     Nothing -> map (\{ rec, isRv } ->
@@ -550,17 +662,25 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
         in "{\n    let " <> valVar <> ": " <> rec.structName <> " = " <> valExpr <> ";\n    let " <> ptrVar <> ": &" <> rec.structName <> " = &" <> valVar <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
       else case mbRefStackVal of
         Just refVar ->
-          "{\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
-          "    let " <> ptrVar <> ": &" <> rec.structName <> " = match " <> refVar <> " {\n" <>
-          "        purust_core::Value::" <> rec.structName <> "(ref __r) => &**__r,\n" <>
-          "        __other => { " <> slowVar <> " = std::option::Option::Some((*__other).clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() }\n" <>
-          "    };\n    " <> emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
+          let bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
+          in if exprSizeWithin 65 body then
+               "match " <> refVar <> " {\n    purust_core::Value::" <> rec.structName <> "(ref __r) => {\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &**__r;\n        " <> bodyCode <> "\n    }\n    __other => {\n        let " <> slowVar <> " = (*__other).clone().__purust_materialize_" <> rec.structName <> "();\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n        " <> bodyCode <> "\n    }\n}"
+             else
+               "{\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
+               "    let " <> ptrVar <> ": &" <> rec.structName <> " = match " <> refVar <> " {\n" <>
+               "        purust_core::Value::" <> rec.structName <> "(ref __r) => &**__r,\n" <>
+               "        __other => { " <> slowVar <> " = std::option::Option::Some((*__other).clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() }\n" <>
+               "    };\n    " <> bodyCode <> "\n}"
         Nothing ->
           let valExpr = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val
-          in "{\n    let " <> valVar <> " = " <> valExpr <> ";\n" <>
-             "    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
-             "    let " <> ptrVar <> ": &" <> rec.structName <> " = match &" <> valVar <> " {\n" <>
-             "        purust_core::Value::" <> rec.structName <> "(ref __r) => &**__r,\n" <>
-             "        __other => { " <> slowVar <> " = std::option::Option::Some(__other.clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() }\n" <>
-             "    };\n    " <> emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
+              bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
+          in if exprSizeWithin 65 body then
+               "match " <> valExpr <> " {\n    purust_core::Value::" <> rec.structName <> "(__r) => {\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*__r;\n        " <> bodyCode <> "\n    }\n    __other => {\n        let " <> slowVar <> " = __other.__purust_materialize_" <> rec.structName <> "();\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n        " <> bodyCode <> "\n    }\n}"
+             else
+               "{\n    let " <> valVar <> " = " <> valExpr <> ";\n" <>
+               "    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
+               "    let " <> ptrVar <> ": &" <> rec.structName <> " = match &" <> valVar <> " {\n" <>
+               "        purust_core::Value::" <> rec.structName <> "(ref __r) => &**__r,\n" <>
+               "        __other => { " <> slowVar <> " = std::option::Option::Some(__other.clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() }\n" <>
+               "    };\n    " <> bodyCode <> "\n}"
     ) mbDirectRecLet

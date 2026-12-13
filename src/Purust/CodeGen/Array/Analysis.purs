@@ -7,6 +7,6 @@ module Purust.CodeGen.Array.Analysis
   ) where
 
 import Purust.CodeGen.Array.ViewLoopAnalysis (analyzeCyclicViewLoop, collectHoistableLoopArrays, indexReadArrays, intViewCandidate, wrapHoistedLoopArraySlices) as ViewLoopAnalysisReExport
-import Purust.CodeGen.Array.ExnEffectAnalysis (executesInEffectBlock, executesInEffectBlockWith, inlineEffectLet, inlineEffectLetWith, inlineSingleCurriedEffectLet, isEffectArrayIntrinsic, isGuaranteedEffectBody, maySetFastExn, maySetFastExnWith, mayThrowInTryWith) as ExnEffectAnalysisReExport
-import Purust.CodeGen.Array.STWorkerHelpers (hoistUntouchedPropsForBoxedPoke, inferEffectScalarLeafTyWith, matchActiveSTWorkerCall, wrapSTWorkerLockBlock) as STWorkerHelpersReExport
+import Purust.CodeGen.Array.ExnEffectAnalysis (executesInEffectBlock, executesInEffectBlockWith, inlineEffectLet, inlineEffectLetWith, inlineSingleCurriedEffectLet, isEffectArrayIntrinsic, isGuaranteedEffectBody, maySetFastExn, maySetFastExnWith, mayThrowInTryWith, pureExprMayThrowWith) as ExnEffectAnalysisReExport
+import Purust.CodeGen.Array.STWorkerHelpers (hoistUntouchedPropsForBoxedPoke, inferEffectScalarLeafTyWith, matchActiveSTWorkerCall, onlyBorrowedRefValUses, wrapSTWorkerLockBlock) as STWorkerHelpersReExport
 import Purust.CodeGen.Array.STWorkerAnalysis (analyzeSTWorkerGroup, computeModuleSTWorkers) as STWorkerAnalysisReExport

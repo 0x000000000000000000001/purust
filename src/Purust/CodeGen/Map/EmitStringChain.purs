@@ -30,7 +30,8 @@ import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LinearLoopMapKind(..)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (eqPureKeyExpr, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, eqPureKeyExpr, inferTypeExpr)
+import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, matchFusedOptCall)
 import Purust.CodeGen.Map.Analysis (extractMapAlterOpt, unrollLinearStringMapChain)
 
@@ -80,7 +81,7 @@ emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity re
               isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
               isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
               isBorrowedRc = Set.member bNm reuseContext.borrowedRcAdtVars
-              fExpr = if fieldRepr == "String" then "__f.as_str()"
+              fExpr = if fieldRepr == "String" then "&**__f"
                       else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                       else ""
           in if fExpr /= "" && (isRc || isBorrowed || isBorrowedRc) then
@@ -131,16 +132,19 @@ emitLinearStringMapChain emitExpr renames valueEnums currentMod allZeroArity reu
                           | not (Set.member targetVar (freeVariables br.justArm))
                           , not (Set.member targetVar (freeVariables br.nothingArm))
                           , Set.isEmpty (Set.intersection otherLmVars (Set.union (freeVariables br.justArm) (freeVariables br.nothingArm))) ->
-                              let jBound = Map.insert fVar Any bound
+                              let isIntMap = map _.kind (Map.lookup targetVar reuseContext.linearLoopMaps) == Just LinearStringIntMap
+                                  fTy = if isIntMap then Int else Any
+                                  alterFnNm = if isIntMap then "alter_str_copy" else "alter_str"
+                                  jBound = Map.insert fVar fTy bound
                                   armFvs = Set.union (Set.delete fVar (freeVariables br.justArm)) (freeVariables br.nothingArm)
                                   kRes = emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound (Set.union alive armFvs) (tag <> "_a") key
                                   jRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields jBound (Set.delete fVar (Set.union alive armFvs)) false br.justArm
-                                  jBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields jBound br.justArm) jRaw
+                                  jBox = boxUnbox renames valueEnums globalClassFields currentMod fTy (inferTypeExpr currentMod aritiesMap globalClassFields jBound br.justArm) jRaw
                                   nRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound (Set.union alive armFvs) false br.nothingArm
-                                  nBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound br.nothingArm) nRaw
+                                  nBox = boxUnbox renames valueEnums globalClassFields currentMod fTy (inferTypeExpr currentMod aritiesMap globalClassFields bound br.nothingArm) nRaw
                               in Just
                                 { prep: kRes.bind
-                                , apply: lmVar <> ".alter_str(" <> kRes.ref <> ", |__lsm_opt| match __lsm_opt { std::option::Option::Some(mut " <> fVar <> ") => std::option::Option::Some(" <> jBox <> "), std::option::Option::None => std::option::Option::Some(" <> nBox <> ") }); "
+                                , apply: lmVar <> "." <> alterFnNm <> "(" <> kRes.ref <> ", |__lsm_opt| match __lsm_opt { std::option::Option::Some(mut " <> fVar <> ") => std::option::Option::Some(" <> jBox <> "), std::option::Option::None => std::option::Option::Some(" <> nBox <> ") }); "
                                 }
                         _ -> Nothing
                 _ -> Nothing
@@ -149,15 +153,28 @@ emitLinearStringMapChain emitExpr renames valueEnums currentMod allZeroArity reu
         Just r -> r
         Nothing ->
           let kRes = emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound (Set.union alive (freeVariables val)) (tag <> "_0") key
-              vRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables key)) false val
-              vBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound val) vRaw
-          in { prep: kRes.bind <> "let __lsm_v_" <> tag <> "_0: crate::UnknownType = " <> vBox <> "; "
-             , apply: lmVar <> ".insert_str(" <> kRes.ref <> ", __lsm_v_" <> tag <> "_0); "
-             }
+              isIntMap = map _.kind (Map.lookup targetVar reuseContext.linearLoopMaps) == Just LinearStringIntMap
+          in case Map.lookup targetVar reuseContext.linearMapScalarRec of
+            Just sRec ->
+              let vRec = emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedRet = Just (UnboxedClosedRecord sRec.structName) }) Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables key)) false val
+              in { prep: kRes.bind <> "let __lsm_v_" <> tag <> "_0: " <> sRec.structName <> " = " <> vRec <> "; "
+                 , apply: lmVar <> ".insert_str(" <> kRes.ref <> ", __lsm_v_" <> tag <> "_0); "
+                 }
+            Nothing ->
+              let vRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables key)) false val
+                  vTarget = if isIntMap then Int else Any
+                  vRustTy = if isIntMap then "i64" else "crate::UnknownType"
+                  vBox = boxUnbox renames valueEnums globalClassFields currentMod vTarget (inferTypeExpr currentMod aritiesMap globalClassFields bound val) vRaw
+              in { prep: kRes.bind <> "let __lsm_v_" <> tag <> "_0: " <> vRustTy <> " = " <> vBox <> "; "
+                 , apply: lmVar <> ".insert_str(" <> kRes.ref <> ", __lsm_v_" <> tag <> "_0); "
+                 }
     Just { ops: [ LsmAlter key alterFn ] } ->
       case extractMapAlterOpt alterFn of
         Just optInfo ->
-          let someBound = Map.insert optInfo.fieldVar Any bound
+          let isIntMap = map _.kind (Map.lookup targetVar reuseContext.linearLoopMaps) == Just LinearStringIntMap
+              fTy = if isIntMap then Int else Any
+              alterFnNm = if isIntMap then "alter_str_copy" else "alter_str"
+              someBound = Map.insert optInfo.fieldVar fTy bound
               armFvs = Set.union (fromMaybe Set.empty (map (Set.delete optInfo.fieldVar <<< freeVariables) optInfo.someArm)) (fromMaybe Set.empty (map freeVariables optInfo.noneArm))
               kRes = emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound (Set.union alive armFvs) (tag <> "_al") key
               emitArm armB mbE = case mbE of
@@ -165,9 +182,9 @@ emitLinearStringMapChain emitExpr renames valueEnums currentMod allZeroArity reu
                 Just e ->
                   let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields armB (Set.delete optInfo.fieldVar (Set.union alive armFvs)) false e
                       ty = inferTypeExpr currentMod aritiesMap globalClassFields armB e
-                  in "std::option::Option::Some(" <> boxUnbox renames valueEnums globalClassFields currentMod Any ty raw <> ")"
+                  in "std::option::Option::Some(" <> boxUnbox renames valueEnums globalClassFields currentMod fTy ty raw <> ")"
           in { prep: kRes.bind
-             , apply: lmVar <> ".alter_str(" <> kRes.ref <> ", |__lsm_opt| match __lsm_opt { std::option::Option::Some(mut " <> optInfo.fieldVar <> ") => " <> emitArm someBound optInfo.someArm <> ", std::option::Option::None => " <> emitArm bound optInfo.noneArm <> " }); "
+             , apply: lmVar <> "." <> alterFnNm <> "(" <> kRes.ref <> ", |__lsm_opt| match __lsm_opt { std::option::Option::Some(mut " <> optInfo.fieldVar <> ") => " <> emitArm someBound optInfo.someArm <> ", std::option::Option::None => " <> emitArm bound optInfo.noneArm <> " }); "
              }
         Nothing -> { prep: "", apply: "" }
     Just { ops: [ LsmInsertWith combine key val ] } ->
@@ -197,11 +214,21 @@ emitLinearStringMapChain emitExpr renames valueEnums currentMod allZeroArity reu
             in case op of
               LsmInsert key val ->
                 let kRes = emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound opAlive t key
-                    vRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound opAlive false val
-                    vBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound val) vRaw
-                in { prep: kRes.bind <> "let __lsm_v_" <> t <> ": crate::UnknownType = " <> vBox <> "; "
-                   , apply: lmVar <> ".insert_str(" <> kRes.ref <> ", __lsm_v_" <> t <> "); "
-                   }
+                    isIntMap = map _.kind (Map.lookup targetVar reuseContext.linearLoopMaps) == Just LinearStringIntMap
+                in case Map.lookup targetVar reuseContext.linearMapScalarRec of
+                  Just sRec ->
+                    let vRec = emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedRet = Just (UnboxedClosedRecord sRec.structName) }) Nothing aritiesMap globalClassFields bound opAlive false val
+                    in { prep: kRes.bind <> "let __lsm_v_" <> t <> ": " <> sRec.structName <> " = " <> vRec <> "; "
+                       , apply: lmVar <> ".insert_str(" <> kRes.ref <> ", __lsm_v_" <> t <> "); "
+                       }
+                  Nothing ->
+                    let vRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound opAlive false val
+                        vTarget = if isIntMap then Int else Any
+                        vRustTy = if isIntMap then "i64" else "crate::UnknownType"
+                        vBox = boxUnbox renames valueEnums globalClassFields currentMod vTarget (inferTypeExpr currentMod aritiesMap globalClassFields bound val) vRaw
+                    in { prep: kRes.bind <> "let __lsm_v_" <> t <> ": " <> vRustTy <> " = " <> vBox <> "; "
+                       , apply: lmVar <> ".insert_str(" <> kRes.ref <> ", __lsm_v_" <> t <> "); "
+                       }
               LsmDelete key ->
                 let kRes = emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound opAlive t key
                 in { prep: kRes.bind
@@ -261,7 +288,13 @@ tryEmitFusedLetLeaf emitExpr renames valueEnums currentMod allZeroArity reuseCon
               Just pl
                 | lm.kind == LinearStringMap && lr.keyKind == Just OrdString ->
                     let kRes = emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields curBound vAlive lName lr.key
-                    in Just (emitBranchLet kRes.bind (lm.varName <> ".get(" <> kRes.ref <> ").cloned()") fVar Any pl)
+                        getE = case Map.lookup mNm reuseContext.linearMapScalarRec of
+                          Just sRec -> lm.varName <> ".get(" <> kRes.ref <> ").map(|__r| purust_core::" <> sRec.structName <> "::into_value(*__r))"
+                          Nothing -> lm.varName <> ".get(" <> kRes.ref <> ").cloned()"
+                    in Just (emitBranchLet kRes.bind getE fVar Any pl)
+                | lm.kind == LinearStringIntMap && lr.keyKind == Just OrdString ->
+                    let kRes = emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields curBound vAlive lName lr.key
+                    in Just (emitBranchLet kRes.bind (lm.varName <> ".get(" <> kRes.ref <> ").copied()") fVar Int pl)
                 | lm.kind == LinearIntMap && lr.keyKind == Just OrdInt ->
                     let kRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound vAlive false lr.key
                         kCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields curBound lr.key) kRaw
@@ -418,29 +451,51 @@ emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZero
                                      else case nAct of
                                        Left (Just nE) ->
                                          let nt = inferTypeExpr currentMod aritiesMap globalClassFields curBound nE
-                                         in if isJust (closedRecordStruct renames reuseContext.knownRecordShapes nt) then nt else Any
+                                         in if isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes nt) then nt else Any
                                        _ -> case jAct of
                                          Left (Just jE) ->
                                            let jt = inferTypeExpr currentMod aritiesMap globalClassFields curBound jE
-                                           in if isJust (closedRecordStruct renames reuseContext.knownRecordShapes jt) then jt else Any
+                                           in if isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes jt) then jt else Any
                                          _ -> Any
                             in t3
                           jBound = Map.insert fVar jValTy curBound
-                          jCode = case jAct of
-                            Right _ -> "std::option::Option::Some(" <> fVar <> ")"
-                            Left Nothing -> "std::option::Option::None"
-                            Left (Just vE) ->
-                              let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields jBound (Set.delete fVar (Set.union curAlive armFvs)) false vE
-                                  box = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields jBound vE) raw
-                              in "std::option::Option::Some(" <> box <> ")"
-                          nCode = case nAct of
-                            Right _ -> "std::option::Option::None"
-                            Left Nothing -> "std::option::Option::None"
-                            Left (Just vE) ->
-                              let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound (Set.union curAlive armFvs) false vE
-                                  box = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound vE) raw
-                              in "std::option::Option::Some(" <> box <> ")"
-                      pure ("{ " <> kRes.bind <> lmVar <> ".alter_str(" <> kRes.ref <> ", |__lsm_opt| match __lsm_opt { std::option::Option::Some(mut " <> fVar <> ") => " <> jCode <> ", std::option::Option::None => " <> nCode <> " }); }")
+                      case Map.lookup targetVar reuseContext.linearMapScalarRec of
+                        Just sRec ->
+                          let unboxCtx = reuseContext { targetUnboxedRet = Just (UnboxedClosedRecord sRec.structName) }
+                              jCode = case jAct of
+                                Right _ -> "std::option::Option::Some(" <> fVar <> ")"
+                                Left Nothing -> "std::option::Option::None"
+                                Left (Just vE) ->
+                                  let canDirect = onlyBorrowedRefPropUses fVar vE && allDirectRecPropsValid fVar sRec.fieldSet vE
+                                      jReuse = if canDirect then unboxCtx { directRecPtrVars = Map.insert fVar { structName: sRec.structName, fieldSet: sRec.fieldSet, ptrVar: "__lsm_rv", isMut: false, stSlot: Nothing } unboxCtx.directRecPtrVars } else unboxCtx
+                                      jRecCode = emitExpr renames valueEnums currentMod allZeroArity jReuse Nothing aritiesMap globalClassFields jBound (Set.delete fVar (Set.union curAlive armFvs)) false vE
+                                  in if canDirect then
+                                       "std::option::Option::Some({ let __lsm_rv = &" <> fVar <> "; " <> jRecCode <> " })"
+                                     else
+                                       "std::option::Option::Some({ let mut " <> fVar <> " = purust_core::" <> sRec.structName <> "::into_value(" <> fVar <> "); " <> jRecCode <> " })"
+                              nCode = case nAct of
+                                Right _ -> "std::option::Option::None"
+                                Left Nothing -> "std::option::Option::None"
+                                Left (Just vE) ->
+                                  let nRecCode = emitExpr renames valueEnums currentMod allZeroArity unboxCtx Nothing aritiesMap globalClassFields curBound (Set.union curAlive armFvs) false vE
+                                  in "std::option::Option::Some(" <> nRecCode <> ")"
+                          in pure ("{ " <> kRes.bind <> lmVar <> ".alter_str_copy(" <> kRes.ref <> ", |__lsm_opt| match __lsm_opt { std::option::Option::Some(mut " <> fVar <> ") => " <> jCode <> ", std::option::Option::None => " <> nCode <> " }); }")
+                        Nothing ->
+                          let jCode = case jAct of
+                                Right _ -> "std::option::Option::Some(" <> fVar <> ")"
+                                Left Nothing -> "std::option::Option::None"
+                                Left (Just vE) ->
+                                  let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields jBound (Set.delete fVar (Set.union curAlive armFvs)) false vE
+                                      box = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields jBound vE) raw
+                                  in "std::option::Option::Some(" <> box <> ")"
+                              nCode = case nAct of
+                                Right _ -> "std::option::Option::None"
+                                Left Nothing -> "std::option::Option::None"
+                                Left (Just vE) ->
+                                  let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound (Set.union curAlive armFvs) false vE
+                                      box = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound vE) raw
+                                  in "std::option::Option::Some(" <> box <> ")"
+                          in pure ("{ " <> kRes.bind <> lmVar <> ".alter_str(" <> kRes.ref <> ", |__lsm_opt| match __lsm_opt { std::option::Option::Some(mut " <> fVar <> ") => " <> jCode <> ", std::option::Option::None => " <> nCode <> " }); }")
                     Nothing -> Nothing
             _ -> Nothing
       in case fusedAlter of

@@ -33,6 +33,7 @@ import Purust.CodeGen.Map.Analysis (inlineRecHelperCall, isLinearStringMapRecFie
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Map.Emit (emitLinearStringMapChain, tryEmitFusedLetLeaf)
 import Purust.CodeGen.Map.ScalarRecLeaf (tryEmitScalarRecMapLeaf)
+import Purust.CodeGen.Array.EmitFoldMapBatch (tryEmitLinearStrMapFoldBuild)
 import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
 
 -- | General unboxing of a closed record accumulator in `FoldArray`:
@@ -231,70 +232,84 @@ tryEmitFoldScalarRecAcc fc =
                        updateCode = emitLeafUpdate scalarStepReuse scalarLoopBound scalarLoopAlive rwBody
                        finalRecExpr = NeutralExpr (Typed accTy (NeutralExpr (Lit (LitRecord (map (\f -> Prop f.key (NeutralExpr (Typed f.ty (NeutralExpr (Local (Just (Ident f.varName)) f.lvl))))) fieldEntries)))))
                        finalRecCode = boxToWithAlive accTy scalarBound0 alive finalRecExpr
+                       stateVars = map (\f -> case Map.lookup f.varName strMapFields of
+                         Just lm -> lm.varName
+                         Nothing -> f.varName
+                       ) fieldEntries
+                       statePat = "(" <> String.joinWith ", " (map (\v -> "mut " <> v) stateVars) <> ",)"
+                       stateTuple = "(" <> String.joinWith ", " stateVars <> ",)"
                        loopBodyCode =
                          if unwrapType elTy == Int then
-                           "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                           "    let " <> statePat <> " = match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
                            "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <>
                            "            for &__fl_el32 in __fl_ints.iter() {\n                let __fl_el: i64 = __fl_el32 as i64;\n" <>
                            intBindEl <>
-                           "                " <> updateCode <> "\n            }\n        }\n" <>
+                           "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }\n" <>
                            "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <>
                            "            for &__fl_el in __fl_ints.iter() {\n" <>
                            intBindEl <>
-                           "                " <> updateCode <> "\n            }\n        }\n" <>
-                           "        _ => {\n" <>
+                           "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }\n" <>
+                           "        _ => purust_core::cold_call(|| {\n" <>
                            "            for __fl_el in __fl_arr.array_iter() {\n" <>
                            boxedBindEl <>
-                           "                " <> updateCode <> "\n            }\n        }\n    }\n"
+                           "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }),\n    };\n"
                          else if unwrapType elTy == Number then
-                           "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                           "    let " <> statePat <> " = match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
                            "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <>
                            "            for &__fl_el in __fl_nums.iter() {\n" <>
                            numBindEl <>
-                           "                " <> updateCode <> "\n            }\n        }\n" <>
-                           "        _ => {\n" <>
+                           "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }\n" <>
+                           "        _ => purust_core::cold_call(|| {\n" <>
                            "            for __fl_el in __fl_arr.array_iter() {\n" <>
                            boxedBindEl <>
-                           "                " <> updateCode <> "\n            }\n        }\n    }\n"
+                           "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }),\n    };\n"
                          else case borrowAdtTy of
                            Just adtTyStr ->
-                             "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                             "    let " <> statePat <> " = if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
                              "        for __fl_el in __fl_slice.iter() {\n" <>
                              "            let " <> elParam <> ": &" <> adtTyStr <> " = (__fl_el).unwrap_class::<" <> adtTyStr <> ">();\n" <>
-                             "            " <> updateCode <> "\n        }\n" <>
+                             "            " <> updateCode <> "\n        }\n        " <> stateTuple <> "\n" <>
                              "    } else {\n" <>
-                             "        for __fl_el in __fl_arr.array_iter() {\n" <>
-                             "            let __fl_adt_owned = (__fl_el).unwrap_class_shared::<" <> adtTyStr <> ">();\n" <>
-                             "            let " <> elParam <> ": &" <> adtTyStr <> " = __fl_adt_owned.as_ref();\n" <>
-                             "            " <> updateCode <> "\n        }\n    }\n"
+                             "        purust_core::cold_call(|| {\n" <>
+                             "            for __fl_el in __fl_arr.array_iter() {\n" <>
+                             "                let __fl_adt_owned = (__fl_el).unwrap_class_shared::<" <> adtTyStr <> ">();\n" <>
+                             "                let " <> elParam <> ": &" <> adtTyStr <> " = __fl_adt_owned.as_ref();\n" <>
+                             "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n" <>
+                             "        })\n    };\n"
                            Nothing -> case borrowScalarSliceMethod of
                              Just unwrapM ->
-                               "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                               "    let " <> statePat <> " = if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
                                "        for __fl_el in __fl_slice.iter() {\n" <>
                                "            let mut " <> elParam <> " = (__fl_el)." <> unwrapM <> "();\n" <>
-                               "            " <> updateCode <> "\n        }\n" <>
+                               "            " <> updateCode <> "\n        }\n        " <> stateTuple <> "\n" <>
                                "    } else {\n" <>
-                               "        for __fl_el in __fl_arr.array_iter() {\n" <>
+                               "        purust_core::cold_call(|| {\n" <>
+                               "            for __fl_el in __fl_arr.array_iter() {\n" <>
                                boxedBindEl <>
-                               "            " <> updateCode <> "\n        }\n    }\n"
+                               "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n" <>
+                               "        })\n    };\n"
                              Nothing -> if borrowStrEl then
-                               "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                               "    let " <> statePat <> " = if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
                                "        for __fl_el in __fl_slice.iter() {\n" <>
                                strSliceBindEl <>
-                               "            " <> updateCode <> "\n        }\n" <>
+                               "            " <> updateCode <> "\n        }\n        " <> stateTuple <> "\n" <>
                                "    } else {\n" <>
-                               "        for __fl_el in __fl_arr.array_iter() {\n" <>
+                               "        purust_core::cold_call(|| {\n" <>
+                               "            for __fl_el in __fl_arr.array_iter() {\n" <>
                                strOwnedBindEl <>
-                               "            " <> updateCode <> "\n        }\n    }\n"
+                               "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n" <>
+                               "        })\n    };\n"
                              else if borrowRecordEl then
-                               "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                               "    let " <> statePat <> " = if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
                                "        for __fl_el in __fl_slice.iter() {\n" <>
                                sliceBindEl <>
-                               "            " <> updateCode <> "\n        }\n" <>
+                               "            " <> updateCode <> "\n        }\n        " <> stateTuple <> "\n" <>
                                "    } else {\n" <>
-                               "        for __fl_el in __fl_arr.array_iter() {\n" <>
+                               "        purust_core::cold_call(|| {\n" <>
+                               "            for __fl_el in __fl_arr.array_iter() {\n" <>
                                boxedBindEl <>
-                               "            " <> updateCode <> "\n        }\n    }\n"
+                               "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n" <>
+                               "        })\n    };\n"
                              else
                                "    for __fl_el in __fl_arr.array_iter() {\n" <>
                                boxedBindEl <>
@@ -362,32 +377,47 @@ tryEmitFoldStrStream fc =
                 bindAcc <> bindAscii <>
                 "            __fl_acc = " <> (mkStepBody unit) <> ";\n" <>
                 "        }\n"
-              asciiLoop =
-                if Set.isEmpty i32CpVars then asciiLoop64
+              uniLoop64 =
+                "        let __cp_bytes = __cp_s.as_bytes();\n" <>
+                "        let mut __cp_pos = 0usize;\n" <>
+                "        while let std::option::Option::Some(__cp_v) = purust_core::purust_decode_code_point_bytes(__cp_bytes, &mut __cp_pos) {\n" <>
+                bindAcc <> bindUni <>
+                "            __fl_acc = " <> (mkStepBody unit) <> ";\n" <>
+                "        }\n"
+              Tuple asciiLoop uniLoop =
+                if Set.isEmpty i32CpVars then Tuple asciiLoop64 uniLoop64
                 else
                   let i32LoopCtx = Just { name: "", params: [], view: Nothing, tco: false, impl: Nothing, captures: [], int32Vars: i32CpVars }
                       stepBodyI32 = emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity stepReuseContext i32LoopCtx aritiesMap globalClassFields loopBound loopAlive body
                       bindAccI32 = "            let mut " <> accParam <> ": i32 = __fl_acc_i32;\n"
-                  in "        if ((__fl_acc as i32) as i64) == __fl_acc {\n" <>
-                     "            let mut __fl_acc_i32: i32 = __fl_acc as i32;\n" <>
-                     "            for &__cp_b in __cp_s.as_bytes() {\n" <>
-                     bindAccI32 <> bindAscii <>
-                     "                __fl_acc_i32 = " <> stepBodyI32 <> ";\n" <>
-                     "            }\n" <>
-                     "            __fl_acc = __fl_acc_i32 as i64;\n" <>
-                     "        } else {\n" <> asciiLoop64 <> "        }\n"
+                      aLoop =
+                        "        if ((__fl_acc as i32) as i64) == __fl_acc {\n" <>
+                        "            let mut __fl_acc_i32: i32 = __fl_acc as i32;\n" <>
+                        "            for &__cp_b in __cp_s.as_bytes() {\n" <>
+                        bindAccI32 <> bindAscii <>
+                        "                __fl_acc_i32 = " <> stepBodyI32 <> ";\n" <>
+                        "            }\n" <>
+                        "            __fl_acc = __fl_acc_i32 as i64;\n" <>
+                        "        } else {\n" <> asciiLoop64 <> "        }\n"
+                      uLoop =
+                        "        if ((__fl_acc as i32) as i64) == __fl_acc {\n" <>
+                        "            let mut __fl_acc_i32: i32 = __fl_acc as i32;\n" <>
+                        "            let __cp_bytes = __cp_s.as_bytes();\n" <>
+                        "            let mut __cp_pos = 0usize;\n" <>
+                        "            while let std::option::Option::Some(__cp_v) = purust_core::purust_decode_code_point_bytes(__cp_bytes, &mut __cp_pos) {\n" <>
+                        bindAccI32 <> bindUni <>
+                        "                __fl_acc_i32 = " <> stepBodyI32 <> ";\n" <>
+                        "            }\n" <>
+                        "            __fl_acc = __fl_acc_i32 as i64;\n" <>
+                        "        } else {\n" <> uniLoop64 <> "        }\n"
+                  in Tuple aLoop uLoop
           in Just
             ( "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <>
               sBind <> "    let __cp_s: &str = " <> sRef <> ";\n" <>
               "    if " <> asciiCond <> " {\n" <>
               asciiLoop <>
               "    } else {\n" <>
-              "        let __cp_bytes = __cp_s.as_bytes();\n" <>
-              "        let mut __cp_pos = 0usize;\n" <>
-              "        while let std::option::Option::Some(__cp_v) = purust_core::purust_decode_code_point_bytes(__cp_bytes, &mut __cp_pos) {\n" <>
-              bindAcc <> bindUni <>
-              "            __fl_acc = " <> (mkStepBody unit) <> ";\n" <>
-              "        }\n" <>
+              uniLoop <>
               "    }\n    __fl_acc\n}"
             )
         _ -> case chArg of
@@ -495,7 +525,7 @@ tryEmitFoldMapToArray fc =
                   | Just bNm <- localVarName recBase
                   , Just bTy <- Map.lookup bNm bound
                   , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
-                  , Just rec <- closedRecordStruct renames reuseContext.knownRecordShapes bTy
+                  , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
                   , Set.member k rec.fieldSet ->
                       let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
                       in Tuple ("    let __mta_m_cow: std::borrow::Cow<'_, crate::UnknownType> = match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" <> fieldBase renames k <> "()) };\n") ("__mta_m_cow.unwrap_class::<" <> mapPrefix' <> "Map>()")
@@ -535,4 +565,20 @@ tryEmitFoldMapToArray fc =
                   mapPrefix <> "__purust_map_fold_entries_str(" <> mRef <> ", __mta_init, |" <> accPat <> ": " <> accTyStr <> ", __mta_k: &str, __mta_v: &crate::UnknownType| -> " <> accTyStr <> " { " <> mtaStepCode <> " })"
                 else
                   mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mta_init, |" <> accPat <> ": " <> accTyStr <> ", __mta_k: &crate::UnknownType, __mta_v: &crate::UnknownType| -> " <> accTyStr <> " { " <> elBind <> mtaStepCode <> " })"
-          in Just ("{\n    let __mta_init: " <> accTyStr <> " = " <> initCode <> ";\n" <> mBind <> "    " <> mtaFoldCall <> "\n}")
+              fusedLsmFold =
+                if elParam == "_" || (useVirtualTuple && not (String.contains (Pattern "__mta_k") mtaStepCode)) then
+                  map (\b ->
+                    let fusedStepCode = case b.mbScalarRec of
+                          Just sr ->
+                            let drReuse = mtaReuse { directRecPtrVars = Map.insert "__mta_v" { structName: sr.structName, fieldSet: sr.fieldSet, ptrVar: "__mta_v", isMut: false, stSlot: Nothing } mtaReuse.directRecPtrVars }
+                                raw = emitExpr renames valueEnums currentMod allZeroArity drReuse Nothing aritiesMap globalClassFields loopBound loopAlive false body
+                                ty = inferTypeExpr currentMod aritiesMap globalClassFields loopBound body
+                            in boxUnbox renames valueEnums globalClassFields currentMod accTy ty raw
+                          Nothing -> mtaStepCode
+                        valRefTy = case b.mbScalarRec of
+                          Just sr -> "&" <> sr.structName
+                          Nothing -> "&crate::UnknownType"
+                    in "{\n    let __mta_init: " <> accTyStr <> " = " <> initCode <> ";\n" <> b.initCode <> b.loopCode <> "    " <> b.lsmVar <> ".fold_values_sorted(__mta_init, |" <> accPat <> ": " <> accTyStr <> ", __mta_v: " <> valRefTy <> "| -> " <> accTyStr <> " { " <> fusedStepCode <> " })\n}"
+                  ) (tryEmitLinearStrMapFoldBuild emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound srcAlive mpExpr)
+                else Nothing
+          in Just (fromMaybe ("{\n    let __mta_init: " <> accTyStr <> " = " <> initCode <> ";\n" <> mBind <> "    " <> mtaFoldCall <> "\n}") fusedLsmFold)

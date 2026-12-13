@@ -68,7 +68,9 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Opt.BalancedLoop.Emit`<br>`src/Purust/Opt/BalancedLoop/Emit.purs` | Rewrite | Emits 512-node uninit slab structs, affinity 3-cell rotations, iterative builders, and slab consumers. |
 | `Purust.Opt.CatamorphismFusion`<br>`src/Purust/Opt/CatamorphismFusion.purs` | Rewrite | General catamorphism-producer deforestation (hylomorphism fusion) replacing intermediate recursive ADTs with the consumer algebra. |
 | `Purust.Opt.CatamorphismFusion.Analysis`<br>`src/Purust/Opt/CatamorphismFusion/Analysis.purs` | Rewrite | Consumer algebra recognition, carrier type analysis, and parameter-stripping eligibility for catamorphism fusion. |
-| `Purust.Opt.CatamorphismFusion.Producer`<br>`src/Purust/Opt/CatamorphismFusion/Producer.purs` | Rewrite | Fixed-point producer family verification and algebra-substituting expression rewriter for catamorphism fusion. |
+| `Purust.Opt.CatamorphismFusion.Producer`<br>`src/Purust/Opt/CatamorphismFusion/Producer.purs` | Rewrite | Fixed-point producer and transformer family verification and fusion-plan construction for catamorphism fusion. |
+| `Purust.Opt.CatamorphismFusion.Rewrite`<br>`src/Purust/Opt/CatamorphismFusion/Rewrite.purs` | Rewrite | Algebra-substituting producer and tree-transformer expression rewriter for catamorphism fusion. |
+| `Purust.Opt.CatamorphismFusion.RewriteEnv`<br>`src/Purust/Opt/CatamorphismFusion/RewriteEnv.purs` | Rewrite | Mode/type inference, array traversal matchers, and branch-refinement helpers for catamorphism fusion rewriting. |
 | `Purust.Opt.CatamorphismFusion.Sites`<br>`src/Purust/Opt/CatamorphismFusion/Sites.purs` | Rewrite | Call-site consumer body tracking and fusion rewriter for direct and wrapper-destructured catamorphism consumers. |
 | `Purust.Analysis.ChildBranchPrinter`<br>`src/Purust/Analysis/ChildBranchPrinter.purs` | Emit | Emits Rust predicate helpers for post-call child-slot reuse guards. |
 | `Purust.Opt.ClosureDefunc`<br>`src/Purust/Opt/ClosureDefunc.purs` | Rewrite | General Reynolds closure defunctionalization for closed module-private ADTs carrying unary function fields. |
@@ -101,6 +103,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Analysis.ReuseFields`<br>`src/Purust/Analysis/ReuseFields.purs` | Rewrite | Detects in-place scalar field updates on reused ADT cells. |
 | `Purust.Analysis.ShareNullaries`<br>`src/Purust/Analysis/ShareNullaries.purs` | Rewrite | Shares and reuses nullary ADT constructor allocations within a binding. |
 | `Purust.Opt.STArrayOpt`<br>`src/Purust/Opt/STArrayOpt.purs` | Rewrite | General `STArray` optimization analysis (borrowed read-only `peek`, `peek`/`poke` swap fusion, unboxed `Maybe` effect returns). |
+| `Purust.Opt.ScopedEnvMap`<br>`src/Purust/Opt/ScopedEnvMap.purs` | Rewrite | Detects self-recursive functions with non-escaping lexically scoped `Map String v` environments eligible for stack-trailed lowering. |
 | `Purust.Opt.StateIdentityOps`<br>`src/Purust/Opt/StateIdentityOps.purs` | Emit | Specializes `Control.Monad.State.Trans` dictionaries instantiated on `Data.Identity` to avoid nested `Identity`/`ap` closures. |
 | `Purust.Opt.StringInto`<br>`src/Purust/Opt/StringInto.purs` | Emit | Destination-passing string companions (`__into(&mut String)`) for zero-intermediate-allocation builders and right-append loops. |
 | `Purust.Opt.TailStepOpt`<br>`src/Purust/Opt/TailStepOpt.purs` | Rewrite | Bounded case-of-known-constructor tail-step reduction and unboxed scalar-constructor fast-entry specialization for tail-recursive interpreter loops. |
@@ -285,6 +288,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.MapIntrinsics.FlatMaps`<br>`src/Purust/MapIntrinsics/FlatMaps.purs` | Emit | Emits flat `HashMap` / `HashSet` helpers for read-only integer and string maps. |
 | `Purust.MapIntrinsics.LinearMaps`<br>`src/Purust/MapIntrinsics/LinearMaps.purs` | Emit | Emits small linear-scan and borrowed-key helpers for compact integer maps and sets. |
 | `Purust.MapIntrinsics.LinearStringMaps`<br>`src/Purust/MapIntrinsics/LinearStringMaps.purs` | Emit | Emits open-addressed inline-key linear and read-only string map/set helpers for loop lowering. |
+| `Purust.MapIntrinsics.ScopedMaps`<br>`src/Purust/MapIntrinsics/ScopedMaps.purs` | Emit | Emits stack-trailed scoped string-keyed map environment runtime types (`__PurustScopedStrIntEnv`, `__PurustScopedStrEnv`). |
 | `Purust.ModuleValues`<br>`src/Purust/ModuleValues.purs` | Runtime | Identifies eligible zero-arity module values and emits thread-local memoization cells. |
 | `Purust.NativeArrays`<br>`src/Purust/NativeArrays.purs` | Runtime | Embedded Rust runtime helpers for native `Array` operations. |
 | `Purust.RecordFields`<br>`src/Purust/RecordFields.purs` | Runtime | Embedded `RecordFields` and `SharedRecord` runtime backing dynamic records and `Foreign.Object`. |

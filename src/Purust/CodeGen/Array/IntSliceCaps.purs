@@ -3,6 +3,7 @@
 module Purust.CodeGen.Array.IntSliceCaps
   ( onlyUsedAsIntArraySlice
   , collectTopLevelIntSliceParams
+  , collectTopLevelBoxedSliceParams
   , allGroupEffCallsDirect
   , analyzeDirectGroupUnboxedRecRet
   ) where
@@ -20,6 +21,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.CodeGen.Ir.Analysis (matchFusedOptCall)
 import Purust.CodeGen.TypeRepr (localIdentOf, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, inlineJoinThunk, isUnboxedRecordScalarTy, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (FusedOptCall(..), UnboxedRetKind(..))
@@ -114,6 +116,34 @@ collectTopLevelIntSliceParams valueEnums currentMod paramPairs body =
        else Nothing
   ) paramPairs
 
+-- | For a non-recursive top-level function whose body contains a `LetRec`,
+-- | collect up to 1 boxed `Array T` parameter (`T /= Int, Number, String`) that
+-- | is strictly indexed/measured as a read-only slice, so a single entry
+-- | dispatch feeds `&[Value]` directly into all nested `LetRecGroup` workers.
+collectTopLevelBoxedSliceParams
+  :: ValueEnums
+  -> String
+  -> Array (Tuple String ExprType)
+  -> NeutralExpr
+  -> Array { varName :: String, sliceVar :: String }
+collectTopLevelBoxedSliceParams valueEnums currentMod paramPairs body =
+  if not (hasAnyLetRec body) then []
+  else Array.take 1 $ Array.mapMaybe (\(Tuple pRaw pTy) ->
+    let pSan = sanitizeIdent pRaw
+        isBoxedArr = case unwrapType pTy of
+          Array elTy ->
+            let et = unwrapType elTy
+            in et /= Int && et /= Number && et /= String
+          _ -> false
+    in if pSan /= "_"
+          && isBoxedArr
+          && codegenExprTypeWithValueEnums valueEnums currentMod false pTy == "crate::UnknownType"
+          && Set.member pSan (freeVariables body)
+          && onlyUsedAsIntArraySlice currentMod pSan body
+       then Just { varName: pSan, sliceVar: "__purust_bsl_" <> pSan }
+       else Nothing
+  ) paramPairs
+
 -- | Verify every call to an effectful function in `effNames` occurs directly
 -- | in an effectful position (never wrapped into a `'static` deferred thunk).
 allGroupEffCallsDirect :: String -> Set String -> Boolean -> NeutralExpr -> Boolean
@@ -192,15 +222,16 @@ allGroupEffCallsDirect currentMod effNames = go
 -- | 2-or-3-field all-scalar record constructed directly on every non-recursive
 -- | return leaf, enabling stack tuple unboxing `(i64, i64)` with zero heap alloc.
 analyzeDirectGroupUnboxedRecRet
-  :: Map String String
+  :: TypedRecordLayouts
+  -> Map String String
   -> Set String
   -> String
   -> Int
   -> ExprType
   -> NeutralExpr
   -> Maybe UnboxedRetKind
-analyzeDirectGroupUnboxedRecRet renames knownRecordShapes fnName arity retType innerExpr = do
-  rec <- closedRecordStruct renames knownRecordShapes retType
+analyzeDirectGroupUnboxedRecRet typedLayouts renames knownRecordShapes fnName arity retType innerExpr = do
+  rec <- closedRecordStruct typedLayouts renames knownRecordShapes retType
   case unwrapType retType of
     Record (Row fs Nothing) -> do
       let sorted = Array.sortWith (\(Tuple k _) -> k) fs
