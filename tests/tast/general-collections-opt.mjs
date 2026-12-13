@@ -136,7 +136,7 @@ try {
     assert.match(genCode, /__PurustLinearStringMap<i64>/, `${mode}: must lower string-int unionWith to __PurustLinearStringMap<i64>`);
     assert.match(genCode, /HashMap<\(i64, &str\), i64/, `${mode}: must lower tuple (Int, String) -> Int map to borrowed-str i64 HashMap`);
     assert.match(genCode, /__purust_efold/, `${mode}: must deforest Endo list builder into __purust_efold`);
-    assert.match(genCode, /__PurustLinearInt(?:Flag)?Map/, `${mode}: must lower linear Int Map to general __PurustLinearInt(Flag)Map`);
+    assert.match(genCode, /__PurustLinearIntMap/, `${mode}: must lower linear Int Map to general __PurustLinearIntMap`);
     assert.match(genCode, /__ra_lr_impl/, `${mode}: must deforest RevAccListBuilder into fused foldl`);
     assert.match(genCode, /charAt_fast_ascii/, `${mode}: must emit ASCII fast path for SCU.charAt`);
 

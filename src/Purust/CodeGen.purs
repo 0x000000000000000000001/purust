@@ -48,7 +48,7 @@ import Purust.Opt.UnboxedRecState (analyzeUnboxedRecStateFns)
 import Purust.Opt.EqFoldBack (foldInlinedEqBranches)
 import Purust.MapIntrinsics as MapIntrinsics
 import Purust.Opt.StateIdentityOps as StateIdentityOps
-import PureScript.Backend.Optimizer.CoreFn (Ann, Bind(..), Binding(..), ClassDecl, ExprType(..), Ident(..), Literal(..), Module(..), ProperName(..), Prop(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann, ClassDecl, ExprType(..), Ident(..), Literal(..), Module(..), ProperName(..), Prop(..), Qualified(..))
 import Data.List as List
 import Data.String as String
 import Data.Array as Array
@@ -109,12 +109,8 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
     modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap inputMod.name)
     schemas = if not devMode && options.jsonSchemas then specializeDecoderSchemas options.jsonLayouts options.jsonArrays (codegenExprTypeWithValueEnums inputValueEnums modNameStr false) sanitizeIdent inputArities (Module coreFnMod) inputMod
       else { module: inputMod, arities: inputArities, code: "" }
-    declBindNames = case _ of
-      NonRec (Binding _ (Ident n) _) -> [ sanitizeIdent n ]
-      Rec bs -> map (\(Binding _ (Ident n) _) -> sanitizeIdent n) bs
     baseLocalReserved = Set.fromFoldable $
-      Array.concatMap declBindNames coreFnMod.decls
-        <> map (\(Ident n) -> sanitizeIdent n) (Array.fromFoldable (Map.keys coreFnMod.foreign))
+      map (\(Ident n) -> sanitizeIdent n) (Array.fromFoldable options.moduleExports)
         <> Array.concatMap (\d -> map (\c -> sanitizeIdent c.name) d.constructors) coreFnMod.dataDecls
         <> Array.concatMap (map (\(Tuple (Ident n) _) -> sanitizeIdent n) <<< _.bindings) schemas.module.bindings
     defunc = if devMode
@@ -250,11 +246,14 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
     bindingNames = Set.union
       (Set.fromFoldable (Array.concatMap (map (\(Tuple (Ident name) _) -> sanitizeIdent name) <<< _.bindings) namedGroups))
       reservedGlobals
+    isReservedLocalName candidate =
+      Set.member candidate bindingNames
+        || Map.member (modNameStr <> "_" <> candidate) globalAritiesMap
     reusableDecls = if devMode then [] else Array.filter (\decl -> not (isValueEnum valueEnums modNameStr decl.name)
       && not (hasStandardMap && decl.name == "Map")
       && representation (ADT decl.name [unwrap backendMod.name, decl.name] []) == "std::rc::Rc<crate::" <> sanitizeIdent decl.name <> ">"
       && isJust (takeDummyForDecl decl)
-      && Array.all (\ctor -> not (Set.member ("__purust_rebuild_" <> sanitizeIdent ctor.name) bindingNames)) decl.constructors) moduleDataDecls
+      && Array.all (\ctor -> not (isReservedLocalName ("__purust_rebuild_" <> sanitizeIdent ctor.name))) decl.constructors) moduleDataDecls
     rebuilders = Map.fromFoldable $ Array.concatMap (\decl -> Array.mapMaybe (\ctor ->
       if Array.null ctor.fields then Nothing
       else Just $ Tuple ctor.name
@@ -276,7 +275,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
           ret = extractFinalRetType ty
           workerName = sanitizeIdent name <> "__purust_reuse"
           isSelfRec = group.recursive && Array.length group.bindings == 1
-      if (group.recursive && not isSelfRec) || Array.null args || Set.member workerName bindingNames then Nothing else do
+      if (group.recursive && not isSelfRec) || Array.null args || isReservedLocalName workerName then Nothing else do
         Tuple params body <- extractAbsParams (Array.length args) expr
         let mbSelf = if isSelfRec then Just
               { isSelf: \(Qualified mbM (Ident nm)) -> nm == name && (mbM == Nothing || mbM == Just backendMod.name)

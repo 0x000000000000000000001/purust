@@ -22,7 +22,7 @@ import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codege
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, inferTypeExpr, isNativeInt32Expr, unsafeInt32Vars)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
-import Purust.CodeGen.Array.EmitUnfold (emitPairMapValuesBuild, matchPairMapValuesFold)
+import Purust.CodeGen.Array.EmitUnfold (emitMapValuesBuild, matchMapValuesFold)
 
 tryEmitFoldVirtualProd :: FoldCtx -> Maybe String
 tryEmitFoldVirtualProd fc =
@@ -118,15 +118,15 @@ tryEmitFoldVirtualProd fc =
                 Nothing -> "    __sw_pairs.sort_unstable_by(|__a, __b| match __sw_cmp(__a.0.clone(), __b.0.clone()) { " <> orderingPrefix <> "Ordering::LT => std::cmp::Ordering::Less, " <> orderingPrefix <> "Ordering::EQ => __a.1.cmp(&__b.1), " <> orderingPrefix <> "Ordering::GT => std::cmp::Ordering::Greater });\n"
               mbInnerMapFold = case stripCodegenWrappers innerArr of
                 NeutralExpr (App pFn pArgs) -> case arrayIntrinsicCall currentMod false pFn (NonEmptyArray.toArray pArgs) of
-                  Just (FromFoldableMapValuesArray mp) -> matchPairMapValuesFold renames currentMod cleanedReuse aritiesMap mp
+                  Just (FromFoldableMapValuesArray mp) -> matchMapValuesFold renames currentMod cleanedReuse aritiesMap mp
                   _ -> Nothing
                 NeutralExpr (UncurriedApp pFn pArgs) -> case arrayIntrinsicCall currentMod false pFn pArgs of
-                  Just (FromFoldableMapValuesArray mp) -> matchPairMapValuesFold renames currentMod cleanedReuse aritiesMap mp
+                  Just (FromFoldableMapValuesArray mp) -> matchMapValuesFold renames currentMod cleanedReuse aritiesMap mp
                   _ -> Nothing
                 _ -> Nothing
           in case mbInnerMapFold of
             Just pf ->
-              let buildCode = emitPairMapValuesBuild emitExpr renames valueEnums currentMod allZeroArity cleanedReuse Nothing aritiesMap globalClassFields bound (Set.union foldAlive (Set.union keyFree ordFree)) pf
+              let buildCode = emitMapValuesBuild emitExpr renames valueEnums currentMod allZeroArity cleanedReuse Nothing aritiesMap globalClassFields bound (Set.union foldAlive (Set.union keyFree ordFree)) pf
                   sortEntriesStmt = case ordKind of
                     Just SortIntAsc -> "    __sw_entries.sort_unstable_by(|__a, __b| __a.0.cmp(&__b.0).then_with(|| __a.1.cmp(&__b.1)));\n"
                     Just SortIntDesc -> "    __sw_entries.sort_unstable_by(|__a, __b| __b.0.cmp(&__a.0).then_with(|| __a.1.cmp(&__b.1)));\n"
@@ -179,9 +179,9 @@ tryEmitFoldVirtualProd fc =
                           in "        let __fl_rr = &__mv;\n" <> bindAcc <> "        __fl_acc = " <> convStep <> ";\n"
                         else
                           "        let __fl_box = purust_core::" <> sRec.structName <> "::into_value(__mv);\n        let __fl_el = &__fl_box;\n" <> bindAcc <> bindRefEl <> "        __fl_acc = " <> (mkStepBody unit) <> ";\n"
-                  in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <> buildCode <> dictBind <> sFnBind <> "    let mut __sw_entries: std::vec::Vec<(" <> keyTyStr <> ", (i64, i64), " <> sRec.structName <> ")> = __mv_hm.into_iter().map(|(__mk, __mv)| (" <> sKeyExpr <> ", __mk, __mv)).collect();\n" <> sortEntriesStmt <> "    for (_, _, __mv) in __sw_entries {\n" <> directFoldBody <> "    }\n    __fl_acc\n}")
+                  in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <> buildCode <> dictBind <> sFnBind <> "    let mut __sw_entries: std::vec::Vec<(" <> keyTyStr <> ", " <> pf.keyRustTy <> ", " <> sRec.structName <> ")> = __mv_hm.into_iter().map(|(__mk, __mv)| (" <> sKeyExpr <> ", __mk, __mv)).collect();\n" <> sortEntriesStmt <> "    for (_, _, __mv) in __sw_entries {\n" <> directFoldBody <> "    }\n    __fl_acc\n}")
                 Nothing ->
-                  Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <> buildCode <> dictBind <> fnBind <> "    let mut __sw_entries: std::vec::Vec<(" <> keyTyStr <> ", (i64, i64), crate::UnknownType)> = __mv_hm.into_iter().map(|(__mk, __mv)| ({ let __sw_el = &__mv; " <> keyExpr <> " }, __mk, __mv)).collect();\n" <> sortEntriesStmt <> "    for (_, _, __mv) in __sw_entries {\n        let __fl_el = &__mv;\n" <> bindAcc <> bindRefEl <> "        __fl_acc = " <> (mkStepBody unit) <> ";\n    }\n    __fl_acc\n}")
+                  Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <> buildCode <> dictBind <> fnBind <> "    let mut __sw_entries: std::vec::Vec<(" <> keyTyStr <> ", " <> pf.keyRustTy <> ", crate::UnknownType)> = __mv_hm.into_iter().map(|(__mk, __mv)| ({ let __sw_el = &__mv; " <> keyExpr <> " }, __mk, __mv)).collect();\n" <> sortEntriesStmt <> "    for (_, _, __mv) in __sw_entries {\n        let __fl_el = &__mv;\n" <> bindAcc <> bindRefEl <> "        __fl_acc = " <> (mkStepBody unit) <> ";\n    }\n    __fl_acc\n}")
             Nothing ->
               Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __sw_arr = (" <> innerArrCode <> ").unwrap_array();\n" <> dictBind <> fnBind <> "    let __sw_len = __sw_arr.len();\n    let mut __sw_pairs: std::vec::Vec<(" <> keyTyStr <> ", usize)> = std::vec::Vec::with_capacity(__sw_len);\n    for (__sw_i, __sw_el) in __sw_arr.iter().enumerate() {\n        __sw_pairs.push((" <> keyExpr <> ", __sw_i));\n    }\n" <> sortStmt <> "    for (_, __sw_i) in __sw_pairs {\n        let __fl_el = &__sw_arr[__sw_i];\n" <> bindAcc <> bindRefEl <> "        __fl_acc = " <> (mkStepBody unit) <> ";\n    }\n    __fl_acc\n}")
         Just (SortArray { ordKind: Just SortStrAsc, arr: innerArr }) | borrowStrEl ->

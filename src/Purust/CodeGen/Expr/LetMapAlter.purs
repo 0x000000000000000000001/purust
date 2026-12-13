@@ -22,6 +22,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind)
 import Purust.CodeGen.Ir.Analysis (extractTupleCtorArgs)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, eqPureKeyExpr, inferTypeExpr, keyOrdTupleRefCmpBody)
+import Purust.CodeGen.Ir.KeyOrd (foldHashMapKeyExprs)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses)
 import Purust.CodeGen.Ir.Simplify (rewriteDeadRecordBaseAccesses)
 import Purust.CodeGen.ReuseContextOps (firstLazy)
@@ -79,7 +80,6 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
       Just OrdInt -> true
       Just OrdString -> true
       Just OrdNumber -> true
-      Just OrdTupleIntStr -> true
       Just (OrdTuple _ _) -> true
       Nothing -> false
     emitKeySetup argAlive = case info.keyKind of
@@ -92,10 +92,6 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
       Just OrdNumber ->
         let kCode = emitBoxed Number argAlive info.key
         in { bind: "let __mk_k: f64 = " <> kCode <> "; ", cmpExpr: "|__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }", keyRef: "&__mk_k", mkKey: "&|| purust_core::Value::Number(__mk_k)", keepExisting: "true" }
-      Just OrdTupleIntStr ->
-        let cmpS = "|__k: &" <> tupleRust <> ", __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __a0, ref __a1) = *__k; let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __a0.unwrap_int().cmp(&__b0.unwrap_int()).then_with(|| __a1.unwrap_string_ref().cmp(__b1.unwrap_string_ref())) }"
-            kCode = emitBoxed tupleTy argAlive info.key
-        in { bind: "let __mk_kt = " <> kCode <> "; ", cmpExpr: cmpS, keyRef: "__mk_kt.as_ref()", mkKey: "&|| purust_core::Value::box_shared(__mk_kt.clone())", keepExisting: "true" }
       Just (OrdTuple ka kb) ->
         case ka, kb, localVarName info.key >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
           OrdInt, OrdInt, Just (Tuple nm (UnboxedTuple Int Int)) ->
@@ -130,10 +126,10 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
       guard (isNothing info.continuation && not hasLinearLookup && canBorrowKey && not inEffectBlock && isNothing reuseContext.targetUnboxedRet && isNothing reuseContext.targetUnboxedEffScalar)
       mpNm <- localVarName info.mp
       guard (not (Map.member mpNm reuseContext.flatMapVars))
-      let mbLinPair = case Map.lookup mpNm reuseContext.linearLoopMaps of
-            Just lm | lm.kind == LinearPairIntHashMap && info.keyKind == Just (OrdTuple OrdInt OrdInt) -> Just lm
-            _ -> Nothing
-      guard (isJust mbLinPair || not (Map.member mpNm reuseContext.linearLoopMaps))
+      let mbLinFold = case Map.lookup mpNm reuseContext.linearLoopMaps, info.keyKind of
+            Just lm, Just kKind | lm.kind == LinearFoldHashMap kKind -> Just { lm, kKind }
+            _, _ -> Nothing
+      guard (isJust mbLinFold || not (Map.member mpNm reuseContext.linearLoopMaps))
       jIns <- matchInsExpr info.justArm
       guard (jIns.keyKind == info.keyKind && eqPureKeyExpr jIns.key info.key && localVarName jIns.map == Just mpNm && not (Set.member mpNm (freeVariables jIns.val)))
       nValMb <- if localVarName info.nothingArm == Just mpNm then Just Nothing
@@ -150,9 +146,14 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
             let nRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false nv
             in boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound nv) nRaw
           ) nValMb
-      case mbLinPair of
-        Just lm ->
-          case Map.lookup mpNm reuseContext.linearMapScalarRec of
+      case mbLinFold of
+        Just { lm, kKind } ->
+          let mbUnboxPair = case localVarName info.key of
+                Just nm | Map.lookup nm reuseContext.unboxedVars == Just (UnboxedTuple Int Int) -> Just nm
+                _ -> Nothing
+              hasStackPair = kKind == OrdTuple OrdInt OrdInt && isJust (extractTupleCtorArgs currentMod info.key)
+              ownedKeyE = (foldHashMapKeyExprs tupleRust kKind hasStackPair ks.keyRef mbUnboxPair).ownedExpr
+          in case Map.lookup mpNm reuseContext.linearMapScalarRec of
             Just sRec ->
               let unboxCtx = boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord sRec.structName) }
                   canDirectJ = onlyBorrowedRefPropUses info.fieldVar jIns.val && allDirectRecPropsValid info.fieldVar sRec.fieldSet jIns.val
@@ -171,12 +172,12 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
                     Just nv ->
                       let nRecCode = emitExpr renames valueEnums currentMod allZeroArity unboxCtx Nothing aritiesMap globalClassFields bound alive false nv
                       in "{ __e.insert(" <> nRecCode <> "); }"
-              in pure ("{ " <> ks.bind <> "match " <> lm.varName <> ".entry(" <> pairExprFor ks <> ") { std::collections::hash_map::Entry::Occupied(mut __e) => " <> occArm <> " std::collections::hash_map::Entry::Vacant(__e) => " <> vacArm <> " } }")
+              in pure ("{ " <> ks.bind <> "match " <> lm.varName <> ".entry(" <> ownedKeyE <> ") { std::collections::hash_map::Entry::Occupied(mut __e) => " <> occArm <> " std::collections::hash_map::Entry::Vacant(__e) => " <> vacArm <> " } }")
             Nothing ->
               let vacArm = case nBoxMb of
                     Nothing -> "{}"
                     Just nBox -> "{ __e.insert(" <> nBox <> "); }"
-              in pure ("{ " <> ks.bind <> "match " <> lm.varName <> ".entry(" <> pairExprFor ks <> ") { std::collections::hash_map::Entry::Occupied(mut __e) => { let mut " <> info.fieldVar <> " = std::mem::replace(__e.get_mut(), purust_core::Value::Unit); std::mem::forget(std::mem::replace(__e.get_mut(), " <> jCode <> ")); } std::collections::hash_map::Entry::Vacant(__e) => " <> vacArm <> " } }")
+              in pure ("{ " <> ks.bind <> "match " <> lm.varName <> ".entry(" <> ownedKeyE <> ") { std::collections::hash_map::Entry::Occupied(mut __e) => { let mut " <> info.fieldVar <> " = std::mem::replace(__e.get_mut(), purust_core::Value::Unit); std::mem::forget(std::mem::replace(__e.get_mut(), " <> jCode <> ")); } std::collections::hash_map::Entry::Vacant(__e) => " <> vacArm <> " } }")
         Nothing ->
           let nCode = case nBoxMb of
                 Nothing -> "(std::option::Option::None, ())"

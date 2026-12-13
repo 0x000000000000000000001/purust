@@ -20,7 +20,8 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
-import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
+import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx, WorklistSlotKind(..))
+import Purust.Opt.LoopVecOpt (worklistSlotExprType)
 import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, stripCodegenWrappers, localVarName, freeVariables, fieldBase, recordFieldIdent, sanitizeIdent, sharedAdtUnboxInner)
 import Purust.CodeGen.Ir.Core (isUnconvertedLocal, inferTypeExpr)
 import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
@@ -522,10 +523,13 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
       Nothing, Nothing -> case stripCodegenWrappers value of
         NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNm) (Ident ctorNm) _ fieldIdx))
           | Just bNm <- localVarName base
-          , Just uv <- Map.lookup bNm reuseContext.unboxedStrIntTupleVars
+          , Just uv <- Map.lookup bNm reuseContext.unboxedTupleElemVars
           , (mbMod == Just (ModuleName "Data.Tuple") || (isNothing mbMod && currentMod == "Data_Tuple"))
-          , sanitizeIdent tyNm == "Tuple" && sanitizeIdent ctorNm == "Tuple" && fieldIdx == 1 && unwrapType expected == Int ->
-              Just uv.iVar
+          , sanitizeIdent tyNm == "Tuple" && sanitizeIdent ctorNm == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) ->
+              let slotKind = if fieldIdx == 0 then uv.fstKind else uv.sndKind
+              in if slotKind /= WlString && unwrapType expected == worklistSlotExprType slotKind
+                 then Just (if fieldIdx == 0 then uv.fstVar else uv.sndVar)
+                 else Nothing
         NeutralExpr (Accessor base (GetCtorField _ _ _ (Ident ctorName) _ fieldIdx))
           | Just varNm <- localVarName base
           , Just hf <- Map.lookup (varNm <> ":" <> sanitizeIdent ctorName <> ":" <> show fieldIdx) reuseContext.hoistedCtorFields

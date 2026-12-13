@@ -481,7 +481,7 @@ matchTupleMapBatchStep currentMod localOrdKinds hasMapAdt fExpr arr =
             NeutralExpr (UncurriedApp bFn bArgs) -> MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds true true bFn bArgs
             _ -> Nothing
           isDeleteOf e = case matchCall e of
-            Just (MapDelete { keyKind: Just OrdTupleIntStr, key, map: mp }) ->
+            Just (MapDelete { keyKind: Just (OrdTuple OrdInt OrdString), key, map: mp }) ->
               localVarName mp == Just accParam && localVarName key == Just elParam
             _ -> false
           condReadsAccOnly e@(NeutralExpr syn) = case syn of
@@ -496,13 +496,13 @@ matchTupleMapBatchStep currentMod localOrdKinds hasMapAdt fExpr arr =
             LetRec _ _ _ -> not (exprMentionsVar accParam e)
             _ -> Array.all condReadsAccOnly (exprChildren e)
           checkCondCall cFn cArgs = case MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds true true cFn cArgs of
-            Just (MapLookup { keyKind: Just OrdTupleIntStr, key, map: mp })
+            Just (MapLookup { keyKind: Just (OrdTuple OrdInt OrdString), key, map: mp })
               | localVarName mp == Just accParam -> condReadsAccOnly key
-            Just (MapMember { keyKind: Just OrdTupleIntStr, key, map: mp })
+            Just (MapMember { keyKind: Just (OrdTuple OrdInt OrdString), key, map: mp })
               | localVarName mp == Just accParam -> condReadsAccOnly key
             _ -> not (Set.member accParam (freeVariables cFn)) && Array.all condReadsAccOnly cArgs
       in case matchCall stepBody of
-        Just (MapAlter { keyKind: Just OrdTupleIntStr, alterFn, key, map: mp })
+        Just (MapAlter { keyKind: Just (OrdTuple OrdInt OrdString), alterFn, key, map: mp })
           | localVarName mp == Just accParam
           , localVarName key == Just elParam
           , not (Set.member accParam (freeVariables alterFn))

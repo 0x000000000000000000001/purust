@@ -35,7 +35,7 @@ import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, freeVar
 import Purust.CodeGen.Types (ExprCtx, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, UnboxedRetKind(..))
 import Purust.Opt.FusedInlineStrLoop (analyzeFusedInlineStr)
 import Purust.Opt.LoopInPlaceCompact (analyzeInPlaceCompact)
-import Purust.Opt.LoopVecOpt (analyzeSnocStrParams, analyzeSnocVecParams, analyzeStackStrAccParams, analyzeWorklistStrIntParams, exprCallsCharAt)
+import Purust.Opt.LoopVecOpt (analyzeSnocStrParams, analyzeSnocVecParams, analyzeStackStrAccParams, analyzeWorklistTupleParams, exprCallsCharAt, worklistVecRustType)
 import Purust.Opt.ArenaRegion.Analysis (exprAllocatesInArena, unboxedRetRustTypeInArena)
 
 emitLetRecArm :: ExprCtx -> Level -> NonEmptyArray.NonEmptyArray (Tuple Ident NeutralExpr) -> NeutralExpr -> String
@@ -192,10 +192,10 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
     snocVecByIdx = Map.fromFoldable (map (\sv -> Tuple sv.paramIdx sv.vecVar) (Array.fromFoldable (Map.values snocVecParamsMap)))
     snocVecNames = map _.vecVar snocVecParamsMap
     stackStrAccSet = if not noSpecialContainer || isNothing matchBodyCall then Set.empty else analyzeStackStrAccParams currentMod nSan workerStrBorrowParams paramPairs entryCalls innerExpr
-    worklistStrIntMap =
+    worklistTupleMap =
       if isJust flatMapFoldSpec || isJust anyMapFoldSpec || isJust stackListParam || isJust twoListQueueParam || isJust viewCandidate || not (Map.isEmpty snocVecParamsMap) || not (Map.isEmpty snocStrParamsMap) || not (Set.isEmpty stackStrAccSet) || isNothing matchBodyCall then Map.empty
-      else analyzeWorklistStrIntParams valueEnums currentMod nSan paramPairs innerExpr
-    worklistByIdx = Map.fromFoldable (map (\wl -> Tuple wl.paramIdx wl) (Array.fromFoldable (Map.values worklistStrIntMap)))
+      else analyzeWorklistTupleParams valueEnums currentMod nSan paramPairs innerExpr
+    worklistByIdx = Map.fromFoldable (map (\wl -> Tuple wl.paramIdx wl) (Array.fromFoldable (Map.values worklistTupleMap)))
     activeSpineInit = case stackListParam, reuseContext.spineInitVec of
       Just sl, Just si | sl.paramName == si.slParamName -> Just si
       _, _ -> Nothing
@@ -210,7 +210,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
            Just si -> String.replaceAll (Pattern "Vec::with_capacity(256)") (Replacement si.vecVar) (emitStackListInit currentMod true sl)
            Nothing -> emitStackListInit currentMod false sl) stackListParam)
       <> fromMaybe "" (map (emitTwoListQueueInit renames reuseContext.knownRecordShapes currentMod) twoListQueueParam)
-      <> String.joinWith "" (map (\wl -> "let mut " <> wl.nextVar <> ": purust_core::TlsWorklist = purust_core::TlsWorklist::new();\n        ") (Array.fromFoldable (Map.values worklistStrIntMap)))
+      <> String.joinWith "" (map (\wl -> "let mut " <> wl.nextVar <> ": " <> worklistVecRustType wl.fstKind wl.sndKind <> " = std::vec::Vec::new();\n        ") (Array.fromFoldable (Map.values worklistTupleMap)))
     stackListPopCode = fromMaybe "" (map (emitStackListPop currentMod) stackListParam)
     isRoStrMapCap c = case Map.lookup (sanitizeIdent c) reuseContext.linearLoopMaps of
       Just lm -> lm.kind == LinearRoStrHashMap
@@ -248,7 +248,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
             , countedLoopBounds = Nothing, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty
             , provenIntCtorVars = Map.empty, loopAlwaysOkCtor = Map.empty, altFailJoin = Nothing, inPlaceCompact = Nothing, suffixCopySpec = Nothing
             , snocVecParams = snocVecNames, snocStrParams = snocStrNames, stackStrAccParams = stackStrAccSet
-            , stackStrVars = Set.union boxCtx.stackStrVars stackStrAccSet, worklistStrIntParams = worklistStrIntMap, worklistNextVars = Map.empty, spineInitVec = Nothing
+            , stackStrVars = Set.union boxCtx.stackStrVars stackStrAccSet, worklistTupleParams = worklistTupleMap, worklistNextVars = Map.empty, spineInitVec = Nothing
             }
           r1 = if Set.isEmpty workerStrBorrowParams then fnBaseCtx else fnBaseCtx { borrowedStrVars = Set.union fnBaseCtx.borrowedStrVars workerStrBorrowNames, localStrBorrowLoops = Map.insert nSan workerStrBorrowParams fnBaseCtx.localStrBorrowLoops, localStrAsciiLoops = if Array.null workerAsciiParams then fnBaseCtx.localStrAsciiLoops else Map.insert nSan workerAsciiParams fnBaseCtx.localStrAsciiLoops, knownAsciiStrVars = Map.union workerAsciiMap capAsciiMap }
           r2 = case workerAdtBorrowParam of
@@ -297,7 +297,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       in case Map.lookup i snocStrByIdx, Map.lookup i snocVecByIdx, Map.lookup i worklistByIdx of
         Just vecVar, _, _ -> "mut " <> vecVar <> ": purust_core::InlineStrArray"
         Nothing, Just vecVar, _ -> "mut " <> vecVar <> ": std::vec::Vec<crate::UnknownType>"
-        Nothing, Nothing, Just wl -> "mut " <> wl.curVar <> ": purust_core::TlsWorklist"
+        Nothing, Nothing, Just wl -> "mut " <> wl.curVar <> ": " <> worklistVecRustType wl.fstKind wl.sndKind
         Nothing, Nothing, Nothing ->
           case arenaWorkerInfo of
             Just aw | Set.member i aw.arenaParamIdxs -> "mut " <> pSan <> ": " <> aw.workerAr.arenaRefTy
@@ -340,7 +340,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
     workerLoop = mkLoop Nothing
     capPairs = map (\c -> Tuple c (fromMaybe Any (Map.lookup c bound))) capturedArr
     trmcListFilterSpec =
-      if not noSpecialContainer || isJust arenaWorkerInfo || isJust reuseContext.activeArena || not (Map.isEmpty snocVecParamsMap) || not (Map.isEmpty snocStrParamsMap) || not (Set.isEmpty stackStrAccSet) || not (Map.isEmpty worklistStrIntMap) || isJust localUnboxedRet || not (Set.isEmpty workerStrBorrowParams) || isJust workerAdtBorrowParam then Nothing
+      if not noSpecialContainer || isJust arenaWorkerInfo || isJust reuseContext.activeArena || not (Map.isEmpty snocVecParamsMap) || not (Map.isEmpty snocStrParamsMap) || not (Set.isEmpty stackStrAccSet) || not (Map.isEmpty worklistTupleMap) || isJust localUnboxedRet || not (Set.isEmpty workerStrBorrowParams) || isJust workerAdtBorrowParam then Nothing
       else analyzeTrmcListFilter valueEnums currentMod aritiesMap nSan paramPairs capPairs refinedRetType innerExpr
     i32Names = if isNothing trmcListFilterSpec && isNothing anyMapFoldSpec && hasTailSelfCall currentMod workerLoop innerExpr then selectInt32LoopVars currentMod nSan paramPairs capPairs innerExpr else []
     i32Set = Set.fromFoldable i32Names
@@ -356,7 +356,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       Just okC -> asciiHoist.reuse { loopAlwaysOkCtor = Map.insert nSan okC asciiHoist.reuse.loopAlwaysOkCtor }
       Nothing -> asciiHoist.reuse
     inPlaceCompactSpec =
-      if not noSpecialContainer || not (Map.isEmpty snocStrParamsMap) || not (Set.isEmpty stackStrAccSet) || not (Map.isEmpty worklistStrIntMap) || isJust mbAlwaysOkCtor || not (Set.isEmpty workerStrBorrowParams) || isJust workerAdtBorrowParam then Nothing
+      if not noSpecialContainer || not (Map.isEmpty snocStrParamsMap) || not (Set.isEmpty stackStrAccSet) || not (Map.isEmpty worklistTupleMap) || isJust mbAlwaysOkCtor || not (Set.isEmpty workerStrBorrowParams) || isJust workerAdtBorrowParam then Nothing
       else analyzeInPlaceCompact valueEnums currentMod nSan capturedArr paramPairs bound entryCalls snocVecParamsMap innerExpr
     renderLoopBodyWith curReuse loopCtx =
       let raw = emitExpr renames valueEnums currentMod allZeroArity curReuse loopCtx aritiesMap globalClassFields innerBound loopBodyAlive false innerExpr

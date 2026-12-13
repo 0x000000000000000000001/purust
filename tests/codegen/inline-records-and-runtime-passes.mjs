@@ -1,7 +1,7 @@
 // Multi-type regression tests for inline records (<= 16B InlineRec + i32 FieldInt + u8 FieldValueEnum),
 // Ctors in-place Value update & elseAfterOwnedFail, varsUsedInInt32Ops + safe charAt Int32 narrowing,
 // top-level boxed array slice hoisting, DenseIntWin/CowMapOps upgrade & CoW, and runtime string/scratch
-// helpers (TlsScratchVec<MaybeUninit<_>>, TlsWorklist, SmallStr, StackStr, InlineStrArray ManuallyDrop,
+// helpers (TlsScratchVec<MaybeUninit<_>>, SmallStr, StackStr, InlineStrArray ManuallyDrop,
 // StrCharTemplate direct-to-u64 packing, LinearStringMap short+long, charAt_fast_ascii) in Rc and Arc.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -489,13 +489,13 @@ fn main() {
     }
     assert_eq!(StrCharTemplate::new("abcd", "efg").pk_base, 0, "len 8 must spill to pk_base=0");
 
-    // 8. TlsWorklist::push_packed_or_str + SmallStr + StackStr + InlineStrArray (ManuallyDrop cold drop_heap)
+    // 8. SmallStr::from_packed7_or_str + StackStr + InlineStrArray (ManuallyDrop cold drop_heap)
     {
-        let mut wl = TlsWorklist::with_capacity(2);
+        let mut wl: Vec<(SmallStr, i64)> = Vec::with_capacity(2);
         let tpl = StrCharTemplate::new("a", "cd");
-        wl.push_packed_or_str(tpl.pack_char('b'), "abcd", 1);
-        wl.push_packed_or_str(0, "inline_16_bytes!", 2);
-        wl.push_packed_or_str(0, "heap_smallstr_exceeding_22_bytes_🚀", 3); // triggers push_slow + Heap
+        wl.push((SmallStr::from_packed7_or_str(tpl.pack_char('b'), "abcd"), 1));
+        wl.push((SmallStr::from_packed7_or_str(0, "inline_16_bytes!"), 2));
+        wl.push((SmallStr::from_packed7_or_str(0, "heap_smallstr_exceeding_22_bytes_🚀"), 3));
         assert_eq!(wl.len(), 3);
         assert_eq!(wl[0].0.as_str(), "abcd");
         assert_eq!(wl[1].0.as_str(), "inline_16_bytes!");

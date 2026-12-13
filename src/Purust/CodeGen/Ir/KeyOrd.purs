@@ -3,6 +3,8 @@ module Purust.CodeGen.Ir.KeyOrd
   ( keyOrdValueCmpBody
   , keyOrdTupleRefCmpBody
   , emitStackTupleKeyPart
+  , foldHashMapKeyRustType
+  , foldHashMapKeyExprs
   , isStateIdAppExpr
   , allDirectRecPropsValid
   , countDirectPropReads
@@ -47,7 +49,6 @@ keyOrdValueCmpBody tupleRust depth kind a b = case kind of
   OrdString -> a <> ".unwrap_string_ref().cmp(" <> b <> ".unwrap_string_ref())"
   OrdNumber ->
     "{ let __x = " <> a <> ".unwrap_number(); let __y = " <> b <> ".unwrap_number(); if __x < __y { std::cmp::Ordering::Less } else if __x == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }"
-  OrdTupleIntStr -> keyOrdValueCmpBody tupleRust depth (OrdTuple OrdInt OrdString) a b
   OrdTuple ka kb ->
     let s = show depth
         a0 = "__a0_" <> s
@@ -93,6 +94,36 @@ emitStackTupleKeyPart tupleRust emitBoxed kind varName fieldExpr otherValRef arg
     , tyStr: "crate::UnknownType"
     , cmpExpr: keyOrdValueCmpBody tupleRust 1 other ("(&" <> fieldExpr <> ")") otherValRef
     }
+
+-- | Rust HashMap key type for exact-order hashable KeyOrds.
+-- | `OrdNumber` is intentionally excluded because IEEE-754 `f64` violates
+-- | total `Eq`/`Hash`/`Ord` (e.g. `NaN`, `-0.0 == +0.0`).
+foldHashMapKeyRustType :: KeyOrd -> Maybe String
+foldHashMapKeyRustType = case _ of
+  OrdInt -> Just "i64"
+  OrdString -> Just "String"
+  OrdTuple OrdInt OrdInt -> Just "(i64, i64)"
+  OrdTuple OrdInt OrdString -> Just "(i64, String)"
+  OrdTuple OrdString OrdInt -> Just "(String, i64)"
+  OrdTuple OrdString OrdString -> Just "(String, String)"
+  _ -> Nothing
+
+foldHashMapKeyExprs :: String -> KeyOrd -> Boolean -> String -> Maybe String -> { refExpr :: String, ownedExpr :: String }
+foldHashMapKeyExprs tupleRust keyKind hasStackTuple keyRef mbUnboxedPair = case keyKind of
+  OrdInt -> { refExpr: "&__mk_k", ownedExpr: "__mk_k" }
+  OrdString -> { refExpr: keyRef, ownedExpr: "(" <> keyRef <> ").to_owned()" }
+  OrdTuple ka kb ->
+    if hasStackTuple then
+      { refExpr: "&__mk_kt", ownedExpr: "__mk_kt" }
+    else case ka, kb, mbUnboxedPair of
+      OrdInt, OrdInt, Just uVar -> { refExpr: "&" <> uVar, ownedExpr: uVar }
+      _, _, _ ->
+        let unwrapPart k var = case k of
+              OrdInt -> var <> ".unwrap_int()"
+              _ -> var <> ".unwrap_string_ref().to_owned()"
+            pairE = "{ let " <> tupleRust <> "::Tuple(ref __p0, ref __p1) = *" <> keyRef <> "; (" <> unwrapPart ka "__p0" <> ", " <> unwrapPart kb "__p1" <> ") }"
+        in { refExpr: "&(" <> pairE <> ")", ownedExpr: pairE }
+  _ -> { refExpr: keyRef, ownedExpr: keyRef }
 
 -- | Replace whole identifiers only: `purs_local_6` must not match inside
 -- | `purs_local_6_rec_0`. Used when a rewritten closure body must reference a

@@ -305,7 +305,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.MapIntrinsics.FlatMaps`<br>`src/Purust/MapIntrinsics/FlatMaps.purs` | Emit | Emits flat `HashMap` / `HashSet` helpers for read-only integer and string maps. |
 | `Purust.MapIntrinsics.LinearMaps`<br>`src/Purust/MapIntrinsics/LinearMaps.purs` | Emit | Emits small linear-scan and borrowed-key helpers for compact integer maps and sets. |
 | `Purust.MapIntrinsics.LinearStringMaps`<br>`src/Purust/MapIntrinsics/LinearStringMaps.purs` | Emit | Emits open-addressed inline-key linear and read-only string map/set helpers for loop lowering. |
-| `Purust.MapIntrinsics.ScopedMaps`<br>`src/Purust/MapIntrinsics/ScopedMaps.purs` | Emit | Emits stack-trailed scoped string-keyed map environment runtime types (`__PurustScopedStrIntEnv`, `__PurustScopedStrEnv`). |
+| `Purust.MapIntrinsics.ScopedMaps`<br>`src/Purust/MapIntrinsics/ScopedMaps.purs` | Emit | Emits stack-trailed scoped map environment runtime types (`__PurustScopedStrScalarEnv`, `__PurustScopedStrEnv`, `__PurustScopedIntScalarEnv`, `__PurustScopedIntEnv`). |
 | `Purust.ModuleValues`<br>`src/Purust/ModuleValues.purs` | Runtime | Identifies eligible zero-arity module values and emits thread-local memoization cells. |
 | `Purust.NativeArrays`<br>`src/Purust/NativeArrays.purs` | Runtime | Embedded Rust runtime helpers for native `Array` operations. |
 | `Purust.RecordFields`<br>`src/Purust/RecordFields.purs` | Runtime | Embedded `RecordFields` and `SharedRecord` runtime backing dynamic records and `Foreign.Object`. |

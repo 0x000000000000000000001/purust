@@ -21,7 +21,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
-import Purust.CodeGen.Types (ExprCtx, LinearLoopMapKind(..), LoopContext, STWorkerSpec)
+import Purust.CodeGen.Types (ExprCtx, LoopContext, STWorkerSpec)
 import Purust.CodeGen.TypeRepr (closedRecordStruct, stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, exprChildren, stripCodegenWrappers, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
 import Purust.CodeGen.Ir.Core (containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)

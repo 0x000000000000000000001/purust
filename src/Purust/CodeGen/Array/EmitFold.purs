@@ -115,11 +115,11 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
                 | localVarName base == Just targetVar -> true
               NeutralExpr (App f as)
                 | Just (MapIntrinsics.MapLookup info) <- MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds true true f (NonEmptyArray.toArray as)
-                , info.keyKind == Just MapIntrinsics.OrdTupleIntStr
+                , info.keyKind == Just (MapIntrinsics.OrdTuple MapIntrinsics.OrdInt MapIntrinsics.OrdString)
                 , localVarName info.key == Just targetVar -> go info.map
               NeutralExpr (App f as)
                 | Just (MapIntrinsics.MapMember info) <- MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds true true f (NonEmptyArray.toArray as)
-                , info.keyKind == Just MapIntrinsics.OrdTupleIntStr
+                , info.keyKind == Just (MapIntrinsics.OrdTuple MapIntrinsics.OrdInt MapIntrinsics.OrdString)
                 , localVarName info.key == Just targetVar -> go info.map
               NeutralExpr (App f as)
                 | Just fNm <- directCallName currentMod f

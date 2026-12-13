@@ -38,6 +38,9 @@ module Purust.CodeGen.Types
   , FusedOptCall(..)
   , InPlaceCompactSpec
   , FusedInlineStrSpec
+  , WorklistSlotKind(..)
+  , WorklistTupleParam
+  , UnboxedTupleElemVar
   , UnboxedRecField
   , UnboxedRecStateVar
   , UnboxedRecStateFnSpec
@@ -58,6 +61,8 @@ module Purust.CodeGen.Types
   , ArenaCtorSpec
   , ArenaAdtSpec
   , ArenaFnSpec
+  , ScopedEnvKeyKind(..)
+  , ScopedEnvValKind(..)
   , ScopedEnvFnSpec
   , ActiveScopedEnv
   , ActiveArenaSpec
@@ -104,7 +109,7 @@ data LinearLoopMapKind
   | LinearTupleIntStrMapBorrowedInt
   | LinearRoDenseIntMap
   | LinearRoStrHashMap
-  | LinearPairIntHashMap
+  | LinearFoldHashMap KeyOrd
 
 derive instance eqLinearLoopMapKind :: Eq LinearLoopMapKind
 
@@ -388,7 +393,7 @@ type ReuseContext =
   , borrowedRefValVars :: Set String
   , directRecPtrVars :: Map String { structName :: String, fieldSet :: Set String, ptrVar :: String, isMut :: Boolean, stSlot :: Maybe { arrNm :: String, idxExpr :: NeutralExpr } }
   , borrowedTupleVars :: Map String { kVar :: String, vVar :: String, kIsStr :: Boolean }
-  , unboxedStrIntTupleVars :: Map String { sVar :: String, iVar :: String }
+  , unboxedTupleElemVars :: Map String UnboxedTupleElemVar
   , borrowedStrVars :: Set String
   , stackStrVars :: Set String
   , packedStr7Vars :: Map String String
@@ -404,7 +409,7 @@ type ReuseContext =
   , snocStrParams :: Map String String
   , stackStrAccParams :: Set String
   , fusedInlineStr :: Maybe FusedInlineStrSpec
-  , worklistStrIntParams :: Map String { paramIdx :: Int, curVar :: String, nextVar :: String, snocFieldKey :: String }
+  , worklistTupleParams :: Map String WorklistTupleParam
   , worklistNextVars :: Map String String
   , localStrBorrowLoops :: Map String (Set Int)
   , localAdtBorrowLoops :: Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
@@ -722,9 +727,25 @@ type ArenaFnSpec =
   , rcInParamIdx :: Maybe Int
   }
 
-type ScopedEnvFnSpec = { fullName :: String, arity :: Int, envIdx :: Int, valIsInt :: Boolean }
+data ScopedEnvKeyKind = ScopedKeyString | ScopedKeyInt
+derive instance eqScopedEnvKeyKind :: Eq ScopedEnvKeyKind
 
-type ActiveScopedEnv = { fnName :: String, envParam :: String, envIdx :: Int, seVar :: String, valIsInt :: Boolean, isArena :: Boolean }
+data ScopedEnvValKind = ScopedValInt | ScopedValNumber | ScopedValBool | ScopedValChar | ScopedValBoxed
+derive instance eqScopedEnvValKind :: Eq ScopedEnvValKind
+
+type ScopedEnvFnSpec = { fullName :: String, arity :: Int, envIdx :: Int, keyKind :: ScopedEnvKeyKind, valKind :: ScopedEnvValKind }
+
+data WorklistSlotKind = WlInt | WlNumber | WlBoolean | WlChar | WlString
+
+derive instance eqWorklistSlotKind :: Eq WorklistSlotKind
+
+type WorklistTupleParam =
+  { paramIdx :: Int, curVar :: String, nextVar :: String, snocFieldKey :: String, fstKind :: WorklistSlotKind, sndKind :: WorklistSlotKind }
+
+type UnboxedTupleElemVar =
+  { fstVar :: String, fstKind :: WorklistSlotKind, sndVar :: String, sndKind :: WorklistSlotKind }
+
+type ActiveScopedEnv = { fnName :: String, envParam :: String, envIdx :: Int, seVar :: String, keyKind :: ScopedEnvKeyKind, valKind :: ScopedEnvValKind, isArena :: Boolean }
 
 type ActiveArenaSpec =
   { adt :: ArenaAdtSpec

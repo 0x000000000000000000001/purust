@@ -93,7 +93,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         || Map.member nm reuseContext.intRefVars
                         || Map.member nm reuseContext.intSTArrVars
                         || Map.member nm reuseContext.directRecPtrVars
-                        || Map.member nm reuseContext.unboxedStrIntTupleVars
+                        || Map.member nm reuseContext.unboxedTupleElemVars
                         || Map.member nm reuseContext.scalarizedRecExitVars
                   in if Map.member nm reuseContext.borrowedTupleVars || Map.member nm reuseContext.unboxedVars then Just ("__LOCAL:" <> nm)
                      else if isVirtual then Nothing

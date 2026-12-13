@@ -362,7 +362,7 @@ tryEmitFoldMapBatch fc =
             "    } else {\n" <>
             "        let mut __fl_acc: " <> accTyStr <> " = __mb_init;\n" <>
             (mkBoxedIter (mkStepBody unit)) <> "\n        __fl_acc\n    }\n}"
-    Just (MapAlter { keyKind: Just OrdTupleIntStr, alterFn, key, map: mp })
+    Just (MapAlter { keyKind: Just (OrdTuple OrdInt OrdString), alterFn, key, map: mp })
       | localVarName mp == Just accParam
       , localVarName key == Just elParam
       , not (Set.member accParam (freeVariables alterFn))

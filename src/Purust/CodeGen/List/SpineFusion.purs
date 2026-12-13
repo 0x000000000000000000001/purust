@@ -200,7 +200,7 @@ analyzeSpineConsumers valueEnums modNameStr localStackAdts aritiesMap globalClas
                      Just as
                    _ -> Nothing
                  guard (Array.all (\a -> not (Set.member lrSan (freeVariables a))) initArgs)
-                 sl <- analyzeStackListParam valueEnums modNameStr Map.empty Set.empty localStackAdts aritiesMap globalClassFields lrBound lrSan lrParamPairs lrInner
+                 sl <- analyzeStackListParam valueEnums modNameStr localStackAdts aritiesMap globalClassFields lrBound lrSan lrParamPairs lrInner
                  guard (isNothing sl.unboxedAdt)
                  slInit <- Array.index initArgs sl.paramIdx
                  guard (isNilStackCtor modNameStr sl.spec slInit)

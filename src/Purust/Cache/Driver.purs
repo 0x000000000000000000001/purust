@@ -387,6 +387,9 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
             let Module m = item.coreFn
             in Tuple item.res.modKey { dotted: name, exports: map unwrap m.exports }
           ) freshEntries
+          <> map (\(Tuple name entry) ->
+            Tuple (sanitizeModKey name) { dotted: name, exports: entry.meta.exports }
+          ) restoredEntries
         postPboShapes = Array.concatMap (\(Tuple _ item) -> item.res.shapes) freshEntries
         canonicalShapeKey s =
           String.joinWith "," (Array.sortBy compare (Array.nub (Array.filter (not <<< String.null) (String.split (Pattern ",") s))))

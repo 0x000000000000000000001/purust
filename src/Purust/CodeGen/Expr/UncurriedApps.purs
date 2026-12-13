@@ -5,9 +5,9 @@ module Purust.CodeGen.Expr.UncurriedApps
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(..))
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import Data.String as String
 import Data.Array as Array
 import Data.Tuple (Tuple(..))

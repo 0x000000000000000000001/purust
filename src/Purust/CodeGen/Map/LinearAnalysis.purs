@@ -73,7 +73,7 @@ emitLinearLoopMapInit currentMod lm =
     LinearTupleIntStrMap -> ""
     LinearTupleIntStrMapFlat -> ""
     LinearTupleIntStrMapBorrowedInt -> ""
-    LinearPairIntHashMap -> ""
+    LinearFoldHashMap _ -> ""
 
 -- | Detect a non-escaping linear `Map Int v` / `Set Int` parameter of a
 -- | tail-recursive local worker whose uses are exclusively key lookups/member

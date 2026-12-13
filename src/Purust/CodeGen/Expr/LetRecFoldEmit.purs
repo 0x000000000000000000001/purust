@@ -21,9 +21,9 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, localIdentOf, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (ActiveArenaSpec, ExprCtx, FlatMapKind(..))
+import Purust.CodeGen.Types (ActiveArenaSpec, ExprCtx, FlatMapKind(..), WorklistSlotKind(..), WorklistTupleParam)
 import Purust.Opt.ArenaRegion.Emit (emitArenaValueArg)
-import Purust.Opt.LoopVecOpt (matchTupleStrIntCtor)
+import Purust.Opt.LoopVecOpt (matchTupleCtor, worklistSlotExprType, worklistSlotFromValue, worklistVecRustType)
 import Purust.Utf16 (rustStrLiteral)
 
 emitFlatMapFoldWorker
@@ -390,7 +390,7 @@ type DirectCallEnv =
   , workerAsciiParams :: Array Int
   , snocStrByIdx :: Map.Map Int String
   , snocVecByIdx :: Map.Map Int String
-  , worklistByIdx :: Map.Map Int { paramIdx :: Int, curVar :: String, nextVar :: String, snocFieldKey :: String }
+  , worklistByIdx :: Map.Map Int WorklistTupleParam
   , stackStrAccSet :: Set.Set String
   , workerStrBorrowParams :: Set.Set Int
   , workerAdtBorrowParam :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
@@ -420,32 +420,42 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
          else if Map.member i snocVecByIdx then
            "let __lr_arg_" <> show i <> ": std::vec::Vec<crate::UnknownType> = " <> (if hasInPlaceCompact then "std::vec::Vec::new()" else "std::vec::Vec::with_capacity(8)") <> ";"
          else if Map.member i worklistByIdx then
-           let tupleRust = if currentMod == "Data_Tuple" then "crate::Tuple" else "Purs_Data_Tuple::Tuple"
+           let wl = case Map.lookup i worklistByIdx of
+                 Just w -> w
+                 Nothing -> { paramIdx: i, curVar: "", nextVar: "", snocFieldKey: "", fstKind: WlInt, sndKind: WlInt }
+               vecTy = worklistVecRustType wl.fstKind wl.sndKind
+               tupleRust = if currentMod == "Data_Tuple" then "crate::Tuple" else "Purs_Data_Tuple::Tuple"
+               emitSlotExpr slotKind slotAlive slotE = case slotKind of
+                 WlString -> case stripCodegenWrappers slotE of
+                   NeutralExpr (Lit (LitString s)) -> "purust_core::SmallStr::from_str(" <> rustStrLiteral s <> ")"
+                   _ -> case localVarName slotE of
+                     Just nm | Set.member nm reuseContext.borrowedStrVars -> "purust_core::SmallStr::from_str(" <> nm <> ")"
+                     Just nm | map unwrapType (Map.lookup nm bound) == Just String -> "purust_core::SmallStr::from_str(" <> nm <> ".as_str())"
+                     _ ->
+                       let sRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound slotAlive false slotE
+                       in "purust_core::SmallStr::from_string(" <> boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound slotE) sRaw <> ")"
+                 _ ->
+                   let expTy = worklistSlotExprType slotKind
+                       raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound slotAlive false slotE
+                   in boxUnbox renames valueEnums globalClassFields currentMod expTy (inferTypeExpr currentMod aritiesMap globalClassFields bound slotE) raw
                litElemsMb = case stripCodegenWrappers arg of
-                 NeutralExpr (Lit (LitArray xs)) -> traverse (matchTupleStrIntCtor currentMod) xs
+                 NeutralExpr (Lit (LitArray xs)) -> traverse (matchTupleCtor currentMod) xs
                  _ -> Nothing
            in case litElemsMb of
              Just pairs ->
                let pCodes = Array.mapWithIndex (\j pr ->
                      let subP = Array.drop (j + 1) pairs
-                         sAlive = Set.union aAlive (Set.union (freeVariables pr.snd) (Array.foldl (\acc p2 -> Set.union acc (Set.union (freeVariables p2.fst) (freeVariables p2.snd))) Set.empty subP))
-                         iAlive = Set.union aAlive (Array.foldl (\acc p2 -> Set.union acc (Set.union (freeVariables p2.fst) (freeVariables p2.snd))) Set.empty subP)
-                         sExpr = case stripCodegenWrappers pr.fst of
-                           NeutralExpr (Lit (LitString s)) -> "purust_core::SmallStr::from_str(" <> rustStrLiteral s <> ")"
-                           _ -> case localVarName pr.fst of
-                             Just nm | Set.member nm reuseContext.borrowedStrVars -> "purust_core::SmallStr::from_str(" <> nm <> ")"
-                             Just nm | map unwrapType (Map.lookup nm bound) == Just String -> "purust_core::SmallStr::from_str(" <> nm <> ".as_str())"
-                             _ ->
-                               let sRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound sAlive false pr.fst
-                               in "purust_core::SmallStr::from_string(" <> boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound pr.fst) sRaw <> ")"
-                         iRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound iAlive false pr.snd
-                         iCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound pr.snd) iRaw
-                     in "(" <> sExpr <> ", " <> iCode <> ")") pairs
-               in "let __lr_arg_" <> show i <> ": purust_core::TlsWorklist = { let mut __wl_iv = purust_core::TlsWorklist::new(); " <> String.joinWith " " (map (\p -> "__wl_iv.push(" <> p <> ");") pCodes) <> " __wl_iv };"
+                         restFree = Array.foldl (\acc p2 -> Set.union acc (Set.union (freeVariables p2.fst) (freeVariables p2.snd))) Set.empty subP
+                         e0Code = emitSlotExpr wl.fstKind (Set.union aAlive (Set.union (freeVariables pr.snd) restFree)) pr.fst
+                         e1Code = emitSlotExpr wl.sndKind (Set.union aAlive restFree) pr.snd
+                     in "(" <> e0Code <> ", " <> e1Code <> ")") pairs
+               in "let __lr_arg_" <> show i <> ": " <> vecTy <> " = { let mut __wl_iv: " <> vecTy <> " = std::vec::Vec::with_capacity(" <> show (Array.length pairs) <> "); " <> String.joinWith " " (map (\p -> "__wl_iv.push(" <> p <> ");") pCodes) <> " __wl_iv };"
              Nothing ->
                let aRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aAlive false arg
                    aBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) aRaw
-               in "let __lr_arg_" <> show i <> ": purust_core::TlsWorklist = { let __wl_ia = " <> aBox <> "; let mut __wl_iv = purust_core::TlsWorklist::with_capacity(__wl_ia.array_len()); for __wl_e in __wl_ia.array_iter() { let " <> tupleRust <> "::Tuple(ref __w0, ref __w1) = *__wl_e.unwrap_class::<" <> tupleRust <> ">(); __wl_iv.push((purust_core::SmallStr::from_str(__w0.unwrap_string_ref()), __w1.unwrap_int())); } __wl_iv };"
+                   u0 = worklistSlotFromValue wl.fstKind "__w0"
+                   u1 = worklistSlotFromValue wl.sndKind "__w1"
+               in "let __lr_arg_" <> show i <> ": " <> vecTy <> " = { let __wl_ia = " <> aBox <> "; let mut __wl_iv: " <> vecTy <> " = std::vec::Vec::with_capacity(__wl_ia.array_len()); for __wl_e in __wl_ia.array_iter() { let " <> tupleRust <> "::Tuple(ref __w0, ref __w1) = *__wl_e.unwrap_class::<" <> tupleRust <> ">(); __wl_iv.push((" <> u0 <> ", " <> u1 <> ")); } __wl_iv };"
          else if fromMaybe false (map (\p -> Set.member (sanitizeIdent p) stackStrAccSet) (Array.index dedupedParams i)) then
            "let __lr_arg_" <> show i <> ": purust_core::StackStr<64> = purust_core::StackStr::new();"
          else if Set.member i workerStrBorrowParams then

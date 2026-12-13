@@ -25,11 +25,11 @@ import Purust.CodeGen.List.Analysis (matchTwoListQueueUpdate, queueAliasesFor)
 import Purust.CodeGen.List.Emit (emitStackListUpdate, emitTwoListQueueUpdate)
 import Purust.CodeGen.Map.BatchEmit (emitLinearMapUpdate)
 import Purust.CodeGen.TypeRepr (boxUnbox, fieldBase, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (EmitExprFn, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, ReuseContext, TwoListQueueUpdate(..), UnboxedRetKind(..))
+import Purust.CodeGen.Types (EmitExprFn, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, ReuseContext, ScopedEnvKeyKind(..), TwoListQueueUpdate(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.LoopVecOpt (matchArraySnoc, matchStackStrAppend)
 import Purust.Opt.ArenaRegion.Emit (emitArenaRcInRef, emitArenaValueArg)
-import Purust.Opt.ScopedEnvMap (extractScopedInsertChain)
+import Purust.Opt.ScopedEnvMap (extractScopedInsertChain, scopedEnvValExprType, scopedEnvValRustType)
 import Purust.Opt.UnboxedRecState (computeMovableRecFields)
 import Purust.Utf16 (rustStrLiteral)
 
@@ -90,7 +90,7 @@ emitTcoTemps env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
         twoListQueueMb = paramNameMb >>= \name -> Map.lookup (sanitizeIdent name) reuseContext.twoListQueues
         snocVecParamMb = paramNameMb >>= \name -> map (Tuple (sanitizeIdent name)) (Map.lookup (sanitizeIdent name) reuseContext.snocVecParams)
         snocStrParamMb = paramNameMb >>= \name -> map (Tuple (sanitizeIdent name)) (Map.lookup (sanitizeIdent name) reuseContext.snocStrParams)
-        worklistParamMb = paramNameMb >>= \name -> Map.lookup (sanitizeIdent name) reuseContext.worklistStrIntParams
+        worklistParamMb = paramNameMb >>= \name -> Map.lookup (sanitizeIdent name) reuseContext.worklistTupleParams
         stackStrAccMb = paramNameMb >>= \name -> let sn = sanitizeIdent name in if Set.member sn reuseContext.stackStrAccParams then Just sn else Nothing
         urecStateParamMb = paramNameMb >>= \name -> map (Tuple (sanitizeIdent name)) (Map.lookup (sanitizeIdent name) reuseContext.unboxedRecStateVars)
         scopedEnvMb = case reuseContext.activeScopedEnv, mbLoop of
@@ -99,17 +99,23 @@ emitTcoTemps env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
         scopedEnvTempCode = case scopedEnvMb, argExprMb of
           Just ase, Just argExpr ->
             let mapPrefix = if modNameStr == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
-                inserts = fromMaybe [] (extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.envParam argExpr)
+                inserts = fromMaybe [] (extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.keyKind ase.envParam argExpr)
             in String.joinWith "" $ Array.mapWithIndex (\j ins ->
               let restFree = Array.foldl (\s x -> Set.union s (Set.union (freeVariables x.key) (freeVariables x.val))) Set.empty (Array.drop (j + 1) inserts)
                   vAlive = Set.union aliveForArg restFree
                   kAlive = Set.union vAlive (freeVariables ins.val)
-                  kCode = emitBorrowedStrArg borrowEnv true ins.key kAlive
+                  kDecl = case ase.keyKind of
+                    ScopedKeyString ->
+                      "        let _tco_se_k_" <> show i <> "_" <> show j <> " = " <> mapPrefix <> "__PurustScopedKey::from_str(" <> emitBorrowedStrArg borrowEnv true ins.key kAlive <> ");\n"
+                    ScopedKeyInt ->
+                      let kRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound kAlive false ins.key
+                          kConv = boxUnbox renames valueEnums globalClassFields modNameStr Int (inferTypeExpr modNameStr aritiesMap globalClassFields bound ins.key) kRaw
+                      in "        let _tco_se_k_" <> show i <> "_" <> show j <> ": i64 = " <> kConv <> ";\n"
                   vRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound vAlive false ins.val
                   vTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound ins.val
-                  vConv = boxUnbox renames valueEnums globalClassFields modNameStr (if ase.valIsInt then Int else Any) vTy vRaw
-                  vTyAnn = if ase.valIsInt then ": i64" else ": crate::UnknownType"
-              in "        let _tco_se_k_" <> show i <> "_" <> show j <> " = " <> mapPrefix <> "__PurustScopedKey::from_str(" <> kCode <> ");\n" <>
+                  vConv = boxUnbox renames valueEnums globalClassFields modNameStr (scopedEnvValExprType ase.valKind) vTy vRaw
+                  vTyAnn = ": " <> scopedEnvValRustType ase.valKind
+              in kDecl <>
                  "        let _tco_se_v_" <> show i <> "_" <> show j <> vTyAnn <> " = " <> vConv <> ";\n"
             ) inserts
           _, _ -> ""
@@ -262,7 +268,7 @@ emitTcoAssigns { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseC
       else if isJust scopedEnvMb then
         case scopedEnvMb of
           Just ase ->
-            let inserts = fromMaybe [] (Array.index argsArray i >>= extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.envParam)
+            let inserts = fromMaybe [] (Array.index argsArray i >>= extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.keyKind ase.envParam)
             in String.joinWith "" $ Array.mapWithIndex (\j _ ->
               "        " <> ase.seVar <> ".push_key(_tco_se_k_" <> show i <> "_" <> show j <> ", _tco_se_v_" <> show i <> "_" <> show j <> ");\n"
             ) inserts
@@ -280,8 +286,8 @@ emitTcoAssigns { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseC
                     ) props
               _ -> String.joinWith "" $ Array.mapWithIndex (\fi f -> "        " <> f.varName <> " = _tco_urec_" <> show i <> "_" <> show fi <> ";\n") rs.fields
           _, _ -> ""
-      else if Map.member pSan reuseContext.worklistStrIntParams then
-        case Map.lookup pSan reuseContext.worklistStrIntParams, Array.index argsArray i >>= localVarName of
+      else if Map.member pSan reuseContext.worklistTupleParams then
+        case Map.lookup pSan reuseContext.worklistTupleParams, Array.index argsArray i >>= localVarName of
           Just wl, Just vNm | Map.lookup vNm reuseContext.worklistNextVars == Just pSan ->
             "        std::mem::swap(&mut " <> wl.curVar <> ", &mut " <> wl.nextVar <> ");\n"
           _, _ -> ""

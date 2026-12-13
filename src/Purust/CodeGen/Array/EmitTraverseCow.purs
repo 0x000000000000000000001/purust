@@ -98,7 +98,7 @@ tryEmitCowTraverseMaybe { emitExpr, renames, valueEnums, currentMod, allZeroArit
   guard (not (Map.member arrNm reuseContext.snocStrParams))
   guard (not (Map.member arrNm reuseContext.stackListParams))
   guard (not (Map.member arrNm reuseContext.twoListQueues))
-  guard (not (Map.member arrNm reuseContext.worklistStrIntParams))
+  guard (not (Map.member arrNm reuseContext.worklistTupleParams))
   guard (not (Map.member arrNm reuseContext.intSTArrVars))
   guard (not (Map.member arrNm reuseContext.intArraySliceVars))
   guard (not (Map.member arrNm reuseContext.numArraySliceVars))

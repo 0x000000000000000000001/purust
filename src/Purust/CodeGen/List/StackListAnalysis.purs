@@ -24,12 +24,11 @@ import Data.Array.NonEmpty as NonEmptyArray
 import Data.Traversable (traverse)
 import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
-import Data.Set (Set)
 import Data.Set as Set
 import Data.Map (Map)
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe, maybe)
+import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), StackAdtSpec, StackListInfo, StackListUpdate(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, extractFoldStep2, freeVariables, inlineJoinThunk, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isStackMod)
@@ -243,7 +242,7 @@ analyzeStackListParam valueEnums currentMod localStackAdts aritiesMap globalClas
               else checkTailOnlyCalls isTail b
         _ -> Nothing
 
-    zeroSt = { sawPush: false, sawSame: false, rawHead: false, adtCtors: [] :: Array { modName :: String, tyName :: String, ctorName :: String, arity :: Int }, pushedExprs: [] :: Array { expr :: NeutralExpr, pushBound :: Map String ExprType, flagLookups :: Set String } }
+    zeroSt = { sawPush: false, sawSame: false, rawHead: false, adtCtors: [] :: Array { modName :: String, tyName :: String, ctorName :: String, arity :: Int }, pushedExprs: [] :: Array { expr :: NeutralExpr, pushBound :: Map String ExprType } }
     mergeSt a b =
       { sawPush: a.sawPush || b.sawPush
       , sawSame: a.sawSame || b.sawSame

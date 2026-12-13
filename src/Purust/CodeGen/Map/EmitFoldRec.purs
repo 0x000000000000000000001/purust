@@ -22,8 +22,8 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
-import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), EmitExprFn, LinearLoopMapKind(..), LoopContext, ReuseContext)
-import Purust.Opt.LoopVecOpt (isSnocVecField, matchArraySnoc, matchTupleStrIntCtor)
+import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), EmitExprFn, LinearLoopMapKind(..), LoopContext, ReuseContext, WorklistSlotKind(..))
+import Purust.Opt.LoopVecOpt (isSnocVecField, matchArraySnoc, matchTupleCtor, worklistSlotExprType, worklistSlotRustType)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFoldStep2, freeVariables, isEffectNode, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (eqPureKeyExpr, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch)
@@ -274,7 +274,7 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                    then Just (Tuple f.varName ("__fl_vec_" <> f.varName))
                    else Nothing
                  ) fieldEntries
-                 mbSrcWorklist = localVarName fSpec.arr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.worklistStrIntParams)
+                 mbSrcWorklist = localVarName fSpec.arr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.worklistTupleParams)
                  worklistFieldVar = mbSrcWorklist >>= \(Tuple _ wl) ->
                    Array.findMap (\f -> if f.key == wl.snocFieldKey && Map.member f.varName snocVecFields then Just f.varName else Nothing) fieldEntries
                  borrowStrEl = isNothing mbSrcWorklist && unwrapType elTy == String && elParam /= "_"
@@ -294,7 +294,9 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                  cleanedReuse = reuseContext
                    { borrowedStrVars = if borrowStrEl then Set.insert elParam (Set.delete accParam reuseContext.borrowedStrVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedStrVars)
                    , borrowedAdtVars = if isJust borrowAdtTy then Set.insert elParam (Set.delete accParam reuseContext.borrowedAdtVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedAdtVars)
-                   , unboxedStrIntTupleVars = if isJust mbSrcWorklist && elParam /= "_" then Map.insert elParam { sVar: "__wl_el_s", iVar: "__wl_el_i" } reuseContext.unboxedStrIntTupleVars else Map.delete elParam reuseContext.unboxedStrIntTupleVars
+                   , unboxedTupleElemVars = case mbSrcWorklist of
+                       Just (Tuple _ wl) | elParam /= "_" -> Map.insert elParam { fstVar: "__wl_el_0", fstKind: wl.fstKind, sndVar: "__wl_el_1", sndKind: wl.sndKind } reuseContext.unboxedTupleElemVars
+                       _ -> Map.delete elParam reuseContext.unboxedTupleElemVars
                    , linearLoopMaps = Map.union strMapFields (Map.union linearFieldMap reuseContext.linearLoopMaps)
                    , twoListQueues = Map.union queueFieldMap reuseContext.twoListQueues
                    }
@@ -481,18 +483,20 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                              Just (Ident n) -> sanitizeIdent n
                              Nothing -> "lvl_" <> show (unwrap lLvl)
                            vAlive = Set.union accVarSet (Set.union curAlive (freeVariables lBody))
-                           wlSndUnboxed = case stripCodegenWrappers lVal of
-                             NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNm) (Ident ctorNm) _ 1))
+                           wlFieldUnboxed = case stripCodegenWrappers lVal of
+                             NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNm) (Ident ctorNm) _ fIdx))
                                | Just bNm <- localVarName base
-                               , Just uv <- Map.lookup bNm curCtx.unboxedStrIntTupleVars
+                               , Just uv <- Map.lookup bNm curCtx.unboxedTupleElemVars
                                , (mbMod == Just (ModuleName "Data.Tuple") || (isNothing mbMod && currentMod == "Data_Tuple"))
-                               , sanitizeIdent tyNm == "Tuple" && sanitizeIdent ctorNm == "Tuple" -> Just uv.iVar
+                               , sanitizeIdent tyNm == "Tuple" && sanitizeIdent ctorNm == "Tuple" && (fIdx == 0 || fIdx == 1) ->
+                                   let Tuple vName kind = if fIdx == 0 then Tuple uv.fstVar uv.fstKind else Tuple uv.sndVar uv.sndKind
+                                   in if kind == WlString then Nothing else Just { vName, kind }
                              _ -> Nothing
-                       in case wlSndUnboxed of
-                         Just iVar ->
-                           let nextBound = Map.insert lName Int curBound
-                               nextCtx = curCtx { borrowedStrVars = Set.delete lName curCtx.borrowedStrVars, stackStrVars = Set.delete lName curCtx.stackStrVars, unboxedStrIntTupleVars = Map.delete lName curCtx.unboxedStrIntTupleVars }
-                           in "{ let mut " <> lName <> ": i64 = " <> iVar <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
+                       in case wlFieldUnboxed of
+                         Just { vName, kind } ->
+                           let nextBound = Map.insert lName (worklistSlotExprType kind) curBound
+                               nextCtx = curCtx { borrowedStrVars = Set.delete lName curCtx.borrowedStrVars, stackStrVars = Set.delete lName curCtx.stackStrVars, unboxedTupleElemVars = Map.delete lName curCtx.unboxedTupleElemVars }
+                           in "{ let mut " <> lName <> ": " <> worklistSlotRustType kind <> " = " <> vName <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
                          Nothing ->
                            let specialVars = Set.unions [ Map.keys linearFieldMap, Map.keys queueFieldMap, strMapFieldSet, Map.keys snocVecFields ]
                            in case tryEmitScalarRecMapLeaf emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound curAlive accParam fieldEntries specialVars lName lVal lBody (\nr nb b -> emitLeafUpdate nr nb curAlive b) of
@@ -566,25 +570,25 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                                   emitLinearStringMapChain emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) (Set.delete f.varName strMapFieldSet) f.varName lm.varName ("flr_" <> show i) exprI
                                 Nothing, Nothing -> case Map.lookup f.varName snocVecFields, matchArraySnoc currentMod f.varName exprI of
                                   Just vecNm, Just elE ->
-                                    case mbSrcWorklist, matchTupleStrIntCtor currentMod elE of
+                                    case mbSrcWorklist, matchTupleCtor currentMod elE of
                                       Just (Tuple _ wl), Just tp | worklistFieldVar == Just f.varName ->
-                                        let mbPk = case localVarName tp.fst of
-                                              Just snm | Set.member snm curCtx.borrowedStrVars ->
-                                                map (Tuple snm) (Map.lookup snm curCtx.packedStr7Vars)
-                                              _ -> Nothing
-                                            iRaw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound aAlive false tp.snd
-                                            iTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound tp.snd
-                                            iCode = boxUnbox renames valueEnums globalClassFields currentMod Int iTy iRaw
-                                        in case mbPk of
-                                          Just (Tuple snm pkVar) ->
-                                            { prep: "let __wl_sn_i_" <> show i <> ": i64 = " <> iCode <> "; "
-                                            , apply: wl.nextVar <> ".push_packed_or_str(" <> pkVar <> ", " <> snm <> ", __wl_sn_i_" <> show i <> "); "
-                                            }
-                                          Nothing ->
-                                            let sRes = emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union aAlive (freeVariables tp.snd)) ("__wl_sn_ks_" <> show i) tp.fst
-                                            in { prep: sRes.bind <> "let __wl_sn_s_" <> show i <> " = purust_core::SmallStr::from_str(" <> sRes.ref <> "); let __wl_sn_i_" <> show i <> ": i64 = " <> iCode <> "; "
-                                               , apply: wl.nextVar <> ".push((__wl_sn_s_" <> show i <> ", __wl_sn_i_" <> show i <> ")); "
-                                               }
+                                        let emitPushSlot slotKind slotAlive tag slotE = case slotKind of
+                                              WlString -> case localVarName slotE of
+                                                Just snm | Set.member snm curCtx.borrowedStrVars, Just pkVar <- Map.lookup snm curCtx.packedStr7Vars ->
+                                                  { bind: "let " <> tag <> " = purust_core::SmallStr::from_packed7_or_str(" <> pkVar <> ", " <> snm <> "); ", var: tag }
+                                                _ ->
+                                                  let sRes = emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound slotAlive (tag <> "_ks") slotE
+                                                  in { bind: sRes.bind <> "let " <> tag <> " = purust_core::SmallStr::from_str(" <> sRes.ref <> "); ", var: tag }
+                                              _ ->
+                                                let expTy = worklistSlotExprType slotKind
+                                                    raw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound slotAlive false slotE
+                                                    code = boxUnbox renames valueEnums globalClassFields currentMod expTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound slotE) raw
+                                                in { bind: "let " <> tag <> ": " <> worklistSlotRustType slotKind <> " = " <> code <> "; ", var: tag }
+                                            s0 = emitPushSlot wl.fstKind (Set.union aAlive (freeVariables tp.snd)) ("__wl_sn_0_" <> show i) tp.fst
+                                            s1 = emitPushSlot wl.sndKind aAlive ("__wl_sn_1_" <> show i) tp.snd
+                                        in { prep: s0.bind <> s1.bind
+                                           , apply: wl.nextVar <> ".push((" <> s0.var <> ", " <> s1.var <> ")); "
+                                           }
                                       _, _ ->
                                         let raw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound aAlive false elE
                                             ty = inferTypeExpr currentMod aritiesMap globalClassFields curBound elE
@@ -613,8 +617,10 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                    if isJust mbSrcWorklist then
                      case mbSrcWorklist of
                        Just (Tuple _ wl) ->
-                         "    for &(ref __wl_el_s, __wl_el_i) in " <> wl.curVar <> ".iter() {\n" <>
-                         "        " <> updateCode <> "\n    }\n"
+                         let pat0 = if wl.fstKind == WlString then "ref __wl_el_0" else "__wl_el_0"
+                             pat1 = if wl.sndKind == WlString then "ref __wl_el_1" else "__wl_el_1"
+                         in "    for &(" <> pat0 <> ", " <> pat1 <> ") in " <> wl.curVar <> ".iter() {\n" <>
+                            "        " <> updateCode <> "\n    }\n"
                        Nothing -> ""
                    else if unwrapType elTy == Int then
                      "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>

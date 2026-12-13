@@ -26,7 +26,7 @@ import Purust.CodeGen.Ir.Analysis (argLoopContext, extractFusedPeekBranch, match
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, StringIntoSpec, UnboxedRetKind(..))
+import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, StringIntoSpec, UnboxedRetKind(..), WorklistSlotKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustStrLiteral)
 
@@ -122,10 +122,11 @@ emitBorrowedStrArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
           in "purust_core::str_cp_take_slice(" <> nCode <> ", " <> emitBorrowedStrArg env false baseExpr argAlive <> ")"
     NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
       | Just bNm <- localVarName base
-      , Just uv <- Map.lookup bNm reuseContext.unboxedStrIntTupleVars
+      , Just uv <- Map.lookup bNm reuseContext.unboxedTupleElemVars
       , (mbMod == Just (ModuleName "Data.Tuple") || (isNothing mbMod && modNameStr == "Data_Tuple"))
-      , sanitizeIdent bTy == "Tuple" && sanitizeIdent bCn == "Tuple" && fIdx == 0 ->
-          uv.sVar <> ".as_str()"
+      , sanitizeIdent bTy == "Tuple" && sanitizeIdent bCn == "Tuple"
+      , (fIdx == 0 && uv.fstKind == WlString) || (fIdx == 1 && uv.sndKind == WlString) ->
+          (if fIdx == 0 then uv.fstVar else uv.sndVar) <> ".as_str()"
     NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
       | canUseTemp
       , Just bNm <- localVarName base

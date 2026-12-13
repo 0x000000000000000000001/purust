@@ -161,7 +161,8 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
             -- as one of the next loop arguments (e.g. `go (Cons h acc) t`), reuse
             -- the unique `Rc<Adt>` allocation in place instead of `unwrap_or_clone`
             -- followed by `Rc::new`.
-            tcoReuseCode = case mbLoop, rewritten of
+            hasSpecialTcoParam = isJust reuseContext.activeScopedEnv || isJust reuseContext.activeArena || not (Map.isEmpty reuseContext.unboxedRecStateVars) || not (Map.isEmpty reuseContext.worklistTupleParams) || not (Map.isEmpty reuseContext.snocVecParams) || not (Map.isEmpty reuseContext.snocStrParams) || not (Set.isEmpty reuseContext.stackStrAccParams) || not (Set.isEmpty reuseContext.borrowedStrVars) || not (Set.isEmpty reuseContext.borrowedAdtVars) || not (Set.isEmpty reuseContext.borrowedRcAdtVars)
+            tcoReuseCode = if hasSpecialTcoParam then Nothing else case mbLoop, rewritten of
               Just loop@{ tco: true }, NeutralExpr (App rFn rArgsNea)
                 | not (Set.member fields.source (freeVariables rewritten))
                 , Just rFnName <- case localVarName rFn of

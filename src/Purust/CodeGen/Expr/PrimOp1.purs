@@ -178,7 +178,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                         let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
                         in "(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().array_len(), __rb => __rb.__purust_borrow_" <> fieldBase renames k <> "().array_len() } as i64)"
-                  _ -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.worklistStrIntParams of
+                  _ -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.worklistTupleParams of
                     Just wl -> "(" <> wl.curVar <> ".len() as i64)"
                     Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
                       Just (Tuple aNm UnboxedStrArray) -> "(" <> aNm <> ".len() as i64)"

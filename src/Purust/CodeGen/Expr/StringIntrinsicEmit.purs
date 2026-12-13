@@ -20,7 +20,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe)
-import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext)
+import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, WorklistSlotKind(..))
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, extractFusedPeekBranch, matchFusedOptCall)
@@ -359,35 +359,42 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("(" <> nm <> ")." <> method <> "()"))
              else Nothing
         NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx)) ->
-          let operandType operand = codegenExprTypeWithValueEnums valueEnums currentMod false
-                (inferTypeExpr currentMod aritiesMap globalClassFields bound operand)
-              aliveForBase = if isBorrowableLocal operandType base
-                then Set.difference alive (freeVariables base)
-                else alive
-              baseRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForBase false base
-              baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
-              modName = case mbMod of
-                Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
-                Nothing -> currentMod
-              enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
-              cName = sanitizeIdent ctorName
-              matchArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "ref f" else "_") (Array.range 0 fieldIdx)) <> (if fieldIdx >= 0 then ", .." else "")
-              expectedBaseTy = ADT tyNameStr [ modName, tyNameStr ] []
-              baseStr = boxUnbox renames valueEnums globalClassFields currentMod expectedBaseTy baseTy baseRaw
-              ctorFqn = modName <> "_" <> cName
-              fieldTy = case Map.lookup ctorFqn aritiesMap of
-                Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fieldIdx)
-                Nothing -> Any
-              fieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fieldTy
-              lenExpr = if fieldRepr == "String" then "purust_core::str_cu_length(f.as_str())"
-                        else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "f.str_cu_length()"
-                        else ""
-              baseRef = case localVarName base of
-                Just bNm | Set.member bNm reuseContext.borrowedAdtVars -> bNm
-                _ -> "(" <> baseStr <> ").as_ref()"
-          in if lenExpr == "" then Nothing
-             else Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int
-               ("{ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> lenExpr <> ", _ => unreachable!() } }"))
+          case localVarName base >>= \bNm -> Map.lookup bNm reuseContext.unboxedTupleElemVars of
+            Just wlEl | fieldIdx == 0 && wlEl.fstKind == WlString ->
+              Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("purust_core::str_cu_length((" <> wlEl.fstVar <> ").as_str())"))
+            Just wlEl | fieldIdx == 1 && wlEl.sndKind == WlString ->
+              Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("purust_core::str_cu_length((" <> wlEl.sndVar <> ").as_str())"))
+            Just _ -> Nothing
+            Nothing ->
+              let operandType operand = codegenExprTypeWithValueEnums valueEnums currentMod false
+                    (inferTypeExpr currentMod aritiesMap globalClassFields bound operand)
+                  aliveForBase = if isBorrowableLocal operandType base
+                    then Set.difference alive (freeVariables base)
+                    else alive
+                  baseRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForBase false base
+                  baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
+                  modName = case mbMod of
+                    Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                    Nothing -> currentMod
+                  enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+                  cName = sanitizeIdent ctorName
+                  matchArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "ref f" else "_") (Array.range 0 fieldIdx)) <> (if fieldIdx >= 0 then ", .." else "")
+                  expectedBaseTy = ADT tyNameStr [ modName, tyNameStr ] []
+                  baseStr = boxUnbox renames valueEnums globalClassFields currentMod expectedBaseTy baseTy baseRaw
+                  ctorFqn = modName <> "_" <> cName
+                  fieldTy = case Map.lookup ctorFqn aritiesMap of
+                    Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fieldIdx)
+                    Nothing -> Any
+                  fieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fieldTy
+                  lenExpr = if fieldRepr == "String" then "purust_core::str_cu_length(f.as_str())"
+                            else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "f.str_cu_length()"
+                            else ""
+                  baseRef = case localVarName base of
+                    Just bNm | Set.member bNm reuseContext.borrowedAdtVars -> bNm
+                    _ -> "(" <> baseStr <> ").as_ref()"
+              in if lenExpr == "" then Nothing
+                 else Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int
+                   ("{ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> lenExpr <> ", _ => unreachable!() } }"))
         _ -> Nothing
     Just "Data_String_CodePoints_take", [ nArg, sArg ] ->
       let nCode = emitBoxed Int (Set.union alive (freeVariables sArg)) nArg

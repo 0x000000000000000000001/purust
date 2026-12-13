@@ -32,6 +32,7 @@ import Purust.ListIntrinsics as ListIntrinsics
 import Purust.MapIntrinsics as MapIntrinsics
 import Purust.ModuleValues as ModuleValues
 import Purust.Opt.UnboxedRecState (emitUnboxedRecStateCompanion)
+import Purust.Opt.ScopedEnvMap (scopedEnvNewExpr, scopedEnvRustType)
 import Purust.Opt.StringInto (emitStringIntoCompanion)
 
 type BindingOptions =
@@ -223,8 +224,8 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
     Tuple scopedComp (Tuple bodyCodeRaw topWrappedLoop) = case mbScopedEnv of
       Just { seSpec, envParam } ->
         let mapPrefix = if modNameStr == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
-            seTyName = if seSpec.valIsInt then "__PurustScopedStrIntEnv" else "__PurustScopedStrEnv"
-            scReuse = fnReuseContext { activeScopedEnv = Just { fnName: identName, envParam, envIdx: seSpec.envIdx, seVar: "__purust_se", valIsInt: seSpec.valIsInt, isArena: false } }
+            seTyStr = scopedEnvRustType mapPrefix seSpec.keyKind seSpec.valKind
+            scReuse = fnReuseContext { activeScopedEnv = Just { fnName: identName, envParam, envIdx: seSpec.envIdx, seVar: "__purust_se", keyKind: seSpec.keyKind, valKind: seSpec.valKind, isArena: false } }
             Tuple scRaw scWrapped = emitFunctionBody
               { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext: scReuse, mergedArities, globalClassFields, bound
               , rawIdentName, identName, inferredType, expr, isSelfRecursive, mbLoop, deduped, argTypes, paramPairs, retType, extracted
@@ -243,11 +244,11 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
                       _ -> codegenExprTypeWithValueEnums valueEnums modNameStr true ty
                 in Just ((if p == "_" then "" else "mut ") <> p <> ": " <> tyStr)
             ) paramPairs
-            scParams = String.joinWith ", " (Array.snoc scValDecls ("__purust_se: &mut " <> mapPrefix <> seTyName <> "<'__se>"))
+            scParams = String.joinWith ", " (Array.snoc scValDecls ("__purust_se: &mut " <> seTyStr))
             retCodeStr = codegenExprTypeWithValueEnums valueEnums modNameStr true retType
             scFn = "fn " <> identName <> "__scoped" <> scLt <> "(" <> scParams <> ")" <> (if retCodeStr == "" then "" else " -> " <> retCodeStr) <> " {\n    let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = " <> scInner <> ";\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res\n}\n\n"
             nonEnvPass = Array.catMaybes (Array.mapWithIndex (\i p -> if i == seSpec.envIdx then Nothing else Just (sanitizeIdent p)) deduped)
-            wrapBody = "    let mut __purust_se_owner = " <> mapPrefix <> seTyName <> "::new(" <> envParam <> ".as_ref());\n    " <> identName <> "__scoped(" <> String.joinWith ", " (Array.snoc nonEnvPass "&mut __purust_se_owner") <> ")"
+            wrapBody = "    let mut __purust_se_owner = " <> scopedEnvNewExpr mapPrefix seSpec.keyKind seSpec.valKind (envParam <> ".as_ref()") <> ";\n    " <> identName <> "__scoped(" <> String.joinWith ", " (Array.snoc nonEnvPass "&mut __purust_se_owner") <> ")"
         in Tuple scFn (Tuple wrapBody true)
       Nothing -> case Map.lookup identName reuseContext.cowStrTupleFns, mbUnboxedRet, mbStrBorrow of
         Just cs, Just (UnboxedTuple t0 t1), Just sIdxs | isNothing nativeOverride && isNothing mbDirectEff ->

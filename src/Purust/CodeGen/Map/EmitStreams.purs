@@ -197,7 +197,6 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
     valueCmpFor OrdInt = "|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_int().cmp(&__b.unwrap_int())"
     valueCmpFor OrdString = "|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_string_ref().cmp(__b.unwrap_string_ref())"
     valueCmpFor OrdNumber = "|__a: &crate::UnknownType, __b: &crate::UnknownType| { let __x = __a.unwrap_number(); let __y = __b.unwrap_number(); if __x < __y { std::cmp::Ordering::Less } else if __x == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }"
-    valueCmpFor OrdTupleIntStr = "|__a: &crate::UnknownType, __b: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __a0, ref __a1) = *__a.unwrap_class::<" <> tupleRust <> ">(); let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__b.unwrap_class::<" <> tupleRust <> ">(); __a0.unwrap_int().cmp(&__b0.unwrap_int()).then_with(|| __a1.unwrap_string_ref().cmp(__b1.unwrap_string_ref())) }"
     valueCmpFor (OrdTuple ka kb) = "|__a: &crate::UnknownType, __b: &crate::UnknownType| " <> keyOrdValueCmpBody tupleRust 0 (OrdTuple ka kb) "__a" "__b"
     emitOrdValueCmp :: Maybe KeyOrd -> NeutralExpr -> Set.Set String -> { bind :: String, ref :: String, keepExisting :: String }
     emitOrdValueCmp mbKind ordExpr restAlive = case mbKind of
@@ -222,14 +221,6 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
       Just OrdNumber ->
         let kCode = emitBoxed Number afterKeyAlive keyExpr
         in { bind: "let __mk_k: f64 = " <> kCode <> "; ", cmpExpr: "|__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }", keyRef: "&__mk_k" }
-      Just OrdTupleIntStr ->
-        let cmpS = "|__k: &" <> tupleRust <> ", __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __a0, ref __a1) = *__k; let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __a0.unwrap_int().cmp(&__b0.unwrap_int()).then_with(|| __a1.unwrap_string_ref().cmp(__b1.unwrap_string_ref())) }"
-        in case localVarName keyExpr of
-          Just nm | Set.member nm reuseContext.borrowedAdtVars ->
-            { bind: "", cmpExpr: cmpS, keyRef: nm }
-          _ ->
-            let kCode = emitBoxed tupleTy afterKeyAlive keyExpr
-            in { bind: "let __mk_kt = " <> kCode <> "; ", cmpExpr: cmpS, keyRef: "__mk_kt.as_ref()" }
       Just (OrdTuple ka kb) ->
         case extractTupleCtorArgs currentMod keyExpr of
           Just (Tuple e0 e1) ->

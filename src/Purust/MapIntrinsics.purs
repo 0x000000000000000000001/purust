@@ -48,7 +48,6 @@ data KeyOrd
   = OrdInt
   | OrdString
   | OrdNumber
-  | OrdTupleIntStr
   | OrdTuple KeyOrd KeyOrd
 
 derive instance eqKeyOrd :: Eq KeyOrd
@@ -173,7 +172,6 @@ extractOrdKind currentMod localOrdKinds expr
           [ ordA, ordB ]
             | isVarIn currentMod "Data.Tuple" "ordTuple" fn ->
                 case extractOrdKind currentMod localOrdKinds ordA, extractOrdKind currentMod localOrdKinds ordB of
-                  Just OrdInt, Just OrdString -> Just OrdTupleIntStr
                   Just ka, Just kb -> Just (OrdTuple ka kb)
                   _, _ -> Nothing
           _ -> Nothing
@@ -221,7 +219,6 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
   | otherwise =
       let
         refineKind k = case k of
-          Just OrdTupleIntStr | not hasTupleAdt -> Nothing
           Just (OrdTuple _ _) | not hasTupleAdt -> Nothing
           other -> other
         ordK e = refineKind (extractOrdKind currentMod localOrdKinds e)

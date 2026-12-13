@@ -234,7 +234,7 @@ tryEmitSTWorkerCall emitExpr renames valueEnums currentMod allZeroArity reuseCon
                                  , not (Map.member nm boxCtx.snocVecParams)
                                  , not (Map.member nm boxCtx.snocStrParams)
                                  , not (Map.member nm boxCtx.twoListQueues)
-                                 , not (Map.member nm boxCtx.worklistStrIntParams)
+                                 , not (Map.member nm boxCtx.worklistTupleParams)
                                  , not (Map.member nm boxCtx.intSTArrVars)
                                  , codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound)) == "crate::UnknownType" ->
                                    "&" <> nm

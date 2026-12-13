@@ -137,11 +137,11 @@ emitTupleMapBatchPipeline emitExpr asFlatVec renames valueEnums currentMod allZe
         NeutralExpr (Accessor base (GetCtorField _ _ _ _ _ _)) | localVarName base == Just targetVar -> true
         NeutralExpr (App f as)
           | Just (MapIntrinsics.MapLookup info) <- MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds true true f (NonEmptyArray.toArray as)
-          , info.keyKind == Just MapIntrinsics.OrdTupleIntStr
+          , info.keyKind == Just (MapIntrinsics.OrdTuple MapIntrinsics.OrdInt MapIntrinsics.OrdString)
           , localVarName info.key == Just targetVar -> go info.map
         NeutralExpr (App f as)
           | Just (MapIntrinsics.MapMember info) <- MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds true true f (NonEmptyArray.toArray as)
-          , info.keyKind == Just MapIntrinsics.OrdTupleIntStr
+          , info.keyKind == Just (MapIntrinsics.OrdTuple MapIntrinsics.OrdInt MapIntrinsics.OrdString)
           , localVarName info.key == Just targetVar -> go info.map
         NeutralExpr (Local mbId lvl) ->
           let nm = case mbId of
@@ -341,9 +341,17 @@ emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
         LinearTupleIntStrMapBorrowedInt -> Nothing
         LinearRoDenseIntMap -> Nothing
         LinearRoStrHashMap -> Nothing
-        LinearPairIntHashMap -> Nothing
+        LinearFoldHashMap _ -> Nothing
     Just (LinearUpdDelete key) ->
-      if lm.kind == LinearRoDenseIntMap || lm.kind == LinearRoStrHashMap || lm.kind == LinearPairIntHashMap || lm.kind == LinearTupleIntStrMap || lm.kind == LinearTupleIntStrMapFlat || lm.kind == LinearTupleIntStrMapBorrowedInt then Nothing
+      let isNoOpDelete = case lm.kind of
+            LinearRoDenseIntMap -> true
+            LinearRoStrHashMap -> true
+            LinearFoldHashMap _ -> true
+            LinearTupleIntStrMap -> true
+            LinearTupleIntStrMapFlat -> true
+            LinearTupleIntStrMapBorrowedInt -> true
+            _ -> false
+      in if isNoOpDelete then Nothing
       else if lm.kind == LinearStringMap || lm.kind == LinearStringIntMap then
         case localVarName key of
           Just kn | Set.member kn reuseContext.borrowedStrVars ->
@@ -457,7 +465,7 @@ emitTupleMapBatchBorrowedInt emitExpr bindName renames valueEnums currentMod all
               NeutralExpr (UncurriedApp lFn lArgs) -> MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds true true lFn lArgs
               _ -> Nothing
         in case lCall of
-          Just (MapLookup { keyKind: Just OrdTupleIntStr, key, map: mp })
+          Just (MapLookup { keyKind: Just (OrdTuple OrdInt OrdString), key, map: mp })
             | localVarName key == Just s.elParam && localVarName mp == Just s.accParam ->
                 let fv = "__purust_mlookup_" <> lNm
                 in case extractFusedPeekBranch lNm fv lBody of
@@ -473,11 +481,11 @@ emitTupleMapBatchBorrowedInt emitExpr bindName renames valueEnums currentMod all
         NeutralExpr (Accessor base (GetCtorField _ _ _ _ _ _)) | localVarName base == Just targetVar -> true
         NeutralExpr (App f as)
           | Just (MapIntrinsics.MapLookup info) <- MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds true true f (NonEmptyArray.toArray as)
-          , info.keyKind == Just MapIntrinsics.OrdTupleIntStr
+          , info.keyKind == Just (MapIntrinsics.OrdTuple MapIntrinsics.OrdInt MapIntrinsics.OrdString)
           , localVarName info.key == Just targetVar -> go info.map
         NeutralExpr (App f as)
           | Just (MapIntrinsics.MapMember info) <- MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds true true f (NonEmptyArray.toArray as)
-          , info.keyKind == Just MapIntrinsics.OrdTupleIntStr
+          , info.keyKind == Just (MapIntrinsics.OrdTuple MapIntrinsics.OrdInt MapIntrinsics.OrdString)
           , localVarName info.key == Just targetVar -> go info.map
         NeutralExpr (Local mbId lvl) ->
           let nm = case mbId of

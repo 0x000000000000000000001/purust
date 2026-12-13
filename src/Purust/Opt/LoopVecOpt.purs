@@ -15,8 +15,12 @@ module Purust.Opt.LoopVecOpt
   , analyzeStackStrAccParams
   , matchStackStrAppend
   , exprCallsCharAt
-  , analyzeWorklistStrIntParams
-  , matchTupleStrIntCtor
+  , analyzeWorklistTupleParams
+  , matchTupleCtor
+  , worklistSlotRustType
+  , worklistSlotExprType
+  , worklistSlotFromValue
+  , worklistVecRustType
   ) where
 
 import Prelude
@@ -36,7 +40,7 @@ import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, extractFoldStep2, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (ArrayIntrinsic(..))
+import Purust.CodeGen.Types (ArrayIntrinsic(..), WorklistSlotKind(..), WorklistTupleParam)
 import Purust.DataLayout (ValueEnums)
 
 computeConstCharArrays
@@ -500,45 +504,83 @@ analyzeStackStrAccParams currentMod fnName borrowedStrIdxs paramPairs entryCalls
       _ -> { ok: noCapture pSan e && noSelfCall e, sawMut: false }
 
 -- | Match a saturated `Data.Tuple.Tuple s i` constructor application.
-matchTupleStrIntCtor :: String -> NeutralExpr -> Maybe { fst :: NeutralExpr, snd :: NeutralExpr }
-matchTupleStrIntCtor currentMod expr = case stripCodegenWrappers expr of
+worklistSlotKindOf :: ExprType -> Maybe WorklistSlotKind
+worklistSlotKindOf ty = case unwrapType ty of
+  Int -> Just WlInt
+  Number -> Just WlNumber
+  Boolean -> Just WlBoolean
+  Char -> Just WlChar
+  String -> Just WlString
+  _ -> Nothing
+
+worklistSlotRustType :: WorklistSlotKind -> String
+worklistSlotRustType = case _ of
+  WlInt -> "i64"
+  WlNumber -> "f64"
+  WlBoolean -> "bool"
+  WlChar -> "char"
+  WlString -> "purust_core::SmallStr"
+
+worklistSlotExprType :: WorklistSlotKind -> ExprType
+worklistSlotExprType = case _ of
+  WlInt -> Int
+  WlNumber -> Number
+  WlBoolean -> Boolean
+  WlChar -> Char
+  WlString -> String
+
+worklistSlotFromValue :: WorklistSlotKind -> String -> String
+worklistSlotFromValue kind valExpr = case kind of
+  WlInt -> valExpr <> ".unwrap_int()"
+  WlNumber -> valExpr <> ".unwrap_number()"
+  WlBoolean -> valExpr <> ".unwrap_bool()"
+  WlChar -> valExpr <> ".unwrap_char()"
+  WlString -> "purust_core::SmallStr::from_str(" <> valExpr <> ".unwrap_string_ref())"
+
+worklistVecRustType :: WorklistSlotKind -> WorklistSlotKind -> String
+worklistVecRustType k0 k1 =
+  "std::vec::Vec<(" <> worklistSlotRustType k0 <> ", " <> worklistSlotRustType k1 <> ")>"
+
+matchTupleCtor :: String -> NeutralExpr -> Maybe { fst :: NeutralExpr, snd :: NeutralExpr }
+matchTupleCtor currentMod expr = case stripCodegenWrappers expr of
   NeutralExpr (CtorSaturated (Qualified mbMod _) _ (ProperName tyNm) (Ident ctorNm) [ Tuple _ a0, Tuple _ a1 ])
     | (mbMod == Just (ModuleName "Data.Tuple") || (mbMod == Nothing && currentMod == "Data_Tuple"))
     , sanitizeIdent tyNm == "Tuple"
     , sanitizeIdent ctorNm == "Tuple" -> Just { fst: a0, snd: a1 }
   _ -> Nothing
 
--- | Detect TCO loop parameters of type `Array (Tuple String Int)` that act as a
--- | double-buffered level-order worklist: only read via `Array.length` and a
--- | record-accumulator `foldl` (destructuring elements as `(String, Int)` and
--- | pushing `(Tuple String Int)` items into a `[]`-initialized accumulator
--- | field that feeds the TCO self-call).
-analyzeWorklistStrIntParams
+-- | Detect TCO loop parameters of type `Array (Tuple A B)` (for concrete scalar
+-- | or String slots `A, B`) that act as a double-buffered level-order worklist:
+-- | only read via `Array.length` and a record-accumulator `foldl` (destructuring
+-- | elements as `(A, B)` and pushing `Tuple A B` items into a `[]`-initialized
+-- | accumulator field that feeds the TCO self-call).
+analyzeWorklistTupleParams
   :: ValueEnums
   -> String
   -> String
   -> Array (Tuple String ExprType)
   -> NeutralExpr
-  -> Map String { paramIdx :: Int, curVar :: String, nextVar :: String, snocFieldKey :: String }
-analyzeWorklistStrIntParams valueEnums currentMod fnName paramPairs innerExpr =
+  -> Map String WorklistTupleParam
+analyzeWorklistTupleParams valueEnums currentMod fnName paramPairs innerExpr =
   Map.fromFoldable $ Array.mapMaybe (\(Tuple idx (Tuple pName ty)) ->
     let pSan = sanitizeIdent pName
-    in if pSan == "_" || codegenExprTypeWithValueEnums valueEnums currentMod false ty /= "crate::UnknownType" || not (isArrTupleStrInt ty) then Nothing
+    in if pSan == "_" || codegenExprTypeWithValueEnums valueEnums currentMod false ty /= "crate::UnknownType" then Nothing
        else do
+         Tuple fstKind sndKind <- extractArrTupleSlotKinds ty
          snocKey <- checkWorklistParam idx pSan innerExpr
-         pure (Tuple pSan { paramIdx: idx, curVar: "__wl_cur_" <> pSan, nextVar: "__wl_next_" <> pSan, snocFieldKey: snocKey })
+         pure (Tuple pSan { paramIdx: idx, curVar: "__wl_cur_" <> pSan, nextVar: "__wl_next_" <> pSan, snocFieldKey: snocKey, fstKind, sndKind })
   ) (Array.mapWithIndex Tuple paramPairs)
   where
   arity = Array.length paramPairs
   identOf mbId lvl = case mbId of
     Just (Ident s) -> sanitizeIdent s
     Nothing -> "lvl_" <> show (unwrap lvl)
-  isArrTupleStrInt ty = case extractArrayElemTy ty of
+  extractArrTupleSlotKinds ty = case extractArrayElemTy ty of
     Just elTy -> case unwrapType elTy of
-      ADT _ fqn [ t0, t1 ] ->
-        (Array.last fqn == Just "Tuple") && unwrapType t0 == String && unwrapType t1 == Int
-      _ -> false
-    Nothing -> false
+      ADT _ fqn [ t0, t1 ] | Array.last fqn == Just "Tuple" ->
+        Tuple <$> worklistSlotKindOf t0 <*> worklistSlotKindOf t1
+      _ -> Nothing
+    Nothing -> Nothing
   onlyArrLenOrAbsent pSan = go
     where
     go e =
@@ -575,10 +617,10 @@ analyzeWorklistStrIntParams valueEnums currentMod fnName paramPairs innerExpr =
       _ -> false
     isSnocFieldExpr e = case stripCodegenWrappers e of
       NeutralExpr (App sFn sArgs) -> case arrayIntrinsicCall currentMod false sFn (NonEmptyArray.toArray sArgs) of
-        Just (SnocArray { arr, item }) | isFieldProj arr -> isJust (matchTupleStrIntCtor currentMod item)
+        Just (SnocArray { arr, item }) | isFieldProj arr -> isJust (matchTupleCtor currentMod item)
         _ -> false
       NeutralExpr (UncurriedApp sFn sArgs) -> case arrayIntrinsicCall currentMod false sFn sArgs of
-        Just (SnocArray { arr, item }) | isFieldProj arr -> isJust (matchTupleStrIntCtor currentMod item)
+        Just (SnocArray { arr, item }) | isFieldProj arr -> isJust (matchTupleCtor currentMod item)
         _ -> false
       _ -> false
     goStep e = case stripCodegenWrappers e of

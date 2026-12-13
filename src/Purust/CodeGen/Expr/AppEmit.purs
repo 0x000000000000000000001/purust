@@ -34,12 +34,12 @@ import Purust.CodeGen.Loop.Analysis (convertUnboxedRet, emitUnboxedVarAs, isBorr
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (firstLazy, firstLazyOr)
 import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, uncurriedFnArity, unwrapType)
-import Purust.CodeGen.Types (ArrayPushTarget(..), EmitExprFn, FusedOptCall(..), LinearLoopMapKind(..), LoopContext, ReuseContext, UnboxedRetKind(..))
+import Purust.CodeGen.Types (ArrayPushTarget(..), EmitExprFn, FusedOptCall(..), LinearLoopMapKind(..), LoopContext, ReuseContext, ScopedEnvKeyKind(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
 import Purust.Opt.ArenaRegion.Emit (tryEmitArenaTopCall)
-import Purust.Opt.ScopedEnvMap (extractScopedInsertChain)
+import Purust.Opt.ScopedEnvMap (extractScopedInsertChain, scopedEnvValExprType)
 import Purust.Utf16 (rustStrLiteral)
 
 genApp
@@ -239,7 +239,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
       Just loop, Just n | n == loop.name && Array.length argsArray == Array.length loop.params ->
         let paramMapHit :: forall v. Map.Map String v -> Boolean
             paramMapHit mp = isJust (Array.index loop.params i >>= \pn -> Map.lookup (sanitizeIdent pn) mp)
-        in if loop.tco && (isInvariantTcoArg loop.params i || maybe false (\ase -> ase.fnName == n && i == ase.envIdx) reuseContext.activeScopedEnv || paramMapHit reuseContext.unboxedRecStateVars || paramMapHit reuseContext.linearLoopMaps || paramMapHit reuseContext.stackListParams || paramMapHit reuseContext.twoListQueues || paramMapHit reuseContext.snocVecParams || paramMapHit reuseContext.snocStrParams || paramMapHit reuseContext.worklistStrIntParams || fromMaybe false (map (\pn -> Set.member (sanitizeIdent pn) reuseContext.stackStrAccParams) (Array.index loop.params i)) || fromMaybe false (map (\pn -> maybe false (\ar -> Set.member (sanitizeIdent pn) ar.rcInParams || Set.member (sanitizeIdent pn) ar.localArenaVars) reuseContext.activeArena) (Array.index loop.params i))) then true
+        in if loop.tco && (isInvariantTcoArg loop.params i || maybe false (\ase -> ase.fnName == n && i == ase.envIdx) reuseContext.activeScopedEnv || paramMapHit reuseContext.unboxedRecStateVars || paramMapHit reuseContext.linearLoopMaps || paramMapHit reuseContext.stackListParams || paramMapHit reuseContext.twoListQueues || paramMapHit reuseContext.snocVecParams || paramMapHit reuseContext.snocStrParams || paramMapHit reuseContext.worklistTupleParams || fromMaybe false (map (\pn -> Set.member (sanitizeIdent pn) reuseContext.stackStrAccParams) (Array.index loop.params i)) || fromMaybe false (map (\pn -> maybe false (\ar -> Set.member (sanitizeIdent pn) ar.rcInParams || Set.member (sanitizeIdent pn) ar.localArenaVars) reuseContext.activeArena) (Array.index loop.params i))) then true
            else case Map.lookup n reuseContext.localArenaRecLoops of
              Just lr | Set.member i lr.arenaParamIdxs -> true
              _ -> case Map.lookup n reuseContext.localStrBorrowLoops, Map.lookup n reuseContext.localAdtBorrowLoops, Map.lookup n reuseContext.flatMapFoldLoops of
@@ -525,7 +525,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
       if isAnyTcoCall then Nothing
       else case reuseContext.activeScopedEnv, directCallName modNameStr fn of
         Just ase, Just fullName | not ase.isArena && fullName == ase.fnName && m == lookupArity fullName ->
-          case Array.index argsArray ase.envIdx >>= extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.envParam of
+          case Array.index argsArray ase.envIdx >>= extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.keyKind ase.envParam of
             Nothing -> Nothing
             Just inserts ->
               let fnTy = fromMaybe Any (Map.lookup fullName aritiesMap)
@@ -555,11 +555,16 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                             let afterIns = Array.foldl (\s x -> Set.union s (Set.union (freeVariables x.key) (freeVariables x.val))) Set.empty (Array.drop (j + 1) inserts)
                                 vAlive = Set.union alive (Set.union envRestFree afterIns)
                                 kAlive = Set.union vAlive (freeVariables ins.val)
-                                kCode = emitBorrowedStrArg borrowEnv true ins.key kAlive
+                                kBind = case ase.keyKind of
+                                  ScopedKeyString -> "let __se_k_" <> show j <> " = " <> mapPrefix <> "__PurustScopedKey::from_str(" <> emitBorrowedStrArg borrowEnv true ins.key kAlive <> "); "
+                                  ScopedKeyInt ->
+                                    let kRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound kAlive false ins.key
+                                        kConv = boxUnbox renames valueEnums globalClassFields modNameStr Int (inferTypeExpr modNameStr aritiesMap globalClassFields bound ins.key) kRaw
+                                    in "let __se_k_" <> show j <> ": i64 = " <> kConv <> "; "
                                 vRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound vAlive false ins.val
                                 vTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound ins.val
-                                vConv = boxUnbox renames valueEnums globalClassFields modNameStr (if ase.valIsInt then Int else Any) vTy vRaw
-                            in "let __se_k_" <> show j <> " = " <> mapPrefix <> "__PurustScopedKey::from_str(" <> kCode <> "); let __se_v_" <> show j <> " = " <> vConv <> "; "
+                                vConv = boxUnbox renames valueEnums globalClassFields modNameStr (scopedEnvValExprType ase.valKind) vTy vRaw
+                            in kBind <> "let __se_v_" <> show j <> " = " <> vConv <> "; "
                           ) inserts
                           argBinds = String.joinWith "" (map (\(Tuple i c) -> "let __se_a_" <> show i <> " = " <> c <> "; ") nonEnvRendered)
                           argVars = map (\(Tuple i _) -> "__se_a_" <> show i) nonEnvRendered

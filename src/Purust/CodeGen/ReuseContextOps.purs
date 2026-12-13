@@ -60,8 +60,8 @@ shadowReuseVars names ctx =
           || Set.member s r.borrowedRefValVars
           || Map.member s r.directRecPtrVars
           || Map.member s r.borrowedTupleVars
-          || Map.member s r.unboxedStrIntTupleVars
-          || Map.member s r.worklistStrIntParams
+          || Map.member s r.unboxedTupleElemVars
+          || Map.member s r.worklistTupleParams
           || Map.member s r.worklistNextVars
           || Map.member s r.flatMapVars
           || Map.member s r.hoistedForeignObjVars
@@ -113,8 +113,8 @@ shadowReuseVars names ctx =
             , borrowedRefValVars = Set.delete s r.borrowedRefValVars
             , directRecPtrVars = Map.delete s r.directRecPtrVars
             , borrowedTupleVars = Map.delete s r.borrowedTupleVars
-            , unboxedStrIntTupleVars = Map.delete s r.unboxedStrIntTupleVars
-            , worklistStrIntParams = Map.delete s r.worklistStrIntParams
+            , unboxedTupleElemVars = Map.delete s r.unboxedTupleElemVars
+            , worklistTupleParams = Map.delete s r.worklistTupleParams
             , worklistNextVars = Map.delete s r.worklistNextVars
             , flatMapVars = Map.delete s r.flatMapVars
             , hoistedForeignObjVars = Map.delete s r.hoistedForeignObjVars
@@ -259,7 +259,7 @@ emptyReuseContext =
   , borrowedRefValVars: Set.empty
   , directRecPtrVars: Map.empty
   , borrowedTupleVars: Map.empty
-  , unboxedStrIntTupleVars: Map.empty
+  , unboxedTupleElemVars: Map.empty
   , borrowedStrVars: Set.empty
   , stackStrVars: Set.empty
   , packedStr7Vars: Map.empty
@@ -275,7 +275,7 @@ emptyReuseContext =
   , snocStrParams: Map.empty
   , stackStrAccParams: Set.empty
   , fusedInlineStr: Nothing
-  , worklistStrIntParams: Map.empty
+  , worklistTupleParams: Map.empty
   , worklistNextVars: Map.empty
   , localStrBorrowLoops: Map.empty
   , localAdtBorrowLoops: Map.empty

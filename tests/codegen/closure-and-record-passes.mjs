@@ -200,7 +200,7 @@ test('closure, record, and branch optimization structural codegen assertions', (
 
   // 5. In-place scalar record field mutation + inline exact f64 mul for large literals
   assert.match(generated, /purust_core::Value::Int\(ref mut __sf\)/, 'recStep must mutate Int record fields in place');
-  assert.match(generated, /as i32 as f64\) \* \(\(\/\*[^*]*\*\/16777619\) as i32 as f64\)/, 'mulLargeLit must lower large literal mul inline');
+  assert.match(generated, /as i32 as f64\) \* \(\((?:\/\*[^*]*\*\/)?16777619\) as i32 as f64\)/, 'mulLargeLit must lower large literal mul inline');
 });
 
 function buildAndRun(threaded) {

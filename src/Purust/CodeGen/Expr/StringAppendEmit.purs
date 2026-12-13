@@ -19,7 +19,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe)
-import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LoopContext, ReuseContext)
+import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LoopContext, ReuseContext, WorklistSlotKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Expr.AppBorrowArgs (tryEmitStringIntoCall)
@@ -80,28 +80,35 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
           NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
             | Just bNm <- localVarName base
             , Just bTy <- Map.lookup bNm bound ->
-                let modName = case mbMod of
-                      Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
-                      Nothing -> currentMod
-                    baseEnumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
-                    enumName = arenaEnumForVar reuseContext.activeArena bNm baseEnumName
-                    cName = sanitizeIdent ctorName
-                    ctorFqn = modName <> "_" <> cName
-                    fieldTy = case Map.lookup ctorFqn aritiesMap of
-                      Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fieldIdx)
-                      Nothing -> Any
-                    fieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fieldTy
-                    bRepr = codegenExprTypeWithValueEnums valueEnums currentMod false bTy
-                    isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
-                    isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
-                    fExpr = if fieldRepr == "String" then "&**__f"
-                            else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
-                            else ""
-                in if fExpr /= "" && (isRc || isBorrowed) then
-                     let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
-                         baseRef = if isBorrowed then bNm else "(" <> bNm <> ").as_ref()"
-                     in Just { baseVar: bNm, borrowExpr: "{ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExpr <> ", _ => unreachable!() } }" }
-                   else Nothing
+                case Map.lookup bNm reuseContext.unboxedTupleElemVars of
+                  Just wlEl | fieldIdx == 0 && wlEl.fstKind == WlString ->
+                    Just { baseVar: bNm, borrowExpr: wlEl.fstVar <> ".as_str()" }
+                  Just wlEl | fieldIdx == 1 && wlEl.sndKind == WlString ->
+                    Just { baseVar: bNm, borrowExpr: wlEl.sndVar <> ".as_str()" }
+                  Just _ -> Nothing
+                  Nothing ->
+                    let modName = case mbMod of
+                          Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                          Nothing -> currentMod
+                        baseEnumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+                        enumName = arenaEnumForVar reuseContext.activeArena bNm baseEnumName
+                        cName = sanitizeIdent ctorName
+                        ctorFqn = modName <> "_" <> cName
+                        fieldTy = case Map.lookup ctorFqn aritiesMap of
+                          Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fieldIdx)
+                          Nothing -> Any
+                        fieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fieldTy
+                        bRepr = codegenExprTypeWithValueEnums valueEnums currentMod false bTy
+                        isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
+                        isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
+                        fExpr = if fieldRepr == "String" then "&**__f"
+                                else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
+                                else ""
+                    in if fExpr /= "" && (isRc || isBorrowed) then
+                         let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
+                             baseRef = if isBorrowed then bNm else "(" <> bNm <> ").as_ref()"
+                         in Just { baseVar: bNm, borrowExpr: "{ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExpr <> ", _ => unreachable!() } }" }
+                       else Nothing
           _ -> Nothing
         -- Variables borrowed directly in `pushes` must stay alive through all `decls`.
         pushBorrowVars = Array.foldl (\acc p -> case matchShowCall p of

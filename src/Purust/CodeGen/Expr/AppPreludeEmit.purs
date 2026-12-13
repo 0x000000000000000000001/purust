@@ -153,6 +153,7 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
                 _ -> Nothing
               isVirtualVar v =
                 Map.member v reuseContext.borrowedTupleVars
+                  || Map.member v reuseContext.unboxedTupleElemVars
                   || Map.member v reuseContext.stackListParams
                   || Map.member v reuseContext.flatMapVars
                   || Map.member v reuseContext.linearLoopMaps

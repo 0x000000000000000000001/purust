@@ -267,13 +267,13 @@ matchFlatMapLet currentMod reuseContext aritiesMap name val body =
                         | localVarName mp == Just targetName ->
                             (((targetKind == FlatIntSet || targetKind == FlatIntHashMap) && keyKind == Just OrdInt)
                               || ((targetKind == FlatStrHashMap || targetKind == FlatStrBorrowedHashMap || targetKind == FlatStrIntBorrowedHashMap) && keyKind == Just OrdString)
-                              || ((targetKind == FlatTupleHashMap || targetKind == FlatTupleBorrowedIntHashMap) && keyKind == Just OrdTupleIntStr)
+                              || ((targetKind == FlatTupleHashMap || targetKind == FlatTupleBorrowedIntHashMap) && keyKind == Just (OrdTuple OrdInt OrdString))
                               || targetKind == FlatSortedMap) && go kf ffl key
                       Just (MapLookup { keyKind, key, map: mp })
                         | localVarName mp == Just targetName ->
                             ((targetKind == FlatIntHashMap && keyKind == Just OrdInt)
                               || ((targetKind == FlatStrHashMap || targetKind == FlatStrBorrowedHashMap || targetKind == FlatStrIntBorrowedHashMap) && keyKind == Just OrdString)
-                              || ((targetKind == FlatTupleHashMap || targetKind == FlatTupleBorrowedIntHashMap) && keyKind == Just OrdTupleIntStr)
+                              || ((targetKind == FlatTupleHashMap || targetKind == FlatTupleBorrowedIntHashMap) && keyKind == Just (OrdTuple OrdInt OrdString))
                               || targetKind == FlatSortedMap) && go kf ffl key
                       _ -> false
                 in checkFoOp || checkSize || checkFlatLoopCall || checkFoldArray || checkMapFold || checkMapOp

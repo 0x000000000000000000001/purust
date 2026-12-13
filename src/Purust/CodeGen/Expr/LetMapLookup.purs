@@ -26,12 +26,14 @@ import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
 import Purust.CodeGen.Expr.LetMapAlter (MapLookupInfo, tryEmitFusedInPlaceMapUpdate)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, extractTupleCtorArgs)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, emitStackTupleKeyPart, inferTypeExpr, keyOrdTupleRefCmpBody, shadowReuseVars)
+import Purust.CodeGen.Ir.KeyOrd (foldHashMapKeyExprs)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, firstLazy, firstLazyOr, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, exprMentionsVar, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (ExprCtx, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, UnboxedRetKind(..))
+import Purust.CodeGen.Types (ExprCtx, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, ScopedEnvKeyKind(..), ScopedEnvValKind(..), UnboxedRetKind(..))
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
+import Purust.Opt.ScopedEnvMap (scopedEnvMatchesKeyOrd, scopedEnvValExprType)
 import Purust.Utf16 (rustStrLiteral)
 
 isMapLookupExpr :: ExprCtx -> NeutralExpr -> Boolean
@@ -210,11 +212,6 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
         in { bind: kBind, cmpExpr: "|__k: &str, __mk: &crate::UnknownType| __k.cmp(__mk.unwrap_string_ref())", keyRef: kRef }
       Just OrdNumber ->
         { bind: "let __mk_k: f64 = " <> emitBoxed Number afterKeyAlive info.key <> "; ", cmpExpr: "|__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }", keyRef: "&__mk_k" }
-      Just OrdTupleIntStr ->
-        let cmpS = "|__k: &" <> tupleRust <> ", __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __a0, ref __a1) = *__k; let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __a0.unwrap_int().cmp(&__b0.unwrap_int()).then_with(|| __a1.unwrap_string_ref().cmp(__b1.unwrap_string_ref())) }"
-        in case localVarName info.key of
-          Just nm | Set.member nm reuseContext.borrowedAdtVars -> { bind: "", cmpExpr: cmpS, keyRef: nm }
-          _ -> { bind: "let __mk_kt = " <> emitBoxed tupleTy afterKeyAlive info.key <> "; ", cmpExpr: cmpS, keyRef: "__mk_kt.as_ref()" }
       Just (OrdTuple ka kb) -> case extractTupleCtorArgs currentMod info.key of
         Just (Tuple e0 e1) ->
           let part0 = emitStackTupleKeyPart tupleRust emitBoxed ka "__mk_k0" "__k.0" "__b0" (Set.union afterKeyAlive (freeVariables e1)) e0
@@ -234,7 +231,7 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
             kCode = emitBoxed Any afterKeyAlive info.key
         in { bind: "let __mk_ord = " <> ordCode <> "; let __mk_cmp = " <> mapPrefix <> "__purust_map_ord_cmp(&__mk_ord); let __mk_k = " <> kCode <> "; ", cmpExpr: "__mk_cmp", keyRef: "&__mk_k" }
     scopedLookupHit = case info.keyKind, reuseContext.activeScopedEnv of
-      Just OrdString, Just ase | localVarName info.mp == Just ase.envParam -> Just ase
+      Just kOrd, Just ase | scopedEnvMatchesKeyOrd ase.keyKind kOrd && localVarName info.mp == Just ase.envParam -> Just ase
       _, _ -> Nothing
     linearLookupVar = case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
       Just OrdInt, Just lm | lm.kind == LinearIntMap || lm.kind == LinearRoDenseIntMap ->
@@ -245,10 +242,15 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
       Nothing -> case localVarName info.key >>= \nm -> Map.lookup nm reuseContext.unboxedVars of
         Just (UnboxedTuple Int Int) -> fromMaybe "__mk_kt" (localVarName info.key)
         _ -> "{ let " <> tupleRust <> "::Tuple(ref __p0, ref __p1) = *" <> kc.keyRef <> "; (__p0.unwrap_int(), __p1.unwrap_int()) }"
+    intStrKeySetup = case extractTupleCtorArgs currentMod info.key of
+      Just _ -> { bind: "", k0: "__mk_kt.0", k1: "__mk_kt.1.as_str()" }
+      Nothing -> { bind: "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = *" <> kc.keyRef <> "; ", k0: "__lk0.unwrap_int()", k1: "__lk1.unwrap_string_ref()" }
     lookupExprCode = case scopedLookupHit, linearLookupVar of
-      Just ase, _ ->
-        if ase.valIsInt then "let __purust_mlookup_opt = " <> ase.seVar <> ".get_str(" <> kc.keyRef <> ");\n"
-        else "let __purust_mlookup_opt = " <> ase.seVar <> ".get_str_cow(" <> kc.keyRef <> ").map(|__v| __v.into_owned());\n"
+      Just ase, _ -> case ase.keyKind, ase.valKind of
+        ScopedKeyString, ScopedValBoxed -> "let __purust_mlookup_opt = " <> ase.seVar <> ".get_str_cow(" <> kc.keyRef <> ").map(|__v| __v.into_owned());\n"
+        ScopedKeyString, _ -> "let __purust_mlookup_opt = " <> ase.seVar <> ".get_str(" <> kc.keyRef <> ");\n"
+        ScopedKeyInt, ScopedValBoxed -> "let __purust_mlookup_opt = " <> ase.seVar <> ".get_int_ref(__mk_k).cloned();\n"
+        ScopedKeyInt, _ -> "let __purust_mlookup_opt = " <> ase.seVar <> ".get_int(__mk_k);\n"
       Nothing, Just lv -> "let __purust_mlookup_opt = " <> lv <> ".get(&__mk_k).cloned();\n"
       _, _ -> case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
         Just OrdString, Just lm | lm.kind == LinearStringMap ->
@@ -257,25 +259,29 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
           "let __purust_mlookup_opt = " <> lm.varName <> ".get(" <> kc.keyRef <> ").copied();\n"
         Just OrdString, Just lm | lm.kind == LinearRoStrHashMap ->
           "let __purust_mlookup_opt = " <> lm.varName <> ".get_cow(" <> kc.keyRef <> ").map(|__v| __v.into_owned());\n"
-        Just OrdTupleIntStr, Just lm | lm.kind == LinearTupleIntStrMap ->
-          "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = *" <> kc.keyRef <> "; let __purust_mlookup_opt = " <> lm.varName <> ".get(&(__lk0.unwrap_int(), " <> mapPrefix <> "__PurustFlatStrKey::from_str(__lk1.unwrap_string_ref()))).map(|__e| __e.1.clone());\n"
-        Just OrdTupleIntStr, Just lm | lm.kind == LinearTupleIntStrMapFlat ->
-          "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = *" <> kc.keyRef <> "; let __purust_mlookup_opt = " <> lm.varName <> ".get(&(__lk0.unwrap_int(), " <> mapPrefix <> "__PurustFlatStrKey::from_str(__lk1.unwrap_string_ref()))).cloned();\n"
-        Just OrdTupleIntStr, Just lm | lm.kind == LinearTupleIntStrMapBorrowedInt ->
-          "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = *" <> kc.keyRef <> "; let __purust_mlookup_opt = " <> lm.varName <> ".get(&(__lk0.unwrap_int(), __lk1.unwrap_string_ref())).copied();\n"
-        Just (OrdTuple OrdInt OrdInt), Just lm | lm.kind == LinearPairIntHashMap ->
-          case localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearMapScalarRec of
-            Just sRec -> "let __purust_mlookup_opt = " <> lm.varName <> ".get(&" <> pairKeyExpr <> ").map(|__e| purust_core::" <> sRec.structName <> "::into_value(*__e));\n"
-            Nothing -> "let __purust_mlookup_opt = " <> lm.varName <> ".get(&" <> pairKeyExpr <> ").cloned();\n"
+        Just (OrdTuple OrdInt OrdString), Just lm | lm.kind == LinearTupleIntStrMap ->
+          intStrKeySetup.bind <> "let __purust_mlookup_opt = " <> lm.varName <> ".get(&(" <> intStrKeySetup.k0 <> ", " <> mapPrefix <> "__PurustFlatStrKey::from_str(" <> intStrKeySetup.k1 <> "))).map(|__e| __e.1.clone());\n"
+        Just (OrdTuple OrdInt OrdString), Just lm | lm.kind == LinearTupleIntStrMapFlat ->
+          intStrKeySetup.bind <> "let __purust_mlookup_opt = " <> lm.varName <> ".get(&(" <> intStrKeySetup.k0 <> ", " <> mapPrefix <> "__PurustFlatStrKey::from_str(" <> intStrKeySetup.k1 <> "))).cloned();\n"
+        Just (OrdTuple OrdInt OrdString), Just lm | lm.kind == LinearTupleIntStrMapBorrowedInt ->
+          intStrKeySetup.bind <> "let __purust_mlookup_opt = " <> lm.varName <> ".get(&(" <> intStrKeySetup.k0 <> ", " <> intStrKeySetup.k1 <> ")).copied();\n"
+        Just kKind, Just lm | lm.kind == LinearFoldHashMap kKind ->
+          let mbUnboxPair = case localVarName info.key of
+                Just nm | Map.lookup nm reuseContext.unboxedVars == Just (UnboxedTuple Int Int) -> Just nm
+                _ -> Nothing
+              fke = foldHashMapKeyExprs tupleRust kKind (isJust (extractTupleCtorArgs currentMod info.key)) kc.keyRef mbUnboxPair
+          in case localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearMapScalarRec of
+            Just sRec -> "let __purust_mlookup_opt = " <> lm.varName <> ".get(" <> fke.refExpr <> ").map(|__e| purust_core::" <> sRec.structName <> "::into_value(*__e));\n"
+            Nothing -> "let __purust_mlookup_opt = " <> lm.varName <> ".get(" <> fke.refExpr <> ").cloned();\n"
         _, _ -> case info.keyKind, localVarName info.mp >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.flatMapVars) of
           Just OrdInt, Just (Tuple fmNm FlatIntHashMap) -> "let __purust_mlookup_opt = " <> fmNm <> ".get(&__mk_k).cloned();\n"
           Just OrdString, Just (Tuple fmNm FlatStrHashMap) -> "let __purust_mlookup_opt = " <> fmNm <> ".get(" <> kc.keyRef <> ").cloned();\n"
           Just OrdString, Just (Tuple fmNm FlatStrBorrowedHashMap) -> "let __purust_mlookup_opt = " <> fmNm <> ".get(" <> kc.keyRef <> ").cloned();\n"
           Just OrdString, Just (Tuple fmNm FlatStrIntBorrowedHashMap) -> "let __purust_mlookup_opt = " <> fmNm <> ".get(" <> kc.keyRef <> ").copied();\n"
-          Just OrdTupleIntStr, Just (Tuple fmNm FlatTupleHashMap) ->
-            "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = *" <> kc.keyRef <> "; let __purust_mlookup_opt = " <> fmNm <> ".get(&(__lk0.unwrap_int(), " <> mapPrefix <> "__PurustFlatStrKey::from_str(__lk1.unwrap_string_ref()))).cloned();\n"
-          Just OrdTupleIntStr, Just (Tuple fmNm FlatTupleBorrowedIntHashMap) ->
-            "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = *" <> kc.keyRef <> "; let __purust_mlookup_opt = " <> fmNm <> ".get(&(__lk0.unwrap_int(), __lk1.unwrap_string_ref())).copied();\n"
+          Just (OrdTuple OrdInt OrdString), Just (Tuple fmNm FlatTupleHashMap) ->
+            intStrKeySetup.bind <> "let __purust_mlookup_opt = " <> fmNm <> ".get(&(" <> intStrKeySetup.k0 <> ", " <> mapPrefix <> "__PurustFlatStrKey::from_str(" <> intStrKeySetup.k1 <> "))).cloned();\n"
+          Just (OrdTuple OrdInt OrdString), Just (Tuple fmNm FlatTupleBorrowedIntHashMap) ->
+            intStrKeySetup.bind <> "let __purust_mlookup_opt = " <> fmNm <> ".get(&(" <> intStrKeySetup.k0 <> ", " <> intStrKeySetup.k1 <> ")).copied();\n"
           _, Just (Tuple fmNm FlatSortedMap) ->
             "let __purust_mlookup_opt = " <> mapPrefix <> "__purust_mapvec_lookup_ref_by(" <> kc.cmpExpr <> ", " <> kc.keyRef <> ", " <> fmNm <> ".as_slice()).cloned();\n"
           _, _ ->
@@ -285,13 +291,16 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
               Just (OrdTuple OrdInt OrdInt) -> mBind <> "let __purust_mlookup_opt = " <> mapPrefix <> "__purust_map_lookup_pair_ref(" <> pairKeyExpr <> ", " <> mRef <> ").map(|__v| __v.into_owned());\n"
               Just OrdString -> mBind <> "let __purust_mlookup_opt = " <> mapPrefix <> "__purust_map_lookup_str_cow(" <> kc.keyRef <> ", " <> mRef <> ").map(|__v| __v.into_owned());\n"
               _ -> mBind <> "let __purust_mlookup_opt = " <> mapPrefix <> "__purust_map_lookup_cow_by(" <> kc.cmpExpr <> ", " <> kc.keyRef <> ", " <> mRef <> ").map(|__v| __v.into_owned());\n"
-    lookupValIsInt = maybe false _.valIsInt scopedLookupHit || case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
-      Just OrdTupleIntStr, Just lm | lm.kind == LinearTupleIntStrMapBorrowedInt -> true
-      Just OrdString, Just lm | lm.kind == LinearStringIntMap -> true
-      _, _ -> case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.flatMapVars of
-        Just OrdString, Just FlatStrIntBorrowedHashMap -> true
-        Just OrdTupleIntStr, Just FlatTupleBorrowedIntHashMap -> true
-        _, _ -> false
+    lookupScalarValTy = case scopedLookupHit of
+      Just ase | ase.valKind /= ScopedValBoxed -> Just (scopedEnvValExprType ase.valKind)
+      _ -> case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
+        Just (OrdTuple OrdInt OrdString), Just lm | lm.kind == LinearTupleIntStrMapBorrowedInt -> Just Int
+        Just OrdString, Just lm | lm.kind == LinearStringIntMap -> Just Int
+        _, _ -> case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.flatMapVars of
+          Just OrdString, Just FlatStrIntBorrowedHashMap -> Just Int
+          Just (OrdTuple OrdInt OrdString), Just FlatTupleBorrowedIntHashMap -> Just Int
+          _, _ -> Nothing
+    lookupValIsInt = isJust lookupScalarValTy
     stripForAll (ForAll _ inner) = stripForAll inner
     stripForAll t = t
     extractMaybePayloadTy ty = case stripForAll ty of
@@ -338,7 +347,7 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
       , \_ -> extractRecordPropTy info.mp >>= extractMapValPayloadTy >>= nonAny
       ]
     lookupClosedRecTy = lookupPayloadTy >>= \t -> if isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes t) then Just t else Nothing
-    justBound = Map.insert info.fieldVar (if lookupValIsInt then Int else fromMaybe Any lookupClosedRecTy) bound
+    justBound = Map.insert info.fieldVar (fromMaybe (fromMaybe Any lookupClosedRecTy) lookupScalarValTy) bound
     justReuse = case lookupPayloadTy of
       Just pTy | not lookupValIsInt && isNothing lookupClosedRecTy ->
         reuseContext { knownValPayloadTys = Map.insert info.fieldVar pTy reuseContext.knownValPayloadTys }
@@ -461,8 +470,9 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
             if isJust info.continuation || lookupValIsInt || not (onlyBorrowedRefPropUses info.fieldVar info.justArm) then Nothing
             else if isJust scopedLookupHit then
               case scopedLookupHit of
-                Just ase | not (Set.member ase.envParam (freeVariables info.justArm)) ->
-                  Just (Tuple true (ase.seVar <> ".get_str_cow(" <> kc.keyRef <> ")"))
+                Just ase | not (Set.member ase.envParam (freeVariables info.justArm)) -> case ase.keyKind of
+                  ScopedKeyString -> Just (Tuple true (ase.seVar <> ".get_str_cow(" <> kc.keyRef <> ")"))
+                  ScopedKeyInt -> Just (Tuple false (ase.seVar <> ".get_int_ref(__mk_k)"))
                 _ -> Nothing
             else case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
               Just OrdInt, Just lm | lm.kind == LinearRoDenseIntMap -> Just (Tuple false (lm.varName <> ".get(&__mk_k)"))

@@ -116,7 +116,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                   , not (Map.member arrNm reuseContext.snocStrParams)
                   , not (Map.member arrNm reuseContext.stackListParams)
                   , not (Map.member arrNm reuseContext.twoListQueues)
-                  , not (Map.member arrNm reuseContext.worklistStrIntParams)
+                  , not (Map.member arrNm reuseContext.worklistTupleParams)
                   , not (Map.member arrNm reuseContext.intSTArrVars) ->
                     Just { kind: "arr_cow", sv: arrNm, idxExpr, adtElTy: Nothing }
                 _ -> Nothing

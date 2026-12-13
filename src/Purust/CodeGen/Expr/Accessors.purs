@@ -18,7 +18,8 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
-import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
+import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx, WorklistSlotKind(..))
+import Purust.Opt.LoopVecOpt (worklistSlotExprType)
 import Purust.CodeGen.TypeRepr (isUnboxedRecordScalarTy, closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, stripCodegenWrappers, directCallName, localVarName, freeVariables, fieldBase, recordFieldIdent, sanitizeIdent)
 import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, inferTypeExpr, isUnconvertedLocal, unboxRet)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, matchUnboxedVarAccess)
@@ -284,16 +285,15 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
           Nothing -> code
         directWlTuple = do
           bNm <- localVarName base
-          uv <- Map.lookup bNm reuseContext.unboxedStrIntTupleVars
+          uv <- Map.lookup bNm reuseContext.unboxedTupleElemVars
           let m = case mbMod of
                 Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                 Nothing -> currentMod
           if m == "Data_Tuple" && sanitizeIdent tyNameStr == "Tuple" && sanitizeIdent ctorName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) then
             let resTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
-            in if fieldIdx == 0 then
-                 Just (wrapAcc (boxUnbox renames valueEnums globalClassFields currentMod resTy String (uv.sVar <> ".as_str().to_owned()")))
-               else
-                 Just (wrapAcc (boxUnbox renames valueEnums globalClassFields currentMod resTy Int uv.iVar))
+                Tuple slotVar slotKind = if fieldIdx == 0 then Tuple uv.fstVar uv.fstKind else Tuple uv.sndVar uv.sndKind
+                rawCode = if slotKind == WlString then slotVar <> ".as_str().to_owned()" else slotVar
+            in Just (wrapAcc (boxUnbox renames valueEnums globalClassFields currentMod resTy (worklistSlotExprType slotKind) rawCode))
           else Nothing
     in case directWlTuple, directUnboxedRightTuple of
       Just w, _ -> w

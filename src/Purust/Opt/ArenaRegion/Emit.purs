@@ -27,10 +27,10 @@ import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, selectInt32Loo
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, inlineLeadingJoins, localVarName, sanitizeIdent, stripCodegenWrappers)
-import Purust.CodeGen.Types (ActiveArenaSpec, ArenaAdtSpec, EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind)
+import Purust.CodeGen.Types (ActiveArenaSpec, ArenaAdtSpec, EmitExprFn, LoopContext, ReuseContext, ScopedEnvKeyKind(..), UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.ArenaRegion.Analysis (findRegionCandidate, isArenaValueExpr, isRcInExpr, unboxedRetRustTypeInArena)
-import Purust.Opt.ScopedEnvMap (extractScopedInsertChain)
+import Purust.Opt.ScopedEnvMap (extractScopedInsertChain, scopedEnvNewExpr, scopedEnvRustType, scopedEnvValExprType)
 
 emitArenaAdtDefs :: ValueEnums -> String -> Map.Map String ArenaAdtSpec -> String
 emitArenaAdtDefs valueEnums modNameStr arenaAdts =
@@ -189,7 +189,7 @@ emitArenaCompanions emitExpr renames valueEnums modNameStr allZeroArity reuseCon
         , borrowedStrVars = Set.union reuseContext.borrowedStrVars strParamNames
         , knownAsciiStrVars = Map.union asciiMap reuseContext.knownAsciiStrVars
         , targetUnboxedRet = sp.unboxedRet
-        , activeScopedEnv = map (\s -> { fnName: fullName, envParam: s.envParam, envIdx: s.seSpec.envIdx, seVar: "__purust_se", valIsInt: s.seSpec.valIsInt, isArena: true }) mbScopedSpec
+        , activeScopedEnv = map (\s -> { fnName: fullName, envParam: s.envParam, envIdx: s.seSpec.envIdx, seVar: "__purust_se", keyKind: s.seSpec.keyKind, valKind: s.seSpec.valKind, isArena: true }) mbScopedSpec
         }
       mbLoop0 = if isSelfRec then Just { name: fullName, params: deduped, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.empty } else Nothing
       hasTail = isSelfRec && hasTailSelfCall modNameStr mbLoop0 body
@@ -230,16 +230,16 @@ emitArenaCompanions emitExpr renames valueEnums modNameStr allZeroArity reuseCon
     in case mbScopedSpec of
       Just { seSpec, envParam } ->
         let mapPrefix = if modNameStr == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
-            seTyName = if seSpec.valIsInt then "__PurustScopedStrIntEnv" else "__PurustScopedStrEnv"
+            seTyStr = scopedEnvRustType mapPrefix seSpec.keyKind seSpec.valKind
             scLtDecl = "<" <> String.joinWith ", " ([ "'__a", "'__se" ] <> (if hasStrBorrow then [ "'__ps" ] else [])) <> ">"
             nonEnvDecls = Array.catMaybes (Array.mapWithIndex (\i d -> if i == seSpec.envIdx then Nothing else Just d) valParamDecls)
-            seParamDecl = "__purust_se: &mut " <> mapPrefix <> seTyName <> "<'__se>"
+            seParamDecl = "__purust_se: &mut " <> seTyStr
             scParamsDecl = String.joinWith ", " (arenaArgDecl <> nonEnvDecls <> asciiDecls <> [ seParamDecl ])
             scBody = "let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = " <> bodyFinal <> ";\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res"
             arenaPass = if sp.allocates then [ "__purust_arena" ] else []
             nonEnvPass = Array.catMaybes (Array.mapWithIndex (\i p -> if i == seSpec.envIdx then Nothing else Just (sanitizeIdent p)) deduped)
             asciiPass = map (\i -> "__purust_ascii_" <> show i) sp.asciiIdxs
-            wrapBody = "let mut __purust_se_owner = " <> mapPrefix <> seTyName <> "::new(" <> envParam <> ".as_ref());\n    " <> fullName <> "__arena__scoped(" <> String.joinWith ", " (arenaPass <> nonEnvPass <> asciiPass <> [ "&mut __purust_se_owner" ]) <> ")"
+            wrapBody = "let mut __purust_se_owner = " <> scopedEnvNewExpr mapPrefix seSpec.keyKind seSpec.valKind (envParam <> ".as_ref()") <> ";\n    " <> fullName <> "__arena__scoped(" <> String.joinWith ", " (arenaPass <> nonEnvPass <> asciiPass <> [ "&mut __purust_se_owner" ]) <> ")"
         in "fn " <> fullName <> "__arena__scoped" <> scLtDecl <> "(" <> scParamsDecl <> ")" <> (if retTyStr == "" then "" else " -> " <> retTyStr) <> " {\n    " <> scBody <> "\n}\n\n" <>
            "#[inline]\nfn " <> fullName <> fnSuffix <> ltDecl <> "(" <> paramsDecl <> ")" <> (if retTyStr == "" then "" else " -> " <> retTyStr) <> " {\n    " <> wrapBody <> "\n}\n\n"
       Nothing ->
@@ -359,7 +359,7 @@ tryEmitArenaTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, r
           useRcIn = isJust mbRcInUse
           activeSeMb = case reuseContext.activeScopedEnv of
             Just ase | ase.isArena && ase.fnName == fullName && not useRcIn ->
-              map (\inserts -> { ase, inserts }) (Array.index argsArray ase.envIdx >>= extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.envParam)
+              map (\inserts -> { ase, inserts }) (Array.index argsArray ase.envIdx >>= extractScopedInsertChain modNameStr reuseContext.localOrdKinds ase.keyKind ase.envParam)
             _ -> Nothing
           renderedArgs = Array.mapWithIndex (\i argExpr ->
             case activeSeMb of
@@ -395,11 +395,16 @@ tryEmitArenaTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, r
                          let afterIns = Array.foldl (\s x -> Set.union s (Set.union (freeVariables x.key) (freeVariables x.val))) Set.empty (Array.drop (j + 1) inserts)
                              vAlive = Set.union alive (Set.union envRestFree afterIns)
                              kAlive = Set.union vAlive (freeVariables ins.val)
-                             kCode = emitBorrowedStrArg borrowEnv true ins.key kAlive
+                             kBind = case ase.keyKind of
+                               ScopedKeyString -> "let __se_k_" <> show j <> " = " <> mapPrefix <> "__PurustScopedKey::from_str(" <> emitBorrowedStrArg borrowEnv true ins.key kAlive <> "); "
+                               ScopedKeyInt ->
+                                 let kRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound kAlive false ins.key
+                                     kConv = boxUnbox renames valueEnums globalClassFields modNameStr Int (inferTypeExpr modNameStr aritiesMap globalClassFields bound ins.key) kRaw
+                                 in "let __se_k_" <> show j <> ": i64 = " <> kConv <> "; "
                              vRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound vAlive false ins.val
                              vTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound ins.val
-                             vConv = boxUnbox renames valueEnums globalClassFields modNameStr (if ase.valIsInt then Int else Any) vTy vRaw
-                         in "let __se_k_" <> show j <> " = " <> mapPrefix <> "__PurustScopedKey::from_str(" <> kCode <> "); let __se_v_" <> show j <> " = " <> vConv <> "; "
+                             vConv = boxUnbox renames valueEnums globalClassFields modNameStr (scopedEnvValExprType ase.valKind) vTy vRaw
+                         in kBind <> "let __se_v_" <> show j <> " = " <> vConv <> "; "
                        ) inserts
                        argBinds = String.joinWith "" (map (\(Tuple i c) -> "let __se_a_" <> show i <> " = " <> c <> "; ") nonEnvRendered)
                        argVars = map (\(Tuple i _) -> "__se_a_" <> show i) nonEnvRendered
