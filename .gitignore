@@ -15,6 +15,7 @@ tests/runner/output/
 tests/runner/output-test/
 bin/purust-native
 bin/.purust-native-*/
+bin/.purust-native.*
 src/Purust/Runtime.rs
 src/Purust/RecordFields.rs
 src/Purust/NativeArrays.rs
