@@ -14,7 +14,7 @@ import Data.Int as Int
 import Data.List as List
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
@@ -30,12 +30,13 @@ import Effect.Exception as Exception
 import Effect.Ref as Ref
 import Main.Options (CliOptions)
 import Mu.Api as Mu
-import PureScript.Backend.Optimizer.Builder (buildModulesParallelWithBindingLookupAndProfile)
+import PureScript.Backend.Optimizer.Builder (buildModulesParallelWithBindingLookupAndProfile, untypedPrivateGlobals)
 import PureScript.Backend.Optimizer.Convert (BackendModule)
-import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType, Module(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType, Ident, Module(..), Qualified)
 import PureScript.Backend.Optimizer.FfiSupport (findFfiFile)
 import PureScript.Backend.Optimizer.Observation as Observation
-import PureScript.Backend.Optimizer.Semantics (OptimizationProfile(..))
+import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), InlineDirective(..), OptimizationProfile(..))
+import PureScript.Backend.Optimizer.Semantics as Semantics
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ModuleMetadata (chooseRecordShapes)
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayouts)
@@ -157,8 +158,9 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
   case prep.autoThreadedReason of
     Just reason -> liftEffect $ logProgress ("[purust] auto-enabled --threaded (" <> reason <> " detected)")
     Nothing -> pure unit
-  let directives = decoderSchemaDirectives opts.jsonSchemas prep.globalArities baseDirectives0
-  preloaded <- liftEffect $ Store.promotePrefix session prep.globalLayoutHash rawLoaded
+  let directives = if opts.devMode then baseDirectives0 else decoderSchemaDirectives opts.jsonSchemas prep.globalArities baseDirectives0
+      session' = session { baseDirectives = directives }
+  preloaded <- liftEffect $ Store.promotePrefix session' prep.globalLayoutHash rawLoaded
   let hasCandidates = not (Map.isEmpty preloaded.candidates)
 
   tPrepEnd <- liftEffect Metrics.now
@@ -288,7 +290,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       }
     observer =
       { onSkipModule: \buildEnv (Module m) view ->
-          liftEffect $ Store.validateCandidate session preloaded buildEnv.moduleIndex m.name view
+          liftEffect $ Store.validateCandidate session' preloaded buildEnv.moduleIndex m.name view
       , onReads: \_ (Module m) reads ->
           liftEffect $ Ref.modify_ (Map.insert (unwrap m.name) reads) readsRef
       }
@@ -320,7 +322,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
         preloaded.restoredHeaders
         preloaded.schedulingHints
         prepareFresh
-        (Just (Store.loadCachedImpls session preloaded))
+        (Just (Store.loadCachedImpls session' preloaded))
         (Just observer)
         onReuse
         { jobs, scheduler, onStats: Nothing }
@@ -371,7 +373,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
           , dottedName: name
           })
       else do
-        rust <- Store.loadCachedRustOrFail session entry
+        rust <- Store.loadCachedRustOrFail session' entry
         pure $ Tuple key (FreshModule rust entry.meta.coreUsageTokens entry.meta.hasFfi)
     ) restoredEntries
     freshTokens <- Parallel.parMapEffect jobs (\(Tuple name item) ->
@@ -390,7 +392,9 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
           <> map (\(Tuple name entry) ->
             Tuple (sanitizeModKey name) { dotted: name, exports: entry.meta.exports }
           ) restoredEntries
-        postPboShapes = Array.concatMap (\(Tuple _ item) -> item.res.shapes) freshEntries
+        postPboShapes =
+          Array.concatMap (\(Tuple _ item) -> item.res.shapes) freshEntries
+            <> Array.concatMap (\(Tuple _ entry) -> entry.meta.postPboShapes) restoredEntries
         canonicalShapeKey s =
           String.joinWith "," (Array.sortBy compare (Array.nub (Array.filter (not <<< String.null) (String.split (Pattern ",") s))))
         existingShapeKeys = Set.fromFoldable (map canonicalShapeKey prep.allShapes)
@@ -417,7 +421,15 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
           effs = fromMaybe [] (Map.lookup name prep.ffiDirectEffsByMod)
           toks = fromMaybe [] (Map.lookup name freshTokensMap)
           hasSpec = String.contains (Pattern ("pub fn " <> modKey <> "_spec()")) item.res.generated.code
-          depOwners = Array.nub $ sum.imports <> Array.mapMaybe (\k -> Map.lookup k keyToDotted) item.res.generated.imports
+          myIdx = fromMaybe 0 (Map.lookup name session'.indexByName)
+          isEarlierDep d = d /= name && maybe false (_ < myIdx) (Map.lookup d session'.indexByName)
+          depOwners = Array.filter isEarlierDep $ Array.nub $ sum.imports <> Array.mapMaybe (\k -> Map.lookup k keyToDotted) item.res.generated.imports
+          modDirectives = foldl (\acc qual ->
+            let ref = EvalExtern qual
+            in case Semantics.lookupDirective ref acc, Semantics.lookupDirective ref directives of
+              Nothing, Nothing -> Semantics.insertDirective ref InlineRef InlineAlways acc
+              _, _ -> acc
+          ) item.backend.directives (Set.toUnfoldable (untypedPrivateGlobals item.coreFn) :: Array (Qualified Ident))
       ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modBorrow item.modPhantom effs
       let meta :: CachedMeta
           meta =
@@ -430,7 +442,8 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , classFields: sum.classFields
             , valueEnums: sum.valueEnums
             , uncurriedFns: sum.uncurriedFns
-            , shapes: sum.shapes <> item.res.shapes
+            , shapes: sum.shapes
+            , postPboShapes: item.res.shapes
             , classShapes: sum.classShapes
             , classLabels: sum.classLabels
             , strBorrowFns: item.modBorrow
@@ -447,7 +460,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , cargoTomlSha: shas.cargoTomlSha
             , interfaceHash: ih
             , globalLayoutHash: prep.globalLayoutHash
-            , directives: Map.empty
+            , directives: modDirectives
             , implHashes: []
             , readImpls: []
             , readDirectives: []
@@ -462,9 +475,9 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
         , depOwners
         }
     ) freshEntries
-    stores <- Store.storeFreshModules jobs session preloaded.live hasCandidates saveInputs
+    stores <- Store.storeFreshModules jobs session' preloaded.live hasCandidates saveInputs
     when (not opts.devMode && not prep.usedFastPath) $ void $
-      Store.saveGlobalState session
+      Store.saveGlobalState session'
         { contextKey: session.contextKey
         , monoSigByMod: prep.monoSigByMod
         , recordTypesByMod: prep.recordTypesByMod
@@ -480,14 +493,17 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       topSlow = Array.take 10 (Array.sortBy (\a b -> compare b.ms a.ms) timings)
       slowJson = "[" <> String.joinWith "," (map (\r -> "{\"name\":" <> show r.name <> ",\"ms\":" <> show r.ms <> "}") topSlow) <> "]"
       modeStr = if opts.devMode then "dev" else "release"
+      firstMiss = if cacheMisses == 0 then "" else fromMaybe "" (Store.firstPromoteMissReason session' prep.globalLayoutHash rawLoaded preloaded)
       profJson =
         "{\"status\":\"completed\""
           <> ",\"mode\":" <> show modeStr
           <> ",\"threaded\":" <> (if prep.threaded then "true" else "false")
-          <> ",\"modules\":" <> show (Array.length session.orderedNames)
+          <> ",\"modules\":" <> show (Array.length session'.orderedNames)
+          <> ",\"proven_hits\":" <> show (Set.size preloaded.provenHits)
           <> ",\"cache_hits\":" <> show cacheHits
           <> ",\"cache_misses\":" <> show cacheMisses
           <> ",\"cache_stores\":" <> show cacheStores
+          <> ",\"first_miss\":" <> show firstMiss
           <> ",\"fast_path\":" <> (if prep.usedFastPath then "true" else "false")
           <> ",\"frontend_ms\":" <> show (Int.round (tFeEnd - tFeStart))
           <> ",\"prepare_ms\":" <> show (Int.round (tPrepEnd - tFeEnd))

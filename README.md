@@ -243,7 +243,20 @@ export const fetchNameImpl = id => (onError, onSuccess) => {
 
 **Built for multi-backend PureScript.** Because `Effect` and `EffectFnAff` are standard PureScript contracts, each backend maps them to its own native async and cancellation model: `() =>` thunks, callbacks, and a manual `AbortController` canceler in JS, versus `async fn` on Tokio and `CancelToken` in Rust.
 
-Your `.rs` and `.js` files can live side by side next to the exact same `.purs` module, and your `.rs` file remains standard Rust you can check with `rust-analyzer`, `clippy`, and `cargo test`. See the [Idiomatic Rust FFI guide](docs/ffi-idiomatic.md), [Low-level FFI & Cargo reference](docs/ffi.md), [Hello FFI](examples/hello-ffi/README.md), and [FFI session example](examples/ffi-session/README.md).
+Your `.rs` and `.js` files can live side by side next to the exact same `.purs` module, and your `.rs` file remains standard Rust you can check with `rust-analyzer`, `clippy`, and `cargo test`. See the [Idiomatic Rust FFI guide](docs/ffi-idiomatic.md), [FFI ownership & linearity guide](docs/ffi-ownership.md), [Low-level FFI & Cargo reference](docs/ffi.md), [Hello FFI](examples/hello-ffi/README.md), and [FFI session example](examples/ffi-session/README.md).
+
+## Ownership, mutability, and linearity
+
+PureScript allows unrestricted aliasing and replayable effects, so `purust` wraps `foreign import data H` values in `Rc<H>` (or `Arc<H>` when `Aff` / async is reachable). Shared `&H` borrows work directly, while `&mut self` and non-`Clone` consuming `self` methods are handled with **100% safe Rust (zero `unsafe`)** and **standard PureScript**, along four progressive patterns:
+
+| Case | Pattern | Guarantees |
+| --- | --- | --- |
+| Shared handles, pure data, `async fn` (~90% of crates) | [Direct idiomatic FFI](docs/ffi-ownership.md#case-1-shared-handles-pure-data-and-async-functions) (`&H`, `Result`, Tokio) | Static types + automatic `Aff` cancellation |
+| Non-`Clone` resources (`&mut self`, `commit(self)`) | [`Mutex<Option<T>>` + `generalBracket`](docs/ffi-ownership.md#case-2-mutable-borrows-and-consuming-methods) | Leak-free cleanup on success, exception, and cancel; clean error on escaped use |
+| Compile-time anti-escape with ordinary `do` | [`ST`-style rank-2 region (`TxM s`)](docs/ffi-ownership.md#case-3-compile-time-anti-escape-with-normal-do-notation) | Compile-time `EscapedSkolem` on handle escape + `generalBracket` cleanup |
+| Strict intra-block state machines (`Open -> Closed`) | [Ad-hoc `QualifiedDo` indexed monad](docs/ffi-ownership.md#case-4-strict-intra-block-state-transitions) (~15 lines, 0 deps) | Compile-time state transitions + `generalBracket` fallback cleanup |
+
+**Why no linear types or `purescript-substructural` core library?** Our executable [linearity lab](examples/linearity-lab/README.md) showed that substructural combinators (`a -* b`) work on `purust` without compiler changes, but investing in them as a general FFI layer is premature today: point-free routing hurts ergonomics, linear encodings only cover normal return paths (still needing `generalBracket` for exceptions and `Aff` cancellation), and extensible interpreters are not zero-cost. The four patterns above already cover practical Cargo crates cleanly; see the full `.purs` / `.rs` walkthrough in [Ownership, mutability, and linearity in Rust FFI](docs/ffi-ownership.md).
 
 ## Guides
 
@@ -251,7 +264,7 @@ Your `.rs` and `.js` files can live side by side next to the exact same `.purs` 
 | --- | --- |
 | Build my first app (`purust init` and with libraries) | [Quickstart](docs/quickstart.md) |
 | Migrate an existing JS or Go PureScript project | [Migration guide](docs/migration.md#from-a-javascript-project) |
-| Call Rust functions & Cargo crates from PureScript | [Idiomatic Rust FFI](docs/ffi-idiomatic.md) · [Low-level FFI reference](docs/ffi.md) |
+| Call Rust functions & Cargo crates from PureScript | [Idiomatic Rust FFI](docs/ffi-idiomatic.md) · [FFI ownership & linearity](docs/ffi-ownership.md) · [Low-level FFI reference](docs/ffi.md) |
 | Browse runnable examples | [Hello World](examples/hello-world/README.md) · [Hello FFI](examples/hello-ffi/README.md) · [FFI session](examples/ffi-session/README.md) · [Linearity lab](examples/linearity-lab/README.md) ([all](examples/README.md)) |
 | Look up CLI flags (`-o`, `--dev`, `--watch`, `--profile-build`) | [CLI reference](docs/cli.md) |
 | Check limitations, UTF-16 strings, or diagnose an error | [Limitations](docs/limitations.md) · [String representation](docs/string-representation.md) · [Troubleshooting & FAQ](docs/troubleshooting.md) |

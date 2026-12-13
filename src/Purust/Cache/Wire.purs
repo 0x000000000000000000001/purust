@@ -106,6 +106,7 @@ type CachedMeta =
   , valueEnums :: Set (Tuple String String)
   , uncurriedFns :: Set String
   , shapes :: Array ShapeOccurrence
+  , postPboShapes :: Array ShapeOccurrence
   , classShapes :: Array String
   , classLabels :: Array String
   , strBorrowFns :: Map String (Set Int)
@@ -322,6 +323,7 @@ encodeMeta m = do
   writeSet w (\w' (Tuple a b) -> writeStr w' a *> writeStr w' b) m.valueEnums
   writeSet w writeStr m.uncurriedFns
   writeArray w writeShapeOcc m.shapes
+  writeArray w writeShapeOcc m.postPboShapes
   writeArray w writeStr m.classShapes
   writeArray w writeStr m.classLabels
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.strBorrowFns
@@ -360,6 +362,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     valueEnums <- readSet r (\r' -> Tuple <$> readStr r' <*> readStr r')
     uncurriedFns <- readSet r readStr
     shapes <- readArray r readShapeOcc
+    postPboShapes <- readArray r readShapeOcc
     classShapes <- readArray r readStr
     classLabels <- readArray r readStr
     strBorrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
@@ -398,7 +401,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     done <- wireReaderAtEnd wr
     pure $ if not done then Nothing else Just
       { moduleName, exports, imports, ffiThreadingReason, ffiRecordStructs
-      , arities, classFields, valueEnums, uncurriedFns, shapes, classShapes
+      , arities, classFields, valueEnums, uncurriedFns, shapes, postPboShapes, classShapes
       , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs
       , monoSigHash, recordTypesHash, coreUsageTokens, crateImports, cargo
       , hasFfi, hasSpecAccessor, libRsSha, cargoTomlSha, interfaceHash

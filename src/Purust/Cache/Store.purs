@@ -12,6 +12,7 @@ module Purust.Cache.Store
   , prepareSession
   , preloadMeta
   , promotePrefix
+  , firstPromoteMissReason
   , publishOwnerImplHashes
   , publishOwnerIfaceHash
   , validateCandidate
@@ -133,7 +134,7 @@ type FreshSaveInput =
 hashContext :: CacheContext -> String
 hashContext ctx =
   Bin.sha256Utf8 $ String.joinWith "\x00"
-    [ "purust/native-cache-v1"
+    [ "purust/native-cache-v2"
     , ctx.exeFingerprint
     , show ctx.devMode
     , show ctx.threadedFlag
@@ -293,6 +294,52 @@ candidateOwners :: CachedMeta -> Array String
 candidateOwners meta =
   Array.nub $ map _.owner meta.readImpls <> map _.owner meta.readDirectives <> map _.owner meta.depIfaces
 
+firstPromoteMissReason
+  :: NativeSession
+  -> String
+  -> Map String LoadedEntry
+  -> PreloadedBuild
+  -> Maybe String
+firstPromoteMissReason session globalLayoutHash rawLoaded preloaded =
+  Array.findMap check (Array.mapWithIndex Tuple session.orderedNames)
+  where
+  proven = preloaded.provenHits
+  implMaps = Map.fromFoldable $ Array.mapMaybe (\n ->
+    map (\e -> Tuple n (Map.fromFoldable (map (\h -> Tuple h.ident h.hash) e.meta.implHashes))) (Map.lookup n preloaded.loaded)
+  ) (Set.toUnfoldable proven :: Array String)
+  check (Tuple idx name)
+    | Set.member name proven = Nothing
+    | otherwise = case Map.lookup name rawLoaded of
+        Nothing -> Just (name <> ":not-cached")
+        Just e
+          | e.meta.globalLayoutHash /= globalLayoutHash -> Just (name <> ":layout-mismatch")
+          | otherwise ->
+              let
+                isEarlier owner = maybe false (_ < idx) (Map.lookup owner session.indexByName)
+                badImpl = Array.find (\ri ->
+                  if isEarlier ri.owner then
+                    not (Set.member ri.owner proven)
+                      || fromMaybe "" (Map.lookup ri.owner implMaps >>= Map.lookup ri.ident) /= ri.expectedHash
+                  else ri.expectedHash /= ""
+                ) e.meta.readImpls
+                badDir = Array.find (\rd ->
+                  if isEarlier rd.owner then not (Set.member rd.owner proven)
+                  else
+                    let ref = EvalExtern (Qualified (Just (ModuleName rd.owner)) (Ident rd.ident))
+                    in Semantics.lookupDirective ref session.baseDirectives /= rd.expected
+                ) e.meta.readDirectives
+                badIface = Array.find (\di ->
+                  if isEarlier di.owner then
+                    not (Set.member di.owner proven)
+                      || map (\oe -> oe.meta.interfaceHash) (Map.lookup di.owner preloaded.loaded) /= Just di.expectedHash
+                  else di.expectedHash /= ""
+                ) e.meta.depIfaces
+              in case badImpl, badDir, badIface of
+                Just ri, _, _ -> Just (name <> ":impl(" <> ri.owner <> "." <> ri.ident <> ")")
+                _, Just rd, _ -> Just (name <> ":dir(" <> rd.owner <> "." <> rd.ident <> ")")
+                _, _, Just di -> Just (name <> ":iface(" <> di.owner <> ")")
+                _, _, _ -> Just (name <> ":unknown")
+
 publishOwnerImplHashes :: Bin.LiveState -> String -> Array ImplHash -> Effect Unit
 publishOwnerImplHashes live owner hashes =
   Bin.setOwnerImplHashes live owner (map _.ident hashes) (map _.hash hashes)
@@ -418,8 +465,7 @@ storeFreshModules jobs session live alreadyHashed fresh = do
                 map (\(ModuleName owner) -> { owner, ident, expected }) mbMod
               ) (Map.toUnfoldable reads.directives :: Array _)
             finalMeta = item.meta
-              { directives = item.backend.directives
-              , implHashes = hashes
+              { implHashes = hashes
               , readImpls = readImpls
               , readDirectives = readDirectives
               , depIfaces = depIfaces

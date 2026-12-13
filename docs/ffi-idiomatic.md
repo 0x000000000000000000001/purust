@@ -144,4 +144,4 @@ For low-level event streams, message consumers, and custom callbacks, `purust_co
 - `purust_core::RawString`: lossless UTF-16 string opt-out wrapper.
 - `Value` helpers: `Value::from_utf8(&str)`, `val.as_utf8()`, `val.is_null()`, `val.is_unit()`, `Value::record(...)`, `val.any_record_fields()`, `val.with_record_field(key, value)`.
 
-See [Rust FFI (legacy & Cargo sidecars)](ffi.md) for `.rs.cargo.json` dependency declarations and low-level ABI details.
+See [Ownership, mutability, and linearity in Rust FFI](ffi-ownership.md) for wrapping `&mut self`, non-`Clone` consuming `self` APIs, rank-2 scoped handles, and `QualifiedDo` state machines, and [Rust FFI (legacy & Cargo sidecars)](ffi.md) for `.rs.cargo.json` dependency declarations and low-level ABI details.

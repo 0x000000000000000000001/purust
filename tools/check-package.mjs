@@ -26,6 +26,7 @@ const required = [
   "docs/conventions.md",
   "docs/ffi.md",
   "docs/ffi-idiomatic.md",
+  "docs/ffi-ownership.md",
   "docs/limitations.md",
   "docs/migration.md",
   "docs/publication-scope.md",
