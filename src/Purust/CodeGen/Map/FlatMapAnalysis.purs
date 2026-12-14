@@ -23,6 +23,7 @@ import Purust.CodeGen.Types (ArrayIntrinsic(..), FlatMapKind(..), FlatMapSource(
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, directCallName, exprChildren, exprMentionsVar, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (matchFusedOptCall)
+import Purust.CodeGen.Expr.ForeignObjEmit (matchForeignObjectFromArrayST)
 import Purust.CodeGen.Map.FoldAnalysis (extractInOrderMapFoldLetRec, extractMapKeysOrValsExpr, matchInlinedMapSizeOrEmptyBranch, matchStrMapUnionFold, matchTupleMapBatchPipeline)
 
 matchFlatMapLet
@@ -57,6 +58,10 @@ matchFlatMapLet currentMod reuseContext aritiesMap name val body =
         Just (Tuple f [ foldDict, arr ])
           | directCallName currentMod f == Just "Foreign_Object_fromFoldable"
           , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray" ->
+              Just { kind: FlatForeignObject, source: FlatMapForeignObjectFromArray { arr } }
+        Just (Tuple f [ action ])
+          | directCallName currentMod f == Just "Foreign_Object_runST"
+          , Just arr <- matchForeignObjectFromArrayST currentMod action ->
               Just { kind: FlatForeignObject, source: FlatMapForeignObjectFromArray { arr } }
         _ -> Nothing
     isEmptyMapInit e = case stripCodegenWrappers e of

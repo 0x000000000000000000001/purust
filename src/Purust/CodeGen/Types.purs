@@ -21,6 +21,9 @@ module Purust.CodeGen.Types
   , CountedLoopBounds
   , DirectEffFnInfo
   , AltFailJoin
+  , HeadPeelListFn
+  , RangeListFn
+  , LocalRangeFn
   , ReuseContext
   , LoopContext
   , ArrayPushTarget(..)
@@ -102,6 +105,7 @@ derive instance eqFlatMapKind :: Eq FlatMapKind
 data LinearLoopMapKind
   = LinearIntSet
   | LinearIntMap
+  | LinearIntBoolPairMap
   | LinearStringMap
   | LinearStringIntMap
   | LinearTupleIntStrMap
@@ -193,6 +197,7 @@ data UnboxedRetKind
   | UnboxedRightTupleUnpacked String ExprType ExprType
   | UnboxedMaybe ExprType
   | UnboxedMaybeRef
+  | UnboxedMaybeStrRef
   | UnboxedMaybeAdtRef String
   | UnboxedRecord (Array (Tuple String ExprType))
   | UnboxedClosedRecord String
@@ -461,6 +466,9 @@ type ReuseContext =
   , provenIntCtorVars :: Map (Tuple String Int) { varName :: String, isBorrowedRc :: Boolean }
   , loopAlwaysOkCtor :: Map String String
   , altFailJoin :: Maybe AltFailJoin
+  , headPeelListFns :: Map String HeadPeelListFn
+  , rangeListFns :: Map String RangeListFn
+  , localRangeFns :: Map String LocalRangeFn
   , arenaAdts :: Map String ArenaAdtSpec
   , arenaFns :: Map String ArenaFnSpec
   , arenaEqWorkers :: Set String
@@ -746,6 +754,12 @@ type UnboxedTupleElemVar =
   { fstVar :: String, fstKind :: WorklistSlotKind, sndVar :: String, sndKind :: WorklistSlotKind }
 
 type ActiveScopedEnv = { fnName :: String, envParam :: String, envIdx :: Int, seVar :: String, keyKind :: ScopedEnvKeyKind, valKind :: ScopedEnvValKind, isArena :: Boolean }
+
+type HeadPeelListFn =
+  { listRepr :: String, nilMod :: String, nilCn :: String, consCn :: String, headVar :: String, elemListVar :: String, headOutExpr :: NeutralExpr, headOutIsId :: Boolean, predExpr :: NeutralExpr, isDivisibility :: Boolean }
+
+type RangeListFn = { listRepr :: String, nilMod :: String, nilCn :: String, consCn :: String, loIdx :: Int, hiIdx :: Int }
+type LocalRangeFn = { consFqn :: String, loExpr :: NeutralExpr }
 
 type ActiveArenaSpec =
   { adt :: ArenaAdtSpec

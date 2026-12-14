@@ -9,6 +9,9 @@ module Purust.Opt.STArrayOpt
   , extractUnboxedMaybeElemKind
   , extractReadOnlyBoxedPeekArr
   , varDeadBeforeSTArrMutation
+  , varForwardedToTagOrField
+  , extractForwardedUnboxedMaybe
+  , resolveUnboxedMaybeEff
   , matchSTArrSwapBind
   , SameIdxScalarPokeItem
   , SameIdxScalarPokeGroup
@@ -22,19 +25,19 @@ import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isJust)
+import Data.Maybe (Maybe(..), isJust, isNothing)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (Ident(..), ModuleName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level, Pair(..))
 import Purust.CodeGen.Ir.Core (alwaysDiverges, eqPureKeyExpr, extractPeekImplCall, extractPopImplCall, isMaybeNothing)
 import Purust.CodeGen.Ir.FusedBranches (extractFusedPeekLet)
-import Purust.CodeGen.TypeRepr (directCallName, exprChildren, freeVariables, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers)
-import Purust.CodeGen.Types (STArrElemKind(..))
+import Purust.CodeGen.TypeRepr (directCallName, exprChildren, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemType, stripCodegenWrappers)
+import Purust.CodeGen.Types (STArrElemKind(..), UnboxedRetKind(..))
 
 type STArrInfo = { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
 
@@ -91,6 +94,73 @@ returnsPureVar targetVar expr = case stripEffDefer expr of
     in Array.all (\a -> alwaysDiverges a || returnsPureVar targetVar a) arms
       && Array.any (returnsPureVar targetVar) arms
   _ -> false
+
+-- | True when `targetVar` is only forwarded via `EffectPure targetVar` into a
+-- | subsequent `EffectBind` whose bound variable is inspected by tag/field
+-- | (e.g. an inlined/floated `ST` helper like `top <- peek 0 h; ...; pure top`).
+varForwardedToTagOrField :: (String -> NeutralExpr -> Boolean) -> String -> NeutralExpr -> Boolean
+varForwardedToTagOrField usesTagOrField = go
+  where
+  go target e = case stripEffDefer e of
+    NeutralExpr (Let mbId lvl v b) ->
+      let nm = binderName mbId lvl
+      in not (Set.member target (freeVariables v)) && nm /= target && go target b
+    NeutralExpr (EffectBind mbId lvl v b) ->
+      let nm = binderName mbId lvl
+      in if returnsPureVar target v && not (Set.member target (freeVariables b)) then
+           usesTagOrField nm b || go nm b
+         else
+           not (Set.member target (freeVariables v)) && nm /= target && go target b
+    _ -> false
+
+-- | Recognizes an effect block that unconditionally returns an already-unboxed
+-- | `UnboxedMaybe` local variable via `EffectPure`.
+extractForwardedUnboxedMaybe :: Map String UnboxedRetKind -> NeutralExpr -> Maybe UnboxedRetKind
+extractForwardedUnboxedMaybe unboxedVars = go Set.empty
+  where
+  go shadowed e = case stripEffDefer e of
+    NeutralExpr (EffectPure p) -> case localVarName p of
+      Just nm | not (Set.member nm shadowed) -> case Map.lookup nm unboxedVars of
+        Just uk@(UnboxedMaybe _) -> Just uk
+        _ -> Nothing
+      _ -> Nothing
+    NeutralExpr (EffectBind mbId lvl _ b) -> go (Set.insert (binderName mbId lvl) shadowed) b
+    NeutralExpr (Let mbId lvl _ b) -> go (Set.insert (binderName mbId lvl) shadowed) b
+    _ -> Nothing
+
+resolveUnboxedMaybeEff
+  :: String
+  -> Map String STArrInfo
+  -> Map String UnboxedRetKind
+  -> Maybe UnboxedRetKind
+  -> (String -> NeutralExpr -> Boolean)
+  -> String
+  -> NeutralExpr
+  -> NeutralExpr
+  -> Maybe UnboxedRetKind
+resolveUnboxedMaybeEff currentMod stArrs unboxedVars targetUnboxedRet usesTagOrField name realVal effBody =
+  let
+    directUse = usesTagOrField name effBody
+    wantsUnboxedMaybe =
+      directUse
+        || varForwardedToTagOrField usesTagOrField name effBody
+        || (case targetUnboxedRet of
+              Just (UnboxedMaybe _) -> returnsPureVar name effBody
+              _ -> false)
+  in if not wantsUnboxedMaybe then Nothing
+     else case extractForwardedUnboxedMaybe unboxedVars realVal of
+       Just uk -> Just uk
+       Nothing | isUnboxedMaybeEffExpr currentMod realVal ->
+         case extractReadOnlyBoxedPeekArr currentMod stArrs realVal of
+           Just arrNm | directUse && isNothing targetUnboxedRet
+             && varDeadBeforeSTArrMutation currentMod stArrs arrNm name effBody ->
+               case Map.lookup arrNm stArrs of
+                 Just { elemKind: STArrAdt _ _ inner } -> Just (UnboxedMaybeAdtRef inner)
+                 _ -> Just UnboxedMaybeRef
+           _ -> case extractUnboxedMaybeElemKind currentMod stArrs realVal of
+             Just ek -> Just (UnboxedMaybe (stArrElemType ek))
+             Nothing -> Just (UnboxedMaybe Any)
+       Nothing -> Nothing
 
 isUnboxedMaybeEffExpr :: String -> NeutralExpr -> Boolean
 isUnboxedMaybeEffExpr currentMod expr = case stripEffDefer expr of

@@ -149,11 +149,11 @@ fn rotations() -> [[usize; 5]; 4] {
             assert!(!red(r));
             assert_eq!(count, [1, 3, 2, 3, 2][mode], "side={side}, mode={mode}");
             if mode == 0 {
-                let actual = [Rc::as_ptr(l), Rc::as_ptr(r)];
+                let actual = [Rc::as_ptr(&changed), Rc::as_ptr(l), Rc::as_ptr(r)];
                 for address in addresses {
                     assert!(
                         actual.contains(&address),
-                        "Both old cells are reused as children"
+                        "Both old cells are reused in the rotated tree"
                     );
                 }
             }

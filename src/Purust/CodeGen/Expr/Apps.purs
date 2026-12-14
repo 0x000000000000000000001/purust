@@ -351,7 +351,9 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
               Just "Control_Monad_ST_Internal_run", [ action ] | not isDev && executesInEffectBlockWith reuseContext currentMod action ->
                 wrapUnboxedApp (boxUnbox renames valueEnums globalClassFields currentMod appTy Any (emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive true action))
               Just "Foreign_Object_runST", [ action ] | not isDev && executesInEffectBlockWith reuseContext currentMod action ->
-                wrapUnboxedApp (boxUnbox renames valueEnums globalClassFields currentMod appTy (ADT "Object" [ "Foreign", "Object", "Object" ] []) ("(" <> emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive true action <> ").__purust_foreign_object_into()"))
+                case emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr of
+                  Just foCode -> wrapUnboxedApp foCode
+                  Nothing -> wrapUnboxedApp (boxUnbox renames valueEnums globalClassFields currentMod appTy (ADT "Object" [ "Foreign", "Object", "Object" ] []) ("(" <> emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive true action <> ").__purust_foreign_object_into()"))
               _, _ ->
                 let
                   emitBalancedSlab _ =

@@ -16,7 +16,7 @@ import Data.String as String
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Newtype (unwrap)
-import Data.Tuple (Tuple)
+import Data.Tuple (Tuple(..))
 import Data.Set (Set)
 import Data.Set as Set
 import Data.Map (Map)
@@ -25,7 +25,7 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (EmitExprFn, LinearLoopMapInfo, LinearLoopMapKind(..), LinearMapUpdate(..), LoopContext, ReuseContext, TupleMapBatchPipeline, TupleMapBatchStep(..))
 import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, exprChildren, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
-import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch)
+import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractTupleCtorArgs)
 import Purust.CodeGen.Map.Analysis (matchLinearLoopMapUpdate)
 
 emitTupleMapBatchPipeline
@@ -304,6 +304,16 @@ emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
             { prep: "let __lm_k_" <> tag <> ": i64 = " <> kCode <> "; let __lm_v_" <> tag <> " = " <> vCode <> "; "
             , apply: lm.varName <> ".insert(__lm_k_" <> tag <> ", __lm_v_" <> tag <> "); "
             }
+        LinearIntBoolPairMap -> case extractTupleCtorArgs currentMod val of
+          Just (Tuple bExpr _) ->
+            let bRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive false bExpr
+                bTy = inferTypeExpr currentMod aritiesMap globalClassFields bound bExpr
+                bCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean bTy bRaw
+            in Just
+              { prep: "let __lm_k_" <> tag <> ": i64 = " <> kCode <> "; let __lm_b_" <> tag <> ": bool = " <> bCode <> "; "
+              , apply: lm.varName <> ".set_flag(__lm_k_" <> tag <> ", __lm_b_" <> tag <> "); "
+              }
+          Nothing -> Nothing
         LinearStringMap ->
           let vRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive false val
               vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val

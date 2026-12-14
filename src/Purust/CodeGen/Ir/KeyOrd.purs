@@ -312,6 +312,7 @@ boxedTyForUnboxed = case _ of
   UnboxedRightTupleUnpacked _ _ _ -> ADT "Either" [ "Data", "Either", "Either" ] []
   UnboxedMaybe _ -> ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
   UnboxedMaybeRef -> ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
+  UnboxedMaybeStrRef -> ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
   UnboxedMaybeAdtRef _ -> ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
   UnboxedRecord _ -> Any
   UnboxedClosedRecord _ -> Any
@@ -336,6 +337,7 @@ unboxRet renames valueEnums globalClassFields currentMod uk code =
     UnboxedMaybe t ->
       "{ let __ub_m = " <> code <> "; match std::rc::Rc::try_unwrap(__ub_m) { std::result::Result::Ok(" <> maybePrefix <> "Maybe::Just(__ub_v)) => std::option::Option::Some(" <> fromAny t "__ub_v" <> "), std::result::Result::Ok(" <> maybePrefix <> "Maybe::Nothing) => std::option::Option::None, std::result::Result::Err(__ub_r) => match __ub_r.as_ref() { " <> maybePrefix <> "Maybe::Just(__ub_v) => std::option::Option::Some(" <> fromAny t "__ub_v.clone()" <> "), " <> maybePrefix <> "Maybe::Nothing => std::option::Option::None } } }"
     UnboxedMaybeRef -> "std::option::Option::None"
+    UnboxedMaybeStrRef -> "std::option::Option::None"
     UnboxedMaybeAdtRef _ -> "std::option::Option::None"
     UnboxedRightTupleUnpacked _ _ _ -> "unreachable!()"
     UnboxedRecord fs ->
@@ -370,6 +372,7 @@ refinedRetMatchesUnboxed valueEnums currentMod aritiesMap retTy uk =
         && Map.member "Data_Maybe_Just" aritiesMap
         && Map.member "Data_Maybe_Nothing" aritiesMap
     UnboxedMaybeRef -> false
+    UnboxedMaybeStrRef -> false
     UnboxedMaybeAdtRef _ -> false
     UnboxedStrArray -> repr == "crate::UnknownType"
     UnboxedClosedRecord _ -> false

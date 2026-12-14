@@ -20,13 +20,13 @@ import Data.Array as Array
 import Data.Array.NonEmpty as NEA
 import Data.Foldable as Foldable
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), isNothing)
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (DataDecl, Ident(..), ModuleName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (DataDecl, Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level, Pair(..))
 import Purust.Opt.IrHelpers (stripExpr)
 import Purust.MapIntrinsics.AvlCore (avlCoreLines)
 import Purust.MapIntrinsics.AvlMutate (avlMutateLines)
@@ -175,12 +175,29 @@ extractOrdKind currentMod localOrdKinds expr
                   Just ka, Just kb -> Just (OrdTuple ka kb)
                   _, _ -> Nothing
           _ -> Nothing
+      NeutralExpr (Let _ _ _ body) -> extractInlinedOrdDict currentMod localOrdKinds body
+      NeutralExpr (Lit (LitRecord props)) -> extractOrdDictProps currentMod localOrdKinds props
       _ -> Nothing
+
+extractInlinedOrdDict :: String -> Map.Map String KeyOrd -> NeutralExpr -> Maybe KeyOrd
+extractInlinedOrdDict currentMod localOrdKinds e = case stripWrappers e of
+  NeutralExpr (Let _ _ _ body) -> extractInlinedOrdDict currentMod localOrdKinds body
+  NeutralExpr (Lit (LitRecord props)) -> extractOrdDictProps currentMod localOrdKinds props
+  _ -> Nothing
+
+extractOrdDictProps :: String -> Map.Map String KeyOrd -> Array (Prop NeutralExpr) -> Maybe KeyOrd
+extractOrdDictProps currentMod localOrdKinds props =
+  case Array.find (\(Prop k _) -> k == "compare") props of
+    Just (Prop _ cmpFn) -> extractCompareFnKind currentMod localOrdKinds cmpFn
+    Nothing -> Nothing
 
 extractCompareFnKind :: String -> Map.Map String KeyOrd -> NeutralExpr -> Maybe KeyOrd
 extractCompareFnKind currentMod localOrdKinds expr = case stripWrappers expr of
   NeutralExpr (Accessor dict (GetProp "compare")) -> extractOrdKind currentMod localOrdKinds dict
   NeutralExpr (App fn args) -> case NEA.toArray args of
+    [ dict ]
+      | isVarIn currentMod "Data.Ord" "compare" fn ->
+          extractOrdKind currentMod localOrdKinds dict
     [ ltArg, eqArg, gtArg ]
       | isOrderingCtor "LT" ltArg && isOrderingCtor "EQ" eqArg && isOrderingCtor "GT" gtArg ->
           if isVarIn currentMod "Data.Ord" "ordIntImpl" fn then Just OrdInt
@@ -188,7 +205,110 @@ extractCompareFnKind currentMod localOrdKinds expr = case stripWrappers expr of
           else if isVarIn currentMod "Data.Ord" "ordNumberImpl" fn then Just OrdNumber
           else Nothing
     _ -> Nothing
+  NeutralExpr (Abs ps body) -> case NEA.toArray ps of
+    [ Tuple _ l0, Tuple _ l1 ] ->
+      extractInlineCmpBody currentMod localOrdKinds (CmpVar l0) (CmpVar l1) body
+    [ Tuple _ l0 ] -> case stripWrappers body of
+      NeutralExpr (Abs ps2 body2) | [ Tuple _ l1 ] <- NEA.toArray ps2 ->
+        extractInlineCmpBody currentMod localOrdKinds (CmpVar l0) (CmpVar l1) body2
+      _ -> Nothing
+    _ -> Nothing
+  NeutralExpr (UncurriedAbs [ Tuple _ l0, Tuple _ l1 ] body) ->
+    extractInlineCmpBody currentMod localOrdKinds (CmpVar l0) (CmpVar l1) body
   _ -> Nothing
+
+data CmpPath
+  = CmpVar Level
+  | CmpTupleIdx Int CmpPath
+
+derive instance eqCmpPath :: Eq CmpPath
+
+matchCmpPath :: String -> Map.Map Level CmpPath -> NeutralExpr -> Maybe CmpPath
+matchCmpPath currentMod aliases e = case stripWrappers e of
+  NeutralExpr (Local _ lvl) ->
+    case Map.lookup lvl aliases of
+      Just p -> Just p
+      Nothing -> Just (CmpVar lvl)
+  NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ (ProperName tNm) (Ident cNm) _ idx))
+    | (mbM == Just (ModuleName "Data.Tuple") || (isNothing mbM && currentMod == "Data_Tuple"))
+    , tNm == "Tuple" && cNm == "Tuple" && (idx == 0 || idx == 1) ->
+        map (CmpTupleIdx idx) (matchCmpPath currentMod aliases base)
+  _ -> Nothing
+
+extractInlineCmpBody :: String -> Map.Map String KeyOrd -> CmpPath -> CmpPath -> NeutralExpr -> Maybe KeyOrd
+extractInlineCmpBody currentMod localOrdKinds = go Map.empty
+  where
+  localLvlOf e = case stripWrappers e of
+    NeutralExpr (Local _ lvl) -> Just lvl
+    _ -> Nothing
+  ordTagOf rLvl cond = case stripWrappers cond of
+    NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified (Just (ModuleName "Data.Ordering")) (Ident nm))) subj))
+      | localLvlOf subj == Just rLvl && (nm == "LT" || nm == "EQ" || nm == "GT") -> Just nm
+    NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified Nothing (Ident nm))) subj))
+      | currentMod == "Data_Ordering" && localLvlOf subj == Just rLvl && (nm == "LT" || nm == "EQ" || nm == "GT") -> Just nm
+    _ -> Nothing
+  isPassThrough rLvl tag e = isOrderingCtor tag e || localLvlOf e == Just rLvl
+  extractEqArm rLvl body = case stripWrappers body of
+    NeutralExpr (Branch pairs def) ->
+      let
+        step acc (Pair cond arm) = case acc, ordTagOf rLvl cond of
+          Just st, Just "LT" | not st.hasLt && isPassThrough rLvl "LT" arm -> Just (st { hasLt = true })
+          Just st, Just "GT" | not st.hasGt && isPassThrough rLvl "GT" arm -> Just (st { hasGt = true })
+          Just st, Just "EQ" | isNothing st.eqArm -> Just (st { eqArm = Just arm })
+          _, _ -> Nothing
+      in case Foldable.foldl step (Just { hasLt: false, hasGt: false, eqArm: Nothing }) (NEA.toArray pairs) of
+        Just { hasLt: false, hasGt: false, eqArm: Just eqArm } | localLvlOf def == Just rLvl -> Just eqArm
+        Just { hasLt: true, hasGt: true, eqArm: Nothing } -> Just def
+        Just { hasLt: true, hasGt: false, eqArm: Just eqArm } | isPassThrough rLvl "GT" def -> Just eqArm
+        Just { hasLt: false, hasGt: true, eqArm: Just eqArm } | isPassThrough rLvl "LT" def -> Just eqArm
+        Just { hasLt: true, hasGt: true, eqArm: Just eqArm } -> Just eqArm
+        _ -> Nothing
+    _ -> Nothing
+  matchOrdImpl5 fn args = case args of
+    [ ltArg, eqArg, gtArg, eA, eB ]
+      | isOrderingCtor "LT" ltArg && isOrderingCtor "EQ" eqArg && isOrderingCtor "GT" gtArg ->
+          if isVarIn currentMod "Data.Ord" "ordIntImpl" fn then Just { kind: OrdInt, eA, eB }
+          else if isVarIn currentMod "Data.Ord" "ordStringImpl" fn then Just { kind: OrdString, eA, eB }
+          else if isVarIn currentMod "Data.Ord" "ordNumberImpl" fn then Just { kind: OrdNumber, eA, eB }
+          else Nothing
+    _ -> Nothing
+  matchCallArgs aliases pA pB fn argsArr = case matchOrdImpl5 fn argsArr of
+    Just r | matchCmpPath currentMod aliases r.eA == Just pA && matchCmpPath currentMod aliases r.eB == Just pB -> Just r.kind
+    _ -> case argsArr of
+      [ dict, eA, eB ]
+        | isVarIn currentMod "Data.Ord" "compare" fn
+        , matchCmpPath currentMod aliases eA == Just pA && matchCmpPath currentMod aliases eB == Just pB ->
+            extractOrdKind currentMod localOrdKinds dict
+      [ eA, eB ] | matchCmpPath currentMod aliases eA == Just pA && matchCmpPath currentMod aliases eB == Just pB ->
+        extractCompareFnKind currentMod localOrdKinds fn
+      _ -> Nothing
+  matchCall2 aliases pA pB e = case stripWrappers e of
+    NeutralExpr (App fn args) ->
+      let argsArr = NEA.toArray args
+      in case matchCallArgs aliases pA pB fn argsArr of
+        Just k -> Just k
+        Nothing -> case argsArr, stripWrappers fn of
+          [ eB ], NeutralExpr (App fnInner innerArgs) ->
+            matchCallArgs aliases pA pB fnInner (NEA.toArray innerArgs <> [ eB ])
+          _, _ -> Nothing
+    NeutralExpr (UncurriedApp fn argsArr) -> matchCallArgs aliases pA pB fn argsArr
+    _ -> Nothing
+  go aliases pA pB e = case matchCall2 aliases pA pB e of
+    Just k -> Just k
+    Nothing -> case stripWrappers e of
+      NeutralExpr (Let _ rLvl rhs body) ->
+        case extractEqArm rLvl body of
+          Just eqArm ->
+            if isOrderingCtor "EQ" eqArm then
+              go aliases pA pB rhs
+            else do
+              ka <- go aliases (CmpTupleIdx 0 pA) (CmpTupleIdx 0 pB) rhs
+              kb <- go aliases (CmpTupleIdx 1 pA) (CmpTupleIdx 1 pB) eqArm
+              pure (OrdTuple ka kb)
+          Nothing -> case matchCmpPath currentMod aliases rhs of
+            Just rp -> go (Map.insert rLvl rp aliases) pA pB body
+            Nothing -> Nothing
+      _ -> Nothing
 
 analyzeLocalOrdKinds
   :: forall r

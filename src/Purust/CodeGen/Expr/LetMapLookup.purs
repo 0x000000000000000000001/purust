@@ -16,10 +16,10 @@ import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
@@ -29,7 +29,7 @@ import Purust.CodeGen.Ir.Core (alwaysDiverges, emitStackTupleKeyPart, inferTypeE
 import Purust.CodeGen.Ir.KeyOrd (foldHashMapKeyExprs)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, firstLazy, firstLazyOr, isArenaLocalVar, isArenaRcInVar)
-import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, exprMentionsVar, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, ScopedEnvKeyKind(..), ScopedEnvValKind(..), UnboxedRetKind(..))
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
@@ -253,6 +253,8 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
         ScopedKeyInt, _ -> "let __purust_mlookup_opt = " <> ase.seVar <> ".get_int(__mk_k);\n"
       Nothing, Just lv -> "let __purust_mlookup_opt = " <> lv <> ".get(&__mk_k).cloned();\n"
       _, _ -> case info.keyKind, localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
+        Just OrdInt, Just lm | lm.kind == LinearIntBoolPairMap ->
+          "let __purust_mlookup_opt = " <> lm.varName <> ".get_tuple(&__mk_k);\n"
         Just OrdString, Just lm | lm.kind == LinearStringMap ->
           "let __purust_mlookup_opt = " <> lm.varName <> ".get(" <> kc.keyRef <> ").cloned();\n"
         Just OrdString, Just lm | lm.kind == LinearStringIntMap ->
@@ -403,6 +405,90 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
             in boxUnbox renames valueEnums globalClassFields currentMod bodyTy actualTy raw
     genArm = genArmWith reuseContext
     nothingCode = genArm bound info.nothingArm
+    tryBoolPairGuard _ = do
+      guard (isNothing info.continuation && info.keyKind == Just OrdInt)
+      lm <- localVarName info.mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps
+      guard (lm.kind == LinearIntBoolPairMap)
+      case stripCodegenWrappers info.justArm of
+        NeutralExpr (Branch bs elseArm) | [ Pair guardCond thenArm ] <- NonEmptyArray.toArray bs ->
+          let isTupleMod mbM = mbM == Just (ModuleName "Data.Tuple") || (isNothing mbM && currentMod == "Data_Tuple")
+              isTupleFieldIdx idx vName e = case stripCodegenWrappers e of
+                NeutralExpr (Accessor a (GetCtorField (Qualified mbM _) _ (ProperName tNm) (Ident cNm) _ i)) ->
+                  i == idx && isTupleMod mbM && sanitizeIdent tNm == "Tuple" && sanitizeIdent cNm == "Tuple" && localVarName a == Just vName
+                _ -> false
+              checkTupleUses allowSnd vName = go
+                where
+                go e@(NeutralExpr syn') =
+                  if isTupleFieldIdx 0 vName e then true
+                  else if allowSnd && isTupleFieldIdx 1 vName e then true
+                  else case syn' of
+                    Typed _ inner -> go inner
+                    Syn.TypeApp inner _ -> go inner
+                    Local mbId' lvl' -> localIdentOf mbId' lvl' /= vName
+                    Abs _ _ -> not (exprMentionsVar vName e)
+                    UncurriedAbs _ _ -> not (exprMentionsVar vName e)
+                    UncurriedEffectAbs _ _ -> not (exprMentionsVar vName e)
+                    LetRec _ _ _ -> not (exprMentionsVar vName e)
+                    _ -> Array.all go (exprChildren e)
+              bpVar = "__bp_b_" <> info.fieldVar
+              bpLocal = NeutralExpr (Typed Boolean (NeutralExpr (Local (Just (Ident bpVar)) (Level (-926)))))
+              substFst vName e@(NeutralExpr syn') =
+                if isTupleFieldIdx 0 vName e then bpLocal
+                else case syn' of
+                  Typed ty inner -> NeutralExpr (Typed ty (substFst vName inner))
+                  Syn.TypeApp inner t -> NeutralExpr (Syn.TypeApp (substFst vName inner) t)
+                  App f as -> NeutralExpr (App (substFst vName f) (map (substFst vName) as))
+                  UncurriedApp f as -> NeutralExpr (UncurriedApp (substFst vName f) (map (substFst vName) as))
+                  PrimOp (Op1 op a) -> NeutralExpr (PrimOp (Op1 op (substFst vName a)))
+                  PrimOp (Op2 op a b) -> NeutralExpr (PrimOp (Op2 op (substFst vName a) (substFst vName b)))
+                  Branch ps d -> NeutralExpr (Branch (map (\(Pair c b) -> Pair (substFst vName c) (substFst vName b)) ps) (substFst vName d))
+                  Let lId lLvl lV lB ->
+                    if localIdentOf lId lLvl == vName then NeutralExpr (Let lId lLvl (substFst vName lV) lB)
+                    else NeutralExpr (Let lId lLvl (substFst vName lV) (substFst vName lB))
+                  CtorSaturated q ct tn cn fs -> NeutralExpr (CtorSaturated q ct tn cn (map (\(Tuple k v) -> Tuple k (substFst vName v)) fs))
+                  Lit (LitRecord ps) -> NeutralExpr (Lit (LitRecord (map (\(Prop k v) -> Prop k (substFst vName v)) ps)))
+                  Lit (LitArray xs) -> NeutralExpr (Lit (LitArray (map (substFst vName) xs)))
+                  Accessor base acc -> NeutralExpr (Accessor (substFst vName base) acc)
+                  Update base ps -> NeutralExpr (Update (substFst vName base) (map (\(Prop k v) -> Prop k (substFst vName v)) ps))
+                  _ -> e
+              mpFree = freeVariables info.mp
+          in if not (Set.member info.fieldVar (freeVariables elseArm))
+                && Set.isEmpty (Set.intersection mpFree (freeVariables guardCond))
+                && checkTupleUses false info.fieldVar guardCond
+                && checkTupleUses true info.fieldVar thenArm
+             then
+               let guardCond' = substFst info.fieldVar guardCond
+                   thenArm' = substFst info.fieldVar thenArm
+                   bpBound = Map.insert bpVar Boolean justBound
+                   guardAlive = Set.insert bpVar (Set.union alive (Set.union (freeVariables thenArm') (freeVariables elseArm)))
+                   guardRaw = emitExpr renames valueEnums currentMod allZeroArity (justReuse { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing }) (argLoopContext newMbLoop) aritiesMap globalClassFields bpBound guardAlive false guardCond'
+                   guardCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields bpBound guardCond') guardRaw
+                   needsPayload = Set.member info.fieldVar (freeVariables thenArm')
+                   dcRefVar = "__dc_" <> info.fieldVar
+                   dcStmt =
+                     if needsPayload then
+                       "let " <> dcRefVar <> ": &" <> tupleRust <> " = match __bp_tup { std::option::Option::Some(__t) => __t, std::option::Option::None => " <> lm.varName <> ".get_base(&__mk_k).unwrap().unwrap_class::<" <> tupleRust <> ">() };\n            "
+                     else ""
+                   thenReuse =
+                     if needsPayload then justReuse { downcastAdtVars = Map.insert info.fieldVar { innerAdt: tupleRust, refVar: dcRefVar } justReuse.downcastAdtVars }
+                     else justReuse
+               in Just $
+                    "{\n    " <> kc.bind <>
+                    "    let __bp_ov: u8 = " <> lm.varName <> ".flag_override(__mk_k);\n" <>
+                    "    if __bp_ov == 3u8 {\n        " <> nothingCode <> "\n    } else {\n" <>
+                    "        let mut __bp_tup: std::option::Option<&" <> tupleRust <> "> = std::option::Option::None;\n" <>
+                    "        let __bp_found_b: std::option::Option<bool> = if __bp_ov != 0u8 {\n" <>
+                    "            std::option::Option::Some(__bp_ov == 2u8)\n" <>
+                    "        } else if let std::option::Option::Some(__bp_v) = " <> lm.varName <> ".get_base(&__mk_k) {\n" <>
+                    "            let __t: &" <> tupleRust <> " = __bp_v.unwrap_class::<" <> tupleRust <> ">();\n" <>
+                    "            __bp_tup = std::option::Option::Some(__t);\n" <>
+                    "            std::option::Option::Some(match __t { " <> tupleRust <> "::Tuple(ref __bf, ..) => __bf.unwrap_bool() })\n" <>
+                    "        } else { std::option::Option::None };\n" <>
+                    "        if let std::option::Option::Some(" <> bpVar <> ") = __bp_found_b {\n" <>
+                    "            if " <> guardCode <> " {\n                " <> dcStmt <> genArmWith thenReuse bpBound thenArm' <> "\n            } else {\n                " <> genArm bound elseArm <> "\n            }\n" <>
+                    "        } else {\n            " <> nothingCode <> "\n        }\n    }\n}"
+             else Nothing
+        _ -> Nothing
     tryBorrowedGuard _ = do
       guard (isNothing info.continuation)
       lv <- linearLookupVar
@@ -443,7 +529,27 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
             enumNm <- findEnumTag thenArm
             let refVar = "__dc_" <> info.fieldVar
             pure { innerAdt: enumNm, refVar, ownedVar: "__dc_own_" <> info.fieldVar }
-          cloneStmt = if cloneNeeded then "let mut " <> info.fieldVar <> " = " <> info.fieldVar <> ".clone();\n            " else ""
+          isDirectTcoCall e = case armMbLoop, stripCodegenWrappers e of
+            Just l, NeutralExpr (App fn args) | l.tco ->
+              (localVarName fn == Just l.name || directCallName currentMod fn == Just l.name)
+                && NonEmptyArray.length args == Array.length l.params
+            _, _ -> false
+          onlyBorrowedDowncastUses vName = goB
+            where
+            goB e@(NeutralExpr syn') = case syn' of
+              Typed _ inner -> goB inner
+              Syn.TypeApp inner _ -> goB inner
+              PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just vName -> true
+              Accessor a (GetCtorField _ _ _ _ _ _) | localVarName a == Just vName -> true
+              Accessor a (GetProp _) | localVarName a == Just vName -> true
+              Local mbId' lvl' -> localIdentOf mbId' lvl' /= vName
+              Abs _ _ -> not (exprMentionsVar vName e)
+              UncurriedAbs _ _ -> not (exprMentionsVar vName e)
+              UncurriedEffectAbs _ _ -> not (exprMentionsVar vName e)
+              LetRec _ _ _ -> not (exprMentionsVar vName e)
+              _ -> Array.all goB (exprChildren e)
+          skipCloneForBorrow = isJust thenDowncastMb && isDirectTcoCall thenArm && onlyBorrowedDowncastUses info.fieldVar thenArm
+          cloneStmt = if cloneNeeded && not skipCloneForBorrow then "let mut " <> info.fieldVar <> " = " <> info.fieldVar <> ".clone();\n            " else ""
           thenDowncastStmt = case thenDowncastMb of
             Just dc -> "let " <> dc.refVar <> ": &" <> dc.innerAdt <> " = (" <> info.fieldVar <> ").unwrap_class::<" <> dc.innerAdt <> ">();\n            "
             Nothing -> ""
@@ -522,6 +628,7 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
     alterEnv = { ctx, info, mapPrefix, tupleRust, mapTy, tupleTy, bodyTy, justBound, hasLinearLookup: isJust linearLookupVar, lookupValIsInt, lookupClosedRecTy, lookupPayloadTy, nothingCode, emitBoxed, emitBorrowedStr }
   in firstLazyOr
     [ \_ -> tryEmitFusedInPlaceMapUpdate alterEnv
+    , tryBoolPairGuard
     , tryBorrowedGuard
     , tryBorrowedLookup
     ] emitStandardLookup

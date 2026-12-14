@@ -1,10 +1,12 @@
 -- | Record update arm for expression emission (unboxed record state and in-place reuse).
 module Purust.CodeGen.Expr.Update
   ( emitUpdateArm
+  , tryEmitInPlaceSlotUpdate
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import Purust.Analysis.RecordUpdates (RecordUpdate(..), RecordReplacement(..), recordUpdate)
 import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, lookupRecordFieldKind)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Prop(..))
@@ -14,13 +16,126 @@ import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..), snd)
 import Data.Set as Set
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, exprChildren, fieldBase, freeVariables, isUnboxedRecordScalarTy, localIdentOf, localVarName, recordFieldIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isUnconvertedLocal, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, disjointTupleMoveVars)
 import Purust.CodeGen.Ir.Simplify (rewriteDeadRecordBaseAccesses)
 import Purust.Opt.UnboxedRecState (computeMovableRecFields)
+
+-- | Try to mutate a `&mut Value` array slot directly in place (zero 24-byte
+-- | `mem::replace` / store-to-load stall on the fast path) when an element
+-- | transform body is a closed-record update on `elParam` (depth 1 or nested).
+tryEmitInPlaceSlotUpdate :: ExprCtx -> String -> String -> NeutralExpr -> String -> Maybe String
+tryEmitInPlaceSlotUpdate { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } slotExpr elParam body fallbackExpr =
+  if reuseContext.devMode then Nothing
+  else case stripCodegenWrappers body of
+    NeutralExpr (Update base propsArr)
+      | localVarName base == Just elParam
+      , not (Array.null propsArr)
+      , baseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound base
+      , Just rec0 <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes baseTy
+      , codegenExprTypeWithValueEnums valueEnums currentMod false baseTy == "crate::UnknownType" ->
+          let
+            onlyDirectRecPropReads :: String -> Set.Set String -> NeutralExpr -> Boolean
+            onlyDirectRecPropReads targetVar fSet = go
+              where
+              go e =
+                if not (Set.member targetVar (freeVariables e)) then true
+                else case stripCodegenWrappers e of
+                  NeutralExpr (Accessor b (GetProp k)) | localVarName b == Just targetVar -> Set.member k fSet
+                  NeutralExpr (Local _ _) | localVarName e == Just targetVar -> false
+                  NeutralExpr (Abs _ _) -> false
+                  NeutralExpr (UncurriedAbs _ _) -> false
+                  NeutralExpr (UncurriedEffectAbs _ _) -> false
+                  NeutralExpr (LetRec _ _ _) -> false
+                  NeutralExpr (Let mbId lvl rhs b) ->
+                    go rhs && (localIdentOf mbId lvl == targetVar || go b)
+                  _ -> Array.all go (exprChildren e)
+            peelChain steps seenVars curVar curTy curRec curProps =
+              case curProps of
+                [ Prop k v ]
+                  | Set.member k curRec.fieldSet
+                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts curRec.structName k)
+                  , Just childTy <- (case unwrapType curTy of
+                      Record (Row fs _) -> map snd (Array.find (\(Tuple fk _) -> fk == k) fs)
+                      _ -> Nothing)
+                  , Just childRec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes childTy
+                  , childVar <- "__purust_upd_" <> fieldBase renames k
+                  , not (Set.member childVar seenVars)
+                  , not (Set.member childVar (boundNames v))
+                  , not (Set.member childVar (freeVariables v))
+                  , Just rw <- rewriteDeadRecordBaseAccesses renames curVar (Set.singleton k) v
+                  , Set.member k rw.detached
+                  , not (Set.member curVar (freeVariables rw.expr))
+                  , NeutralExpr (Update innerBase innerProps) <- stripCodegenWrappers rw.expr
+                  , localVarName innerBase == Just childVar
+                  , not (Array.null innerProps) ->
+                      peelChain (Array.snoc steps { rec: curRec, key: k }) (Set.insert childVar seenVars) childVar childTy childRec innerProps
+                _ ->
+                  let allInRec = Array.all (\(Prop k _) -> Set.member k curRec.fieldSet) curProps
+                      allUnique = Array.length (Array.nub (map (\(Prop k _) -> k) curProps)) == Array.length curProps
+                      allSafeFields = Array.all (\(Prop k v) ->
+                        isJust (lookupRecordFieldKind reuseContext.typedRecordLayouts curRec.structName k)
+                          || isUnboxedRecordScalarTy (inferTypeExpr currentMod aritiesMap globalClassFields (Map.insert curVar curTy bound) v)
+                          || not (Set.member curVar (freeVariables v))
+                      ) curProps
+                      allDirectReads = Array.all (\(Prop _ v) -> onlyDirectRecPropReads curVar curRec.fieldSet v) curProps
+                  in if allInRec && allUnique && allSafeFields && allDirectReads then
+                       Just { steps, leafVar: curVar, leafTy: curTy, leafRec: curRec, leafProps: curProps }
+                     else Nothing
+          in case peelChain [] (Set.fromFoldable [ "_base", elParam ]) elParam baseTy rec0 propsArr of
+            Nothing -> Nothing
+            Just np ->
+              let
+                depth = Array.length np.steps
+                leafRm = "__rm" <> show depth
+                leafBound = Map.insert np.leafVar np.leafTy bound
+                propVars = Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) Set.empty propsArr
+                leafFree = Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) Set.empty np.leafProps
+                outerKeepAlive = Set.delete np.leafVar (Set.union alive (Set.union propVars leafFree))
+                leafReuse = (shadowReuseVars [ "_base", np.leafVar ] reuseContext)
+                  { directRecPtrVars = Map.insert np.leafVar { structName: np.leafRec.structName, ptrVar: leafRm, fieldSet: np.leafRec.fieldSet, isMut: true, stSlot: Nothing } reuseContext.directRecPtrVars }
+                stagedVal targetTy v =
+                  let valCode = emitExpr renames valueEnums currentMod allZeroArity leafReuse (argLoopContext mbLoop) aritiesMap globalClassFields leafBound outerKeepAlive false v
+                      valTy = inferTypeExpr currentMod aritiesMap globalClassFields leafBound v
+                  in boxUnbox renames valueEnums globalClassFields currentMod targetTy valTy valCode
+                leafStaged = Array.mapWithIndex (\i (Prop k v) ->
+                  let mbFk = lookupRecordFieldKind reuseContext.typedRecordLayouts np.leafRec.structName k
+                      tTy = case mbFk of
+                        Just fk -> fieldKindExprType fk
+                        Nothing ->
+                          let vt = inferTypeExpr currentMod aritiesMap globalClassFields leafBound v
+                          in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
+                      tmp = "_nu_" <> show i
+                  in { bind: "let " <> tmp <> " = " <> stagedVal tTy v <> ";"
+                     , assign: emitRecordFieldMut mbFk leafRm (recordFieldIdent renames k) tTy tmp
+                     }
+                ) np.leafProps
+                leafBody =
+                  String.joinWith "\n" (map _.bind leafStaged) <> "\n" <>
+                  String.joinWith "\n" (map _.assign leafStaged) <> "\ncontinue;"
+                wrapLevel idx =
+                  let rr = "__rr" <> show idx
+                      rm = "__rm" <> show idx
+                      matExpr = if idx == 0 then "*" <> slotExpr else "__rm" <> show (idx - 1) <> "." <> recordFieldIdent renames (fromMaybe "" (map _.key (Array.index np.steps (idx - 1))))
+                  in if idx == depth then
+                       let pat = if idx == 0 then "purust_core::Value::" <> np.leafRec.structName <> "(ref mut " <> rr <> ")"
+                                 else "std::option::Option::Some(purust_core::Value::" <> np.leafRec.structName <> "(ref mut " <> rr <> "))"
+                       in "if let " <> pat <> " = " <> matExpr <> " {\n    let " <> rm <> " = purust_core::RecordSlot::rec_make_mut(" <> rr <> ");\n" <> leafBody <> "\n}"
+                     else case Array.index np.steps idx of
+                       Just st ->
+                         let pat = if idx == 0 then "purust_core::Value::" <> st.rec.structName <> "(ref mut " <> rr <> ")"
+                                   else "std::option::Option::Some(purust_core::Value::" <> st.rec.structName <> "(ref mut " <> rr <> "))"
+                         in "if let " <> pat <> " = " <> matExpr <> " {\n    let " <> rm <> " = purust_core::RecordSlot::rec_make_mut(" <> rr <> ");\n" <> wrapLevel (idx + 1) <> "\n}"
+                       Nothing -> ""
+              in Just (
+                wrapLevel 0 <> "\n" <>
+                "let mut " <> elParam <> " = std::mem::replace(" <> slotExpr <> ", purust_core::Value::Unit);\n" <>
+                "std::mem::forget(std::mem::replace(" <> slotExpr <> ", purust_core::cold_call(|| { " <> fallbackExpr <> " })));"
+              )
+    _ -> Nothing
 
 emitUpdateArm :: ExprCtx -> NeutralExpr -> Array (Prop NeutralExpr) -> String
 emitUpdateArm ctx base props =
@@ -305,13 +420,120 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
              String.joinWith "\n        " slowAssigns <>
              "\n    }"
         _, _ -> setters 0 "_base" plan
-    in
-      "{\n" <>
-      (case detachPlan of
-        Just _ -> baseCode <> detachCode <> valuesCode <> "    " <> topSettersCode <> "\n"
-        Nothing ->
-          if moveAfterProps then valuesCode <> baseCode <> "    " <> topSettersCode <> "\n"
-          else if isFlatDirectClosed then baseCode <> valuesCode <> "    " <> topSettersCode <> "\n"
-          else baseCode <> valuesCode) <>
-      "    _base\n" <>
-      "}"
+      normalResult =
+        "{\n" <>
+        (case detachPlan of
+          Just _ -> baseCode <> detachCode <> valuesCode <> "    " <> topSettersCode <> "\n"
+          Nothing ->
+            if moveAfterProps then valuesCode <> baseCode <> "    " <> topSettersCode <> "\n"
+            else if isFlatDirectClosed then baseCode <> valuesCode <> "    " <> topSettersCode <> "\n"
+            else baseCode <> valuesCode) <>
+        "    _base\n" <>
+        "}"
+      -- Direct in-place single-pass mutation for dead closed-record updates
+      -- (depth 1 or nested single-field chains like `r { a = r.a { b = ... } }`)
+      -- when all leaf updates target unboxed scalar fields or do not read the
+      -- overwritten non-scalar field for Perceus reuse.
+      onlyDirectRecPropReads :: String -> Set.Set String -> NeutralExpr -> Boolean
+      onlyDirectRecPropReads targetVar fSet = go
+        where
+        go e =
+          if not (Set.member targetVar (freeVariables e)) then true
+          else case stripCodegenWrappers e of
+            NeutralExpr (Accessor b (GetProp k)) | localVarName b == Just targetVar -> Set.member k fSet
+            NeutralExpr (Local _ _) | localVarName e == Just targetVar -> false
+            NeutralExpr (Abs _ _) -> false
+            NeutralExpr (UncurriedAbs _ _) -> false
+            NeutralExpr (UncurriedEffectAbs _ _) -> false
+            NeutralExpr (LetRec _ _ _) -> false
+            NeutralExpr (Let mbId lvl rhs body) ->
+              go rhs && (localIdentOf mbId lvl == targetVar || go body)
+            _ -> Array.all go (exprChildren e)
+      nestedInPlaceMb = case moveAfterProps, localVarName base, mbClosedRec of
+        true, Just baseNm, Just rec0 ->
+          let
+            peelChain steps seenVars curVar curTy curRec curProps =
+              case curProps of
+                [ Prop k v ]
+                  | Set.member k curRec.fieldSet
+                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts curRec.structName k)
+                  , Just childTy <- (case unwrapType curTy of
+                      Record (Row fs _) -> map snd (Array.find (\(Tuple fk _) -> fk == k) fs)
+                      _ -> Nothing)
+                  , Just childRec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes childTy
+                  , childVar <- "__purust_upd_" <> fieldBase renames k
+                  , not (Set.member childVar seenVars)
+                  , not (Set.member childVar (boundNames v))
+                  , not (Set.member childVar (freeVariables v))
+                  , Just rw <- rewriteDeadRecordBaseAccesses renames curVar (Set.singleton k) v
+                  , Set.member k rw.detached
+                  , not (Set.member curVar (freeVariables rw.expr))
+                  , NeutralExpr (Update innerBase innerProps) <- stripCodegenWrappers rw.expr
+                  , localVarName innerBase == Just childVar
+                  , not (Array.null innerProps) ->
+                      peelChain (Array.snoc steps { rec: curRec, key: k }) (Set.insert childVar seenVars) childVar childTy childRec innerProps
+                _ ->
+                  let allInRec = Array.all (\(Prop k _) -> Set.member k curRec.fieldSet) curProps
+                      allUnique = Array.length (Array.nub (map (\(Prop k _) -> k) curProps)) == Array.length curProps
+                      allSafeFields = Array.all (\(Prop k v) ->
+                        isJust (lookupRecordFieldKind reuseContext.typedRecordLayouts curRec.structName k)
+                          || isUnboxedRecordScalarTy (inferTypeExpr currentMod aritiesMap globalClassFields (Map.insert curVar curTy bound) v)
+                          || not (Set.member curVar (freeVariables v))
+                      ) curProps
+                      allDirectReads = Array.all (\(Prop _ v) -> onlyDirectRecPropReads curVar curRec.fieldSet v) curProps
+                      noOuterCapture = not (Array.null steps) || Array.all (\(Prop _ v) -> Set.member curVar (freeVariables v)) curProps
+                  in if allInRec && allUnique && allSafeFields && allDirectReads && noOuterCapture then
+                       Just { steps, leafVar: curVar, leafTy: curTy, leafRec: curRec, leafProps: curProps }
+                     else Nothing
+          in peelChain [] (Set.fromFoldable [ "_base", baseNm ]) baseNm baseTy rec0 propsArr
+        _, _, _ -> Nothing
+    in case nestedInPlaceMb of
+      Just np ->
+        let
+          depth = Array.length np.steps
+          leafRm = "__rm" <> show depth
+          leafBound = Map.insert np.leafVar np.leafTy bound
+          leafFree = Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) Set.empty np.leafProps
+          -- Keep all outer free variables alive in the fast path so the cold
+          -- fallback closure can also reference them without move conflicts.
+          outerKeepAlive = Set.delete np.leafVar (Set.union alive (Set.union propVars leafFree))
+          leafReuse = (shadowReuseVars [ "_base", np.leafVar ] reuseContext)
+            { directRecPtrVars = Map.insert np.leafVar { structName: np.leafRec.structName, ptrVar: leafRm, fieldSet: np.leafRec.fieldSet, isMut: true, stSlot: Nothing } reuseContext.directRecPtrVars }
+          leafStaged = Array.mapWithIndex (\i (Prop k v) ->
+            let mbFk = lookupRecordFieldKind reuseContext.typedRecordLayouts np.leafRec.structName k
+                tTy = case mbFk of
+                  Just fk -> fieldKindExprType fk
+                  Nothing ->
+                    let vt = inferTypeExpr currentMod aritiesMap globalClassFields leafBound v
+                    in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
+                tmp = "_nu_" <> show i
+                vCode = stagedValueWith leafReuse leafBound outerKeepAlive tTy v
+            in { bind: "let " <> tmp <> " = " <> vCode <> ";"
+               , assign: emitRecordFieldMut mbFk leafRm (recordFieldIdent renames k) tTy tmp
+               }
+          ) np.leafProps
+          leafBody =
+            String.joinWith "\n" (map _.bind leafStaged) <> "\n" <>
+            String.joinWith "\n" (map _.assign leafStaged) <> "\n__nu_ok = true;"
+          wrapLevel idx =
+            let rr = "__rr" <> show idx
+                rm = "__rm" <> show idx
+            in if idx == depth then
+                 let matExpr = if idx == 0 then "_base" else "__rm" <> show (idx - 1) <> "." <> recordFieldIdent renames (fromMaybe "" (map _.key (Array.index np.steps (idx - 1))))
+                     pat = if idx == 0 then "purust_core::Value::" <> np.leafRec.structName <> "(ref mut " <> rr <> ")"
+                           else "std::option::Option::Some(purust_core::Value::" <> np.leafRec.structName <> "(ref mut " <> rr <> "))"
+                 in "if let " <> pat <> " = " <> matExpr <> " {\n    let " <> rm <> " = purust_core::RecordSlot::rec_make_mut(" <> rr <> ");\n" <> leafBody <> "\n}"
+               else case Array.index np.steps idx of
+                 Just st ->
+                   let matExpr = if idx == 0 then "_base" else "__rm" <> show (idx - 1) <> "." <> recordFieldIdent renames (fromMaybe "" (map _.key (Array.index np.steps (idx - 1))))
+                       pat = if idx == 0 then "purust_core::Value::" <> st.rec.structName <> "(ref mut " <> rr <> ")"
+                             else "std::option::Option::Some(purust_core::Value::" <> st.rec.structName <> "(ref mut " <> rr <> "))"
+                   in "if let " <> pat <> " = " <> matExpr <> " {\n    let " <> rm <> " = purust_core::RecordSlot::rec_make_mut(" <> rr <> ");\n" <> wrapLevel (idx + 1) <> "\n}"
+                 Nothing -> ""
+          -- Re-bind `baseNm` to `_base` inside the cold fallback so `_base` is
+          -- moved into `cold_call` only when the dynamic tag fails to match.
+          fallbackExpr = case localVarName base of
+            Just baseNm -> "let mut " <> baseNm <> " = _base; " <> normalResult
+            Nothing -> normalResult
+        in "{\n    let mut _base = " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false base <> ";\n    let mut __nu_ok = false;\n    " <> wrapLevel 0 <> "\n    if !__nu_ok {\n        _base = purust_core::cold_call(|| { " <> fallbackExpr <> " });\n    }\n    _base\n}"
+      Nothing -> normalResult

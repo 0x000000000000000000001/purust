@@ -21,7 +21,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
 import Purust.CodeGen.Ir.Analysis (argLoopContext, extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
@@ -96,6 +96,17 @@ emitBorrowedStrArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
                arrNm <> ".get_str(" <> idxCode <> ").unwrap_or(" <> rustStrLiteral defStr <> ")"
              else
                "(&" <> arrNm <> ").array_get_str_cow(" <> idxCode <> ").as_deref().unwrap_or(" <> rustStrLiteral defStr <> ")"
+    NeutralExpr (Branch pairs _)
+      | canUseTemp
+      , Just (Pair firstCond _) <- Array.head (NonEmptyArray.toArray pairs)
+      , Just optVar <- case stripCodegenWrappers firstCond of
+          NeutralExpr (PrimOp (Op1 (OpIsTag _) target)) -> localVarName target
+          _ -> Nothing
+      , Map.lookup optVar reuseContext.unboxedVars == Just UnboxedMaybeStrRef
+      , Just br <- extractFusedPeekBranch optVar "__purust_opt_sb" arg
+      , localVarName br.justArm == Just "__purust_opt_sb"
+      , NeutralExpr (Lit (LitString defStr)) <- stripCodegenWrappers br.nothingArm ->
+          optVar <> ".unwrap_or(" <> rustStrLiteral defStr <> ")"
     NeutralExpr (App dFn dArgs)
       | directCallName modNameStr dFn == Just "Data_String_CodeUnits_drop"
       , [ nExpr, baseExpr ] <- NonEmptyArray.toArray dArgs

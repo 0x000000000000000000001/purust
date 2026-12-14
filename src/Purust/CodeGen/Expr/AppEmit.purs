@@ -19,6 +19,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Effect.TraversalCallEmit (typedTraversalCall)
 import Purust.CodeGen.Expr.AbsEmit (tryEmitAdaptedAbs)
 import Purust.CodeGen.Expr.AppBorrowArgs (emitBorrowedAdtArg, emitBorrowedStrArg, useAdtBorrowAtCall)
@@ -33,7 +34,7 @@ import Purust.CodeGen.List.SpineFusion (tryEmitSpineFusedCall)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet, emitUnboxedVarAs, isBorrowableLocal)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (firstLazy, firstLazyOr)
-import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, uncurriedFnArity, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, fieldBase, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, uncurriedFnArity, unwrapType)
 import Purust.CodeGen.Types (ArrayPushTarget(..), EmitExprFn, FusedOptCall(..), LinearLoopMapKind(..), LoopContext, ReuseContext, ScopedEnvKeyKind(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
@@ -285,12 +286,33 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                    Nothing, Nothing -> false
                else false
         Nothing -> false
+    argIdxs = Array.range 0 (Array.length argsArray - 1)
+    tcoEvalOrder = case tcoLoopParams of
+      Just lp
+        | Array.all (\i -> not (skipOwnedArg i) || isInvariantTcoArg lp i) argIdxs ->
+            let
+              isDeferrableMove i =
+                not (isInvariantTcoArg lp i) && case Array.index argsArray i >>= localVarName of
+                  Just v
+                    | not (Set.member v invariantTcoVars)
+                    , not (Set.member v alive) ->
+                        Array.any (\j -> j > i && maybe false (Set.member v) (Array.index effectiveArgsFree j)) argIdxs
+                  _ -> false
+              nonDef = Array.filter (not <<< isDeferrableMove) argIdxs
+              def = Array.filter isDeferrableMove argIdxs
+            in nonDef <> def
+      _ -> argIdxs
+    laterIdxsAfter i = case Array.findIndex (_ == i) tcoEvalOrder of
+      Just pos -> Array.drop (pos + 1) tcoEvalOrder
+      Nothing -> Array.drop (i + 1) argIdxs
     argsCodeAndTyArray = Array.mapWithIndex (\i arg ->
       if skipOwnedArg i then Tuple Any ""
       else
-        let subsequentArgsFree = Array.drop (i + 1) effectiveArgsFree
+        let laterIdxs = laterIdxsAfter i
+            subsequentArgsFree = Array.mapMaybe (\j -> Array.index effectiveArgsFree j) laterIdxs
+            laterArgsArr = Array.mapMaybe (\j -> Array.index argsArray j) laterIdxs
             aliveForArg0 = Set.union invariantTcoVars (Set.union borrowedFnVars (Set.union alive (Array.foldl Set.union Set.empty subsequentArgsFree)))
-            disjointTup = disjointTupleMoveVars valueEnums modNameStr reuseContext.unboxedVars (Set.union invariantTcoVars (Set.union borrowedFnVars alive)) arg (Array.drop (i + 1) argsArray)
+            disjointTup = disjointTupleMoveVars valueEnums modNameStr reuseContext.unboxedVars (Set.union invariantTcoVars (Set.union borrowedFnVars alive)) arg laterArgsArr
             aliveForArg = Set.difference aliveForArg0 disjointTup
             expectedArgTy =
               let baseExp = fromMaybe Any (Array.index calleeDefArgs i)
@@ -300,14 +322,23 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                    Nothing -> Any
         in case stripCodegenWrappers arg, stripCodegenWrappers fn of
           NeutralExpr PrimUndefined, NeutralExpr (Accessor _ (GetProp _)) -> Tuple Any "purust_core::Value::Unit"
-          _, _ -> case tryEmitAdaptedAbs emitExpr renames valueEnums modNameStr allZeroArity reuseContext aritiesMap globalClassFields bound aliveForArg expectedArgTy arg of
-            Just adaptedCode -> Tuple expectedArgTy adaptedCode
-            Nothing -> case emitUnboxedVarAs renames valueEnums modNameStr globalClassFields reuseContext.unboxedVars aliveForArg expectedArgTy arg of
-              Just uArgCode -> Tuple expectedArgTy uArgCode
-              Nothing ->
-                let argTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound arg
-                    argCode = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
-                in Tuple argTy argCode
+          _, _ -> case tcoLoopParams >>= \lp -> Array.index lp i >>= \pn -> Map.lookup (sanitizeIdent pn) reuseContext.unboxedVars of
+            Just targetUk ->
+              case localVarName arg >>= \aNm -> Map.lookup aNm reuseContext.unboxedVars <#> Tuple aNm of
+                Just (Tuple aNm srcUk) ->
+                  let rawA = if Set.member aNm aliveForArg then aNm <> ".clone()" else aNm
+                  in Tuple expectedArgTy (if srcUk == targetUk then rawA else convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr srcUk targetUk rawA)
+                Nothing ->
+                  let uCode = emitExpr renames valueEnums modNameStr allZeroArity (argBaseCtx { targetUnboxedRet = Just targetUk }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
+                  in Tuple expectedArgTy uCode
+            Nothing -> case tryEmitAdaptedAbs emitExpr renames valueEnums modNameStr allZeroArity reuseContext aritiesMap globalClassFields bound aliveForArg expectedArgTy arg of
+              Just adaptedCode -> Tuple expectedArgTy adaptedCode
+              Nothing -> case emitUnboxedVarAs renames valueEnums modNameStr globalClassFields reuseContext.unboxedVars aliveForArg expectedArgTy arg of
+                Just uArgCode -> Tuple expectedArgTy uArgCode
+                Nothing ->
+                  let argTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound arg
+                      argCode = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
+                  in Tuple argTy argCode
     ) argsArray
     argsCodeArray = map (\(Tuple _ c) -> c) argsCodeAndTyArray
     argTypeAt idx = maybe Any (\(Tuple ty _) -> ty) (Array.index argsCodeAndTyArray idx)
@@ -356,7 +387,8 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
       Just uk -> unboxRet renames valueEnums globalClassFields modNameStr uk (boxUnbox renames valueEnums globalClassFields modNameStr (boxedTyForUnboxed uk) appTy code)
       Nothing -> code
     emitTcoJump lp =
-      let tempsStr = String.joinWith "" (emitTcoTemps tcoEnv lp)
+      let tempsArr = emitTcoTemps tcoEnv lp
+          tempsStr = String.joinWith "" (Array.mapMaybe (\i -> Array.index tempsArr i) tcoEvalOrder)
           assignsStr = String.joinWith "" (emitTcoAssigns tcoEnv lp)
           contStmt = case reuseContext.countedLoopBounds of
             Just _ -> "continue;"
@@ -592,5 +624,25 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
     , tryEmitScopedTopCall
     , \_ -> tryEmitDirectUnboxedTopCall specialEnv
     , \_ -> tryEmitDirectHoTopCall specialEnv
-    , \_ -> if isAnyTcoCall then Nothing else map wrapTargetBoxed (tryEmitParametricChurchDispatch emitExpr isUncurried renames valueEnums modNameStr allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArray)
+    , \_ -> if isAnyTcoCall then Nothing else tryEmitParametricChurchDispatch emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArray
+    , \_ -> if isAnyTcoCall || isUncurried || reuseContext.devMode || isJust directDictMethod || m /= 1 then Nothing else case stripCodegenWrappers fn of
+        NeutralExpr (Accessor base (GetProp k))
+          | Just baseNm <- localVarName base
+          , isUnconvertedLocal operandType base
+          , operandType base == "crate::UnknownType"
+          , not (Set.member baseNm (Set.unions argsFree))
+          , not (Map.member baseNm reuseContext.unboxedVars)
+          , not (Map.member baseNm reuseContext.unboxedRecStateVars)
+          , not (Map.member baseNm reuseContext.directRecPtrVars)
+          , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes (inferTypeExpr modNameStr aritiesMap globalClassFields bound base)
+          , Set.member k rec.fieldSet
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+          , Just a0Code <- Array.index argsCodeArray 0 ->
+              let baseRef = if Set.member baseNm reuseContext.borrowedRefValVars then baseNm else "&" <> baseNm
+                  boxedA0 = boxUnbox renames valueEnums globalClassFields modNameStr Any (argTypeAt 0) a0Code
+                  fIdent = recordFieldIdent renames k
+                  fBase = fieldBase renames k
+                  callExpr = "{ let __rc_a0 = " <> boxedA0 <> "; match " <> baseRef <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> fIdent <> ".as_ref().unwrap().call_func1(__rc_a0), __rb => purust_core::cold_call(|| (__rb.__purust_borrow_" <> fBase <> "()).call_func1(__rc_a0)) } }"
+              in Just (wrapTargetBoxed (boxUnbox renames valueEnums globalClassFields modNameStr appTy Any callExpr))
+        _ -> Nothing
     ] (\_ -> let pr = emitPlainResult unit in if isAnyTcoCall then pr else wrapTargetBoxed pr)

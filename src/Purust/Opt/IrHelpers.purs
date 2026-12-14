@@ -7,6 +7,8 @@ module Purust.Opt.IrHelpers
   , application
   , arrow
   , deleteLevel
+  , extractRank2RecordElimFields
+  , findRank2ExprType
   , peelArrow
   , strip
   , stripExpr
@@ -17,11 +19,14 @@ import Prelude
 
 import Data.Array as Array
 import Data.Array.NonEmpty as NEA
+import Data.Foldable (any)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
-import Data.Tuple (Tuple(..))
+import Data.Traversable (traverse)
+import Data.Tuple (Tuple(..), snd)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident)
+import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(Abs, App, Typed, UncurriedAbs, UncurriedApp), Level)
 import PureScript.Backend.Optimizer.Syntax as Syn
@@ -107,3 +112,47 @@ abstractionsAll expr = case strip expr of
 -- | Remove every entry bound at a given de Bruijn level from a local reference map.
 deleteLevel :: forall v. Level -> Map LocalRef v -> Map LocalRef v
 deleteLevel lvl = Map.filterWithKey (\(Tuple _ l) _ -> l /= lvl)
+
+-- | Recognize a rank-2 parametric closed-record eliminator type:
+-- | `forall res. { k_1 :: A_1 -> res, ..., k_n :: A_n -> res } -> res` (n >= 2),
+-- | where `res` does not appear inside any payload type `A_i`.
+extractRank2RecordElimFields :: ExprType -> Maybe (Array (Tuple String ExprType))
+extractRank2RecordElimFields = case _ of
+  ForAll vars (Func [ Record (Row fields Nothing) ] (TypeVar resVar))
+    | Array.elem resVar vars
+    , Array.length fields >= 2 ->
+        traverse (\(Tuple k fTy) -> case fTy of
+          Func [ argTy ] (TypeVar rv)
+            | rv == resVar && not (typeMentionsVar resVar argTy) ->
+                Just (Tuple k argTy)
+          _ -> Nothing) fields
+  _ -> Nothing
+
+-- | Find an enclosing `Typed` annotation matching `extractRank2RecordElimFields`.
+findRank2ExprType :: NeutralExpr -> Maybe { rank2Ty :: ExprType, fields :: Array (Tuple String ExprType) }
+findRank2ExprType (NeutralExpr syn) = case syn of
+  Typed ty inner -> case extractRank2RecordElimFields ty of
+    Just fields -> Just { rank2Ty: ty, fields }
+    Nothing -> findRank2ExprType inner
+  Syn.TypeApp inner _ -> findRank2ExprType inner
+  _ -> Nothing
+
+typeMentionsVar :: String -> ExprType -> Boolean
+typeMentionsVar v = case _ of
+  TypeVar nm -> nm == v
+  ForAll vs inner -> if Array.elem v vs then false else typeMentionsVar v inner
+  ConstrainedType cs inner ->
+    any (\(Tuple _ as) -> any (typeMentionsVar v) as) cs || typeMentionsVar v inner
+  Func args res -> any (typeMentionsVar v) args || typeMentionsVar v res
+  Array inner -> typeMentionsVar v inner
+  Record (Row fs tail) ->
+    any (typeMentionsVar v <<< snd) fs || maybeFalse (typeMentionsVar v) tail
+  Row fs tail ->
+    any (typeMentionsVar v <<< snd) fs || maybeFalse (typeMentionsVar v) tail
+  ADT _ _ args -> any (typeMentionsVar v) args
+  CoreFn.TypeApp c args -> typeMentionsVar v c || any (typeMentionsVar v) args
+  _ -> false
+  where
+  maybeFalse f = case _ of
+    Nothing -> false
+    Just x -> f x

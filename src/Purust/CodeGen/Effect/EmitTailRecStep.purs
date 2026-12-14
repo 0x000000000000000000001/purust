@@ -32,7 +32,7 @@ import Purust.CodeGen.Ir.Simplify (detectBoxedAdtSwitch)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, inlineEffectLetWith, matchActiveSTWorkerCall, maySetFastExn, maySetFastExnWith, mayThrowInTryWith)
 import Purust.CodeGen.Loop.Analysis (detectUnboxedLetKind, onlyBorrowedRefPropUses)
 import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr)
-import Purust.Opt.STArrayOpt (extractUnboxedMaybeElemKind, isUnboxedMaybeEffExpr)
+import Purust.Opt.STArrayOpt (extractForwardedUnboxedMaybe, extractUnboxedMaybeElemKind, isUnboxedMaybeEffExpr, varForwardedToTagOrField)
 import Purust.CodeGen.Effect.EmitLoops (emitScalarLoopAssign)
 import Purust.CodeGen.Effect.EmitSTOps (emitDiscardedIntCellEffect)
 
@@ -298,14 +298,17 @@ emitTailRecStepBody cfg = genStepBody
             mbUnboxedMaybeEff =
               if Set.member bName contVars
                 && isNothing mbIntReadVar
-                && varUsesTagOrField bName cont
+                && (varUsesTagOrField bName cont || varForwardedToTagOrField varUsesTagOrField bName cont)
                 && not (maySetFastExnWith curReuse currentMod realVal)
                 && Map.member "Data_Maybe_Just" aritiesMap
                 && Map.member "Data_Maybe_Nothing" aritiesMap
-                && isUnboxedMaybeEffExpr currentMod realVal
-              then case extractUnboxedMaybeElemKind currentMod curReuse.intSTArrVars realVal of
-                Just ek -> Just (UnboxedMaybe (stArrElemType ek))
-                Nothing -> Just (UnboxedMaybe Any)
+              then case extractForwardedUnboxedMaybe curReuse.unboxedVars realVal of
+                Just uk -> Just uk
+                Nothing | isUnboxedMaybeEffExpr currentMod realVal ->
+                  case extractUnboxedMaybeElemKind currentMod curReuse.intSTArrVars realVal of
+                    Just ek -> Just (UnboxedMaybe (stArrElemType ek))
+                    Nothing -> Just (UnboxedMaybe Any)
+                Nothing -> Nothing
               else Nothing
             mbUnboxedSTRecEff =
               if Set.member bName contVars

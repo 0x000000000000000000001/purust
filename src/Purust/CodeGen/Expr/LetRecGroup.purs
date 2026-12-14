@@ -27,14 +27,15 @@ import Purust.CodeGen.Ir.Core (containsIdentifier, dedupArgs, directSelfCallsOnl
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, expandLocalFnCaptures, bodyMayThrowWith)
-import Purust.CodeGen.Array.Analysis (intViewCandidate, wrapHoistedLoopArraySlices, isGuaranteedEffectBody, wrapSTWorkerLockBlock, analyzeSTWorkerGroup)
-import Purust.CodeGen.Array.IntSliceCaps (allGroupEffCallsDirect, analyzeDirectGroupUnboxedRecRet, onlyUsedAsIntArraySlice)
+import Purust.CodeGen.Array.Analysis (intViewCandidate, wrapHoistedLoopArraySlices, isGuaranteedEffectBody, wrapSTWorkerLockBlock, analyzeSTWorkerGroup, executesInEffectBlockWith)
+import Purust.CodeGen.Array.IntSliceCaps (allGroupEffCallsDirect, analyzeDirectGroupUnboxedRecRet, groupUsesSliceInClosure, onlyUsedAsIntArraySlice)
 import Purust.CodeGen.Map.Analysis (emitLinearLoopMapInit, analyzeLinearLoopMap)
 import Purust.CodeGen.Map.RoAnalysis (analyzeRoDenseIntMaps)
 import Purust.CodeGen.List.Analysis (analyzeStackListParam, analyzeTwoListQueueParam, emitStackListInit, emitStackListPop, emitTwoListQueueInit)
 import Purust.CodeGen.Loop.Analysis (extractLetRecAbs, analyzeClosedLoopCellWithSelf, wrapClosedLoopCellWithSelfParams)
 import Purust.CodeGen.Effect.Emit (emitSTCountedLoop)
 import Purust.Opt.MapCowHelpers (extractMapValPayloadTy, hasStandardMapIn, matchInlinedMapMapValuesLetRec)
+import Purust.Opt.LinearListFusion (matchRangeWorker)
 
 tryEmitInlinedMapMapValues :: ExprCtx -> Array (Tuple Ident NeutralExpr) -> NeutralExpr -> Maybe String
 tryEmitInlinedMapMapValues { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } bindsArray body =
@@ -375,14 +376,30 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                        not (Set.member lNm fvs) || not (Array.elem c lInfo.captures) || Set.member c (if isBoxed then lInfo.boxedSliceCaps else lInfo.intSliceCaps)
                      ) (Map.toUnfoldable reuseContext.localDirectFns :: Array (Tuple String _))
                 ) items
+              rawSliceCands = Set.fromFoldable (Array.filter (\c ->
+                Map.member c reuseContext.intArraySliceVars || Map.member c reuseContext.boxedArraySliceVars
+              ) groupCaptures)
+              baseBlockedCaptureVars = Set.unions
+                [ reuseContext.borrowedAdtVars
+                , reuseContext.stackStrVars
+                , reuseContext.borrowedRcAdtVars
+                , reuseContext.borrowedRefValVars
+                , activeInt32Vars reuseContext mbLoop
+                , Map.keys reuseContext.flatMapVars
+                , Map.keys reuseContext.linearLoopMaps
+                , Map.keys reuseContext.stackListParams
+                , Map.keys reuseContext.twoListQueues
+                , Map.keys reuseContext.intRefVars
+                , Map.keys reuseContext.intSTArrVars
+                , Set.difference reuseContext.sliceOnlyIntVars rawSliceCands
+                , Map.keys reuseContext.numArraySliceVars
+                , Map.keys reuseContext.scalarizedRecExitVars
+                , Map.keys reuseContext.unboxedVars
+                , Map.keys reuseContext.hoParamVars
+                ]
               groupUsedInClosure =
-                let go node@(NeutralExpr syn') = case syn' of
-                      Abs _ _ -> not (Set.isEmpty (Set.intersection groupNamesSet (freeVariables node)))
-                      UncurriedAbs _ _ -> not (Set.isEmpty (Set.intersection groupNamesSet (freeVariables node)))
-                      UncurriedEffectAbs _ _ -> not (Set.isEmpty (Set.intersection groupNamesSet (freeVariables node)))
-                      EffectDefer _ -> not (Set.isEmpty (Set.intersection groupNamesSet (freeVariables node)))
-                      _ -> Array.any go (exprChildren node)
-                in Array.any (\it -> go it.innerExpr) items || go body
+                not (Set.isEmpty rawSliceCands)
+                  && groupUsesSliceInClosure currentMod reuseContext.devMode (executesInEffectBlockWith reuseContext currentMod) aritiesMap globalClassFields allZeroArity (Map.keys reuseContext.localDirectFns) baseBlockedCaptureVars bound groupNamesSet rawSliceCands inEffectBlock (map (\it -> { nSan: it.nSan, isEff: Set.member it.nSan effNamesSet, innerExpr: it.innerExpr }) items) body
               intSliceCapSet =
                 if not effCallsDirectOk || groupUsedInClosure then Set.empty
                 else Set.fromFoldable (Array.filter (\c ->
@@ -405,24 +422,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                        ) items
                 ) groupCaptures)
               allSliceCapSet = Set.union intSliceCapSet boxedSliceCapSet
-              blockedCaptureVars = Set.unions
-                [ reuseContext.borrowedAdtVars
-                , reuseContext.stackStrVars
-                , reuseContext.borrowedRcAdtVars
-                , reuseContext.borrowedRefValVars
-                , activeInt32Vars reuseContext mbLoop
-                , Map.keys reuseContext.flatMapVars
-                , Map.keys reuseContext.linearLoopMaps
-                , Map.keys reuseContext.stackListParams
-                , Map.keys reuseContext.twoListQueues
-                , Map.keys reuseContext.intRefVars
-                , Map.keys reuseContext.intSTArrVars
-                , Set.difference reuseContext.sliceOnlyIntVars allSliceCapSet
-                , Map.keys reuseContext.numArraySliceVars
-                , Map.keys reuseContext.scalarizedRecExitVars
-                , Map.keys reuseContext.unboxedVars
-                , Map.keys reuseContext.hoParamVars
-                ]
+              blockedCaptureVars = Set.union baseBlockedCaptureVars (Set.difference reuseContext.sliceOnlyIntVars allSliceCapSet)
               capturesOk = Array.all (\c -> not (Set.member c blockedCaptureVars)) groupCaptures
               groupMap = Map.fromFoldable (map (\it -> Tuple it.nSan { arity: Array.length it.lrInfo.argTypes, isEffect: Set.member it.nSan effNamesSet }) items)
               nameOf' mbId l = case mbId of
@@ -550,9 +550,14 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                          ) groupCaptures)
                      in Tuple nm (spec { borrowedRefCaps = bCaps })
                    ) (Map.toUnfoldable rawGroupStSpecs :: Array (Tuple String STWorkerSpec)))
+                   groupRangeEntries = Map.fromFoldable (Array.mapMaybe (\it ->
+                     if Set.member it.nSan effNamesSet then Nothing
+                     else map (Tuple it.nSan) (matchRangeWorker currentMod it.nSan it.val)
+                   ) items)
                    groupReuse = reuseContext
                      { localDirectFns = Map.union groupEntries reuseContext.localDirectFns
                      , stWorkerSpecs = Map.union groupStSpecs reuseContext.stWorkerSpecs
+                     , localRangeFns = Map.union groupRangeEntries reuseContext.localRangeFns
                      }
                    capturedArgs = map (\c ->
                      if Set.member c intSliceCapSet then intSliceArgName c <> ": " <> intSliceTyOf c
@@ -775,5 +780,6 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                    fnsCode = String.joinWith "\n    " (map emitFn items)
                    bodyAlive = Set.union alive groupCapturesSet
                    bodyCode = emitExpr renames valueEnums currentMod allZeroArity groupReuse newMbLoop aritiesMap globalClassFields bound bodyAlive inEffectBlock body
-                 in Just ("{\n    " <> fnsCode <> "\n    " <> bodyCode <> "\n}")
+                 in if Array.all (\it -> not (String.contains (Pattern (it.nSan <> "_impl")) bodyCode)) items then Just bodyCode
+                    else Just ("{\n    " <> fnsCode <> "\n    " <> bodyCode <> "\n}")
   in directGroupLetRec

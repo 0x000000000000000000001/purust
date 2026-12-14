@@ -134,17 +134,18 @@ emitStackListInit :: String -> Boolean -> StackListInfo -> String
 emitStackListInit currentMod useVec sl =
   let adtPrefix = if sl.spec.adtMod == currentMod then "crate::" else "Purs_" <> sl.spec.adtMod <> "::"
       adtPath = adtPrefix <> sanitizeIdent sl.spec.adtTypeName
-      Tuple enumDecl (Tuple elTy inlineCap) = case sl.unboxedAdt of
-        Just ua | ua.hasIntPayload ->
-          Tuple ("enum " <> sl.elEnumName <> " { Int(u8, i64), Val(u8, crate::UnknownType) }\n        ") (Tuple sl.elEnumName 64)
-        Just _ -> Tuple "" (Tuple "(u8, crate::UnknownType)" 64)
-        Nothing -> Tuple "" (Tuple sl.spec.payloadRepr (if sl.spec.payloadIsValue then 64 else 128))
-      ovDecl =
-        if useVec then "let mut " <> sl.ovVar <> ": Vec<" <> elTy <> "> = Vec::with_capacity(256);\n        "
-        else "let mut " <> sl.ovVar <> ": purust_core::SmallStack<" <> elTy <> ", " <> show inlineCap <> "> = purust_core::SmallStack::new();\n        "
-  in enumDecl
-     <> "let mut " <> sl.baseVar <> ": &" <> adtPath <> " = " <> sl.paramName <> ".as_ref();\n        "
-     <> ovDecl
+      baseDecl = "let mut " <> sl.baseVar <> ": &" <> adtPath <> " = " <> sl.paramName <> ".as_ref();\n        "
+  in case sl.unboxedAdt of
+    Just ua | ua.hasIntPayload && not useVec ->
+      baseDecl <> "let mut " <> sl.ovVar <> ": purust_core::SplitTagStack = purust_core::SplitTagStack::new();\n        "
+    _ ->
+      let Tuple elTy inlineCap = case sl.unboxedAdt of
+            Just _ -> Tuple "(u8, crate::UnknownType)" 64
+            Nothing -> Tuple sl.spec.payloadRepr (if sl.spec.payloadIsValue then 64 else 128)
+          ovDecl =
+            if useVec then "let mut " <> sl.ovVar <> ": Vec<" <> elTy <> "> = Vec::with_capacity(256);\n        "
+            else "let mut " <> sl.ovVar <> ": purust_core::SmallStack<" <> elTy <> ", " <> show inlineCap <> "> = purust_core::SmallStack::new();\n        "
+      in baseDecl <> ovDecl
 
 emitStackListPop :: String -> StackListInfo -> String
 emitStackListPop currentMod sl =
@@ -164,15 +165,16 @@ emitStackListPop currentMod sl =
            <> "else { (false, purust_core::Value::Unit) };\n            "
        Just ua | ua.hasIntPayload ->
          let arms = String.joinWith " " (map (\c ->
-               if c.arity == 0 then c.rustCtor <> " => (true, " <> show c.tag <> "u8, 0_i64, purust_core::Value::Unit),"
-               else if c.isInt then c.rustCtor <> "(ref __sf) => (true, " <> show c.tag <> "u8, __sf.unwrap_int(), purust_core::Value::Unit),"
-               else c.rustCtor <> "(ref __sf) => (true, " <> show c.tag <> "u8, 0_i64, __sf.clone()),"
+               if c.arity == 0 then c.rustCtor <> " => (true, " <> show c.tag <> "u8, 0_i64),"
+               else if c.isInt then c.rustCtor <> "(ref __sf) => (true, " <> show c.tag <> "u8, __sf.unwrap_int()),"
+               else c.rustCtor <> "(ref __sf) => { " <> sl.valVar <> ".set(__sf.clone()); (true, " <> show c.tag <> "u8, 0_i64) },"
              ) ua.ctors)
-         in "let (" <> sl.neVar <> ", " <> sl.tagVar <> ", " <> sl.intValVar <> ", mut " <> sl.valVar <> "): (bool, u8, i64, crate::UnknownType) = "
-           <> "if let std::option::Option::Some(__sel) = " <> sl.ovVar <> ".pop() { match __sel { " <> sl.elEnumName <> "::Int(__st, __si) => (true, __st, __si, purust_core::Value::Unit), " <> sl.elEnumName <> "::Val(__st, __sv) => (true, __st, 0_i64, __sv) } } "
+         in "let mut " <> sl.valVar <> " = purust_core::FastDropVal::empty();\n            "
+           <> "let (" <> sl.neVar <> ", " <> sl.tagVar <> ", " <> sl.intValVar <> "): (bool, u8, i64) = "
+           <> "if let std::option::Option::Some((__st, __si)) = " <> sl.ovVar <> ".pop(&mut " <> sl.valVar <> ") { (true, __st, __si) } "
            <> "else if let " <> consPath <> "(ref __sh, ref __stl) = *" <> sl.baseVar <> " { " <> sl.baseVar <> " = __stl.as_ref(); "
-           <> "match __sh.unwrap_class::<" <> ua.adtRepr <> ">() { " <> arms <> " _ => (true, 254u8, 0_i64, purust_core::Value::Unit) } } "
-           <> "else { (false, 255u8, 0_i64, purust_core::Value::Unit) };\n            "
+           <> "match __sh.unwrap_class::<" <> ua.adtRepr <> ">() { " <> arms <> " _ => (true, 254u8, 0_i64) } } "
+           <> "else { (false, 255u8, 0_i64) };\n            "
        Just ua ->
          let arms = String.joinWith " " (map (\c ->
                if c.arity == 0 then c.rustCtor <> " => (true, " <> show c.tag <> "u8, purust_core::Value::Unit),"
@@ -448,7 +450,7 @@ analyzeStackListParam valueEnums currentMod localStackAdts aritiesMap globalClas
                         , isInt
                         }
                     ) uniq
-                in Just { adtRepr, ctors, hasIntPayload: Array.any _.isInt ctors }
+                in Just { adtRepr, ctors, hasIntPayload: Array.length ctors <= 60 && Array.any _.isInt ctors }
               else Nothing
 
   in if checkTailOnlyCalls true innerExpr /= Just true then Nothing

@@ -26,7 +26,7 @@ import Purust.CodeGen.Array.Analysis (maySetFastExnWith, mayThrowInTryWith, pure
 import Purust.CodeGen.Loop.Analysis (canDirectSlotMutate, onlyBorrowedRefPropUses, canScalarizeLocalIntRef)
 import Purust.CodeGen.Effect.Emit (emitDiscardedIntCellEffect)
 import Purust.Opt.LocalSTArrayOpt (LocalSTArrayInit(..), extractLocalSTArrayInit, analyzeLocalSTArrayGroup)
-import Purust.Opt.STArrayOpt (extractReadOnlyBoxedPeekArr, extractUnboxedMaybeElemKind, isUnboxedMaybeEffExpr, matchSTArrSwapBind, matchSameIdxScalarPokeGroup, returnsPureVar, varDeadBeforeSTArrMutation)
+import Purust.Opt.STArrayOpt (matchSTArrSwapBind, matchSameIdxScalarPokeGroup, resolveUnboxedMaybeEff)
 
 emitPrimEffectArm :: ExprCtx -> BackendEffect NeutralExpr -> String
 emitPrimEffectArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive } operation =
@@ -603,26 +603,11 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               bodyVars = freeVariables effBody
               mbIntReadVar = matchIntRefRead currentMod reuseContext realVal
               mbUnboxedMaybeEff =
-                let wantsUnboxedMaybe =
-                      varUsesTagOrField name effBody
-                        || (case reuseContext.targetUnboxedRet of
-                              Just (UnboxedMaybe _) -> returnsPureVar name effBody
-                              _ -> false)
-                in if Set.member name bodyVars
-                  && wantsUnboxedMaybe
+                if Set.member name bodyVars
                   && not (maySetFastExnWith boxCtx currentMod realVal)
                   && Map.member "Data_Maybe_Just" aritiesMap
                   && Map.member "Data_Maybe_Nothing" aritiesMap
-                  && isUnboxedMaybeEffExpr currentMod realVal
-                then case extractReadOnlyBoxedPeekArr currentMod reuseContext.intSTArrVars realVal of
-                  Just arrNm | isNothing reuseContext.targetUnboxedRet
-                    && varDeadBeforeSTArrMutation currentMod reuseContext.intSTArrVars arrNm name effBody ->
-                      case Map.lookup arrNm reuseContext.intSTArrVars of
-                        Just { elemKind: STArrAdt _ _ inner } -> Just (UnboxedMaybeAdtRef inner)
-                        _ -> Just UnboxedMaybeRef
-                  _ -> case extractUnboxedMaybeElemKind currentMod reuseContext.intSTArrVars realVal of
-                    Just ek -> Just (UnboxedMaybe (stArrElemType ek))
-                    Nothing -> Just (UnboxedMaybe Any)
+                then resolveUnboxedMaybeEff currentMod reuseContext.intSTArrVars reuseContext.unboxedVars reuseContext.targetUnboxedRet varUsesTagOrField name realVal effBody
                 else Nothing
               valTy = inferTypeExpr currentMod aritiesMap globalClassFields effBound val
               rawBoundTy = case mbIntReadVar of

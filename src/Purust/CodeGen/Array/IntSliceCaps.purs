@@ -5,6 +5,7 @@ module Purust.CodeGen.Array.IntSliceCaps
   , collectTopLevelIntSliceParams
   , collectTopLevelBoxedSliceParams
   , allGroupEffCallsDirect
+  , groupUsesSliceInClosure
   , analyzeDirectGroupUnboxedRecRet
   ) where
 
@@ -13,19 +14,25 @@ import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map (Map)
-import Data.Maybe (Maybe(..))
+import Data.Map as Map
+import Data.Maybe (Maybe(..), isNothing, maybe)
 import Data.Set (Set)
 import Data.Set as Set
+import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
-import Purust.CodeGen.Ir.Analysis (matchFusedOptCall)
-import Purust.CodeGen.TypeRepr (localIdentOf, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, inlineJoinThunk, isUnboxedRecordScalarTy, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Ir.Analysis (isEffectOrSTType, matchFusedOptCall)
+import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr)
+import Purust.CodeGen.Loop.Analysis (extractLetRecAbs)
+import Purust.CodeGen.Prelude (maxNativeFunctionArity)
+import Purust.CodeGen.TypeRepr (localIdentOf, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, inlineJoinThunk, inlineLeadingJoins, isEffectNode, isUnboxedRecordScalarTy, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (FusedOptCall(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
+import Purust.Opt.MapCowHelpers (matchInlinedMapMapValuesLetRec)
 
 
 peelAbsForCheck :: NeutralExpr -> Tuple (Set String) NeutralExpr
@@ -217,6 +224,176 @@ allGroupEffCallsDirect currentMod effNames = go
     UncurriedAbs _ b -> go false b
     UncurriedEffectAbs _ b -> go false b
     _ -> Array.all (go false) (exprChildren e)
+
+-- | True iff any function in `groupNamesSet` (or any nested direct `LetRec`
+-- | that calls one) escapes into a `'static` closure or into a `LetRec` that
+-- | cannot forward non-`'static` slice captures (`&'__sl [T]`). Synchronous
+-- | `ST.run` / `Foreign.Object.runST` blocks and nested direct slice-forwarding
+-- | `LetRec` workers do not create `'static` closures.
+groupUsesSliceInClosure
+  :: String
+  -> Boolean
+  -> (NeutralExpr -> Boolean)
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Set String
+  -> Set String
+  -> Set String
+  -> Map String ExprType
+  -> Set String
+  -> Set String
+  -> Boolean
+  -> Array { nSan :: String, isEff :: Boolean, innerExpr :: NeutralExpr }
+  -> NeutralExpr
+  -> Boolean
+groupUsesSliceInClosure currentMod devMode executesInEff aritiesMap globalClassFields allZeroArity initLocalDirect blockedVars initBound groupNamesSet sliceCands inEffectBlock items body =
+  let
+    initSafeVars = Set.difference (Map.keys initBound) blockedVars
+    isSyncRun fn argsArr =
+      not devMode
+        && (directCallName currentMod fn == Just "Control_Monad_ST_Internal_run" || directCallName currentMod fn == Just "Foreign_Object_runST")
+        && Array.length argsArr == 1
+        && Array.all executesInEff argsArr
+    onlyDirectIn innerMap capsSet shadowed node@(NeutralExpr syn') = case syn' of
+      Typed _ inner -> onlyDirectIn innerMap capsSet shadowed inner
+      Syn.TypeApp inner _ -> onlyDirectIn innerMap capsSet shadowed inner
+      EffectDefer inner -> onlyDirectIn innerMap capsSet shadowed inner
+      Local mbId l ->
+        let nm = localIdentOf mbId l
+        in not (Map.member nm innerMap) || Set.member nm shadowed
+      App fn args ->
+        let argsArr = NonEmptyArray.toArray args
+        in case localVarName fn of
+          Just nm | not (Set.member nm shadowed), Just ar <- Map.lookup nm innerMap ->
+            Array.length argsArr == ar
+              && Set.isEmpty (Set.intersection capsSet shadowed)
+              && Array.all (onlyDirectIn innerMap capsSet shadowed) argsArr
+          _ -> onlyDirectIn innerMap capsSet shadowed fn && Array.all (onlyDirectIn innerMap capsSet shadowed) argsArr
+      UncurriedApp fn args -> case localVarName fn of
+        Just nm | not (Set.member nm shadowed), Just ar <- Map.lookup nm innerMap ->
+          Array.length args == ar
+            && Set.isEmpty (Set.intersection capsSet shadowed)
+            && Array.all (onlyDirectIn innerMap capsSet shadowed) args
+        _ -> onlyDirectIn innerMap capsSet shadowed fn && Array.all (onlyDirectIn innerMap capsSet shadowed) args
+      Let mbId l v b ->
+        onlyDirectIn innerMap capsSet shadowed v && onlyDirectIn innerMap capsSet (Set.insert (localIdentOf mbId l) shadowed) b
+      EffectBind mbId l v b ->
+        onlyDirectIn innerMap capsSet shadowed v && onlyDirectIn innerMap capsSet (Set.insert (localIdentOf mbId l) shadowed) b
+      LetRec _ ibs ibBody ->
+        let ibArr = NonEmptyArray.toArray ibs
+            sh' = Set.union shadowed (Set.fromFoldable (map (\(Tuple (Ident bn) _) -> sanitizeIdent bn) ibArr))
+        in Array.all (\(Tuple _ bv) ->
+             let Tuple ps rB = peelAbsForCheck bv
+             in onlyDirectIn innerMap capsSet (Set.union sh' ps) rB) ibArr
+           && onlyDirectIn innerMap capsSet sh' ibBody
+      Abs ps b ->
+        onlyDirectIn innerMap capsSet (Set.union shadowed (Set.fromFoldable (map (\(Tuple m l) -> localIdentOf m l) (NonEmptyArray.toArray ps)))) b
+      UncurriedAbs ps b ->
+        onlyDirectIn innerMap capsSet (Set.union shadowed (Set.fromFoldable (map (\(Tuple m l) -> localIdentOf m l) ps))) b
+      UncurriedEffectAbs ps b ->
+        onlyDirectIn innerMap capsSet (Set.union shadowed (Set.fromFoldable (map (\(Tuple m l) -> localIdentOf m l) ps))) b
+      _ -> Array.all (onlyDirectIn innerMap capsSet shadowed) (exprChildren node)
+
+    go inEff watched localDirect safeVars curBound node@(NeutralExpr syn') =
+      let touches = not (Set.isEmpty (Set.intersection watched (freeVariables node)))
+      in if not touches then false
+         else case syn' of
+           Typed _ inner -> go inEff watched localDirect safeVars curBound inner
+           Syn.TypeApp inner _ -> go inEff watched localDirect safeVars curBound inner
+           EffectDefer inner -> if inEff then go true watched localDirect safeVars curBound inner else true
+           UncurriedEffectAbs ps inner -> if inEff && Array.null ps then go true watched localDirect safeVars curBound inner else true
+           Abs _ _ -> true
+           UncurriedAbs _ _ -> true
+           EffectPure inner -> go false watched localDirect safeVars curBound inner
+           EffectBind mbId lvl v b ->
+             let nm = localIdentOf mbId lvl
+             in go true watched localDirect safeVars curBound v
+                || go inEff (Set.delete nm watched) localDirect (Set.delete nm safeVars) curBound b
+           Let mbId lvl v b ->
+             let nm = localIdentOf mbId lvl
+                 vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+                 nmSafe = case unwrapType vTy of
+                   Int -> true
+                   Number -> true
+                   Boolean -> true
+                   Char -> true
+                   _ -> false
+                 safeVars' = if nmSafe then Set.insert nm safeVars else Set.delete nm safeVars
+             in go false watched localDirect safeVars curBound v
+                || go inEff (Set.delete nm watched) localDirect safeVars' (Map.insert nm vTy curBound) b
+           Branch pairs def ->
+             Array.any (\(Pair c b) -> go false watched localDirect safeVars curBound c || go inEff watched localDirect safeVars curBound b) (NonEmptyArray.toArray pairs)
+               || go inEff watched localDirect safeVars curBound def
+           App fn args ->
+             let argsArr = NonEmptyArray.toArray args
+             in if isSyncRun fn argsArr then
+                  Array.any (go true watched localDirect safeVars curBound) argsArr
+                else
+                  go false watched localDirect safeVars curBound fn
+                    || Array.any (go false watched localDirect safeVars curBound) argsArr
+           UncurriedApp fn args ->
+             if isSyncRun fn args then
+               Array.any (go true watched localDirect safeVars curBound) args
+             else
+               go false watched localDirect safeVars curBound fn
+                 || Array.any (go false watched localDirect safeVars curBound) args
+           LetRec _ innerBinds innerBody ->
+             let ibArr = NonEmptyArray.toArray innerBinds
+                 ibNames = Set.fromFoldable (map (\(Tuple (Ident nm) _) -> sanitizeIdent nm) ibArr)
+                 watched' = Set.difference watched ibNames
+             in if Array.all (\(Tuple _ rhs) -> Set.isEmpty (Set.intersection watched' (freeVariables rhs))) ibArr then
+                  go inEff watched' localDirect (Set.difference safeVars ibNames) curBound innerBody
+                else
+                  let isSelfOrMulti = Array.length ibArr > 1 || maybe false (\(Tuple (Ident nm) rhs) -> Set.member (sanitizeIdent nm) (freeVariables rhs)) (Array.head ibArr)
+                      namesOk = Array.all (\(Tuple (Ident nm) _) ->
+                        let s = sanitizeIdent nm
+                        in not (Set.member s localDirect) && not (Set.member s watched) && not (Set.member s sliceCands)
+                      ) ibArr
+                      parsedMb =
+                        if not isSelfOrMulti || not namesOk || not (isNothing (matchInlinedMapMapValuesLetRec currentMod ibArr innerBody)) then Nothing
+                        else traverse (\(Tuple (Ident nm) rhs) ->
+                          let nSan = sanitizeIdent nm
+                              rTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound rhs
+                          in case extractLetRecAbs rTy rhs of
+                            Just lr | Array.length lr.argTypes > 0 && Array.length lr.argTypes <= maxNativeFunctionArity ->
+                              let deduped = dedupArgs lr.params
+                                  innerE = inlineLeadingJoins lr.body
+                                  isEff = isEffectOrSTType lr.retType || isEffectNode innerE
+                              in Just { nSan, val: rhs, lr, deduped, innerE, isEff }
+                            _ -> Nothing
+                        ) ibArr
+                  in case parsedMb of
+                    Nothing -> true
+                    Just pItems ->
+                      let innerRawFvs = Array.foldl (\acc it ->
+                            Set.union acc (Set.difference (freeVariables it.val) (Set.union ibNames (Set.fromFoldable it.deduped)))
+                          ) Set.empty pItems
+                          innerExtraCaps = Set.difference innerRawFvs (Set.unions [ ibNames, watched', localDirect, Map.keys aritiesMap, allZeroArity ])
+                          capsSafe = Array.all (\c -> Set.member c safeVars) (Array.fromFoldable innerExtraCaps)
+                          noSliceShadow = not (Array.any (\it -> Array.any (\p -> Set.member (sanitizeIdent p) sliceCands) it.deduped) pItems)
+                          innerMap = Map.fromFoldable (map (\it -> Tuple it.nSan (Array.length it.lr.argTypes)) pItems)
+                          capsAll = Set.union innerExtraCaps sliceCands
+                          innerDirectOk =
+                            Array.all (\it -> onlyDirectIn innerMap capsAll (Set.fromFoldable it.deduped) it.innerE) pItems
+                              && onlyDirectIn innerMap capsAll Set.empty innerBody
+                          innerEffNames = Set.fromFoldable (Array.mapMaybe (\it -> if it.isEff then Just it.nSan else Nothing) pItems)
+                          innerEffOk = Set.isEmpty innerEffNames
+                            || (allGroupEffCallsDirect currentMod innerEffNames inEff innerBody
+                                && Array.all (\it -> allGroupEffCallsDirect currentMod innerEffNames it.isEff it.innerE) pItems)
+                          sliceUsesOk = Array.all (\sc -> Array.all (\it -> onlyUsedAsIntArraySlice currentMod sc it.innerE) pItems) (Array.fromFoldable sliceCands)
+                          nextWatched = Set.union watched' ibNames
+                          nextLocal = Set.union localDirect ibNames
+                      in if not (capsSafe && noSliceShadow && innerDirectOk && innerEffOk && sliceUsesOk) then true
+                         else
+                           Array.any (\it ->
+                             let itParams = Set.fromFoldable (map sanitizeIdent it.deduped)
+                                 itBound = Array.foldl (\b (Tuple p ty) -> if p == "_" then b else Map.insert (sanitizeIdent p) ty b) curBound (Array.zip it.deduped it.lr.argTypes)
+                             in go it.isEff nextWatched nextLocal (Set.difference safeVars itParams) itBound it.innerE
+                           ) pItems
+                           || go inEff nextWatched nextLocal (Set.difference safeVars ibNames) curBound innerBody
+           _ -> Array.any (go false watched localDirect safeVars curBound) (exprChildren node)
+  in Array.any (\it -> go it.isEff groupNamesSet initLocalDirect initSafeVars initBound it.innerExpr) items
+       || go inEffectBlock groupNamesSet initLocalDirect initSafeVars initBound body
 
 -- | Check if a private pure self-recursive `LetRec` returns a small closed
 -- | 2-or-3-field all-scalar record constructed directly on every non-recursive

@@ -4,6 +4,7 @@ module Purust.CodeGen.Loop.UnboxedRet
   , computeUnboxedRetFns
   , computeCowStrTupleFns
   , detectUnboxedLetKind
+  , detectCompoundUnboxedLetKind
   , matchUnboxedVarTagTest
   , emitUnboxedVarAs
   , matchUnboxedVarBorrowedAdt
@@ -35,6 +36,7 @@ import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, inferTypeExpr, isState
 import Purust.CodeGen.Ir.Analysis (copyScalarType, matchFusedOptCall, matchUnboxedVarAccess, unboxedAccessFieldTy)
 import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift, tryCurriedEffectWorker)
 import Purust.Opt.LoopVecOpt (extractArrayElemTy, isSnocStrRetBody)
+import Purust.CodeGen.Expr.ChurchDispatchEmit (matchParametricChurchDispatch)
 import Purust.CodeGen.Loop.ScalarRec (betaApplyTopLetRec)
 
 convertUnboxedRet :: TypedRecordLayouts -> Map String String -> ValueEnums -> Map String (Array (Tuple String ExprType)) -> String -> UnboxedRetKind -> UnboxedRetKind -> String -> String
@@ -338,6 +340,7 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
             Just nm | Map.member nm reuseContext.numArraySliceVars -> Just (UnboxedMaybe Number)
             Just nm | Just ai <- Map.lookup nm reuseContext.adtArraySliceVars -> Just (UnboxedMaybeAdtRef ai.innerAdt)
             Just nm | Map.member nm reuseContext.boxedArraySliceVars -> Just UnboxedMaybeRef
+            Just nm | Map.lookup nm reuseContext.unboxedVars == Just UnboxedStrArray -> Just UnboxedMaybeStrRef
             _ -> Just (UnboxedMaybe Any)
           OptForeignObjectLookup _ _ -> Just (UnboxedMaybe Any)
       _ -> Nothing
@@ -389,6 +392,83 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
       NeutralExpr (Let _ _ _ _) -> inferTree 8 bound reuseContext.unboxedVars expr >>= finalizeTree
       _ -> Nothing
 
+-- | Detect `UnboxedRecord` produced by a `Branch`, `Let`, or rank-2 parametric
+-- | Church record-eliminator application (e.g. flattened product-loop tuples),
+-- | as well as `UnboxedTuple`/`UnboxedMaybe`/`UnboxedEither` from rank-2 Church calls.
+detectCompoundUnboxedLetKind
+  :: Map String String
+  -> ValueEnums
+  -> String
+  -> ReuseContext
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Map String ExprType
+  -> NeutralExpr
+  -> Maybe UnboxedRetKind
+detectCompoundUnboxedLetKind renames valueEnums currentMod reuseContext aritiesMap globalClassFields bound expr =
+  let
+    norm = normalizeUnboxedFieldTy valueEnums currentMod globalClassFields
+    mergeTy a b =
+      if codegenExprTypeWithValueEnums valueEnums currentMod true a == codegenExprTypeWithValueEnums valueEnums currentMod true b
+        then a
+        else Any
+    tyOf curBound curUnboxed ex =
+      case matchUnboxedVarAccess currentMod curUnboxed ex >>= unboxedAccessFieldTy of
+        Just uTy | unwrapType uTy /= Any -> norm uTy
+        _ -> norm (inferTypeExpr currentMod aritiesMap globalClassFields curBound ex)
+    mergeUk a b = case a, b of
+      UnboxedRecord fs1, UnboxedRecord fs2
+        | Array.length fs1 == Array.length fs2
+        , Array.all (\(Tuple (Tuple k1 _) (Tuple k2 _)) -> k1 == k2) (Array.zip fs1 fs2) ->
+            Just (UnboxedRecord (Array.zipWith (\(Tuple k t1) (Tuple _ t2) -> Tuple k (mergeTy t1 t2)) fs1 fs2))
+      UnboxedTuple a0 a1, UnboxedTuple b0 b1 ->
+        Just (UnboxedTuple (mergeTy a0 b0) (mergeTy a1 b1))
+      _, _ -> Nothing
+    mergeList ks = case Array.uncons ks of
+      Nothing -> Nothing
+      Just { head, tail } -> Array.foldl (\acc x -> acc >>= \a -> mergeUk a x) (Just head) tail
+    inferCompound depth curBound curUnboxed e
+      | depth <= 0 = Nothing
+      | otherwise = case stripCodegenWrappers e of
+          NeutralExpr (Lit (LitRecord props))
+            | Array.length props >= 1 && Array.length props <= 8 ->
+                let sorted = Array.sortWith (\(Prop k _) -> k) props
+                    keys = map (\(Prop k _) -> k) sorted
+                in if Array.length (Array.nub keys) == Array.length keys
+                     then Just (UnboxedRecord (map (\(Prop k v) -> Tuple k (tyOf curBound curUnboxed v)) sorted))
+                     else Nothing
+          NeutralExpr (CtorSaturated (Qualified mbMod _) _ _ (Ident cn) [ Tuple _ f0, Tuple _ f1 ])
+            | (mbMod == Just (ModuleName "Data.Tuple") || (isNothing mbMod && currentMod == "Data_Tuple"))
+            , sanitizeIdent cn == "Tuple"
+            , Map.member "Data_Tuple_Tuple" aritiesMap ->
+                Just (UnboxedTuple (tyOf curBound curUnboxed f0) (tyOf curBound curUnboxed f1))
+          NeutralExpr (Branch pairs def) ->
+            let arms = Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray pairs)) def
+                nonDiv = Array.filter (\a -> not (alwaysDiverges a)) arms
+            in traverse (inferCompound (depth - 1) curBound curUnboxed) nonDiv >>= mergeList
+          NeutralExpr (Let mbId lvl v b) ->
+            let nm = case mbId of
+                  Just (Ident s) -> sanitizeIdent s
+                  Nothing -> "lvl_" <> show (unwrap lvl)
+                vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+            in inferCompound (depth - 1) (Map.insert nm vTy curBound) (Map.delete nm curUnboxed) b
+          NeutralExpr (App fn args) ->
+            case matchParametricChurchDispatch renames currentMod reuseContext aritiesMap curBound fn (NonEmptyArray.toArray args) of
+              Just plan ->
+                let nonDiv = Array.filter (\h -> not (alwaysDiverges h.body)) plan.handlers
+                in traverse (\h ->
+                     let hBound = if h.pNm == "_" then curBound else Map.insert h.pNm h.argTy curBound
+                         hUnboxed = if h.pNm == "_" then curUnboxed else Map.delete h.pNm curUnboxed
+                     in inferCompound (depth - 1) hBound hUnboxed h.body
+                   ) nonDiv >>= mergeList
+              Nothing -> Nothing
+          _ -> Nothing
+  in case stripCodegenWrappers expr of
+    NeutralExpr (Branch _ _) -> inferCompound 8 bound reuseContext.unboxedVars expr
+    NeutralExpr (Let _ _ _ _) -> inferCompound 8 bound reuseContext.unboxedVars expr
+    NeutralExpr (App _ _) -> inferCompound 8 bound reuseContext.unboxedVars expr
+    _ -> Nothing
+
 matchUnboxedVarTagTest :: Map String UnboxedRetKind -> String -> String -> NeutralExpr -> Maybe String
 matchUnboxedVarTagTest unboxedVars ctorModule ctorName target =
   case localVarName target >>= \nm -> map (Tuple nm) (Map.lookup nm unboxedVars) of
@@ -399,6 +479,10 @@ matchUnboxedVarTagTest unboxedVars ctorModule ctorName target =
       else if ctorName == "Nothing" then Just ("(" <> nm <> ").is_none()")
       else Nothing
     Just (Tuple nm UnboxedMaybeRef) | ctorModule == "Data_Maybe" ->
+      if ctorName == "Just" then Just ("(" <> nm <> ").is_some()")
+      else if ctorName == "Nothing" then Just ("(" <> nm <> ").is_none()")
+      else Nothing
+    Just (Tuple nm UnboxedMaybeStrRef) | ctorModule == "Data_Maybe" ->
       if ctorName == "Just" then Just ("(" <> nm <> ").is_some()")
       else if ctorName == "Nothing" then Just ("(" <> nm <> ").is_none()")
       else Nothing
@@ -480,7 +564,8 @@ emitUnboxedVarAs renames valueEnums currentMod globalClassFields unboxedVars ali
           "t0" -> if isCopy || not isAlive then tupExpr <> ".0" else tupExpr <> ".0.clone()"
           "t1" -> if isCopy || not isAlive then tupExpr <> ".1" else tupExpr <> ".1.clone()"
           "some" ->
-            if not isAlive then "{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() } }"
+            if acc.kind == UnboxedMaybeStrRef then "{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => __uf.to_owned(), _ => unreachable!() } }"
+            else if not isAlive then "{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() } }"
             else "{ match " <> acc.varName <> " { std::option::Option::Some(ref __uf) => " <> refExtract <> ", _ => unreachable!() } }"
           "left" ->
             if not isAlive then "{ match " <> acc.varName <> " { std::result::Result::Err(__uf) => __uf, _ => unreachable!() } }"
@@ -543,6 +628,8 @@ matchUnboxedVarField renames valueEnums currentMod globalClassFields unboxedVars
         in Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((ref __u0, ref __u1)) => purust_core::Value::box_shared(std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(" <> toAny t0 v0 <> ", " <> toAny t1 v1 <> "))), _ => unreachable!() } }")
     UnboxedMaybeRef, "some" ->
       Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => (*__uf).clone(), _ => unreachable!() } }")
+    UnboxedMaybeStrRef, "some" ->
+      Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => purust_core::mk_shared_string(__uf.to_owned()), _ => unreachable!() } }")
     UnboxedMaybeAdtRef _, "some" ->
       Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => purust_core::Value::box_shared(std::rc::Rc::new((*__uf).clone())), _ => unreachable!() } }")
     _, _ -> do

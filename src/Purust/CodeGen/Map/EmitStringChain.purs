@@ -32,7 +32,7 @@ import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, eqPureKeyExpr, inferTypeExpr)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses)
-import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, matchFusedOptCall)
+import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, matchFusedOptCall, varUsesTagOrField)
 import Purust.CodeGen.Map.Analysis (extractMapAlterOpt, unrollLinearStringMapChain)
 
 emitLinearStringMapStrKey
@@ -505,7 +505,18 @@ emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZero
           in case tryEmitFusedLetLeaf emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields curBound vAlive lName lVal lBody true (\nr nb b -> go nr nb curAlive targetVar lmVar b) of
             Just fused -> fused
             Nothing ->
-              let mbUnbStr = case stripCodegenWrappers lVal of
+              let mbUnbMaybeStr = case matchFusedOptCall currentMod lVal of
+                    Just (OptArrayIndex arrExpr idxExpr)
+                      | Just arrNm <- localVarName arrExpr
+                      , arrNm /= lName
+                      , Map.lookup arrNm reuseContext.unboxedVars == Just UnboxedStrArray
+                      , Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap
+                      , varUsesTagOrField lName lBody ->
+                          let idxRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curBound (Set.insert arrNm vAlive) false idxExpr
+                              idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields curBound idxExpr) idxRaw
+                          in Just (arrNm <> ".get_str(" <> idxCode <> ")")
+                    _ -> Nothing
+                  mbUnbStr = case stripCodegenWrappers lVal of
                     NeutralExpr (App f as)
                       | Just fnNm <- directCallName currentMod f
                       , Map.lookup fnNm reuseContext.unboxedRetFns == Just UnboxedStrArray
@@ -514,13 +525,18 @@ emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZero
                       , onlyBorrowingArrayReads currentMod lName lBody -> true
                     _ -> false
                   vReuse = if mbUnbStr then reuseContext { targetUnboxedRet = Just UnboxedStrArray } else reuseContext
-                  vRaw = emitExpr renames valueEnums currentMod allZeroArity vReuse Nothing aritiesMap globalClassFields curBound vAlive false lVal
+                  vRaw = case mbUnbMaybeStr of
+                    Just optStrCode -> optStrCode
+                    Nothing -> emitExpr renames valueEnums currentMod allZeroArity vReuse Nothing aritiesMap globalClassFields curBound vAlive false lVal
                   vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound lVal
                   nextBound = Map.insert lName vTy curBound
+                  nextUnboxed = case mbUnbMaybeStr of
+                    Just _ -> Map.insert lName UnboxedMaybeStrRef reuseContext.unboxedVars
+                    Nothing -> if mbUnbStr then Map.insert lName UnboxedStrArray reuseContext.unboxedVars else Map.delete lName reuseContext.unboxedVars
                   nextReuse = reuseContext
                     { borrowedStrVars = Set.delete lName reuseContext.borrowedStrVars
                     , stackStrVars = Set.delete lName reuseContext.stackStrVars
-                    , unboxedVars = if mbUnbStr then Map.insert lName UnboxedStrArray reuseContext.unboxedVars else Map.delete lName reuseContext.unboxedVars
+                    , unboxedVars = nextUnboxed
                     }
               in "{ let mut " <> lName <> " = " <> vRaw <> "; " <> go nextReuse nextBound curAlive targetVar lmVar lBody <> " }"
     _ ->

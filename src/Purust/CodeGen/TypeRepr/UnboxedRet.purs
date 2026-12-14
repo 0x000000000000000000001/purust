@@ -68,6 +68,7 @@ unboxedRetRustType valueEnums currentMod =
     UnboxedRightTupleUnpacked _ t0 t1 -> "(" <> tyStr t0 <> ", " <> tyStr t1 <> ")"
     UnboxedMaybe t -> "std::option::Option<" <> tyStr t <> ">"
     UnboxedMaybeRef -> "std::option::Option<&crate::UnknownType>"
+    UnboxedMaybeStrRef -> "std::option::Option<&str>"
     UnboxedMaybeAdtRef inner -> "std::option::Option<&" <> inner <> ">"
     UnboxedRecord fs -> "(" <> String.joinWith ", " (map (\(Tuple _ t) -> tyStr t) fs) <> (if Array.length fs == 1 then ",)" else ")")
     UnboxedClosedRecord sn -> sn
@@ -95,6 +96,8 @@ boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod uk co
       "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> toAny t "__ub_v" <> ")), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) } }"
     UnboxedMaybeRef ->
       "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just((*__ub_v).clone())), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) } }"
+    UnboxedMaybeStrRef ->
+      "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::mk_shared_string(__ub_v.to_owned()))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) } }"
     UnboxedMaybeAdtRef _ ->
       "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::box_shared(std::rc::Rc::new((*__ub_v).clone())))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) } }"
     UnboxedRecord fs ->

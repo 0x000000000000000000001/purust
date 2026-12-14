@@ -1,25 +1,121 @@
 -- | Foreign.Object intrinsic call emission with borrowed keys and flat-map fast paths.
 module Purust.CodeGen.Expr.ForeignObjEmit
   ( emitForeignObjectIntrinsicCall
+  , matchForeignObjectFromArrayST
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustStrLiteral)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Literal(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (EmitExprFn, FlatMapKind(..), LoopContext, ReuseContext)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, freeVariables, localVarName, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, freeVariables, localIdentOf, localVarName, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
+
+-- | Recognizes the PBO-inlined `Foreign.Object.fromFoldable` / `ST.foreach`
+-- | pattern inside `Foreign.Object.runST`:
+-- | `s <- OST.new; ST.foreach arr (\(Tuple k v) -> [void $] OST.poke k v s); pure s`.
+matchForeignObjectFromArrayST :: String -> NeutralExpr -> Maybe NeutralExpr
+matchForeignObjectFromArrayST currentMod action =
+  let
+    stripDefer e = case stripCodegenWrappers e of
+      NeutralExpr (EffectDefer inner) -> stripDefer inner
+      NeutralExpr (UncurriedEffectAbs [] inner) -> stripDefer inner
+      other -> other
+    isOstNew e = case stripDefer e of
+      NeutralExpr (UncurriedApp f []) -> directCallName currentMod f == Just "Foreign_Object_ST_new"
+      NeutralExpr (UncurriedEffectApp f []) -> directCallName currentMod f == Just "Foreign_Object_ST_new"
+      other -> directCallName currentMod other == Just "Foreign_Object_ST_new"
+    matchCall3 target e = case stripDefer e of
+      NeutralExpr (App f as) -> case NonEmptyArray.toArray as of
+        [ a, b, c ] | directCallName currentMod f == Just target -> Just { a, b, c }
+        _ -> Nothing
+      NeutralExpr (UncurriedApp f [ a, b, c ]) | directCallName currentMod f == Just target -> Just { a, b, c }
+      NeutralExpr (UncurriedEffectApp f [ a, b, c ]) | directCallName currentMod f == Just target -> Just { a, b, c }
+      _ -> Nothing
+    matchForeach e = case stripDefer e of
+      NeutralExpr (App f as) -> case NonEmptyArray.toArray as of
+        [ arr, cb ] | directCallName currentMod f == Just "Control_Monad_ST_Internal_foreach" -> Just { arr, cb }
+        [ cb ] -> case stripCodegenWrappers f of
+          NeutralExpr (App f2 as2)
+            | [ arr ] <- NonEmptyArray.toArray as2
+            , directCallName currentMod f2 == Just "Control_Monad_ST_Internal_foreach" -> Just { arr, cb }
+          _ -> Nothing
+        _ -> Nothing
+      NeutralExpr (UncurriedApp f [ arr, cb ]) | directCallName currentMod f == Just "Control_Monad_ST_Internal_foreach" -> Just { arr, cb }
+      NeutralExpr (UncurriedEffectApp f [ arr, cb ]) | directCallName currentMod f == Just "Control_Monad_ST_Internal_foreach" -> Just { arr, cb }
+      _ -> Nothing
+    tupleFieldIdx elName aliases e = case stripCodegenWrappers e of
+      NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ (ProperName "Tuple") (Ident "Tuple") _ idx))
+        | (mbM == Just (ModuleName "Data.Tuple") || (isNothing mbM && currentMod == "Data_Tuple"))
+        , (idx == 0 || idx == 1)
+        , localVarName base == Just elName -> Just idx
+      _ -> localVarName e >>= \nm -> Map.lookup nm aliases
+    stripIdentityArrayFromFoldable e = case stripCodegenWrappers e of
+      NeutralExpr (App f as)
+        | [ foldDict, innerArr ] <- NonEmptyArray.toArray as
+        , directCallName currentMod f == Just "Data_Array_fromFoldable"
+        , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray" -> innerArr
+      NeutralExpr (UncurriedApp f [ foldDict, innerArr ])
+        | directCallName currentMod f == Just "Data_Array_fromFoldable"
+        , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray" -> innerArr
+      _ -> e
+    matchPoke elName sName aliases e = case stripDefer e of
+      NeutralExpr (Let mb l v b) ->
+        let nm = localIdentOf mb l
+        in if nm == sName || nm == elName then false
+           else if matchPoke elName sName aliases v then
+             case stripDefer b of
+               NeutralExpr (EffectBind _ _ boundE rest) | localVarName boundE == Just nm ->
+                 case stripDefer rest of
+                   NeutralExpr (EffectPure p) -> not (Set.member sName (freeVariables p))
+                   _ -> false
+               _ -> false
+           else if Set.member sName (freeVariables v) then false
+           else
+             let aliases' = case tupleFieldIdx elName aliases v of
+                   Just idx -> Map.insert nm idx aliases
+                   Nothing -> Map.delete nm aliases
+             in matchPoke elName sName aliases' b
+      NeutralExpr (EffectBind _ _ pokeE rest) ->
+        case stripDefer rest of
+          NeutralExpr (EffectPure p) | not (Set.member sName (freeVariables p)) ->
+            matchPoke elName sName aliases pokeE
+          _ -> false
+      other -> case matchCall3 "Foreign_Object_ST_poke" other of
+        Just { a, b, c } ->
+          localVarName c == Just sName
+            && tupleFieldIdx elName aliases a == Just 0
+            && tupleFieldIdx elName aliases b == Just 1
+        Nothing -> false
+  in case stripDefer action of
+    NeutralExpr (EffectBind sMb sLvl newE rest1) | isOstNew newE ->
+      let sName = localIdentOf sMb sLvl
+      in case stripDefer rest1 of
+        NeutralExpr (EffectBind _ _ loopE rest2) ->
+          case stripDefer rest2 of
+            NeutralExpr (EffectPure retE) | localVarName retE == Just sName ->
+              case matchForeach loopE of
+                Just { arr, cb } | not (Set.member sName (freeVariables arr)) ->
+                  case extractDirectAbsParams 1 cb of
+                    Just (Tuple [ elName ] cbBody)
+                      | elName /= sName && matchPoke elName sName Map.empty cbBody ->
+                          Just (stripIdentityArrayFromFoldable arr)
+                    _ -> Nothing
+                _ -> Nothing
+            _ -> Nothing
+        _ -> Nothing
+    _ -> Nothing
 
 emitForeignObjectIntrinsicCall ::
   EmitExprFn ->
@@ -111,6 +207,20 @@ emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroAri
       emitCall "Foreign_Object_union_fast" [ left, right ] [ objTy, objTy ] objTy
     Just "Foreign_Object_unionWith", [ combine, left, right ] ->
       emitCall "Foreign_Object_unionWith_fast" [ combine, left, right ] [ Func [ Any, Any ] Any, objTy, objTy ] objTy
+    Just "Foreign_Object_runST", [ action ]
+      | Map.member "Data_Tuple_Tuple" aritiesMap
+      , Just arr <- matchForeignObjectFromArrayST currentMod action ->
+          let arrCode = emitBoxed Any alive arr
+              tupleRust = if currentMod == "Data_Tuple" then "crate::Tuple" else "Purs_Data_Tuple::Tuple"
+              call = "{ let __fo_arr = " <> arrCode <> "; " <>
+                "let __fo_fields = if let std::option::Option::Some(__fo_slice) = __fo_arr.boxed_array_slice_now() { " <>
+                "let mut __f = purust_core::RecordFields::with_capacity_indexed(__fo_slice.len()); " <>
+                "for __el in __fo_slice { let " <> tupleRust <> "::Tuple(ref __k, ref __v) = *__el.unwrap_class::<" <> tupleRust <> ">(); __f.insert_str(__k.unwrap_string_ref(), __v.clone()); } __f " <>
+                "} else { " <>
+                "let mut __f = purust_core::RecordFields::with_capacity_indexed(__fo_arr.array_len()); " <>
+                "for __el in __fo_arr.array_iter() { let " <> tupleRust <> "::Tuple(ref __k, ref __v) = *__el.unwrap_class::<" <> tupleRust <> ">(); __f.insert_str(__k.unwrap_string_ref(), __v.clone()); } __f " <>
+                "}; std::rc::Rc::new(" <> objTypeName <> "::from_fields(__fo_fields)) }"
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy objTy call)
     Just "Foreign_Object_fromFoldable", [ foldDict, arr ]
       | directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
       , Map.member "Data_Tuple_Tuple" aritiesMap ->

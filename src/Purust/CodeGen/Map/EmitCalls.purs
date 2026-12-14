@@ -248,10 +248,10 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                   in retMaybe ("{ " <> kBind <> "match " <> getExpr <> " { std::option::Option::Some(__mv) => std::rc::Rc::new(" <> maybePfx <> "Maybe::Just(__mv)), std::option::Option::None => std::rc::Rc::new(" <> maybePfx <> "Maybe::Nothing) } }")
             MapLookup { ord, keyKind, key, map: mp } ->
               case keyKind, localVarName mp >>= \nm -> Map.lookup nm reuseContext.linearLoopMaps of
-                Just OrdInt, Just lm | lm.kind == LinearIntMap || lm.kind == LinearRoDenseIntMap ->
-                  let kCode = emitBoxed Int alive key
+                Just OrdInt, Just lm | lm.kind == LinearIntMap || lm.kind == LinearRoDenseIntMap || lm.kind == LinearIntBoolPairMap ->
+                  let mCall = if lm.kind == LinearIntBoolPairMap then ".get_tuple(&(" <> emitBoxed Int alive key <> "))" else ".get(&(" <> emitBoxed Int alive key <> ")).cloned()"
                       maybePfx = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
-                  in retMaybe ("{ match " <> lm.varName <> ".get(&(" <> kCode <> ")) { std::option::Option::Some(__mv) => std::rc::Rc::new(" <> maybePfx <> "Maybe::Just(__mv.clone())), std::option::Option::None => std::rc::Rc::new(" <> maybePfx <> "Maybe::Nothing) } }")
+                  in retMaybe ("{ match " <> lm.varName <> mCall <> " { std::option::Option::Some(__mv) => std::rc::Rc::new(" <> maybePfx <> "Maybe::Just(__mv)), std::option::Option::None => std::rc::Rc::new(" <> maybePfx <> "Maybe::Nothing) } }")
                 Just OrdString, Just lm | lm.kind == LinearStringMap ->
                   let kc = emitBorrowedKeyAndCmp keyKind ord key alive
                       maybePfx = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"

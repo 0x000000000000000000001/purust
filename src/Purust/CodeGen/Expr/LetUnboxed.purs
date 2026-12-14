@@ -34,7 +34,7 @@ import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, continuesLoo
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, countDirectPropReads, exprSizeWithin, hasLitRecordMentioning, hasTailSelfCall, inferTypeExpr, matchLinearLetUpdate, shadowReuseVars, shouldUseStackStr, varUsedOnlyAsOrdTupleIntIntKey)
 import Purust.CodeGen.List.Analysis (matchTwoListQueueLetUpdate)
 import Purust.CodeGen.List.Emit (emitTwoListQueueUpdate)
-import Purust.CodeGen.Loop.Analysis (detectUnboxedLetKind, emitUnboxedVarAs, onlyBorrowedRefPropUses, ownedFieldSources, rewriteOwnedFields)
+import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, emitUnboxedVarAs, onlyBorrowedRefPropUses, ownedFieldSources, rewriteOwnedFields)
 import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall, substRecordDeltaReads)
 import Purust.CodeGen.Map.BatchEmit (emitLinearMapUpdate)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, fieldBase, freeVariables, getTyPrefix, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
@@ -329,6 +329,22 @@ tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                   Nothing -> "lvl_" <> show lvl
             in go lVal && (nm == targetVar || go lBody)
           _ -> Array.all go (exprChildren e)
+      onlyRecordFieldReads fs targetVar = go
+        where
+        fieldSet = Set.fromFoldable (map (\(Tuple k _) -> k) fs)
+        go e@(NeutralExpr syn') =
+          if not (Set.member targetVar (freeVariables e)) then true
+          else case syn' of
+            Typed _ inner -> go inner
+            Syn.TypeApp inner _ -> go inner
+            Accessor base (GetProp k) | localVarName base == Just targetVar -> Set.member k fieldSet
+            Local _ _ -> false
+            Let mbId (Level lvl) lVal lBody ->
+              let nm = case mbId of
+                    Just (Ident n) -> sanitizeIdent n
+                    Nothing -> "lvl_" <> show lvl
+              in go lVal && (nm == targetVar || go lBody)
+            _ -> Array.all go (exprChildren e)
       shrinkUnusedLeft uk = case uk of
         UnboxedEither lTy rTy | unwrapType lTy /= Unit && onlyTagOrRightUses name body -> UnboxedEither Unit rTy
         UnboxedEitherTuple lTy t0 t1 | unwrapType lTy /= Unit && onlyTagOrRightUses name body -> UnboxedEitherTuple Unit t0 t1
@@ -336,14 +352,18 @@ tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       mbUnboxedVal = map shrinkUnusedLeft $ case detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFields bound val of
         Just UnboxedStrArray -> if onlyBorrowingArrayReads currentMod name body then Just UnboxedStrArray else Nothing
         Just uk | varUsesTagOrField name body -> Just uk
-        _ -> case stripCodegenWrappers val of
-          NeutralExpr (CtorSaturated (Qualified mbMod _) _ _ (Ident cn) [ Tuple _ _, Tuple _ _ ])
-            | (mbMod == Just (ModuleName "Data.Tuple") || (isNothing mbMod && currentMod == "Data_Tuple"))
-            , sanitizeIdent cn == "Tuple"
-            , Map.member "Data_Map_Internal_Node" aritiesMap
-            , varUsedOnlyAsOrdTupleIntIntKey currentMod reuseContext.localOrdKinds name body ->
-                Just (UnboxedTuple Int Int)
-          _ -> Nothing
+        _ -> case detectCompoundUnboxedLetKind renames valueEnums currentMod reuseContext aritiesMap globalClassFields bound val of
+          Just uk@(UnboxedRecord fs) ->
+            if varUsesTagOrField name body && onlyRecordFieldReads fs name body then Just uk else Nothing
+          Just uk | varUsesTagOrField name body -> Just uk
+          _ -> case stripCodegenWrappers val of
+            NeutralExpr (CtorSaturated (Qualified mbMod _) _ _ (Ident cn) [ Tuple _ _, Tuple _ _ ])
+              | (mbMod == Just (ModuleName "Data.Tuple") || (isNothing mbMod && currentMod == "Data_Tuple"))
+              , sanitizeIdent cn == "Tuple"
+              , Map.member "Data_Map_Internal_Node" aritiesMap
+              , varUsedOnlyAsOrdTupleIntIntKey currentMod reuseContext.localOrdKinds name body ->
+                  Just (UnboxedTuple Int Int)
+            _ -> Nothing
   in map (\uk ->
     let emitIdx idxExpr =
           let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false idxExpr
@@ -394,6 +414,10 @@ tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
             | Just arrNm <- localVarName arrExpr
             , Just sv <- Map.lookup arrNm reuseContext.boxedArraySliceVars ->
                 Tuple false (Tuple "" ("{ let __ba_i: i64 = " <> emitIdx idxExpr <> "; if __ba_i >= 0 { " <> sv <> ".get(__ba_i as usize) } else { std::option::Option::None } }"))
+          UnboxedMaybeStrRef, Just (OptArrayIndex arrExpr idxExpr)
+            | Just arrNm <- localVarName arrExpr
+            , Map.lookup arrNm reuseContext.unboxedVars == Just UnboxedStrArray ->
+                Tuple false (Tuple "" (arrNm <> ".get_str(" <> emitIdx idxExpr <> ")"))
           UnboxedMaybeAdtRef _, Just (OptArrayIndex arrExpr idxExpr)
             | Just arrNm <- localVarName arrExpr
             , Just ai <- Map.lookup arrNm reuseContext.adtArraySliceVars ->

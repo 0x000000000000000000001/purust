@@ -140,6 +140,11 @@ impl<T> PerceusPtr<T> {
     pub fn new(value: T) -> Self {
         Self(Arc::new(value))
     }
+    pub fn new_immortal(value: T) -> Self {
+        let arc = Arc::new(value);
+        std::mem::forget(Arc::clone(&arc));
+        Self(arc)
+    }
     pub fn is_unique(&self) -> bool {
         Arc::strong_count(&self.0) == 1
     }

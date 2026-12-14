@@ -32,7 +32,7 @@ import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (firstLazy, firstLazyOr)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, leadingAbsArity, sanitizeIdent, uncurriedFnSignature)
-import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind)
+import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.ArenaRegion.Emit (tryEmitArenaRegion)
 
@@ -234,12 +234,53 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
           Just sr -> Map.insert sr.param { dirtyVar: sr.dirtyVar, structName: sr.structName, fields: sr.exitFields } ufnReuseContext.scalarizedRecExitVars
           Nothing -> ufnReuseContext.scalarizedRecExitVars
       }
+    topVarying =
+      if isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody then
+        varyingLoopParams modNameStr identName effDeduped effTopBody
+      else Set.empty
     topAsciiHoist =
       if isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody then
-        hoistLoopAsciiStrs modNameStr topLoopReuse0 effBound (varyingLoopParams modNameStr identName effDeduped effTopBody) effTopBody
+        hoistLoopAsciiStrs modNameStr topLoopReuse0 effBound topVarying effTopBody
       else { decls: "", reuse: topLoopReuse0 }
-    topLoopReuse = topAsciiHoist.reuse
-    topSrInitCode = topAsciiHoist.decls <> case topScalarRecMb of
+    -- Unbox loop-carried `Rc<Either>` / `Rc<Maybe>` state parameters into
+    -- stack `Result<Value, Value>` / `Option<Value>` at loop entry so TCO
+    -- iterations avoid per-step `Rc::new` + `Rc::try_unwrap` allocations while
+    -- preserving the function's external ABI.
+    tcoUnboxedAdtParams =
+      if not (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody) || topLoopReuse0.devMode then []
+      else Array.mapMaybe (\(Tuple pRaw pTy) ->
+        let p = sanitizeIdent pRaw
+            repr = codegenExprTypeWithValueEnums valueEnums modNameStr false pTy
+            eligible = p /= "_"
+              && Set.member p topVarying
+              && not (Map.member p topAsciiHoist.reuse.unboxedVars)
+              && not (Map.member p topAsciiHoist.reuse.unboxedRecStateVars)
+              && not (Map.member p topAsciiHoist.reuse.scalarizedRecExitVars)
+              && not (Map.member p topAsciiHoist.reuse.directRecPtrVars)
+              && not (Set.member p topAsciiHoist.reuse.borrowedAdtVars)
+              && not (Set.member p topAsciiHoist.reuse.borrowedRcAdtVars)
+              && not (Set.member p topAsciiHoist.reuse.borrowedRefValVars)
+        in if not eligible then Nothing
+           else if repr == "std::rc::Rc<Purs_Data_Either::Either>" || (modNameStr == "Data_Either" && repr == "std::rc::Rc<crate::Either>") then
+             let ep = if modNameStr == "Data_Either" then "crate::Either" else "Purs_Data_Either::Either"
+             in Just
+               { param: p
+               , kind: UnboxedEither Any Any
+               , initCode: "let mut " <> p <> ": std::result::Result<crate::UnknownType, crate::UnknownType> = match std::rc::Rc::try_unwrap(" <> p <> ") { std::result::Result::Ok(" <> ep <> "::Right(__v)) => std::result::Result::Ok(__v), std::result::Result::Ok(" <> ep <> "::Left(__v)) => std::result::Result::Err(__v), std::result::Result::Err(__rc) => match __rc.as_ref() { " <> ep <> "::Right(__v) => std::result::Result::Ok(__v.clone()), " <> ep <> "::Left(__v) => std::result::Result::Err(__v.clone()) } };\n"
+               }
+           else if repr == "std::rc::Rc<Purs_Data_Maybe::Maybe>" || (modNameStr == "Data_Maybe" && repr == "std::rc::Rc<crate::Maybe>") then
+             let mp = if modNameStr == "Data_Maybe" then "crate::Maybe" else "Purs_Data_Maybe::Maybe"
+             in Just
+               { param: p
+               , kind: UnboxedMaybe Any
+               , initCode: "let mut " <> p <> ": std::option::Option<crate::UnknownType> = match std::rc::Rc::try_unwrap(" <> p <> ") { std::result::Result::Ok(" <> mp <> "::Just(__v)) => std::option::Option::Some(__v), std::result::Result::Ok(" <> mp <> "::Nothing) => std::option::Option::None, std::result::Result::Err(__rc) => match __rc.as_ref() { " <> mp <> "::Just(__v) => std::option::Option::Some(__v.clone()), " <> mp <> "::Nothing => std::option::Option::None } };\n"
+               }
+           else Nothing
+      ) effParamPairs
+    topLoopReuse =
+      if Array.null tcoUnboxedAdtParams then topAsciiHoist.reuse
+      else topAsciiHoist.reuse { unboxedVars = Array.foldl (\m item -> Map.insert item.param item.kind m) topAsciiHoist.reuse.unboxedVars tcoUnboxedAdtParams }
+    topSrInitCode = topAsciiHoist.decls <> String.joinWith "" (map _.initCode tcoUnboxedAdtParams) <> case topScalarRecMb of
       Just sr -> sr.initCode
       Nothing -> ""
     topInvLive = Set.fromFoldable (map _.varName topInvRec.decls)
@@ -303,7 +344,7 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
             r64 = curReuse { intArraySliceVars = Map.insert s1.varName s1.sliceVar (Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars), int32SliceVars = Set.delete s1.varName (Set.delete s0.varName curReuse.int32SliceVars) }
         in "if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int32_array_slice_now(), (" <> s1.varName <> ").int32_array_slice_now()) {\n        " <> emitCore r32 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int_array_slice_now(), (" <> s1.varName <> ").int_array_slice_now()) {\n        " <> emitCore r64 <> "\n    } else {\n        " <> emitCore curReuse <> "\n    }"
       _ -> emitCore curReuse
-    hasTopWrapper = not (Array.null topInvRec.decls) || isJust topScalarRecMb || isJust topInvIntArrMb || topAsciiHoist.decls /= "" || (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody && not (Array.null (collectHoistableLoopArrays valueEnums modNameStr globalClassFields topLoopReuse effBound (varyingLoopParams modNameStr identName effDeduped effTopBody) effTopBody)))
+    hasTopWrapper = not (Array.null topInvRec.decls) || isJust topScalarRecMb || isJust topInvIntArrMb || topAsciiHoist.decls /= "" || not (Array.null tcoUnboxedAdtParams) || (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody && not (Array.null (collectHoistableLoopArrays valueEnums modNameStr globalClassFields topLoopReuse effBound topVarying effTopBody)))
   in if Array.null i32Names then
     if hasTopWrapper then
       Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice (\curReuse -> wrapLoop (renderTopBodyWith curReuse effMbLoop)))) true

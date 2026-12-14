@@ -1,22 +1,21 @@
 -- | Zero-allocation tag defunctionalization for rank-2 parametric Church/Boehm-Berarducci record eliminators.
 module Purust.CodeGen.Expr.ChurchDispatchEmit
-  ( tryEmitParametricChurchDispatch
+  ( matchParametricChurchDispatch
+  , tryEmitParametricChurchDispatch
   ) where
 
 import Prelude
 import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
-import Data.Foldable (any)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isNothing)
+import Data.Maybe (Maybe(..), isJust, isNothing)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
 import Data.Traversable (traverse)
-import Data.Tuple (Tuple(..), snd)
+import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
-import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
@@ -26,6 +25,48 @@ import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, directCallName, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext)
 import Purust.DataLayout (ValueEnums)
+import Purust.Opt.IrHelpers (extractRank2RecordElimFields)
+
+type ChurchDispatchPlan =
+  { structName :: String
+  , handlers :: Array { key :: String, pNm :: String, argTy :: ExprType, body :: NeutralExpr, fvs :: Set.Set String }
+  , capturingCount :: Int
+  }
+
+matchParametricChurchDispatch
+  :: Map.Map String String
+  -> String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String ExprType
+  -> NeutralExpr
+  -> Array NeutralExpr
+  -> Maybe ChurchDispatchPlan
+matchParametricChurchDispatch renames modNameStr reuseContext aritiesMap bound fn argsArray = do
+  arg0 <- case argsArray of
+    [ a ] -> Just a
+    _ -> Nothing
+  props <- case stripCodegenWrappers arg0 of
+    NeutralExpr (Lit (LitRecord ps)) | Array.length ps >= 2 && Array.length ps <= 4096 -> Just ps
+    _ -> Nothing
+  rank2Ty <- findRank2FnType modNameStr aritiesMap bound fn
+  fieldTys <- extractRank2RecordElimFields rank2Ty
+  let fieldTyMap = Map.fromFoldable fieldTys
+      propKeys = Set.fromFoldable (map (\(Prop k _) -> k) props)
+  guard (propKeys == Map.keys fieldTyMap)
+  rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes (Record (Row fieldTys Nothing))
+  guard (Array.all (\(Prop k _) -> Set.member k rec.fieldSet && isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)) props)
+  handlers <- traverse (\(Prop k v) -> do
+    argTy <- Map.lookup k fieldTyMap
+    Tuple pNm body <- extractSingleArgAbs v
+    let fvs = Set.delete pNm (freeVariables body)
+    pure { key: k, pNm, argTy, body, fvs }
+  ) props
+  let allHandlerFvs = Array.foldl (\acc h -> Set.union acc h.fvs) Set.empty handlers
+  guard (not (Set.member "__cd_payload" allHandlerFvs))
+  guard (Array.all (\h -> h.pNm /= "__cd_payload") handlers)
+  let capturingCount = Array.length (Array.filter (\h -> not (Set.isEmpty h.fvs)) handlers)
+  pure { structName: rec.structName, handlers, capturingCount }
 
 tryEmitParametricChurchDispatch
   :: EmitExprFn
@@ -46,31 +87,11 @@ tryEmitParametricChurchDispatch
   -> Maybe String
 tryEmitParametricChurchDispatch emitExpr isUncurried renames valueEnums modNameStr allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArray = do
   guard (not isUncurried)
-  arg0 <- case argsArray of
-    [ a ] -> Just a
-    _ -> Nothing
-  props <- case stripCodegenWrappers arg0 of
-    NeutralExpr (Lit (LitRecord ps)) | Array.length ps >= 2 && Array.length ps <= 4096 -> Just ps
-    _ -> Nothing
-  rank2Ty <- findRank2FnType modNameStr aritiesMap bound fn
-  fieldTys <- extractRank2RecordElimFields rank2Ty
-  let fieldTyMap = Map.fromFoldable fieldTys
-      propKeys = Set.fromFoldable (map (\(Prop k _) -> k) props)
-  guard (propKeys == Map.keys fieldTyMap)
-  rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes (Record (Row fieldTys Nothing))
-  guard (Array.all (\(Prop k _) -> Set.member k rec.fieldSet && isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)) props)
-  handlers <- traverse (\(Prop k v) -> do
-    argTy <- Map.lookup k fieldTyMap
-    Tuple pNm body <- extractSingleArgAbs v
-    let fvs = Set.delete pNm (freeVariables body)
-    pure { key: k, pNm, argTy, body, fvs }
-  ) props
-  let capturingCount = Array.length (Array.filter (\h -> not (Set.isEmpty h.fvs)) handlers)
-  guard (capturingCount >= 1)
-  let allHandlerFvs = Array.foldl (\acc h -> Set.union acc h.fvs) Set.empty handlers
-  guard (not (Set.member "__cd_payload" allHandlerFvs))
-  guard (Array.all (\h -> h.pNm /= "__cd_payload") handlers)
+  plan <- matchParametricChurchDispatch renames modNameStr reuseContext aritiesMap bound fn argsArray
+  guard (plan.capturingCount >= 1 || isJust reuseContext.targetUnboxedRet)
   let
+    handlers = plan.handlers
+    allHandlerFvs = Array.foldl (\acc h -> Set.union acc h.fvs) Set.empty handlers
     argBaseCtx = reuseContext
       { targetUnboxedRet = Nothing
       , targetCowStr = false
@@ -89,9 +110,10 @@ tryEmitParametricChurchDispatch emitExpr isUncurried renames valueEnums modNameS
         <> show i <> "_i64, _p) } as fn(crate::UnknownType) -> crate::UnknownType)))"
     ) handlers
     onceCellRec =
-      "{ std::thread_local! { static __PURUST_CD_REC: std::cell::OnceCell<purust_core::Value> = const { std::cell::OnceCell::new() }; } "
-      <> "__PURUST_CD_REC.with(|__slot| __slot.get_or_init(|| { purust_core::" <> rec.structName <> "::into_value(crate::" <> rec.structName <> " { "
-      <> String.joinWith ", " recFieldInits <> ", ..Default::default() }) }).clone()) }"
+      "{ std::thread_local! { static __PURUST_CD_PTR: std::cell::Cell<*const perceus_ptr::PerceusPtr<crate::" <> plan.structName <> ">> = const { std::cell::Cell::new(std::ptr::null()) }; static __PURUST_CD_OWN: std::cell::OnceCell<Box<perceus_ptr::PerceusPtr<crate::" <> plan.structName <> ">>> = const { std::cell::OnceCell::new() }; } "
+      <> "let __cd_p = __PURUST_CD_PTR.with(|__c| { let __p = __c.get(); if !__p.is_null() { __p } else { purust_core::cold_call(|| { __PURUST_CD_OWN.with(|__o| { let __b = __o.get_or_init(|| Box::new(perceus_ptr::PerceusPtr::new_immortal(crate::" <> plan.structName <> " { "
+      <> String.joinWith ", " recFieldInits <> ", ..Default::default() }))); let __p = (&**__b) as *const _; __c.set(__p); __p }) }) } }); "
+      <> "purust_core::Value::" <> plan.structName <> "(unsafe { &*__cd_p }.clone()) }"
     arms = Array.mapWithIndex (\i h ->
       let armBound = if h.pNm == "_" then bound else Map.insert h.pNm h.argTy bound
           armReuse = if h.pNm == "_" then reuseContext else shadowReuseVars [ h.pNm ] reuseContext
@@ -100,14 +122,12 @@ tryEmitParametricChurchDispatch emitExpr isUncurried renames valueEnums modNameS
             else "let mut " <> h.pNm <> " = " <> boxUnbox renames valueEnums globalClassFields modNameStr h.argTy Any "__cd_payload" <> ";\n            "
           bodyRaw = emitExpr renames valueEnums modNameStr allZeroArity armReuse mbLoop aritiesMap globalClassFields armBound alive false h.body
           bodyTy = inferTypeExpr modNameStr aritiesMap globalClassFields armBound h.body
-          bodyBoxed = boxUnbox renames valueEnums globalClassFields modNameStr appTy bodyTy bodyRaw
+          bodyBoxed = if isJust reuseContext.targetUnboxedRet then bodyRaw else boxUnbox renames valueEnums globalClassFields modNameStr appTy bodyTy bodyRaw
       in "        " <> show i <> "_i64 => {\n            " <> bindParam <> bodyBoxed <> "\n        }"
     ) handlers
   pure $
     "{\n" <>
-    "    let __cd_guard = purust_core::church_dispatch::Guard::enter();\n" <>
-    "    let __cd_tok = (" <> fnCode <> ").invoke(" <> onceCellRec <> ");\n" <>
-    "    let (__cd_tag, mut __cd_payload) = purust_core::church_dispatch::take(__cd_guard, __cd_tok);\n" <>
+    "    let (__cd_tag, mut __cd_payload) = purust_core::church_dispatch::dispatch(&(" <> fnCode <> "), " <> onceCellRec <> ");\n" <>
     "    match __cd_tag {\n" <>
     String.joinWith "\n" arms <> "\n" <>
     "        _ => unreachable!(),\n" <>
@@ -141,39 +161,7 @@ findRank2FnType modNameStr aritiesMap bound fn =
     Syn.TypeApp inner _ -> findInExpr inner
     _ -> Nothing
 
-extractRank2RecordElimFields :: ExprType -> Maybe (Array (Tuple String ExprType))
-extractRank2RecordElimFields = case _ of
-  ForAll vars (Func [ Record (Row fields Nothing) ] (TypeVar resVar))
-    | Array.elem resVar vars
-    , Array.length fields >= 2 ->
-        traverse (\(Tuple k fTy) -> case fTy of
-          Func [ argTy ] (TypeVar rv)
-            | rv == resVar && not (typeMentionsVar resVar argTy) ->
-                Just (Tuple k argTy)
-          _ -> Nothing) fields
-  _ -> Nothing
-
 isRank2RecordElimType :: ExprType -> Boolean
 isRank2RecordElimType ty = case extractRank2RecordElimFields ty of
   Just _ -> true
   Nothing -> false
-
-typeMentionsVar :: String -> ExprType -> Boolean
-typeMentionsVar v = case _ of
-  TypeVar nm -> nm == v
-  ForAll vs inner -> if Array.elem v vs then false else typeMentionsVar v inner
-  ConstrainedType cs inner ->
-    any (\(Tuple _ as) -> any (typeMentionsVar v) as) cs || typeMentionsVar v inner
-  Func args res -> any (typeMentionsVar v) args || typeMentionsVar v res
-  Array inner -> typeMentionsVar v inner
-  Record (Row fs tail) ->
-    any (typeMentionsVar v <<< snd) fs || maybeFalse (typeMentionsVar v) tail
-  Row fs tail ->
-    any (typeMentionsVar v <<< snd) fs || maybeFalse (typeMentionsVar v) tail
-  ADT _ _ args -> any (typeMentionsVar v) args
-  CoreFn.TypeApp c args -> typeMentionsVar v c || any (typeMentionsVar v) args
-  _ -> false
-  where
-  maybeFalse f = case _ of
-    Nothing -> false
-    Just x -> f x

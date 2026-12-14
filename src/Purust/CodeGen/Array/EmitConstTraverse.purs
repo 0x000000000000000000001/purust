@@ -253,7 +253,36 @@ emitConstArrayTraverse emitExpr renames valueEnums currentMod allZeroArity reuse
       TypeVar _, Just recTy -> recTy
       _, _ -> rawElTy
     allOtherFvs = Set.union (freeVariables spec.fExpr) (Set.union (freeVariables emptyBody) (freeVariables combineExpr))
-    arrCode = boxToWithAlive baseCtx Any bound (Set.union alive allOtherFvs) spec.arr
+    borrowedArrRefMb = case localVarName spec.arr of
+      Just nm
+        | codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound spec.arr) == "crate::UnknownType"
+        , not (Map.member nm reuseContext.unboxedVars)
+        , not (Map.member nm reuseContext.unboxedRecStateVars)
+        , not (Map.member nm reuseContext.directRecPtrVars)
+        , not (Map.member nm reuseContext.intArraySliceVars)
+        , not (Map.member nm reuseContext.numArraySliceVars)
+        , not (Map.member nm reuseContext.boxedArraySliceVars)
+        , not (Map.member nm reuseContext.adtArraySliceVars)
+        , not (Map.member nm reuseContext.intSTArrVars)
+        , not (Map.member nm reuseContext.snocVecParams)
+        , not (Map.member nm reuseContext.stackListParams)
+        , not (Map.member nm reuseContext.twoListQueues)
+        , not (Map.member nm reuseContext.worklistTupleParams)
+        , not (Map.member nm reuseContext.borrowedTupleVars)
+        , not (Map.member nm reuseContext.linearLoopMaps)
+        , not (Map.member nm reuseContext.flatMapVars)
+        , not (Map.member nm reuseContext.intRefVars)
+        , not (Set.member nm reuseContext.borrowedAdtVars)
+        , not (Set.member nm reuseContext.borrowedRcAdtVars)
+        , not (Set.member nm reuseContext.borrowedStrVars) ->
+            Just (if Set.member nm reuseContext.borrowedRefValVars then nm else "&" <> nm)
+      _ -> Nothing
+    arrBindDecl = case borrowedArrRefMb of
+      Just refExpr -> "let __ct_arr: &crate::UnknownType = " <> refExpr <> ";"
+      Nothing -> "let __ct_arr = " <> boxToWithAlive baseCtx Any bound (Set.union alive allOtherFvs) spec.arr <> ";"
+    arrRefArg = case borrowedArrRefMb of
+      Just _ -> "__ct_arr"
+      Nothing -> "&__ct_arr"
   case classifyAssocMonoid emptyBody combineExpr of
     Just monoidKind ->
       let
@@ -334,13 +363,13 @@ emitConstArrayTraverse emitExpr renames valueEnums currentMod allZeroArity reuse
               useScalarFast = unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any
             in
               if useScalarFast then
-                "    match purust_core::IntItemsRef::from(&__ct_arr) {\n" <>
+                "    match purust_core::IntItemsRef::from(" <> arrRefArg <> ") {\n" <>
                 (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Ints32(__ct_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__ct_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
                 (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItemsRef::Numbers(__ct_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
                 "        purust_core::IntItemsRef::Boxed(__ct_vals) => {\n" <> sliceLoop <> "\n        }\n" <>
-                "        _ => {\n" <> iterLoop <> "\n        }\n    }\n"
+                "        _ => purust_core::cold_call(|| {\n" <> iterLoop <> "\n        }),\n    }\n"
               else
-                "    if let std::option::Option::Some(__ct_vals) = __ct_arr.boxed_array_slice_now() {\n" <> sliceLoop <> "\n    } else {\n" <> iterLoop <> "\n    }\n"
+                "    if let std::option::Option::Some(__ct_vals) = __ct_arr.boxed_array_slice_now() {\n" <> sliceLoop <> "\n    } else {\n        purust_core::cold_call(|| {\n" <> iterLoop <> "\n        });\n    }\n"
           Nothing ->
             let
               fnExpectedTy = if spec.withIndex then Func [ Int, Any ] accTy else Func [ Any ] accTy
@@ -352,7 +381,7 @@ emitConstArrayTraverse emitExpr renames valueEnums currentMod allZeroArity reuse
                 "    for (__ct_i, __ct_el) in __ct_arr.array_iter().enumerate() {\n        " <> updateAcc callCode <> "\n    }\n"
               else
                 "    for __ct_el in __ct_arr.array_iter() {\n        " <> updateAcc callCode <> "\n    }\n")
-        code = "{\n    let __ct_arr = " <> arrCode <> ";\n    let mut __ct_acc: " <> accTyStr <> " = " <> initVal <> ";\n" <> loopBody <> "    __ct_acc\n}"
+        code = "{\n    " <> arrBindDecl <> "\n    let mut __ct_acc: " <> accTyStr <> " = " <> initVal <> ";\n" <> loopBody <> "    __ct_acc\n}"
       in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy code)
 
     Nothing ->
@@ -422,7 +451,7 @@ emitConstArrayTraverse emitExpr renames valueEnums currentMod allZeroArity reuse
           "    }\n"
         code =
           "{\n" <>
-          "    let __ct_arr = " <> arrCode <> ";\n" <>
+          "    " <> arrBindDecl <> "\n" <>
           "    let __ct_len = __ct_arr.array_len();\n" <>
           "    if __ct_len == 0 {\n" <>
           "        " <> emptyCode <> "\n" <>

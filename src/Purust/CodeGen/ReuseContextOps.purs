@@ -101,6 +101,7 @@ shadowReuseVars names ctx =
           || Set.member s r.localInt32Vars
           || Set.member s r.smallMulIntVars
           || Set.member s r.smallMulMaybeIntVars
+          || not (Map.isEmpty r.localRangeFns)
           || maybe false (\ase -> ase.envParam == s) r.activeScopedEnv then
           r
             { borrowedStrVars = Set.delete s r.borrowedStrVars
@@ -159,6 +160,7 @@ shadowReuseVars names ctx =
             , localInt32Vars = Set.delete s r.localInt32Vars
             , smallMulIntVars = Set.delete s r.smallMulIntVars
             , smallMulMaybeIntVars = Set.delete s r.smallMulMaybeIntVars
+            , localRangeFns = Map.filter (\lr -> not (Set.member s (freeVariables lr.loExpr))) (Map.delete s r.localRangeFns)
             , activeScopedEnv = r.activeScopedEnv >>= \ase -> if ase.envParam == s then Nothing else Just ase
             }
         else r
@@ -327,6 +329,9 @@ emptyReuseContext =
   , provenIntCtorVars: Map.empty
   , loopAlwaysOkCtor: Map.empty
   , altFailJoin: Nothing
+  , headPeelListFns: Map.empty
+  , rangeListFns: Map.empty
+  , localRangeFns: Map.empty
   , arenaAdts: Map.empty
   , arenaFns: Map.empty
   , arenaEqWorkers: Set.empty

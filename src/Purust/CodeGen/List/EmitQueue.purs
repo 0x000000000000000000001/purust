@@ -62,7 +62,7 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
       Just ua -> case matchUnboxedAdtCtorExpr currentMod ua elemExpr of
         Just { ctor, arg: Nothing } ->
           if ua.hasIntPayload then
-            sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> show ctor.tag <> "u8, purust_core::Value::Unit)); "
+            sl.ovVar <> ".push_unit(" <> show ctor.tag <> "u8); "
           else
             sl.ovVar <> ".push((" <> show ctor.tag <> "u8, purust_core::Value::Unit)); "
         Just { ctor, arg: Just aExpr } ->
@@ -70,13 +70,13 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
             let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields curBound curAlive false aExpr
                 ty = inferTypeExpr currentMod aritiesMap globalClassFields curBound aExpr
                 iCode = boxUnbox renames valueEnums globalClassFields currentMod Int ty raw
-            in sl.ovVar <> ".push(" <> sl.elEnumName <> "::Int(" <> show ctor.tag <> "u8, " <> iCode <> ")); "
+            in sl.ovVar <> ".push_int(" <> show ctor.tag <> "u8, " <> iCode <> "); "
           else
             let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields curBound curAlive false aExpr
                 ty = inferTypeExpr currentMod aritiesMap globalClassFields curBound aExpr
                 boxed = boxUnbox renames valueEnums globalClassFields currentMod Any ty raw
             in if ua.hasIntPayload then
-                 sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> show ctor.tag <> "u8, " <> boxed <> ")); "
+                 sl.ovVar <> ".push_val(" <> show ctor.tag <> "u8, " <> boxed <> "); "
                else
                  sl.ovVar <> ".push((" <> show ctor.tag <> "u8, " <> boxed <> ")); "
         Nothing -> ""
@@ -90,13 +90,23 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
           else
             "if let std::option::Option::Some(__ssv) = " <> sl.valVar <> ".take() { " <> sl.ovVar <> ".push(__ssv); } "
         else
-          let valExpr = if Set.member sl.paramName curAlive then sl.valVar <> ".clone()" else sl.valVar
-          in case sl.unboxedAdt of
+          case sl.unboxedAdt of
             Just ua | ua.hasIntPayload ->
-              let intCond = String.joinWith " || " (map (\c -> sl.tagVar <> " == " <> show c.tag <> "u8") (Array.filter _.isInt ua.ctors))
-              in "if " <> sl.neVar <> " { if " <> intCond <> " { " <> sl.ovVar <> ".push(" <> sl.elEnumName <> "::Int(" <> sl.tagVar <> ", " <> sl.intValVar <> ")); } else { " <> sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> sl.tagVar <> ", " <> valExpr <> ")); } } "
-            Just _ -> "if " <> sl.neVar <> " { " <> sl.ovVar <> ".push((" <> sl.tagVar <> ", " <> valExpr <> ")); } "
-            Nothing -> "if " <> sl.neVar <> " { " <> sl.ovVar <> ".push(" <> valExpr <> "); } "
+              let valExpr = if Set.member sl.paramName curAlive then sl.valVar <> ".clone_val()" else sl.valVar <> ".take()"
+                  intCond = String.joinWith " || " (map (\c -> sl.tagVar <> " == " <> show c.tag <> "u8") (Array.filter _.isInt ua.ctors))
+                  unitCtors = Array.filter (\c -> c.arity == 0) ua.ctors
+                  unitBranch =
+                    if Array.null unitCtors then ""
+                    else
+                      let unitCond = String.joinWith " || " (map (\c -> sl.tagVar <> " == " <> show c.tag <> "u8") unitCtors)
+                      in "else if " <> unitCond <> " { " <> sl.ovVar <> ".push_unit(" <> sl.tagVar <> "); } "
+              in "if " <> sl.neVar <> " { if " <> intCond <> " { " <> sl.ovVar <> ".push_int(" <> sl.tagVar <> ", " <> sl.intValVar <> "); } " <> unitBranch <> "else { " <> sl.ovVar <> ".push_val(" <> sl.tagVar <> ", " <> valExpr <> "); } } "
+            Just _ ->
+              let valExpr = if Set.member sl.paramName curAlive then sl.valVar <> ".clone()" else sl.valVar
+              in "if " <> sl.neVar <> " { " <> sl.ovVar <> ".push((" <> sl.tagVar <> ", " <> valExpr <> ")); } "
+            Nothing ->
+              let valExpr = if Set.member sl.paramName curAlive then sl.valVar <> ".clone()" else sl.valVar
+              in "if " <> sl.neVar <> " { " <> sl.ovVar <> ".push(" <> valExpr <> "); } "
       StackCons h rest ->
         let restFvs = stackUpdateFreeVars rest
             hAlive = Set.union curAlive restFvs
@@ -112,7 +122,7 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
           Just ua -> case matchUnboxedAdtCtorExpr currentMod ua h of
             Just { ctor, arg: Nothing } ->
               if ua.hasIntPayload then
-                restCode <> sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> show ctor.tag <> "u8, purust_core::Value::Unit)); "
+                restCode <> sl.ovVar <> ".push_unit(" <> show ctor.tag <> "u8); "
               else
                 restCode <> sl.ovVar <> ".push((" <> show ctor.tag <> "u8, purust_core::Value::Unit)); "
             Just { ctor, arg: Just aExpr } ->
@@ -120,13 +130,13 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
                 let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound hAlive false aExpr
                     ty = inferTypeExpr currentMod aritiesMap globalClassFields bound aExpr
                     iCode = boxUnbox renames valueEnums globalClassFields currentMod Int ty raw
-                in "let " <> hVar <> ": i64 = " <> iCode <> "; " <> restCode <> sl.ovVar <> ".push(" <> sl.elEnumName <> "::Int(" <> show ctor.tag <> "u8, " <> hVar <> ")); "
+                in "let " <> hVar <> ": i64 = " <> iCode <> "; " <> restCode <> sl.ovVar <> ".push_int(" <> show ctor.tag <> "u8, " <> hVar <> "); "
               else
                 let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound hAlive false aExpr
                     ty = inferTypeExpr currentMod aritiesMap globalClassFields bound aExpr
                     boxed = boxUnbox renames valueEnums globalClassFields currentMod Any ty raw
                 in if ua.hasIntPayload then
-                     "let " <> hVar <> " = " <> boxed <> "; " <> restCode <> sl.ovVar <> ".push(" <> sl.elEnumName <> "::Val(" <> show ctor.tag <> "u8, " <> hVar <> ")); "
+                     "let " <> hVar <> " = " <> boxed <> "; " <> restCode <> sl.ovVar <> ".push_val(" <> show ctor.tag <> "u8, " <> hVar <> "); "
                    else
                      "let " <> hVar <> " = " <> boxed <> "; " <> restCode <> sl.ovVar <> ".push((" <> show ctor.tag <> "u8, " <> hVar <> ")); "
             Nothing -> ""

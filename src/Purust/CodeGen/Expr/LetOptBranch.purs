@@ -332,6 +332,12 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                           Number -> Just ("(" <> vNm <> ").unwrap_number()")
                           Boolean -> Just ("(" <> vNm <> ").unwrap_bool()")
                           Char -> Just ("(" <> vNm <> ").unwrap_char()")
+                          Func argTys _
+                            | arity <- Array.length argTys
+                            , arity >= 1 && arity <= 12
+                            , codegenExprTypeWithValueEnums valueEnums currentMod false branchExprTy
+                                == ("purust_core::Func" <> show arity <> "<" <> String.joinWith ", " (Array.replicate (arity + 1) "crate::UnknownType") <> ">") ->
+                                Just ("(" <> vNm <> ").unwrap_func" <> show arity <> "()")
                           _ -> Nothing
                       _ -> Nothing
                 in case directBorrowedScalar of

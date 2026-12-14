@@ -100,6 +100,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Opt.FusedInlineStrLoop`<br>`src/Purust/Opt/FusedInlineStrLoop.purs` | Rewrite | Fuses inline character-by-character string construction loops into single-pass buffer emitters. |
 | `Purust.Opt.GenericFusion`<br>`src/Purust/Opt/GenericFusion.purs` | Rewrite | Deforests `genericEq`, `genericCompare`, and `genericShow` directly into native ADT switches and module workers. |
 | `Purust.Opt.IrHelpers`<br>`src/Purust/Opt/IrHelpers.purs` | Rewrite | Shared typed-IR wrapper stripping, arrow flattening, abstraction peeling, and binder-map helpers for optimization passes. |
+| `Purust.Opt.LinearListFusion`<br>`src/Purust/Opt/LinearListFusion.purs` | Rewrite | General fusion of head-peel list transformers composed with range producers and strict left-fold consumers into zero-allocation loops. |
 | `Purust.Opt.ListFusion`<br>`src/Purust/Opt/ListFusion.purs` | Rewrite | Fuses intermediate `Data.List` pipelines into direct loops. |
 | `Purust.Opt.LocalSTArrayOpt`<br>`src/Purust/Opt/LocalSTArrayOpt.purs` | Rewrite | Promotes non-escaping local `STArray` allocations inside `ST.run` to unboxed stack-owned `Vec<T>` buffers. |
 | `Purust.Opt.LoopInPlaceCompact`<br>`src/Purust/Opt/LoopInPlaceCompact.purs` | Rewrite | Lowers linear array compaction and filtering loops into in-place `Vec` compaction with a cold fallback when shared. |
@@ -109,6 +110,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Analysis.RecordBorrows`<br>`src/Purust/Analysis/RecordBorrows.purs` | Rewrite | Identifies read-only scalar record projections that can borrow without cloning. |
 | `Purust.Opt.RecordScalarCalls`<br>`src/Purust/Opt/RecordScalarCalls.purs` | Rewrite | Summarizes scalar field dependencies for record-worker specialization. |
 | `Purust.Opt.ProductLoopScalarization`<br>`src/Purust/Opt/ProductLoopScalarization.purs` | Rewrite | Scalarizes nested Tuple and closed Record product trees carried across top-level and local LetRec tail loops. |
+| `Purust.Opt.ProductLoopScalarization.Compound`<br>`src/Purust/Opt/ProductLoopScalarization/Compound.purs` | Rewrite | Flattens compound Branch and rank-2 Church record-eliminator product producers inside scalarized tail loops. |
 | `Purust.Opt.ProductLoopScalarization.Shape`<br>`src/Purust/Opt/ProductLoopScalarization/Shape.purs` | Rewrite | Product-tree shape analysis, projection, reconstruction, and IR helpers for product loop scalarization. |
 | `Purust.Opt.ChurchElimOpt`<br>`src/Purust/Opt/ChurchElimOpt.purs` | Rewrite | Fuses Church/Boehm-Berarducci handler-record branches with module-local record eliminators. |
 | `Purust.Opt.RecordScalarization`<br>`src/Purust/Opt/RecordScalarization.purs` | Rewrite | Scalarizes hot record-passing loops into flat scalar parameters. |

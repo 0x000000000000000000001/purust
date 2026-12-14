@@ -30,6 +30,7 @@ import Purust.Opt.ClosureDefunc (optimizeClosureDefunc)
 import Purust.Opt.TailStepOpt (optimizeTailStepLoops)
 import Purust.Opt.ThunkFusion (optimizeThunkProducers)
 import Purust.Opt.ListFusion (optimizeListPipelines)
+import Purust.Opt.LinearListFusion (computeLinearListFns)
 import Purust.Opt.RecordScalarization (optimizeRecordLoops)
 import Purust.Opt.ProductLoopScalarization (optimizeProductLoops)
 import Purust.Opt.ChurchElimOpt (optimizeChurchElims)
@@ -601,6 +602,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
     localDirectEffFns = if devMode then Map.empty else computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields effBlockedNames hasStandardMap hasStandardListTypes hasStandardListMod namedGroups
     directEffFns = if devMode then externalDirectEffFns else Map.union localDirectEffFns externalDirectEffFns
     moduleStWorkers = if devMode then Map.empty else computeModuleSTWorkers valueEnums modNameStr globalAritiesMap globalClassFields directEffFns namedGroups
+    linearListInfo = if devMode then { headPeelListFns: Map.empty, rangeListFns: Map.empty } else computeLinearListFns valueEnums modNameStr globalAritiesMap namedGroups
     roStrMapFns = if devMode then Map.empty else computeRoStrMapFns valueEnums modNameStr localOrdKinds globalAritiesMap namedGroups
     roStrMapForeachStrFns = if devMode then Set.empty else computeRoStrMapForeachStrFns modNameStr roStrMapFns globalAritiesMap namedGroups
     spineProducers = if devMode then Map.empty else analyzeSpineProducers valueEnums modNameStr globalAritiesMap globalClassFields namedGroups
@@ -679,6 +681,8 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
       , hoSpecFns = hoSpecFns
       , directEffFns = directEffFns
       , stWorkerSpecs = moduleStWorkers
+      , headPeelListFns = linearListInfo.headPeelListFns
+      , rangeListFns = linearListInfo.rangeListFns
       , arenaAdts = arenaInfo.arenaAdts
       , arenaFns = arenaInfo.arenaFns
       , arenaEqWorkers = arenaInfo.arenaEqWorkers

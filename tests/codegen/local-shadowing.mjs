@@ -35,6 +35,14 @@ const bindings = [
     new App(global('purs_local_1'), [local(0)]))),
   binding('globalClosure', new Func([Int.value], fnType),
     new Typed(fnType, new Abs([param(1)], global('purs_local_0')))),
+  // Reused De Bruijn level across nested/sibling scopes (e.g. from PBO inlining)
+  // must get distinct Rust names so outer bindings are never shadowed.
+  binding('reusedLevelNested', fnType,
+    new Let(new Just('a'), 1, new PrimOp(new Op2(new OpIntNum(OpAdd.value), local(0), new Lit(new LitInt(10)))),
+      new Let(new Just('f'), 2, new Typed(fnType, new Abs([param(3)],
+          new PrimOp(new Op2(new OpIntNum(OpAdd.value), local(1), local(3))))),
+        new Let(new Just('b'), 1, new PrimOp(new Op2(new OpIntNum(OpAdd.value), local(0), new Lit(new LitInt(100)))),
+          new App(local(2), [local(1)]))))),
 ];
 const generated = codegenModule(emptyMap)(emptyMap)(
   { name: 'Shadow', dataDecls: [], classDecls: [] },
@@ -55,6 +63,7 @@ fn main() {
     assert_eq!(Shadow_qualifiedGlobal(999), 42);
     assert_eq!(Shadow_globalCall(41), 42);
     assert_eq!(Shadow_globalClosure(999)(123), 42);
+    assert_eq!(Shadow_reusedLevelNested(5), 120);
 }
 `;
 const dir = mkdtempSync(join(tmpdir(), 'purust-shadowing-'));

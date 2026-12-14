@@ -38,6 +38,8 @@ module Purust.Opt.ProductLoopScalarization.Shape
   , wrapPrefixLets
   , preserveConcreteOuterType
   , traverseMaybe
+  , countStateLeaves
+  , boundLevelsIn
   ) where
 
 import Prelude
@@ -479,3 +481,25 @@ traverseMaybe f arr = go 0 []
       case mb of
         Nothing -> pure Nothing
         Just y -> go (i + 1) (Array.snoc acc y)
+
+countStateLeaves :: NeutralExpr -> Int
+countStateLeaves = case _ of
+  NeutralExpr (Typed _ inner) -> countStateLeaves inner
+  NeutralExpr (Syn.TypeApp inner _) -> countStateLeaves inner
+  NeutralExpr (Let _ _ _ b) -> countStateLeaves b
+  NeutralExpr (Branch arms fb) ->
+    foldl (\acc (Pair _ b) -> acc + countStateLeaves b) (countStateLeaves fb) (NEA.toArray arms)
+  _ -> 1
+
+boundLevelsIn :: NeutralExpr -> Set Level
+boundLevelsIn (NeutralExpr syn) =
+  let
+    own = case syn of
+      Let _ l _ _ -> Set.singleton l
+      EffectBind _ l _ _ -> Set.singleton l
+      LetRec l _ _ -> Set.singleton l
+      Abs ps _ -> Set.fromFoldable (map snd (NEA.toArray ps))
+      UncurriedAbs ps _ -> Set.fromFoldable (map snd ps)
+      UncurriedEffectAbs ps _ -> Set.fromFoldable (map snd ps)
+      _ -> Set.empty
+  in foldl (\acc e -> Set.union acc (boundLevelsIn e)) own syn

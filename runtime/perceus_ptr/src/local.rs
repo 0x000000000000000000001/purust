@@ -271,6 +271,22 @@ impl<T> PerceusPtr<T> {
         }
     }
 
+    /// Allocate an immortal pointer whose refcount never mutates and is never freed.
+    #[inline]
+    pub fn new_immortal(data: T) -> Self {
+        let layout = Layout::new::<PerceusBox<T>>();
+        unsafe {
+            let ptr = alloc(layout) as *mut PerceusBox<T>;
+            if ptr.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            std::ptr::write(ptr, PerceusBox { count: Self::STICKY_COUNT, data });
+            PerceusPtr {
+                ptr: NonNull::new_unchecked(ptr),
+            }
+        }
+    }
+
     /// Override the reference count directly in unit tests.
     #[cfg(test)]
     pub unsafe fn set_count(&self, count: u32) {
@@ -298,10 +314,16 @@ impl<T> PerceusPtr<T> {
 }
 
 impl<T: Clone> PerceusPtr<T> {
+    #[cold]
+    #[inline(never)]
+    fn make_mut_slow(this: &mut Self) {
+        *this = PerceusPtr::new((**this).clone());
+    }
+
     #[inline(always)]
     pub fn make_mut(this: &mut Self) -> &mut T {
         if !this.is_unique() {
-            *this = PerceusPtr::new((**this).clone());
+            Self::make_mut_slow(this);
         }
         unsafe { &mut (*this.ptr.as_ptr()).data }
     }

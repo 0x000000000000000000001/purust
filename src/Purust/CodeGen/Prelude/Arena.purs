@@ -354,4 +354,84 @@ arenaRuntimeSource =
   "            }\n" <>
   "        }\n" <>
   "    }\n" <>
+  "}\n\n" <>
+  "pub struct FastDropVal {\n" <>
+  "    init: bool,\n" <>
+  "    val: std::mem::MaybeUninit<crate::Value>,\n" <>
+  "}\n\n" <>
+  "impl FastDropVal {\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn empty() -> Self {\n" <>
+  "        Self { init: false, val: std::mem::MaybeUninit::uninit() }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn set(&mut self, v: crate::Value) {\n" <>
+  "        if self.init {\n" <>
+  "            unsafe { self.val.assume_init_drop(); }\n" <>
+  "        }\n" <>
+  "        self.val.write(v);\n" <>
+  "        self.init = true;\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn as_ref(&self) -> &crate::Value {\n" <>
+  "        debug_assert!(self.init);\n" <>
+  "        unsafe { self.val.assume_init_ref() }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn take(&mut self) -> crate::Value {\n" <>
+  "        debug_assert!(self.init);\n" <>
+  "        self.init = false;\n" <>
+  "        unsafe { self.val.assume_init_read() }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn clone_val(&self) -> crate::Value {\n" <>
+  "        self.as_ref().clone()\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "impl Drop for FastDropVal {\n" <>
+  "    #[inline(always)]\n" <>
+  "    fn drop(&mut self) {\n" <>
+  "        if self.init {\n" <>
+  "            unsafe { self.val.assume_init_drop(); }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "pub struct SplitTagStack {\n" <>
+  "    tags: SmallStack<u8, 256>,\n" <>
+  "    ints: SmallStack<i64, 256>,\n" <>
+  "    vals: SmallStack<crate::Value, 64>,\n" <>
+  "}\n\n" <>
+  "impl SplitTagStack {\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn new() -> Self {\n" <>
+  "        Self { tags: SmallStack::new(), ints: SmallStack::new(), vals: SmallStack::new() }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn push_int(&mut self, tag: u8, v: i64) {\n" <>
+  "        self.tags.push(tag | 0x80);\n" <>
+  "        self.ints.push(v);\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn push_unit(&mut self, tag: u8) {\n" <>
+  "        self.tags.push(tag | 0x40);\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn push_val(&mut self, tag: u8, v: crate::Value) {\n" <>
+  "        self.tags.push(tag);\n" <>
+  "        self.vals.push(v);\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn pop(&mut self, out_val: &mut FastDropVal) -> std::option::Option<(u8, i64)> {\n" <>
+  "        let packed = self.tags.pop()?;\n" <>
+  "        if (packed & 0x80) != 0 {\n" <>
+  "            let i = unsafe { self.ints.pop().unwrap_unchecked() };\n" <>
+  "            std::option::Option::Some((packed & 0x7F, i))\n" <>
+  "        } else if (packed & 0x40) != 0 {\n" <>
+  "            std::option::Option::Some((packed & 0x3F, 0_i64))\n" <>
+  "        } else {\n" <>
+  "            let v = unsafe { self.vals.pop().unwrap_unchecked() };\n" <>
+  "            out_val.set(v);\n" <>
+  "            std::option::Option::Some((packed, 0_i64))\n" <>
+  "        }\n" <>
+  "    }\n" <>
   "}\n\n"

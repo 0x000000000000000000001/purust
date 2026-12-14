@@ -26,7 +26,8 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Opt.IrHelpers (abstractions, annotation, application, arrow, strip, typed)
-import Purust.Opt.ProductLoopScalarization.Shape (LoopRewriteRes, PathStep(..), PrefixLet, ProdBinding, ProductPath, ProductShape(..), SelfTarget, flattenShape, freshLevel, hasEffectOrRec, hasLetOrEffectOrRec, inferSimpleScalarTy, intersectShape, isFlatRecordShape, isScalarLeafTy, isTrivialExpr, isTupleQual, isValidTopShape, maximumLevel, mentionsHead, normalizeLeafTy, preserveConcreteOuterType, projectFromBase, projectedRootPath, reconstructShape, sameStructure, shapeFromExpr, subShapeAt, topShapeFromType, topShapeFromTypeIn, traverseMaybe, unwrapTy, widenShapeLeaves, wrapPrefixLets)
+import Purust.Opt.ProductLoopScalarization.Compound (tryDecomposeCompoundLet)
+import Purust.Opt.ProductLoopScalarization.Shape (LoopRewriteRes, PathStep(..), PrefixLet, ProdBinding, ProductPath, ProductShape(..), SelfTarget, boundLevelsIn, countStateLeaves, flattenShape, freshLevel, hasEffectOrRec, hasLetOrEffectOrRec, inferSimpleScalarTy, intersectShape, isFlatRecordShape, isScalarLeafTy, isTrivialExpr, isTupleQual, isValidTopShape, maximumLevel, mentionsHead, normalizeLeafTy, preserveConcreteOuterType, projectFromBase, projectedRootPath, reconstructShape, sameStructure, shapeFromExpr, subShapeAt, topShapeFromType, topShapeFromTypeIn, traverseMaybe, unwrapTy, widenShapeLeaves, wrapPrefixLets)
 
 type Groups = Array (BackendBindingGroup Ident NeutralExpr)
 
@@ -175,14 +176,16 @@ extractSubtree target path shape prodEnv expr =
                then pure (Just { prefixLets: [], leaves: Map.fromFoldable mapped })
                else pure Nothing
         _ -> pure Nothing
-    _ -> case shape of
-      PSLeaf leafTy -> do
+    _ -> case strip expr, shape of
+      Fail _, _ ->
+        pure (Just { prefixLets: [], leaves: Map.fromFoldable (map (\ls -> Tuple (path <> ls.path) expr) (flattenShape shape)) })
+      _, PSLeaf leafTy -> do
         mbE <- rewriteExpr target false prodEnv expr
         pure (map (\e' ->
           let finalE = if isScalarLeafTy leafTy then typed leafTy e' else e'
           in { prefixLets: [], leaves: Map.singleton path finalE }
         ) mbE)
-      PSTuple sa sb -> case strip expr of
+      _, PSTuple sa sb -> case strip expr of
         CtorSaturated q _ _ _ [ Tuple _ a, Tuple _ b ] | isTupleQual q -> do
           mbA <- extractSubtree target (Array.snoc path StepFst) sa prodEnv a
           mbB <- extractSubtree target (Array.snoc path StepSnd) sb prodEnv b
@@ -194,7 +197,7 @@ extractSubtree target path shape prodEnv expr =
         Branch arms fb | not (hasLetOrEffectOrRec expr) && NEA.length arms <= 4 ->
           extractBranchSubtree target path shape prodEnv arms fb
         _ -> pure Nothing
-      PSRecord fs -> case strip expr of
+      _, PSRecord fs -> case strip expr of
         Lit (LitRecord props)
           | Array.length props == Array.length fs
           , Array.length (Array.nub (map (\(Prop k _) -> k) props)) == Array.length props ->
@@ -311,24 +314,34 @@ rewriteLoopTail target prodEnv expr = case expr of
     let
       tryDecompose =
         let
-          isProdCtor = case strip rhs of
-            Lit (LitRecord _) -> true
-            CtorSaturated q _ _ _ [ _, _ ] -> isTupleQual q
-            Update base _ -> case projectedRootPath base of
-              Just pr -> Map.member pr.rootLvl prodEnv
-              Nothing -> false
-            _ -> false
+          mbProjSubShape = do
+            pr <- projectedRootPath rhs
+            pb <- Map.lookup pr.rootLvl prodEnv
+            subS <- subShapeAt pr.steps pb.shape
+            guard (isValidTopShape subS)
+            pure subS
+          isProdCtor = case mbProjSubShape of
+            Just _ -> true
+            Nothing -> case strip rhs of
+              Lit (LitRecord _) -> true
+              CtorSaturated q _ _ _ [ _, _ ] -> isTupleQual q
+              Update base _ -> case projectedRootPath base of
+                Just pr -> Map.member pr.rootLvl prodEnv
+                Nothing -> false
+              _ -> false
         in if not isProdCtor || hasEffectOrRec rhs || mentionsHead target.isSelfHead rhs then pure Nothing
            else do
-             let mbRhsShape = case strip rhs of
-                   Update base _ -> case projectedRootPath base of
-                     Just pr -> Map.lookup pr.rootLvl prodEnv >>= \pb -> subShapeAt pr.steps pb.shape
-                     Nothing -> Nothing
-                   _ ->
-                     let s = case annotation rhs >>= topShapeFromType of
-                           Just ts -> ts
-                           Nothing -> shapeFromExpr 0 Map.empty rhs
-                     in if isValidTopShape s then Just s else Nothing
+             let mbRhsShape = case mbProjSubShape of
+                   Just s -> Just s
+                   Nothing -> case strip rhs of
+                     Update base _ -> case projectedRootPath base of
+                       Just pr -> Map.lookup pr.rootLvl prodEnv >>= \pb -> subShapeAt pr.steps pb.shape
+                       Nothing -> Nothing
+                     _ ->
+                       let s = case annotation rhs >>= topShapeFromType of
+                             Just ts -> ts
+                             Nothing -> shapeFromExpr 0 Map.empty rhs
+                       in if isValidTopShape s then Just s else Nothing
              case mbRhsShape of
                Nothing -> pure Nothing
                Just rhsShape -> do
@@ -362,12 +375,16 @@ rewriteLoopTail target prodEnv expr = case expr of
       case mbDecomp of
         Just res -> pure (Just res)
         Nothing -> do
-          mbRhs <- rewriteExpr target false prodEnv rhs
-          case mbRhs of
-            Nothing -> pure Nothing
-            Just rhs' -> do
-              mbBody <- rewriteLoopTail target (Map.delete lvl prodEnv) body
-              pure (map (\rb -> rb { expr = NeutralExpr (Let mbId lvl rhs' rb.expr) }) mbBody)
+          mbCompound <- tryDecomposeCompoundLet { rewriteExpr, extractSubtree, rewriteLoopTail } target prodEnv lvl rhs body
+          case mbCompound of
+            Just res -> pure (Just res)
+            Nothing -> do
+              mbRhs <- rewriteExpr target false prodEnv rhs
+              case mbRhs of
+                Nothing -> pure Nothing
+                Just rhs' -> do
+                  mbBody <- rewriteLoopTail target (Map.delete lvl prodEnv) body
+                  pure (map (\rb -> rb { expr = NeutralExpr (Let mbId lvl rhs' rb.expr) }) mbBody)
   _ ->
     let call = application expr
     in if target.isSelfHead call.head then
@@ -407,28 +424,6 @@ rewriteLoopTail target prodEnv expr = case expr of
     else do
       mbExit <- rewriteExpr target true prodEnv expr
       pure (map (\e' -> { expr: e', sawSelfCall: false, sawUpdate: false }) mbExit)
-
-countStateLeaves :: NeutralExpr -> Int
-countStateLeaves = case _ of
-  NeutralExpr (Typed _ inner) -> countStateLeaves inner
-  NeutralExpr (Syn.TypeApp inner _) -> countStateLeaves inner
-  NeutralExpr (Let _ _ _ b) -> countStateLeaves b
-  NeutralExpr (Branch arms fb) ->
-    foldl (\acc (Pair _ b) -> acc + countStateLeaves b) (countStateLeaves fb) (NEA.toArray arms)
-  _ -> 1
-
-boundLevelsIn :: NeutralExpr -> Set Level
-boundLevelsIn (NeutralExpr syn) =
-  let
-    own = case syn of
-      Let _ l _ _ -> Set.singleton l
-      EffectBind _ l _ _ -> Set.singleton l
-      LetRec l _ _ -> Set.singleton l
-      Abs ps _ -> Set.fromFoldable (map snd (NEA.toArray ps))
-      UncurriedAbs ps _ -> Set.fromFoldable (map snd ps)
-      UncurriedEffectAbs ps _ -> Set.fromFoldable (map snd ps)
-      _ -> Set.empty
-  in foldl (\acc e -> Set.union acc (boundLevelsIn e)) own syn
 
 pushSelfCallIntoArg
   :: SelfTarget

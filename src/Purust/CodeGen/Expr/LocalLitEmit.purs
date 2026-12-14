@@ -22,7 +22,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level)
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, matchesTargetRecordStruct, resolveSpecializedRecordStruct)
+import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, isInlineCopyRecord, lookupRecordFieldKind, matchesTargetRecordStruct, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, copyScalarType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, boxedTyForUnboxed, inferTypeExpr, shadowReuseVars, unboxRet, viewSliceOf)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, rewriteDeadRecordBaseAccesses)
@@ -552,6 +552,7 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 _ -> false
               canHoistConst = structName /= "Record_a"
                 && not (Array.null arrProps)
+                && not (isInlineCopyRecord reuseContext.typedRecordLayouts structName (map (\(Prop k _) -> k) arrProps))
                 && Set.isEmpty propVars
                 && Array.all (\(Prop _ pv) -> isPureConstField pv) arrProps
               fields = String.joinWith ", " (Array.mapWithIndex (propCodeWith boxCtx bound arrProps false) arrProps)

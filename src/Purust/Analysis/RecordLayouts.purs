@@ -437,6 +437,11 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
       Qualified (Just (ModuleName "Record.Unsafe")) _ -> true
       _ -> false
 
+    peelTypeApps :: Array ExprType -> Expr Ann -> { head :: Expr Ann, typeArgs :: Array ExprType }
+    peelTypeApps acc = case _ of
+      ExprTypeApp _ inner ty -> peelTypeApps (Array.snoc acc ty) inner
+      other -> { head: other, typeArgs: acc }
+
     walkExpr :: Expr Ann -> CollectState -> CollectState
     walkExpr e st = case e of
       ExprVar ann@(Ann a) q ->
@@ -486,19 +491,21 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
       ExprLet ann binds body ->
         walkExpr body (Array.foldl (flip walkBind) (walkAnn ann st) binds)
       ExprTypeApp ann@(Ann a) inner ty ->
-        let st1 = walkExpr inner (walkType false ty (walkAnn ann st))
-            isUnsafeHead = case inner of
+        let { head, typeArgs } = peelTypeApps [ ty ] inner
+            isUnsafeHead = case head of
               ExprVar _ q -> isUnsafeRecordOp q
-              ExprTypeApp _ inner2 _ -> case inner2 of
-                ExprVar _ q -> isUnsafeRecordOp q
-                _ -> false
               _ -> false
-        in if isUnsafeHead then
-             let st2 = walkType true ty st1
-             in case a.type of
-               Just t -> walkType true t st2
-               Nothing -> st2
-           else st1
+            stOuter = walkAnn ann st
+            stArgs = Array.foldl (\s t -> walkType isUnsafeHead t s) stOuter typeArgs
+            stUnsafe =
+              if isUnsafeHead then case a.type of
+                Just t -> walkType true t stArgs
+                Nothing -> stArgs
+              else stArgs
+        in case head of
+          ExprVar _ _ -> stUnsafe
+          ExprConstructor _ _ _ _ -> stUnsafe
+          _ -> walkExpr head stUnsafe
 
     walkBind :: Bind Ann -> CollectState -> CollectState
     walkBind bn st = case bn of

@@ -6,9 +6,11 @@ module Purust.CodeGen.Map.LinearAnalysis
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import Purust.CodeGen.Ir.FusedBranches (extractFusedPeekBranch)
+import Purust.CodeGen.Ir.UnboxedVars (extractTupleCtorArgs)
 import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
@@ -62,6 +64,8 @@ emitLinearLoopMapInit currentMod lm =
       "let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearIntSet = " <> mapPrefix <> "__PurustLinearIntSet::from_map(" <> lm.paramName <> ".as_ref());\n        drop(" <> lm.paramName <> ");\n        "
     LinearIntMap ->
       "let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearIntMap<'_> = " <> mapPrefix <> "__PurustLinearIntMap::from_map(" <> lm.paramName <> ".as_ref());\n        "
+    LinearIntBoolPairMap ->
+      "let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearIntBoolPairMap<'_> = " <> mapPrefix <> "__PurustLinearIntBoolPairMap::from_map(" <> lm.paramName <> ".as_ref());\n        "
     LinearRoDenseIntMap ->
       "let " <> lm.varName <> ": " <> mapPrefix <> "__PurustDenseIntBorrow<'_> = " <> mapPrefix <> "__PurustDenseIntBorrow::from_map(" <> lm.paramName <> ".as_ref());\n        "
     LinearRoStrHashMap ->
@@ -394,6 +398,104 @@ analyzeLinearLoopMap valueEnums currentMod localOrdKinds aritiesMap globalClassF
         Just nm | Set.member nm aliases -> Just (zeroSt { sawExitReturn = true })
         _ -> checkReadOnly aliases e
 
+    isBoolPairFlagOnly pSan =
+      let
+        isTupleMod mbM = mbM == Just (ModuleName "Data.Tuple") || (isNothing mbM && currentMod == "Data_Tuple")
+        samePureKey a b = case stripCodegenWrappers a, stripCodegenWrappers b of
+          NeutralExpr (Local _ _), NeutralExpr (Local _ _) -> localVarName a == localVarName b
+          NeutralExpr (Lit (LitInt x)), NeutralExpr (Lit (LitInt y)) -> x == y
+          NeutralExpr (Accessor b1 (GetCtorField _ _ _ (Ident c1) _ i1)), NeutralExpr (Accessor b2 (GetCtorField _ _ _ (Ident c2) _ i2)) ->
+            c1 == c2 && i1 == i2 && samePureKey b1 b2
+          NeutralExpr (Accessor b1 (GetProp k1)), NeutralExpr (Accessor b2 (GetProp k2)) ->
+            k1 == k2 && samePureKey b1 b2
+          _, _ -> false
+        isTupleSndOf targetVar e = case stripCodegenWrappers e of
+          NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ (ProperName tNm) (Ident cNm) _ 1)) ->
+            isTupleMod mbM && sanitizeIdent tNm == "Tuple" && sanitizeIdent cNm == "Tuple" && localVarName base == Just targetVar
+          _ -> false
+        isBoolValExpr curB e = case stripCodegenWrappers e of
+          NeutralExpr (Lit (LitBoolean _)) -> true
+          NeutralExpr (PrimOp (Op1 OpBooleanNot _)) -> true
+          NeutralExpr (PrimOp (Op2 OpBooleanAnd _ _)) -> true
+          NeutralExpr (PrimOp (Op2 OpBooleanOr _ _)) -> true
+          NeutralExpr (PrimOp (Op2 (OpIntOrd _) _ _)) -> true
+          NeutralExpr (PrimOp (Op2 (OpNumberOrd _) _ _)) -> true
+          NeutralExpr (PrimOp (Op2 (OpStringOrd _) _ _)) -> true
+          NeutralExpr (PrimOp (Op2 (OpCharOrd _) _ _)) -> true
+          NeutralExpr (PrimOp (Op2 (OpBooleanOrd _) _ _)) -> true
+          _ -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB e) == Boolean
+        shadowCtx nm ctx =
+          let dropSh m = Map.filter (\k -> not (Set.member nm (freeVariables k))) (Map.delete nm m)
+          in { justMap: dropSh ctx.justMap, sndMap: dropSh ctx.sndMap }
+        checkInsertCall aliases ctx curB fn args =
+          case MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds true true fn args of
+            Just (MapInsert { keyKind: Just OrdInt, key, val, map: mp })
+              | Just nm <- localVarName mp, Set.member nm aliases ->
+                  case extractTupleCtorArgs currentMod val of
+                    Just (Tuple bExpr pExpr)
+                      | isBoolValExpr curB bExpr ->
+                          let payloadMatches =
+                                Array.any (\(Tuple jv jk) -> isTupleSndOf jv pExpr && samePureKey jk key) (Map.toUnfoldable ctx.justMap :: Array (Tuple String NeutralExpr))
+                                  || maybe false (\sv -> maybe false (\sk -> samePureKey sk key) (Map.lookup sv ctx.sndMap)) (localVarName pExpr)
+                          in if payloadMatches then Just true else Nothing
+                    _ -> Nothing
+            Just (MapInsert { map: mp })
+              | Just nm <- localVarName mp, Set.member nm aliases -> Nothing
+            _ -> Just false
+        go aliases ctx curB e@(NeutralExpr syn) = case syn of
+          Typed _ inner -> go aliases ctx curB inner
+          Syn.TypeApp inner _ -> go aliases ctx curB inner
+          Branch pairs def -> do
+            rs <- traverse (\(Pair c b) -> do
+              rc <- go aliases ctx curB c
+              rb <- go aliases ctx curB b
+              pure (rc || rb)) (NonEmptyArray.toArray pairs)
+            rd <- go aliases ctx curB def
+            pure (rd || Array.any identity rs)
+          App fn args -> do
+            rHere <- checkInsertCall aliases ctx curB fn (NonEmptyArray.toArray args)
+            rf <- go aliases ctx curB fn
+            ra <- traverse (go aliases ctx curB) (NonEmptyArray.toArray args)
+            pure (rHere || rf || Array.any identity ra)
+          UncurriedApp fn args -> do
+            rHere <- checkInsertCall aliases ctx curB fn args
+            rf <- go aliases ctx curB fn
+            ra <- traverse (go aliases ctx curB) args
+            pure (rHere || rf || Array.any identity ra)
+          Let mbId lvl v b ->
+            let nm = identOf mbId lvl
+            in case inlineJoinThunk nm v b of
+              Just inlined -> go aliases ctx curB inlined
+              Nothing ->
+                let lookupCall = case stripCodegenWrappers v of
+                      NeutralExpr (App lFn lArgs) -> MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds true true lFn (NonEmptyArray.toArray lArgs)
+                      NeutralExpr (UncurriedApp lFn lArgs) -> MapIntrinsics.matchMapIntrinsicCall currentMod localOrdKinds true true lFn lArgs
+                      _ -> Nothing
+                    ctxAfterShadow = shadowCtx nm ctx
+                    curB' = Map.insert nm (inferTypeExpr currentMod aritiesMap globalClassFields curB v) curB
+                in case lookupCall of
+                  Just (MapLookup { keyKind: Just OrdInt, key, map: mp })
+                    | Just mNm <- localVarName mp, Set.member mNm aliases
+                    , Just br <- extractFusedPeekBranch nm ("__bp_chk_" <> nm) b -> do
+                        let fv = "__bp_chk_" <> nm
+                            justCtx = ctxAfterShadow { justMap = Map.insert fv key ctxAfterShadow.justMap }
+                        rj <- go aliases justCtx curB' br.justArm
+                        rn <- go aliases ctxAfterShadow curB' br.nothingArm
+                        pure (rj || rn)
+                  _ -> do
+                    rv <- go aliases ctx curB v
+                    let ctx' = case Array.find (\(Tuple jv _) -> isTupleSndOf jv v) (Map.toUnfoldable ctx.justMap :: Array (Tuple String NeutralExpr)) of
+                          Just (Tuple _ jk) -> ctxAfterShadow { sndMap = Map.insert nm jk ctxAfterShadow.sndMap }
+                          Nothing -> ctxAfterShadow
+                    let aliases' = if rv then Set.singleton nm else aliases
+                        ctxNext = if rv then { justMap: Map.empty, sndMap: Map.empty } else ctx'
+                    rb <- go aliases' ctxNext curB' b
+                    pure (rv || rb)
+          _ -> do
+            rs <- traverse (go aliases ctx curB) (exprChildren e)
+            pure (Array.any identity rs)
+      in go (Set.singleton pSan) { justMap: Map.empty, sndMap: Map.empty } innerBound innerExpr == Just true
+
   in if not hasMapAdt || checkTailOnlyCalls true innerExpr /= Just true then Nothing
      else Array.findMap (\(Tuple i (Tuple pRaw pTy)) ->
        let pSan = sanitizeIdent pRaw
@@ -443,7 +545,10 @@ analyzeLinearLoopMap valueEnums currentMod localOrdKinds aritiesMap globalClassF
                   , varName: "__lm_" <> pSan
                   }
               Just st | st.sawUpdate && not st.sawExitReturn && st.keyOrd /= Just OrdString ->
-                let kind = if st.sawLookup then LinearIntMap else LinearIntSet
+                let kind =
+                      if not st.sawLookup then LinearIntSet
+                      else if st.keyOrd == Just OrdInt && isBoolPairFlagOnly pSan then LinearIntBoolPairMap
+                      else LinearIntMap
                 in Just
                   { paramIdx: i
                   , paramName: pSan

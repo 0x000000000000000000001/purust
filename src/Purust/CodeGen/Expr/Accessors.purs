@@ -17,7 +17,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx, WorklistSlotKind(..))
 import Purust.Opt.LoopVecOpt (worklistSlotExprType)
 import Purust.CodeGen.TypeRepr (isUnboxedRecordScalarTy, closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, stripCodegenWrappers, directCallName, localVarName, freeVariables, fieldBase, recordFieldIdent, sanitizeIdent)
@@ -308,6 +308,8 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
                   else if Set.member sh.sl.paramName alive then sh.sl.valVar <> ".as_ref().unwrap().clone()"
                   else sh.sl.valVar <> ".take().unwrap()"
             in boxUnbox renames valueEnums globalClassFields currentMod actualTy sh.sl.spec.payloadTy rawHead
+          else if maybe false _.hasIntPayload sh.sl.unboxedAdt then
+            if Set.member sh.sl.paramName alive || sh.sl.hasSame then sh.sl.valVar <> ".clone_val()" else sh.sl.valVar <> ".take()"
           else if Set.member sh.sl.paramName alive || sh.sl.hasSame then sh.sl.valVar <> ".clone()" else sh.sl.valVar
         Nothing, Just uFieldCode, _ -> uFieldCode
         Nothing, Nothing, Just tupProjCode -> tupProjCode

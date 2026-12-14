@@ -80,24 +80,63 @@ foldEntry group = case group.bindings of
 
 rewriteGroup :: Context -> BackendBindingGroup Ident NeutralExpr -> BackendBindingGroup Ident NeutralExpr
 rewriteGroup context group =
-  group { bindings = map (\(Tuple ident expr) -> Tuple ident (rewriteExpr context (maxLevel expr) expr)) group.bindings }
+  group { bindings = map (\(Tuple ident expr) -> Tuple ident (rewriteExpr context (maxLevel expr) [] expr)) group.bindings }
 
 -- `baseLevel` is the maximum local level of the whole binding, so the levels
 -- introduced by the fused workers never collide with another binder of the
 -- enclosing function (nested scopes reuse lower levels freely).
-rewriteExpr :: Context -> Int -> NeutralExpr -> NeutralExpr
-rewriteExpr context baseLevel expr =
-  let children = NeutralExpr (map (rewriteExpr context baseLevel) syn)
+rewriteExpr :: Context -> Int -> Array Worker -> NeutralExpr -> NeutralExpr
+rewriteExpr context baseLevel enclosing expr =
+  let
+    hasFreeLevel target = go
+      where
+      go e = case strip e of
+        Local _ l -> l == target
+        Let _ l v b -> go v || (l /= target && go b)
+        EffectBind _ l v b -> go v || (l /= target && go b)
+        Abs ps b -> not (Array.elem target (map (\(Tuple _ l) -> l) (NEA.toArray ps))) && go b
+        UncurriedAbs ps b -> not (Array.elem target (map (\(Tuple _ l) -> l) ps)) && go b
+        UncurriedEffectAbs ps b -> not (Array.elem target (map (\(Tuple _ l) -> l) ps)) && go b
+        LetRec l bs b -> l /= target && (Array.any (\(Tuple _ v) -> go v) (NEA.toArray bs) || go b)
+        s -> Array.any go (childrenArray s)
+    dropLevels lvls = Array.filter (\w -> not (Array.elem w.level lvls) && not (Array.any (\l -> hasFreeLevel l w.expr) lvls))
+    children = case syn of
+      LetRec lvl bindings body ->
+        let
+          bsArr = NEA.toArray bindings
+          outerNoShadow = dropLevels [ lvl ] enclosing
+        in case singleBinding bsArr of
+          Just (Tuple ident val) ->
+            let
+              val' = rewriteExpr context baseLevel outerNoShadow val
+              innerEnclosing = Array.cons { level: lvl, ident, expr: val' } outerNoShadow
+              body' = rewriteExpr context baseLevel innerEnclosing body
+              uses = usesOfWorker lvl ident body'
+            in if uses.full == 0 && uses.other == 0 then body'
+               else NeutralExpr (LetRec lvl (NEA.singleton (Tuple ident val')) body')
+          Nothing ->
+            NeutralExpr (LetRec lvl (map (\(Tuple id v) -> Tuple id (rewriteExpr context baseLevel outerNoShadow v)) bindings) (rewriteExpr context baseLevel outerNoShadow body))
+      Let mbId lvl val body ->
+        NeutralExpr (Let mbId lvl (rewriteExpr context baseLevel enclosing val) (rewriteExpr context baseLevel (dropLevels [ lvl ] enclosing) body))
+      EffectBind mbId lvl val body ->
+        NeutralExpr (EffectBind mbId lvl (rewriteExpr context baseLevel enclosing val) (rewriteExpr context baseLevel (dropLevels [ lvl ] enclosing) body))
+      Abs ps body ->
+        NeutralExpr (Abs ps (rewriteExpr context baseLevel (dropLevels (map (\(Tuple _ l) -> l) (NEA.toArray ps)) enclosing) body))
+      UncurriedAbs ps body ->
+        NeutralExpr (UncurriedAbs ps (rewriteExpr context baseLevel (dropLevels (map (\(Tuple _ l) -> l) ps) enclosing) body))
+      UncurriedEffectAbs ps body ->
+        NeutralExpr (UncurriedEffectAbs ps (rewriteExpr context baseLevel (dropLevels (map (\(Tuple _ l) -> l) ps) enclosing) body))
+      _ -> NeutralExpr (map (rewriteExpr context baseLevel enclosing) syn)
   in case rewriteFilterReverse baseLevel children of
        Just rewritten -> rewritten
-       Nothing -> case fuseApplication context baseLevel children of
+       Nothing -> case fuseApplication context baseLevel enclosing children of
          Just fused -> fused
          Nothing -> children
   where
   syn = case expr of NeutralExpr s -> s
 
-fuseApplication :: Context -> Int -> NeutralExpr -> Maybe NeutralExpr
-fuseApplication context baseLevel expr = do
+fuseApplication :: Context -> Int -> Array Worker -> NeutralExpr -> Maybe NeutralExpr
+fuseApplication context baseLevel enclosing expr = do
   let applied = spine expr
   info <- calleeFold context.moduleName context.folds applied.head
   guard (Array.length applied.args == 3)
@@ -107,7 +146,7 @@ fuseApplication context baseLevel expr = do
   operation <- commutative fArg
   guard (isIntCallback fArg)
   guard (stableInt initArg)
-  pipeline <- matchPipeline info pipelineArg
+  pipeline <- matchPipeline info enclosing pipelineArg
   buildFused operation pipeline initArg baseLevel
 
 calleeFold :: ModuleName -> Map.Map Ident FoldInfo -> NeutralExpr -> Maybe FoldInfo
@@ -141,13 +180,14 @@ stableInt expr = case strip expr of
   Local _ _ -> annotation expr == Just Int
   _ -> false
 
-matchPipeline :: FoldInfo -> NeutralExpr -> Maybe Pipeline
-matchPipeline info expr = do
+matchPipeline :: FoldInfo -> Array Worker -> NeutralExpr -> Maybe Pipeline
+matchPipeline info enclosing expr = do
   let collected = collectWorkers expr
+  let allOuterWorkers = collected.workers <> enclosing
   filterHead <- case strip collected.body of
     App head _ -> Just head
     _ -> Nothing
-  filterWorker <- lookupWorker collected.workers filterHead
+  filterWorker <- lookupWorker allOuterWorkers filterHead
   filterArgs <- case strip collected.body of
     App _ args -> Just (NEA.toArray args)
     _ -> Nothing
@@ -155,9 +195,10 @@ matchPipeline info expr = do
   nilArg <- Array.index filterArgs 1
   guard (isNilCtor info nilArg)
   producerExpr <- Array.index filterArgs 0
-  -- The producer's recursive binding can stay inside the filter argument.
-  -- Inspect that lexical scope as well as the surrounding workers; there is
-  -- no need to hoist bindings or change evaluation order to recognize it.
+  -- The producer's recursive binding can stay inside the filter argument or
+  -- be floated above the fold call. Inspect that lexical scope as well as the
+  -- surrounding workers; there is no need to hoist bindings or change
+  -- evaluation order to recognize it.
   let producerScope = collectWorkers producerExpr
   let producerApp = producerScope.body
   producerArgs <- case strip producerApp of
@@ -167,7 +208,7 @@ matchPipeline info expr = do
   producerHead <- case strip producerApp of
     App head _ -> Just head
     _ -> Nothing
-  producerWorker <- lookupWorker (producerScope.workers <> collected.workers) producerHead
+  producerWorker <- lookupWorker (producerScope.workers <> allOuterWorkers) producerHead
   -- Removing the producer scope must not discard another local binding that
   -- a bound or predicate could capture.
   guard (Array.all (\worker -> worker.level == producerWorker.level) producerScope.workers)

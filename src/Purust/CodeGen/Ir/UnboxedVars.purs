@@ -211,6 +211,8 @@ matchUnboxedVarAccess currentMod unboxedVars expr = case stripCodegenWrappers ex
         Just { varName: nm, kind: uk, path: "some" }
       Just (Tuple nm UnboxedMaybeRef) | m == "Data_Maybe" && c == "Just" && idx == 0 ->
         Just { varName: nm, kind: UnboxedMaybeRef, path: "some" }
+      Just (Tuple nm UnboxedMaybeStrRef) | m == "Data_Maybe" && c == "Just" && idx == 0 ->
+        Just { varName: nm, kind: UnboxedMaybeStrRef, path: "some" }
       Just (Tuple nm uk@(UnboxedMaybeAdtRef _)) | m == "Data_Maybe" && c == "Just" && idx == 0 ->
         Just { varName: nm, kind: uk, path: "some" }
       Just (Tuple nm uk) | (case uk of
@@ -255,6 +257,7 @@ unboxedAccessFieldTy acc = case acc.kind, acc.path of
   UnboxedEitherTuple _ _ t1, "rt1" -> Just t1
   UnboxedMaybe t, "some" -> Just t
   UnboxedMaybeRef, "some" -> Just Any
+  UnboxedMaybeStrRef, "some" -> Just String
   _, _ -> Nothing
 
 -- | Collect small same-module non-recursive helpers returning a record literal

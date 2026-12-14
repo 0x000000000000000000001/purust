@@ -18,20 +18,21 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.Traversable (traverse)
-import Data.Tuple (Tuple(..), snd)
+import Data.Tuple (Tuple(..), fst, snd)
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.CoreFn (ConstructorType(..), ExprType(..), Ident(..), Literal(..), ModuleName, Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level, Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Opt.IrHelpers (abstractions, annotation, application, arrow, strip, typed)
-import Purust.Opt.ProductLoopScalarization.Shape (PrefixLet, freshLevel, hasEffectOrRec, isTrivialExpr, isTupleQual, maximumLevel, traverseMaybe, tupleQual, wrapPrefixLets)
+import Purust.Opt.IrHelpers (abstractions, annotation, application, arrow, extractRank2RecordElimFields, strip, typed)
+import Purust.Opt.ProductLoopScalarization.Shape (PrefixLet, freshLevel, hasEffectOrRec, isTrivialExpr, isTupleQual, maximumLevel, traverseMaybe, tupleQual, unwrapTy, wrapPrefixLets)
 
 type Groups = Array (BackendBindingGroup Ident NeutralExpr)
 
 type ElimSpec =
   { params :: Array (Tuple (Maybe Ident) Level)
   , elimParamIdx :: Int
+  , elimParamTy :: ExprType
   , handlers :: Map String { param :: Tuple (Maybe Ident) Level, body :: NeutralExpr }
   , retTy :: ExprType
   }
@@ -89,8 +90,10 @@ parseElimSpec expr = do
   ) props
   let handlers = Map.fromFoldable entries
   guard (Map.size handlers == Array.length props)
-  let retTy = fromMaybe Any (map (\t -> (arrow t).result) (annotation expr))
-  pure { params: lam.args, elimParamIdx, handlers, retTy }
+  let sig = map (arrow <<< unwrapTy) (annotation expr)
+      retTy = fromMaybe Any (map _.result sig)
+      elimParamTy = fromMaybe Any (sig >>= \s -> Array.index s.args elimParamIdx)
+  pure { params: lam.args, elimParamIdx, elimParamTy, handlers, retTy }
 
 -- | Pass 1: Fuse `let ev = Branch [ ... \h -> h.<tag> payload ] in ... elim ... ev ...`.
 fuseExpr :: ModuleName -> Map Ident ElimSpec -> NeutralExpr -> NeutralExpr
@@ -105,7 +108,13 @@ fuseExpr moduleName elimMap rootExpr =
       mbFused <- tryFuseChurchLet moduleName elimMap evLvl evRhs' evBody'
       case mbFused of
         Just fused -> go fused
-        Nothing -> pure (NeutralExpr (Let evId evLvl evRhs' evBody'))
+        Nothing -> do
+          mbOpaque <- tryFuseOpaqueRank2 moduleName elimMap evId evLvl evBody'
+          case mbOpaque of
+            Just evBody'' -> do
+              evBody''' <- go evBody''
+              pure (NeutralExpr (Let evId evLvl evRhs' evBody'''))
+            Nothing -> pure (NeutralExpr (Let evId evLvl evRhs' evBody'))
     Typed ty inner -> map (NeutralExpr <<< Typed ty) (go inner)
     Syn.TypeApp inner ty -> map (\i -> NeutralExpr (Syn.TypeApp i ty)) (go inner)
     Abs ps b -> map (NeutralExpr <<< Abs ps) (go b)
@@ -215,6 +224,195 @@ tryFuseChurchLet moduleName elimMap evLvl evRhs evBody = case strip evRhs of
                       _ -> pure Nothing
       _, _ -> pure Nothing
   _ -> pure Nothing
+
+-- | Pass 2: Fuse multiple unconditional record-eliminator consumers (or inline a
+-- | single stateful consumer capturing outer arguments) on an opaque rank-2
+-- | parametric Church/Boehm-Berarducci value `ev :: forall res. { k_i :: A_i -> res } -> res`.
+-- | By parametricity (free theorem for rank-2 sums), evaluating `ev h1` and `ev h2`
+-- | unconditionally is equivalent to a single dispatch `ev { k_i: \p -> Tuple (h1_i p) (h2_i p) }`.
+tryFuseOpaqueRank2
+  :: ModuleName
+  -> Map Ident ElimSpec
+  -> Maybe Ident
+  -> Level
+  -> NeutralExpr
+  -> State Int (Maybe NeutralExpr)
+tryFuseOpaqueRank2 moduleName elimMap evId evLvl evBody =
+  if not (Set.member evLvl (freeLocalLevels evBody)) then pure Nothing
+  else do
+    mbCollected <- collectUncondUses moduleName elimMap evLvl Set.empty evBody
+    case mbCollected of
+      Nothing -> pure Nothing
+      Just { uses, body: evBody' } ->
+        let okCount = case uses of
+              [ u0 ] -> not (Array.null u0.otherArgs)
+              [ _, _ ] -> true
+              _ -> false
+        in if not okCount then pure Nothing
+           else case Array.head uses of
+             Nothing -> pure Nothing
+             Just u0 ->
+               let rank2Ty = u0.elim.elimParamTy
+               in case extractRank2RecordElimFields rank2Ty of
+                 Nothing -> pure Nothing
+                 Just fieldTys
+                   | Array.length fieldTys < 2 || Array.length fieldTys > 12 -> pure Nothing
+                   | otherwise ->
+                       let keySet = Set.fromFoldable (map fst fieldTys)
+                           allMatch = all (\u ->
+                             case extractRank2RecordElimFields u.elim.elimParamTy of
+                               Just uFields ->
+                                 Set.fromFoldable (map fst uFields) == keySet
+                                   && Map.keys u.elim.handlers == keySet
+                               Nothing -> false
+                           ) uses
+                       in if not allMatch then pure Nothing
+                          else do
+                            hoisted <- traverse (\u -> do
+                              argsInfo <- traverse (\(Tuple idx a) ->
+                                if isTrivialExpr a then pure { lets: [], item: Tuple idx a }
+                                else do
+                                  aLvl <- freshLevel
+                                  let aRef = case annotation a of
+                                        Just t -> typed t (NeutralExpr (Local Nothing aLvl))
+                                        Nothing -> NeutralExpr (Local Nothing aLvl)
+                                  pure { lets: [ { mbId: Nothing, lvl: aLvl, rhs: a } ], item: Tuple idx aRef }
+                              ) u.otherArgs
+                              pure { lets: Array.concatMap _.lets argsInfo, use: u { otherArgs = map _.item argsInfo } }
+                            ) uses
+                            let outerLets = Array.concatMap _.lets hoisted
+                                fixedUses = map _.use hoisted
+                                fusedRetTy = case fixedUses of
+                                  [ fu0 ] -> fu0.resTy
+                                  [ fu0, fu1 ] -> ADT "Tuple" [ "Data", "Tuple", "Tuple" ] [ fu0.resTy, fu1.resTy ]
+                                  _ -> Any
+                            handlerProps <- traverse (\(Tuple k argTy) -> do
+                              pLvl <- freshLevel
+                              let pRef = if argTy /= Any
+                                    then typed argTy (NeutralExpr (Local Nothing pLvl))
+                                    else NeutralExpr (Local Nothing pLvl)
+                              results <- traverse (\u -> case Map.lookup k u.elim.handlers of
+                                Nothing -> pure (NeutralExpr PrimUndefined)
+                                Just h -> do
+                                  let otherMap = Map.fromFoldable (Array.mapMaybe (\(Tuple idx arg) ->
+                                        map (\p -> Tuple (snd p) arg) (Array.index u.elim.params idx)) u.otherArgs)
+                                  body1 <- freshenAllBinders h.body
+                                  let body2 = substPayloadAndParams (snd h.param) (SubstDirect pRef) otherMap body1
+                                  pure (if u.resTy /= Any then typed u.resTy body2 else body2)
+                              ) fixedUses
+                              let combined = case results, fixedUses of
+                                    [ r0 ], [ _ ] -> r0
+                                    [ r0, r1 ], [ fu0, fu1 ] ->
+                                      typed (ADT "Tuple" [ "Data", "Tuple", "Tuple" ] [ fu0.resTy, fu1.resTy ])
+                                        (NeutralExpr (CtorSaturated tupleQual ProductType (ProperName "Tuple") (Ident "Tuple")
+                                          [ Tuple "value0" r0, Tuple "value1" r1 ]))
+                                    _, _ -> NeutralExpr PrimUndefined
+                                  handlerExpr = typed (Func [ argTy ] fusedRetTy)
+                                    (NeutralExpr (Abs (NEA.singleton (Tuple Nothing pLvl)) combined))
+                              pure (Prop k handlerExpr)
+                            ) fieldTys
+                            let handlerRecTy = Record (Row (map (\(Tuple k argTy) -> Tuple k (Func [ argTy ] fusedRetTy)) fieldTys) Nothing)
+                                handlerRec = typed handlerRecTy (NeutralExpr (Lit (LitRecord handlerProps)))
+                                evRef = typed rank2Ty (NeutralExpr (Local evId evLvl))
+                                fusedCall = typed fusedRetTy (NeutralExpr (App evRef (NEA.singleton handlerRec)))
+                            case fixedUses of
+                              [ fu0 ] ->
+                                let inner = NeutralExpr (Let Nothing fu0.resLvl fusedCall evBody')
+                                in pure (Just (wrapPrefixLets Any outerLets inner))
+                              [ fu0, fu1 ] -> do
+                                tupLvl <- freshLevel
+                                let tupRef = typed fusedRetTy (NeutralExpr (Local Nothing tupLvl))
+                                    fstExpr = typed fu0.resTy (NeutralExpr (Accessor tupRef (GetCtorField tupleQual ProductType (ProperName "Tuple") (Ident "Tuple") "value0" 0)))
+                                    sndExpr = typed fu1.resTy (NeutralExpr (Accessor tupRef (GetCtorField tupleQual ProductType (ProperName "Tuple") (Ident "Tuple") "value1" 1)))
+                                    inner = NeutralExpr (Let Nothing tupLvl fusedCall
+                                      (NeutralExpr (Let Nothing fu0.resLvl fstExpr
+                                        (NeutralExpr (Let Nothing fu1.resLvl sndExpr evBody')))))
+                                pure (Just (wrapPrefixLets Any outerLets inner))
+                              _ -> pure Nothing
+
+-- | Collect strictly unconditional eliminator calls on `evLvl` along the evaluation spine.
+collectUncondUses
+  :: ModuleName
+  -> Map Ident ElimSpec
+  -> Level
+  -> Set Level
+  -> NeutralExpr
+  -> State Int (Maybe { uses :: Array ChurchUse, body :: NeutralExpr })
+collectUncondUses moduleName elimMap evLvl = go
+  where
+  isLocalElim (NeutralExpr syn) = case syn of
+    Var (Qualified mbMod fnId) | mbMod == Nothing || mbMod == Just moduleName ->
+      Map.lookup fnId elimMap
+    Typed _ inner -> isLocalElim inner
+    Syn.TypeApp inner _ -> isLocalElim inner
+    _ -> Nothing
+
+  go innerBound e@(NeutralExpr syn) =
+    if not (Set.member evLvl (freeLocalLevels e)) then pure (Just { uses: [], body: e })
+    else case syn of
+      Local _ l | l == evLvl -> pure Nothing
+      Typed ty inner -> map (map (\r -> r { body = NeutralExpr (Typed ty r.body) })) (go innerBound inner)
+      Syn.TypeApp inner ty -> map (map (\r -> r { body = NeutralExpr (Syn.TypeApp r.body ty) })) (go innerBound inner)
+      App _ _ ->
+        let call = application e
+        in case isLocalElim call.head of
+          Just elim
+            | Array.length call.args == Array.length elim.params
+            , Just evArg <- Array.index call.args elim.elimParamIdx
+            , Local _ l <- strip evArg
+            , l == evLvl ->
+                let otherArgs = Array.mapMaybe (\(Tuple i a) -> if i == elim.elimParamIdx then Nothing else Just (Tuple i a)) (Array.mapWithIndex Tuple call.args)
+                    otherFvs = foldl (\s (Tuple _ a) -> Set.union s (freeLocalLevels a)) Set.empty otherArgs
+                in if Set.member evLvl otherFvs || not (Set.isEmpty (Set.intersection innerBound otherFvs)) || any (\p -> hasEffectOrRec (snd p)) otherArgs
+                  then pure Nothing
+                  else do
+                    resLvl <- freshLevel
+                    let resTy = fromMaybe elim.retTy (annotation e)
+                        use = { elim, otherArgs, resLvl, resTy }
+                        rep = if resTy /= Any then typed resTy (NeutralExpr (Local Nothing resLvl)) else NeutralExpr (Local Nothing resLvl)
+                    pure (Just { uses: [ use ], body: rep })
+          _ -> do
+            mbH <- go innerBound call.head
+            mbAs <- traverseMaybe (go innerBound) call.args
+            pure (case mbH, mbAs of
+              Just rh, Just ras ->
+                map (\ne -> { uses: rh.uses <> Array.concatMap _.uses ras, body: NeutralExpr (App rh.body ne) }) (NEA.fromArray (map _.body ras))
+              _, _ -> Nothing)
+      Let mbId lvl rhs b -> do
+        mbR <- go innerBound rhs
+        let innerBound' = Set.insert lvl innerBound
+        mbB <- if lvl == evLvl then pure (Just { uses: [], body: b }) else go innerBound' b
+        pure ((\rr rb -> { uses: rr.uses <> rb.uses, body: NeutralExpr (Let mbId lvl rr.body rb.body) }) <$> mbR <*> mbB)
+      Branch arms fb ->
+        let armsArr = NEA.toArray arms
+        in case Array.uncons armsArr of
+          Just { head: Pair c0 b0, tail }
+            | not (Set.member evLvl (freeLocalLevels b0))
+            , not (Set.member evLvl (freeLocalLevels fb))
+            , all (\(Pair ci bi) -> not (Set.member evLvl (freeLocalLevels ci)) && not (Set.member evLvl (freeLocalLevels bi))) tail -> do
+                mbC0 <- go innerBound c0
+                pure (map (\rc -> { uses: rc.uses, body: NeutralExpr (Branch (NEA.cons' (Pair rc.body b0) tail) fb) }) mbC0)
+          _ -> pure Nothing
+      PrimOp (Op1 op a) -> map (map (\r -> r { body = NeutralExpr (PrimOp (Op1 op r.body)) })) (go innerBound a)
+      PrimOp (Op2 op a b) -> do
+        mbA <- go innerBound a
+        mbB <- go innerBound b
+        pure ((\ra rb -> { uses: ra.uses <> rb.uses, body: NeutralExpr (PrimOp (Op2 op ra.body rb.body)) }) <$> mbA <*> mbB)
+      Accessor base acc -> map (map (\r -> r { body = NeutralExpr (Accessor r.body acc) })) (go innerBound base)
+      Update base ps -> do
+        mbB <- go innerBound base
+        mbPs <- traverseMaybe (\(Prop k v) -> map (map (\r -> { uses: r.uses, prop: Prop k r.body })) (go innerBound v)) ps
+        pure ((\rb rps -> { uses: rb.uses <> Array.concatMap _.uses rps, body: NeutralExpr (Update rb.body (map _.prop rps)) }) <$> mbB <*> mbPs)
+      CtorSaturated q ct tn cn fs -> do
+        mbFs <- traverseMaybe (\(Tuple k v) -> map (map (\r -> { uses: r.uses, item: Tuple k r.body })) (go innerBound v)) fs
+        pure (map (\rfs -> { uses: Array.concatMap _.uses rfs, body: NeutralExpr (CtorSaturated q ct tn cn (map _.item rfs)) }) mbFs)
+      Lit (LitArray xs) -> do
+        mbXs <- traverseMaybe (go innerBound) xs
+        pure (map (\rxs -> { uses: Array.concatMap _.uses rxs, body: NeutralExpr (Lit (LitArray (map _.body rxs))) }) mbXs)
+      Lit (LitRecord ps) -> do
+        mbPs <- traverseMaybe (\(Prop k v) -> map (map (\r -> { uses: r.uses, prop: Prop k r.body })) (go innerBound v)) ps
+        pure (map (\rps -> { uses: Array.concatMap _.uses rps, body: NeutralExpr (Lit (LitRecord (map _.prop rps))) }) mbPs)
+      _ -> pure Nothing
 
 collectAndReplaceUses
   :: ModuleName

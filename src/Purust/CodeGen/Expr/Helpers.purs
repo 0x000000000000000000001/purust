@@ -5,6 +5,7 @@ module Purust.CodeGen.Expr.Helpers
   ) where
 
 import Prelude
+import Control.Alternative (guard)
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
@@ -19,7 +20,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing, maybe)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx, WorklistSlotKind(..))
 import Purust.Opt.LoopVecOpt (worklistSlotExprType)
 import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, stripCodegenWrappers, localVarName, freeVariables, fieldBase, recordFieldIdent, sanitizeIdent, sharedAdtUnboxInner)
@@ -124,15 +125,70 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 then Just { root: e, fields: [] }
                 else Nothing
             _ -> Nothing
+          emitChainedDirectScalar :: String -> ExprType -> Array String -> Int -> Maybe String
+          emitChainedDirectScalar refE curTy fs depth = case Array.uncons fs of
+            Just { head: k, tail: rest } -> do
+              rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes curTy
+              guard (Set.member k rec.fieldSet)
+              let fIdent = recordFieldIdent renames k
+                  sf = fieldBase renames k
+                  rrVar = "__rr" <> show depth
+              if Array.null rest then
+                let directVal = case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                      Just fk ->
+                        if fieldKindMatchesType fk expected then fieldKindReadExpr currentMod fk (rrVar <> "." <> fIdent)
+                        else fieldKindBoxExpr fk (rrVar <> "." <> fIdent) <> "." <> method <> "()"
+                      Nothing -> rrVar <> "." <> fIdent <> ".as_ref().unwrap()." <> method <> "()"
+                in Just ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> sf <> "_slow())." <> method <> "() })")
+              else do
+                guard (isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k))
+                nextTy <- case unwrapType curTy of
+                  Record (Row rowFs _) -> map (\(Tuple _ t) -> t) (Array.find (\(Tuple fk _) -> fk == k) rowFs)
+                  _ -> Nothing
+                innerCode <- emitChainedDirectScalar (rrVar <> "." <> fIdent <> ".as_ref().unwrap()") nextTy rest (depth + 1)
+                let slowRest = Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
+                pure ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> innerCode <> ", __rb => (__rb.__purust_borrow_" <> sf <> "_slow()" <> slowRest <> ")." <> method <> "() })")
+            Nothing -> Nothing
+          unboxedCtorChain e = case stripCodegenWrappers e of
+            NeutralExpr (Accessor base (GetProp f)) -> do
+              r <- unboxedCtorChain base
+              pure (r { fields = Array.snoc r.fields f })
+            NeutralExpr (Accessor ctorBase (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ 0)) -> do
+              uNm <- localName ctorBase
+              uk <- Map.lookup uNm reuseContext.unboxedVars
+              let modName = case mbMod of
+                    Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                    Nothing -> currentMod
+                  cName = sanitizeIdent ctorName
+                  payloadTy = inferTypeExpr currentMod aritiesMap globalClassFields bound e
+              guard (codegenExprTypeWithValueEnums valueEnums currentMod false payloadTy == "crate::UnknownType")
+              pat <- case uk, modName, sanitizeIdent tyNameStr, cName of
+                UnboxedEither _ rTy, "Data_Either", "Either", "Right"
+                  | codegenExprTypeWithValueEnums valueEnums currentMod false rTy == "crate::UnknownType" -> Just "std::result::Result::Ok(ref __uf)"
+                UnboxedEither lTy _, "Data_Either", "Either", "Left"
+                  | codegenExprTypeWithValueEnums valueEnums currentMod false lTy == "crate::UnknownType" -> Just "std::result::Result::Err(ref __uf)"
+                UnboxedMaybe mTy, "Data_Maybe", "Maybe", "Just"
+                  | codegenExprTypeWithValueEnums valueEnums currentMod false mTy == "crate::UnknownType" -> Just "std::option::Option::Some(ref __uf)"
+                _, _, _, _ -> Nothing
+              pure { uNm, pat, payloadTy, fields: [] }
+            _ -> Nothing
           mbProj = case recordProjection (inferTypeExpr currentMod aritiesMap globalClassFields bound) (codegenExprTypeWithValueEnums valueEnums currentMod false) expected value of
             Just p -> Just p
             Nothing -> untypedPropChain value >>= \p -> if Array.null p.fields then Nothing else Just p
-        projection <- mbProj
-        -- These labels do not have runtime getters in codegenPrelude.
-        if Array.any (\field -> Array.elem field [ "", "unwrap", "clone", "as_ref", "vals", "call" ]) projection.fields
-          then Nothing
-          else do
-            name <- localName projection.root
+        case mbProj of
+          Nothing -> do
+            uc <- unboxedCtorChain value
+            guard (not (Array.null uc.fields))
+            guard (not (Array.any (\field -> Array.elem field [ "", "unwrap", "clone", "as_ref", "vals", "call" ]) uc.fields))
+            inner <- case emitChainedDirectScalar "__uf" uc.payloadTy uc.fields 0 of
+              Just directCode -> Just directCode
+              Nothing -> Just ("((__uf)" <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") uc.fields <> ")." <> method <> "()")
+            pure ("/* purust record: unboxed ctor borrowed scalar */{ match &" <> uc.uNm <> " { " <> uc.pat <> " => " <> inner <> ", _ => unreachable!() } }")
+          Just projection ->
+            -- These labels do not have runtime getters in codegenPrelude.
+            if Array.any (\field -> Array.elem field [ "", "unwrap", "clone", "as_ref", "vals", "call" ]) projection.fields
+              then Nothing
+              else localName projection.root >>= \name ->
             case projection.fields of
               [ k ]
                 | Just rs <- Map.lookup name reuseContext.unboxedRecStateVars
@@ -152,17 +208,6 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                             else fieldKindBoxExpr fk (dr.ptrVar <> "." <> recordFieldIdent renames k) <> "." <> method <> "()"
                           Nothing -> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> method <> "()"
                     in pure ("/* purust record: direct slot scalar */(" <> directVal <> ")")
-              [ k ]
-                | rootTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound projection.root
-                , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes rootTy
-                , Set.member k rec.fieldSet ->
-                    let refE = if Set.member name reuseContext.borrowedRefValVars then name else "&(" <> name <> ")"
-                        directVal = case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
-                          Just fk ->
-                            if fieldKindMatchesType fk expected then fieldKindReadExpr currentMod fk ("__rr." <> recordFieldIdent renames k)
-                            else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames k) <> "." <> method <> "()"
-                          Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> method <> "()"
-                    in pure ("/* purust record: direct scalar */(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames k <> "_slow())." <> method <> "() })")
               _ ->
                 case Array.uncons projection.fields of
                   Just { head: f0, tail: rest }
@@ -173,8 +218,11 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                                   if codegenExprTypeWithValueEnums valueEnums currentMod false f.ty == "crate::UnknownType"
                                     then "(&" <> f.varName <> ")"
                                     else "(&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any f.ty f.varName <> "))"
-                                path = firstRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
-                            in pure ("/* purust record: borrowed urec scalar */(" <> path <> ")." <> method <> "()")
+                            in case emitChainedDirectScalar firstRef f.ty rest 0 of
+                              Just directCode -> pure ("/* purust record: direct urec scalar */" <> directCode)
+                              Nothing ->
+                                let path = firstRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
+                                in pure ("/* purust record: borrowed urec scalar */(" <> path <> ")." <> method <> "()")
                           Nothing -> Nothing
                     | Just (UnboxedRecord fs) <- Map.lookup name reuseContext.unboxedVars ->
                         case Array.findIndex (\(Tuple fk _) -> fk == f0) fs >>= \fIdx -> Array.index fs fIdx <#> Tuple fIdx of
@@ -184,20 +232,33 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                                   if codegenExprTypeWithValueEnums valueEnums currentMod false fTy == "crate::UnknownType"
                                     then "(&" <> fieldExpr <> ")"
                                     else "(&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any fTy fieldExpr <> "))"
-                                path = firstRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
-                            in pure ("/* purust record: borrowed unboxed scalar */(" <> path <> ")." <> method <> "()")
+                            in case emitChainedDirectScalar firstRef fTy rest 0 of
+                              Just directCode -> pure ("/* purust record: direct unboxed scalar */" <> directCode)
+                              Nothing ->
+                                let path = firstRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
+                                in pure ("/* purust record: borrowed unboxed scalar */(" <> path <> ")." <> method <> "()")
                           Nothing -> Nothing
                   _ ->
-                    let path = case Map.lookup name reuseContext.directRecPtrVars, Array.uncons projection.fields of
-                          Just dr, Just { head: f0, tail: rest } | Set.member f0 dr.fieldSet ->
-                            let firstRef = case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName f0 of
-                                  Just fk -> "(" <> fieldKindBoxExpr fk (dr.ptrVar <> "." <> recordFieldIdent renames f0) <> ")"
-                                  Nothing -> "(" <> dr.ptrVar <> "." <> recordFieldIdent renames f0 <> ".as_ref().unwrap())"
-                            in firstRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
-                          _, _ ->
-                            let rootRef = if Set.member name reuseContext.borrowedRefValVars then name else "(&" <> name <> ")"
-                            in rootRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") projection.fields
-                    in pure ("/* purust record: borrowed scalar */(" <> path <> ")." <> method <> "()")
+                    let rootRef = if Set.member name reuseContext.borrowedRefValVars then name else "&(" <> name <> ")"
+                        rootTy = inferTypeExpr currentMod aritiesMap globalClassFields bound projection.root
+                    in case Map.lookup name reuseContext.directRecPtrVars, Array.uncons projection.fields of
+                      Just dr, Just { head: f0, tail: rest } | Set.member f0 dr.fieldSet ->
+                        let firstRef = case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName f0 of
+                              Just fk -> "(" <> fieldKindBoxExpr fk (dr.ptrVar <> "." <> recordFieldIdent renames f0) <> ")"
+                              Nothing -> "(" <> dr.ptrVar <> "." <> recordFieldIdent renames f0 <> ".as_ref().unwrap())"
+                            nextTyMb = case unwrapType rootTy of
+                              Record (Row rowFs _) -> map (\(Tuple _ t) -> t) (Array.find (\(Tuple fk _) -> fk == f0) rowFs)
+                              _ -> Nothing
+                        in case nextTyMb >>= \nt -> emitChainedDirectScalar firstRef nt rest 0 of
+                          Just directCode -> pure ("/* purust record: direct slot chain scalar */" <> directCode)
+                          Nothing ->
+                            let path = firstRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
+                            in pure ("/* purust record: borrowed scalar */(" <> path <> ")." <> method <> "()")
+                      _, _ -> case emitChainedDirectScalar rootRef rootTy projection.fields 0 of
+                        Just directCode -> pure ("/* purust record: direct scalar */" <> directCode)
+                        Nothing ->
+                          let path = rootRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") projection.fields
+                          in pure ("/* purust record: borrowed scalar */(" <> path <> ")." <> method <> "()")
       _ -> Nothing
       where
       localName (NeutralExpr (Typed _ inner)) = localName inner
@@ -258,7 +319,9 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
           unboxedAdtAccess = matchUnboxedVarBorrowedAdt valueEnums currentMod reuseContext.unboxedVars innerTarget enumName onRef
           stackHeadBorrowed = case stackHeadAccess of
             Just sh ->
-              if sh.sl.spec.payloadIsValue then Just (onRef ("(" <> sh.sl.valVar <> ").unwrap_class::<" <> enumName <> ">()"))
+              if sh.sl.spec.payloadIsValue then
+                let valRef = if maybe false _.hasIntPayload sh.sl.unboxedAdt then "(" <> sh.sl.valVar <> ".as_ref())" else "(" <> sh.sl.valVar <> ")"
+                in Just (onRef (valRef <> ".unwrap_class::<" <> enumName <> ">()"))
               else if sh.sl.spec.payloadRepr == "std::rc::Rc<" <> enumName <> ">" then
                 Just (onRef ("(" <> sh.sl.valVar <> ".as_ref().unwrap()).as_ref()"))
               else if sh.sl.spec.payloadRepr == enumName then
@@ -367,18 +430,53 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                , Just recNm <- localVarName proj.root
                , not (Map.member recNm reuseContext.unboxedVars)
                , not (Map.member recNm reuseContext.unboxedRecStateVars)
-               , Just path <-
-                   (case Map.lookup recNm reuseContext.directRecPtrVars, Array.uncons proj.fields of
-                     Just dr, Just { head: f0, tail: rest }
-                       | Set.member f0 dr.fieldSet
-                       , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName f0) ->
-                           Just ("(" <> dr.ptrVar <> "." <> recordFieldIdent renames f0 <> ".as_ref().unwrap())"
-                             <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest)
-                     Nothing, _ ->
-                       let rootRef = if Set.member recNm reuseContext.borrowedRefValVars then recNm else "(&" <> recNm <> ")"
-                       in Just (rootRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") proj.fields)
-                     _, _ -> Nothing) ->
-                   onRef ("(" <> path <> ").unwrap_class::<" <> enumName <> ">()")
+               , Just directOrPath <-
+                   (let
+                      emitChainedAdtRef :: String -> ExprType -> Array String -> Int -> Maybe String
+                      emitChainedAdtRef refE curTy fs depth = case Array.uncons fs of
+                        Just { head: k, tail: rest } -> do
+                          rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes curTy
+                          guard (Set.member k rec.fieldSet)
+                          guard (isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k))
+                          let fIdent = recordFieldIdent renames k
+                              sf = fieldBase renames k
+                              rrVar = "__rr" <> show depth
+                              fieldRef = "(" <> rrVar <> "." <> fIdent <> ".as_ref().unwrap())"
+                          if Array.null rest then
+                            Just ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> onRef (fieldRef <> ".unwrap_class::<" <> enumName <> ">()") <> ", __rb => " <> onRef ("(__rb.__purust_borrow_" <> sf <> "_slow()).unwrap_class::<" <> enumName <> ">()") <> " })")
+                          else do
+                            nextTy <- case unwrapType curTy of
+                              Record (Row rowFs _) -> map (\(Tuple _ t) -> t) (Array.find (\(Tuple fk _) -> fk == k) rowFs)
+                              _ -> Nothing
+                            innerCode <- emitChainedAdtRef fieldRef nextTy rest (depth + 1)
+                            let slowRest = Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
+                            pure ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> innerCode <> ", __rb => " <> onRef ("(__rb.__purust_borrow_" <> sf <> "_slow()" <> slowRest <> ").unwrap_class::<" <> enumName <> ">()") <> " })")
+                        Nothing -> Nothing
+                      rootTy = inferTypeExpr currentMod aritiesMap globalClassFields bound proj.root
+                    in case Map.lookup recNm reuseContext.directRecPtrVars, Array.uncons proj.fields of
+                      Just dr, Just { head: f0, tail: rest }
+                        | Set.member f0 dr.fieldSet
+                        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName f0) ->
+                            let firstRef = "(" <> dr.ptrVar <> "." <> recordFieldIdent renames f0 <> ".as_ref().unwrap())"
+                            in if Array.null rest then Just (onRef (firstRef <> ".unwrap_class::<" <> enumName <> ">()"))
+                               else
+                                 let nextTyMb = case unwrapType rootTy of
+                                       Record (Row rowFs _) -> map (\(Tuple _ t) -> t) (Array.find (\(Tuple fk _) -> fk == f0) rowFs)
+                                       _ -> Nothing
+                                 in case nextTyMb >>= \nt -> emitChainedAdtRef firstRef nt rest 0 of
+                                   Just directCode -> Just directCode
+                                   Nothing ->
+                                     let p = firstRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
+                                     in Just (onRef ("(" <> p <> ").unwrap_class::<" <> enumName <> ">()"))
+                      Nothing, _ ->
+                        let rootRef = if Set.member recNm reuseContext.borrowedRefValVars then recNm else "(&" <> recNm <> ")"
+                        in case emitChainedAdtRef rootRef rootTy proj.fields 0 of
+                          Just directCode -> Just directCode
+                          Nothing ->
+                            let p = rootRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") proj.fields
+                            in Just (onRef ("(" <> p <> ").unwrap_class::<" <> enumName <> ">()"))
+                      _, _ -> Nothing) ->
+                   directOrPath
              _ ->
                let aliveForTarget = if isUnconvertedLocal operandType innerTarget
                      then Set.difference targetAlive (freeVariables innerTarget)
@@ -450,18 +548,53 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                , Just recNm <- localVarName proj.root
                , not (Map.member recNm reuseContext.unboxedVars)
                , not (Map.member recNm reuseContext.unboxedRecStateVars)
-               , Just path <-
-                   (case Map.lookup recNm reuseContext.directRecPtrVars, Array.uncons proj.fields of
-                     Just dr, Just { head: f0, tail: rest }
-                       | Set.member f0 dr.fieldSet
-                       , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName f0) ->
-                           Just ("(" <> dr.ptrVar <> "." <> recordFieldIdent renames f0 <> ".as_ref().unwrap())"
-                             <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest)
-                     Nothing, _ ->
-                       let rootRef = if Set.member recNm reuseContext.borrowedRefValVars then recNm else "(&" <> recNm <> ")"
-                       in Just (rootRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") proj.fields)
-                     _, _ -> Nothing) ->
-                   onRef ("(" <> path <> ").unwrap_class::<" <> enumName <> ">()")
+               , Just directOrPath <-
+                   (let
+                      emitChainedAdtRef :: String -> ExprType -> Array String -> Int -> Maybe String
+                      emitChainedAdtRef refE curTy fs depth = case Array.uncons fs of
+                        Just { head: k, tail: rest } -> do
+                          rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes curTy
+                          guard (Set.member k rec.fieldSet)
+                          guard (isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k))
+                          let fIdent = recordFieldIdent renames k
+                              sf = fieldBase renames k
+                              rrVar = "__rr" <> show depth
+                              fieldRef = "(" <> rrVar <> "." <> fIdent <> ".as_ref().unwrap())"
+                          if Array.null rest then
+                            Just ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> onRef (fieldRef <> ".unwrap_class::<" <> enumName <> ">()") <> ", __rb => " <> onRef ("(__rb.__purust_borrow_" <> sf <> "_slow()).unwrap_class::<" <> enumName <> ">()") <> " })")
+                          else do
+                            nextTy <- case unwrapType curTy of
+                              Record (Row rowFs _) -> map (\(Tuple _ t) -> t) (Array.find (\(Tuple fk _) -> fk == k) rowFs)
+                              _ -> Nothing
+                            innerCode <- emitChainedAdtRef fieldRef nextTy rest (depth + 1)
+                            let slowRest = Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
+                            pure ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> innerCode <> ", __rb => " <> onRef ("(__rb.__purust_borrow_" <> sf <> "_slow()" <> slowRest <> ").unwrap_class::<" <> enumName <> ">()") <> " })")
+                        Nothing -> Nothing
+                      rootTy = inferTypeExpr currentMod aritiesMap globalClassFields bound proj.root
+                    in case Map.lookup recNm reuseContext.directRecPtrVars, Array.uncons proj.fields of
+                      Just dr, Just { head: f0, tail: rest }
+                        | Set.member f0 dr.fieldSet
+                        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName f0) ->
+                            let firstRef = "(" <> dr.ptrVar <> "." <> recordFieldIdent renames f0 <> ".as_ref().unwrap())"
+                            in if Array.null rest then Just (onRef (firstRef <> ".unwrap_class::<" <> enumName <> ">()"))
+                               else
+                                 let nextTyMb = case unwrapType rootTy of
+                                       Record (Row rowFs _) -> map (\(Tuple _ t) -> t) (Array.find (\(Tuple fk _) -> fk == f0) rowFs)
+                                       _ -> Nothing
+                                 in case nextTyMb >>= \nt -> emitChainedAdtRef firstRef nt rest 0 of
+                                   Just directCode -> Just directCode
+                                   Nothing ->
+                                     let p = firstRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
+                                     in Just (onRef ("(" <> p <> ").unwrap_class::<" <> enumName <> ">()"))
+                      Nothing, _ ->
+                        let rootRef = if Set.member recNm reuseContext.borrowedRefValVars then recNm else "(&" <> recNm <> ")"
+                        in case emitChainedAdtRef rootRef rootTy proj.fields 0 of
+                          Just directCode -> Just directCode
+                          Nothing ->
+                            let p = rootRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") proj.fields
+                            in Just (onRef ("(" <> p <> ").unwrap_class::<" <> enumName <> ">()"))
+                      _, _ -> Nothing) ->
+                   directOrPath
              _ ->
                let aliveForTarget = if isBorrowableLocal operandType innerTarget
                      then Set.difference targetAlive (freeVariables innerTarget)
@@ -514,11 +647,13 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 Boolean -> Just "unwrap_bool"
                 Char -> Just "unwrap_char"
                 _ -> Nothing
-          in case mbMethod of
-            Just method -> Just ("(" <> sh.sl.valVar <> ")." <> method <> "()")
-            Nothing -> case sharedAdtUnboxInner valueEnums currentMod globalClassFields expected of
-              Just innerTy -> Just ("(" <> sh.sl.valVar <> ").unwrap_class_shared::<" <> innerTy <> ">()")
-              Nothing -> Nothing
+          in
+            let valRef = if maybe false _.hasIntPayload sh.sl.unboxedAdt then "(" <> sh.sl.valVar <> ".as_ref())" else "(" <> sh.sl.valVar <> ")"
+            in case mbMethod of
+              Just method -> Just (valRef <> "." <> method <> "()")
+              Nothing -> case sharedAdtUnboxInner valueEnums currentMod globalClassFields expected of
+                Just innerTy -> Just (valRef <> ".unwrap_class_shared::<" <> innerTy <> ">()")
+                Nothing -> Nothing
       Nothing, Just uCode -> Just uCode
       Nothing, Nothing -> case stripCodegenWrappers value of
         NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNm) (Ident ctorNm) _ fieldIdx))

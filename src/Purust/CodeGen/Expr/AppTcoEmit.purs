@@ -230,6 +230,8 @@ emitTcoTemps env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                  in case mbAb, argExprMb of
                    Just ab, Just argExpr -> "        let _tco_temp_" <> show i <> " = " <> emitBorrowedAdtArg borrowEnv ab argExpr aliveForArg <> ";\n"
                    _, _ -> "        let _tco_temp_" <> show i <> " = " <> argCode <> ";\n"
+               else if maybe false (\name -> Map.member (sanitizeIdent name) reuseContext.unboxedVars) paramNameMb then
+                 "        let _tco_temp_" <> show i <> " = " <> argCode <> ";\n"
                else
                  let converted = boxUnbox renames valueEnums globalClassFields modNameStr paramTy argTy argCode
                  in "        let _tco_temp_" <> show i <> " = " <> converted <> ";\n"
