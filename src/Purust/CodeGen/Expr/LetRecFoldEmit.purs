@@ -37,7 +37,7 @@ emitFlatMapFoldWorker
   -> String
   -> { accIdx :: Int, mapIdx :: Int, accParam :: String, stepExpr :: NeutralExpr, flatKind :: FlatMapKind }
   -> String
-emitFlatMapFoldWorker { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound } paramPairs refinedArgTypes refinedRetType capturedArgs loopBodyAlive fnName retTyStr fmSpec =
+emitFlatMapFoldWorker { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound } paramPairs refinedArgTypes refinedRetType capturedArgs loopBodyAlive fnName retTyStr fmSpec =
   let
     accTy = fromMaybe Any (Array.index refinedArgTypes fmSpec.accIdx)
     mapPfx = if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
@@ -127,9 +127,9 @@ emitFlatMapFoldWorker { emitExpr, renames, valueEnums, currentMod, allZeroArity,
       else if usesK then Map.insert "__fm_k" (if kBorrowStr then String else Any) fmBound0
       else fmBound0
     fmBound2 = if usesV then Map.insert "__fm_v" (if isFlatIntValKind || vIsIntOnly then Int else if vBorrowStr then String else Any) fmBound1 else fmBound1
-    fmReuse0 = reuseContext
+    fmReuse0 = boxCtx
       { borrowedStrVars =
-          let s0 = if kBorrowStr then Set.insert "__fm_k" reuseContext.borrowedStrVars else reuseContext.borrowedStrVars
+          let s0 = if kBorrowStr then Set.insert "__fm_k" boxCtx.borrowedStrVars else boxCtx.borrowedStrVars
               s1 = if canScalarTupleK then Set.insert "__fm_k1" s0 else s0
           in if vBorrowStr then Set.insert "__fm_v" s1 else s1
       }
@@ -305,7 +305,7 @@ emitAnyMapFoldWorker
   -> String
   -> { accIdx :: Int, mapIdx :: Int, accParam :: String, stepExpr :: NeutralExpr }
   -> String
-emitAnyMapFoldWorker { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound } dedupedParams refinedArgTypes refinedRetType loopBodyAlive fnName ltDecl allArgsCode retTyStr fmSpec =
+emitAnyMapFoldWorker { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound } dedupedParams refinedArgTypes refinedRetType loopBodyAlive fnName ltDecl allArgsCode retTyStr fmSpec =
   let
     accTy = fromMaybe Any (Array.index refinedArgTypes fmSpec.accIdx)
     mapPfx = if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
@@ -362,9 +362,9 @@ emitAnyMapFoldWorker { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
     fmBound0 = Map.insert fmSpec.accParam accTy bound
     fmBound1 = if usesK then Map.insert "__fm_k" (if kBorrowStr then String else Any) fmBound0 else fmBound0
     fmBound2 = if usesV then Map.insert "__fm_v" (if vIsIntOnly then Int else if vBorrowStr then String else Any) fmBound1 else fmBound1
-    fmReuse0 = reuseContext
+    fmReuse0 = boxCtx
       { borrowedStrVars =
-          let s0 = if kBorrowStr then Set.insert "__fm_k" reuseContext.borrowedStrVars else reuseContext.borrowedStrVars
+          let s0 = if kBorrowStr then Set.insert "__fm_k" boxCtx.borrowedStrVars else boxCtx.borrowedStrVars
           in if vBorrowStr then Set.insert "__fm_v" s0 else s0
       }
     fmStepAlive = Set.delete "__fm_k" (Set.delete "__fm_v" (Set.delete fmSpec.accParam (Set.union loopBodyAlive stepFvs)))

@@ -48,6 +48,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
     , boxedRecordVariants
     , recordCloneArms
     , recordPerceusRawArms
+    , recordIdentityArms
     , getMethods
     , dynamicGetMethod
     , dynamicBorrowMethod
@@ -187,6 +188,22 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::Record_a(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::DynamicRecord(p) => Some(p.as_raw_u8()),\n" <>
   recordPerceusRawArms <>
+  "            _ => None,\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn ptr_identity(&self) -> Option<usize> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::FastClass(v) => Some(v.as_ptr() as usize),\n" <>
+  "            Value::ClassShared(v) => Some(std::rc::Rc::as_ptr(v) as *const () as usize),\n" <>
+  "            Value::Class(v) => Some(std::rc::Rc::as_ptr(v) as *const () as usize),\n" <>
+  "            Value::Array(v) => Some(std::rc::Rc::as_ptr(v) as usize),\n" <>
+  "            Value::Int32Array(v) => Some(std::rc::Rc::as_ptr(v) as usize),\n" <>
+  "            Value::IntArray(v) => Some(std::rc::Rc::as_ptr(v) as usize),\n" <>
+  "            Value::NumberArray(v) => Some(std::rc::Rc::as_ptr(v) as usize),\n" <>
+  "            Value::Record_a(p) => Some(p.as_identity_ptr()),\n" <>
+  "            Value::DynamicRecord(p) => Some(p.as_identity_ptr()),\n" <>
+  recordIdentityArms <>
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>

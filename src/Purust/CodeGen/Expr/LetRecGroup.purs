@@ -175,7 +175,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      if isJust viewCandidate then Nothing
                      else analyzeLinearLoopMap valueEnums currentMod reuseContext.localOrdKinds aritiesMap globalClassFields bound innerBound [] (sanitizeIdent n) paramPairs innerExpr
                    roDenseMaps =
-                     if isJust viewCandidate then []
+                     if isJust viewCandidate || needsSelfValue then []
                      else
                        let roCapPairs = Array.filter (\(Tuple c _) -> let cs = sanitizeIdent c in not (Map.member cs reuseContext.linearLoopMaps) && not (Map.member cs reuseContext.flatMapVars)) capPairs
                        in analyzeRoDenseIntMaps valueEnums currentMod reuseContext.localOrdKinds reuseContext.roStrMapFns aritiesMap (sanitizeIdent n) roCapPairs innerExpr
@@ -186,7 +186,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      if isJust viewCandidate || isJust stackListParam || not (Map.member "Data_List_Types_Cons" aritiesMap) then Nothing
                      else analyzeTwoListQueueParam valueEnums currentMod reuseContext.localCtorHelpers aritiesMap globalClassFields innerBound (sanitizeIdent n) paramPairs innerExpr
                    genWorkerReuse =
-                     let baseGenCtx = boxCtx { intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, unwrappedUncurriedVars = Map.empty }
+                     let baseGenCtx = boxCtx { borrowedStrVars = Set.empty, borrowedRefValVars = Set.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, unwrappedUncurriedVars = Map.empty }
                          r1 = case linearMapParam of
                            Just lm -> baseGenCtx { linearLoopMaps = Map.insert lm.paramName { kind: lm.kind, varName: lm.varName } baseGenCtx.linearLoopMaps }
                            Nothing -> baseGenCtx
@@ -233,8 +233,9 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      Just _ -> Just (Tuple (renderLoopBody bviewLoop) (if Array.null i32Names then "" else renderLoopBody (map (\l -> l { int32Vars = i32Set }) bviewLoop)))
                      Nothing -> Nothing
                    selfReferenced = containsIdentifier (sanitizeIdent n) (boxedBody <> fromMaybe "" (map (\(Tuple a _) -> a) boxedView32BodyMb) <> fromMaybe "" (map (\(Tuple a _) -> a) boxedViewBodyMb) <> fromMaybe "" (map (\(Tuple a _) -> a) boxedBViewBodyMb))
+                   innerCapturedClones = String.joinWith "\n        " (map (\c -> "let mut " <> sanitizeIdent c <> " = " <> sanitizeIdent c <> ".clone();") capturedArr)
                    selfBindingCode = if rebuildSelf && selfReferenced then
-                     "let mut " <> sanitizeIdent n <> " = {\n        " <> capturedClones <> "\n        " <> finalBridgeCode <> "\n    };\n        "
+                     "let mut " <> sanitizeIdent n <> " = {\n        " <> innerCapturedClones <> "\n        " <> finalBridgeCode <> "\n    };\n        "
                      else ""
                    wrapBridgeLoop bodyI32 bodyI64 =
                      wrapInt32LoopBodies i32Names
@@ -292,7 +293,11 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      else "unimplemented!(\"LetRec arity == 0\")"
                      
                    finalBridgeCode = boxUnbox renames valueEnums globalClassFields currentMod Any valTy bridgeCode
-                   capturedClones = String.joinWith "\n        " (map (\c -> "let mut " <> sanitizeIdent c <> " = " <> sanitizeIdent c <> ".clone();") capturedArr)
+                   capturedClones = String.joinWith "\n        " (map (\c ->
+                     let cs = sanitizeIdent c
+                     in if Set.member c reuseContext.borrowedStrVars then "let mut " <> cs <> " = purust_core::PursString::from_str_slice(" <> cs <> ");"
+                        else if Set.member c reuseContext.borrowedRefValVars then "let mut " <> cs <> " = (*" <> cs <> ").clone();"
+                        else "let mut " <> cs <> " = " <> cs <> ".clone();") capturedArr)
                in "let val_" <> sanitizeIdent n <> " = {\n        " <> clonesCode <> "\n        " <> capturedClones <> "\n        " <> fnCode <> "\n        " <> viewFnCode <> "\n        " <> finalBridgeCode <> "\n    };"
              else
                let valCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty }) Nothing aritiesMap globalClassFields bound aliveForVal false val
@@ -312,7 +317,8 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
 
 tryEmitDirectGroupLetRec :: ExprCtx -> Array (Tuple Ident NeutralExpr) -> Maybe LoopContext -> NeutralExpr -> Maybe String
 tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bindsArray newMbLoop body =
-  let
+  if isJust reuseContext.activeArena then Nothing
+  else let
       directGroupLetRec =
         let
           parsedItems = traverse (\(Tuple (Ident n) val) ->

@@ -577,6 +577,8 @@ primitivesRuntimeSource =
   "        Self { ptr: SyncRawPtr(std::rc::Rc::into_raw(rc) as *const ()), vtable: Self::vtable_of::<T>(), _marker: std::marker::PhantomData }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub fn as_ptr(&self) -> *const () { self.ptr.0 }\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {\n" <>
   "        if self.vtable.type_id == std::any::TypeId::of::<T>() {\n" <>
   "            Some(unsafe { &*(self.ptr.0 as *const T) })\n" <>

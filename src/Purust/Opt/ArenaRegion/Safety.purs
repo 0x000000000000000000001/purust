@@ -24,7 +24,7 @@ import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (dedupArgs, directSelfCallsOnly, inferTypeExpr)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArenaAdtSpec, ArenaFnSpec, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
@@ -315,7 +315,9 @@ exprArenaSafe valueEnums modNameStr aritiesMap globalClassFields localEqWorkers 
                      recExpect = case lrInfo.retUnboxedTuple of
                        Just (Tuple s0 s1) -> ExpectTuple s0 s1
                        Nothing -> if recReturnsAdt then ExpectAdt else ExpectNonAdt
-                 in go localRecs' recBound recAdtVars recTupVars recExpect recBody
+                 in directSelfCallsOnly recNm recArity recBody
+                   && directSelfCallsOnly recNm recArity body
+                   && go localRecs' recBound recAdtVars recTupVars recExpect recBody
                    && go localRecs' (Map.insert recNm recTy bound) (Set.delete recNm adtVars) (Map.delete recNm tupVars) expect body
         _ -> false
     NeutralExpr (App fn argsNe) ->

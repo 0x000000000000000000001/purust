@@ -28,11 +28,12 @@ pursStringRuntimeSource =
   "pub struct PursStrBuf {\n" <>
   "    pub data: String,\n" <>
   "    flags: std::sync::atomic::AtomicU8,\n" <>
+  "    cu_index: std::sync::OnceLock<Box<[u32]>>,\n" <>
   "}\n" <>
   "impl PursStrBuf {\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn from_string(data: String) -> Self {\n" <>
-  "        Self { data, flags: std::sync::atomic::AtomicU8::new(0) }\n" <>
+  "        Self { data, flags: std::sync::atomic::AtomicU8::new(0), cu_index: std::sync::OnceLock::new() }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn flags(&self) -> u8 {\n" <>
@@ -46,6 +47,87 @@ pursStringRuntimeSource =
   "        let f = if self.data.is_ascii() { 1 } else if str_is_unshifted_utf8(&self.data) { 2 } else { 3 };\n" <>
   "        self.flags.store(f, std::sync::atomic::Ordering::Relaxed);\n" <>
   "        f\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    fn cont_index(&self) -> &[u32] {\n" <>
+  "        self.cu_index.get_or_init(|| Self::build_cont_index(self.data.as_bytes()))\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn build_cont_index(bytes: &[u8]) -> Box<[u32]> {\n" <>
+  "        let n = bytes.len();\n" <>
+  "        let num_blocks = (n + 63) >> 6;\n" <>
+  "        let mut table = Vec::with_capacity(num_blocks + 1);\n" <>
+  "        table.push(0u32);\n" <>
+  "        let mut total = 0u32;\n" <>
+  "        let mut pos = 0usize;\n" <>
+  "        while pos < n {\n" <>
+  "            let end = (pos + 64).min(n);\n" <>
+  "            let mut c = 0u32;\n" <>
+  "            for &b in &bytes[pos..end] { c += ((b as i8) < -64) as u32; }\n" <>
+  "            total += c;\n" <>
+  "            table.push(total);\n" <>
+  "            pos = end;\n" <>
+  "        }\n" <>
+  "        table.into_boxed_slice()\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    fn cont_before(&self, pos: usize) -> usize {\n" <>
+  "        let table = self.cont_index();\n" <>
+  "        let b = pos >> 6;\n" <>
+  "        let base = table[b];\n" <>
+  "        if b + 1 < table.len() && table[b + 1] == base { return base as usize; }\n" <>
+  "        let rem_start = b << 6;\n" <>
+  "        let mut c = 0usize;\n" <>
+  "        for &byte in unsafe { self.data.as_bytes().get_unchecked(rem_start..pos) } {\n" <>
+  "            c += ((byte as i8) < -64) as usize;\n" <>
+  "        }\n" <>
+  "        base as usize + c\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn cu_len_range(&self, start: usize, end: usize) -> i64 {\n" <>
+  "        let byte_len = end - start;\n" <>
+  "        if byte_len < 128 { return str_cu_length(unsafe { self.data.get_unchecked(start..end) }); }\n" <>
+  "        (byte_len - (self.cont_before(end) - self.cont_before(start))) as i64\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn is_range_ascii(&self, start: usize, end: usize) -> bool {\n" <>
+  "        if end - start < 128 { return unsafe { self.data.as_bytes().get_unchecked(start..end) }.is_ascii(); }\n" <>
+  "        self.cont_before(end) == self.cont_before(start)\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn byte_offset_in_range(&self, start: usize, end: usize, n: usize) -> usize {\n" <>
+  "        let len = end - start;\n" <>
+  "        if n == 0 { return 0; }\n" <>
+  "        if n >= len { return len; }\n" <>
+  "        let bytes = self.data.as_bytes();\n" <>
+  "        if n <= 64 && unsafe { bytes.get_unchecked(start..start + n) }.is_ascii() { return n; }\n" <>
+  "        if len < 128 { return purs_str_byte_offset(unsafe { self.data.get_unchecked(start..end) }, n); }\n" <>
+  "        let start_cu = start - self.cont_before(start);\n" <>
+  "        let end_cu = end - self.cont_before(end);\n" <>
+  "        let target_cu = start_cu.saturating_add(n);\n" <>
+  "        if target_cu >= end_cu { return len; }\n" <>
+  "        let table = self.cont_index();\n" <>
+  "        let data_len = bytes.len();\n" <>
+  "        let mut lo = start >> 6;\n" <>
+  "        let mut hi = ((end + 63) >> 6).min(table.len() - 1);\n" <>
+  "        while lo < hi {\n" <>
+  "            let mid = lo + ((hi - lo + 1) >> 1);\n" <>
+  "            let b_pos = (mid << 6).min(data_len);\n" <>
+  "            let b_cu = b_pos - table[mid] as usize;\n" <>
+  "            if b_cu <= target_cu { lo = mid; } else { hi = mid - 1; }\n" <>
+  "        }\n" <>
+  "        let mut pos = (lo << 6).max(start);\n" <>
+  "        let cu = if pos == start {\n" <>
+  "            start_cu\n" <>
+  "        } else {\n" <>
+  "            let p_cu = pos - table[lo] as usize;\n" <>
+  "            while pos < end && (bytes[pos] as i8) < -64 { pos += 1; }\n" <>
+  "            p_cu\n" <>
+  "        };\n" <>
+  "        let rem = target_cu - cu;\n" <>
+  "        if rem == 0 { return pos - start; }\n" <>
+  "        (pos - start) + purs_str_byte_offset(unsafe { self.data.get_unchecked(pos..end) }, rem)\n" <>
   "    }\n" <>
   "}\n" <>
   "const PURS_STR_INLINE_CAP: usize = 15;\n" <>
@@ -81,7 +163,7 @@ pursStringRuntimeSource =
   "        if len == 0 { return Self::EMPTY; }\n" <>
   "        if len <= PURS_STR_INLINE_CAP {\n" <>
   "            let slice = unsafe { self.as_str().as_bytes().get_unchecked(start..end) };\n" <>
-  "            return Self::from_inline_bytes(slice, self.is_ascii_fast() || slice.is_ascii());\n" <>
+  "            return Self::from_inline_bytes(slice, slice.is_ascii());\n" <>
   "        }\n" <>
   "        if self.is_shared_slice() {\n" <>
   "            let base_start = self.start_raw() as usize;\n" <>
@@ -191,6 +273,21 @@ pursStringRuntimeSource =
   "            Self::from_rc_large(buf)\n" <>
   "        }\n" <>
   "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn from_utf8_owned(s: String) -> Self {\n" <>
+  "        let len = s.len();\n" <>
+  "        if len <= PURS_STR_INLINE_CAP {\n" <>
+  "            if s.is_ascii() { return Self::from_inline_bytes(s.as_bytes(), true); }\n" <>
+  "            if str_is_unshifted_utf8(&s) { return Self::from_inline_bytes(s.as_bytes(), false); }\n" <>
+  "            return Self::from_std_string(purust_string_from_utf8(&s));\n" <>
+  "        }\n" <>
+  "        let flag = if s.is_ascii() { 1u8 } else if str_is_unshifted_utf8(&s) { 2u8 } else { 0u8 };\n" <>
+  "        if flag != 0 {\n" <>
+  "            let buf = std::rc::Rc::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(flag), cu_index: std::sync::OnceLock::new() });\n" <>
+  "            return if len <= PURS_STR_MAX_SLICE_LEN { Self::from_rc_slice(buf, 0, len as u32) } else { Self::from_rc_large(buf) };\n" <>
+  "        }\n" <>
+  "        Self::from_std_string(purust_string_from_utf8(&s))\n" <>
+  "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn from_char(c: char) -> Self {\n" <>
   "        let mut buf = [0u8; 4];\n" <>
@@ -232,9 +329,14 @@ pursStringRuntimeSource =
   "    pub fn is_ascii_fast(&self) -> bool {\n" <>
   "        if self.is_inline() {\n" <>
   "            (self.raw[15] & 0x40) != 0\n" <>
-  "        } else if self.is_shared_slice() || self.is_large() {\n" <>
-  "            let f = unsafe { self.buf_ref().flags() };\n" <>
-  "            if f == 1 { true } else { self.as_str().is_ascii() }\n" <>
+  "        } else if self.is_shared_slice() {\n" <>
+  "            let buf = unsafe { self.buf_ref() };\n" <>
+  "            if buf.flags() == 1 { return true; }\n" <>
+  "            let start = self.start_raw() as usize;\n" <>
+  "            let len = (self.len_word() & 0x3FFF_FFFF) as usize;\n" <>
+  "            buf.is_range_ascii(start, start + len)\n" <>
+  "        } else if self.is_large() {\n" <>
+  "            unsafe { self.buf_ref().flags() == 1 }\n" <>
   "        } else if self.raw[8] != 0 {\n" <>
   "            true\n" <>
   "        } else {\n" <>
@@ -256,6 +358,17 @@ pursStringRuntimeSource =
   "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub fn to_utf8_cow(&self) -> std::borrow::Cow<'_, str> {\n" <>
+  "        if self.is_unshifted_utf8_fast() {\n" <>
+  "            return std::borrow::Cow::Borrowed(self.as_str());\n" <>
+  "        }\n" <>
+  "        purust_string_to_utf8_cow(self.as_str())\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn to_utf8_lossy(&self) -> String {\n" <>
+  "        self.to_utf8_cow().into_owned()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn cu_len(&self) -> i64 {\n" <>
   "        if self.is_inline() {\n" <>
   "            let len = (self.raw[15] & 0x0F) as usize;\n" <>
@@ -263,10 +376,17 @@ pursStringRuntimeSource =
   "            return self.as_str().chars().count() as i64;\n" <>
   "        }\n" <>
   "        if self.is_shared_slice() {\n" <>
-  "            let f = unsafe { self.buf_ref().flags() };\n" <>
+  "            let buf = unsafe { self.buf_ref() };\n" <>
+  "            let f = buf.flags();\n" <>
   "            let len = (self.len_word() & 0x3FFF_FFFF) as usize;\n" <>
   "            if f == 1 { return len as i64; }\n" <>
-  "            return str_cu_length(self.as_str());\n" <>
+  "            let start = self.start_raw() as usize;\n" <>
+  "            return buf.cu_len_range(start, start + len);\n" <>
+  "        }\n" <>
+  "        if self.is_large() {\n" <>
+  "            let buf = unsafe { self.buf_ref() };\n" <>
+  "            if buf.flags() == 1 { return buf.data.len() as i64; }\n" <>
+  "            return buf.cu_len_range(0, buf.data.len());\n" <>
   "        }\n" <>
   "        if self.is_static() && self.raw[8] != 0 {\n" <>
   "            return (self.len_word() & 0x1FFF_FFFF) as i64;\n" <>
@@ -281,9 +401,14 @@ pursStringRuntimeSource =
   "            return str_cp_length(self.as_str());\n" <>
   "        }\n" <>
   "        if self.is_shared_slice() {\n" <>
-  "            let f = unsafe { self.buf_ref().flags() };\n" <>
+  "            let buf = unsafe { self.buf_ref() };\n" <>
+  "            let f = buf.flags();\n" <>
   "            let len = (self.len_word() & 0x3FFF_FFFF) as usize;\n" <>
   "            if f == 1 { return len as i64; }\n" <>
+  "            if f == 2 {\n" <>
+  "                let start = self.start_raw() as usize;\n" <>
+  "                return buf.cu_len_range(start, start + len);\n" <>
+  "            }\n" <>
   "            return str_cp_length(self.as_str());\n" <>
   "        }\n" <>
   "        if self.is_static() && self.raw[8] != 0 {\n" <>
@@ -310,7 +435,7 @@ pursStringRuntimeSource =
   "            let (f, cap_len, off) = unsafe {\n" <>
   "                let buf = self.buf_ref();\n" <>
   "                let f = buf.flags();\n" <>
-  "                let off = if f == 1 { n } else { purs_str_byte_offset(buf.data.get_unchecked(start..start + len), n) };\n" <>
+  "                let off = if f == 1 { n } else { buf.byte_offset_in_range(start, start + len, n) };\n" <>
   "                (f, buf.data.len(), off)\n" <>
   "            };\n" <>
   "            if off >= len { return Self::EMPTY; }\n" <>
@@ -368,7 +493,7 @@ pursStringRuntimeSource =
   "            let (f, cap_len, off) = unsafe {\n" <>
   "                let buf = self.buf_ref();\n" <>
   "                let f = buf.flags();\n" <>
-  "                let off = if f == 1 { n } else { purs_str_byte_offset(buf.data.get_unchecked(start..start + len), n) };\n" <>
+  "                let off = if f == 1 { n } else { buf.byte_offset_in_range(start, start + len, n) };\n" <>
   "                (f, buf.data.len(), off)\n" <>
   "            };\n" <>
   "            if off >= len { return self; }\n" <>
@@ -417,9 +542,8 @@ pursStringRuntimeSource =
   "                let (b, e) = if f == 1 {\n" <>
   "                    (start_cu, stop_cu)\n" <>
   "                } else {\n" <>
-  "                    let s = buf.data.get_unchecked(base..base + len);\n" <>
-  "                    let b = purs_str_byte_offset(s, start_cu);\n" <>
-  "                    let e = b + purs_str_byte_offset(&s[b..], stop_cu - start_cu);\n" <>
+  "                    let b = buf.byte_offset_in_range(base, base + len, start_cu);\n" <>
+  "                    let e = b + buf.byte_offset_in_range(base + b, base + len, stop_cu - start_cu);\n" <>
   "                    (b, e)\n" <>
   "                };\n" <>
   "                (f, buf.data.len(), b, e)\n" <>
@@ -475,6 +599,7 @@ pursStringRuntimeSource =
   "                    } else if f == 2 && !str_is_unshifted_utf8(rhs) {\n" <>
   "                        buf.flags.store(3, std::sync::atomic::Ordering::Relaxed);\n" <>
   "                    }\n" <>
+  "                    buf.cu_index.take();\n" <>
   "                    buf.data.push_str(rhs);\n" <>
   "                    return Self::from_rc_slice(rc, 0, new_len as u32);\n" <>
   "                }\n" <>
@@ -499,6 +624,7 @@ pursStringRuntimeSource =
   "            if let Some(buf) = std::rc::Rc::get_mut(&mut rc) {\n" <>
   "                if buf.data.len() == lhs_len {\n" <>
   "                    buf.flags.store(0, std::sync::atomic::Ordering::Relaxed);\n" <>
+  "                    buf.cu_index.take();\n" <>
   "                    f(&mut buf.data);\n" <>
   "                    let new_len = buf.data.len();\n" <>
   "                    return if new_len <= PURS_STR_MAX_SLICE_LEN {\n" <>

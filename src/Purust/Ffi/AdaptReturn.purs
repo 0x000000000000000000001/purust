@@ -70,7 +70,7 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
       let f = "(" <> expr <> ") as f64"
       in if targetIsBoxed then "purust_core::Value::Number(" <> f <> ")" else f
 
-    RString -> strRet ("&(" <> expr <> ")")
+    RString -> strOwnedRet expr
     RStr -> strRet expr
 
     RRawString _ ->
@@ -91,7 +91,7 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
       _ -> expr
 
     RImplInto inner -> case resolveAliasWith opaqueHandles parsed inner of
-      RString -> strRet ("&(" <> expr <> ").into()")
+      RString -> strOwnedRet ("(" <> expr <> ").into()")
       _ -> expr
 
     RImplIntoIter elemRust ->
@@ -214,6 +214,9 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
     in if targetIsBoxed then "purust_core::Value::Int(" <> i <> ")" else i
   strRet sRef =
     let enc = "purust_core::PursString::from_std_string(purust_core::purust_string_from_utf8(" <> sRef <> "))"
+    in if targetIsBoxed then "purust_core::Value::SharedString(" <> enc <> ")" else enc
+  strOwnedRet sOwned =
+    let enc = "purust_core::PursString::from_utf8_owned(" <> sOwned <> ")"
     in if targetIsBoxed then "purust_core::Value::SharedString(" <> enc <> ")" else enc
   intSliceRet e =
     "purust_core::Value::IntArray(std::rc::Rc::new((" <> e <> ").iter().map(|__el| (*__el) as i64).collect()))"

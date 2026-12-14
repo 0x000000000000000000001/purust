@@ -23,7 +23,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.AltJoin (annotateScopedResult)
-import Purust.CodeGen.TypeRepr (extractAllArgTypes, extractFinalRetType, getArity, getTyPrefix, sanitizeIdent, stripCodegenWrappers, uncurriedFnArity, unwrapType)
+import Purust.CodeGen.TypeRepr (extractAllArgTypes, extractFinalRetType, getArity, getTyPrefix, sanitizeIdent, stageNeutralFuncType, stripCodegenWrappers, uncurriedFnArity, unwrapType)
 
 -- A single App can supply parameters of both a function and its result.
 applicationResultType :: Int -> ExprType -> ExprType
@@ -243,7 +243,7 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
           Record (Row _ (Just _)), Record (Row _ Nothing) -> innerTy
           _, Any -> ty
           Func _ _, Func _ _ -> case stripTyped inner of
-            NeutralExpr (Abs _ _) -> ty
+            NeutralExpr (Abs _ _) -> stageNeutralFuncType (stripTyped inner) ty
             NeutralExpr (UncurriedAbs _ _) -> ty
             NeutralExpr (UncurriedEffectAbs _ _) -> ty
             -- A global alias can instantiate a polymorphic result as another

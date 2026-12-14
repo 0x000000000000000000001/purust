@@ -268,11 +268,13 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
           rCode = go curReuse curBound curAlive r
       in "{\n" <> lCode <> "\n" <> rCode <> "\n}"
     NeutralExpr (Branch pairs def) ->
-      let emitArm (Pair c arm) =
-            let cCode = boxTo Boolean curReuse curBound (Set.union curAlive (freeVariables arm)) c
+      let pArr = NonEmptyArray.toArray pairs
+          emitArm i (Pair c arm) =
+            let restFvs = Set.union (freeVariables def) (Array.foldl (\acc (Pair c2 a2) -> Set.union acc (Set.union (freeVariables c2) (freeVariables a2))) Set.empty (Array.drop (i + 1) pArr))
+                cCode = boxTo Boolean curReuse curBound (Set.unions [ curAlive, freeVariables arm, restFvs ]) c
                 armCode = go curReuse curBound curAlive arm
             in "if " <> cCode <> " {\n" <> armCode <> "\n}"
-          arms = map emitArm (NonEmptyArray.toArray pairs)
+          arms = Array.mapWithIndex emitArm pArr
           defCode = go curReuse curBound curAlive def
       in String.joinWith " else " arms <> " else {\n" <> defCode <> "\n}"
     NeutralExpr (Let mbId lvl val b) ->

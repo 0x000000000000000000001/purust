@@ -16,7 +16,7 @@ import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..), snd)
 import Data.Set as Set
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, exprChildren, fieldBase, freeVariables, isUnboxedRecordScalarTy, localIdentOf, localVarName, recordFieldIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isUnconvertedLocal, shadowReuseVars, unboxRet)
@@ -383,7 +383,8 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                 disjointTup = disjointTupleMoveVars valueEnums currentMod reuseContext.unboxedVars alive v restExprs
             in baseVarName <> ".set_" <> fieldBase renames k <> "(" <> boxedValue (Set.difference laterVars disjointTup) v <> ");") propsArr
       aliveForBase = if moveAfterProps then alive else Set.union alive propVars
-      baseCode = "    let mut " <> baseVarName <> " = " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForBase false base <> ";\n"
+      baseRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForBase false base
+      baseCode = "    let mut " <> baseVarName <> " = " <> (if maybe false (\nm -> Set.member nm reuseContext.borrowedRefValVars) (localVarName base) then "(" <> baseRaw <> ").clone()" else baseRaw) <> ";\n"
       detachCode = case detachPlan of
         Just dp ->
           let directDetach = case mbClosedRec of

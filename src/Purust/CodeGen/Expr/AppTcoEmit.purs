@@ -406,7 +406,7 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           else if Set.member c reuseContext.borrowedStrVars then c
           else if maybe false (\ar -> Set.member c ar.localArenaVars) reuseContext.activeArena then c
           else if (case Map.lookup c reuseContext.linearLoopMaps of
-            Just lm -> lm.kind == LinearRoStrHashMap
+            Just lm -> lm.kind == LinearRoStrHashMap && lm.varName == c
             Nothing -> false) then c
           else c <> ".clone()") loop.captures
         arenaLead = case localArenaMb of
@@ -423,9 +423,9 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                 ascExpr = fromMaybe "false" (Array.head capAsciiArgs)
             in if isConstAsciiExpr ascExpr then implName.name <> "::<" <> ascExpr <> ">(" <> String.joinWith ", " baseArgs <> ")"
                else
-                 let decls = Array.mapWithIndex (\i a -> "let __purust_lc_a_" <> show i <> " = " <> a <> "; ") baseArgs
+                 let pList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_lc_a_" <> show i) baseArgs)
                      aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_lc_a_" <> show i) baseArgs)
-                 in "{ let __purust_lc_asc: bool = " <> ascExpr <> "; " <> String.joinWith "" decls <> "if __purust_lc_asc { " <> implName.name <> "::<true>(" <> aList <> ") } else { " <> implName.name <> "::<false>(" <> aList <> ") } }"
+                 in "((|__purust_lc_asc: bool, " <> pList <> "| if __purust_lc_asc { " <> implName.name <> "::<true>(" <> aList <> ") } else { " <> implName.name <> "::<false>(" <> aList <> ") })(" <> ascExpr <> ", " <> String.joinWith ", " baseArgs <> "))"
           [], [ i0 ] ->
             let mbAv = Array.index argsArray i0 >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars
                 baseArgs = arenaLead <> capturedArgs <> convertedArgs
@@ -434,13 +434,13 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
               Just av | isConstAsciiExpr av ->
                 implName.name <> "::<" <> av <> ">(" <> String.joinWith ", " baseArgs <> ")"
               Just av ->
-                let decls = Array.mapWithIndex (\i a -> "let __purust_lc_a_" <> show i <> (if i == strPos then ": &str" else "") <> " = " <> a <> "; ") baseArgs
+                let pList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_lc_a_" <> show i <> (if i == strPos then ": &str" else "")) baseArgs)
                     aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_lc_a_" <> show i) baseArgs)
-                in "{ let __purust_lc_asc: bool = " <> av <> "; " <> String.joinWith "" decls <> "if __purust_lc_asc { " <> implName.name <> "::<true>(" <> aList <> ") } else { " <> implName.name <> "::<false>(" <> aList <> ") } }"
+                in "((|__purust_lc_asc: bool, " <> pList <> "| if __purust_lc_asc { " <> implName.name <> "::<true>(" <> aList <> ") } else { " <> implName.name <> "::<false>(" <> aList <> ") })(" <> av <> ", " <> String.joinWith ", " baseArgs <> "))"
               Nothing ->
-                let decls = Array.mapWithIndex (\i a -> "let __purust_lc_a_" <> show i <> (if i == strPos then ": &str" else "") <> " = " <> a <> "; ") baseArgs
+                let pList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_lc_a_" <> show i <> (if i == strPos then ": &str" else "")) baseArgs)
                     aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_lc_a_" <> show i) baseArgs)
-                in "{ " <> String.joinWith "" decls <> "if __purust_lc_a_" <> show strPos <> ".is_ascii() { " <> implName.name <> "::<true>(" <> aList <> ") } else { " <> implName.name <> "::<false>(" <> aList <> ") } }"
+                in "((|" <> pList <> "| if __purust_lc_a_" <> show strPos <> ".is_ascii() { " <> implName.name <> "::<true>(" <> aList <> ") } else { " <> implName.name <> "::<false>(" <> aList <> ") })(" <> String.joinWith ", " baseArgs <> "))"
           _, [] ->
             implName.name <> "(" <> String.joinWith ", " (arenaLead <> capturedArgs <> convertedArgs <> capAsciiArgs) <> ")"
           _, _ ->

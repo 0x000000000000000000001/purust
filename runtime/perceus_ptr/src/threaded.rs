@@ -160,6 +160,10 @@ impl<T> PerceusPtr<T> {
     pub fn as_raw_u8(&self) -> *mut u8 {
         std::ptr::null_mut()
     }
+    #[inline(always)]
+    pub fn as_identity_ptr(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
     pub fn is_unique(&self) -> bool {
         Arc::strong_count(&self.0) == 1
     }

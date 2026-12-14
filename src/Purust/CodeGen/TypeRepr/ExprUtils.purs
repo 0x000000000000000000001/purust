@@ -2,6 +2,9 @@
 module Purust.CodeGen.TypeRepr.ExprUtils
   ( exprMentionsVar
   , extractAbsParams
+  , extractCheapAbsParams
+  , isCheapHoistableLetVal
+  , stageNeutralFuncType
   , leadingAbsArity
   , extractDirectAbsParams
   , exprChildren
@@ -32,6 +35,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.TypeRepr.Names (localIdentOfPure, sanitizeIdentPure)
 import Purust.CodeGen.TypeRepr.Render (getTyPrefix)
 
@@ -144,6 +148,107 @@ extractAbsParams total expr = go false total expr
       Just (Tuple rest inner) -> Just (Tuple rest (NeutralExpr (Let ident ty val inner)))
       Nothing -> Nothing
   go _ _ _ = Nothing
+
+-- Pure, zero-state, zero-allocation expressions that can be safely re-evaluated
+-- inside an inner lambda without changing semantics or repeating user work
+-- (e.g. superclass dictionary thunks `dict.Super0 unit`, accessors, scalars, vars).
+isCheapHoistableLetVal :: NeutralExpr -> Boolean
+isCheapHoistableLetVal (NeutralExpr syn) = case syn of
+  Typed _ inner -> isCheapHoistableLetVal inner
+  Syn.TypeApp inner _ -> isCheapHoistableLetVal inner
+  Local _ _ -> true
+  Var _ -> true
+  CtorDef _ _ _ _ -> true
+  Abs _ _ -> true
+  UncurriedAbs _ _ -> true
+  Lit (LitInt _) -> true
+  Lit (LitNumber _) -> true
+  Lit (LitString _) -> true
+  Lit (LitChar _) -> true
+  Lit (LitBoolean _) -> true
+  Accessor base _ -> isCheapHoistableLetVal base
+  App fn args -> case stripCodegenWrappers fn, NonEmptyArray.toArray args of
+    NeutralExpr (Accessor base _), [ arg ] ->
+      isCheapHoistableLetVal base && case stripCodegenWrappers arg of
+        NeutralExpr (Var (Qualified (Just (ModuleName "Data.Unit")) (Ident "unit"))) -> true
+        NeutralExpr (Lit (LitRecord [])) -> true
+        NeutralExpr PrimUndefined -> true
+        _ -> false
+    _, _ -> false
+  _ -> false
+
+-- Like `extractAbsParams`, but refuses to float a non-cheap `Let` binding inside
+-- an inner lambda (preserving staged closures such as `let m = newInterner n in \s -> ...`).
+extractCheapAbsParams :: Int -> NeutralExpr -> Maybe (Tuple (Array String) NeutralExpr)
+extractCheapAbsParams total expr = go false total expr
+  where
+  go _ 0 e = Just (Tuple [] e)
+  go seen n (NeutralExpr (Typed _ e)) = go seen n e
+  go seen n (NeutralExpr (Syn.TypeApp e _)) = go seen n e
+  go _ n (NeutralExpr (Abs params body)) =
+    let pNames = map (\(Tuple mbId lvl) -> localIdentOfPure mbId lvl) (NonEmptyArray.toArray params)
+        len = Array.length pNames
+    in if n >= len then
+         case go true (n - len) body of
+           Just (Tuple rest inner) -> Just (Tuple (pNames <> rest) inner)
+           Nothing -> Nothing
+       else Nothing
+  go true n (NeutralExpr (Let ident ty val body)) | isCheapHoistableLetVal val =
+    case go true n body of
+      Just (Tuple rest inner) -> Just (Tuple rest (NeutralExpr (Let ident ty val inner)))
+      Nothing -> Nothing
+  go _ _ _ = Nothing
+
+-- Split a flat `Func [a, b] c` type at a staged `Abs [a] (Let m nonCheap (Abs [b] ...))`
+-- boundary so local/inlined closures evaluate `nonCheap` once on the first argument.
+stageNeutralFuncType :: NeutralExpr -> ExprType -> ExprType
+stageNeutralFuncType rootExpr ty =
+  case stagedPrefix 0 Set.empty rootExpr of
+    Just k | k >= 1 -> splitAtK k ty
+    _ -> ty
+  where
+  isFnExpr fnBinds e = case stripCodegenWrappers e of
+    NeutralExpr (Abs _ _) -> true
+    NeutralExpr (Local mbId lvl) -> Set.member (localIdentOfPure mbId lvl) fnBinds
+    NeutralExpr (Let mbId lvl val body) ->
+      let nm = localIdentOfPure mbId lvl
+          fnBinds' = if isFnExpr fnBinds val then Set.insert nm fnBinds else Set.delete nm fnBinds
+      in isFnExpr fnBinds' body
+    NeutralExpr (LetRec lvl binds body) ->
+      let bs = NonEmptyArray.toArray binds
+          pass s = Array.foldl (\a (Tuple ident rhs) ->
+            let nm = localIdentOfPure (Just ident) lvl
+            in if isFnExpr a rhs then Set.insert nm a else a) s bs
+      in isFnExpr (pass (pass fnBinds)) body
+    _ -> false
+
+  stagedPrefix k fnBinds e = case stripCodegenWrappers e of
+    NeutralExpr (Abs params body) ->
+      let fnBinds' = Array.foldl (\s (Tuple mbId lvl) -> Set.delete (localIdentOfPure mbId lvl) s) fnBinds (NonEmptyArray.toArray params)
+      in stagedPrefix (k + NonEmptyArray.length params) fnBinds' body
+    NeutralExpr (Let mbId lvl val body) | k >= 1 ->
+      let nm = localIdentOfPure mbId lvl
+          fnBinds' = if isFnExpr fnBinds val then Set.insert nm fnBinds else Set.delete nm fnBinds
+      in if isCheapHoistableLetVal val then stagedPrefix k fnBinds' body
+         else if isFnExpr fnBinds' body then Just k
+         else Nothing
+    _ -> Nothing
+
+  splitAtK k = case _ of
+    ForAll vars inner -> ForAll vars (splitAtK k inner)
+    ConstrainedType cs inner ->
+      let c = Array.length cs
+      in if k > c then ConstrainedType cs (splitAtK (k - c) inner)
+         else if k == c then
+           let csArgs = map (\(Tuple fqn args) -> ADT (fromMaybe "" (Array.last fqn)) fqn args) cs
+               innerOk = case inner of
+                 Func innerArgs _ -> Array.length innerArgs <= maxNativeFunctionArity
+                 _ -> true
+           in if innerOk then Func csArgs inner else ConstrainedType cs inner
+         else ConstrainedType cs inner
+    Func args ret | k >= 1 && k < Array.length args && Array.length args - k <= maxNativeFunctionArity ->
+      Func (Array.take k args) (Func (Array.drop k args) ret)
+    other -> other
 
 -- Count consecutive lambda binders. Stop before a let or branch that
 -- computes a function-valued result.

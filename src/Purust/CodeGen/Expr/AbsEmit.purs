@@ -6,6 +6,7 @@ module Purust.CodeGen.Expr.AbsEmit
   , genAbsWithEffect
   , genAdaptedAbs
   , tryEmitAdaptedAbs
+  , tryEmitAdaptedAbsWithLoop
   ) where
 
 import Prelude
@@ -24,7 +25,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (ReuseContext, LoopContext, EmitExprFn)
-import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, extractFinalRetType, extractAbsParams, stripCodegenWrappers, directCallName, isEffectNode, inlineJoinThunk, arrayIntrinsicCall, freeVariables, sanitizeIdent)
+import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, extractFinalRetType, extractCheapAbsParams, stripCodegenWrappers, directCallName, isEffectNode, inlineJoinThunk, arrayIntrinsicCall, freeVariables, sanitizeIdent)
 import Purust.CodeGen.Ir.Core (literalPowerOfTwoMask, literalPositiveInt32, isExactInt32MulWith, inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
@@ -303,6 +304,10 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
 
 tryEmitAdaptedAbs :: EmitExprFn -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String ExprType -> Set.Set String -> ExprType -> NeutralExpr -> Maybe String
 tryEmitAdaptedAbs emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive expectedTy expr =
+  tryEmitAdaptedAbsWithLoop emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive expectedTy expr
+
+tryEmitAdaptedAbsWithLoop :: EmitExprFn -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext -> Maybe LoopContext -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String ExprType -> Set.Set String -> ExprType -> NeutralExpr -> Maybe String
+tryEmitAdaptedAbsWithLoop emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive expectedTy expr =
   if isEffectNode expr then Nothing
   else
     let
@@ -325,17 +330,17 @@ tryEmitAdaptedAbs emitExpr renames valueEnums currentMod allZeroArity reuseConte
                in map (\adaptedBody ->
                     let bodyVars = freeVariables letBody
                         aliveForVal = Set.union alive bodyVars
-                        valCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForVal false val
+                        valCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val
                         deadCode = if Set.member letName bodyVars then "" else "    drop(" <> letName <> ");\n"
                     in "{\n    let mut " <> letName <> " = " <> valCode <> ";\n" <> deadCode <> "    " <> adaptedBody <> "\n}"
-                  ) (tryEmitAdaptedAbs emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields newBound alive expectedTy letBody)
+                  ) (tryEmitAdaptedAbsWithLoop emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields newBound alive expectedTy letBody)
          stripped ->
            let
              actArgTys = extractAllArgTypes actTy
              actN = Array.length actArgTys
              extracted = case stripped of
                NeutralExpr (Abs params body) ->
-                 let Tuple pArr b = case extractAbsParams actN expr of
+                 let Tuple pArr b = case extractCheapAbsParams actN expr of
                        Just pair -> pair
                        Nothing -> Tuple (map absParamName (NonEmptyArray.toArray params)) body
                  in Just { executeEffect: false, paramsArr: pArr, body: b }
@@ -389,10 +394,10 @@ tryEmitAdaptedAbs emitExpr renames valueEnums currentMod allZeroArity reuseConte
                                let subFree = Array.drop (i + 1) passedFree
                                    argAlive = Set.union alive (Array.foldl Set.union Set.empty subFree)
                                    defArgTy = fromMaybe Any (Array.index calleeArgs i)
-                                   argCode = case tryEmitAdaptedAbs emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound argAlive defArgTy arg of
+                                   argCode = case tryEmitAdaptedAbsWithLoop emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive defArgTy arg of
                                      Just adapted -> adapted
                                      Nothing ->
-                                       let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound argAlive false arg
+                                       let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false arg
                                            aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
                                        in boxUnbox renames valueEnums globalClassFields currentMod defArgTy aTy raw
                                    isUnitVal = codegenExprTypeWithValueEnums valueEnums currentMod false defArgTy == "()"

@@ -150,7 +150,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                     valCode = boxUnbox renames valueEnums globalClassFields currentMod Int ty raw
                 in { decl: "    let " <> varName <> ": i64 = " <> valCode <> ";\n"
                    , cap: "12"
-                   , push: "    purust_core::purust_show_int_into(&mut __sb, " <> varName <> ");\n"
+                   , push: "    purust_core::purust_show_int_into(&mut *__sb, " <> varName <> ");\n"
                    }
               Just { kind: "num", arg } ->
                 let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arg
@@ -158,7 +158,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                     valCode = boxUnbox renames valueEnums globalClassFields currentMod Number ty raw
                 in { decl: "    let " <> varName <> ": f64 = " <> valCode <> ";\n"
                    , cap: "24"
-                   , push: "    purust_core::purust_show_number_into(&mut __sb, " <> varName <> ");\n"
+                   , push: "    purust_core::purust_show_number_into(&mut *__sb, " <> varName <> ");\n"
                    }
               Just { kind: "char", arg } ->
                 let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arg
@@ -166,7 +166,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                     valCode = boxUnbox renames valueEnums globalClassFields currentMod Char ty raw
                 in { decl: "    let " <> varName <> ": char = " <> valCode <> ";\n"
                    , cap: "6"
-                   , push: "    purust_core::purust_show_char_into(&mut __sb, " <> varName <> ");\n"
+                   , push: "    purust_core::purust_show_char_into(&mut *__sb, " <> varName <> ");\n"
                    }
               Just { kind: "raw_char", arg } ->
                 let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arg
@@ -180,19 +180,19 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                 case stripCodegenWrappers arg of
                   NeutralExpr (Lit (LitString s)) ->
                     let lit = rustStrLiteral s
-                    in { decl: "", cap: "(" <> lit <> ".len() + 2)", push: "    purust_core::purust_show_string_into(&mut __sb, " <> lit <> ");\n" }
+                    in { decl: "", cap: "(" <> lit <> ".len() + 2)", push: "    purust_core::purust_show_string_into(&mut *__sb, " <> lit <> ");\n" }
                   _ -> case localVarName arg of
                     Just nm | Set.member nm reuseContext.borrowedStrVars ->
-                      { decl: "", cap: "(" <> nm <> ".len() + 2)", push: "    purust_core::purust_show_string_into(&mut __sb, " <> nm <> ");\n" }
+                      { decl: "", cap: "(" <> nm <> ".len() + 2)", push: "    purust_core::purust_show_string_into(&mut *__sb, " <> nm <> ");\n" }
                     Just nm | map unwrapType (Map.lookup nm bound) == Just String ->
-                      { decl: "", cap: "(" <> nm <> ".len() + 2)", push: "    purust_core::purust_show_string_into(&mut __sb, " <> nm <> ".as_str());\n" }
+                      { decl: "", cap: "(" <> nm <> ".len() + 2)", push: "    purust_core::purust_show_string_into(&mut *__sb, " <> nm <> ".as_str());\n" }
                     Just nm | map unwrapType (Map.lookup nm bound) == Just Any ->
-                      { decl: "", cap: "(" <> nm <> ".unwrap_string_ref().len() + 2)", push: "    purust_core::purust_show_string_into(&mut __sb, " <> nm <> ".unwrap_string_ref());\n" }
+                      { decl: "", cap: "(" <> nm <> ".unwrap_string_ref().len() + 2)", push: "    purust_core::purust_show_string_into(&mut *__sb, " <> nm <> ".unwrap_string_ref());\n" }
                     _ -> case matchCtorStrField arg of
                       Just cf ->
                         { decl: "    let " <> varName <> ": &str = " <> cf.borrowExpr <> ";\n"
                         , cap: "(" <> varName <> ".len() + 2)"
-                        , push: "    purust_core::purust_show_string_into(&mut __sb, " <> varName <> ");\n"
+                        , push: "    purust_core::purust_show_string_into(&mut *__sb, " <> varName <> ");\n"
                         }
                       Nothing ->
                         let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arg
@@ -200,7 +200,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                             strCode = boxUnbox renames valueEnums globalClassFields currentMod String ty raw
                         in { decl: "    let " <> varName <> ": purust_core::PursString = " <> strCode <> ";\n"
                            , cap: "(" <> varName <> ".len() + 2)"
-                           , push: "    purust_core::purust_show_string_into(&mut __sb, " <> varName <> ".as_str());\n"
+                           , push: "    purust_core::purust_show_string_into(&mut *__sb, " <> varName <> ".as_str());\n"
                            }
               _ -> case matchLitStrBranch p of
                 Just br ->
@@ -217,11 +217,11 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                 Nothing -> case stripCodegenWrappers p of
                   NeutralExpr (App f as)
                     | Just intr@(FoldMapStringArray _) <- arrayIntrinsicCall currentMod false f (NonEmptyArray.toArray as) ->
-                        let pushCode = emitArraySort emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetStrOut = Just "&mut __sb" }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP String intr
+                        let pushCode = emitArraySort emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetStrOut = Just "&mut *__sb" }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP String intr
                         in { decl: "", cap: "32", push: "    " <> pushCode <> ";\n" }
                   NeutralExpr (App f as)
                     | Just intr@(JoinWithMapArray _) <- arrayIntrinsicCall currentMod false f (NonEmptyArray.toArray as) ->
-                        let pushCode = emitArraySort emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetStrOut = Just "&mut __sb" }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP String intr
+                        let pushCode = emitArraySort emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetStrOut = Just "&mut *__sb" }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP String intr
                         in { decl: "", cap: "32", push: "    " <> pushCode <> ";\n" }
                   NeutralExpr (App f as)
                     | Just fNm <- directCallName currentMod f
@@ -232,7 +232,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                         , reuseContext, argBaseCtx: reuseContext { targetArrayPush = Nothing, targetUnboxedRet = Nothing, targetStrOut = Nothing }
                         , mbLoop: argLoopContext mbLoop, aritiesMap, globalClassFields, bound, alive: aliveForP
                         , calleeDefArgs, argsArray: asArr, argsFree: map freeVariables asArr, isTco: false
-                        } "&mut __sb" fNm ->
+                        } "&mut *__sb" fNm ->
                         { decl: "", cap: "32", push: "    " <> intoStmt <> "\n" }
                   _ -> case localVarName p of
                     Just nm | Set.member nm reuseContext.borrowedStrVars ->
@@ -266,7 +266,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
           Nothing -> String.joinWith "" (map _.push partInfos)
       in case inPlaceOwner of
         Just v0 -> "{\n" <> decls <> "    (" <> v0 <> ").with_append(|__sb| {\n" <> pushes <> "    })\n}"
-        Nothing -> "{\n" <> decls <> "    let mut __sb = String::with_capacity(" <> capSum <> ");\n" <> pushes <> "    purust_core::PursString::from_std_string(__sb)\n}"
+        Nothing -> "{\n" <> decls <> "    let mut __sb_buf = String::with_capacity(" <> capSum <> ");\n    let __sb: &mut String = &mut __sb_buf;\n" <> pushes <> "    purust_core::PursString::from_std_string(__sb_buf)\n}"
 
 tryEmitStackStrAppend ::
   EmitExprFn ->

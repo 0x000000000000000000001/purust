@@ -294,6 +294,7 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                  cleanedReuse = reuseContext
                    { borrowedStrVars = if borrowStrEl then Set.insert elParam (Set.delete accParam reuseContext.borrowedStrVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedStrVars)
                    , borrowedAdtVars = if isJust borrowAdtTy then Set.insert elParam (Set.delete accParam reuseContext.borrowedAdtVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedAdtVars)
+                   , borrowedRefValVars = if borrowRecordEl then Set.insert elParam (Set.delete accParam reuseContext.borrowedRefValVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedRefValVars)
                    , unboxedTupleElemVars = case mbSrcWorklist of
                        Just (Tuple _ wl) | elParam /= "_" -> Map.insert elParam { fstVar: "__wl_el_0", fstKind: wl.fstKind, sndVar: "__wl_el_1", sndKind: wl.sndKind } reuseContext.unboxedTupleElemVars
                        _ -> Map.delete elParam reuseContext.unboxedTupleElemVars
@@ -613,6 +614,7 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                  strSliceBindEl = if elParam /= "_" then "            let mut " <> elParam <> ": &str = (__fl_el).unwrap_string_ref();\n" else ""
                  strOwnedBindEl = if elParam /= "_" then "            let __fl_s_owned = (__fl_el).into_string();\n            let mut " <> elParam <> ": &str = __fl_s_owned.as_str();\n" else ""
                  sliceBindEl = if elParam /= "_" then "            let " <> elParam <> " = __fl_el;\n" else ""
+                 refOwnedBindEl = if elParam /= "_" then "            let __fl_own = __fl_el;\n            let " <> elParam <> " = &__fl_own;\n" else ""
                  loopBodyCode =
                    if isJust mbSrcWorklist then
                      case mbSrcWorklist of
@@ -673,7 +675,7 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                        "            " <> updateCode <> "\n        }\n" <>
                        "    } else {\n" <>
                        "        for __fl_el in __fl_arr.array_iter() {\n" <>
-                       boxedBindEl <>
+                       refOwnedBindEl <>
                        "            " <> updateCode <> "\n        }\n    }\n"
                      else
                        "    for __fl_el in __fl_arr.array_iter() {\n" <>

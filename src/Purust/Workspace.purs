@@ -211,9 +211,6 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
         else []
   let runsAff = threaded && Map.member "Effect_Aff" allModules
   let usedValueEnums = valueEnumFieldsFromLayouts typedRecordLayouts
-  let releaseProfileExtra =
-        if Map.size allModules <= 512 then "lto = \"thin\"\n"
-        else "incremental = true\ncodegen-units = 64\nlto = \"off\"\n"
 
   let extraRootModKeys =
         (if Array.null specModules then [] else [ "Test_Spec_Discovery" ] <> map (\(Tuple _ key) -> key) specModules)
@@ -225,6 +222,9 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
           Set.toUnfoldable (Grouping.reachableModules (Array.cons mainModuleSanitized extraRootModKeys) allGroupNodes) :: Array String
         else
           Array.fromFoldable (Map.keys resolvedAll)
+      releaseProfileExtra =
+        if Array.length activeModKeys <= 1024 then "lto = \"thin\"\n"
+        else "incremental = true\ncodegen-units = 64\nlto = \"off\"\n"
       crateRefs = Array.mapMaybe (\k ->
         map (\r -> { modKey: k, ffiPath: Map.lookup k ffiPaths, crates: decodeCrateList r.cargo }) (Map.lookup k resolvedAll)
       ) activeModKeys

@@ -328,7 +328,7 @@ emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
               let ksCode = boxUnbox renames valueEnums globalClassFields currentMod String kTy kRaw
               in Just
                 { prep: "let __lm_k_" <> tag <> ": purust_core::PursString = " <> ksCode <> "; let __lm_v_" <> tag <> " = " <> vCode <> "; "
-                , apply: lm.varName <> ".insert_owned(__lm_k_" <> tag <> ", __lm_v_" <> tag <> "); "
+                , apply: lm.varName <> ".insert_str(__lm_k_" <> tag <> ".as_str(), __lm_v_" <> tag <> "); "
                 }
         LinearStringIntMap ->
           let vRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive false val
@@ -344,7 +344,7 @@ emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
               let ksCode = boxUnbox renames valueEnums globalClassFields currentMod String kTy kRaw
               in Just
                 { prep: "let __lm_k_" <> tag <> ": purust_core::PursString = " <> ksCode <> "; let __lm_v_" <> tag <> ": i64 = " <> vCode <> "; "
-                , apply: lm.varName <> ".insert_owned(__lm_k_" <> tag <> ", __lm_v_" <> tag <> "); "
+                , apply: lm.varName <> ".insert_str(__lm_k_" <> tag <> ".as_str(), __lm_v_" <> tag <> "); "
                 }
         LinearTupleIntStrMap -> Nothing
         LinearTupleIntStrMapFlat -> Nothing

@@ -19,7 +19,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), DataConstructor, DataDecl, Expr(..), ExprType(..), Guard(..), Ident(..), Import(..), Meta(..), Module(..), Prop(..), ProperName(..), Qualified(..), emptySpan)
 import PureScript.Backend.Optimizer.CoreFn.Usage (invalidateSourceUsageModule)
 import PureScript.Backend.Optimizer.FfiSupport (hashString)
-import Purust.Opt.AdtMonomorph.Collect (ExternalRefs, InstKey, MonoInfo, PolyAdtInfo, ScanState, adtKeyOf, binderNames, bindingDeclType, bindingHasNonGroundPolyAdt, emptyScan, finalReturnType, hasNonGroundPolyAdt, hasTypeVars, instKeyOf, isGroundType, isIntrinsicStdlibModule, peelTypeApps, showTypeKey, substituteTypeVars, typeModules)
+import Purust.Opt.AdtMonomorph.Collect (ExternalRefs, InstKey, MonoInfo, PolyAdtInfo, ScanState, adtKeyOf, binderNames, bindingDeclType, bindingHasNonGroundPolyAdt, emptyScan, finalReturnType, hasNonGroundPolyAdt, hasTypeVars, instKeyOf, isExcludedAdt, isGroundType, isIntrinsicStdlibModule, peelTypeApps, showTypeKey, substituteTypeVars, typeModules)
 
 monomorphizeModule
   :: Map String PolyAdtInfo
@@ -147,6 +147,14 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
           else st
         ) stExports m.dataDecls
 
+        binderAnnType :: Binder Ann -> Maybe ExprType
+        binderAnnType = case _ of
+          BinderNull (Ann a) -> a.type
+          BinderVar (Ann a) _ -> a.type
+          BinderNamed (Ann a) _ _ -> a.type
+          BinderLit (Ann a) _ -> a.type
+          BinderConstructor (Ann a) _ _ _ -> a.type
+
         -- 4. Scan all rewritable bindings for candidates and escaping calls/binders.
         scanBinder :: Binder Ann -> ScanState -> ScanState
         scanBinder b st = case b of
@@ -154,14 +162,28 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
           BinderVar _ _ -> st
           BinderNamed _ _ sub -> scanBinder sub st
           BinderLit _ lit -> foldl (flip scanBinder) st lit
-          BinderConstructor (Ann bAnn) (Qualified mbTyM (ProperName tyNm)) _ sub ->
+          BinderConstructor (Ann bAnn) (Qualified mbTyM (ProperName tyNm)) (Qualified mbCM (Ident cNm)) sub ->
             let
               tyMod = fromMaybe modName (map unwrap mbTyM)
               k = tyMod <> "." <> tyNm
+              cMod = fromMaybe modName (map unwrap mbCM)
+              cKey = cMod <> "." <> cNm
+              markSubTypes s =
+                let
+                  s0 = case Map.lookup cKey globalTypes of
+                    Just cTy -> markTypeEscaped cTy s
+                    Nothing -> s
+                in
+                  Array.foldl (\acc sb -> case binderAnnType sb of
+                    Just t -> markTypeEscaped t acc
+                    Nothing -> acc
+                  ) s0 sub
               st1 = if Map.member k polyDecls then
                 case bAnn.type of
                   Just (ADT _ _ args) -> recordCandidate k args st
                   _ -> st { escapedKeys = Set.insert k st.escapedKeys }
+                else if not (isExcludedAdt k) && (tyMod /= modName || Set.member tyNm externalMonoDecls) then
+                  markSubTypes st
                 else st
             in
               Array.foldl (flip scanBinder) st1 sub
@@ -341,10 +363,36 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
                 ) st binds
               in scanUntouchedExpr locals' body st1
 
-        stScanned = Array.foldl (\st (Binding _ (Ident nm) rhs) ->
+        stScanned0 = Array.foldl (\st (Binding _ (Ident nm) rhs) ->
           if Set.member nm untouchedBindings then scanUntouchedExpr Set.empty rhs st
           else scanExpr Set.empty rhs st
         ) stMonoDecls allBindings
+
+        -- Transitive closure of escaped polymorphic ADTs: if a poly ADT P is not
+        -- monomorphized (escaped at `args` or at all instantiations), every poly
+        -- ADT referenced in P's constructor fields is also exposed unmonomorphized.
+        closeEscapedPoly st =
+          let
+            st1 = foldl (\s k -> case Map.lookup k polyDecls of
+              Nothing -> s
+              Just info ->
+                Array.foldl (\s2 c -> Array.foldl (flip markTypeEscaped) s2 c.fields) s info.decl.constructors
+            ) st st.escapedKeys
+            st2 = foldl (\s (Tuple k args) -> case Map.lookup k polyDecls of
+              Nothing -> s
+              Just info ->
+                let varSubst = Map.fromFoldable (Array.zip info.decl.vars args)
+                in Array.foldl (\s2 c ->
+                  Array.foldl (\s3 fTy -> markTypeEscaped (substituteTypeVars varSubst fTy) s3) s2 c.fields
+                ) s info.decl.constructors
+            ) st1 st1.escapedInsts
+          in
+            if Set.size st2.escapedKeys == Set.size st.escapedKeys
+              && Set.size st2.escapedInsts == Set.size st.escapedInsts
+            then st2
+            else closeEscapedPoly st2
+
+        stScanned = closeEscapedPoly stScanned0
 
         -- Filter surviving candidates and propagate field-level escapes to a fixed point.
         initialKept = Array.filter (\(Tuple k args) ->

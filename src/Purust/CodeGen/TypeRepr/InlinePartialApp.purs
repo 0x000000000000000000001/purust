@@ -13,14 +13,14 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType, Ident(..), Literal(..), Prop(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendEffect(..), BackendOperator(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.TypeRepr.AlphaSubst (isTrivialPureArg)
 import Purust.CodeGen.TypeRepr.ExprUtils (directCallName, freeVariables, localVarName, stripCodegenWrappers)
 import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
-import Purust.CodeGen.TypeRepr.Render (extractAllArgTypes)
+import Purust.CodeGen.TypeRepr.Render (extractAllArgTypes, unwrapType)
 
 -- | Beta-reduce `let f = g a0 ... in ... (f b0 ...) ...` when `a0 ...` are
 -- | trivial pure expressions (literals/locals) and `f` is only used as the head
@@ -34,7 +34,10 @@ inlinePartialAppLet currentMod aritiesMap letName letVal cont = case stripCodege
     , Array.length (Array.nub paramNames) == Array.length paramNames
     , lamFvs <- Set.difference (freeVariables lamBody) (Set.fromFoldable paramNames)
     , not (Set.member letName lamFvs) ->
-        let Tuple targetName targetCont = case cont of
+        let paramTys = case letVal of
+              NeutralExpr (Typed t _) -> extractAllArgTypes t
+              _ -> []
+            Tuple targetName targetCont = case cont of
               NeutralExpr (Let mbA aLvl aVal aBody)
                 | localVarName aVal == Just letName
                 , aNm <- identNameOf mbA aLvl
@@ -42,7 +45,7 @@ inlinePartialAppLet currentMod aritiesMap letName letVal cont = case stripCodege
                 , not (Set.member letName (freeVariables aBody))
                 , not (Set.member aNm lamFvs) -> Tuple aNm aBody
               _ -> Tuple letName cont
-        in case rewriteSingleAbsCall targetName lamFvs paramsArr paramNames lamBody targetCont of
+        in case rewriteSingleAbsCall targetName lamFvs paramTys paramsArr paramNames lamBody targetCont of
           Just { count: 1, expr: rewritten } -> Just rewritten
           _ -> Nothing
   NeutralExpr (App fn partialArgs)
@@ -81,12 +84,13 @@ inlinePartialAppLet currentMod aritiesMap letName letVal cont = case stripCodege
 rewriteSingleAbsCall
   :: String
   -> Set.Set String
+  -> Array ExprType
   -> Array (Tuple (Maybe Ident) Syn.Level)
   -> Array String
   -> NeutralExpr
   -> NeutralExpr
   -> Maybe { count :: Int, expr :: NeutralExpr }
-rewriteSingleAbsCall targetName lamFvs paramsArr paramNames lamBody = go
+rewriteSingleAbsCall targetName lamFvs paramTys paramsArr paramNames lamBody = go
   where
   nParams = Array.length paramsArr
   identNameOf mbId lvl = case mbId of
@@ -107,6 +111,22 @@ rewriteSingleAbsCall targetName lamFvs paramsArr paramNames lamBody = go
         Just pNm -> Array.all (\j -> not (Set.member pNm (fromMaybe Set.empty (Array.index argFvs j)))) (Array.range (i + 1) (nParams - 1))
         Nothing -> false
     ) (Array.range 0 (nParams - 2))
+  needsHint a = case stripCodegenWrappers a of
+    NeutralExpr (Abs _ _) -> true
+    NeutralExpr (UncurriedAbs _ _) -> true
+    NeutralExpr (UncurriedEffectAbs _ _) -> true
+    NeutralExpr (Lit (LitRecord _)) -> true
+    NeutralExpr (Lit (LitArray _)) -> true
+    NeutralExpr (Accessor _ _) -> true
+    NeutralExpr (Local _ _) -> true
+    _ -> false
+  wrapTypedArg idx a = case Array.index paramTys idx of
+    Just expTy | needsHint a -> case unwrapType expTy of
+      Any -> a
+      TypeVar _ -> a
+      Record (Row _ (Just _)) -> a
+      _ -> NeutralExpr (Typed expTy a)
+    _ -> a
   go e@(NeutralExpr syntax) = case syntax of
     App head args
       | localVarName head == Just targetName
@@ -115,7 +135,7 @@ rewriteSingleAbsCall targetName lamFvs paramsArr paramNames lamBody = go
           ra <- combineList go argsArr
           guard (ra.count == 0)
           guard (nParams <= 1 || noParamCapture ra.expr)
-          let inlined = Array.foldr (\(Tuple (Tuple mbP pLvl) a) acc -> NeutralExpr (Let mbP pLvl a acc)) lamBody (Array.zip paramsArr ra.expr)
+          let inlined = Array.foldr (\(Tuple idx (Tuple (Tuple mbP pLvl) a)) acc -> NeutralExpr (Let mbP pLvl (wrapTypedArg idx a) acc)) lamBody (Array.mapWithIndex Tuple (Array.zip paramsArr ra.expr))
           pure { count: 1, expr: inlined }
     Local mbId lvl ->
       if identNameOf mbId lvl == targetName then Nothing else Just { count: 0, expr: e }

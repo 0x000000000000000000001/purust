@@ -1,12 +1,15 @@
 -- | Automatic zero-boilerplate PursString <-> std::string::String bridge for legacy `.rs` FFI files.
 module Purust.Ffi.LegacyString
   ( adaptLegacyStringFfi
+  , adaptIdiomaticFuncN
+  , rewriteIdiomaticPursFuncStrings
   ) where
 
 import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl)
+import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set (Set)
 import Data.Set as Set
@@ -15,7 +18,7 @@ import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import Purust.Ffi.Lexer (TokKind(..), Token, tokenize)
-import Purust.Ffi.Parser (RustTy(..), parseRustType)
+import Purust.Ffi.Parser (RustFn, RustTy(..), parseRustType)
 
 type LegacyParam =
   { ty :: RustTy
@@ -313,3 +316,169 @@ sliceToks :: String -> Array Token -> String
 sliceToks src ts = case Array.head ts, Array.last ts of
   Just a, Just b -> SCU.slice a.start b.end src
   _, _ -> ""
+
+-- | Adapt a raw `purust_core::FuncN<...>` parameter in idiomatic FFI when any
+-- | slot uses Rust `String` while the PureScript ABI slot uses `PursString`.
+adaptIdiomaticFuncN :: Int -> Array RustTy -> RustTy -> String -> String -> String
+adaptIdiomaticFuncN arity args ret abiTy varExpr
+  | not (String.contains (Pattern "PursString") abiTy) = varExpr
+  | not (Array.any isRString args || isRString ret) = varExpr
+  | otherwise =
+      let
+        innerParams = Array.mapWithIndex (\j aty ->
+          if isRString aty then "mut _lf" <> show j <> ": String"
+          else "_lf" <> show j
+        ) args
+        innerCallArgs = Array.mapWithIndex (\j aty ->
+          if isRString aty then "purust_core::PursString::from_std_string(_lf" <> show j <> ")"
+          else "_lf" <> show j
+        ) args
+        innerCall = "(" <> varExpr <> ").invoke(" <> String.joinWith ", " innerCallArgs <> ")"
+        innerBody = if isRString ret then "(" <> innerCall <> ").into_std_string()" else innerCall
+      in
+        "purust_core::Func" <> show arity <> "::Shared(std::rc::Rc::new(move |"
+          <> String.joinWith ", " innerParams <> "| { " <> innerBody <> " }))"
+
+-- | When an idiomatic `.rs` file takes a raw `FuncN<..., String, ...>` callback
+-- | and passes a PureScript-ABI `Purs_*` call result directly into it, keep that
+-- | callback slot typed as `purust_core::PursString` inside `mod __purust_ffi`.
+rewriteIdiomaticPursFuncStrings :: String -> Array RustFn -> { source :: String, fns :: Array RustFn }
+rewriteIdiomaticPursFuncStrings rustSource fns
+  | not (String.contains (Pattern "String") rustSource && String.contains (Pattern "Purs_") rustSource) =
+      { source: rustSource, fns }
+  | otherwise =
+      let
+        toks = tokenize rustSource
+        hasPursArg pName = goCall 0
+          where
+          n = Array.length toks
+          goCall i
+            | i + 2 >= n = false
+            | Just { kind: TokIdent _ n0 } <- Array.index toks i
+            , n0 == pName
+            , Just { kind: TokPunct "(" } <- Array.index toks (i + 1)
+            , Just { kind: TokIdent _ callee } <- Array.index toks (i + 2)
+            , String.indexOf (Pattern "Purs_") callee == Just 0 = true
+            | otherwise = goCall (i + 1)
+        fnMatches = Array.mapMaybe (\fn ->
+          if not fn.isPub then Nothing
+          else
+            let
+              matched = Array.mapMaybe (\p -> case p.ty of
+                RFuncN { args } | Array.any isRString args && hasPursArg p.name -> Just p.name
+                _ -> Nothing
+              ) fn.params
+            in if Array.null matched then Nothing else Just (Tuple fn.rustName (Set.fromFoldable matched))
+        ) fns
+      in if Array.null fnMatches then { source: rustSource, fns }
+         else
+           let
+             matchMap = Map.fromFoldable fnMatches
+             updatedFns = map (\fn -> case Map.lookup fn.rustName matchMap of
+               Nothing -> fn
+               Just pSet -> fn
+                 { params = map (\p ->
+                     if Set.member p.name pSet then case p.ty of
+                       RFuncN f -> p { ty = RFuncN (f { args = map (\a -> if isRString a then RNamed "PursString" [] else a) f.args }) }
+                       _ -> p
+                     else p
+                   ) fn.params
+                 }
+             ) fns
+             reps = collectParamStringReps rustSource toks matchMap
+             sortedReps = Array.sortBy (\a b -> compare a.start b.start) reps
+             step { pos, out } r =
+               if r.start < pos then { pos, out }
+               else { pos: r.end, out: out <> SCU.slice pos r.start rustSource <> r.rep }
+             rewritten = foldl step { pos: 0, out: "" } sortedReps
+             newSource = rewritten.out <> SCU.slice rewritten.pos (SCU.length rustSource) rustSource
+           in { source: newSource, fns: updatedFns }
+
+collectParamStringReps
+  :: String
+  -> Array Token
+  -> Map.Map String (Set String)
+  -> Array { start :: Int, end :: Int, rep :: String }
+collectParamStringReps rustSource toks matchMap = go 0 0 []
+  where
+  n = Array.length toks
+  tokAt k = Array.index toks k
+  isId s = case _ of
+    Just { kind: TokIdent _ c } -> c == s
+    _ -> false
+  isP s = case _ of
+    Just { kind: TokPunct p } -> p == s
+    _ -> false
+  skipBal open close k = goB (k + 1) 1
+    where
+    goB idx d
+      | idx >= n = idx
+      | isP open (tokAt idx) = goB (idx + 1) (d + 1)
+      | isP close (tokAt idx) = if d <= 1 then idx + 1 else goB (idx + 1) (d - 1)
+      | otherwise = goB (idx + 1) d
+  skipAng k = if isP "<" (tokAt k) then skipBal "<" ">" k else k
+  skipVis k = if isP "(" (tokAt k) then skipBal "(" ")" k else k
+  skipQual k
+    | isId "async" (tokAt k) || isId "unsafe" (tokAt k) || isId "const" (tokAt k) = skipQual (k + 1)
+    | otherwise = k
+  splitTop start end = goS start 0 [] []
+    where
+    goS k d cur acc
+      | k >= end = if Array.null cur then acc else Array.snoc acc cur
+      | otherwise = case tokAt k of
+          Nothing -> if Array.null cur then acc else Array.snoc acc cur
+          Just t -> case t.kind of
+            TokPunct "," | d == 0 -> goS (k + 1) 0 [] (if Array.null cur then acc else Array.snoc acc cur)
+            TokPunct p | p == "(" || p == "[" || p == "{" || p == "<" -> goS (k + 1) (d + 1) (Array.snoc cur t) acc
+            TokPunct p | p == ")" || p == "]" || p == "}" || p == ">" -> goS (k + 1) (max 0 (d - 1)) (Array.snoc cur t) acc
+            _ -> goS (k + 1) d (Array.snoc cur t) acc
+  findCol ts = goC 0 0
+    where
+    goC k d
+      | k >= Array.length ts = Nothing
+      | otherwise = case Array.index ts k of
+          Just { kind: TokPunct ":" } | d == 0 -> Just k
+          Just { kind: TokPunct p } | p == "(" || p == "[" || p == "{" || p == "<" -> goC (k + 1) (d + 1)
+          Just { kind: TokPunct p } | p == ")" || p == "]" || p == "}" || p == ">" -> goC (k + 1) (max 0 (d - 1))
+          _ -> goC (k + 1) d
+  paramNameOf group = case Array.head group of
+    Just { kind: TokIdent _ "mut" } -> case Array.index group 1 of
+      Just { kind: TokIdent _ nm } -> Just nm
+      _ -> Nothing
+    Just { kind: TokIdent _ nm } -> Just nm
+    _ -> Nothing
+  go i depth acc
+    | i >= n = acc
+    | depth > 0 = case tokAt i of
+        Just { kind: TokPunct "{" } -> go (i + 1) (depth + 1) acc
+        Just { kind: TokPunct "}" } -> go (i + 1) (depth - 1) acc
+        _ -> go (i + 1) depth acc
+    | isP "{" (tokAt i) = go (i + 1) (depth + 1) acc
+    | isId "pub" (tokAt i) =
+        let afterQ = skipQual (skipVis (i + 1))
+        in if isId "fn" (tokAt afterQ) then
+          case tokAt (afterQ + 1) of
+            Just { kind: TokIdent raw _ } -> case Map.lookup raw matchMap of
+              Just pSet ->
+                let
+                  openP = skipAng (afterQ + 2)
+                in if isP "(" (tokAt openP) then
+                  let
+                    closeP = skipBal "(" ")" openP
+                    groups = splitTop (openP + 1) (closeP - 1)
+                    groupReps = Array.mapMaybe (\g -> do
+                      nm <- paramNameOf g
+                      if not (Set.member nm pSet) then Nothing
+                      else do
+                        ci <- findCol g
+                        let tyToks = Array.drop (ci + 1) g
+                        firstT <- Array.head tyToks
+                        lastT <- Array.last tyToks
+                        Just { start: firstT.start, end: lastT.end, rep: replaceRawStringWithPurs rustSource tyToks }
+                    ) groups
+                  in go closeP 0 (acc <> groupReps)
+                else go (afterQ + 2) 0 acc
+              Nothing -> go (afterQ + 2) 0 acc
+            _ -> go (afterQ + 1) 0 acc
+        else go (i + 1) 0 acc
+    | otherwise = go (i + 1) 0 acc

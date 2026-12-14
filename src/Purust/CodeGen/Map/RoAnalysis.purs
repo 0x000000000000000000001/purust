@@ -29,7 +29,7 @@ analyzeRoDenseIntMaps
   :: ValueEnums
   -> String
   -> Map String KeyOrd
-  -> Map String { paramIdx :: Int }
+  -> Map String { paramIdx :: Int, arity :: Int }
   -> Map String ExprType
   -> String
   -> Array (Tuple String ExprType)
@@ -110,7 +110,8 @@ analyzeRoDenseIntMaps valueEnums currentMod localOrdKinds roStrMapFns aritiesMap
               Nothing -> Nothing
           _ -> case isStr, directCallName currentMod fn >>= \fNm -> Map.lookup fNm roStrMapFns of
             true, Just ro
-              | Just mapArg <- Array.index args ro.paramIdx
+              | Array.length args == ro.arity
+              , Just mapArg <- Array.index args ro.paramIdx
               , localVarName mapArg == Just cSan -> do
                   rs <- traverse (\(Tuple idx a) -> if idx == ro.paramIdx then Just true else checkRo isStr cSan a) (Array.mapWithIndex Tuple args)
                   pure (Array.any identity rs)
@@ -139,7 +140,7 @@ computeRoStrMapFns
   -> Map String KeyOrd
   -> Map String ExprType
   -> Array { recursive :: Boolean, bindings :: Array (Tuple Ident NeutralExpr) | r }
-  -> Map String { paramIdx :: Int }
+  -> Map String { paramIdx :: Int, arity :: Int }
 computeRoStrMapFns valueEnums modNameStr localOrdKinds aritiesMap groups =
   let
     hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap
@@ -249,7 +250,8 @@ computeRoStrMapFns valueEnums modNameStr localOrdKinds aritiesMap groups =
               Nothing -> Nothing
           _ -> case directCallName modNameStr fn >>= \fNm -> Map.lookup fNm knownRo of
             Just ro
-              | Just mapArg <- Array.index args ro.paramIdx
+              | Array.length args == ro.arity
+              , Just mapArg <- Array.index args ro.paramIdx
               , localVarName mapArg == Just pSan -> do
                   rs <- traverse (\(Tuple idx a) -> if idx == ro.paramIdx then Just true else checkRoStr knownRo pSan a) (Array.mapWithIndex Tuple args)
                   pure (Array.any identity rs)
@@ -275,7 +277,7 @@ computeRoStrMapFns valueEnums modNameStr localOrdKinds aritiesMap groups =
                  let pSan = sanitizeIdent pRaw
                      repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
                  in if pSan /= "_" && repr == mapRustRepr && checkRoStr knownRo pSan body == Just true
-                    then Just (Tuple identName { paramIdx: i })
+                    then Just (Tuple identName { paramIdx: i, arity: Array.length argTypes })
                     else Nothing
                ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
              Nothing -> Nothing

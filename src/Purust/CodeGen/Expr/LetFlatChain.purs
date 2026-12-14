@@ -198,7 +198,7 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
             , not (maybe false (\clb -> Set.member cName clb.boundedRoVars) reuseContext.countedLoopBounds)
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveAffineOffset currentMod clb chainValue)
             , not (isDeadPureNullary chainValue && not (Set.member cName (freeVariables chainBody)))
-            , not (maybe false (\v -> Set.member v reuseContext.borrowedStrVars || Set.member v reuseContext.borrowedAdtVars || Set.member v reuseContext.borrowedRefValVars || Map.member v reuseContext.intSTArrVars) (localVarName chainValue)) ->
+            , not (maybe false (\v -> Set.member v reuseContext.borrowedStrVars || Set.member v reuseContext.borrowedAdtVars || Set.member v reuseContext.borrowedRefValVars || Map.member v reuseContext.intSTArrVars || Map.member v reuseContext.linearLoopMaps) (localVarName chainValue)) ->
                 let entry = { ident: chainIdent, level: chainLevel, value: chainValue, body: chainBody }
                     acc' = Cons entry acc
                     nextBound = Map.insert cName (inferTypeExpr currentMod aritiesMap globalClassFields curBound chainValue) curBound

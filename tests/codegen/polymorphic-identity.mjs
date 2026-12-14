@@ -3,7 +3,7 @@ import test from 'node:test';
 import { empty } from '../../output/Data.Map/index.js';
 import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
-import { monoidBackendAnalysis } from '../../output/PureScript.Backend.Optimizer.Analysis/index.js';
+import { NonTrivial, monoidBackendAnalysis } from '../../output/PureScript.Backend.Optimizer.Analysis/index.js';
 import { ForAll, Func, Int, LitInt, Qualified, TypeVar } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import { Abs, App, EffectDefer, EffectPure, Lit, Local, Typed, TypeApp } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
 import {
@@ -17,15 +17,17 @@ const generic = new TypeVar('a');
 const param = level => new Tuple(new Just('value'), level);
 const local = (level = 7) => new Local(new Just('value'), level);
 const typed = (ty, body) => new Typed(ty, body);
+// Keep heuristic value-call inlining off so every assertion exercises the identity guard itself.
+const nonHeuristicAnalysis = { ...monoidBackendAnalysis.mempty, size: 64, complexity: NonTrivial.value };
 const implementation = (body = local(), params = [param(7)]) =>
-  new Tuple(monoidBackendAnalysis.mempty, new ExternExpr([], typed(
+  new Tuple(nonHeuristicAnalysis, new ExternExpr([], typed(
     new ForAll(['a'], new Func(params.map(() => generic), generic)),
     new Abs(params, body),
   )));
 
 function evaluate(arg, { impl = implementation(), directive, spine = [new ExternApp([arg])] } = {}) {
   const env = {
-    currentModule: 'Caller', locals: empty, localsSize: 0, lookupDirective,
+    currentModule: 'Caller', locals: empty, localsSize: 0, typeSubst: empty, lookupDirective,
     instantiateNeutral: () => { throw new Error('Identity unexpectedly instantiated callee types'); },
     evalExternRef: () => { throw new Error('Unexpected callee dereference'); },
     evalExternSpine: () => { throw new Error('Unexpected callee evaluation'); },

@@ -250,7 +250,7 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
       let boxPart kind fieldExpr = case kind of
             OrdInt -> "crate::mk_int(" <> fieldExpr <> ")"
             OrdNumber -> "purust_core::Value::Number(" <> fieldExpr <> ")"
-            OrdString -> "purust_core::Value::String(" <> fieldExpr <> ".clone())"
+            OrdString -> "purust_core::Value::SharedString(" <> fieldExpr <> ".clone())"
             _ -> fieldExpr <> ".clone()"
       in case extractTupleCtorArgs currentMod keyExpr of
         Just (Tuple e0 e1) ->

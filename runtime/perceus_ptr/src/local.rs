@@ -339,6 +339,12 @@ impl<T> PerceusPtr<T> {
         self.ptr.as_ptr() as *mut u8
     }
 
+    /// Return the allocation address as a stable pointer identity key.
+    #[inline(always)]
+    pub fn as_identity_ptr(&self) -> usize {
+        self.ptr.as_ptr() as usize
+    }
+
     /// Return whether this pointer is uniquely owned (enabling FBIP reuse).
     #[inline(always)]
     pub fn is_unique(&self) -> bool {

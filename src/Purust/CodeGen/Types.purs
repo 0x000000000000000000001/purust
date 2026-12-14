@@ -406,7 +406,7 @@ type ReuseContext =
   , knownRecordShapes :: Set String
   , typedRecordLayouts :: TypedRecordLayouts
   , strBorrowFns :: Map String (Set Int)
-  , roStrMapFns :: Map String { paramIdx :: Int }
+  , roStrMapFns :: Map String { paramIdx :: Int, arity :: Int }
   , roStrMapForeachStrFns :: Set String
   , constCharArrays :: Map String (Array Char)
   , snocVecParams :: Map String String

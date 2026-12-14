@@ -356,6 +356,7 @@ directSelfCallsOnly name arity = go
         Just inlined -> go inlined
         Nothing -> go value && (nm == name || go body)
     CtorSaturated _ _ _ _ fs -> Array.all (\(Tuple _ v) -> go v) fs
+    Accessor base _ -> go base
     PrimOp (Op1 _ a) -> go a
     PrimOp (Op2 OpArrayIndex _ _) -> not (Set.member name (freeVariables expr))
     PrimOp (Op2 _ a b) -> go a && go b

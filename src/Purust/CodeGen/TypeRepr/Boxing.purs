@@ -127,16 +127,26 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                  if idx >= expArity then Tuple currentTy accCode
                  else 
                    case unwrapType currentTy of
-                     Func actArgTys actRetTy ->
+                     Func actArgTys actRetTy | Array.length actArgTys > 0 ->
                        let stepArity = Array.length actArgTys
-                           -- consume 'stepArity' arguments from expArgs
-                           argsToPass = Array.slice idx (idx + stepArity) expArgs
-                           argsStrs = Array.mapWithIndex (\i paramTy -> 
+                           remaining = expArity - idx
+                           argsToPass = Array.slice idx (idx + min stepArity remaining) expArgs
+                           argsStrs = Array.mapWithIndex (\i paramTy ->
                                let actArgTy = fromMaybe Any (Array.index actArgTys i)
                                in boxUnboxPure renames valueEnums globalClassFields currentMod actArgTy paramTy ("_a" <> show (idx + i))
                              ) argsToPass
-                           nextCode = "(" <> accCode <> ").invoke(" <> String.joinWith ", " argsStrs <> ")"
-                       in buildCall (idx + stepArity) actRetTy nextCode
+                       in if remaining >= stepArity then
+                            let nextCode = "(" <> accCode <> ").invoke(" <> String.joinWith ", " argsStrs <> ")"
+                            in buildCall (idx + stepArity) actRetTy nextCode
+                          else
+                            let remArgTys = Array.drop remaining actArgTys
+                                remNeeded = Array.length remArgTys
+                                capDecls = Array.mapWithIndex (\i s -> "let __p_cap_" <> show i <> " = " <> s <> "; ") argsStrs
+                                remDecls = Array.mapWithIndex (\i ty -> "mut __p_rem_" <> show i <> ": " <> codegenExprTypeWithValueEnumsPure (Set.toMap valueEnums) currentMod false ty) remArgTys
+                                remRetStr = codegenExprTypeWithValueEnumsPure (Set.toMap valueEnums) currentMod true actRetTy
+                                invokeArgs = Array.mapWithIndex (\i _ -> "__p_cap_" <> show i <> ".clone()") argsStrs <> Array.mapWithIndex (\i _ -> "__p_rem_" <> show i) remArgTys
+                                partialCode = "{ let __p_fn = (" <> accCode <> "); " <> String.joinWith "" capDecls <> "purust_core::Func" <> show remNeeded <> "::Shared(std::rc::Rc::new(move |" <> String.joinWith ", " remDecls <> "| -> " <> remRetStr <> " { (__p_fn).invoke(" <> String.joinWith ", " invokeArgs <> ") })) }"
+                            in Tuple (Func remArgTys actRetTy) partialCode
                      _ -> 
                        -- currentTy is Any (Value), so it must be unwrapped
                        let paramTy = fromMaybe Any (Array.index expArgs idx)

@@ -11,6 +11,7 @@ module Purust.CodeGen.Loop.Ownership
   , canScalarizeLocalValRef
   , canDirectSlotMutate
   , onlyBorrowedRefPropUses
+  , onlyBorrowedRefPropUsesInEff
   , FusedRegexMatchMode(..)
   , extractFusedRegexMatchFirstBranch
   , extractFusedRegexMatchFirstLenBranch
@@ -136,7 +137,7 @@ computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields blo
       Array.mapMaybe (\(Tuple (Ident rawNm) expr) ->
         let rawIdent = sanitizeIdent rawNm
             identName = modNameStr <> "_" <> rawIdent
-            inferredTy = inferTypeExpr modNameStr globalAritiesMap globalClassFields Map.empty expr
+            inferredTy = fromMaybe (inferTypeExpr modNameStr globalAritiesMap globalClassFields Map.empty expr) (Map.lookup identName globalAritiesMap)
             argTypes = extractAllArgTypes inferredTy
             retType = extractFinalRetType inferredTy
             arity = Array.length argTypes
@@ -485,19 +486,30 @@ canDirectSlotMutate currentMod mbLoop arrNm idxExpr targetVar allowedFields = wa
     _ -> false
 
 onlyBorrowedRefPropUses :: String -> NeutralExpr -> Boolean
-onlyBorrowedRefPropUses targetVar = go
+onlyBorrowedRefPropUses = onlyBorrowedRefPropUsesInEff false
+
+onlyBorrowedRefPropUsesInEff :: Boolean -> String -> NeutralExpr -> Boolean
+onlyBorrowedRefPropUsesInEff initEff targetVar = go initEff
   where
   identOf mbId lvl = case mbId of
     Just (Ident n) -> sanitizeIdent n
     Nothing -> "lvl_" <> show (unwrap lvl)
-  go e@(NeutralExpr syn) = case syn of
-    Typed _ inner -> go inner
-    Syn.TypeApp inner _ -> go inner
+  go inEff e@(NeutralExpr syn) = case syn of
+    Typed _ inner -> go inEff inner
+    Syn.TypeApp inner _ -> go inEff inner
     Accessor base (GetProp _) | localVarName base == Just targetVar -> true
     Local mbId lvl -> identOf mbId lvl /= targetVar
     EffectDefer _ -> not (exprMentionsVar targetVar e)
-    Let mbId lvl v b -> go v && (identOf mbId lvl == targetVar || go b)
-    EffectBind mbId lvl v b -> go v && (identOf mbId lvl == targetVar || go b)
+    Branch alts def ->
+      Array.all (\(Pair c a) -> go false c && go inEff a) (NonEmptyArray.toArray alts) && go inEff def
+    Let mbId lvl v b -> go false v && (identOf mbId lvl == targetVar || go inEff b)
+    EffectBind mbId lvl v b ->
+      if inEff then go true v && (identOf mbId lvl == targetVar || go true b)
+      else not (exprMentionsVar targetVar e)
+    EffectPure v ->
+      if inEff then go false v else not (exprMentionsVar targetVar e)
+    PrimEffect _ ->
+      if inEff then Array.all (go false) (exprChildren e) else not (exprMentionsVar targetVar e)
     Abs ps _ ->
       if Array.any (\(Tuple m l) -> identOf m l == targetVar) (NonEmptyArray.toArray ps) then true
       else not (exprMentionsVar targetVar e)
@@ -508,7 +520,7 @@ onlyBorrowedRefPropUses targetVar = go
       if Array.any (\(Tuple m l) -> identOf m l == targetVar) ps then true
       else not (exprMentionsVar targetVar e)
     LetRec _ _ _ -> not (exprMentionsVar targetVar e)
-    _ -> Array.all go (exprChildren e)
+    _ -> Array.all (go false) (exprChildren e)
 
 data FusedRegexMatchMode
   = FusedRegexMatchLen

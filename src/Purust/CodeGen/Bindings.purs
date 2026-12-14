@@ -312,8 +312,9 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
               callArgs = case asciiIdxs of
                 [ _ ] -> map sanitizeIdent deduped
                 _ -> map sanitizeIdent deduped <> map (\i -> "__purust_ascii_" <> show i) asciiIdxs
-              e0 = if cs.strSlot == 0 then "__cw_0.into_owned()" else "__cw_0"
-              e1 = if cs.strSlot == 1 then "__cw_1.into_owned()" else "__cw_1"
+              cowToPurs v = "match " <> v <> " { std::borrow::Cow::Borrowed(__s) => purust_core::PursString::from_str_slice(__s), std::borrow::Cow::Owned(__s) => purust_core::PursString::from_std_string(__s) }"
+              e0 = if cs.strSlot == 0 then cowToPurs "__cw_0" else "__cw_0"
+              e1 = if cs.strSlot == 1 then cowToPurs "__cw_1" else "__cw_1"
               wrapBody = "    let (__cw_0, __cw_1) = " <> identName <> "__unboxed_cow" <> cowTurbofish <> "(" <> String.joinWith ", " callArgs <> ");\n    (" <> e0 <> ", " <> e1 <> ")"
           in Tuple cowFn (Tuple wrapBody true)
         _, _, _ ->

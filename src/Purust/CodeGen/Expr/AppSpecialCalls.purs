@@ -104,17 +104,11 @@ tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, tar
                     Just av | isConstAsciiExpr av ->
                       fullName <> calleeSuffix <> "::<" <> av <> ">(" <> String.joinWith ", " callArgs <> ")"
                     Just av ->
-                      let argDecls = Array.mapWithIndex (\i cArg ->
-                            "let __purust_cg_a_" <> show i <> (if i == i0 then ": &str" else "") <> " = " <> cArg <> "; "
-                          ) callArgs
-                          aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) callArgs)
-                      in "{ let __purust_cg_asc: bool = " <> av <> "; " <> String.joinWith "" argDecls <> "if __purust_cg_asc { " <> fullName <> calleeSuffix <> "::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> calleeSuffix <> "::<false>(" <> aList <> ")) } }"
+                      let aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) callArgs)
+                      in "(match (" <> av <> ", " <> String.joinWith ", " callArgs <> ",) { (__purust_cg_asc, " <> aList <> ",) => if __purust_cg_asc { " <> fullName <> calleeSuffix <> "::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> calleeSuffix <> "::<false>(" <> aList <> ")) } })"
                     Nothing ->
-                      let argDecls = Array.mapWithIndex (\i cArg ->
-                            "let __purust_cg_a_" <> show i <> (if i == i0 then ": &str" else "") <> " = " <> cArg <> "; "
-                          ) callArgs
-                          aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) callArgs)
-                      in "{ " <> String.joinWith "" argDecls <> "if __purust_cg_a_" <> show i0 <> ".is_ascii() { " <> fullName <> calleeSuffix <> "::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> calleeSuffix <> "::<false>(" <> aList <> ")) } }"
+                      let aList = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__purust_cg_a_" <> show i) callArgs)
+                      in "(match (" <> String.joinWith ", " callArgs <> ",) { (" <> aList <> ",) => if str::is_ascii(__purust_cg_a_" <> show i0 <> ") { " <> fullName <> calleeSuffix <> "::<true>(" <> aList <> ") } else { purust_core::cold_call(|| " <> fullName <> calleeSuffix <> "::<false>(" <> aList <> ")) } })"
                 Just aIdxs | not (Array.null aIdxs) ->
                   let prepared = Array.mapWithIndex (\i cArg ->
                         if Array.elem i aIdxs then

@@ -27,7 +27,7 @@ import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), ExprCtx, ST
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, hasTailSelfCall, inferTypeExpr, isClassDictType, isPureClosedExpr, matchBalancedSlabCall, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, directNowEffectCall, evalEffectCode, extractTailRecCallback, ownedFieldsPattern, tailRecEffectCall)
-import Purust.CodeGen.Ir.Simplify (alphaRenameLocal, expandLocalFnCaptures, inlineEffectLoopCall, inlineRefModifyCall, rewriteLazyDictApp, rewriteLazyForceApp)
+import Purust.CodeGen.Ir.Simplify (betaReduceApp, expandLocalFnCaptures, inlineEffectLoopCall, inlineRefModifyCall, rewriteLazyDictApp, rewriteLazyForceApp)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
 import Purust.CodeGen.Loop.Analysis (ownedFieldSources, rewriteOwnedFields, tailRecPureCall, convertUnboxedRet)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
@@ -689,87 +689,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                       Just uk -> unboxRet renames valueEnums globalClassFields currentMod uk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed uk) appTy code)
                       Nothing -> code
                     Nothing ->
-                      let
-                        canBeta = case stripCodegenWrappers fn of
-                          NeutralExpr (Let _ _ _ _) -> true
-                          NeutralExpr (Abs _ _) -> true
-                          _ -> false
-                        betaReduced = if not canBeta then Nothing else
-                          let
-                            argsFree = Array.foldl (\s a -> Set.union s (freeVariables a)) Set.empty argsArr
-                            isBlockedName nm =
-                              nm /= "_"
-                                && (Set.member nm argsFree
-                                  || Set.member nm reuseContext.borrowedStrVars
-                                  || Set.member nm reuseContext.borrowedAdtVars
-                                  || Set.member nm reuseContext.borrowedRcAdtVars
-                                  || Map.member nm reuseContext.intSTArrVars
-                                  || Map.member nm reuseContext.intRefVars
-                                  || Map.member nm reuseContext.valRefVars
-                                  || case mbLoop of
-                                       Just l -> nm == l.name || Array.elem nm l.params
-                                       Nothing -> false)
-                            freshBetaName baseNm usedSet =
-                              let go k =
-                                    let cand = "__purust_b" <> show k <> "_" <> baseNm
-                                    in if isBlockedName cand || Set.member cand usedSet then go (k + 1) else cand
-                              in go 0
-                            peelBeta curBound curFn = case stripCodegenWrappers curFn of
-                              NeutralExpr (Let mbId lvl val inner) ->
-                                let lName = case mbId of
-                                      Just (Ident n) -> sanitizeIdent n
-                                      Nothing -> "lvl_" <> show (unwrap lvl)
-                                    vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-                                in if not (isBlockedName lName) then
-                                     map (\r -> NeutralExpr (Let mbId lvl val r)) (peelBeta (Map.insert lName vTy curBound) inner)
-                                   else
-                                     let used = Set.union (Map.keys curBound) (freeVariables inner)
-                                         fNm = freshBetaName lName used
-                                     in do
-                                          inner' <- alphaRenameLocal mbId lvl fNm inner
-                                          r <- peelBeta (Map.insert fNm vTy curBound) inner'
-                                          pure (NeutralExpr (Let (Just (Ident fNm)) lvl val r))
-                              NeutralExpr (Abs params body) ->
-                                let paramArr = NonEmptyArray.toArray params
-                                    pLen = Array.length paramArr
-                                    paramNames = map (\(Tuple mbId lvl) -> case mbId of
-                                      Just (Ident n) -> sanitizeIdent n
-                                      Nothing -> "lvl_" <> show (unwrap lvl)) paramArr
-                                    nonWild = Array.filter (_ /= "_") paramNames
-                                    okParams = pLen > 0
-                                      && Array.length argsArr >= pLen
-                                      && Array.length (Array.nub nonWild) == Array.length nonWild
-                                in if not okParams then Nothing
-                                   else do
-                                     ren <- Array.foldl (\mbAcc (Tuple (Tuple mbId lvl) pNm) -> do
-                                       acc <- mbAcc
-                                       if not (isBlockedName pNm) then
-                                         pure (acc { params = Array.snoc acc.params (Tuple mbId lvl) })
-                                       else do
-                                         let fNm = freshBetaName pNm acc.used
-                                         b' <- alphaRenameLocal mbId lvl fNm acc.body
-                                         pure { params: Array.snoc acc.params (Tuple (Just (Ident fNm)) lvl), body: b', used: Set.insert fNm acc.used }
-                                     ) (Just { params: [], body, used: Set.union (Map.keys curBound) (freeVariables body) }) (Array.zip paramArr paramNames)
-                                     let fnTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound curFn
-                                         paramTys = extractAllArgTypes fnTy
-                                         usedArgs = Array.take pLen argsArr
-                                         restArgs = Array.drop pLen argsArr
-                                         applied = case NonEmptyArray.fromArray restArgs of
-                                           Just nea -> NeutralExpr (App ren.body nea)
-                                           Nothing -> ren.body
-                                         boundBody = Array.foldr (\(Tuple idx (Tuple (Tuple mbId lvl) arg)) acc ->
-                                           let expTy = fromMaybe Any (Array.index paramTys idx)
-                                               typedArg = case expTy of
-                                                 Any -> arg
-                                                 _ -> NeutralExpr (Typed expTy arg)
-                                           in case mbId of
-                                                Just (Ident "_") -> NeutralExpr (Let (Just (Ident "__purust_beta_discard")) (Level (-1)) typedArg acc)
-                                                _ -> NeutralExpr (Let mbId lvl typedArg acc)
-                                         ) applied (Array.mapWithIndex Tuple (Array.zip ren.params usedArgs))
-                                     pure boundBody
-                              _ -> Nothing
-                          in peelBeta bound fn
-                      in case betaReduced of
+                      case betaReduceApp currentMod reuseContext mbLoop aritiesMap globalClassFields bound fn argsArr of
                         Just reduced ->
                           if inEffectBlock then
                             if executesInEffectBlockWith reuseContext currentMod reduced then

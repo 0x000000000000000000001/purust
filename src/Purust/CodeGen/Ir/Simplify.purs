@@ -6,6 +6,7 @@ module Purust.CodeGen.Ir.Simplify
   , expandLocalFnCaptures
   , bodyMayThrowWith
   , alphaRenameLocal
+  , betaReduceApp
   , module SimplifyBranchesReExport
   , module SimplifyWorkersReExport
   , module SimplifyRecordsReExport
@@ -17,14 +18,15 @@ import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
 import Data.String.CodeUnits as SCU
+import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..), fst, snd)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level(..), Pair(..))
 import Purust.CodeGen.Ir.Analysis (matchFusedOptCall, stripEffectWrappers, tailRecEffectCall)
@@ -32,8 +34,9 @@ import Purust.CodeGen.Ir.SimplifyBranches (detectBoxedAdtSwitch, hoistBranchCtor
 import Purust.CodeGen.Ir.SimplifyLazy (extractInlineLazyDeferBody, inlineLocalCtorHelperLet, inlineSingleUseLazyLet, rewriteLazyDictApp, rewriteLazyForceApp, simplifyEffectBindCtorProj) as SimplifyLazyReExport
 import Purust.CodeGen.Ir.SimplifyRecords (inlineSingleStateTraverseLet, inlineVirtualRecordLet, simplifyCtorLets, simplifySingleTagSelfLet) as SimplifyRecordsReExport
 import Purust.CodeGen.Ir.SimplifyWorkers (tryBranchEtaLift, tryCurriedEffectWorker) as SimplifyWorkersReExport
-import Purust.CodeGen.TypeRepr (directCallName, exprChildren, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (FusedOptCall(..), InlineEffectLoop(..), ReuseContext)
+import Purust.CodeGen.Ir.TypeInfer (inferTypeExpr)
+import Purust.CodeGen.TypeRepr (directCallName, exprChildren, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Types (FusedOptCall(..), InlineEffectLoop(..), LoopContext, ReuseContext)
 
 inlineEffectLoopCall :: String -> NeutralExpr -> Array NeutralExpr -> Maybe InlineEffectLoop
 inlineEffectLoopCall currentMod fn args = do
@@ -247,6 +250,154 @@ alphaRenameLocal mbId lvl newName body =
   in
     if (isSynth && mbId == Nothing) || hasNameClash body then Nothing
     else Just (go body)
+
+-- | Capture-avoiding beta reduction for `App fn args` where `fn` is a `Let`,
+-- | `Abs`, or `Branch` returning `Abs` (such as CPS-inlined `Either.bind` or
+-- | `Maybe.bind` when PBO skips `DistApp` on non-trivial continuation lambdas).
+-- | Pushing into `Branch` is allowed only when at most one arm consumes `args`
+-- | (zero code duplication), or at most two arms consume trivial variable/scalar
+-- | args. Pure unused args (such as discarded continuations in `Left e -> \_ -> Left e`)
+-- | are dropped directly without allocating throwaway closures.
+betaReduceApp
+  :: String
+  -> ReuseContext
+  -> Maybe LoopContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> NeutralExpr
+  -> Array NeutralExpr
+  -> Maybe NeutralExpr
+betaReduceApp currentMod reuseContext mbLoop aritiesMap globalClassFields initBound fn argsArr =
+  let
+    canBeta = case stripCodegenWrappers fn of
+      NeutralExpr (Let _ _ _ _) -> true
+      NeutralExpr (Abs _ _) -> true
+      NeutralExpr (Branch _ _) -> true
+      _ -> false
+    argsFree = Array.foldl (\s a -> Set.union s (freeVariables a)) Set.empty argsArr
+    isBlockedName nm =
+      nm /= "_"
+        && (Set.member nm argsFree
+          || Set.member nm reuseContext.borrowedStrVars
+          || Set.member nm reuseContext.borrowedAdtVars
+          || Set.member nm reuseContext.borrowedRcAdtVars
+          || Map.member nm reuseContext.intSTArrVars
+          || Map.member nm reuseContext.intRefVars
+          || Map.member nm reuseContext.valRefVars
+          || case mbLoop of
+               Just l -> nm == l.name || Array.elem nm l.params
+               Nothing -> false)
+    freshBetaName baseNm usedSet =
+      let go k =
+            let cand = "__purust_b" <> show k <> "_" <> baseNm
+            in if isBlockedName cand || Set.member cand usedSet then go (k + 1) else cand
+      in go 0
+    isTrivialBetaArg e = case stripCodegenWrappers e of
+      NeutralExpr (Local _ _) -> true
+      NeutralExpr (Var _) -> true
+      NeutralExpr (Lit (LitInt _)) -> true
+      NeutralExpr (Lit (LitNumber _)) -> true
+      NeutralExpr (Lit (LitString _)) -> true
+      NeutralExpr (Lit (LitChar _)) -> true
+      NeutralExpr (Lit (LitBoolean _)) -> true
+      NeutralExpr PrimUndefined -> true
+      _ -> false
+    isPureDiscardable e = isTrivialBetaArg e || case stripCodegenWrappers e of
+      NeutralExpr (Abs _ _) -> true
+      NeutralExpr (UncurriedAbs _ _) -> true
+      NeutralExpr (UncurriedEffectAbs _ _) -> true
+      NeutralExpr (CtorDef _ _ _ _) -> true
+      _ -> false
+    identOf mbId lvl = case mbId of
+      Just (Ident n) -> sanitizeIdent n
+      Nothing -> "lvl_" <> show (unwrap lvl)
+    peelBeta curBound outerFnTy curFn =
+      let nextOuterTy = case curFn of
+            NeutralExpr (Typed t _) | unwrapType t /= Any -> t
+            _ -> outerFnTy
+      in case stripCodegenWrappers curFn of
+        NeutralExpr (Let mbId lvl val inner) ->
+          let lName = identOf mbId lvl
+              vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
+          in if not (isBlockedName lName) then
+               map (\r -> r { expr = NeutralExpr (Let mbId lvl val r.expr) }) (peelBeta (Map.insert lName vTy curBound) nextOuterTy inner)
+             else
+               let used = Set.union (Map.keys curBound) (freeVariables inner)
+                   fNm = freshBetaName lName used
+               in do
+                    inner' <- alphaRenameLocal mbId lvl fNm inner
+                    r <- peelBeta (Map.insert fNm vTy curBound) nextOuterTy inner'
+                    pure (r { expr = NeutralExpr (Let (Just (Ident fNm)) lvl val r.expr) })
+        NeutralExpr (Abs params body) ->
+          let paramArr = NonEmptyArray.toArray params
+              pLen = Array.length paramArr
+              paramNames = map (\(Tuple mbId lvl) -> identOf mbId lvl) paramArr
+              nonWild = Array.filter (_ /= "_") paramNames
+              okParams = pLen > 0
+                && Array.length argsArr >= pLen
+                && Array.length (Array.nub nonWild) == Array.length nonWild
+          in if not okParams then Nothing
+             else do
+               ren <- Array.foldl (\mbAcc (Tuple (Tuple mbId lvl) pNm) -> do
+                 acc <- mbAcc
+                 if not (isBlockedName pNm) then
+                   pure (acc { params = Array.snoc acc.params (Tuple mbId lvl) })
+                 else do
+                   let fNm = freshBetaName pNm acc.used
+                   b' <- alphaRenameLocal mbId lvl fNm acc.body
+                   pure { params: Array.snoc acc.params (Tuple (Just (Ident fNm)) lvl), body: b', used: Set.insert fNm acc.used }
+               ) (Just { params: [], body, used: Set.union (Map.keys curBound) (freeVariables body) }) (Array.zip paramArr paramNames)
+               let fnTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound curFn
+                   rawParamTys = extractAllArgTypes fnTy
+                   paramTys = if Array.null rawParamTys then extractAllArgTypes nextOuterTy else rawParamTys
+                   usedArgs = Array.take pLen argsArr
+                   restArgs = Array.drop pLen argsArr
+                   Tuple applied initKept = case NonEmptyArray.fromArray restArgs of
+                     Just nea -> Tuple (NeutralExpr (App ren.body nea)) true
+                     Nothing -> Tuple ren.body false
+                   folded = Array.foldr (\(Tuple idx (Tuple (Tuple mbId lvl) arg)) acc ->
+                     let pNm = identOf mbId lvl
+                         isUnused = mbId == Just (Ident "_") || not (Set.member pNm (freeVariables acc.expr))
+                     in if isUnused && isPureDiscardable arg then acc
+                        else
+                          let expTy = fromMaybe Any (Array.index paramTys idx)
+                              argTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound arg
+                              needsHint = case stripCodegenWrappers arg of
+                                NeutralExpr (Abs _ _) -> true
+                                NeutralExpr (UncurriedAbs _ _) -> true
+                                NeutralExpr (UncurriedEffectAbs _ _) -> true
+                                NeutralExpr (Lit (LitRecord _)) -> true
+                                _ -> case unwrapType argTy of
+                                  Any -> true
+                                  TypeVar _ -> true
+                                  Record (Row _ (Just _)) -> true
+                                  _ -> false
+                              typedArg = case unwrapType expTy of
+                                Any -> arg
+                                TypeVar _ -> arg
+                                _ | needsHint -> NeutralExpr (Typed expTy arg)
+                                _ -> arg
+                              boundExpr = case mbId of
+                                Just (Ident "_") -> NeutralExpr (Let (Just (Ident "__purust_beta_discard")) (Level (-1)) typedArg acc.expr)
+                                _ -> NeutralExpr (Let mbId lvl typedArg acc.expr)
+                          in { expr: boundExpr, kept: true }
+                   ) { expr: applied, kept: initKept } (Array.mapWithIndex Tuple (Array.zip ren.params usedArgs))
+               pure { expr: folded.expr, usedArgs: if folded.kept then 1 else 0 }
+        NeutralExpr (Branch branches def) ->
+          let peelArm arm = case stripCodegenWrappers arm of
+                NeutralExpr (Fail _) -> Just { expr: arm, usedArgs: 0 }
+                _ -> peelBeta curBound nextOuterTy arm
+          in do
+            rBranches <- traverse (\(Pair c b) -> map (\rb -> { pair: Pair c rb.expr, usedArgs: rb.usedArgs }) (peelArm b)) branches
+            rDef <- peelArm def
+            let totalUses = Array.foldl (\acc r -> acc + r.usedArgs) rDef.usedArgs (NonEmptyArray.toArray rBranches)
+                allowed = totalUses <= 1 || (totalUses <= 2 && Array.all isTrivialBetaArg argsArr)
+            if allowed then
+              Just { expr: NeutralExpr (Branch (map _.pair rBranches) rDef.expr), usedArgs: totalUses }
+            else Nothing
+        _ -> Nothing
+  in if not canBeta then Nothing else map _.expr (peelBeta initBound Any fn)
 
 -- Beta-apply top-level synthetic eta arguments directly into a singleton
 -- `LetRec` helper (e.g. `let go = ... in go`, `let go = ... in go Nil`, or

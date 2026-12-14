@@ -99,6 +99,7 @@ type ParsedRustFile =
   , consumedTypes :: Set String
   , typeAliases :: Map String RustTy
   , stripSpans :: Array { start :: Int, end :: Int }
+  , normalizeValueStrings :: Boolean
   }
 
 type PendingItem =
@@ -161,10 +162,13 @@ skipVis idx toks
 
 parseRustFile :: String -> ParsedRustFile
 parseRustFile src =
-  let toks = tokenize src
+  let
+    toks = tokenize src
+    normalizeValueStrings = String.contains (Pattern "::String(") src && not (String.contains (Pattern "::SharedString(") src)
   in go 0 emptyPending
        { fns: [], consts: [], structs: Map.empty, pubTypes: Set.empty
        , clonedTypes: Set.empty, consumedTypes: Set.empty, typeAliases: Map.empty, stripSpans: []
+       , normalizeValueStrings
        }
        toks
   where

@@ -14,8 +14,8 @@ import { ordString } from '../../output/Data.Ord/index.js';
 import { Just, Nothing } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
 import {
-  Any, Boolean as BoolTy, Func, Int, LitBoolean, LitInt, LitString,
-  Qualified, String as StrTy, Unit,
+  ADT, Any, Boolean as BoolTy, Func, Int, LitBoolean, LitInt, LitRecord, LitString,
+  Prop, Qualified, String as StrTy, Unit,
 } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import {
   Abs, App, Branch, EffectBind, EffectDefer, EffectPure, EffectRefNew,
@@ -75,9 +75,33 @@ const stWhile = typed(stWhileTy, new Abs([p('initS', 0), p('n', 1)],
               new PrimEffect(new EffectRefRead(loc('sRef', 2)))))))),
   ])));
 
+// 3. Single-use Branch-App beta reduction:
+//    (if flag then (\x -> x + 1) else (\x -> x + 10)) n
+const branchAppTy = new Func([BoolTy.value, Int.value], Int.value);
+const branchApp = typed(branchAppTy, new Abs([p('flag', 0), p('n', 1)],
+  app(
+    new Branch([
+      new Pair(loc('flag', 0), new Abs([p('x', 2)], new PrimOp(new Op2(new OpIntNum(OpAdd.value), loc('x', 2), litI(1))))),
+    ],
+    new Abs([p('y', 3)], new PrimOp(new Op2(new OpIntNum(OpAdd.value), loc('y', 3), litI(10))))),
+    [loc('n', 1)])));
+
+// 4. Class dictionary LitRecord inside a Let must NOT be misclassified as UnboxedRecord:
+const dictAdtTy = new ADT(`${M}.MiniEq`, [M, 'MiniEq'], []);
+const dictLetTy = new Func([Int.value], Int.value);
+const dictLet = typed(dictLetTy, new Abs([p('n', 0)],
+  new Let(new Just('d'), 1,
+    typed(dictAdtTy, new Lit(new LitRecord([
+      new Prop('tag', typed(new Func([Int.value], Int.value), new Abs([p('x', 2)], new PrimOp(new Op2(new OpIntNum(OpAdd.value), loc('x', 2), litI(5)))))),
+    ]))),
+    app(v(M, 'useDict'), [loc('d', 1), loc('n', 0)]))));
+
 const arities = mapFromFoldable(ordString)(foldableArray)([
   new Tuple(`${M}_singleUseAbs`, singleUseAbsTy),
   new Tuple(`${M}_stWhile`, stWhileTy),
+  new Tuple(`${M}_branchApp`, branchAppTy),
+  new Tuple(`${M}_dictLet`, dictLetTy),
+  new Tuple(`${M}_useDict`, new Func([dictAdtTy, Int.value], Int.value)),
   new Tuple('Control_Monad_ST_Internal_run', new Func([Any.value], Any.value)),
   new Tuple('Control_Monad_ST_Internal_while', new Func([Any.value, Any.value], Unit.value)),
   new Tuple('Data_Semigroup_concatString', new Func([StrTy.value, StrTy.value], StrTy.value)),
@@ -95,7 +119,16 @@ const modCode = codegenModuleWithLayouts(emptyMap)({
   jsonArrays: false,
   uncurriedFns: emptySet,
   externalStrBorrowFns: emptyMap,
-})(emptyMap)(arities)(emptyMap)({ name: M, dataDecls: [], classDecls: [] })({
+})(emptyMap)(arities)(emptyMap)({
+  name: M,
+  dataDecls: [],
+  classDecls: [{
+    name: 'MiniEq',
+    vars: [],
+    methods: [new Tuple('tag', new Func([Int.value], Int.value))],
+    superclasses: [],
+  }],
+})({
   name: M,
   foreign: emptySet,
   bindings: [{
@@ -103,19 +136,28 @@ const modCode = codegenModuleWithLayouts(emptyMap)({
     bindings: [
       new Tuple('singleUseAbs', singleUseAbs),
       new Tuple('stWhile', stWhile),
+      new Tuple('branchApp', branchApp),
+      new Tuple('dictLet', dictLet),
     ],
   }],
 });
 
-test('structural codegen assertions for single-use Abs beta-reduction and general local STRef scalarization', () => {
+test('structural codegen assertions for single-use Abs/Branch beta-reduction, class dict LitRecord, and local STRef scalarization', () => {
   const absFn = modCode.slice(modCode.indexOf(`pub fn ${M}_singleUseAbs`), modCode.indexOf(`pub fn ${M}_stWhile`));
   assert.doesNotMatch(absFn, /Func1::Shared/, 'single-use local Abs + alias must beta-reduce without allocating an Rc closure');
 
-  const stFn = modCode.slice(modCode.indexOf(`pub fn ${M}_stWhile`));
+  const stFn = modCode.slice(modCode.indexOf(`pub fn ${M}_stWhile`), modCode.indexOf(`pub fn ${M}_branchApp`));
   assert.doesNotMatch(stFn, /Control_Monad_ST_Internal_new_now/, 'non-escaping local STRef String/Boolean/Int in while loop must scalarize to stack locals');
   assert.match(stFn, /let mut __purust_lref_purs_local_2: crate::UnknownType/, 'STRef String must scalarize to stack UnknownType local');
   assert.match(stFn, /let mut __purust_lref_purs_local_3: crate::UnknownType/, 'STRef Boolean must scalarize to stack UnknownType local');
   assert.match(stFn, /let mut __purust_lref_purs_local_4: i64/, 'STRef Int must scalarize to stack i64 local');
+
+  const branchFn = modCode.slice(modCode.indexOf(`pub fn ${M}_branchApp`), modCode.indexOf(`pub fn ${M}_dictLet`));
+  assert.doesNotMatch(branchFn, /Func1::Shared/, 'single-use Branch-App must beta-reduce arms without closure allocation');
+
+  const dictFn = modCode.slice(modCode.indexOf(`pub fn ${M}_dictLet`));
+  assert.match(dictFn, /MiniEq\s*\{/, 'class dictionary LitRecord must emit typed class struct, never UnboxedRecord');
+  assert.doesNotMatch(dictFn, /__purust_ur_/, 'class dictionary LitRecord must not be misclassified as UnboxedRecord');
 });
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -144,12 +186,21 @@ mod Purs_Data_Semigroup {
 use Purs_Data_Unit::*;
 use Purs_Data_Semigroup::*;
 
+pub fn ${M}_useDict(d: ${rc}<crate::MiniEq>, n: i64) -> i64 {
+    (d.tag)(n)
+}
+
 ${body}
 
 fn main() {
     // 1. Single-use Abs + alias beta-reduction
     assert!(${M}_singleUseAbs(42, 42));
     assert!(!${M}_singleUseAbs(42, 7));
+
+    // 1b. Single-use Branch-App and class dictionary LitRecord
+    assert_eq!(${M}_branchApp(true, 5), 6);
+    assert_eq!(${M}_branchApp(false, 5), 15);
+    assert_eq!(${M}_dictLet(10), 15);
 
     // 2. Scalarized STRef String + Boolean + Int inside ST.while (inline + heap + Unicode)
     assert_eq!(${M}_stWhile("hi".into(), 0), "hi");
@@ -194,6 +245,24 @@ fn main() {
     assert_eq!(appended.clone().take_cu(16), "0123456789abcdef");
     assert_eq!(appended.slice_cu(10, 16), "abcdef");
     assert_eq!(String::from("abcdef"), appended.slice_cu(10, 16));
+
+    // 3b. PursString::to_utf8_cow and from_utf8_owned across ASCII, BMP, shifted U+E000, and astral emoji
+    assert!(matches!(s_inline.to_utf8_cow(), std::borrow::Cow::Borrowed("hello")));
+    assert!(matches!(s_static_ascii.to_utf8_cow(), std::borrow::Cow::Borrowed("0123456789abcdef_static_ascii")));
+    let bmp_ps = PursString::from_utf8_owned("café_λ_→".to_owned());
+    assert!(matches!(bmp_ps.to_utf8_cow(), std::borrow::Cow::Borrowed("café_λ_→")));
+    let astral_ps = PursString::from_utf8_owned("a😀b\u{e000}c".to_owned());
+    assert_eq!(astral_ps.to_utf8_cow().as_ref(), "a😀b\u{e000}c");
+
+    // 3c. Legacy FFI SharedString normalization
+    let norm_s = purust_core::purust_normalize_ffi_value(Value::SharedString(PursString::from_static("pg_param")));
+    assert!(matches!(norm_s, Value::String(ref s) if s == "pg_param"));
+    let norm_i = purust_core::purust_normalize_ffi_value(mk_int(99));
+    assert_eq!(norm_i.unwrap_int(), 99);
+    let norm_src = [Value::SharedString(PursString::from_static("x")), mk_int(7)];
+    let norm_vec = purust_core::purust_normalize_ffi_slice(&norm_src);
+    assert!(matches!(&norm_vec[0], Value::String(s) if s == "x"));
+    assert_eq!(norm_vec[1].unwrap_int(), 7);
 
     // 4. call_funcN_slow: over-saturated (Func3 via call_func2/call_func1) and under-saturated (Func1 via call_func2)
     let f3 = Value::Func3(Func3::Static(|a, b, c| mk_int(a.unwrap_int() * 100 + b.unwrap_int() * 10 + c.unwrap_int())));

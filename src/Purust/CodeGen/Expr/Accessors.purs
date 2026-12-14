@@ -247,7 +247,7 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
 
 emitAccessorCtorFieldArm :: ExprCtx -> NeutralExpr -> Maybe ModuleName -> ProperName -> Ident -> Int -> String
 emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, expr } base mbMod (ProperName tyNameStr) (Ident ctorName) fieldIdx =
-  let { emitBorrowedAdt } = mkExprHelpers ctx
+  let { emitBorrowedAdt, emitBorrowedAdtRaw } = mkExprHelpers ctx
   in
     let directUnboxedRightTuple = case reuseContext.targetUnboxedRet of
           Just (UnboxedTuple d0 d1) ->
@@ -373,7 +373,13 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
                   Just arenaCode, _ -> arenaCode
                   Nothing, Just moveCode -> moveCode
                   Nothing, Nothing ->
-                    -- Borrow `&Enum` directly via `unwrap_class` when `base` is boxed `Value`
-                    -- (or a nested `GetCtorField` chain) to avoid transient `Rc::clone`s.
-                    emitBorrowedAdt base modName tyNameStr enumName alive (\refExpr ->
-                      "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => f.clone(), _ => unreachable!() } }")
+                    -- O(1) Map size read without normalizing non-AVL map variants to AVL.
+                    if isStandardMapAdtIn aritiesMap modName tyNameStr && cName == "Node" && fieldIdx == 1 then
+                      let mapPfx = if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
+                      in emitBorrowedAdtRaw base modName tyNameStr enumName alive (\refExpr ->
+                           mapPfx <> "__purust_map_sz(" <> refExpr <> ")")
+                    else
+                      -- Borrow `&Enum` directly via `unwrap_class` when `base` is boxed `Value`
+                      -- (or a nested `GetCtorField` chain) to avoid transient `Rc::clone`s.
+                      emitBorrowedAdt base modName tyNameStr enumName alive (\refExpr ->
+                        "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => f.clone(), _ => unreachable!() } }")

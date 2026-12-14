@@ -27,10 +27,11 @@ import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarTagTest)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr)
+import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
 
 emitPrimOp1Arm :: ExprCtx -> BackendOperator1 -> NeutralExpr -> String
 emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } op a =
-  let { emitBorrowedAdt, scalarOperand } = mkExprHelpers ctx
+  let { emitBorrowedAdt, emitBorrowedAdtRaw, scalarOperand } = mkExprHelpers ctx
   in
     let aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound a
         operandType operand = codegenExprTypeWithValueEnums valueEnums currentMod false
@@ -262,6 +263,11 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                           Just ar | modName == currentMod && sanitizeIdent actualClassName == ar.adt.rustEnumName && isArenaValueExpr ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound a ->
                             "crate::" <> ar.adt.arenaEnumName
                           _ -> enumName
-                    in emitBorrowedAdt a modName actualClassName matchEnumName alive (\refExpr ->
-                         "matches!(" <> refExpr <> ", " <> matchEnumName <> "::" <> cName <> suffix <> ")")
+                    in if isStandardMapAdtIn aritiesMap modName actualClassName && (cName == "Leaf" || cName == "Node") then
+                         let mapPfx = if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
+                         in emitBorrowedAdtRaw a modName actualClassName matchEnumName alive (\refExpr ->
+                              (if cName == "Node" then "!" else "") <> mapPfx <> "__purust_map_is_empty(" <> refExpr <> ")")
+                       else
+                         emitBorrowedAdt a modName actualClassName matchEnumName alive (\refExpr ->
+                           "matches!(" <> refExpr <> ", " <> matchEnumName <> "::" <> cName <> suffix <> ")")
             _ -> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any aTy (mkAStrRaw unit) <> ".__purust_ctor_tag() == \"" <> ctorName <> "\")"

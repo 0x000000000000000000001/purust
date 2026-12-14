@@ -36,8 +36,16 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
   let
     freeVars = expandLocalFnCaptures reuseContext.localDirectFns (freeVariables expr)
     toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity))
-      (Array.fromFoldable (Set.intersection freeVars (Set.union alive (Map.keys reuseContext.intArraySliceVars))))
-    outsideClonesCode = String.joinWith "" (map (\v -> "let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n    ") toCloneOutside)
+      (Array.fromFoldable (Set.intersection freeVars (Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedStrVars, Map.keys reuseContext.directRecPtrVars ])))
+    outsideClonesCode = String.joinWith "" (map (\v ->
+      let sv = sanitizeIdent v
+          rhs = case Map.lookup v reuseContext.directRecPtrVars of
+            Just dr -> "purust_core::" <> dr.structName <> "::into_value((*" <> dr.ptrVar <> ").clone())"
+            Nothing ->
+              if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+              else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
+              else sv <> ".clone()"
+      in "let mut " <> sv <> " = " <> rhs <> ";\n    ") toCloneOutside)
     toCloneInside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable freeVars)
     insideClonesCode = "// FREEVARS: " <> String.joinWith ", " (Array.fromFoldable freeVars) <> "\n" <> String.joinWith "" (map (\v ->
       let sv = sanitizeIdent v
@@ -87,6 +95,8 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , activeArena = Nothing
       , localArenaRecLoops = Map.empty
       , activeScopedEnv = Nothing
+      , borrowedRefValVars = Set.empty
+      , borrowedStrVars = Set.empty
       }
     bodyCode = emitExpr renames valueEnums currentMod allZeroArity bodyReuse Nothing aritiesMap globalClassFields bound bodyAlive true expr
   in

@@ -431,7 +431,8 @@ detectCompoundUnboxedLetKind renames valueEnums currentMod reuseContext aritiesM
       | depth <= 0 = Nothing
       | otherwise = case stripCodegenWrappers e of
           NeutralExpr (Lit (LitRecord props))
-            | Array.length props >= 1 && Array.length props <= 8 ->
+            | Array.length props >= 1 && Array.length props <= 8
+            , codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields curBound e) == "crate::UnknownType" ->
                 let sorted = Array.sortWith (\(Prop k _) -> k) props
                     keys = map (\(Prop k _) -> k) sorted
                 in if Array.length (Array.nub keys) == Array.length keys

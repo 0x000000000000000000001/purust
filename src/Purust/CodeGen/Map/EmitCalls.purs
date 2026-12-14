@@ -391,7 +391,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                     Just _ -> Just ("{ " <> fk.bind <> "let _ = " <> lm.varName <> ".remove(" <> fk.refExpr <> "); }")
                     Nothing -> Just ("{ " <> fk.bind <> "if let std::option::Option::Some(__old) = " <> lm.varName <> ".remove(" <> fk.refExpr <> ") { __old.drop_fast(); } }")
                 _, _ ->
-                  let mCode = emitBoxed mapTy alive mp
+                  let mCode = emitBoxed mapTy (if keyKind == Just OrdString then Set.union alive (freeVariables key) else alive) mp
                   in case keyKind of
                     Just OrdInt ->
                       let kCode = emitBoxed Int (Set.union alive (freeVariables mp)) key
@@ -448,14 +448,15 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                                       , Set.isEmpty (Set.intersection mpFvs (freeVariables br.nothingArm)) ->
                                           let jBound = Map.insert fVar Any bound
                                               armFvs = Set.union (Set.delete fVar (freeVariables br.justArm)) (freeVariables br.nothingArm)
-                                              jAlive = Set.delete fVar (Set.union alive armFvs)
-                                              nAlive = Set.union alive armFvs
+                                              keyFvsE = if kKind == OrdString then freeVariables key else Set.empty
+                                              jAlive = Set.delete fVar (Set.unions [ alive, armFvs, keyFvsE ])
+                                              nAlive = Set.unions [ alive, armFvs, keyFvsE ]
                                               jRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields jBound jAlive false br.justArm
                                               jBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields jBound br.justArm) jRaw
                                               nRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound nAlive false br.nothingArm
                                               nBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound br.nothingArm) nRaw
                                               optFn = "&|__ma_opt: std::option::Option<crate::UnknownType>| -> std::option::Option<crate::UnknownType> { match __ma_opt { std::option::Option::Some(mut " <> fVar <> ") => std::option::Option::Some(" <> jBox <> "), std::option::Option::None => std::option::Option::Some(" <> nBox <> ") } }"
-                                              mCode' = emitBoxed mapTy (Set.union alive armFvs) mp
+                                              mCode' = emitBoxed mapTy (Set.unions [ alive, armFvs, keyFvsE ]) mp
                                           in case kKind of
                                             OrdString ->
                                               let Tuple kBind kRef = emitBorrowedStr restAfterKey key
@@ -475,8 +476,8 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
               in case embeddedLookupAlter of
                 Just fusedRes -> fusedRes
                 Nothing ->
-                  let vCode = emitBoxed Any (Set.union alive (freeVariables mp)) val
-                      mCode = emitBoxed mapTy alive mp
+                  let vCode = emitBoxed Any (Set.unions [ alive, freeVariables mp, if keyKind == Just OrdString then freeVariables key else Set.empty ]) val
+                      mCode = emitBoxed mapTy (if keyKind == Just OrdString then Set.union alive (freeVariables key) else alive) mp
                   in case keyKind of
                     Just OrdString ->
                       let Tuple kBind kRef = emitBorrowedStr restAfterKey key
@@ -624,8 +625,8 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
             MapInsertWith { ord, keyKind, combine, key, val, map: mp } ->
               let restAfterKey = Set.unions [ alive, freeVariables val, freeVariables mp ]
                   comb = emitCombine combine (Set.unions [ alive, freeVariables key, freeVariables val, freeVariables mp ])
-                  vCode = emitBoxed Any (Set.union alive (freeVariables mp)) val
-                  mCode = emitBoxed mapTy alive mp
+                  vCode = emitBoxed Any (Set.unions [ alive, freeVariables mp, if keyKind == Just OrdString then freeVariables key else Set.empty ]) val
+                  mCode = emitBoxed mapTy (if keyKind == Just OrdString then Set.union alive (freeVariables key) else alive) mp
               in case keyKind of
                 Just OrdString ->
                   let Tuple kBind kRef = emitBorrowedStr restAfterKey key
@@ -649,7 +650,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
             MapAlter { ord, keyKind, alterFn, key, map: mp } ->
               let alterFree = freeVariables alterFn
                   restAfterKey = Set.unions [ alive, freeVariables mp, alterFree ]
-                  mCode = emitBoxed mapTy (Set.union alive alterFree) mp
+                  mCode = emitBoxed mapTy (Set.unions [ alive, alterFree, if keyKind == Just OrdString then freeVariables key else Set.empty ]) mp
               in case extractMapAlterOpt alterFn of
                 Just optInfo ->
                   let someBound = Map.insert optInfo.fieldVar Any bound
@@ -657,7 +658,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                         Nothing -> "std::option::Option::None"
                         Just e ->
                           let outerFree = Set.delete optInfo.fieldVar (freeVariables e)
-                              armAlive = Set.delete optInfo.fieldVar (Set.union alive outerFree)
+                              armAlive = Set.delete optInfo.fieldVar (Set.unions [ alive, outerFree, if keyKind == Just OrdString then freeVariables key else Set.empty ])
                               raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields armBound armAlive false e
                               ty = inferTypeExpr currentMod aritiesMap globalClassFields armBound e
                           in "std::option::Option::Some(" <> boxUnbox renames valueEnums globalClassFields currentMod Any ty raw <> ")"

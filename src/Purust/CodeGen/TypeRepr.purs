@@ -48,7 +48,7 @@ import Purust.CodeGen.Prelude as RuntimePrelude
 import Purust.CodeGen.TypeRepr.AlphaSubst (alphaRenameInternalBinders, betaReduceImmediateApps, betaReduceWithCaptureAvoid, inlineableDupJoinBody, inlineableSmallEffLambda, inlineableSmallPureLambda, isTrivialPureArg, substLocalVars) as AlphaSubstReExport
 import Purust.CodeGen.TypeRepr.Boxing (balancedInside, boxUnboxPure, isClosedStaticFunc, stripBoxedScalarWrapper, stripIntoStringSuffix, stripLeadingComment, stripLeadingComments) as BoxingReExport
 import Purust.CodeGen.TypeRepr.Boxing (boxUnboxPure)
-import Purust.CodeGen.TypeRepr.ExprUtils (boundNames, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractDirectAbsParams, extractFoldStep2, extractFusedUnconsBranch, extractIsSymbolLabel, extractShowRecordFields, freeVariables, isEffectNode, leadingAbsArity, localVarName, onlyReadsOtherRecordFields, stripCodegenWrappers) as ExprUtilsReExport
+import Purust.CodeGen.TypeRepr.ExprUtils (boundNames, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractCheapAbsParams, extractDirectAbsParams, extractFoldStep2, extractFusedUnconsBranch, extractIsSymbolLabel, extractShowRecordFields, freeVariables, isCheapHoistableLetVal, isEffectNode, leadingAbsArity, localVarName, onlyReadsOtherRecordFields, stageNeutralFuncType, stripCodegenWrappers) as ExprUtilsReExport
 import Purust.CodeGen.TypeRepr.InlineCtorBranch (inlineCtorBranchLet) as InlineCtorBranchReExport
 import Purust.CodeGen.TypeRepr.InlineJoin (inlineJoinCalls, inlineJoinThunk, inlineLeadingJoins, inlineSingleLambdaCall) as InlineJoinReExport
 import Purust.CodeGen.TypeRepr.InlinePartialApp (inlinePartialAppLet, rewritePartialCalls) as InlinePartialAppReExport

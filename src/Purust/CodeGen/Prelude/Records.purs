@@ -33,6 +33,7 @@ type RecordSections =
   , boxedRecordVariants :: String
   , recordCloneArms :: String
   , recordPerceusRawArms :: String
+  , recordIdentityArms :: String
   , getMethods :: String
   , dynamicGetMethod :: String
   , dynamicBorrowMethod :: String
@@ -458,6 +459,10 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       "            Value::" <> entry.structName <> "(p) => Some(p.as_raw_u8()),\n"
     ) boxedEntries
 
+    recordIdentityArms = Array.foldMap (\entry ->
+      "            Value::" <> entry.structName <> "(p) => Some(p.as_identity_ptr()),\n"
+    ) boxedEntries
+
     inlineEntryCount = Array.length inlineEntries
 
   in
@@ -468,6 +473,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
     , boxedRecordVariants
     , recordCloneArms
     , recordPerceusRawArms
+    , recordIdentityArms
     , getMethods
     , dynamicGetMethod
     , dynamicBorrowMethod

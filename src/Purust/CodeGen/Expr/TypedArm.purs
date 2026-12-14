@@ -22,7 +22,7 @@ import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, copyScalarType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, annotateScopedResult, inferTypeExpr)
 import Purust.CodeGen.ReuseContextOps (firstLazy)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractCheapAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, UnboxedRetKind(..))
 
 emitTypedArm :: ExprCtx -> ExprType -> NeutralExpr -> String
@@ -81,7 +81,7 @@ emitTypedAbs { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCon
   let
     argTys = extractAllArgTypes effectiveTy
     n = Array.length argTys
-    Tuple paramsArr innerBody = case extractAbsParams n innerRaw of
+    Tuple paramsArr innerBody = case extractCheapAbsParams n innerRaw of
       Just (Tuple p b) -> Tuple p b
       Nothing ->
         -- Two shapes have fewer binders than the type has arguments:

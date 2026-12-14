@@ -34,6 +34,7 @@ import Purust.Ffi.Handles
   , emitAsyncAliasChecks
   , isManagedMode
   )
+import Purust.Ffi.LegacyString (adaptIdiomaticFuncN)
 import Purust.Ffi.Parser (ParsedRustFile, RustParam, RustStruct, RustTy(..))
 import Purust.Ffi.Types
   ( IdiomaticFfiConfig
@@ -192,7 +193,7 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
     RF32 -> { pre: [], expr: "(" <> asF64 abiTy varExpr <> ") as f32" }
 
     RStr -> adaptStrRef abiTy varExpr tmp
-    RString -> { pre: [], expr: "purust_core::purust_string_to_utf8_lossy(" <> rawStrRef abiTy varExpr <> ")" }
+    RString -> { pre: [], expr: utf8LossyExpr abiTy varExpr }
 
     RRawString isRef ->
       let rawS = if isStrAbi abiTy then "(" <> varExpr <> ").into_std_string()" else "(" <> varExpr <> ").unwrap_string()"
@@ -204,18 +205,21 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
         { pre: [], expr: "purust_core::RawString(" <> rawS <> ")" }
 
     RValue isRef ->
-      if abiTy == "crate::UnknownType" || abiTy == "purust_core::Value" then
-        { pre: [], expr: if isRef then "&" <> varExpr else varExpr }
-      else
-        let boxed = boxAbiToValue cfg psTy abiTy varExpr
-        in if isRef then
-          { pre: ["let " <> tmp <> "_val = " <> boxed <> ";"], expr: "&" <> tmp <> "_val" }
-        else
-          { pre: [], expr: boxed }
+      let
+        base =
+          if abiTy == "crate::UnknownType" || abiTy == "purust_core::Value" then varExpr
+          else boxAbiToValue cfg psTy abiTy varExpr
+        val = if parsed.normalizeValueStrings then "purust_core::purust_normalize_ffi_value(" <> base <> ")" else base
+      in if isRef then
+        if val == varExpr then { pre: [], expr: "&" <> varExpr }
+        else { pre: ["let " <> tmp <> "_val = " <> val <> ";"], expr: "&" <> tmp <> "_val" }
+      else { pre: [], expr: val }
 
     RCow inner -> case resolveAliasWith opaqueHandles parsed inner of
       RNamed "str" [] ->
-        if isStrAbi abiTy then
+        if abiTy == "purust_core::PursString" then
+          { pre: [], expr: varExpr <> ".to_utf8_cow()" }
+        else if abiTy == "String" then
           { pre: [], expr: "purust_core::purust_string_to_utf8_cow(" <> varExpr <> ".as_str())" }
         else
           { pre: ["let " <> tmp <> "_raw = (" <> varExpr <> ").unwrap_string();"]
@@ -230,7 +234,7 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
       _ -> { pre: [], expr: varExpr }
 
     RImplInto inner -> case resolveAliasWith opaqueHandles parsed inner of
-      RString -> { pre: [], expr: "purust_core::purust_string_to_utf8_lossy(" <> rawStrRef abiTy varExpr <> ")" }
+      RString -> { pre: [], expr: utf8LossyExpr abiTy varExpr }
       other -> adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy other varExpr tmp
 
     RImplIntoIter elemRust ->
@@ -280,8 +284,7 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
       , expr: adaptCallback cfg parsed handleModes psTy abiTy cbRustArgs cbRustRet varExpr tmp
       }
 
-    RFuncN _ ->
-      { pre: [], expr: varExpr }
+    RFuncN f -> { pre: [], expr: adaptIdiomaticFuncN f.arity f.args f.ret abiTy varExpr }
 
     RSmartPtr { kind, inner } ->
       case resolveAliasWith opaqueHandles parsed inner of
@@ -479,19 +482,19 @@ isStrAbi s = s == "purust_core::PursString" || s == "String"
 rawStrRef :: String -> String -> String
 rawStrRef abiTy varExpr = if isStrAbi abiTy then varExpr <> ".as_str()" else "&(" <> varExpr <> ").unwrap_string()"
 
+utf8LossyExpr :: String -> String -> String
+utf8LossyExpr abiTy varExpr =
+  if abiTy == "purust_core::PursString" then varExpr <> ".to_utf8_lossy()"
+  else "purust_core::purust_string_to_utf8_lossy(" <> rawStrRef abiTy varExpr <> ")"
+
 adaptStrRef :: String -> String -> String -> ArgAdapt
 adaptStrRef abiTy varExpr tmp =
-  if isStrAbi abiTy then
-    { pre: ["let " <> tmp <> "_cow = purust_core::purust_string_to_utf8_cow(" <> varExpr <> ".as_str());"]
-    , expr: tmp <> "_cow.as_ref()"
-    }
+  if abiTy == "purust_core::PursString" then
+    { pre: ["let " <> tmp <> "_cow = " <> varExpr <> ".to_utf8_cow();"], expr: tmp <> "_cow.as_ref()" }
+  else if abiTy == "String" then
+    { pre: ["let " <> tmp <> "_cow = purust_core::purust_string_to_utf8_cow(" <> varExpr <> ".as_str());"], expr: tmp <> "_cow.as_ref()" }
   else
-    { pre:
-        [ "let " <> tmp <> "_raw = (" <> varExpr <> ").unwrap_string();"
-        , "let " <> tmp <> "_cow = purust_core::purust_string_to_utf8_cow(&" <> tmp <> "_raw);"
-        ]
-    , expr: tmp <> "_cow.as_ref()"
-    }
+    { pre: ["let " <> tmp <> "_raw = (" <> varExpr <> ").unwrap_string();", "let " <> tmp <> "_cow = purust_core::purust_string_to_utf8_cow(&" <> tmp <> "_raw);"], expr: tmp <> "_cow.as_ref()" }
 
 smartPtrFromStr :: String -> String -> String
 smartPtrFromStr kind utf8Expr = case kind of
@@ -543,13 +546,15 @@ adaptZeroCopySlice cfg parsed handleModes ctx psTy elemRust varExpr tmp = case e
     , expr: tmp <> "_slice"
     }
   RValue false ->
-    { pre:
+    let
+      basePre =
         [ "let " <> tmp <> "_src = " <> varExpr <> ";"
         , "let " <> tmp <> "_rc;"
         , "let " <> tmp <> "_slice: &[purust_core::Value] = match " <> tmp <> "_src.resolve() { purust_core::Value::Array(__arr) => __arr.as_slice(), _ => { " <> tmp <> "_rc = " <> tmp <> "_src.unwrap_array(); " <> tmp <> "_rc.as_slice() } };"
         ]
-    , expr: tmp <> "_slice"
-    }
+    in if parsed.normalizeValueStrings then
+      { pre: Array.snoc basePre ("let " <> tmp <> "_norm = purust_core::purust_normalize_ffi_slice(" <> tmp <> "_slice);"), expr: "&*" <> tmp <> "_norm" }
+    else { pre: basePre, expr: tmp <> "_slice" }
   _ ->
     let vecExpr = adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp
     in { pre: ["let " <> tmp <> "_vec = " <> vecExpr <> ";"], expr: tmp <> "_vec.as_slice()" }
@@ -619,7 +624,8 @@ adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp =
     RF64 ->
       "match (" <> varExpr <> ").number_array() { std::option::Option::Some(__nums) => __nums.as_ref().clone(), std::option::Option::None => (" <> varExpr <> ").unwrap_array().iter().map(|__el| __el.unwrap_number()).collect::<Vec<f64>>() }"
     RValue false ->
-      "(" <> varExpr <> ").unwrap_array().as_ref().clone()"
+      if parsed.normalizeValueStrings then "(" <> varExpr <> ").unwrap_array().iter().map(purust_core::purust_normalize_ffi_value_ref).collect::<Vec<purust_core::Value>>()"
+      else "(" <> varExpr <> ").unwrap_array().as_ref().clone()"
     _ ->
       let elemExpr = adaptInlineArg cfg parsed handleModes ctx elemPs "crate::UnknownType" elemRust "__el.clone()" (tmp <> "_el")
       in "(" <> varExpr <> ").unwrap_array().iter().map(|__el| " <> elemExpr <> ").collect::<Vec<_>>()"
@@ -766,6 +772,9 @@ boxAbiToValue cfg psTy abiTy expr = case abiTy of
   "char" -> "purust_core::Value::Char(" <> expr <> ")"
   "String" -> "purust_core::Value::String(" <> expr <> ")"
   "purust_core::PursString" -> "purust_core::Value::SharedString(" <> expr <> ")"
+  "purust_core::Func1<crate::UnknownType, crate::UnknownType>" -> "purust_core::Value::Func1(" <> expr <> ")"
+  "purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>" -> "purust_core::Value::Func2(" <> expr <> ")"
+  "purust_core::Func3<crate::UnknownType, crate::UnknownType, crate::UnknownType, crate::UnknownType>" -> "purust_core::Value::Func3(" <> expr <> ")"
   "()" -> "purust_core::Value::Unit"
   _ ->
     let

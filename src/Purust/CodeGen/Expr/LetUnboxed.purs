@@ -34,11 +34,11 @@ import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, continuesLoo
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, countDirectPropReads, exprSizeWithin, hasLitRecordMentioning, hasTailSelfCall, inferTypeExpr, matchLinearLetUpdate, shadowReuseVars, shouldUseStackStr, varUsedOnlyAsOrdTupleIntIntKey)
 import Purust.CodeGen.List.Analysis (matchTwoListQueueLetUpdate)
 import Purust.CodeGen.List.Emit (emitTwoListQueueUpdate)
-import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, emitUnboxedVarAs, onlyBorrowedRefPropUses, ownedFieldSources, rewriteOwnedFields)
+import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, emitUnboxedVarAs, onlyBorrowedRefPropUsesInEff, ownedFieldSources, rewriteOwnedFields)
 import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall, substRecordDeltaReads)
 import Purust.CodeGen.Map.BatchEmit (emitLinearMapUpdate)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, fieldBase, freeVariables, getTyPrefix, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
-import Purust.CodeGen.Types (ArrayIntrinsic(..), CountedAffineIdx(..), ExprCtx, FusedOptCall(..), LoopContext, ReuseContext, UnboxedRetKind(..))
+import Purust.CodeGen.Types (ArrayIntrinsic(..), CountedAffineIdx(..), ExprCtx, FusedOptCall(..), LinearLoopMapKind(..), LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
 import Purust.Opt.ArenaRegion.Analysis (codegenTypeInArena, unboxedRetRustTypeInArena)
 
@@ -211,6 +211,9 @@ tryEmitLinearOrQueueLet { emitExpr, renames, valueEnums, currentMod, allZeroArit
             Nothing -> Map.delete name reuseContext.knownAsciiStrVars
           nextReuse = reuseContext { borrowedStrVars = Set.insert name reuseContext.borrowedStrVars, knownAsciiStrVars = nextAscii, unboxedVars = Map.delete name reuseContext.unboxedVars }
       in Just ("{\n    let mut " <> name <> ": &str = " <> v <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity nextReuse newMbLoop aritiesMap globalClassFields (Map.insert name String bound) alive inEffectBlock body <> "\n}")
+    Nothing, Nothing, Just v | Just lm <- Map.lookup v reuseContext.linearLoopMaps, lm.kind == LinearRoStrHashMap || lm.kind == LinearRoDenseIntMap ->
+      let nextReuse = reuseContext { linearLoopMaps = Map.insert name lm reuseContext.linearLoopMaps }
+      in Just (emitExpr renames valueEnums currentMod allZeroArity nextReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body)
     _, _, _ -> Nothing
 
 tryEmitCuSliceOrStackStrLet
@@ -351,9 +354,25 @@ tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
         UnboxedEither lTy rTy | unwrapType lTy /= Unit && onlyTagOrRightUses name body -> UnboxedEither Unit rTy
         UnboxedEitherTuple lTy t0 t1 | unwrapType lTy /= Unit && onlyTagOrRightUses name body -> UnboxedEitherTuple Unit t0 t1
         _ -> uk
+      isBorrowedUnboxed = case _ of
+        UnboxedMaybeRef -> true
+        UnboxedMaybeStrRef -> true
+        UnboxedMaybeAdtRef _ -> true
+        _ -> false
+      capturedInClosure target = goC
+        where
+        goC e@(NeutralExpr syn') =
+          if not (Set.member target (freeVariables e)) then false
+          else case syn' of
+            Abs _ _ -> true
+            UncurriedAbs _ _ -> true
+            UncurriedEffectAbs _ _ -> true
+            EffectDefer _ -> true
+            LetRec _ _ _ -> true
+            _ -> Array.any goC (exprChildren e)
       mbUnboxedVal = map shrinkUnusedLeft $ case detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFields bound val of
         Just UnboxedStrArray -> if onlyBorrowingArrayReads currentMod name body then Just UnboxedStrArray else Nothing
-        Just uk | varUsesTagOrField name body -> Just uk
+        Just uk | varUsesTagOrField name body && (not (isBorrowedUnboxed uk) || not (capturedInClosure name body)) -> Just uk
         _ -> case detectCompoundUnboxedLetKind renames valueEnums currentMod reuseContext aritiesMap globalClassFields bound val of
           Just uk@(UnboxedRecord fs) ->
             if varUsesTagOrField name body && onlyRecordFieldReads fs name body then Just uk else Nothing
@@ -586,7 +605,7 @@ tryEmitBorrowedRefOrAdtLet
   :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe String
 tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, alive, inEffectBlock } bodyReuse name newBound newMbLoop bodyVars val body =
   case localVarName val of
-    Just srcNm | Set.member srcNm reuseContext.borrowedRefValVars && Set.member name bodyVars && onlyBorrowedRefPropUses name body ->
+    Just srcNm | Set.member srcNm reuseContext.borrowedRefValVars && Set.member name bodyVars && onlyBorrowedRefPropUsesInEff inEffectBlock name body ->
       Just ("{\n    let " <> name <> " = " <> srcNm <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity (bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars }) newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}")
     Just srcNm | Set.member srcNm reuseContext.borrowedAdtVars && Set.member name bodyVars ->
       Just ("{\n    let " <> name <> " = " <> srcNm <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity (bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }) newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}")
@@ -619,7 +638,7 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                   else case syn' of
                     Typed _ inner -> onlyBorrowedUse inner
                     Syn.TypeApp inner _ -> onlyBorrowedUse inner
-                    EffectDefer inner -> onlyBorrowedUse inner
+                    EffectDefer _ -> false
                     PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just name -> true
                     Accessor b' (GetCtorField _ _ _ _ _ _) | localVarName b' == Just name -> true
                     App fnE as ->
@@ -659,14 +678,14 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
         dfs <- m.deltaFields
         recArg <- Array.index m.args m.recIdx
         rInNm <- localVarName recArg
-        guard (rInNm /= name && not (Set.member rInNm (boundNames body)) && onlyBorrowedRefPropUses name body)
+        guard (rInNm /= name && not (Set.member rInNm (boundNames body)) && onlyBorrowedRefPropUsesInEff inEffectBlock name body)
         pure { dfs, recArg }
       mbDirectRecLet = do
         guard (Set.member name bodyVars)
         let vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
         rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes vTy
         guard (rec.structName /= "Record_a" && codegenExprTypeWithValueEnums valueEnums currentMod false vTy == "crate::UnknownType")
-        guard (onlyBorrowedRefPropUses name body && allDirectRecPropsValid name rec.fieldSet body && not (hasLitRecordMentioning name body))
+        guard (onlyBorrowedRefPropUsesInEff inEffectBlock name body && allDirectRecPropsValid name rec.fieldSet body && not (hasLitRecordMentioning name body))
         let isRv = maybe false (\m -> isNothing m.deltaFields && m.structName == Just rec.structName) mbRecValCall
         guard (countDirectPropReads name body >= (if isRv then 1 else 2))
         pure { rec, isRv }
@@ -690,7 +709,7 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
                   _ -> fromMaybe Any (Map.lookup rInNm reuseContext.knownValPayloadTys)
             rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes rTy
             guard (rec.structName /= "Record_a" && codegenExprTypeWithValueEnums valueEnums currentMod false rTy == "crate::UnknownType")
-            guard (onlyBorrowedRefPropUses rInNm rwBody && allDirectRecPropsValid rInNm rec.fieldSet rwBody)
+            guard (onlyBorrowedRefPropUsesInEff inEffectBlock rInNm rwBody && allDirectRecPropsValid rInNm rec.fieldSet rwBody)
             guard (not (hasLitRecordMentioning rInNm rwBody) && countDirectPropReads rInNm rwBody >= 2)
             pure { rInNm, rec }
       in Just $ case mbHoistRecArg of

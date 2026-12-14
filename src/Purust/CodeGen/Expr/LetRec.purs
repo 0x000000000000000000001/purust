@@ -234,7 +234,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       <> String.joinWith "" (map (\wl -> "let mut " <> wl.nextVar <> ": " <> worklistVecRustType wl.fstKind wl.sndKind <> " = std::vec::Vec::new();\n        ") (Array.fromFoldable (Map.values worklistTupleMap)))
     stackListPopCode = fromMaybe "" (map (emitStackListPop currentMod) stackListParam)
     isRoStrMapCap c = case Map.lookup (sanitizeIdent c) reuseContext.linearLoopMaps of
-      Just lm -> lm.kind == LinearRoStrHashMap
+      Just lm -> lm.kind == LinearRoStrHashMap && lm.varName == sanitizeIdent c
       Nothing -> false
     hasBorrowedStr = not (Set.isEmpty workerStrBorrowParams) || Array.any (\c -> Set.member c reuseContext.borrowedStrVars) capturedArr
     hasBorrowedAdt = isJust workerAdtBorrowParam

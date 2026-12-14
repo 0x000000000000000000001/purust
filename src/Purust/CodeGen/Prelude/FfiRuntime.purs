@@ -129,7 +129,7 @@ ffiRuntimeSource =
   "    pub fn as_utf8(&self) -> Option<std::borrow::Cow<'_, str>> {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::String(s) => Some(purust_string_to_utf8_cow(s)),\n" <>
-  "            Value::SharedString(s) => Some(purust_string_to_utf8_cow(s.as_str())),\n" <>
+  "            Value::SharedString(s) => Some(s.to_utf8_cow()),\n" <>
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -156,7 +156,7 @@ ffiRuntimeSource =
   "        Value::DynamicRecord(perceus_ptr::PerceusPtr::new(record))\n" <>
   "    }\n" <>
   "    pub fn any_record_fields(&self) -> Option<RecordFields> {\n" <>
-  "        if let Value::Class(native) = self.resolve() {\n" <>
+  "        if let Value::Class(native) | Value::ClassShared(native) = self.resolve() {\n" <>
   "            if let Some(object) = native.downcast_ref::<std::rc::Rc<SharedRecord>>() {\n" <>
   "                return Some(object.snapshot_fields());\n" <>
   "            }\n" <>
@@ -165,7 +165,7 @@ ffiRuntimeSource =
   "    }\n" <>
   "    pub fn with_record_field(&self, key: &str, value: Value) -> Value {\n" <>
   "        let raw_key = purust_string_from_utf8(key);\n" <>
-  "        if let Value::Class(native) = self.resolve() {\n" <>
+  "        if let Value::Class(native) | Value::ClassShared(native) = self.resolve() {\n" <>
   "            if let Some(object) = native.downcast_ref::<std::rc::Rc<SharedRecord>>() {\n" <>
   "                let next = object.snapshot();\n" <>
   "                next.insert(raw_key, value);\n" <>
@@ -173,6 +173,43 @@ ffiRuntimeSource =
   "            }\n" <>
   "        }\n" <>
   "        self.clone().__purust_set_field(&raw_key, value)\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "pub fn purust_value_has_shared_string(v: &Value) -> bool {\n" <>
+  "    match v.resolve() {\n" <>
+  "        Value::SharedString(_) => true,\n" <>
+  "        Value::Array(items) => items.iter().any(purust_value_has_shared_string),\n" <>
+  "        Value::DynamicRecord(fields) => fields.entries.iter().any(|(_, fv)| purust_value_has_shared_string(fv)),\n" <>
+  "        _ => v.any_record_fields().map_or(false, |fields| fields.entries.iter().any(|(_, fv)| purust_value_has_shared_string(fv))),\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "pub fn purust_normalize_ffi_value_ref(v: &Value) -> Value {\n" <>
+  "    match v.resolve() {\n" <>
+  "        Value::SharedString(s) => Value::String(s.as_str().to_owned()),\n" <>
+  "        Value::Array(items) => Value::Array(std::rc::Rc::new(items.iter().map(purust_normalize_ffi_value_ref).collect())),\n" <>
+  "        _ => {\n" <>
+  "            if let Some(fields) = v.any_record_fields() {\n" <>
+  "                let mut next = RecordFields::with_capacity(fields.entries.len());\n" <>
+  "                for (k, fv) in fields.entries {\n" <>
+  "                    next.push(k, purust_normalize_ffi_value_ref(&fv));\n" <>
+  "                }\n" <>
+  "                Value::DynamicRecord(perceus_ptr::PerceusPtr::new(next))\n" <>
+  "            } else {\n" <>
+  "                v.clone()\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[inline]\n" <>
+  "pub fn purust_normalize_ffi_value(v: Value) -> Value {\n" <>
+  "    if purust_value_has_shared_string(&v) { purust_normalize_ffi_value_ref(&v) } else { v }\n" <>
+  "}\n\n" <>
+  "#[inline]\n" <>
+  "pub fn purust_normalize_ffi_slice(vals: &[Value]) -> std::borrow::Cow<'_, [Value]> {\n" <>
+  "    if vals.iter().any(purust_value_has_shared_string) {\n" <>
+  "        std::borrow::Cow::Owned(vals.iter().map(purust_normalize_ffi_value_ref).collect())\n" <>
+  "    } else {\n" <>
+  "        std::borrow::Cow::Borrowed(vals)\n" <>
   "    }\n" <>
   "}\n\n" <>
   "impl From<()> for Value { #[inline] fn from(_: ()) -> Self { Value::Unit } }\n" <>

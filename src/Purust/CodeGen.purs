@@ -271,7 +271,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
         else Nothing
     representation = codegenExprTypeWithValueEnums valueEnums modNameStr false
     prepareWorker group (Tuple (Ident name) expr) = do
-      let ty = inferTypeExpr modNameStr globalAritiesMap globalClassFields Map.empty expr
+      let ty = fromMaybe (inferTypeExpr modNameStr globalAritiesMap globalClassFields Map.empty expr) (Map.lookup (modNameStr <> "_" <> sanitizeIdent name) globalAritiesMap)
           args = extractAllArgTypes ty
           ret = extractFinalRetType ty
           workerName = sanitizeIdent name <> "__purust_reuse"
@@ -371,7 +371,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
       , Set.fromFoldable (map _.name workers)
       ]
     prepareChildCases (Tuple (Ident name) expr) = do
-      let ty = inferTypeExpr modNameStr globalAritiesMap globalClassFields Map.empty expr
+      let ty = fromMaybe (inferTypeExpr modNameStr globalAritiesMap globalClassFields Map.empty expr) (Map.lookup (modNameStr <> "_" <> sanitizeIdent name) globalAritiesMap)
           args = extractAllArgTypes ty
       Tuple params body <- extractAbsParams (Array.length args) expr
       let cases = ChildCalls.constructorCases representation copyTagType
@@ -380,7 +380,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
     preparePostChildCase (Tuple (Ident name) expr) = do
       let fullName = modNameStr <> "_" <> sanitizeIdent name
           predicateName = sanitizeIdent name <> "__purust_child_rebuilds"
-          ty = inferTypeExpr modNameStr globalAritiesMap globalClassFields Map.empty expr
+          ty = fromMaybe (inferTypeExpr modNameStr globalAritiesMap globalClassFields Map.empty expr) (Map.lookup fullName globalAritiesMap)
           args = extractAllArgTypes ty
       guard (Set.member fullName closedCalls && Set.member fullName workerOriginals
         && Set.member (representation (extractFinalRetType ty)) plainTrees

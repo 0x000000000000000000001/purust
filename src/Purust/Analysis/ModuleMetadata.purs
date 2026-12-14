@@ -12,15 +12,16 @@ import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.List as List
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binding(..), Expr(..), ExprType(..), Ident(..), Module(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binding(..), Expr(..), ExprType(..), Ident(..), Meta(..), Module(..), Qualified(..))
 import Purust.Analysis.ClassFields (superclassFields)
 import Purust.CodeGen (sanitizeIdent, uncurriedFnSignature)
+import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 
 buildGlobalArities :: List.List (Module Ann) -> Map.Map String ExprType
 buildGlobalArities modules = foldl processModule Map.empty modules
@@ -49,7 +50,7 @@ buildGlobalArities modules = foldl processModule Map.empty modules
                        Just t -> Just t
                        Nothing -> getTy (extractAnn val)
           in case tyMb of
-            Just ty -> Map.insert (modPrefix <> sanitizeIdent name) ty a
+            Just ty -> Map.insert (modPrefix <> sanitizeIdent name) (stageCoreFnFuncType val ty) a
             Nothing -> a
         Rec binds ->
           foldl (\a' (Binding ann (Ident name) val) ->
@@ -57,7 +58,7 @@ buildGlobalArities modules = foldl processModule Map.empty modules
                          Just t -> Just t
                          Nothing -> getTy (extractAnn val)
             in case tyMb of
-              Just ty -> Map.insert (modPrefix <> sanitizeIdent name) ty a'
+              Just ty -> Map.insert (modPrefix <> sanitizeIdent name) (stageCoreFnFuncType val ty) a'
               Nothing -> a'
           ) a binds
 
@@ -80,6 +81,93 @@ buildGlobalArities modules = foldl processModule Map.empty modules
         ) acc2 mod.dataDecls
 
     in acc3
+
+-- Preserve staging boundaries for user-written `f a = let x = work a in \b -> ...`
+-- (including newtype-wrapped lambdas such as `StrInterner (\s -> ...)` or `Lexer (\s -> ...)`).
+-- Compiler-generated dictionary hoisting (`IsSyntheticApp`, zero source spans, pure
+-- accessors/literals/vars, and `Rec` local helpers) stays uncurried at full arity so
+-- polymorphic typeclass calls pay zero closure overhead, while user staged `let` bindings
+-- run exactly once on partial application rather than on every invocation of the closure.
+stageCoreFnFuncType :: Expr Ann -> ExprType -> ExprType
+stageCoreFnFuncType rootExpr ty =
+  case stagedPrefixArity 0 Set.empty rootExpr of
+    Just k | k >= 1 -> splitFuncTypeAt k ty
+    _ -> ty
+  where
+  extractMeta = case _ of
+    ExprVar (Ann a) _ -> a.meta
+    ExprLit (Ann a) _ -> a.meta
+    ExprAbs (Ann a) _ _ -> a.meta
+    ExprApp (Ann a) _ _ -> a.meta
+    ExprTypeApp (Ann a) _ _ -> a.meta
+    ExprLet (Ann a) _ _ -> a.meta
+    ExprCase (Ann a) _ _ -> a.meta
+    ExprConstructor (Ann a) _ _ _ -> a.meta
+    ExprAccessor (Ann a) _ _ -> a.meta
+    ExprUpdate (Ann a) _ _ -> a.meta
+
+  stripTypeApp = case _ of
+    ExprTypeApp _ inner _ -> stripTypeApp inner
+    other -> other
+
+  stripNewtypeAndTypeApp e = case stripTypeApp e of
+    ExprApp _ fn arg -> case stripTypeApp fn of
+      ExprVar (Ann a) _ | a.meta == Just IsNewtype -> stripNewtypeAndTypeApp arg
+      _ -> e
+    other -> other
+
+  isSyntheticStagingBind = case _ of
+    Rec _ -> true
+    NonRec (Binding _ _ rhs) ->
+      case stripTypeApp rhs of
+        ExprVar _ _ -> true
+        ExprLit _ _ -> true
+        ExprAbs _ _ _ -> true
+        ExprConstructor _ _ _ _ -> true
+        ExprAccessor _ _ _ -> true
+        other -> extractMeta other == Just IsSyntheticApp
+
+  isFnExpr fnBinds e = case stripNewtypeAndTypeApp e of
+    ExprAbs _ _ _ -> true
+    ExprVar _ (Qualified Nothing ident) -> Set.member ident fnBinds
+    ExprLet _ binds body -> isFnExpr (collectFnBinds fnBinds binds) body
+    _ -> false
+
+  collectFnBinds fnBinds binds = foldl addBind fnBinds binds
+    where
+    addBind acc = case _ of
+      NonRec (Binding _ ident rhs) ->
+        if isFnExpr acc rhs then Set.insert ident acc else Set.delete ident acc
+      Rec bs ->
+        let pass s = foldl (\a (Binding _ ident rhs) ->
+              if isFnExpr a rhs then Set.insert ident a else a) s bs
+        in pass (pass acc)
+
+  stagedPrefixArity k fnBinds e = case stripTypeApp e of
+    ExprAbs _ ident body -> stagedPrefixArity (k + 1) (Set.delete ident fnBinds) body
+    ExprLet _ binds body
+      | k >= 1 ->
+          let fnBinds' = collectFnBinds fnBinds binds
+          in if Array.all isSyntheticStagingBind binds then stagedPrefixArity k fnBinds' body
+             else if isFnExpr fnBinds' body then Just k
+             else Nothing
+    _ -> Nothing
+
+  splitFuncTypeAt k = case _ of
+    ForAll vars inner -> ForAll vars (splitFuncTypeAt k inner)
+    ConstrainedType cs inner ->
+      let c = Array.length cs
+      in if k > c then ConstrainedType cs (splitFuncTypeAt (k - c) inner)
+         else if k == c then
+           let csArgs = map (\(Tuple fqn args) -> ADT (fromMaybe "" (Array.last fqn)) fqn args) cs
+               innerOk = case inner of
+                 Func innerArgs _ -> Array.length innerArgs <= maxNativeFunctionArity
+                 _ -> true
+           in if innerOk then Func csArgs inner else ConstrainedType cs inner
+         else ConstrainedType cs inner
+    Func args ret | k >= 1 && k < Array.length args && Array.length args - k <= maxNativeFunctionArity ->
+      Func (Array.take k args) (Func (Array.drop k args) ret)
+    other -> other
 
 buildGlobalUncurriedFns :: List.List (Module Ann) -> Set.Set String
 buildGlobalUncurriedFns modules = foldl processModule Set.empty modules

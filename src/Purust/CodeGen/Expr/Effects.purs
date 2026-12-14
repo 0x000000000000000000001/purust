@@ -23,7 +23,7 @@ import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, countDirectPropReads, has
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, stripEffectLambda, resolveCountedOffset, resolveAffineOffset, resolveBoundedRoIdx, countedUsizeExpr, extractFusedPeekBranch, extractFusedTryBranch, extractFusedPeekLet, evalEffectCode, varUsesTagOrField)
 import Purust.CodeGen.Ir.Simplify (simplifyEffectBindCtorProj)
 import Purust.CodeGen.Array.Analysis (maySetFastExnWith, mayThrowInTryWith, pureExprMayThrowWith, executesInEffectBlockWith, hoistUntouchedPropsForBoxedPoke, matchActiveSTWorkerCall, inferEffectScalarLeafTyWith)
-import Purust.CodeGen.Loop.Analysis (canDirectSlotMutate, onlyBorrowedRefPropUses, canScalarizeLocalIntRef, canScalarizeLocalValRef)
+import Purust.CodeGen.Loop.Analysis (canDirectSlotMutate, onlyBorrowedRefPropUsesInEff, canScalarizeLocalIntRef, canScalarizeLocalValRef)
 import Purust.CodeGen.Effect.Emit (emitDiscardedIntCellEffect)
 import Purust.Opt.LocalSTArrayOpt (LocalSTArrayInit(..), extractLocalSTArrayInit, analyzeLocalSTArrayGroup)
 import Purust.Opt.STArrayOpt (matchSTArrSwapBind, matchSameIdxScalarPokeGroup, resolveUnboxedMaybeEff)
@@ -386,7 +386,7 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                       roDirectRec = do
                         guard (ps.elemKind == STArrBoxed && localVarName pl.justVal == Just fieldVar && (ps.readOnly || not (Set.member arrNm restVars)))
                         rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes letTy
-                        guard (onlyBorrowedRefPropUses pl.letName pl.rest && allDirectRecPropsValid pl.letName rec.fieldSet pl.rest)
+                        guard (onlyBorrowedRefPropUsesInEff inEffectBlock pl.letName pl.rest && allDirectRecPropsValid pl.letName rec.fieldSet pl.rest)
                         let ptrVar = "__dr_rr_" <> pl.letName
                             drReuse = restReuse { directRecPtrVars = Map.insert pl.letName { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar, isMut: false, stSlot: Nothing } restReuse.directRecPtrVars }
                             fastRestRaw = emitExpr renames valueEnums currentMod allZeroArity drReuse restMbLoop aritiesMap globalClassFields restBound alive inEffectBlock pl.rest
@@ -437,7 +437,7 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
             stInfo <- mbStInfo
             guard (stInfo.elemKind == STArrBoxed && localVarName pl.justVal == Just fieldVar)
             rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes letTy
-            if stInfo.readOnly && onlyBorrowedRefPropUses pl.letName pl.rest && allDirectRecPropsValid pl.letName rec.fieldSet pl.rest then
+            if stInfo.readOnly && onlyBorrowedRefPropUsesInEff inEffectBlock pl.letName pl.rest && allDirectRecPropsValid pl.letName rec.fieldSet pl.rest then
               let idxVar = "__dr_idx_" <> pl.letName
                   ptrVar = "__dr_rr_" <> pl.letName
                   drReuse = restReuse { directRecPtrVars = Map.insert pl.letName { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar, isMut: false, stSlot: Nothing } restReuse.directRecPtrVars }
@@ -745,7 +745,7 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                         rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes boundTy
                         guard (rec.structName /= "Record_a")
                         guard (codegenExprTypeWithValueEnums valueEnums currentMod false boundTy == "crate::UnknownType")
-                        guard (onlyBorrowedRefPropUses name effBody && allDirectRecPropsValid name rec.fieldSet effBody)
+                        guard (onlyBorrowedRefPropUsesInEff inEffectBlock name effBody && allDirectRecPropsValid name rec.fieldSet effBody)
                         guard (not (hasLitRecordMentioning name effBody))
                         guard (countDirectPropReads name effBody >= 2)
                         pure rec

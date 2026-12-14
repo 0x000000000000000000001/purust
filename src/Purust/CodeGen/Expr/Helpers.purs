@@ -36,6 +36,7 @@ type ExprHelpers =
   { borrowedRecordScalar :: ExprType -> NeutralExpr -> Maybe String
   , borrowedLocalScalar :: ExprType -> NeutralExpr -> Maybe String
   , emitBorrowedAdt :: NeutralExpr -> String -> String -> String -> Set.Set String -> (String -> String) -> String
+  , emitBorrowedAdtRaw :: NeutralExpr -> String -> String -> String -> Set.Set String -> (String -> String) -> String
   , isLocalRootedCtorChain :: NeutralExpr -> Boolean
   , borrowedCtorScalar :: ExprType -> NeutralExpr -> Maybe String
   , scalarOperand :: ExprType -> NeutralExpr -> ExprType -> (Unit -> String) -> String
@@ -289,8 +290,16 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
 
     emitBorrowedAdt :: NeutralExpr -> String -> String -> String -> Set.Set String -> (String -> String) -> String
     emitBorrowedAdt target modName actualClassName enumName targetAlive onRefRaw =
+      emitBorrowedAdtWithAvl true target modName actualClassName enumName targetAlive onRefRaw
+
+    emitBorrowedAdtRaw :: NeutralExpr -> String -> String -> String -> Set.Set String -> (String -> String) -> String
+    emitBorrowedAdtRaw target modName actualClassName enumName targetAlive onRefRaw =
+      emitBorrowedAdtWithAvl false target modName actualClassName enumName targetAlive onRefRaw
+
+    emitBorrowedAdtWithAvl :: Boolean -> NeutralExpr -> String -> String -> String -> Set.Set String -> (String -> String) -> String
+    emitBorrowedAdtWithAvl normalizeMap target modName actualClassName enumName targetAlive onRefRaw =
       let onRef =
-            if isStandardMapAdtIn aritiesMap modName actualClassName then
+            if normalizeMap && isStandardMapAdtIn aritiesMap modName actualClassName then
               let mapPfx = if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
               in \r -> onRefRaw (mapPfx <> "__purust_map_as_avl_cow(" <> r <> ").as_ref()")
             else onRefRaw
@@ -710,6 +719,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
     { borrowedRecordScalar
     , borrowedLocalScalar
     , emitBorrowedAdt
+    , emitBorrowedAdtRaw
     , isLocalRootedCtorChain
     , borrowedCtorScalar
     , scalarOperand

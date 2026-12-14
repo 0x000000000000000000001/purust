@@ -93,7 +93,7 @@ extractArrayElemTy ty = case unwrapType ty of
 computeRoStrMapForeachStrFns
   :: forall r
    . String
-  -> Map String { paramIdx :: Int }
+  -> Map String { paramIdx :: Int, arity :: Int }
   -> Map String ExprType
   -> Array { recursive :: Boolean, bindings :: Array (Tuple Ident NeutralExpr) | r }
   -> Set String

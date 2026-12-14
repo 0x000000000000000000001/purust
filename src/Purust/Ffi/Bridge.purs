@@ -31,7 +31,7 @@ import Purust.Ffi.Handles
   , emitHandleWrapper
   , fnUsesManagedHandle
   )
-import Purust.Ffi.LegacyString (adaptLegacyStringFfi)
+import Purust.Ffi.LegacyString (adaptLegacyStringFfi, rewriteIdiomaticPursFuncStrings)
 import Purust.Ffi.Parser (ParsedRustFile, RustConst, RustFn, RustParam, RustTy(..), parseRustFile)
 import Purust.Ffi.Types (IdiomaticFfiConfig) as FfiTypes
 import Purust.Ffi.Types
@@ -110,11 +110,16 @@ adaptFfi cfg foreignMap rustSource =
         { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty, directEffs: [] }
       else
         let
-          cleanedSource = stripSourceSpans rustSource parsed.stripSpans
-          handleModes = analyzeHandleModes cfg parsed foreignMap
+          cleanedSource0 = stripSourceSpans rustSource parsed.stripSpans
+          pursFuncFix = rewriteIdiomaticPursFuncStrings cleanedSource0 parsed.fns
+          cleanedSource = pursFuncFix.source
+          parsed' = parsed { fns = pursFuncFix.fns }
+          pubFnMap' = Map.fromFoldable $
+            Array.mapMaybe (\fn -> if fn.isPub then Just (Tuple fn.psName fn) else Nothing) parsed'.fns
+          handleModes = analyzeHandleModes cfg parsed' foreignMap
           reexports = Array.mapMaybe (\rawDataName ->
             let native = String.replaceAll (Pattern "'") (Replacement "_prime") rawDataName
-            in if Set.member native parsed.pubTypes then
+            in if Set.member native parsed'.pubTypes then
                  Just (emitHandleWrapper native (fromMaybe HandleRaw (Map.lookup native handleModes)))
                else Nothing
           ) (Array.nub cfg.foreignDataNames)
@@ -122,7 +127,7 @@ adaptFfi cfg foreignMap rustSource =
             String.contains (Pattern "fast_exn") rustSource
               || String.contains (Pattern "throwException") rustSource
               || String.contains (Pattern ".raise()") rustSource
-          bridgeResults = Array.mapMaybe (emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap) foreignList
+          bridgeResults = Array.mapMaybe (emitForeignBridge cfg parsed' handleModes srcMentionsFastExn pubFnMap' pubConstMap) foreignList
           handled = Set.fromFoldable (map _.rawName bridgeResults)
           directEffs = Array.mapMaybe _.directEff bridgeResults
           bridgesCode = String.joinWith "\n\n" (map _.code bridgeResults)

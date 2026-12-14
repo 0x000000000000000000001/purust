@@ -169,11 +169,14 @@ monomorphizeLocalConstrained globalTypes inputModules =
       in
         if Map.isEmpty instantiations then inputModules
         else List.fromFoldable $ MuHost.parMap (\mod@(Module m) ->
-          if Set.member (unwrap m.name) instantiatedMods
-            then case monomorphize eligibleAstMap instantiations (invalidateSourceUsageModule mod) of
-              Module m' ->
-                let extraComments = singleUseConstrainedInlineComments m.name m.exports m.decls constrainedOrigs m'.decls
-                in Module (m' { exports = m.exports, comments = m'.comments <> extraComments })
+          let modName = unwrap m.name
+          in if Set.member modName instantiatedMods
+            then
+              let ownInstantiations = Map.filterKeys (\k -> definingModule k == modName) instantiations
+              in case monomorphize eligibleAstMap ownInstantiations (invalidateSourceUsageModule mod) of
+                Module m' ->
+                  let extraComments = singleUseConstrainedInlineComments m.name m.exports m.decls constrainedOrigs m'.decls
+                  in Module (m' { exports = m.exports, comments = m'.comments <> extraComments })
             else mod
         ) (List.toUnfoldable inputModules :: Array (Module Ann))
 

@@ -63,7 +63,7 @@ pub fn flip(p: (&str, i32)) -> (i32, String) {
   assert.equal(res.isIdiomatic, true);
   assert.match(res.code, /Purs_Data_Tuple::Tuple::Tuple\(__a, __b\)/);
   assert.match(res.code, /purust_string_to_utf8_cow/);
-  assert.match(res.code, /Purs_Data_Tuple::Tuple::Tuple\(purust_core::Value::Int\(\(__t0\) as i64\), purust_core::Value::SharedString\(purust_core::PursString::from_std_string\(purust_core::purust_string_from_utf8\(&\(__t1\)\)\)\)\)/);
+  assert.match(res.code, /Purs_Data_Tuple::Tuple::Tuple\(purust_core::Value::Int\(\(__t0\) as i64\), purust_core::Value::SharedString\(purust_core::PursString::from_utf8_owned\(__t1\)\)\)/);
 });
 
 test('#[purust(name = "...")] strips attribute and exports reserved PureScript identifier', () => {
