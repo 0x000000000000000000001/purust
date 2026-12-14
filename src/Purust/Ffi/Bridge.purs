@@ -192,7 +192,7 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
     abiArgTys = map (codegenExprTypeWithValueEnums cfg.valueEnums cfg.modName true) argTypes
     abiRetTy = codegenExprTypeWithValueEnums cfg.valueEnums cfg.modName true retType
     sigParams = Array.mapWithIndex (\i abiTy -> "a" <> show i <> ": " <> abiTy) abiArgTys
-    sig = "pub fn " <> bridgeName <> "(" <> String.joinWith ", " sigParams <> ") -> " <> abiRetTy
+    sig = "#[inline]\npub fn " <> bridgeName <> "(" <> String.joinWith ", " sigParams <> ") -> " <> abiRetTy
 
   case lookupEither rawName cleanName pubConstMap of
     Just cItem | Array.null argTypes ->

@@ -79,7 +79,9 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
          else "purust_core::PursString::from_std_string(" <> raw <> ")"
 
     RCow inner -> case resolveAliasWith opaqueHandles parsed inner of
-      RNamed "str" [] -> strRet ("(" <> expr <> ").as_ref()")
+      RNamed "str" [] ->
+        let enc = "purust_core::PursString::from_utf8_cow(" <> expr <> ")"
+        in if targetIsBoxed then "purust_core::Value::SharedString(" <> enc <> ")" else enc
       RUnsizedSlice elemRust ->
         adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy (RVec elemRust) ("(" <> expr <> ").into_owned()")
       _ -> expr
@@ -213,7 +215,7 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
     let i = "(" <> e <> ") as i64"
     in if targetIsBoxed then "purust_core::Value::Int(" <> i <> ")" else i
   strRet sRef =
-    let enc = "purust_core::PursString::from_std_string(purust_core::purust_string_from_utf8(" <> sRef <> "))"
+    let enc = "purust_core::PursString::from_utf8_slice(" <> sRef <> ")"
     in if targetIsBoxed then "purust_core::Value::SharedString(" <> enc <> ")" else enc
   strOwnedRet sOwned =
     let enc = "purust_core::PursString::from_utf8_owned(" <> sOwned <> ")"

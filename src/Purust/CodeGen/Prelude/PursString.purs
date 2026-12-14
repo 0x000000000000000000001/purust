@@ -288,6 +288,15 @@ pursStringRuntimeSource =
   "        }\n" <>
   "        Self::from_std_string(purust_string_from_utf8(&s))\n" <>
   "    }\n" <>
+  "    #[inline] pub fn from_utf8_slice(s: &str) -> Self {\n" <>
+  "        if s.len() <= PURS_STR_INLINE_CAP {\n" <>
+  "            if s.is_ascii() { return Self::from_inline_bytes(s.as_bytes(), true); }\n" <>
+  "            if str_is_unshifted_utf8(s) { return Self::from_inline_bytes(s.as_bytes(), false); }\n" <>
+  "            return Self::from_std_string(purust_string_from_utf8(s));\n" <>
+  "        }\n" <>
+  "        Self::from_utf8_owned(s.to_owned())\n" <>
+  "    }\n" <>
+  "    #[inline] pub fn from_utf8_cow(c: std::borrow::Cow<'_, str>) -> Self { match c { std::borrow::Cow::Borrowed(s) => Self::from_utf8_slice(s), std::borrow::Cow::Owned(s) => Self::from_utf8_owned(s) } }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn from_char(c: char) -> Self {\n" <>
   "        let mut buf = [0u8; 4];\n" <>
