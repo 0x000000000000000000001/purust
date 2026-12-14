@@ -523,6 +523,7 @@ fieldScalar = case _ of
 
 unboxField :: Schema -> String -> String
 unboxField schema value = case fieldScalar schema of
+  Just (Tuple _ "String") -> "match " <> value <> " { purust_core::Value::String(value) => value, purust_core::Value::SharedString(value) => value.into_std_string(), _ => return None }"
   Just (Tuple _ variant) -> "match " <> value <> " { purust_core::Value::" <> variant <> "(value) => value, _ => return None }"
   Nothing -> value
 
@@ -709,8 +710,8 @@ specializeDecoderSchemas layouts arrays representation sanitize arities (Module 
           qualifiedWorker = prefix <> worker
           sourceBindings = [ Tuple (Ident source) (NeutralExpr (Typed ty original)) ] <> constructors arrays worker schema
           workerCode = emit layouts arrays representation qualifiedWorker schema
-          input = if text then "String" else "purust_core::Value"
-          cursor = if text then runtime <> "SchemaText::parse(&input).map(|doc| " <> qualifiedWorker <> "(doc.root(), &mut None)) .flatten()"
+          input = if text then "purust_core::PursString" else "purust_core::Value"
+          cursor = if text then runtime <> "SchemaText::parse(input.as_str()).map(|doc| " <> qualifiedWorker <> "(doc.root(), &mut None)) .flatten()"
             else qualifiedWorker <> "(" <> runtime <> "SchemaDom(input.clone()), &mut None)"
           code = "pub fn " <> full <> "(input: " <> input <> ") -> std::rc::Rc<Purs_Data_Either::Either> {\n"
             <> "match " <> cursor <> " { Some(value) => std::rc::Rc::new(Purs_Data_Either::Either::Right(value)), None => " <> prefix <> source <> "(input) }\n}\n"

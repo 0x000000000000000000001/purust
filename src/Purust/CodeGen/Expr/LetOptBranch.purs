@@ -136,12 +136,12 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                       _ -> case localVarName keyExpr of
                         Just knm | Set.member knm boxCtx.borrowedStrVars -> Tuple "" knm
                         Just knm | Set.member knm boxCtx.stackStrVars -> Tuple "" (knm <> ".as_str()")
-                        Just knm | codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup knm bound)) == "String" ->
+                        Just knm | let kr = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup knm bound)) in kr == "purust_core::PursString" || kr == "String" ->
                           Tuple "" (knm <> ".as_str()")
                         _ ->
                           let kRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveAfterOpt false keyExpr
                               kCode = boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound keyExpr) kRaw
-                          in Tuple ("let __purust_fo_k: String = " <> kCode <> "; ") "__purust_fo_k.as_str()"
+                          in Tuple ("let __purust_fo_k: purust_core::PursString = " <> kCode <> "; ") "__purust_fo_k.as_str()"
                 in Tuple kBind (sv <> ".get_indexed(" <> kRef <> ")")
               Just { kind: "inplace", sv, idxExpr } ->
                 let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveAfterOpt false idxExpr

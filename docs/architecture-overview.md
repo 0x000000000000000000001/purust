@@ -30,10 +30,12 @@ instantiations all the way into Rust code generation.
         │  tail-call loops, Perceus in-place ADT reuse, child-slot updates,
         │  field permutations, record update stealing, UTF-16 literals
         ▼
-  5. Threading & Workspace Emission (Purust.Threading, Purust.Workspace, Purust.Runtime)
-        │  Automatic Rc vs Arc / Tokio detection and rewrite, embedded
-        │  purust_core and perceus_ptr crates, per-module Purs_<Module>
-        │  Cargo crates, idiomatic Rust FFI bridges, mtime-preserving writes
+  5. Threading, Cargo Deps & Workspace Emission (Purust.Threading, Purust.Cargo.*, Purust.Workspace, Purust.Runtime)
+        │  Automatic Rc vs Arc / Tokio detection and rewrite, root Cargo.toml
+        │  parsing, FFI crate scanning + built-in stdlib catalog, Cargo.lock
+        │  sync, embedded purust_core and perceus_ptr crates, per-module or
+        │  grouped Cargo crates with [workspace.dependencies], idiomatic Rust
+        │  FFI bridges, mtime-preserving writes
         ▼
   6. Native Executable (Purust.Host.Cargo, optional -o / --build)
         │  cargo build [--release] + atomic binary install
@@ -62,6 +64,13 @@ instantiations all the way into Rust code generation.
     surrogates ([String representation](string-representation.md)).
   - Exact JS key enumeration order on `RecordFields` / `SharedRecord`, with lazy
     hash indexing for large `Foreign.Object` maps.
+- **Zero-config stdlib & single root `Cargo.toml`**: Official `purust-*`
+  libraries need no `Cargo.toml` (`Purust.Cargo.Deps` ships built-in defaults
+  for their crates). Projects with third-party Rust FFI crates declare them in
+  one standard root `Cargo.toml` (or `--cargo-toml <path>`); `purust` scans
+  `.rs` files for external crate references, wires `[workspace.dependencies]`
+  and `{ workspace = true }` per crate, rebases relative `path`/`[patch.*]`
+  entries, syncs sibling `Cargo.lock`, and fails fast on missing crates.
 - **Multi-host architecture**: All compiler logic lives in PureScript under
   `src/` with thin `.js`, `.go`, and `.rs` host FFI shims, allowing identical
   Rust code generation across the native binary (`bin/purust-native`), Node.js

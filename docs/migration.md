@@ -49,8 +49,9 @@ For any application module with `foreign import` declarations:
    automatically (see the [Idiomatic Rust FFI guide](ffi-idiomatic.md); legacy
    `<Module>_<ident>` functions remain 100% supported as documented in
    [Rust FFI reference](ffi.md)).
-3. If the FFI needs external Cargo crates, declare exact versions in
-   `<Module>.rs.cargo.json`.
+3. If the FFI needs third-party Cargo crates beyond the built-in `purust-*`
+   stdlib defaults, declare them in a single standard `Cargo.toml` at your
+   project root (or pass `--cargo-toml <path>`).
 4. Keep your existing `.js` files if you still build for JavaScript, or remove
    them and set `"purescript.codegenTargets": ["corefn"]` in your editor's LSP
    settings so `purs ide` does not demand `.js` companions.
@@ -77,5 +78,5 @@ discovery, and core CLI workflow as `gopurs`:
 | `gopurs --main Main -o app` | `purust --main Main -o app` |
 | `gopurs --dev --watch --main Main -o app` | `purust --dev --watch --main Main -o app` |
 | `gopurs-*` library ports | `purust-*` library ports |
-| `src/Foo.go` | `src/Foo.rs` (+ optional `src/Foo.rs.cargo.json`) |
+| `src/Foo.go` | `src/Foo.rs` (+ optional root `Cargo.toml` for third-party crates) |
 | Goroutines (GC-managed) | Automatic: single-threaded `Rc` for sync code, multi-threaded `Arc` + Tokio when `Aff` or async FFI is reachable |

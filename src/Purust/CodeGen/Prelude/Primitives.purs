@@ -62,16 +62,14 @@ primitivesRuntimeSource =
   "        } else if s.is_ascii() {\n" <>
   "            let mut out = Vec::with_capacity(s.len());\n" <>
   "            for &b in s.as_bytes() {\n" <>
-  "                let mut st = String::with_capacity(1);\n" <>
-  "                st.push(b as char);\n" <>
-  "                out.push(Value::String(st));\n" <>
+  "                out.push(Value::SharedString(PursString::from_char(b as char)));\n" <>
   "            }\n" <>
   "            out\n" <>
   "        } else {\n" <>
-  "            s.chars().map(|c| Value::String(c.to_string())).collect()\n" <>
+  "            s.chars().map(|c| Value::SharedString(PursString::from_char(c))).collect()\n" <>
   "        }\n" <>
   "    } else {\n" <>
-  "        s.split(pat).map(|part| Value::String(part.to_owned())).collect()\n" <>
+  "        s.split(pat).map(|part| Value::SharedString(PursString::from_str_slice(part))).collect()\n" <>
   "    };\n" <>
   "    Value::Array(std::rc::Rc::new(parts))\n" <>
   "}\n" <>
@@ -447,12 +445,12 @@ primitivesRuntimeSource =
   "pub fn mk_number(val: f64) -> UnknownType { Value::Number(val) }\n" <>
   "    #[inline]\n" <>
   "#[inline(always)]\n" <>
-  "pub fn mk_shared_string(val: String) -> UnknownType {\n" <>
-  "    if val.len() <= 32 { Value::String(val) } else { Value::SharedString(std::rc::Rc::new(PurustStr::from_string(val))) }\n" <>
+  "pub fn mk_shared_string(val: impl Into<PursString>) -> UnknownType {\n" <>
+  "    Value::SharedString(val.into())\n" <>
   "}\n" <>
   "#[inline(always)]\n" <>
   "pub fn mk_string(val: &str) -> UnknownType {\n" <>
-  "    if val.len() <= 32 { Value::String(val.to_owned()) } else { Value::SharedString(std::rc::Rc::new(PurustStr::from_str_slice(val))) }\n" <>
+  "    Value::SharedString(PursString::from_str_slice(val))\n" <>
   "}\n" <>
   "    #[inline(always)]\n" <>
   "pub fn mk_char(val: char) -> UnknownType { Value::Char(val) }\n" <>

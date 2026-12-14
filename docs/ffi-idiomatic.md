@@ -12,7 +12,7 @@ Implement a PureScript `foreign import` with ordinary Rust (`pub fn`, `pub async
 
 ## PureScript contracts
 
-Every idiomatic `foreign import` maps to one of **five contracts** based on its PureScript return type:
+Every idiomatic `foreign import` maps to the right Rust ABI contract based on its PureScript signature (with zero `purust_core` imports required):
 
 | Contract | PureScript import | Idiomatic Rust | Bridge behavior |
 | --- | --- | --- | --- |
@@ -89,6 +89,16 @@ pub async fn fetchName(id: &str) -> Result<String, String> {
 
 Opaque handles (`foreign import data H`) can use ordinary Rust `&mut H` and by-value `H` inside `Effect`, `EffectFnN`, and `EffectFnAff` without manual `RefCell`, `Mutex`, or `Option` wrappers:
 
+```rust
+pub struct Counter { n: i64 }
+
+pub fn newCounter() -> Counter { Counter { n: 0 } }
+pub fn add(c: &mut Counter, delta: i64) { c.n += delta; }
+pub fn finish(c: Counter) -> i64 { c.n } // consumes c at most once
+```
+
+How `purust` manages the wrapper automatically:
+
 - **Read-only (`&H` only)**: zero wrapper (`Rc<H>` / `Arc<H>` directly, zero runtime overhead).
 - **Mutable (`&mut H` in `Effect` / `EffectFnAff`)**: `purust` wraps `H` automatically in `std::cell::RefCell<H>` (sync `Rc` builds), `std::sync::Mutex<H>` (threaded `Arc` builds when no `async fn` borrows `&H`/`&mut H`), or `tokio::sync::Mutex<H>` (when an `async fn` borrows `&H`/`&mut H`). Borrowed returns (`-> &str`, `-> &[T]`) are copied into PureScript values before the guard drops.
 - **Mutable + consuming (`&mut H` plus a by-value `H` parameter in `Effect` / `EffectFnAff`, when `H` does not derive/impl `Clone` or `Copy`)**: `purust` automatically wraps `H` in `Option<H>` inside the lock so consuming methods (`finalize(h: Hasher)`, `commit(tx: Tx)`) move `H` out at most once, releasing the lock before `.await`. Duplicate or post-consume calls raise a catchable `"H already consumed"` error.
@@ -145,7 +155,9 @@ When an `EffectFnAff` fiber is killed:
 - **Cooperative polling (`std::sync::Arc<std::sync::atomic::AtomicBool>` / `&AtomicBool`)**: pure Rust `std` opt-in for CPU or sync polling loops without importing `tokio` or `purust_core`.
 - **`purust_core::CancelToken` / `&CancelToken`**: also supported as a leading parameter when using lower-level `purust_core` callbacks (`on_cancel`, `cancelled().await`).
 
-For low-level event streams, message consumers, and custom callbacks, `purust_core` also provides reusable primitives (requiring no `Purs_Effect_Aff` boilerplate):
+### Low-level `purust_core` escape hatches (optional)
+
+Most `.rs` FFI files need zero `purust_core` imports. For low-level event streams, message consumers, and custom callbacks, `purust_core` also provides reusable primitives (requiring no `Purs_Effect_Aff` boilerplate):
 
 - `purust_core::Error` (`PurustExceptionError`): canonical exception type shared with `Effect.Exception`, with `Error::new(msg)`, `Error::with_name(name, msg)`, `From<&str>`, `From<String>`, `From<std::io::Error>`, `From<Box<dyn Error + Send + Sync>>`, and `purust_core::try_catch`.
 - `purust_core::CancelToken` / `CancelGuard`: `Clone + Send + Sync` cancellation token with `cancelled().await`, `is_cancelled()`, and `on_cancel(...)`.
@@ -155,4 +167,18 @@ For low-level event streams, message consumers, and custom callbacks, `purust_co
 - `purust_core::RawString`: lossless UTF-16 string opt-out wrapper.
 - `Value` helpers: `Value::from_utf8(&str)`, `val.as_utf8()`, `val.is_null()`, `val.is_unit()`, `Value::record(...)`, `val.any_record_fields()`, `val.with_record_field(key, value)`.
 
-See [Ownership, mutability, and linearity in Rust FFI](ffi-ownership.md) for wrapping `&mut self`, non-`Clone` consuming `self` APIs, rank-2 scoped handles, and `QualifiedDo` state machines, and [Rust FFI (legacy & Cargo sidecars)](ffi.md) for `.rs.cargo.json` dependency declarations and low-level ABI details.
+## External Cargo crates
+
+Official `purust-*` libraries need **zero `Cargo.toml`** (`purust` includes built-in defaults for their crates, including `tokio`, `uuid`, `rand`, `ryu-js`, `libc`, `native-tls`, `num-bigint-dig`, `num-traits`, `fancy-regex`, and `regex-automata`).
+
+To use third-party crates in your own `.rs` FFI files, declare them in a single standard root `Cargo.toml` (or pass `--cargo-toml <path>`):
+
+```toml
+[dependencies]
+serde_json = "1.0"
+tokio-postgres = "=0.7.18"
+```
+
+`purust` scans `.rs` FFI files for external crate references, wires `[workspace.dependencies]` and per-crate `{ workspace = true }` entries automatically, rebases relative `path` dependencies and `[patch.*]` entries, syncs any sibling `Cargo.lock`, respects your overrides (merging required `Aff` features for `tokio`), and reports missing crates at compile time.
+
+See [Ownership, mutability, and linearity in Rust FFI](ffi-ownership.md) for wrapping `&mut self`, non-`Clone` consuming `self` APIs, rank-2 scoped handles, and `QualifiedDo` state machines, and [Rust FFI & Cargo reference](ffi.md) for full `Cargo.toml` resolution rules and low-level ABI details.

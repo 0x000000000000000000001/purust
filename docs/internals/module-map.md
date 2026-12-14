@@ -25,7 +25,8 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Frontend.Watch`<br>`src/Purust/Frontend/Watch.purs` | Frontend | Foreground `--watch` rebuild loop coordinating change detection and incremental compilation. |
 | `Purust.Host.Cargo`<br>`src/Purust/Host/Cargo.purs` | Host | Invokes `cargo build` and atomically installs compiled executables for `-o` / `--build`. |
 | `Purust.Host.Watch`<br>`src/Purust/Host/Watch.purs` | Host | Host file-watching primitive polling source directories for `.purs`/`.rs`/Spago changes. |
-| `Purust.FfiCargo`<br>`src/Purust/FfiCargo.purs` | Host | Parses and validates pinned Cargo dependencies from `.rs.cargo.json` sidecars. |
+| `Purust.Cargo.Deps`<br>`src/Purust/Cargo/Deps.purs` | Emit | Built-in stdlib Cargo crate catalog, Rust FFI crate scanner, `Cargo.lock` sync, and workspace dependency resolution. |
+| `Purust.Cargo.Toml`<br>`src/Purust/Cargo/Toml.purs` | Emit | Lightweight `Cargo.toml` parser and serializer for `[dependencies]`, `[workspace.dependencies]`, path rebasing, and `[patch.*]`. |
 | `Purust.ForeignTypes`<br>`src/Purust/ForeignTypes.purs` | Host | Scans Rust FFI files for forwarded and unbound foreign type declarations. |
 
 ## Idiomatic Rust FFI
@@ -37,6 +38,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Ffi.Parser`<br>`src/Purust/Ffi/Parser.purs` | Emit | Parses `pub fn`, `pub async fn`, `pub const`, `pub struct`, generics, tuples, and export attributes from `.rs` FFI modules. |
 | `Purust.Ffi.Types`<br>`src/Purust/Ffi/Types.purs` | Emit | PureScript type classifiers, record-struct field matching, and Rust type-alias/generic parameter resolution. |
 | `Purust.Ffi.Handles`<br>`src/Purust/Ffi/Handles.purs` | Emit | Opaque handle mutability, synchronization (`RefCell`/`Mutex`), consumption analysis, and lock/aliasing helpers. |
+| `Purust.Ffi.LegacyString`<br>`src/Purust/Ffi/LegacyString.purs` | Emit | Automatically bridges legacy `.rs` FFI definitions using `std::string::String` to `purust_core::PursString`. |
 | `Purust.Ffi.Adapt`<br>`src/Purust/Ffi/Adapt.purs` | Emit | Parameter, callback, struct, tuple, zero-copy slice, and handle adaptation from PureScript ABI to Rust. |
 | `Purust.Ffi.AdaptReturn`<br>`src/Purust/Ffi/AdaptReturn.purs` | Emit | Return value adaptation from idiomatic Rust types (`Result`, `Option`, `&[T]`, `Cow`, handles, structs) to PureScript ABI. |
 | `Purust.Ffi.Bridge`<br>`src/Purust/Ffi/Bridge.purs` | Emit | Generates typed crate-root bridges (`Effect`, `EffectFnAff`, uncurried `FnN`, pure values) and arity diagnostics while keeping legacy `.rs` files verbatim. |
@@ -287,6 +289,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Prelude.ValueImpl`<br>`src/Purust/CodeGen/Prelude/ValueImpl.purs` | Runtime | Generates the core `Value` enum, unwrapper methods, `Debug`/`PartialEq`/`Display`, and `Thunk` helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ArrayShow`<br>`src/Purust/CodeGen/Prelude/ArrayShow.purs` | Runtime | Generates typed `Int32Array`/`NumberArray` runtime helpers and `Show` formatting kernels in `purust_core`. |
 | `Purust.CodeGen.Prelude.Primitives`<br>`src/Purust/CodeGen/Prelude/Primitives.purs` | Runtime | Generates low-level numeric, string, formatting, and slice primitives inside `purust_core`. |
+| `Purust.CodeGen.Prelude.PursString`<br>`src/Purust/CodeGen/Prelude/PursString.purs` | Runtime | Generates the 16-byte immutable `PursString` runtime (SSO, static literals, O(1) zero-copy slicing, cached ASCII/unshifted flags, and COW append) inside `purust_core`. |
 | `Purust.CodeGen.Prelude.StackStrings`<br>`src/Purust/CodeGen/Prelude/StackStrings.purs` | Runtime | Generates stack-allocated `StackStr` and `PackedStr7` compact string types inside `purust_core`. |
 | `Purust.CodeGen.Prelude.FfiRuntime`<br>`src/Purust/CodeGen/Prelude/FfiRuntime.purs` | Runtime | Generates Level-B idiomatic FFI primitives in `purust_core` (`PurustExceptionError`, `Value` helpers, `CancelToken`, `purust_core::aff`). |
 | `Purust.CodeGen.Effect.Traversals`<br>`src/Purust/CodeGen/Effect/Traversals.purs` | Runtime | Generates monomorphic typed array/range traversal kernels in `purust_core::typed`. |

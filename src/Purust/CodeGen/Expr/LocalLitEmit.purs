@@ -29,7 +29,7 @@ import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, rewriteDeadRecordBaseA
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, convertUnboxedRet, onlyBorrowedRefPropUses)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, exprChildren, extractAllArgTypes, fieldBase, freeVariables, localIdentOf, localVarName, recordFieldIdent, recordStructName, sanitizeIdent, unwrapType)
 import Purust.CodeGen.Types (ArrayPushTarget(..), ExprCtx, LinearLoopMapKind(..), UnboxedRetKind(..))
-import Purust.Utf16 (rustCharLiteral, rustStringLiteral)
+import Purust.Utf16 (rustCharLiteral, rustStrLiteral)
 
 emitEffectClosure :: ExprCtx -> String
 emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, expr } =
@@ -179,9 +179,9 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
           in "{ let mut __tsr_out = " <> baseExpr <> "; if " <> sr.dirtyVar <> " { " <> updBlock <> " } __tsr_out }"
       Nothing ->
         if Set.member name (activeInt32Vars reuseContext mbLoop) then "(" <> name <> " as i64)"
-        else if Set.member name reuseContext.borrowedStrVars then name <> ".to_owned()"
+        else if Set.member name reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> name <> ")"
         else if Set.member name reuseContext.stackStrVars then
-          if Set.member name alive || Set.member name reuseContext.stackStrAccParams then name <> ".to_owned_string()" else name <> ".into_string()"
+          if Set.member name alive || Set.member name reuseContext.stackStrAccParams then name <> ".to_purs_string()" else name <> ".into_purs_string()"
         else case Map.lookup name reuseContext.snocStrParams, Map.lookup name reuseContext.snocVecParams, Map.lookup name reuseContext.linearLoopMaps of
           Just vecVar, _, _ ->
             if reuseContext.targetUnboxedRet == Just UnboxedStrArray then vecVar else vecVar <> ".into_value()"
@@ -264,7 +264,7 @@ emitLitArm ctx lit = case lit of
     | n == -(1.0 / 0.0) -> "f64::NEG_INFINITY"
     | n == 0.0 && 1.0 / n < 0.0 -> "-0.0"
     | otherwise -> show n
-  LitString s -> rustStringLiteral s
+  LitString s -> "purust_core::PursString::from_static(" <> rustStrLiteral s <> ")"
   LitChar c -> rustCharLiteral c
   LitBoolean b -> if b then "true" else "false"
   LitArray arr -> emitLitArray ctx arr

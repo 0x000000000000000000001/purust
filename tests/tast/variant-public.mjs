@@ -41,7 +41,7 @@ try {
   }
   visit('VariantPublicProbe'); assert.equal(sources.get('Data.Variant'),source); assert.equal(sources.get('Data.Variant.Internal'),internal);
   report.sources=[...sources].map(([module,path])=>({module,path,sha256:hash(path)}));
-  const inputs=[...sources.values(),...[...sources.values()].flatMap(path=>['.js','.rs','.rs.cargo.json'].map(ext=>path.replace(/\.purs$/,ext)).filter(existsSync)),join(root,'spago.lock'),join(root,'bin/purust.js'),fileURLToPath(import.meta.url),
+  const inputs=[...sources.values(),...[...sources.values()].flatMap(path=>['.js','.rs'].map(ext=>path.replace(/\.purs$/,ext)).filter(existsSync)),join(root,'spago.lock'),join(root,'bin/purust.js'),fileURLToPath(import.meta.url),
     ...['checks.rs','js-checks.mjs','unvariant.rs'].map(f=>join(fixtures,f))];
   report.inputs=[...new Set(inputs)].map(path=>({path,sha256:hash(path)}));
   report.purs={path:purs,version:run('purs-version',purs,['--version']).stdout.trim()};

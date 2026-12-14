@@ -126,7 +126,7 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                         Number -> "match " <> refExpr <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> fIdent <> ".as_ref().unwrap().unwrap_number(), __rb => (__rb.get_" <> sf <> "()).unwrap_number() }"
                         Boolean -> "match " <> refExpr <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> fIdent <> ".as_ref().unwrap().unwrap_bool(), __rb => (__rb.get_" <> sf <> "()).unwrap_bool() }"
                         Char -> "match " <> refExpr <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> fIdent <> ".as_ref().unwrap().unwrap_char(), __rb => (__rb.get_" <> sf <> "()).unwrap_char() }"
-                        String -> "match " <> refExpr <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> fIdent <> ".as_ref().unwrap().unwrap_string_ref().to_owned(), __rb => (__rb.get_" <> sf <> "()).into_string() }"
+                        String -> "match " <> refExpr <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> fIdent <> ".as_ref().unwrap().unwrap_purs_string(), __rb => (__rb.get_" <> sf <> "()).into_purs_string() }"
                         _ ->
                           let rawVal = "match " <> refExpr <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> fIdent <> ".as_ref().unwrap().clone(), __rb => __rb.get_" <> sf <> "() }"
                           in boxUnbox renames valueEnums globalClassFields currentMod resultTy Any rawVal
@@ -202,7 +202,7 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                         Number -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_number()"
                         Boolean -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_bool()"
                         Char -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_char()"
-                        String -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_string_ref().to_owned()"
+                        String -> dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().unwrap_purs_string()"
                         _ -> boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().clone()")
                   _ -> case borrowedRefBase of
                     Just nm -> emitDirectFieldRead nm
@@ -228,7 +228,7 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                                     Boolean -> Nothing
                                     Char -> Nothing
                                     String ->
-                                      let rawMoved = "{ let mut __purust_dm = " <> recNm <> "; match &mut __purust_dm { purust_core::Value::" <> rec.structName <> "(ref mut __rr) => if __rr.is_unique() { std::mem::replace(&mut purust_core::RecordSlot::rec_make_mut(__rr)." <> fIdent <> ", std::option::Option::Some(purust_core::Value::Unit)).unwrap().into_string() } else { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_string_ref().to_owned() }, __rb => (__rb.get_" <> sf <> "()).into_string() } }"
+                                      let rawMoved = "{ let mut __purust_dm = " <> recNm <> "; match &mut __purust_dm { purust_core::Value::" <> rec.structName <> "(ref mut __rr) => if __rr.is_unique() { std::mem::replace(&mut purust_core::RecordSlot::rec_make_mut(__rr)." <> fIdent <> ", std::option::Option::Some(purust_core::Value::Unit)).unwrap().into_purs_string() } else { __rr." <> fIdent <> ".as_ref().unwrap().unwrap_purs_string() }, __rb => (__rb.get_" <> sf <> "()).into_purs_string() } }"
                                       in Just rawMoved
                                     _ ->
                                       let rawMoved = "{ let mut __purust_dm = " <> recNm <> "; match &mut __purust_dm { purust_core::Value::" <> rec.structName <> "(ref mut __rr) => if __rr.is_unique() { std::mem::replace(&mut purust_core::RecordSlot::rec_make_mut(__rr)." <> fIdent <> ", std::option::Option::Some(purust_core::Value::Unit)).unwrap() } else { __rr." <> fIdent <> ".as_ref().unwrap().clone() }, __rb => __rb.get_" <> sf <> "() } }"

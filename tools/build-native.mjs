@@ -58,6 +58,7 @@ try {
   const config = nativeWorkspaceConfig(root);
   workspace = mkdtempSync(join(process.env.PURUST_NATIVE_TMPDIR ?? tmpdir(), 'purust-native-build-'));
   writeFileSync(join(workspace, 'spago.yaml'), config);
+  writeFileSync(join(workspace, 'Cargo.toml'), '[dependencies]\nregex = "=1.13.1"\n');
   symlinkSync(join(root, 'src'), join(workspace, 'src'), 'dir');
   const typedBin = join(workspace, 'typed-bin');
   mkdirSync(typedBin);

@@ -28,14 +28,33 @@ running on Node.js, set `PURUST_JS=1`.
 ### `cargo build` fails with missing FFI symbol (`cannot find function ...`)
 
 A PureScript module declares `foreign import foo`, and `purust` did not find a
-matching `pub fn Module_Name_foo` in a companion `.rs` file.
+matching idiomatic `pub fn foo` (or legacy `pub fn Module_Name_foo`) in a
+companion `.rs` file.
 
 1. Check that `<Module>.rs` sits directly beside `<Module>.purs`, or pass
    `--ffi-dir <dir>` pointing to the root containing the FFI files.
 2. Verify the package is overridden with its `purust-*` Rust port in
    `spago.yaml` (standard upstream registry packages only ship `.js` FFI).
-3. Check the Rust function name matches `Module_Name_ident` (dots replaced with
-   `_`; see [Rust FFI guide](ffi.md)).
+3. Verify the Rust item is `pub` and matches the PureScript `foreign import`
+   name (or uses `r#<kw>` / `#[purust_export("...")]` for Rust keywords; see
+   [Idiomatic Rust FFI](ffi-idiomatic.md) and [Rust FFI reference](ffi.md)).
+
+### `Missing Cargo dependency ...` / `Cargo manifest not found` / legacy `.rs.cargo.json`
+
+- **`Missing Cargo dependency '<crate>' referenced by <file>.rs`**: an `.rs`
+  FFI file imports or references an external crate that is neither in the
+  built-in `purust-*` stdlib catalog nor declared in your root `Cargo.toml`.
+  Add the crate under `[dependencies]` in your root `Cargo.toml` (for example
+  `cargo add <crate>`), or pass `--cargo-toml <path>` if your manifest lives
+  outside the current directory.
+- **`Cargo manifest not found: <path>`**: `--cargo-toml <path>` points to a
+  file that does not exist. Check the path relative to the current working
+  directory.
+- **`Legacy FFI Cargo manifest is no longer supported: <file>.rs.cargo.json`**:
+  per-module `.rs.cargo.json` sidecars were replaced by a single standard root
+  `Cargo.toml` (and zero config for official `purust-*` stdlib crates). Move
+  any third-party crate entries into your root `Cargo.toml` and delete the
+  `.rs.cargo.json` file.
 
 ### `--dev` and `--release` cannot be combined
 

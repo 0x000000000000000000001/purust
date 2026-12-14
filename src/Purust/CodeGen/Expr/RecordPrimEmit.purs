@@ -68,7 +68,7 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
   in case matchShowRecord of
     Just { fields, recExpr } ->
       if Array.null fields then
-        Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String "String::from(\"{}\")")
+        Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String "purust_core::PursString::from_static(\"{}\")")
       else
         let dictVars = Array.foldl (\acc f -> Set.union acc (freeVariables f.showDict)) Set.empty fields
             estCap = Array.length fields * 16 + 4

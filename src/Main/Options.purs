@@ -35,6 +35,7 @@ type CliOptions =
   , jsonArrays :: Boolean
   , jsonErrors :: Boolean
   , ffiDir :: Maybe String
+  , cargoToml :: Maybe String
   , explicitMain :: Boolean
   , mainModule :: String
   , sourceDir :: String
@@ -95,6 +96,7 @@ parseCliOptions args = do
   let ffiDir = case firstOptionValueOf [ "--ffi-dir", "--ffi" ] args of
         Just d -> Just d
         Nothing -> Just "../"
+  let cargoToml = firstOptionValue "--cargo-toml" args
   let censorCodes =
         Array.concatMap
           (\v -> Array.filter (_ /= "") (map String.trim (String.split (Pattern ",") v)))
@@ -116,6 +118,7 @@ parseCliOptions args = do
     , jsonArrays: not (Array.elem "--no-json-arrays" args)
     , jsonErrors: Array.elem "--json-errors" args
     , ffiDir
+    , cargoToml
     , explicitMain
     , mainModule
     , sourceDir

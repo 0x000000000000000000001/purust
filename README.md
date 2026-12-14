@@ -99,6 +99,9 @@ git clone https://github.com/0x000000000000000000001/purust.git && cd purust && 
 # Isolate caches and generated Cargo workspace in custom directories
 purust --output build --out build/crate --main Main -o build/app
 
+# Optional: point to a custom Cargo.toml for third-party Rust FFI crates
+purust --main Main --cargo-toml path/to/Cargo.toml -o app
+
 # Compile from pre-generated TAST CoreFn instead of embedded mu
 purust --from-corefn --source output --out output/purust_output --main Main
 
@@ -106,6 +109,7 @@ purust --from-corefn --source output --out output/purust_output --main Main
 PURUST_JS=1 ./bin/purust --help
 ```
 
+- **Cargo crate dependencies:** pure PureScript apps (including official `purust-*` libraries such as `Aff`, `UUID`, `Random`, `Yoga.JSON`, `JS.BigInt`, `Regex`, and `Node.*`) require zero `Cargo.toml`. When calling third-party crates, declare them in a single standard root `Cargo.toml` (with optional `Cargo.lock`), and `purust` wires `[workspace.dependencies]` automatically and flags missing crates at compile time.
 - **Adding PureScript libraries (`prelude`, `effect`, `console`, …):** see the [Quickstart](docs/quickstart.md).
 - **All CLI flags:** run `purust --help` or read the [CLI reference](docs/cli.md).
 
@@ -164,7 +168,7 @@ PureScript's type system pairs naturally with Rust's ownership model and Cargo e
 - **Faster than C (`-O3`)**: faster than `purs` JS, hand-written C (`-O3`), and imperative Rust FFI across the full benchmark suite.
 - **Zero-GC standalone binaries**: deterministic reference counting with in-place ADT reuse and unboxed data layouts, producing self-contained native executables with zero runtime dependencies.
 - **True multicore parallelism behind `Aff`**: synchronous code runs on zero-atomic `Rc`; whenever `Aff` or async FFI is reachable, `purust` automatically switches to multi-threaded `Arc` + Tokio with native `Drop`/`abort` cancellation ([`Parallelism` benchmark](https://github.com/0x000000000000000000001/altbak.pub#extended-results)).
-- **Ergonomic, idiomatic Rust and Cargo FFI**: bind ordinary Rust functions, `async fn`, generics, `Result`, `Option`, and tuples directly with zero `purust_core` imports, and pull in external crates via a `.rs.cargo.json` sidecar.
+- **Ergonomic, idiomatic Rust and Cargo FFI**: bind ordinary Rust functions, `async fn`, generics, `Result`, `Option`, and tuples directly with zero `purust_core` imports, and pull in external crates from a standard root `Cargo.toml` (with official `purust-*` libraries requiring zero config).
 - **Exact PureScript semantics**: wrapping 32-bit `Int`, UTF-16 `String`/`Char`, and lazy, replayable `Effect` and `ST` evaluation.
 - **Zero Node.js, zero npm, zero `purs`**: just `purust` and Rust / Cargo.
 - **Thoroughly tested (`v1.0.0`)**: validated across the upstream PureScript fixture suite, `Rc` and `Arc` codegen suites, byte-identical native-vs-JS output parity, Rust-ported `purust-*` libraries, and CI regression guards ([Quality record](docs/quality.md)).
@@ -233,15 +237,18 @@ export const fetchNameImpl = id => (onError, onSuccess) => {
 };
 ```
 
-**How `purust` bridges the types automatically:**
+**How `purust` bridges the types automatically (zero `purust_core` imports required):**
 
-- **Pure functions** stay unboxed and direct, with UTF-8 `&str` / `String` conversion handled automatically.
+- **Pure functions & standard Rust types** stay unboxed and direct: UTF-8 `&str`/`String`, zero-copy `&[T]` slices (`Array`), `Option<T>` (`Maybe`/`Nullable`), `Result<T, E>` (`Either`), `(A, B)` (`Tuple`), and local `pub struct`s matching PureScript records.
 - **Polymorphic functions** (`forall a.`) map straight to **Rust generics** (`<T>`).
-- **`Effect`** runs lazily with no manual thunk boilerplate, and `Result<T, E>` raises catchable PureScript errors.
-- **`EffectFnAff`** (lifted into `Aff` via `fromEffectFnAff`) runs on **Tokio**, maps `Result<T, E>` to `Aff`, and cancels automatically via Tokio `abort()` / Rust `Drop` (or cooperatively via an optional leading `tokio::sync::oneshot::Receiver<()>` or `std::sync::Arc<AtomicBool>` with zero `purust_core` imports).
-- **External Cargo crates** can be declared in a `Module.rs.cargo.json` sidecar next to `Module.rs`, and legacy `<Module>_<ident>` `.rs` files remain backwards-compatible.
+- **`Effect`** runs lazily with no manual thunk boilerplate, and any `Result<T, E>` (`E: Display`) raises a catchable PureScript error without `.map_err(...)`.
+- **`EffectFnAff`** (lifted into `Aff` via `fromEffectFnAff`) runs on **Tokio**, maps any `Result<T, E>` (`E: Display + Send + 'static`) to `Aff`, and cancels automatically via Tokio `abort()` / Rust `Drop` (or cooperatively via an optional leading `tokio::sync::oneshot::Receiver<()>` or `std::sync::Arc<AtomicBool>`).
+- **Opaque handles (`foreign import data H`)**: read-only `&H` stays unwrapped with zero overhead, while `&mut H` and consuming `H` by value in `Effect`/`EffectFnAff` get safe `RefCell`/`Mutex`/`Option` guards automatically.
+- **External Cargo crates** are declared in a single standard `Cargo.toml` at your project root (or `--cargo-toml <path>`, with optional `Cargo.lock`), while official `purust-*` libraries require zero config. Legacy `<Module>_<ident>` `.rs` files remain backwards-compatible.
 
-**Built for multi-backend PureScript.** Because `Effect` and `EffectFnAff` are standard PureScript contracts, each backend maps them to its own native async and cancellation model: `() =>` thunks, callbacks, and a manual `AbortController` canceler in JS, versus `async fn` on Tokio and `CancelToken` in Rust.
+**Built for multi-backend PureScript.** Because `Effect` and `EffectFnAff` are standard PureScript contracts, each backend maps them to its own native async and cancellation model: `() =>` thunks, callbacks, and a manual `AbortController` canceler in JS, versus `async fn` on Tokio and automatic `abort()` / `Drop` in Rust.
+
+**Using Cargo crates:** pure PureScript apps using official `purust-*` libraries (including `Aff`, `UUID`, `Random`, `Yoga.JSON`, `JS.BigInt`, `Regex`, and `Node.*`) need **zero `Cargo.toml`**. To call third-party crates such as `serde_json`, `tokio-postgres`, `lapin`, or local path/git crates, declare them in a single standard `Cargo.toml` at your project root (or pass `--cargo-toml <path>`) and compile normally (`purust --main Main -o app`): `purust` scans your `.rs` FFI files, emits `[workspace.dependencies]` in the generated workspace, syncs any sibling `Cargo.lock`, respects your version overrides (merging required `Aff` features for `tokio`), and fails fast at compile time if a referenced crate is missing. See the [Cargo Quickstart](docs/quickstart.md#4-use-cargo-crates) and [Cargo dependency reference](docs/ffi.md#adding-cargo-crate-dependencies).
 
 Your `.rs` and `.js` files can live side by side next to the exact same `.purs` module, and your `.rs` file remains standard Rust you can check with `rust-analyzer`, `clippy`, and `cargo test`. See the [Idiomatic Rust FFI guide](docs/ffi-idiomatic.md), [FFI ownership & linearity guide](docs/ffi-ownership.md), [Low-level FFI & Cargo reference](docs/ffi.md), [Hello FFI](examples/hello-ffi/README.md), and [FFI session example](examples/ffi-session/README.md).
 
@@ -262,11 +269,11 @@ PureScript allows unrestricted aliasing and replayable effects, so `purust` wrap
 
 | I want to… | Read |
 | --- | --- |
-| Build my first app (`purust init` and with libraries) | [Quickstart](docs/quickstart.md) |
+| Build my first app (`purust init`, libraries, Cargo crates) | [Quickstart](docs/quickstart.md) |
 | Migrate an existing JS or Go PureScript project | [Migration guide](docs/migration.md#from-a-javascript-project) |
 | Call Rust functions & Cargo crates from PureScript | [Idiomatic Rust FFI](docs/ffi-idiomatic.md) · [FFI ownership & linearity](docs/ffi-ownership.md) · [Low-level FFI reference](docs/ffi.md) |
 | Browse runnable examples | [Hello World](examples/hello-world/README.md) · [Hello FFI](examples/hello-ffi/README.md) · [FFI session](examples/ffi-session/README.md) · [Linearity lab](examples/linearity-lab/README.md) ([all](examples/README.md)) |
-| Look up CLI flags (`-o`, `--dev`, `--watch`, `--profile-build`) | [CLI reference](docs/cli.md) |
+| Look up CLI flags (`-o`, `--dev`, `--watch`, `--cargo-toml`, `--profile-build`) | [CLI reference](docs/cli.md) |
 | Check limitations, UTF-16 strings, or diagnose an error | [Limitations](docs/limitations.md) · [String representation](docs/string-representation.md) · [Troubleshooting & FAQ](docs/troubleshooting.md) |
 | Understand quality, releases, or compiler internals | [Quality record](docs/quality.md) · [Architecture](docs/architecture-overview.md) · [All docs](docs/README.md) |
 

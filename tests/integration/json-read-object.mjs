@@ -56,7 +56,7 @@ try {
     assert.ok(graph[name], name); sources.set(name, resolve(directory, graph[name].path)); graph[name].depends.forEach(visit);
   }
   visit('JsonReadObjectProbe');
-  const inputs = [...sources.values(), ...[...sources.values()].flatMap(path => ['.js', '.rs', '.rs.cargo.json']
+  const inputs = [...sources.values(), ...[...sources.values()].flatMap(path => ['.js', '.rs']
     .map(extension => path.replace(/\.purs$/, extension)).filter(existsSync)), join(root, 'bin/purust.js'),
     fileURLToPath(import.meta.url), join(fixture, 'checks.rs'), join(profile, 'spago.lock')];
   report.inputs = [...new Set(inputs)].map(path => ({ path, sha256: hash(path) }));

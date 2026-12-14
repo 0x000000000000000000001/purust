@@ -211,11 +211,33 @@ valueCoreMethodsSource funcUnwraps =
   "    pub fn into_string(self) -> String {\n" <>
   "        match self {\n" <>
   "            Value::String(v) => v,\n" <>
-  "            Value::SharedString(v) => match std::rc::Rc::try_unwrap(v) {\n" <>
-  "                Ok(p) => p.text,\n" <>
-  "                Err(rc) => rc.as_str().to_owned(),\n" <>
-  "            },\n" <>
+  "            Value::SharedString(v) => v.into_std_string(),\n" <>
   "            other => other.unwrap_string(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_purs_string(&self) -> PursString {\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => v.clone(),\n" <>
+  "            Value::String(v) => PursString::from_str_slice(v.as_str()),\n" <>
+  "            _ => self.unwrap_purs_string_slow(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn unwrap_purs_string_slow(&self) -> PursString {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::SharedString(v) => v.clone(),\n" <>
+  "            Value::String(v) => PursString::from_str_slice(v.as_str()),\n" <>
+  "            _ => panic!(\"Expected String\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_purs_string(self) -> PursString {\n" <>
+  "        match self {\n" <>
+  "            Value::SharedString(v) => v,\n" <>
+  "            Value::String(v) => PursString::from_std_string(v),\n" <>
+  "            other => other.unwrap_purs_string(),\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>

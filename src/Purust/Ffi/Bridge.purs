@@ -31,6 +31,7 @@ import Purust.Ffi.Handles
   , emitHandleWrapper
   , fnUsesManagedHandle
   )
+import Purust.Ffi.LegacyString (adaptLegacyStringFfi)
 import Purust.Ffi.Parser (ParsedRustFile, RustConst, RustFn, RustParam, RustTy(..), parseRustFile)
 import Purust.Ffi.Types (IdiomaticFfiConfig) as FfiTypes
 import Purust.Ffi.Types
@@ -83,16 +84,16 @@ adaptFfi cfg foreignMap rustSource =
   let
     foreignList = Map.toUnfoldable foreignMap :: Array (Tuple Ident (Maybe ExprType))
     legacyNameList = map (\(Tuple (Ident rawName) _) -> cfg.modPrefix <> sanitizeIdent rawName) foreignList
+    legacyNames = Set.fromFoldable legacyNameList
     hasLegacyQuick = Array.any (\legacy -> String.contains (Pattern ("fn " <> legacy)) rustSource) legacyNameList
   in if Array.null foreignList || hasLegacyQuick then
-    { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty, directEffs: [] }
+    { isIdiomatic: false, code: adaptLegacyStringFfi cfg.modPrefix legacyNames rustSource, handledForeigns: Set.empty, directEffs: [] }
   else
     let
       parsed = parseRustFile rustSource
-      legacyNames = Set.fromFoldable legacyNameList
       hasLegacyFn = Array.any (\fn -> Set.member fn.rustName legacyNames) parsed.fns
     in if hasLegacyFn then
-      { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty, directEffs: [] }
+      { isIdiomatic: false, code: adaptLegacyStringFfi cfg.modPrefix legacyNames rustSource, handledForeigns: Set.empty, directEffs: [] }
     else
       let
         pubFnMap = Map.fromFoldable $

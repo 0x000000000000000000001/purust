@@ -32,7 +32,7 @@ import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeW
 import Purust.CodeGen.Ir.Core (alwaysDiverges, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (continuesLoop, argLoopContext, extractFusedPeekBranch, evalEffectCode)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
-import Purust.CodeGen.Loop.Analysis (extractFusedRegexMatchFirstLenBranch)
+import Purust.CodeGen.Loop.Analysis (FusedRegexMatchMode(..), extractFusedRegexMatchFirstBranch)
 import Purust.CodeGen.Map.FindMinMax (tryEmitFusedFindMinMaxAlter, tryEmitFusedFindMinMaxPop)
 
 matchUnconsVal :: String -> NeutralExpr -> Maybe NeutralExpr
@@ -477,12 +477,17 @@ tryEmitFusedUnconsBranch { emitExpr, renames, valueEnums, currentMod, allZeroAri
 tryEmitFusedRegexMatchLenBranch :: ExprCtx -> String -> Map.Map String ExprType -> Maybe LoopContext -> NeutralExpr -> NeutralExpr -> Maybe String
 tryEmitFusedRegexMatchLenBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newBound newMbLoop val body =
   let
-      fusedRegexMatchLenBranch = case matchRegexMatchVal currentMod val of
+      fusedRegexMatchBranch = case matchRegexMatchVal currentMod val of
         Nothing -> Nothing
         Just { rArg, sArg } ->
           let lenVar = "__purust_re_len_" <> name
-          in map (\br -> { rArg, sArg, lenVar, justArm: br.justArm, nothingArm: br.nothingArm }) (extractFusedRegexMatchFirstLenBranch currentMod name lenVar body)
-      emitFusedRegexMatchLenBranch info =
+              strVar = "__purust_re_str_" <> name
+          in map (\br -> { mode: br.mode, rArg, sArg, bindVar: case br.mode of
+                FusedRegexMatchLen -> lenVar
+                FusedRegexMatchStr -> strVar
+              , justArm: br.justArm, nothingArm: br.nothingArm })
+            (extractFusedRegexMatchFirstBranch currentMod name lenVar strVar body)
+      emitFusedRegexMatchBranch info =
         let rePrefix = if currentMod == "Data_String_Regex" then "crate::" else "Purs_Data_String_Regex::"
             reTy = ADT "Regex" [ "Data", "String", "Regex", "Regex" ] []
             reRustRepr = codegenExprTypeWithValueEnums valueEnums currentMod false reTy
@@ -494,28 +499,40 @@ tryEmitFusedRegexMatchLenBranch { emitExpr, renames, valueEnums, currentMod, all
                   raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false effExpr
                   effActualTy = if useTyped then expectedTy else actualTy
               in boxUnbox renames valueEnums globalClassFields currentMod expectedTy effActualTy raw
-            branchVars = Set.union (Set.delete info.lenVar (freeVariables info.justArm)) (freeVariables info.nothingArm)
+            branchVars = Set.union (Set.delete info.bindVar (freeVariables info.justArm)) (freeVariables info.nothingArm)
             aliveAfter = Set.union alive branchVars
             Tuple rBind rRef = case localVarName info.rArg of
               Just nm | codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound)) == reRustRepr ->
                 Tuple "" (nm <> ".as_ref()")
               _ -> Tuple ("let __purust_re_r = " <> emitBoxed reTy (Set.union aliveAfter (freeVariables info.sArg)) info.rArg <> "; ") "__purust_re_r.as_ref()"
-            Tuple sBind sRef = case stripCodegenWrappers info.sArg of
-              NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
-              _ -> case localVarName info.sArg of
-                Just nm | Set.member nm reuseContext.borrowedStrVars -> Tuple "" nm
-                Just nm -> case map unwrapType (Map.lookup nm bound) of
-                  Just String -> Tuple "" (nm <> ".as_str()")
-                  Just Any -> Tuple "" (nm <> ".unwrap_string_ref()")
-                  _ -> Tuple ("let __purust_re_s = " <> emitBoxed String aliveAfter info.sArg <> "; ") "__purust_re_s.as_str()"
-                Nothing ->
-                  let ty = inferTypeExpr currentMod aritiesMap globalClassFields bound info.sArg
-                  in if unwrapType ty == String then
-                       Tuple ("let __purust_re_s = " <> emitBoxed String aliveAfter info.sArg <> "; ") "__purust_re_s.as_str()"
-                     else
-                       Tuple ("let __purust_re_s = " <> emitBoxed Any aliveAfter info.sArg <> "; ") "__purust_re_s.unwrap_string_ref()"
+            sIsPursLocal = case localVarName info.sArg of
+              Just nm | not (Set.member nm reuseContext.borrowedStrVars), map unwrapType (Map.lookup nm bound) == Just String -> Just nm
+              _ -> Nothing
+            Tuple sBind sRef = case sIsPursLocal of
+              Just nm -> Tuple "" ("&" <> nm)
+              Nothing -> case stripCodegenWrappers info.sArg of
+                NeutralExpr (Lit (LitString s)) -> Tuple "" (rustStrLiteral s)
+                _ -> case localVarName info.sArg of
+                  Just nm | Set.member nm reuseContext.borrowedStrVars -> Tuple "" nm
+                  Just nm -> case map unwrapType (Map.lookup nm bound) of
+                    Just Any -> Tuple "" (nm <> ".unwrap_string_ref()")
+                    _ -> Tuple ("let __purust_re_s = " <> emitBoxed String aliveAfter info.sArg <> "; ") "__purust_re_s.as_str()"
+                  Nothing ->
+                    let ty = inferTypeExpr currentMod aritiesMap globalClassFields bound info.sArg
+                    in if unwrapType ty == String then
+                         Tuple ("let __purust_re_s = " <> emitBoxed String aliveAfter info.sArg <> "; ") "__purust_re_s.as_str()"
+                       else
+                         Tuple ("let __purust_re_s = " <> emitBoxed Any aliveAfter info.sArg <> "; ") "__purust_re_s.unwrap_string_ref()"
             bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
-            justBound = Map.insert info.lenVar Int bound
+            bindTy = case info.mode of
+              FusedRegexMatchLen -> Int
+              FusedRegexMatchStr -> String
+            helperFn = case info.mode, isJust sIsPursLocal of
+              FusedRegexMatchLen, true -> "Data_String_Regex_match_first_len_purs"
+              FusedRegexMatchLen, false -> "Data_String_Regex_match_first_len"
+              FusedRegexMatchStr, true -> "Data_String_Regex_match_first_str_purs"
+              FusedRegexMatchStr, false -> "Data_String_Regex_match_first_str_ref"
+            justBound = Map.insert info.bindVar bindTy bound
             genArmWith armReuse armBound armExpr =
               if continuesLoop currentMod newMbLoop armExpr || alwaysDiverges armExpr || isJust armReuse.targetUnboxedRet then
                 emitExpr renames valueEnums currentMod allZeroArity armReuse newMbLoop aritiesMap globalClassFields armBound alive inEffectBlock armExpr
@@ -533,6 +550,6 @@ tryEmitFusedRegexMatchLenBranch { emitExpr, renames, valueEnums, currentMod, all
             justCode = genArm justBound info.justArm
             nothingCode = genArm bound info.nothingArm
         in "{\n    " <> rBind <> sBind <>
-           "if let std::option::Option::Some(mut " <> info.lenVar <> ") = " <> rePrefix <> "Data_String_Regex_match_first_len(" <> rRef <> ", " <> sRef <> ") {\n        " <>
+           "if let std::option::Option::Some(mut " <> info.bindVar <> ") = " <> rePrefix <> helperFn <> "(" <> rRef <> ", " <> sRef <> ") {\n        " <>
            justCode <> "\n    } else {\n        " <> nothingCode <> "\n    }\n}"
-  in map emitFusedRegexMatchLenBranch fusedRegexMatchLenBranch
+  in map emitFusedRegexMatchBranch fusedRegexMatchBranch

@@ -119,8 +119,6 @@ type CachedMeta =
   , directDeps :: Array String
   , codeSize :: Int
   , cargo :: String
-  , needsFancyRegex :: Boolean
-  , needsTokio :: Boolean
   , hasFfi :: Boolean
   , hasSpecAccessor :: Boolean
   , libRsSha :: String
@@ -340,8 +338,6 @@ encodeMeta m = do
   writeArray w writeStr m.directDeps
   writeVarInt w m.codeSize
   writeStr w m.cargo
-  writeBool w m.needsFancyRegex
-  writeBool w m.needsTokio
   writeBool w m.hasFfi
   writeBool w m.hasSpecAccessor
   writeStr w m.libRsSha
@@ -383,8 +379,6 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     directDeps <- readArray r readStr
     codeSize <- readVarInt r
     cargo <- readStr r
-    needsFancyRegex <- readBool r
-    needsTokio <- readBool r
     hasFfi <- readBool r
     hasSpecAccessor <- readBool r
     libRsSha <- readStr r
@@ -416,7 +410,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
       , arities, classFields, valueEnums, uncurriedFns, shapes, postPboShapes, classShapes
       , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs
       , monoSigHash, recordTypesHash, coreUsageTokens, crateImports, directDeps, codeSize, cargo
-      , needsFancyRegex, needsTokio, hasFfi, hasSpecAccessor, libRsSha, cargoTomlSha, interfaceHash
+      , hasFfi, hasSpecAccessor, libRsSha, cargoTomlSha, interfaceHash
       , globalLayoutHash, directives, implHashes, readImpls, readDirectives
       , depIfaces
       }

@@ -18,6 +18,7 @@ import Purust.CodeGen.Prelude.Arena (arenaRuntimeSource)
 import Purust.CodeGen.Prelude.ArrayShow (arrayAndShowRuntimeSource, thunkAndRecordASource)
 import Purust.CodeGen.Prelude.FfiRuntime (ffiRuntimeSource)
 import Purust.CodeGen.Prelude.Primitives (primitivesRuntimeSource)
+import Purust.CodeGen.Prelude.PursString (pursStringRuntimeSource)
 import Purust.CodeGen.Prelude.Records (RecordNames, emitRecordSectionsFiltered)
 import Purust.CodeGen.Prelude.Records (RecordNames) as RecordsReExport
 import Purust.CodeGen.Prelude.ValueImpl (fastExnAndTailSource, valueCoreMethodsSource)
@@ -106,41 +107,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "use perceus_ptr::PerceusPtr;\n" <>
   "pub use perceus_ptr::{LazyCell, LazyThunk};\n\n" <>
   "#[derive(Clone)]\npub enum Void {}\n\n" <>
-  "pub struct PurustStr {\n" <>
-  "    pub text: String,\n" <>
-  "    cu_len: std::sync::atomic::AtomicU32,\n" <>
-  "}\n" <>
-  "impl PurustStr {\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn from_string(s: String) -> Self {\n" <>
-  "        Self { text: s, cu_len: std::sync::atomic::AtomicU32::new(u32::MAX) }\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn from_str_slice(s: &str) -> Self {\n" <>
-  "        Self { text: s.to_owned(), cu_len: std::sync::atomic::AtomicU32::new(u32::MAX) }\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn as_str(&self) -> &str { self.text.as_str() }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn cu_len(&self) -> i64 {\n" <>
-  "        let cached = self.cu_len.load(std::sync::atomic::Ordering::Relaxed);\n" <>
-  "        if cached != u32::MAX { return cached as i64; }\n" <>
-  "        self.cu_len_slow()\n" <>
-  "    }\n" <>
-  "    #[cold]\n" <>
-  "    #[inline(never)]\n" <>
-  "    fn cu_len_slow(&self) -> i64 {\n" <>
-  "        let len = str_cu_length(&self.text);\n" <>
-  "        if len >= 0 && (len as u64) < (u32::MAX as u64) {\n" <>
-  "            self.cu_len.store(len as u32, std::sync::atomic::Ordering::Relaxed);\n" <>
-  "        }\n" <>
-  "        len\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn is_ascii_fast(&self) -> bool {\n" <>
-  "        self.cu_len() as usize == self.text.len()\n" <>
-  "    }\n" <>
-  "}\n\n" <>
+  pursStringRuntimeSource <>
   "pub struct TypedFuncBox {\n" <>
   "    pub dynamic: Value,\n" <>
   "    pub typed: Box<dyn std::any::Any>,\n" <>
@@ -163,7 +130,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    Int32Array(std::rc::Rc<Vec<i32>>),\n" <>
   "    IntArray(std::rc::Rc<Vec<i64>>),\n" <>
   "    NumberArray(std::rc::Rc<Vec<f64>>),\n" <>
-  "    SharedString(std::rc::Rc<PurustStr>),\n" <>
+  "    SharedString(PursString),\n" <>
   "    String(String),\n" <>
   funcVariants <>
   "    TypedFunc(std::rc::Rc<TypedFuncBox>),\n" <>
@@ -189,7 +156,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::Int32Array(v) => Value::Int32Array(std::rc::Rc::clone(v)),\n" <>
   "            Value::IntArray(v) => Value::IntArray(std::rc::Rc::clone(v)),\n" <>
   "            Value::NumberArray(v) => Value::NumberArray(std::rc::Rc::clone(v)),\n" <>
-  "            Value::SharedString(v) => Value::SharedString(std::rc::Rc::clone(v)),\n" <>
+  "            Value::SharedString(v) => Value::SharedString(v.clone()),\n" <>
   "            _ => self.clone_slow(),\n" <>
   "        }\n" <>
   "    }\n" <>

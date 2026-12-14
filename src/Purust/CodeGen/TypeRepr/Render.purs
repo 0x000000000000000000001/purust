@@ -46,7 +46,7 @@ codegenExprTypeWithValueEnumsPure enums currentMod _ ty = case unwrapType ty of
   Int -> "i64"
   Boolean -> "bool"
   Number -> "f64"
-  String -> "String"
+  String -> "purust_core::PursString"
   Char -> "char"
   ADT className fqn _ -> 
     let modName = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))

@@ -524,7 +524,7 @@ emitUnboxedVarAs renames valueEnums currentMod globalClassFields unboxedVars ali
         Number -> Just "unwrap_number()"
         Boolean -> Just "unwrap_bool()"
         Char -> Just "unwrap_char()"
-        String -> Just (if canMoveAny then "into_string()" else "unwrap_string()")
+        String -> Just (if canMoveAny then "into_purs_string()" else "unwrap_purs_string()")
         _ -> map (\innerTy -> (if canMoveAny then "into_class_shared" else "unwrap_class_shared") <> "::<" <> innerTy <> ">()") (sharedAdtUnboxInner valueEnums currentMod globalClassFields expected)
       conv = boxUnbox renames valueEnums globalClassFields currentMod expected fTy
   if unwrapType fTy == Any then do

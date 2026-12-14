@@ -10,7 +10,6 @@ import { empty } from '../../output/Data.Set/index.js';
 import { threadedRust, threadedPrelude, rustModules } from '../../src/Purust/Threading.js';
 import { foreignTypeForwards, foreignUnboundTypes } from '../../src/Purust/ForeignTypes.js';
 import { rustStringLiteral, rustStrLiteral, rustCharLiteral } from '../../src/Purust/Utf16.js';
-import { loadFfiCargo } from '../../src/Purust/FfiCargo.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const directory = mkdtempSync(join(tmpdir(), 'purust-native-ffi-'));
@@ -74,26 +73,9 @@ for (const text of ['', 'ascii "\\\'', 'é😀', '\ud800A\udfff', '\ue000\uffff'
   if (text) checks.push(`assert_eq!(utf16::Purust_Utf16_rustCharLiteral(${rustCharLiteral(text[0])}), ${str(rustCharLiteral(text[0]))});`);
 }
 mkdirSync(join(directory, 'src'));
-const valid = { schema: 1, dependencies: {
-  example: { version: '=1.2.3', 'default-features': false, features: ['abc', 'X_y+z'] },
-} };
-const invalid = [null, [], {}, { schema: 2, dependencies: {} }, { ...valid, extra: 1 },
-  { schema: 1, dependencies: { example: { version: '*' } } },
-  { schema: 1, dependencies: { tokio: { version: '=1.0.0' } } },
-  { schema: 1, dependencies: { 'some-crate': { version: '=1.0.0' }, some_crate: { version: '=1.0.0' } } },
-  { schema: 1, dependencies: { example: { version: '=1.0.0', features: ['a', 'a'] } } }];
-for (const [index, value] of [valid, ...invalid].entries()) {
-  const path = join(directory, `ffi-${index}.rs`);
-  writeFileSync(`${path}.cargo.json`, JSON.stringify(value));
-  if (index === 0) checks.push(`assert_eq!(run(cargo::Purust_FfiCargo_loadFfiCargo(${str(path)})).unwrap_string(), ${str(loadFfiCargo(path)())});`);
-  else {
-    assert.throws(() => loadFfiCargo(path)());
-    checks.push(`assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(cargo::Purust_FfiCargo_loadFfiCargo(${str(path)})))).is_err());`);
-  }
-}
 const modules = [
   ['threading', 'src/Purust/Threading.rs'], ['foreign', process.env.PURUST_FFI_SOURCE ?? 'src/Purust/ForeignTypes.rs'],
-  ['utf16', 'src/Purust/Utf16.rs'], ['cargo', 'src/Purust/FfiCargo.rs'], ['metrics', 'src/Purust/Metrics.rs'],
+  ['utf16', 'src/Purust/Utf16.rs'], ['metrics', 'src/Purust/Metrics.rs'],
   ['memo', '../../purescript-backend-optimizer-purust/src/PureScript/Backend/Optimizer/BoundedMemo.rs'],
 ];
 const main = `
@@ -128,7 +110,7 @@ fn main() {
 }
 `;
 try {
-  writeFileSync(join(directory, 'Cargo.toml'), `[package]\nname = "native_compiler_ffi_checks"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nfancy-regex = "0.13"\nregex = "=1.13.1"\nserde_json = "=1.0.145"\nperceus_ptr = { path = ${JSON.stringify(join(root, 'runtime/perceus_ptr'))}, features = ["threaded"] }\n`);
+  writeFileSync(join(directory, 'Cargo.toml'), `[package]\nname = "native_compiler_ffi_checks"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nfancy-regex = "0.13"\nregex = "=1.13.1"\nperceus_ptr = { path = ${JSON.stringify(join(root, 'runtime/perceus_ptr'))}, features = ["threaded"] }\n`);
   writeFileSync(join(directory, 'src/main.rs'), threadedPrelude(codegenPrelude(empty)) + '\nextern crate self as purust_core;\n' +
     modules.map(([name, path]) => `mod ${name} { use super::*;\n${threadedRust(read(path))}\n}\n`).join('') + main);
   const result = spawnSync('cargo', ['run', '--quiet'], { cwd: directory, encoding: 'utf8', timeout: 120_000,

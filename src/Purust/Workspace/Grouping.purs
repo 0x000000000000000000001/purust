@@ -12,8 +12,6 @@ module Purust.Workspace.Grouping
   , partitionWorkspaceGroups
   , partitionWorkspaceGroupsFor
   , computeOrReuseGroupPlan
-  , parseCargoDepMap
-  , mergeGroupCargoDeps
   , wrapGroupedModuleSource
   , emitGroupLibRs
   , crateRefFor
@@ -45,9 +43,6 @@ import Purust.Dependencies as Dependencies
 type GroupNode =
   { deps :: Array String
   , codeSize :: Int
-  , cargo :: String
-  , needsFancyRegex :: Boolean
-  , needsTokio :: Boolean
   }
 
 type GroupPlan =
@@ -242,7 +237,6 @@ isValidSavedPlan mainKey nodes saved =
     && Map.size saved == Map.size nodes
     && allMapped
     && mainIsSolo
-    && cargoCompatible
     && isAcyclicGroups nodes saved
   where
   soloName = "Purs_" <> mainKey
@@ -253,10 +247,6 @@ isValidSavedPlan mainKey nodes saved =
       Map.lookup mainKey saved == Just soloName
         && Array.all (\(Tuple m g) -> g /= soloName || m == mainKey) (Map.toUnfoldable saved :: Array (Tuple String String))
     else true
-  byGroup = foldl (\acc (Tuple m g) ->
-    Map.alter (Just <<< maybe [ m ] (\xs -> Array.snoc xs m)) g acc
-  ) Map.empty (Map.toUnfoldable saved :: Array (Tuple String String))
-  cargoCompatible = Array.all (groupCargoCompatible nodes) (Array.fromFoldable (Map.values byGroup))
 
 isAcyclicGroups :: Map String GroupNode -> Map String String -> Boolean
 isAcyclicGroups nodes modToGroup =
@@ -399,16 +389,15 @@ packComponents budgets nodes comps =
     placeBin bins comp =
       let
         s = sumSizes nodes comp
-        cDeps = combinedCargoMap nodes comp
         isSolo = s >= budgets.soloModBytes
       in
-        if isSolo then Array.snoc bins { mods: comp, sz: s, cargo: cDeps, solo: true }
+        if isSolo then Array.snoc bins { mods: comp, sz: s, solo: true }
         else
-          case Array.findIndex (\b -> not b.solo && b.sz + s <= budgets.shardBytes && cargoMapsCompatible b.cargo cDeps) bins of
+          case Array.findIndex (\b -> not b.solo && b.sz + s <= budgets.shardBytes) bins of
             Just idx ->
-              fromMaybe bins (Array.modifyAt idx (\b -> { mods: b.mods <> comp, sz: b.sz + s, cargo: Map.union b.cargo cDeps, solo: false }) bins)
+              fromMaybe bins (Array.modifyAt idx (\b -> { mods: b.mods <> comp, sz: b.sz + s, solo: false }) bins)
             Nothing ->
-              Array.snoc bins { mods: comp, sz: s, cargo: cDeps, solo: false }
+              Array.snoc bins { mods: comp, sz: s, solo: false }
     packed = foldl placeBin [] sorted
   -- Schedule largest crates first within each parallel band (LPT order) so Cargo
   -- starts heavy compilation units immediately rather than trailing at the end.
@@ -467,67 +456,6 @@ formatGroupName i =
   let s = show i
       pad = if i < 10 then "00" else if i < 100 then "0" else ""
   in "purs_g" <> pad <> s
-
--- | Parse single-line `crate-name = ...` Cargo dependency entries keyed by
--- | normalized crate name (`_` normalized to `-`).
-parseCargoDepMap :: String -> Map String String
-parseCargoDepMap raw =
-  foldl addLine Map.empty (String.split (Pattern "\n") raw)
-  where
-  addLine acc line =
-    let trimmed = String.trim line
-    in
-      if trimmed == "" || String.take 1 trimmed == "#" then acc
-      else case String.indexOf (Pattern "=") trimmed of
-        Nothing -> acc
-        Just idx ->
-          let key = String.replaceAll (Pattern "_") (Replacement "-") (String.trim (String.take idx trimmed))
-          in if key == "" then acc else Map.insert key trimmed acc
-
-combinedCargoMap :: Map String GroupNode -> Array String -> Map String String
-combinedCargoMap nodes =
-  foldl (\acc m -> case Map.lookup m nodes of
-    Nothing -> acc
-    Just n -> Map.union acc (parseCargoDepMap n.cargo)
-  ) Map.empty
-
-cargoMapsCompatible :: Map String String -> Map String String -> Boolean
-cargoMapsCompatible a b =
-  Array.all (\(Tuple k v) -> case Map.lookup k a of
-    Nothing -> true
-    Just existing -> existing == v
-  ) (Map.toUnfoldable b :: Array (Tuple String String))
-
-groupCargoCompatible :: Map String GroupNode -> Array String -> Boolean
-groupCargoCompatible nodes ms =
-  (foldl step { ok: true, seen: Map.empty } ms).ok
-  where
-  step st m
-    | not st.ok = st
-    | otherwise = case Map.lookup m nodes of
-        Nothing -> st
-        Just n ->
-          let dm = parseCargoDepMap n.cargo
-          in if cargoMapsCompatible st.seen dm then { ok: true, seen: Map.union st.seen dm }
-             else { ok: false, seen: st.seen }
-
--- | Merge and deduplicate external Cargo dependencies across all modules in a
--- | group crate.
-mergeGroupCargoDeps
-  :: Boolean
-  -> Array { modKey :: String, cargo :: String, needsFancyRegex :: Boolean, needsTokio :: Boolean }
-  -> String
-mergeGroupCargoDeps threaded items =
-  let
-    needsFancy = Array.any _.needsFancyRegex items
-    needsRegexAuto = Array.any (\it -> it.modKey == "Data_String_Regex") items
-    rawMap = foldl (\acc it -> Map.union acc (parseCargoDepMap it.cargo)) Map.empty items
-    needsTokio = threaded && Array.any _.needsTokio items && not (Map.member "tokio" rawMap)
-    withFancy = if needsFancy then Map.insert "fancy-regex" "fancy-regex = \"0.13\"" rawMap else rawMap
-    withRegex = if needsRegexAuto then Map.insert "regex-automata" "regex-automata = { version = \"0.4\", default-features = false, features = [\"alloc\", \"syntax\", \"meta\", \"nfa\", \"dfa\", \"hybrid\"] }" withFancy else withFancy
-    withTokio = if needsTokio then Map.insert "tokio" "tokio = { version = \"1.53.1\", features = [\"rt-multi-thread\", \"time\", \"sync\", \"macros\"] }" withRegex else withRegex
-    lines = Array.fromFoldable (Map.values withTokio)
-  in if Array.null lines then "" else String.joinWith "\n" lines <> "\n"
 
 -- | Resolve how external crates (such as root `src/main.rs`) qualify a module.
 crateRefFor :: Map String String -> String -> String

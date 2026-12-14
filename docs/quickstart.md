@@ -138,6 +138,49 @@ In a standard Spago workspace, override FFI packages under
 `bootstrap-sources.json`, run `spago fetch` once to populate `.spago/` and
 `spago.lock`, and build with `purust --main Main -o hello`.
 
+## 4. Use Cargo crates
+
+Pure PureScript projects using official `purust-*` libraries (including
+`Effect.Aff`, `Data.UUID`, `Effect.Random`, `Yoga.JSON`, `JS.BigInt`,
+`Data.String.Regex`, and `Node.*`) require **zero `Cargo.toml`**: `purust`
+ships built-in defaults for every crate used by the official `purust-*` stdlib.
+
+When your own `.rs` FFI modules call third-party crates from crates.io, git, or
+local paths, declare them in a single standard `Cargo.toml` at your project
+root (with an optional sibling `Cargo.lock` for exact lockfile pinning):
+
+```toml
+[dependencies]
+serde_json = "1.0"
+tokio-postgres = "=0.7.18"
+xxhash-rust = { version = "=0.8.15", default-features = false, features = ["xxh64"] }
+my-local-helper = { path = "./crates/my-local-helper" }
+```
+
+Then compile normally:
+
+```bash
+purust --main Main -o app
+# Or point to a manifest outside the current directory:
+purust --main Main --cargo-toml path/to/Cargo.toml -o app
+```
+
+How `purust` wires dependencies automatically:
+
+- Scans each `.rs` FFI file for external crate references (`use foo::...`,
+  `extern crate foo`, `foo::...`), emits every referenced crate under
+  `[workspace.dependencies]` in `output/purust_output/Cargo.toml`, and attaches
+  `foo = { workspace = true }` only to the crates that reference it.
+- Your root `Cargo.toml` always takes precedence over the built-in stdlib
+  defaults (and when you customize `tokio`, `purust` preserves your version and
+  merges the features required by `Effect.Aff`).
+- Rebases relative `path = "..."` dependencies and `[patch.*]` entries
+  automatically, and syncs a sibling `Cargo.lock` into `output/purust_output/`
+  whenever missing or changed.
+- Fails fast at compile time with an actionable error if an `.rs` file
+  references a crate absent from both `Cargo.toml` and the built-in stdlib
+  catalog.
+
 ## Minimal check without FFI
 
 You can also compile standalone `.purs` files without a `spago.yaml` using

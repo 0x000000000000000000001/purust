@@ -6,7 +6,10 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import * as Map from '../../output/Data.Map/index.js';
 import { codegenPrelude } from '../../output/Purust.CodeGen/index.js';
+import { stdlibCargoDeps } from '../../output/Purust.Cargo.Deps/index.js';
+import { renderCargoDepLine } from '../../output/Purust.Cargo.Toml/index.js';
 import { fromFoldable } from '../../output/Data.Set/index.js';
 import { ordString } from '../../output/Data.Ord/index.js';
 import { foldableArray } from '../../output/Data.Foldable/index.js';
@@ -23,13 +26,13 @@ const remote = path => '/var/www/b8x/run/bak/' + relative(mount, path);
 const read = path => readFileSync(resolve(root, path), 'utf8');
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const fixtureSource = read('../purust-uuid/src/Data/UUID.js');
-const manifest = JSON.parse(read('../purust-uuid/src/Data/UUID.rs.cargo.json'));
+const uuidDepLine = renderCargoDepLine(Map.lookup(ordString)('uuid')(stdlibCargoDeps).value0);
 const prelude = codegenPrelude(fromFoldable(foldableArray)(ordString)(['']));
 const report = { complete: false, commands: [], modes: [], inputs: [
   'output/Purust.CodeGen/index.js', 'src/Purust/RecordFields.js', 'src/Purust/Utf16.js', 'src/Purust/Threading.js',
   'tests/integration/uuid-ffi.mjs', 'runtime/perceus_ptr/src/lib.rs', 'runtime/perceus_ptr/src/local.rs',
   'runtime/perceus_ptr/src/threaded.rs', '../purust-exceptions/src/Effect/Exception.rs',
-  '../purust-uuid/src/Data/UUID.js', '../purust-uuid/src/Data/UUID.rs', '../purust-uuid/src/Data/UUID.rs.cargo.json',
+  '../purust-uuid/src/Data/UUID.js', '../purust-uuid/src/Data/UUID.rs',
 ].map(p => { const path = resolve(root, p); return { path, sha256: hash(path) }; }) };
 const save = () => writeFileSync(join(directory, 'report.json'), JSON.stringify(report, null, 2));
 console.log(directory);
@@ -193,8 +196,7 @@ pub use exception::{purust_exception_raise,Effect_Exception_errorWithName};
 mod ffi { ${adapt(read('../purust-uuid/src/Data/UUID.rs'))} }
 ${adapt(checks)}`;
     writeFileSync(join(dir, 'main.rs'), code); writeFileSync(join(dir, 'cases.tsv'), vectors);
-    const dependency = manifest.dependencies.uuid;
-    writeFileSync(join(dir, 'Cargo.toml'), `[package]\nname="uuid_ffi"\nversion="0.0.0"\nedition="2021"\n[[bin]]\nname="uuid_ffi"\npath="main.rs"\n[features]\nthreaded=[]\n[dependencies]\nuuid={version=${JSON.stringify(dependency.version)},features=${JSON.stringify(dependency.features)}}\n`);
+    writeFileSync(join(dir, 'Cargo.toml'), `[package]\nname="uuid_ffi"\nversion="0.0.0"\nedition="2021"\n[[bin]]\nname="uuid_ffi"\npath="main.rs"\n[features]\nthreaded=[]\n[dependencies]\n${uuidDepLine}\n`);
     if (!threaded) run(`fetch-${mode}`, ['exec', '-w', remote(dir), 'core-api-cli-1', 'cargo', 'fetch']);
     const native = run(`native-${mode}`, ['exec', '-w', remote(dir), '-e', 'CARGO_BUILD_JOBS=1', '-e', 'CARGO_PROFILE_DEV_DEBUG=0',
       '-e', 'CARGO_INCREMENTAL=0', 'core-api-cli-1', 'cargo', 'run', '--offline', '--quiet', ...(threaded ? ['--features', 'threaded'] : [])]);

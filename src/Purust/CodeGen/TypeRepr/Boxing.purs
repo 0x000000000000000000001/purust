@@ -326,20 +326,20 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
           fromMaybe ("(" <> code <> ").into_char()") (stripBoxedScalarWrapper "crate::mk_char(" code)
         else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "char" then
           fromMaybe ("crate::mk_char(" <> code <> ")") (stripIntoMethodSuffix ").into_char()" code)
-        else if expStr == "String" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
+        else if expStr == "purust_core::PursString" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
           case stripBoxedScalarWrapper "purust_core::mk_shared_string(" code of
             Just inner -> inner
-            Nothing -> fromMaybe ("(" <> code <> ").into_string()") (stripBoxedScalarWrapper "purust_core::Value::String(" code)
-        -- An owned String gives a diverging expression a sized expected type.
+            Nothing -> fromMaybe ("(" <> code <> ").into_purs_string()") (stripBoxedScalarWrapper "purust_core::Value::SharedString(" code)
+        -- An owned PursString gives a diverging expression a sized expected type.
         -- Borrowing it as &str first makes Rust infer an unsized `str` for !.
-        else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "String" then
-          fromMaybe ("purust_core::mk_shared_string(" <> code <> ")") (stripIntoStringSuffix code)
+        else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "purust_core::PursString" then
+          fromMaybe ("purust_core::Value::SharedString(" <> code <> ")") (stripIntoStringSuffix code)
         -- Function adapters and unsafeCoerce/Variant branches can bridge distinct
         -- concrete scalars or nominal ADTs. Route through Value so runtime tags
         -- are preserved and any incompatible branch compiles and fails cleanly
         -- only if dynamically reached.
-        else if (isActADT && Array.elem expStr [ "()", "i64", "f64", "bool", "char", "String" ])
-             || (Array.elem actStr [ "()", "i64", "f64", "bool", "char", "String" ] && Array.elem expStr [ "()", "i64", "f64", "bool", "char", "String" ])
+        else if (isActADT && Array.elem expStr [ "()", "i64", "f64", "bool", "char", "purust_core::PursString" ])
+             || (Array.elem actStr [ "()", "i64", "f64", "bool", "char", "purust_core::PursString" ] && Array.elem expStr [ "()", "i64", "f64", "bool", "char", "purust_core::PursString" ])
              || (isActADT && isExpADT) then
           boxUnboxPure renames valueEnums globalClassFields currentMod expected Any
             (boxUnboxPure renames valueEnums globalClassFields currentMod Any actual code)
@@ -395,4 +395,4 @@ stripIntoMethodSuffix sfx raw =
      else Nothing
 
 stripIntoStringSuffix :: String -> Maybe String
-stripIntoStringSuffix = stripIntoMethodSuffix ").into_string()"
+stripIntoStringSuffix = stripIntoMethodSuffix ").into_purs_string()"

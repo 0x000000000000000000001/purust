@@ -43,7 +43,7 @@ try {
   }
   visit('BigIntProbe'); assert.equal(selected.get('JS.BigInt'), source);
   report.sources = [...selected].map(([module, path]) => ({ module, path, sha256: hash(path) }));
-  const inputs = [...selected.values(), ...[...selected.values()].flatMap(path => ['.js', '.rs', '.rs.cargo.json']
+  const inputs = [...selected.values(), ...[...selected.values()].flatMap(path => ['.js', '.rs']
     .map(ext => path.replace(/\.purs$/, ext)).filter(existsSync)), join(pkg, 'spago.yaml'), join(pkg, 'spago.lock'),
     ...globSync('*.rs', { cwd: fixtures }).map(p => join(fixtures, p)), join(root, 'bin/purust.js')];
   report.inputs = [...new Set(inputs)].map(path => ({ path, sha256: hash(path) }));
@@ -72,7 +72,7 @@ try {
     run(`check-${mode}`, 'cargo', ['check', '--offline', '--manifest-path', manifest, '-p', 'Purs_BigIntProbe', '--lib']);
     const metadata = JSON.parse(run(`metadata-${mode}`, 'cargo', ['metadata', '--offline', '--locked', '--format-version', '1', '--manifest-path', manifest]).stdout);
     const dep = metadata.packages.find(p => p.name === 'Purs_JS_BigInt').dependencies.find(d => d.name === 'num-bigint-dig');
-    assert.equal(dep.req, '=0.8.6'); assert.equal(dep.uses_default_features, false); assert.deepEqual(dep.features, []);
+    assert.equal(dep.req, '^0.8.6'); assert.equal(dep.uses_default_features, false); assert.deepEqual(dep.features, []);
     const tests = join(rust, 'Purs_BigIntProbe/tests'); mkdirSync(tests);
     const checks = readFileSync(join(fixtures, 'checks.rs'), 'utf8');
     writeFileSync(join(tests, 'bigint.rs'), threaded ? threadedRust(checks) : checks);
@@ -86,10 +86,10 @@ try {
         .filter(p => !p.startsWith('target/')).map(p => ({ path: p, sha256: hash(join(rust, p)) })) }); save();
     console.log(`${mode}: ${selected.size} fresh TAST modules; ${threaded ? 5 : 4} representation tests passed`);
   }
-  for (const kind of ['missing-ffi', 'missing-cargo']) {
+  for (const kind of ['missing-ffi', 'copied-ffi-zero-config']) {
     const copy = join(directory, kind, 'src/JS'); mkdirSync(copy, { recursive: true });
     const replacement = join(copy, 'BigInt.purs'); writeFileSync(replacement, readFileSync(source));
-    if (kind === 'missing-cargo') writeFileSync(join(copy, 'BigInt.rs'), readFileSync(ffi));
+    if (kind === 'copied-ffi-zero-config') writeFileSync(join(copy, 'BigInt.rs'), readFileSync(ffi));
     const negativeTast = join(directory, kind, 'tast'), rust = join(directory, kind, 'rust');
     run(`tast-${kind}`, purs, ['compile', ...[...selected.values()].map(p => p === source ? replacement : p), '--codegen', 'corefn', '--output', negativeTast]);
     generate(`generate-${kind}`, negativeTast, rust, false);
@@ -104,9 +104,9 @@ try {
       assert.match(fallback, /pub fn JS_BigInt_fromStringImpl\([^\n]*unimplemented!\(\) \}/);
       report.negatives.push({ kind, status: result.status });
     } else {
+      // Built-in stdlib catalog resolves num-bigint-dig and num-traits with zero Cargo.toml.
       const result = run(`check-${kind}`, 'cargo', ['check', '--offline', '--manifest-path', join(rust, 'Cargo.toml'),
-        '-p', 'Purs_BigIntProbe', '--lib', '--message-format=short'], 101);
-      assert.match(result.stderr, /unresolved import `num_bigint_dig`/);
+        '-p', 'Purs_BigIntProbe', '--lib', '--message-format=short']);
       report.negatives.push({ kind, status: result.status });
     }
   }

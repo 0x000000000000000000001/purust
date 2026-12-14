@@ -549,7 +549,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                  let capBinds = Array.mapWithIndex (\i c ->
                                        "let mut __ldf_c_" <> show i <> " = " <>
                                        (if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
-                                        else if Set.member c reuseContext.borrowedStrVars then c <> ".to_owned()"
+                                        else if Set.member c reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> c <> ")"
                                         else c <> ".clone()") <> ";") lInfo.captures
                                      argBinds = Array.mapWithIndex (\i a -> "let mut __ldf_a_" <> show i <> " = " <> a <> ";") argCodes
                                      thunkCallArgs =

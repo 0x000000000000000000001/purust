@@ -10,7 +10,7 @@ dated verification evidence, see the [Quality record](quality.md).
 | --- | --- |
 | Package | `purust` |
 | Source version | [`package.json`](../package.json) (`1.0.0`) |
-| Compatibility | SemVer `1.x` (CLI flags, idiomatic & legacy `.rs` FFI contracts, `.rs.cargo.json` schema 1) |
+| Compatibility | SemVer `1.x` (CLI flags, idiomatic & legacy `.rs` FFI contracts, root `Cargo.toml` dependency integration) |
 | License | MIT ([`LICENSE`](../LICENSE)) |
 | Pinned inputs | [`bootstrap-sources.json`](../bootstrap-sources.json) |
 
@@ -20,7 +20,7 @@ dated verification evidence, see the [Quality record](quality.md).
 - Core compilation and build flags: `--main`, `--output`, `--out`, `-o`/`--bin`,
   `--build`, `--dev`, `--release`, `--threaded`, `--single-threaded`,
   `--monomorphize`, `--watch`,
-  `--force`, `--ffi-dir`/`--ffi`, `--spago`, `--spago-test`, `--spago-package`,
+  `--force`, `--ffi-dir`/`--ffi`, `--cargo-toml`, `--spago`, `--spago-test`, `--spago-package`,
   `--sources`, `--from-corefn`, `--emit-tcorefn`, `--json-errors`,
   `--censor-codes`, `--strict`, `--rewrite-limit`, `--profile-build`,
   `--trace-phases`, `--verbose`, `-q`/`--quiet`, `-v`/`-V`/`--version`,

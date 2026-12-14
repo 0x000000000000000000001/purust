@@ -13,6 +13,7 @@ module Purust.EmitModule
 import Prelude
 
 import Data.Array as Array
+import Data.Either (Either(..))
 import Data.Int as Int
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, maybe)
@@ -23,6 +24,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Aff (Aff)
+import Effect.Exception as Exception
 import Node.Encoding (Encoding(..))
 import Node.FS.Sync as FS
 import PureScript.Backend.Optimizer.App (loadDirectives)
@@ -33,10 +35,10 @@ import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), 
 import Purust.Analysis.ASTCollector as Purust.ASTCollector
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.Cache.Bin as Bin
+import Purust.Cargo.Deps (checkLegacyCargoSidecar, encodeCrateList, scanRustExternalCrates)
 import Purust.CodeGen (codegenModuleWithMode, codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
 import Purust.CodeGen.Types (DirectEffFnInfo)
 import Purust.DataLayout (ValueEnums)
-import Purust.FfiCargo (loadFfiCargo)
 import Purust.ForeignTypes (foreignTypeForwards, foreignUnboundTypes)
 import Purust.IdiomaticFfi (adaptFfi)
 import Purust.Metrics as Metrics
@@ -224,9 +226,13 @@ generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns 
       modPrefix = modName <> "_"
       source = input.source
       ffiPathMb = input.ffiPath
-  cargo <- case ffiPathMb of
-    Just ffiPath -> loadFfiCargo ffiPath
-    Nothing -> pure ""
+  case ffiPathMb of
+    Just ffiPath -> do
+      legacyCheck <- checkLegacyCargoSidecar ffiPath
+      case legacyCheck of
+        Left err -> Exception.throw err
+        Right _ -> pure unit
+    Nothing -> pure unit
   let
     genFallback name ty =
       let argTypes = extractAllArgTypes ty
@@ -238,6 +244,7 @@ generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns 
             "bool" -> "false"
             "char" -> "'\\0'"
             "String" -> "String::new()"
+            "purust_core::PursString" -> "purust_core::PursString::new()"
             _ -> "unimplemented!()"
       in "pub fn " <> modPrefix <> sanitizeIdent (unwrap name) <> "(" <> String.joinWith ", " parameters <> ") -> " <> retTyStr <> " { " <> defaultRet <> " }\n"
   ffiContentRaw <- case ffiPathMb of
@@ -267,6 +274,9 @@ generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns 
         Tuple _ Nothing -> ""
       ) (Map.toUnfoldable foreignArr)
   let ffiContent = ffiContentRaw <> stdlibNowHelpers modName ffiContentRaw
+      cargo = case ffiPathMb of
+        Just _ -> encodeCrateList (scanRustExternalCrates ffiContent)
+        Nothing -> ""
       combinedRust = rsFile <> "\n" <> ffiContent
       opaqueTypes = foreignTypeForwards source combinedRust
       rawModules = Set.toUnfoldable (Purust.ASTCollector.collectModulesModule (Module coreFnMod)) :: Array String
@@ -430,7 +440,13 @@ stdlibNowHelpers modName ffiContentRaw =
       "#[inline] pub fn Data_String_Regex__match_ref(j: purust_core::Func1<crate::UnknownType, std::rc::Rc<Purs_Data_Maybe::Maybe>>, n: std::rc::Rc<Purs_Data_Maybe::Maybe>, r: &Regex, t: &str) -> std::rc::Rc<Purs_Data_Maybe::Maybe> { Data_String_Regex__match(j, n, std::rc::Rc::new(r.clone()), t.to_owned()) }\n" <>
       "#[inline] pub fn Data_String_Regex__replaceBy_ref(j: purust_core::Func1<crate::UnknownType, std::rc::Rc<Purs_Data_Maybe::Maybe>>, n: std::rc::Rc<Purs_Data_Maybe::Maybe>, r: &Regex, rep: purust_core::Func2<String, crate::UnknownType, String>, t: &str) -> String { Data_String_Regex__replaceBy(j, n, std::rc::Rc::new(r.clone()), rep, t.to_owned()) }\n") <>
     (if String.contains (Pattern "Data_String_Regex_match_first_len") ffiContentRaw then "" else
-      "\n#[inline] pub fn Data_String_Regex_match_first_len(r: &Regex, t: &str) -> std::option::Option<i64> { let m = Data_String_Regex__match_ref(purust_core::Func1::Static(Purs_Data_Maybe::Data_Maybe_Just), std::rc::Rc::new(Purs_Data_Maybe::Maybe::Nothing), r, t); match m.as_ref() { Purs_Data_Maybe::Maybe::Just(arr) => arr.array_get_opt(0).and_then(|v| match v.unwrap_class::<Purs_Data_Maybe::Maybe>().as_ref() { Purs_Data_Maybe::Maybe::Just(s) => std::option::Option::Some(purust_core::str_cu_length(s.unwrap_string_ref())), _ => std::option::Option::None }), _ => std::option::Option::None } }\n") <>
+      "\n#[inline] pub fn Data_String_Regex_match_first_len(r: &Regex, t: &str) -> std::option::Option<i64> { let m = Data_String_Regex__match_ref(purust_core::Func1::Static(Purs_Data_Maybe::Data_Maybe_Just), Purs_Data_Maybe::Maybe::__purust_ctor_Nothing(), r, t); match m.as_ref() { Purs_Data_Maybe::Maybe::Just(arr) => arr.array_get_opt(0).and_then(|v| match v.unwrap_class::<Purs_Data_Maybe::Maybe>().as_ref() { Purs_Data_Maybe::Maybe::Just(s) => std::option::Option::Some(purust_core::str_cu_length(s.unwrap_string_ref())), _ => std::option::Option::None }), _ => std::option::Option::None } }\n") <>
+    (if String.contains (Pattern "Data_String_Regex_match_first_str_ref") ffiContentRaw then "" else
+      "\n#[inline] pub fn Data_String_Regex_match_first_str_ref(r: &Regex, t: &str) -> std::option::Option<purust_core::PursString> { let m = Data_String_Regex__match_ref(purust_core::Func1::Static(Purs_Data_Maybe::Data_Maybe_Just), Purs_Data_Maybe::Maybe::__purust_ctor_Nothing(), r, t); match m.as_ref() { Purs_Data_Maybe::Maybe::Just(arr) => arr.array_get_opt(0).and_then(|v| match v.unwrap_class::<Purs_Data_Maybe::Maybe>().as_ref() { Purs_Data_Maybe::Maybe::Just(s) => std::option::Option::Some(s.unwrap_purs_string()), _ => std::option::Option::None }), _ => std::option::Option::None } }\n") <>
+    (if String.contains (Pattern "Data_String_Regex_test_purs") ffiContentRaw then "" else
+      "\n#[inline] pub fn Data_String_Regex_test_purs(r: &Regex, t: &purust_core::PursString) -> bool { Data_String_Regex_test_ref(r, t.as_str()) }\n" <>
+      "#[inline] pub fn Data_String_Regex_match_first_len_purs(r: &Regex, t: &purust_core::PursString) -> std::option::Option<i64> { Data_String_Regex_match_first_len(r, t.as_str()) }\n" <>
+      "#[inline] pub fn Data_String_Regex_match_first_str_purs(r: &Regex, t: &purust_core::PursString) -> std::option::Option<purust_core::PursString> { Data_String_Regex_match_first_str_ref(r, t.as_str()) }\n") <>
     (if String.contains (Pattern "Data_String_Regex_replaceBy_slices_ref") ffiContentRaw then "" else
       "\n#[inline] pub fn Data_String_Regex_replaceBy_slices_ref<F: FnMut(&str, &[std::option::Option<&str>], &mut String)>(r: &Regex, t: &str, mut write_rep: F) -> String { let mut out = String::new(); let _ = (r, t, &mut write_rep, &mut out); unimplemented!(\"Data_String_Regex_replaceBy_slices_ref requires purust-strings FFI\") }\n")
   else ""

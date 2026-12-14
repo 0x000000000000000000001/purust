@@ -10,7 +10,7 @@ Choose a guide for your task. These pages describe this checkout of `purust`.
 | Move an existing JS or Go PureScript project to Rust | [Migration](migration.md#from-a-javascript-project) |
 | Write idiomatic Rust FFI modules (`pub fn`, `pub async fn`, structs, `Result`/`Option`) | [Idiomatic Rust FFI](ffi-idiomatic.md) |
 | Wrap `&mut`, consuming `self`, and scoped Rust resources without `unsafe` | [FFI ownership & linearity](ffi-ownership.md) |
-| Low-level prefixed Rust FFI ABI and `.rs.cargo.json` Cargo crates | [Rust FFI reference](ffi.md) |
+| Low-level prefixed Rust FFI ABI and root `Cargo.toml` crates | [Rust FFI reference](ffi.md) |
 | Understand UTF-16 PureScript strings and chars in Rust | [String representation](string-representation.md) |
 | Browse minimal and FFI examples | [Hello World](../examples/hello-world/README.md) · [Hello FFI](../examples/hello-ffi/README.md) · [FFI session](../examples/ffi-session/README.md) ([all examples](../examples/README.md)) |
 | Look up CLI commands, flags, or environment variables | [CLI reference](cli.md) |

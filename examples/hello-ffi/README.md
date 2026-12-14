@@ -70,5 +70,7 @@ pub fn printLine(message: &str) {
 ```
 
 See the [Idiomatic Rust FFI guide](../../docs/ffi-idiomatic.md) for generics,
-`Option`/`Result`/`Tuple`, records, handles, `EffectFnAff` with cooperative cancellation,
-and [docs/ffi.md](../../docs/ffi.md) for `.rs.cargo.json` Crate sidecars.
+`Option`/`Result`/`Tuple`, records, handles (`&H`, `&mut H`, consuming `H`),
+`EffectFnAff` with automatic or cooperative cancellation, and
+[docs/ffi.md](../../docs/ffi.md#adding-cargo-crate-dependencies) for root
+`Cargo.toml` crate dependencies.

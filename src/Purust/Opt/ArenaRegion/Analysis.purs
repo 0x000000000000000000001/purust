@@ -68,7 +68,7 @@ collectArenaAdts valueEnums modNameStr hasStandardMap dataDecls =
                       _ -> false
                 in if isDirectRec then Just { idx: i, rec: true, isStr: false }
                    else if not mentions && not isOpaqueAny && not (String.contains (Pattern ("crate::" <> rustEnumName)) fRepr) then
-                     Just { idx: i, rec: false, isStr: unwrapType fTy == String && fRepr == "String" }
+                     Just { idx: i, rec: false, isStr: unwrapType fTy == String && (fRepr == "purust_core::PursString" || fRepr == "String") }
                    else Nothing
               ) ctor.fields
           in if Array.any isNothing fieldInfos then Nothing

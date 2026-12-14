@@ -50,7 +50,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
       _ -> [ e ]
     parts = flatten lhs <> flatten rhs
   in case parts of
-    [] -> "String::new()"
+    [] -> "purust_core::PursString::new()"
     [ single ] ->
       let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive false single
       in boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound single) raw
@@ -101,7 +101,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                         bRepr = codegenExprTypeWithValueEnums valueEnums currentMod false bTy
                         isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
                         isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
-                        fExpr = if fieldRepr == "String" then "&**__f"
+                        fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "__f.as_str()"
                                 else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                                 else ""
                     in if fExpr /= "" && (isRc || isBorrowed) then
@@ -243,7 +243,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                       let pTy = inferTypeExpr currentMod aritiesMap globalClassFields bound p
                           raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false p
                           strCode = boxUnbox renames valueEnums globalClassFields currentMod String pTy raw
-                      in { decl: "    let " <> varName <> ": String = " <> strCode <> ";\n"
+                      in { decl: "    let " <> varName <> ": purust_core::PursString = " <> strCode <> ";\n"
                          , cap: varName <> ".len()"
                          , push: "    __sb.push_str(" <> varName <> ".as_str());\n"
                          }
@@ -265,8 +265,8 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
           Just _ -> String.joinWith "" (map _.push (Array.drop 1 partInfos))
           Nothing -> String.joinWith "" (map _.push partInfos)
       in case inPlaceOwner of
-        Just v0 -> "{\n" <> decls <> "    let mut __sb: String = " <> v0 <> ";\n" <> pushes <> "    __sb\n}"
-        Nothing -> "{\n" <> decls <> "    let mut __sb = String::with_capacity(" <> capSum <> ");\n" <> pushes <> "    __sb\n}"
+        Just v0 -> "{\n" <> decls <> "    (" <> v0 <> ").with_append(|__sb| {\n" <> pushes <> "    })\n}"
+        Nothing -> "{\n" <> decls <> "    let mut __sb = String::with_capacity(" <> capSum <> ");\n" <> pushes <> "    purust_core::PursString::from_std_string(__sb)\n}"
 
 tryEmitStackStrAppend ::
   EmitExprFn ->
@@ -340,7 +340,7 @@ tryEmitStackStrAppend emitExpr renames valueEnums currentMod allZeroArity reuseC
                        let pTy = inferTypeExpr currentMod aritiesMap globalClassFields bound p
                            raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false p
                            strCode = boxUnbox renames valueEnums globalClassFields currentMod String pTy raw
-                       in { decl: "    let " <> varName <> ": String = " <> strCode <> ";\n"
+                       in { decl: "    let " <> varName <> ": purust_core::PursString = " <> strCode <> ";\n"
                           , push: "    __sb.push_str(" <> varName <> ".as_str());\n"
                           , sliceExpr: Just (varName <> ".as_str()")
                           , charExpr: Nothing

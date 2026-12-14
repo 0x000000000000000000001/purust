@@ -35,7 +35,7 @@ import Purust.CodeGen.Ir.Core (alwaysDiverges, annotateScopedResult, checkAltJoi
 import Purust.CodeGen.Ir.Simplify (inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.List.Analysis (matchTwoListPopLet)
 import Purust.CodeGen.List.Emit (emitListCallWithTransforms)
-import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, extractFusedRegexMatchFirstLenBranch)
+import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, extractFusedRegexMatchFirstBranch)
 import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall)
 import Purust.CodeGen.Map.Analysis (matchFlatMapLet)
 import Purust.CodeGen.Map.Emit (emitFlatMapProducer, emitScalarizedFoldRecordLet)
@@ -152,7 +152,7 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
       Just _ -> isJust (extractFusedUnconsBranch cName ("__purust_uc_h_" <> cName) ("__purust_uc_t_" <> cName) cBody)
     isFusableRegexMatchLenLet cName cVal cBody = case matchRegexMatchVal currentMod cVal of
       Nothing -> false
-      Just _ -> isJust (extractFusedRegexMatchFirstLenBranch currentMod cName ("__purust_re_len_" <> cName) cBody)
+      Just _ -> isJust (extractFusedRegexMatchFirstBranch currentMod cName ("__purust_re_len_" <> cName) ("__purust_re_str_" <> cName) cBody)
     outerScopedTy :: NeutralExpr -> Maybe ExprType
     outerScopedTy (NeutralExpr (Syn.TypeApp inner _)) = outerScopedTy inner
     outerScopedTy (NeutralExpr (Typed ty _)) =

@@ -181,32 +181,21 @@ Because `s` is rank-2 quantified (`forall s. Tx s -> TxM s a`) and no `runTxM` i
 
 A single region `s` enforces scope confinement, not mid-block invalidation. When an API genuinely needs an explicit state machine inside one block (`Init -> Authenticated -> Closed`, or rejecting `send` right after `close`), an ad-hoc indexed monad using PureScript's built-in `QualifiedDo` takes ~15 lines in the wrapper module with zero external dependencies.
 
-`src/Session.rs`:
+`src/Session.rs` (zero manual `Mutex` / `Option` boilerplate; `purust` wraps `&mut RawHandle` and consuming `RawHandle` automatically):
 
 ```rust
-use tokio::sync::Mutex;
-
-pub struct RawHandle(Mutex<Option<NativeSession>>);
+pub struct RawHandle(NativeSession);
 
 pub async fn openImpl() -> Result<RawHandle, String> {
-    Ok(RawHandle(Mutex::new(Some(NativeSession::open().await?))))
+    Ok(RawHandle(NativeSession::open().await?))
 }
 
-pub async fn sendImpl(h: &RawHandle, msg: &str) -> Result<(), String> {
-    let mut g = h.0.lock().await;
-    g.as_mut().ok_or("session closed")?.send(msg).await
+pub async fn sendImpl(h: &mut RawHandle, msg: &str) -> Result<(), String> {
+    h.0.send(msg).await
 }
 
-pub async fn closeImpl(h: &RawHandle) -> Result<i32, String> {
-    let raw = h.0.lock().await.take().ok_or("session closed")?;
-    raw.close().await
-}
-
-pub async fn dropIfOpenImpl(h: &RawHandle) -> Result<(), String> {
-    if let Some(raw) = h.0.lock().await.take() {
-        let _ = raw.close().await;
-    }
-    Ok(())
+pub async fn closeImpl(h: RawHandle) -> Result<i32, String> {
+    h.0.close().await
 }
 ```
 
@@ -215,9 +204,9 @@ pub async fn dropIfOpenImpl(h: &RawHandle) -> Result<(), String> {
 ```purescript
 module Session (Open, Closed, SessionM, run, send, close, pure, bind, discard) where
 
-import Prelude (Unit, unit, (>>=))
+import Prelude (Unit, unit, void, (>>=))
 import Prelude as P
-import Effect.Aff (Aff, generalBracket)
+import Effect.Aff (Aff, attempt, generalBracket)
 import Effect.Aff.Compat (EffectFnAff, fromEffectFnAff)
 
 data Open
@@ -237,10 +226,9 @@ bind (SessionM f) k = SessionM (\h -> f h >>= \a -> case k a of SessionM g -> g 
 discard :: forall i j k a b. SessionM i j a -> (Unit -> SessionM j k b) -> SessionM i k b
 discard m k = bind m (\_ -> k unit)
 
-foreign import openImpl       :: EffectFnAff RawHandle
-foreign import sendImpl       :: RawHandle -> String -> EffectFnAff Unit
-foreign import closeImpl      :: RawHandle -> EffectFnAff Int
-foreign import dropIfOpenImpl :: RawHandle -> EffectFnAff Unit
+foreign import openImpl  :: EffectFnAff RawHandle
+foreign import sendImpl  :: RawHandle -> String -> EffectFnAff Unit
+foreign import closeImpl :: RawHandle -> EffectFnAff Int
 
 send :: String -> SessionM Open Open Unit
 send msg = SessionM (\h -> fromEffectFnAff (sendImpl h msg))
@@ -251,9 +239,9 @@ close = SessionM (\h -> fromEffectFnAff (closeImpl h))
 run :: forall a. SessionM Open Closed a -> Aff a
 run (SessionM body) =
   generalBracket (fromEffectFnAff openImpl)
-    { completed: \_ h -> fromEffectFnAff (dropIfOpenImpl h)
-    , failed:    \_ h -> fromEffectFnAff (dropIfOpenImpl h)
-    , killed:    \_ h -> fromEffectFnAff (dropIfOpenImpl h)
+    { completed: \_ _ -> P.pure unit
+    , failed:    \_ h -> void (attempt (fromEffectFnAff (closeImpl h)))
+    , killed:    \_ h -> void (attempt (fromEffectFnAff (closeImpl h)))
     }
     body
 ```
@@ -269,7 +257,7 @@ count = Session.run Session.do
   Session.pure n
 ```
 
-`generalBracket` + `dropIfOpenImpl` still guarantees deterministic cleanup on exception or `Aff` cancellation, even if execution never reaches `Session.close`.
+`generalBracket` still guarantees deterministic cleanup on exception or `Aff` cancellation even if execution never reaches `Session.close`, while normal completion has already proved `close` ran at the type level.
 
 ## Why `purust` does not require linear types or `purescript-substructural`
 
@@ -278,7 +266,7 @@ Our executable experiments in [Linearity lab](../examples/linearity-lab/README.m
 1. **Ergonomics**: point-free routing (`>>>`, `tensor`, `swap`, associators) gets heavy quickly beyond small pipelines, and recovering ordinary `let`/lambda syntax requires a separate lowering stage (effectively maintaining a parallel mini-language).
 2. **`Aff`, exceptions, and cancellation**: linear encodings only prove consumption along *normal return paths*. Real async applications still need `generalBracket` + Rust `Drop` to guarantee cleanup under exceptions, timeouts, and `killFiber`.
 3. **Not zero-cost**: an extensible substructural interpreter relies on instruction descriptions and `Box<dyn Any>` slots, so it does not eliminate runtime overhead compared to `Mutex<Option<T>>`.
-4. **The four patterns above already cover practical Cargo crates**: direct idiomatic FFI, `Mutex<Option<T>>` + `generalBracket`, `ST`-style rank-2 regions, and ad-hoc `QualifiedDo` cover shared handles, `&mut`, consuming methods, compile-time scope confinement, and strict state machines in standard PureScript with zero `unsafe`.
+4. **The four patterns above already cover practical Cargo crates**: direct idiomatic FFI, automatic `&mut H` / `H` + `generalBracket`, `ST`-style rank-2 regions, and ad-hoc `QualifiedDo` cover shared handles, `&mut`, consuming methods, compile-time scope confinement, and strict state machines in standard PureScript with zero `unsafe`.
 
 Substructural combinators remain a valid niche for closed synchronous EDSLs or custom protocol libraries, and [examples/linearity-lab](../examples/linearity-lab/README.md) (along with its [FFI library follow-up](../examples/linearity-lab/FFI-LIBRARY.md)) stays in this repository as a reproducible reference.
 

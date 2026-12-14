@@ -309,8 +309,9 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 isNothing mbLoop
                   && not (alwaysDiverges body)
                   && not (hasOutlineBlockingContext cleanReuse)
-                  && not (exprSizeWithin 50 body)
-                  && (Array.length branchesArr >= 4 || not (isBinaryBranch body))
+                  && ( (Array.length branchesArr >= 4 && not (exprSizeWithin 60 body))
+                    || (not (isBinaryBranch body) && not (exprSizeWithin 300 body))
+                     )
             in
               if not shouldTryOutline then
                 emitBranchBodyRaw armReuse armBound alive body

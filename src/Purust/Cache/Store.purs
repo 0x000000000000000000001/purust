@@ -83,6 +83,7 @@ type CacheContext =
   , jsonArrays :: Boolean
   , directivesHash :: String
   , baseDirectives :: InlineDirectiveMap
+  , cargoKeysHash :: String
   , exeFingerprint :: String
   }
 
@@ -93,7 +94,6 @@ type ModuleCacheInput =
   , deps :: Array String
   , ffiPath :: Maybe String
   , ffiStamp :: String
-  , ffiCargoStamp :: String
   }
 
 type NativeSession =
@@ -135,7 +135,7 @@ type FreshSaveInput =
 hashContext :: CacheContext -> String
 hashContext ctx =
   Bin.sha256Utf8 $ String.joinWith "\x00"
-    [ "purust/native-cache-v3"
+    [ "purust/native-cache-v4"
     , ctx.exeFingerprint
     , show ctx.devMode
     , show ctx.threadedFlag
@@ -146,6 +146,7 @@ hashContext ctx =
     , show ctx.jsonLayouts
     , show ctx.jsonArrays
     , ctx.directivesHash
+    , ctx.cargoKeysHash
     ]
 
 hashSelfKey :: String -> ModuleCacheInput -> Array String -> String
@@ -156,7 +157,6 @@ hashSelfKey contextKey m deps =
     , m.digest
     , fromMaybe "" m.ffiPath
     , m.ffiStamp
-    , m.ffiCargoStamp
     , String.joinWith "," deps
     ]
 

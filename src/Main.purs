@@ -36,6 +36,7 @@ import Purust.Analysis.RecordLayouts (computeTypedRecordLayouts)
 import Purust.Build (buildModulesInScopeWithProfile)
 import Purust.CLI (usageText)
 import Purust.Cache.Driver (runCachedBuild)
+import Purust.Cargo.Deps (loadCargoCatalog)
 import Purust.CodeGen (computeModuleStrBorrowFns, fieldRenames, recordStructName)
 import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
 import Purust.DataLayout (opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, foreignHandleKey, valueEnumsForModules)
@@ -93,6 +94,7 @@ runCli args = do
       , spagoPackage: opts.spagoPackage
       , sources: opts.sources
       , ffiDirectory: opts.ffiDir
+      , cargoToml: opts.cargoToml
       }
       (Metrics.measure "backend total" \_ -> runMain opts)
   else
@@ -156,6 +158,7 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
     , jsonArrays
     , jsonErrors
     , ffiDir
+    , cargoToml
     , explicitMain
     , mainModule
     , sourceDir
@@ -169,6 +172,9 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
     , strictWarnings
     , censorCodes
     } = opts
+  cargoCatalog <- liftEffect (loadCargoCatalog cargoToml) >>= case _ of
+    Left err -> throwError (Exception.error err)
+    Right c -> pure c
   modTimingsRef <- liftEffect $ Ref.new ([] :: Array { name :: String, ms :: Int })
 
   tFeStart <- liftEffect Metrics.now
@@ -365,8 +371,11 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
     let finalShapes =
           if Array.null missingPostPbo then allShapes
           else allShapes <> chooseRecordShapes missingPostPbo
+    let ffiPaths = Map.fromFoldable $ Array.mapMaybe (\(Tuple dotted inp) ->
+          map (\p -> Tuple (String.replaceAll (Pattern ".") (Replacement "_") dotted) p) inp.ffiPath
+        ) (Map.toUnfoldable moduleInputs :: Array _)
     emitWorkspace
-      { outDir, devMode, threaded, mainModule, fieldRenameMap, typedRecordLayouts
+      { outDir, devMode, threaded, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts
       , allShapes: finalShapes, globalArities, finalModules, allModules
       }
   tWsEnd <- liftEffect Metrics.now

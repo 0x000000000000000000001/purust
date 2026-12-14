@@ -4,7 +4,7 @@ module Purust.CodeGen.Expr.PrimOp2
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendOperatorOrd(..), BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendOperatorNum(..), BackendOperatorOrd(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.Utf16 (rustStrLiteral)
@@ -127,7 +127,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     declaredFieldTy = case Map.lookup ctorFqn aritiesMap of
                       Just ctorTy -> fromMaybe Any (Array.index (extractAllArgTypes ctorTy) fieldIdx)
                       Nothing -> Any
-                    fieldBorrow = if unwrapType declaredFieldTy == String then "&**__f" else "__f.unwrap_string_ref()"
+                    fieldBorrow = if unwrapType declaredFieldTy == String then "__f.as_str()" else "__f.unwrap_string_ref()"
                     defaultMatch refE = "match " <> refE <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fieldBorrow <> ", _ => unreachable!() }"
                 in case String.stripPrefix (Pattern "__LOCAL:") baseRefExpr of
                   Nothing -> defaultMatch baseRefExpr
@@ -192,16 +192,63 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     Just av -> "(if " <> av <> " { unsafe { " <> fnAscii <> "(" <> nCode <> ", " <> sRef <> ") } } else { " <> fnBase <> "(" <> nCode <> ", " <> sRef <> ") })"
                     Nothing -> fnBase <> "(" <> nCode <> ", " <> sRef <> ")"
                 Nothing -> "(" <> mkFallbackStr unit <> ").as_str()"
-            Nothing -> case localVarName operand of
-              Just nm | Set.member nm reuseContext.borrowedStrVars -> nm
-              Just nm | canBorrow -> case map unwrapType (Map.lookup nm bound) of
-                Just String -> nm <> ".as_str()"
-                Just Any -> nm <> ".unwrap_string_ref()"
+            Nothing -> case (case stripCodegenWrappers operand of
+              NeutralExpr (App cFn cArgs)
+                | directCallName currentMod cFn == Just "Data_String_CodeUnits_singleton"
+                , [ cArg ] <- NonEmptyArray.toArray cArgs -> Just cArg
+              NeutralExpr (UncurriedApp cFn cArgs)
+                | directCallName currentMod cFn == Just "Data_String_CodeUnits_singleton"
+                , [ cArg ] <- cArgs -> Just cArg
+              _ -> Nothing) of
+              Just cArg ->
+                let cAlive = if canBorrow then alive else aliveForA
+                    cTy = inferTypeExpr currentMod aritiesMap globalClassFields bound cArg
+                    mkCRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound cAlive false cArg
+                    cCode = scalarOperand Char cArg cTy mkCRaw
+                in "(&*(" <> cCode <> ").encode_utf8(&mut [0u8; 4]))"
+              Nothing -> case localVarName operand of
+                Just nm | Set.member nm reuseContext.borrowedStrVars -> nm
+                Just nm | canBorrow -> case map unwrapType (Map.lookup nm bound) of
+                  Just String -> nm <> ".as_str()"
+                  Just Any -> nm <> ".unwrap_string_ref()"
+                  _ -> "(" <> mkFallbackStr unit <> ").as_str()"
                 _ -> "(" <> mkFallbackStr unit <> ").as_str()"
-              _ -> "(" <> mkFallbackStr unit <> ").as_str()"
         aCanBorrowStr = case localVarName a of
           Just nm -> Set.member nm alive || not (Set.member nm (freeVariables b))
           Nothing -> false
+        isPureIdenticalExpr e1 e2 = case stripCodegenWrappers e1, stripCodegenWrappers e2 of
+          NeutralExpr (Local (Just (Ident n1)) l1), NeutralExpr (Local (Just (Ident n2)) l2) ->
+            n1 == n2 && l1 == l2
+          NeutralExpr (Local Nothing l1), NeutralExpr (Local Nothing l2) ->
+            l1 == l2
+          NeutralExpr (Lit (LitInt x)), NeutralExpr (Lit (LitInt y)) -> x == y
+          NeutralExpr (Lit (LitString x)), NeutralExpr (Lit (LitString y)) -> x == y
+          NeutralExpr (Lit (LitChar x)), NeutralExpr (Lit (LitChar y)) -> x == y
+          NeutralExpr (Lit (LitBoolean x)), NeutralExpr (Lit (LitBoolean y)) -> x == y
+          NeutralExpr (PrimOp (Op1 OpArrayLength x1)), NeutralExpr (PrimOp (Op1 OpArrayLength x2)) ->
+            isPureIdenticalExpr x1 x2
+          NeutralExpr (App f1 as1), NeutralExpr (App f2 as2) ->
+            case directCallName currentMod f1, directCallName currentMod f2, NonEmptyArray.toArray as1, NonEmptyArray.toArray as2 of
+              Just fn1, Just fn2, [ x1 ], [ x2 ]
+                | fn1 == fn2
+                , fn1 == "Data_String_CodeUnits_length" || fn1 == "Data_String_CodePoints_length" || fn1 == "Data_Array_length" ->
+                    isPureIdenticalExpr x1 x2
+              _, _, _, _ -> false
+          NeutralExpr (UncurriedApp f1 as1), NeutralExpr (UncurriedApp f2 as2) ->
+            case directCallName currentMod f1, directCallName currentMod f2, as1, as2 of
+              Just fn1, Just fn2, [ x1 ], [ x2 ]
+                | fn1 == fn2
+                , fn1 == "Data_String_CodeUnits_length" || fn1 == "Data_String_CodePoints_length" || fn1 == "Data_Array_length" ->
+                    isPureIdenticalExpr x1 x2
+              _, _, _, _ -> false
+          _, _ -> false
+        reflexiveOrdResult ordOp = case ordOp of
+          OpEq -> "true"
+          OpLte -> "true"
+          OpGte -> "true"
+          OpNotEq -> "false"
+          OpLt -> "false"
+          OpGt -> "false"
         int32s = activeInt32Vars reuseContext mbLoop
         hasInt32 = not (Set.isEmpty int32s)
         isNative32 = isNativeInt32ExprWith reuseContext.smallMulIntVars reuseContext.smallMulMaybeIntVars int32s
@@ -319,7 +366,8 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                   let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false sArg
                       ty = inferTypeExpr currentMod aritiesMap globalClassFields bound sArg
                   in pfx <> "(" <> boxUnbox renames valueEnums globalClassFields currentMod String ty raw <> ").is_empty()"
-        in case ordOp, strLenArg a, isZeroInt b, isZeroInt a, strLenArg b of
+        in if isPureIdenticalExpr a b then reflexiveOrdResult ordOp
+           else case ordOp, strLenArg a, isZeroInt b, isZeroInt a, strLenArg b of
           OpEq, Just sArg, true, _, _ -> emitEmptyCheck false sArg
           OpEq, _, _, true, Just sArg -> emitEmptyCheck false sArg
           OpLte, Just sArg, true, _, _ -> emitEmptyCheck false sArg
@@ -346,6 +394,8 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
       OpNumberOrd OpGte -> "(" <> aStrNum unit <> " >= " <> bStrNum unit <> ")"
       OpNumberOrd OpLt -> "(" <> aStrNum unit <> " < " <> bStrNum unit <> ")"
       OpNumberOrd OpLte -> "(" <> aStrNum unit <> " <= " <> bStrNum unit <> ")"
+      OpStringOrd OpEq | isPureIdenticalExpr a b -> "true"
+      OpStringOrd OpNotEq | isPureIdenticalExpr a b -> "false"
       OpStringOrd OpEq ->
         let matchSlice e = case stripCodegenWrappers e of
               NeutralExpr (App sFn sArgs)
@@ -372,7 +422,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                       _ ->
                         let sRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound sAlive false sl.sArg
                             sStr = boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound sl.sArg) sRaw
-                        in Tuple ("let __sl_s: String = " <> sStr <> "; ") "__sl_s.as_str()"
+                        in Tuple ("let __sl_s: purust_core::PursString = " <> sStr <> "; ") "__sl_s.as_str()"
                   nRef = strOrdOperand true other otherTy mkOther
               in case localVarName sl.sArg >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
                 Just av -> "{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_eq_ascii(__sl_b, __sl_e, " <> sRef <> ", " <> nRef <> ", " <> av <> ") }"
@@ -407,7 +457,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                       _ ->
                         let sRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound sAlive false sl.sArg
                             sStr = boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound sl.sArg) sRaw
-                        in Tuple ("let __sl_s: String = " <> sStr <> "; ") "__sl_s.as_str()"
+                        in Tuple ("let __sl_s: purust_core::PursString = " <> sStr <> "; ") "__sl_s.as_str()"
                   nRef = strOrdOperand true other otherTy mkOther
               in case localVarName sl.sArg >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
                 Just av -> "(!{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_eq_ascii(__sl_b, __sl_e, " <> sRef <> ", " <> nRef <> ", " <> av <> ") })"

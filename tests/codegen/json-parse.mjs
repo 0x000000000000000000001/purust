@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import * as Map from '../../output/Data.Map/index.js';
 import { codegenPrelude } from '../../output/Purust.CodeGen/index.js';
+import { stdlibCargoDeps } from '../../output/Purust.Cargo.Deps/index.js';
+import { renderCargoDepLine } from '../../output/Purust.Cargo.Toml/index.js';
 import { fromFoldable } from '../../output/Data.Set/index.js';
 import { ordString } from '../../output/Data.Ord/index.js';
 import { foldableArray } from '../../output/Data.Foldable/index.js';
@@ -25,8 +28,7 @@ const report = { complete: false, commands: [], assertions: 0, inputs: [
   'runtime/perceus_ptr/src/threaded.rs', '../purust-exceptions/src/Effect/Exception.rs',
   '../purust-effect/src/Effect/Uncurried.rs', '../purust-foreign-object/src/Foreign/Object/ST.rs',
   '../purust-foreign-object/src/Foreign/Object.rs', '../purust-js-bigints/src/JS/BigInt.rs',
-  '../purust-js-bigints/src/JS/BigInt.rs.cargo.json', '../purust-yoga-json/src/Yoga/JSON.rs',
-  '../purust-yoga-json/src/Yoga/JSON.rs.cargo.json', '../purust-yoga-json/src/Yoga/JSON.js',
+  '../purust-yoga-json/src/Yoga/JSON.rs', '../purust-yoga-json/src/Yoga/JSON.js',
 ].map(p => { const path = resolve(root, p); return { path, sha256: hash(path) }; }) };
 
 function describe(value) {
@@ -194,9 +196,8 @@ mod uncurried { use crate::{UnknownType, Value}; ${adapt(read('../purust-effect/
 mod json { ${adapt(read('../purust-yoga-json/src/Yoga/JSON.rs'))} }
 ${adapt(checks)}`;
     writeFileSync(join(dir, 'main.rs'), code);
-    const manifest = JSON.parse(read('../purust-yoga-json/src/Yoga/JSON.rs.cargo.json'));
-    const bigintManifest = JSON.parse(read('../purust-js-bigints/src/JS/BigInt.rs.cargo.json'));
-    writeFileSync(join(dir, 'Cargo.toml'), `[package]\nname="json_parse"\nversion="0.0.0"\nedition="2021"\n[[bin]]\nname="json_parse"\npath="main.rs"\n[features]\nthreaded=[]\n[dependencies]\nryu-js="${manifest.dependencies['ryu-js'].version}"\nnum-bigint-dig={version="${bigintManifest.dependencies['num-bigint-dig'].version}",default-features=false}\nnum-traits="${bigintManifest.dependencies['num-traits'].version}"\n`);
+    const stdDep = k => renderCargoDepLine(Map.lookup(ordString)(k)(stdlibCargoDeps).value0);
+    writeFileSync(join(dir, 'Cargo.toml'), `[package]\nname="json_parse"\nversion="0.0.0"\nedition="2021"\n[[bin]]\nname="json_parse"\npath="main.rs"\n[features]\nthreaded=[]\n[dependencies]\n${stdDep('ryu_js')}\n${stdDep('num_bigint_dig')}\n${stdDep('num_traits')}\n`);
     const remote = '/var/www/b8x/run/bak/' + relative(mount, dir);
     const prefix = docker ? ['exec', '-w', remote, '-e', 'CARGO_BUILD_JOBS=1', '-e', 'CARGO_PROFILE_DEV_DEBUG=0', '-e', 'CARGO_INCREMENTAL=0', 'core-api-cli-1', 'cargo'] : [];
     const result = spawnSync(docker ? 'docker' : 'cargo', [...prefix, 'run', '--offline', '--quiet', ...(threaded ? ['--features', 'threaded'] : [])], {

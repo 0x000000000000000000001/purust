@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import * as Map from '../../output/Data.Map/index.js';
 import { codegenPrelude } from '../../output/Purust.CodeGen/index.js';
+import { stdlibCargoDeps } from '../../output/Purust.Cargo.Deps/index.js';
+import { renderCargoDepLine } from '../../output/Purust.Cargo.Toml/index.js';
 import { fromFoldable } from '../../output/Data.Set/index.js';
 import { ordString } from '../../output/Data.Ord/index.js';
 import { foldableArray } from '../../output/Data.Foldable/index.js';
@@ -18,10 +21,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const directory = mkdtempSync(join(process.env.PURUST_JSON_OUTPUT ?? tmpdir(), 'purust-json-'));
 const prelude = codegenPrelude(fromFoldable(foldableArray)(ordString)(['', 'a', 'type,value']));
 const read = path => readFileSync(resolve(root, path), 'utf8');
-const manifest = JSON.parse(read('../purust-yoga-json/src/Yoga/JSON.rs.cargo.json'));
-const bigintManifest = JSON.parse(read('../purust-js-bigints/src/JS/BigInt.rs.cargo.json'));
-const foreignManifest = JSON.parse(read('../purust-foreign/src/Foreign.rs.cargo.json'));
-assert.deepEqual(foreignManifest.dependencies['num-bigint-dig'], bigintManifest.dependencies['num-bigint-dig']);
+const stdDep = k => renderCargoDepLine(Map.lookup(ordString)(k)(stdlibCargoDeps).value0);
 const report = { complete: false, commands: [], assertions: 0 };
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 report.inputs = ['bin/purust.js', 'output/Purust.CodeGen/index.js', 'src/Purust/RecordFields.js', 'src/Purust/Utf16.js',
@@ -29,9 +29,8 @@ report.inputs = ['bin/purust.js', 'output/Purust.CodeGen/index.js', 'src/Purust/
   'runtime/perceus_ptr/src/local.rs', 'runtime/perceus_ptr/src/threaded.rs',
   '../purust-foreign-object/src/Foreign/Object.rs', '../purust-foreign-object/src/Foreign/Object/ST.rs',
   '../purust-record/src/Record/Builder.rs', '../purust-foreign/src/Foreign.rs', '../purust-foreign/src/Foreign/Index.rs',
-  '../purust-foreign/src/Foreign.rs.cargo.json', '../purust-exceptions/src/Effect/Exception.rs',
-  '../purust-js-bigints/src/JS/BigInt.rs', '../purust-js-bigints/src/JS/BigInt.rs.cargo.json',
-  '../purust-yoga-json/src/Yoga/JSON.rs', '../purust-yoga-json/src/Yoga/JSON.rs.cargo.json', '../purust-yoga-json/src/Yoga/JSON.js']
+  '../purust-exceptions/src/Effect/Exception.rs', '../purust-js-bigints/src/JS/BigInt.rs',
+  '../purust-yoga-json/src/Yoga/JSON.rs', '../purust-yoga-json/src/Yoga/JSON.js']
   .map(p => { const path = resolve(root, p); return { path, sha256: hash(path) }; });
 const cases = [];
 const number = n => Number.isNaN(n) ? 'f64::NAN' : n === Infinity ? 'f64::INFINITY' : n === -Infinity ? 'f64::NEG_INFINITY' : `${Object.is(n, -0) ? '-0.0' : n.toExponential()}`;
@@ -150,7 +149,7 @@ mod foreign { ${adapt(read('../purust-foreign/src/Foreign.rs'))} }
 mod index { ${adapt(read('../purust-foreign/src/Foreign/Index.rs'))} }
 ${adapt(checks)}`;
     writeFileSync(join(dir, 'main.rs'), code);
-    writeFileSync(join(dir, 'Cargo.toml'), `[package]\nname="json_ffi"\nversion="0.0.0"\nedition="2021"\n[[bin]]\nname="json_ffi"\npath="main.rs"\n[features]\nthreaded=[]\n[dependencies]\nryu-js="${manifest.dependencies['ryu-js'].version}"\nnum-bigint-dig={version="${bigintManifest.dependencies['num-bigint-dig'].version}",default-features=false}\nnum-traits="${bigintManifest.dependencies['num-traits'].version}"\n`);
+    writeFileSync(join(dir, 'Cargo.toml'), `[package]\nname="json_ffi"\nversion="0.0.0"\nedition="2021"\n[[bin]]\nname="json_ffi"\npath="main.rs"\n[features]\nthreaded=[]\n[dependencies]\n${stdDep('ryu_js')}\n${stdDep('num_bigint_dig')}\n${stdDep('num_traits')}\n`);
     const remote = '/var/www/b8x/run/bak/' + relative(mount, dir);
     const prefix = docker ? ['exec', '-w', remote, '-e', 'CARGO_BUILD_JOBS=1', '-e', 'CARGO_PROFILE_DEV_DEBUG=0', '-e', 'CARGO_INCREMENTAL=0', 'core-api-cli-1', 'cargo'] : [];
     const result = spawnSync(docker ? 'docker' : 'cargo', [...prefix, 'run', '--offline', '--quiet', ...(threaded ? ['--features', 'threaded'] : [])], {

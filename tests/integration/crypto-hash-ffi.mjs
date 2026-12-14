@@ -5,7 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import * as Map from '../../output/Data.Map/index.js';
 import { codegenPrelude } from '../../output/Purust.CodeGen/index.js';
+import { parseCargoToml, renderCargoDepLine } from '../../output/Purust.Cargo.Toml/index.js';
 import { fromFoldable } from '../../output/Data.Set/index.js';
 import { ordString } from '../../output/Data.Ord/index.js';
 import { foldableArray } from '../../output/Data.Foldable/index.js';
@@ -20,13 +22,13 @@ const directory = mkdtempSync(join(output, 'purust-crypto-hash-'));
 const remote = path => '/var/www/b8x/run/bak/' + relative(mount, path);
 const read = path => readFileSync(resolve(root, path), 'utf8');
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
-const manifest = JSON.parse(read('../../b8x/src/Util/Crypto/Hash.rs.cargo.json'));
+const b8xCargo = parseCargoToml('Cargo.toml')(resolve(root, '../../b8x/run/bak/rust'))(read('../../b8x/run/bak/rust/Cargo.toml')).value0;
 const report = { complete: false, commands: [], modes: [], inputs: [
   'output/Purust.CodeGen/index.js', 'src/Purust/RecordFields.js', 'src/Purust/Utf16.js', 'src/Purust/Threading.js',
   'src/Purust/Microtasks.rs', 'tests/integration/crypto-hash-ffi.mjs', 'runtime/perceus_ptr/src/lib.rs',
   'runtime/perceus_ptr/src/local.rs', 'runtime/perceus_ptr/src/threaded.rs',
   '../purust-exceptions/src/Effect/Exception.rs', '../purust-js-promise/src/Promise/Internal.rs',
-  '../../b8x/src/Util/Crypto/Hash.js', '../../b8x/src/Util/Crypto/Hash.rs', '../../b8x/src/Util/Crypto/Hash.rs.cargo.json',
+  '../../b8x/src/Util/Crypto/Hash.js', '../../b8x/src/Util/Crypto/Hash.rs', '../../b8x/run/bak/rust/Cargo.toml',
 ].map(p => { const path = resolve(root, p); return { path, sha256: hash(path) }; }) };
 const save = () => writeFileSync(join(directory, 'report.json'), JSON.stringify(report, null, 2));
 console.log(directory);
@@ -144,8 +146,8 @@ mod ffi { ${adapt(read('../../b8x/src/Util/Crypto/Hash.rs'))} }
 ${adapt(checks)}`;
     writeFileSync(join(dir, 'main.rs'), code);
     writeFileSync(join(dir, 'cases.tsv'), inputs.map((input, i) => hex(input) + '\t' + reference.values[i]).join('\n'));
-    const dep = manifest.dependencies['xxhash-rust'];
-    writeFileSync(join(dir, 'Cargo.toml'), `[package]\nname="crypto_hash_ffi"\nversion="0.0.0"\nedition="2021"\n[[bin]]\nname="crypto_hash_ffi"\npath="main.rs"\n[features]\nthreaded=[]\n[dependencies]\nxxhash-rust={version=${JSON.stringify(dep.version)},default-features=false,features=${JSON.stringify(dep.features)}}\n`);
+    const depLine = renderCargoDepLine(Map.lookup(ordString)('xxhash_rust')(b8xCargo.dependencies).value0);
+    writeFileSync(join(dir, 'Cargo.toml'), `[package]\nname="crypto_hash_ffi"\nversion="0.0.0"\nedition="2021"\n[[bin]]\nname="crypto_hash_ffi"\npath="main.rs"\n[features]\nthreaded=[]\n[dependencies]\n${depLine}\n`);
     if (!threaded) run('fetch', ['exec', '-w', remote(dir), 'core-api-cli-1', 'cargo', 'fetch']);
     const tested = run(`native-${mode}`, ['exec', '-w', remote(dir), '-e', 'CARGO_BUILD_JOBS=1', '-e', 'CARGO_PROFILE_DEV_DEBUG=0',
       '-e', 'CARGO_INCREMENTAL=0', 'core-api-cli-1', 'cargo', 'run', '--offline', '--quiet', ...(threaded ? ['--features', 'threaded'] : [])]);

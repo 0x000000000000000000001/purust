@@ -325,7 +325,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   elIsNum = unwrapType elTy == Number
                   argTyStr = if elIsInt then "i64" else if elIsNum then "f64" else "crate::UnknownType"
                   retTyStr = case reuseContext.targetArrayPush of
-                    Just (YieldStr _) -> "String"
+                    Just (YieldStr _) -> "purust_core::PursString"
                     _ -> if outIsInt then "i32" else if outIsNum then "f64" else "crate::UnknownType"
                   fnParams = if withIndex then "__map_i: usize, __map_arg: " <> argTyStr else "__map_arg: " <> argTyStr
                   fnBindIdx = if withIndex && idxParam /= "_" then "        let mut " <> idxParam <> ": i64 = __map_i as i64;\n" else ""

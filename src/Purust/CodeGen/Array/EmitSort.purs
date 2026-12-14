@@ -468,11 +468,11 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
           bEnv = mkBorrowEnv baseCtx bound sAlive [ strE ]
           Tuple strBind strRef =
             if isLiveStrBase bEnv strE then Tuple "" (emitBorrowedStrArg bEnv true strE sAlive)
-            else Tuple ("    let __jw_s_own: String = " <> boxToWithAlive String bound sAlive strE <> ";\n") "__jw_s_own.as_str()"
+            else Tuple ("    let __jw_s_own: purust_core::PursString = " <> boxToWithAlive String bound sAlive strE <> ";\n") "__jw_s_own.as_str()"
           bindPart =
             if elParam == "_" then ""
             else if borrowStr then "        let " <> elParam <> ": &str = __jw_part;\n"
-            else "        let mut " <> elParam <> ": String = __jw_part.to_owned();\n"
+            else "        let mut " <> elParam <> ": purust_core::PursString = purust_core::PursString::from_str_slice(__jw_part);\n"
           iterBody = "        " <> sepPush <> bindPart <> pushCode
           charLoop =
             "    if !__jw_s.is_empty() {\n" <>

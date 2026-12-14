@@ -174,6 +174,15 @@ stackStringsRuntimeSource =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn to_owned_string(&self) -> String { self.as_str().to_owned() }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn to_purs_string(&self) -> PursString { PursString::from_str_slice(self.as_str()) }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_purs_string(mut self) -> PursString {\n" <>
+  "        match &mut self {\n" <>
+  "            StackStr::Inline { buf, len, .. } => unsafe { PursString::from_str_slice(std::str::from_utf8_unchecked(std::slice::from_raw_parts(buf.as_ptr() as *const u8, *len as usize))) },\n" <>
+  "            StackStr::Heap(owned) => { let s = unsafe { std::mem::ManuallyDrop::take(owned) }; std::mem::forget(self); PursString::from_std_string(s) }\n" <>
+  "        }\n" <>
+  "    }\n" <>
   "}\n" <>
   "pub struct StrCharTemplate {\n" <>
   "    pub pk_base: u64,\n" <>

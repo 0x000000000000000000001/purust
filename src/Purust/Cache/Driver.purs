@@ -41,6 +41,7 @@ import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ModuleMetadata (chooseRecordShapes)
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayouts)
 import Purust.Cache.Bin as Bin
+import Purust.Cargo.Deps (checkLegacyCargoSidecar, loadCargoCatalog)
 import Purust.Cache.ModuleSummary (ModuleSummary, computeModuleSummary, emptyStubModule, hashGlobalLayout)
 import Purust.Cache.Store (LoadedEntry, ModuleCacheInput, NativeSession)
 import Purust.Cache.Store as Store
@@ -127,6 +128,9 @@ runCachedAttempt
   -> Number
   -> Aff Unit
 runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
+  cargoCatalog <- liftEffect (loadCargoCatalog opts.cargoToml) >>= case _ of
+    Left err -> throwError (Exception.error err)
+    Right c -> pure c
   jobs <- liftEffect Parallel.defaultJobs
   exeFp <- liftEffect Bin.exeFingerprint
   baseDirectives0 <- loadStandardDirectives false Map.empty
@@ -134,6 +138,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       entryByName = Map.fromFoldable (map (\e -> Tuple e.name e) lazy.moduleEntries)
       orderedEntries = Array.mapMaybe (\k -> Map.lookup k entryByName) lazy.orderedKeys
   cacheInputs <- liftEffect $ Parallel.parMapEffect jobs (scanCacheInput opts.ffiDir) orderedEntries
+  let ffiPaths = Map.fromFoldable $ Array.mapMaybe (\ci -> map (\p -> Tuple (sanitizeModKey ci.name) p) ci.ffiPath) cacheInputs
   session <- case Store.prepareSession
     { outputDir: opts.sourceDir
     , outDir: opts.outDir
@@ -147,6 +152,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
     , jsonArrays: opts.jsonArrays
     , directivesHash: directivesHash0
     , baseDirectives: baseDirectives0
+    , cargoKeysHash: Bin.sha256Utf8 $ String.joinWith "," $ Array.sort $ map _.cargoKey (Array.fromFoldable (Map.values cargoCatalog.userDeps))
     , exeFingerprint: exeFp
     }
     cacheInputs of
@@ -368,8 +374,6 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
           , directDeps: entry.meta.directDeps
           , codeSize: entry.meta.codeSize
           , cargo: entry.meta.cargo
-          , needsFancyRegex: entry.meta.needsFancyRegex
-          , needsTokio: entry.meta.needsTokio
           , coreUsageTokens: entry.meta.coreUsageTokens
           , hasSpecAccessor: entry.meta.hasSpecAccessor
           , hasFfi: entry.meta.hasFfi
@@ -413,6 +417,8 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       , devMode: opts.devMode
       , threaded: prep.threaded
       , mainModule: opts.mainModule
+      , cargoCatalog
+      , ffiPaths
       , fieldRenameMap: prep.fieldRenameMap
       , typedRecordLayouts: prep.typedRecordLayouts
       , allShapes: finalShapes
@@ -426,7 +432,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       inp <- lookupOrReadInput item.coreFn
       sum <- lookupOrComputeSummary item.coreFn inp
       let modKey = item.res.modKey
-          shas = fromMaybe { libRsSha: "", cargoTomlSha: "", directDeps: [], codeSize: 0, needsFancyRegex: false, needsTokio: false } (Map.lookup modKey writtenShas)
+          shas = fromMaybe { libRsSha: "", cargoTomlSha: "", directDeps: [], codeSize: 0 } (Map.lookup modKey writtenShas)
           effs = fromMaybe [] (Map.lookup name prep.ffiDirectEffsByMod)
           toks = fromMaybe [] (Map.lookup name freshTokensMap)
           hasSpec = String.contains (Pattern ("pub fn " <> modKey <> "_spec()")) item.res.generated.code
@@ -465,8 +471,6 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , directDeps: shas.directDeps
             , codeSize: shas.codeSize
             , cargo: item.res.generated.cargo
-            , needsFancyRegex: shas.needsFancyRegex
-            , needsTokio: shas.needsTokio
             , hasFfi: item.res.hasFfi
             , hasSpecAccessor: hasSpec
             , libRsSha: shas.libRsSha
@@ -745,9 +749,11 @@ scanCacheInput ffiDir entry = do
       Just _ -> findFfiFile ".rs" [] ffiDir entry.name (Just entry.path) >>= case _ of
         Nothing -> pure (Tuple Nothing "")
         Just p -> Tuple (Just p) <$> Bin.fileStamp p
-  ffiCargoStamp <- case ffiPath of
-    Just p -> Bin.fileStamp (p <> ".cargo.json")
-    Nothing -> pure ""
+  case ffiPath of
+    Just p -> checkLegacyCargoSidecar p >>= case _ of
+      Left err -> Exception.throw err
+      Right _ -> pure unit
+    Nothing -> pure unit
   pure
     { name: entry.name
     , path: entry.path
@@ -755,7 +761,6 @@ scanCacheInput ffiDir entry = do
     , deps: entry.deps
     , ffiPath
     , ffiStamp
-    , ffiCargoStamp
     }
 
 sanitizeModKey :: String -> String

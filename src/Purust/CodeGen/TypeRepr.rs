@@ -275,7 +275,7 @@ fn purust_codegen_render_plain(
         ExprType::Int => "i64".to_string(),
         ExprType::Boolean => "bool".to_string(),
         ExprType::Number => "f64".to_string(),
-        ExprType::String => "String".to_string(),
+        ExprType::String => "purust_core::PursString".to_string(),
         ExprType::Char => "char".to_string(),
         ExprType::ADT(class_name, fqn, _) => {
             return purust_codegen_render_adt(enums, current_mod, class_name, fqn)
@@ -442,8 +442,8 @@ fn purust_codegen_simple_coercion(
         ("i64", "f64") => ("(", " as i64)"),
         ("char", "crate::UnknownType" | "purust_core::Value") => ("(", ").unwrap_char()"),
         ("crate::UnknownType" | "purust_core::Value", "char") => ("crate::mk_char(", ")"),
-        ("String", "crate::UnknownType" | "purust_core::Value") => ("(", ").into_string()"),
-        ("crate::UnknownType" | "purust_core::Value", "String") => ("purust_core::Value::String(", ")"),
+        ("purust_core::PursString", "crate::UnknownType" | "purust_core::Value") => ("(", ").into_purs_string()"),
+        ("crate::UnknownType" | "purust_core::Value", "purust_core::PursString") => ("purust_core::Value::SharedString(", ")"),
         _ => return None,
     })
 }

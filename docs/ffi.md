@@ -1,14 +1,14 @@
-# Rust FFI guide
+# Low-level Rust FFI & Cargo reference
 
-> **Recommended:** For new FFI modules, see the [Idiomatic Rust FFI guide](ffi-idiomatic.md): write plain `pub fn`, `pub async fn`, `pub const`, `Result<T, E>`, `Option<T>`, UTF-8 `&str`/`String`, and local structs with zero module prefixes or manual `Effect`/`EffectFnAff` boilerplate. This page documents the low-level prefixed ABI (still 100% supported) and `.rs.cargo.json` Cargo dependencies.
+> **Recommended:** For new FFI modules, start with the [Idiomatic Rust FFI guide](ffi-idiomatic.md): write plain `pub fn`, `pub async fn`, `pub const`, `&H` / `&mut H` / consuming `H`, `Result<T, E>`, `Option<T>`, `&[T]`, UTF-8 `&str`/`String`, and local structs with zero `purust_core` imports, zero module prefixes, and zero `Effect`/`EffectFnAff` boilerplate. This page documents the low-level legacy prefixed ABI (still 100% supported) and root `Cargo.toml` crate dependency resolution.
 
 Place a `.rs` file next to your PureScript module (e.g. `src/Greet.purs` +
 `src/Greet.rs`) to implement `foreign import` declarations directly in Rust.
-`purust` injects the `.rs` file into the generated `Purs_<Module>` crate, so it
-compiles alongside the generated PureScript code with full LLVM inlining and
+`purust` compiles the `.rs` file inside the generated `Purs_<Module>` crate, so
+it optimizes alongside generated PureScript code with full LLVM inlining and
 thin LTO.
 
-## Naming convention
+## Legacy prefixed ABI naming convention
 
 A `foreign import foo` in module `My.App.Greet` maps to a public Rust function
 named:
@@ -94,33 +94,28 @@ convert at the Rust boundary using the `purust_core` helpers documented in
 - `purust_core::purust_string_to_utf8_lossy(&str) -> String` (PureScript `String` -> Rust UTF-8)
 - `purust_core::purust_string_from_utf16(&[u16]) -> String` / `purust_string_to_utf16(&str) -> Vec<u16>`
 
-## Adding Cargo crate dependencies (`.rs.cargo.json`)
+## Adding Cargo crate dependencies
 
-To depend on external crates from crates.io in a module's `.rs` FFI file, add a
-companion `<Module>.rs.cargo.json` file next to `<Module>.rs`:
+Pure PureScript projects using official `purust-*` libraries need **zero `Cargo.toml`**: `purust` ships built-in defaults for the crates used by the official `purust-*` stdlib (`libc`, `native-tls`, `ryu-js`, `num-bigint-dig`, `num-traits`, `rand`, `uuid`, `fancy-regex`, `regex-automata`, and `tokio`).
 
-```json
-{
-  "schema": 1,
-  "dependencies": {
-    "serde_json": {
-      "version": "=1.0.140"
-    },
-    "uuid": {
-      "version": "=1.11.0",
-      "default-features": false,
-      "features": ["v4"]
-    }
-  }
-}
+To use third-party crates from crates.io, git, or local paths in your own `.rs` FFI modules, declare them in a single standard `Cargo.toml` at your project root (or pass `--cargo-toml <path>`):
+
+```toml
+[dependencies]
+serde_json = "1.0"
+tokio-postgres = "=0.7.18"
+xxhash-rust = { version = "=0.8.15", default-features = false, features = ["xxh64"] }
+my-local-helper = { path = "./crates/my-local-helper" }
 ```
 
-Validation rules (enforced by `Purust.FfiCargo`):
+How `purust` resolves dependencies (implemented in `Purust.Cargo.Toml` and `Purust.Cargo.Deps`):
 
-- `schema` must be `1`.
-- Every dependency `version` must be an exact pinned stable semver (`=major.minor.patch`).
-- Optional fields: `default-features` (boolean) and `features` (array of distinct feature names).
-- Reserved crate names (`purust-core`, `perceus-ptr`, `fancy-regex`, `mimalloc`, `tokio`, and `purs-*`) cannot be overridden.
+- `purust` scans each `.rs` FFI file for external crate references (`use foo::...`, `extern crate foo`, `foo::...`), places every referenced crate into `[workspace.dependencies]` of `output/purust_output/Cargo.toml`, and attaches `foo = { workspace = true }` only to the generated crates that reference it.
+- Your root `Cargo.toml` always takes precedence over the built-in stdlib defaults. If you declare `tokio` with custom version or features, `purust` preserves your entry and merges the features required by `Effect.Aff` (`rt-multi-thread`, `time`, `sync`, `macros`).
+- Relative `path = "..."` dependencies and `[patch.*]` entries are rebased automatically so the generated workspace compiles cleanly.
+- If a sibling `Cargo.lock` sits next to your root `Cargo.toml`, `purust` syncs it into `output/purust_output/Cargo.lock` whenever missing or updated.
+- If an `.rs` file references a crate absent from both `Cargo.toml` and the built-in stdlib catalog, `purust` fails at compile time with an actionable error telling you which crate and `.rs` file are missing.
+- Reserved internal workspace crate names (`purust-core`, `perceus-ptr`, and `purs-*`) cannot be overridden. Legacy `<Module>.rs.cargo.json` sidecars are no longer supported; move their entries into root `Cargo.toml` and delete the sidecars.
 
 ## Single-threaded (`Rc`) vs multi-threaded (`Arc`)
 

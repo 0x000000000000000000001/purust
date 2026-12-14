@@ -19,6 +19,7 @@ import Effect.Aff (Aff, attempt)
 import Effect.Class (liftEffect)
 import Effect.Console as Console
 import Effect.Exception (message)
+import Purust.Cargo.Toml (parentDir)
 import Purust.Frontend.MuHost as Host
 import Purust.Frontend.SpagoSources (discoverSpagoProject)
 import Purust.Host.Watch (waitForSourceChange)
@@ -29,11 +30,12 @@ type WatchConfig =
   , spagoPackage :: Maybe String
   , sources :: Array String
   , ffiDirectory :: Maybe String
+  , cargoToml :: Maybe String
   }
 
 -- | Explicit foreground `--watch` mode (zero background daemon).
--- | Rebuilds incrementally on `.purs`, `.rs`, `.rs.cargo.json`, `spago.yaml`,
--- | or `spago.lock` changes and exits cleanly on Ctrl+C.
+-- | Rebuilds incrementally on `.purs`, `.rs`, `Cargo.toml`, `Cargo.lock`,
+-- | `spago.yaml`, or `spago.lock` changes and exits cleanly on Ctrl+C.
 run :: WatchConfig -> Aff Unit -> Aff Unit
 run config compileOnce = do
   let
@@ -49,8 +51,8 @@ run config compileOnce = do
                 rustGlobs =
                   Array.concatMap
                     (\dir ->
-                      [ joinWatchPath dir "src/**/*.rs", joinWatchPath dir "src/**/*.rs.cargo.json" ]
-                        <> (if config.spagoTest then [ joinWatchPath dir "test/**/*.rs", joinWatchPath dir "test/**/*.rs.cargo.json" ] else [])
+                      [ joinWatchPath dir "src/**/*.rs" ]
+                        <> (if config.spagoTest then [ joinWatchPath dir "test/**/*.rs" ] else [])
                     )
                     localDirs
               in
@@ -58,8 +60,8 @@ run config compileOnce = do
             Left _ ->
               { spagoPurs: []
               , spagoRustGlobs:
-                  [ "src/**/*.rs", "src/**/*.rs.cargo.json" ]
-                    <> (if config.spagoTest then [ "test/**/*.rs", "test/**/*.rs.cargo.json" ] else [])
+                  [ "src/**/*.rs" ]
+                    <> (if config.spagoTest then [ "test/**/*.rs" ] else [])
               }
         else
           pure { spagoPurs: [], spagoRustGlobs: [] }
@@ -83,10 +85,20 @@ run config compileOnce = do
           checked <- traverse (\p -> map (\ex -> if ex then Just p else Nothing) (Host.fileExists p)) candidates
           pure (Array.catMaybes checked)
 
+      cargoManifests <- liftEffect do
+        let
+          tomlPath = case config.cargoToml of
+            Just p -> p
+            Nothing -> "Cargo.toml"
+          lockPath = joinWatchPath (parentDir tomlPath) "Cargo.lock"
+        hasToml <- Host.fileExists tomlPath
+        hasLock <- Host.fileExists lockPath
+        pure ((if hasToml then [ tomlPath ] else []) <> (if hasLock then [ lockPath ] else []))
+
       let
         ffiGlobs = case config.ffiDirectory of
           Just dir | dir /= "" && dir /= "../" && dir /= ".." ->
-            [ joinWatchPath dir "**/*.rs", joinWatchPath dir "**/*.rs.cargo.json" ]
+            [ joinWatchPath dir "**/*.rs" ]
           _ -> []
         allRustGlobs = dedupPreserve (spagoRustGlobs <> ffiGlobs)
 
@@ -95,7 +107,7 @@ run config compileOnce = do
         else liftEffect (Host.expandGlobs allRustGlobs)
 
       let
-        allFiles = dedupPreserve (spagoPurs <> explicitPurs <> discoveredRust <> explicitCompanionRust <> spagoManifests)
+        allFiles = dedupPreserve (spagoPurs <> explicitPurs <> discoveredRust <> explicitCompanionRust <> spagoManifests <> cargoManifests)
       if Array.null allFiles then
         liftEffect (Host.expandGlobs [ "src/**/*.purs", "test/**/*.purs", "src/**/*.rs", "test/**/*.rs" ])
       else
@@ -141,8 +153,7 @@ joinWatchPath dir rel =
 pursToRustPaths :: String -> Array String
 pursToRustPaths p =
   if SCU.takeRight 5 p == ".purs" then
-    let stem = SCU.dropRight 5 p
-    in [ stem <> ".rs", stem <> ".rs.cargo.json" ]
+    [ SCU.dropRight 5 p <> ".rs" ]
   else []
 
 dedupPreserve :: Array String -> Array String

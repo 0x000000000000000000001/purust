@@ -36,9 +36,10 @@ Refuses to overwrite existing files unless `--force` is passed.
 | `--dev` | - | Fast development profile: Cargo debug build, monomorphization disabled. Mutually exclusive with `--release`. |
 | `--release` | *(default)* | Optimized release profile: Cargo `--release` (`opt-level = 3`, `lto = "thin"`, `debug = false`). Mutually exclusive with `--dev`. |
 | `--monomorphize` | off | Enable the PBO global monomorphization pass (disabled automatically under `--dev`). |
-| `--watch` | off | Foreground watch loop: rebuild incrementally whenever `.purs`, `.rs`, `.rs.cargo.json`, `spago.yaml`, or `spago.lock` changes. |
+| `--watch` | off | Foreground watch loop: rebuild incrementally whenever `.purs`, `.rs`, `Cargo.toml`, `Cargo.lock`, `spago.yaml`, or `spago.lock` changes. |
 | `--force` | off | Bypass `<output>/.mu-cache` and recompile every module from source. |
 | `--ffi-dir <dir>`, `--ffi <dir>` | `..` | Additional root directory searched for companion `.rs` FFI files (repeatable). |
+| `--cargo-toml <path>` | `./Cargo.toml` *(if present)* | Standard root `Cargo.toml` declaring third-party Rust FFI crate dependencies (and optional sibling `Cargo.lock`). |
 
 ### Frontend & input options
 

@@ -8,6 +8,7 @@
 | `src/Purust/CLI.purs` | Command-line option helpers and help text. |
 | `src/Purust/Frontend/` | Embedded `mu` frontend, Spago sources, `--watch`, and host adapters. |
 | `src/Purust/Ffi/` | Idiomatic Rust FFI lexer, parser, type mapper, and typed bridge generator (`Purust.IdiomaticFfi`). |
+| `src/Purust/Cargo/` | Standard `Cargo.toml` parser, built-in stdlib crate catalog, FFI crate reference scanner, `Cargo.lock` sync, and workspace dependency resolution (`Toml`, `Deps`). |
 | `src/Purust/Analysis/` | Global binding types, class fields, record layouts, local naming, and Perceus reuse/borrow analyses. |
 | `src/Purust/Opt/` | Semantics-preserving optimization rewrites (ADT monomorphization, balanced-tree loops, fusion, defunctionalization, scalarization). |
 | `src/Purust/CodeGen.purs` | Thin top-level Rust codegen orchestrator (`<= 750` lines). |

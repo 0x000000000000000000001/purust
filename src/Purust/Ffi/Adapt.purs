@@ -195,7 +195,7 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
     RString -> { pre: [], expr: "purust_core::purust_string_to_utf8_lossy(" <> rawStrRef abiTy varExpr <> ")" }
 
     RRawString isRef ->
-      let rawS = if abiTy == "String" then varExpr else "(" <> varExpr <> ").unwrap_string()"
+      let rawS = if isStrAbi abiTy then "(" <> varExpr <> ").into_std_string()" else "(" <> varExpr <> ").unwrap_string()"
       in if isRef then
         { pre: ["let " <> tmp <> "_raw = purust_core::RawString(" <> rawS <> ");"]
         , expr: "&" <> tmp <> "_raw"
@@ -215,8 +215,8 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
 
     RCow inner -> case resolveAliasWith opaqueHandles parsed inner of
       RNamed "str" [] ->
-        if abiTy == "String" then
-          { pre: [], expr: "purust_core::purust_string_to_utf8_cow(&" <> varExpr <> ")" }
+        if isStrAbi abiTy then
+          { pre: [], expr: "purust_core::purust_string_to_utf8_cow(" <> varExpr <> ".as_str())" }
         else
           { pre: ["let " <> tmp <> "_raw = (" <> varExpr <> ").unwrap_string();"]
           , expr: "purust_core::purust_string_to_utf8_cow(&" <> tmp <> "_raw)"
@@ -473,13 +473,16 @@ adaptOptionArg cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy r
       res = adaptManagedOption ctx name mode kind optRcVar tmp
     in { pre: bindPre <> res.pre, expr: res.expr }
 
+isStrAbi :: String -> Boolean
+isStrAbi s = s == "purust_core::PursString" || s == "String"
+
 rawStrRef :: String -> String -> String
-rawStrRef abiTy varExpr = if abiTy == "String" then "&" <> varExpr else "&(" <> varExpr <> ").unwrap_string()"
+rawStrRef abiTy varExpr = if isStrAbi abiTy then varExpr <> ".as_str()" else "&(" <> varExpr <> ").unwrap_string()"
 
 adaptStrRef :: String -> String -> String -> ArgAdapt
 adaptStrRef abiTy varExpr tmp =
-  if abiTy == "String" then
-    { pre: ["let " <> tmp <> "_cow = purust_core::purust_string_to_utf8_cow(&" <> varExpr <> ");"]
+  if isStrAbi abiTy then
+    { pre: ["let " <> tmp <> "_cow = purust_core::purust_string_to_utf8_cow(" <> varExpr <> ".as_str());"]
     , expr: tmp <> "_cow.as_ref()"
     }
   else
@@ -762,6 +765,7 @@ boxAbiToValue cfg psTy abiTy expr = case abiTy of
   "bool" -> "purust_core::Value::Bool(" <> expr <> ")"
   "char" -> "purust_core::Value::Char(" <> expr <> ")"
   "String" -> "purust_core::Value::String(" <> expr <> ")"
+  "purust_core::PursString" -> "purust_core::Value::SharedString(" <> expr <> ")"
   "()" -> "purust_core::Value::Unit"
   _ ->
     let

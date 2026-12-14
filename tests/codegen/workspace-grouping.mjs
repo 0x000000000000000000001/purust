@@ -8,10 +8,10 @@ import { ordString } from '../../output/Data.Ord/index.js';
 import {
   partitionWorkspaceGroups,
   partitionWorkspaceGroupsFor,
-  mergeGroupCargoDeps,
   wrapGroupedModuleSource,
   crateRefFor,
 } from '../../output/Purust.Workspace.Grouping/index.js';
+import { renderCrateWorkspaceDeps } from '../../output/Purust.Cargo.Deps/index.js';
 import { transitiveImports } from '../../output/Purust.Dependencies/index.js';
 import * as Set_ from '../../output/Data.Set/index.js';
 import { foldableArray } from '../../output/Data.Foldable/index.js';
@@ -24,12 +24,9 @@ const mapLookup = (m, k) => {
   return res.value0;
 };
 
-const node = (deps = [], codeSize = 10_000, cargo = '', needsFancyRegex = false, needsTokio = false) => ({
+const node = (deps = [], codeSize = 10_000) => ({
   deps,
   codeSize,
-  cargo,
-  needsFancyRegex,
-  needsTokio,
 });
 
 function assertAcyclic(nodesObj, plan) {
@@ -83,27 +80,25 @@ test('keeps main module solo and produces acyclic star-split groups', () => {
   assert.match(crateRefFor(plan.modToGroup)('Hub'), /^purs_g\d+::Purs_Hub$/);
 });
 
-test('separates same-level modules with conflicting Cargo dependency specs', () => {
+test('group crates share workspace dependencies cleanly and deduplicate crate keys', () => {
   const nodesObj = {
-    A_One: node([], 10_000, 'uuid = { version = "=1.10.0", features = ["v4"] }\n'),
-    A_Two: node([], 10_000, 'uuid = { version = "=1.11.0", features = ["v7"] }\n'),
-    A_Same: node([], 10_000, 'uuid = { version = "=1.10.0", features = ["v4"] }\n'),
+    A_One: node([], 10_000),
+    A_Two: node([], 10_000),
+    A_Same: node([], 10_000),
     Main: node(['A_One', 'A_Two', 'A_Same'], 1_000),
   };
   const plan = partitionWorkspaceGroups('Main')(mapFrom(Object.entries(nodesObj)));
   assertAcyclic(nodesObj, plan);
-  assert.notEqual(
-    mapLookup(plan.modToGroup, 'A_One'),
-    mapLookup(plan.modToGroup, 'A_Two'),
-    'conflicting Cargo specs must not share a group crate',
-  );
+  const cargoKeyByIdent = mapFrom([
+    ['uuid', 'uuid'],
+    ['fancy_regex', 'fancy-regex'],
+    ['tokio', 'tokio'],
+  ]);
+  const rendered = renderCrateWorkspaceDeps(cargoKeyByIdent)(['uuid', 'tokio', 'uuid', 'fancy_regex', 'tokio']);
   assert.equal(
-    mergeGroupCargoDeps(true)([
-      { modKey: 'A_One', cargo: 'uuid = { version = "=1.10.0" }\n', needsFancyRegex: false, needsTokio: true },
-      { modKey: 'A_Same', cargo: 'uuid = { version = "=1.10.0" }\n', needsFancyRegex: true, needsTokio: true },
-    ]).match(/uuid =/g).length,
-    1,
-    'identical Cargo deps must be deduplicated',
+    rendered,
+    'fancy-regex = { workspace = true }\ntokio = { workspace = true }\nuuid = { workspace = true }\n',
+    'group workspace dependencies must be sorted and deduplicated',
   );
 });
 

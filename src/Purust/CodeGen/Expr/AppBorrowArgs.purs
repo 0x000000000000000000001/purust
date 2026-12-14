@@ -161,7 +161,7 @@ emitBorrowedStrArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
                        else if Set.member bNm reuseContext.borrowedRcAdtVars then Just ("(" <> bNm <> ").as_ref()")
                        else if bRepr == "std::rc::Rc<" <> baseEnum <> ">" then Just ("(" <> bNm <> ").as_ref()")
                        else Nothing
-              mbLeaf = if fRepr == "String" then Just "&**__bf"
+              mbLeaf = if fRepr == "purust_core::PursString" || fRepr == "String" then Just "__bf.as_str()"
                        else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then Just "__bf.unwrap_string_ref()"
                        else Nothing
           in case mbBRef, mbLeaf of

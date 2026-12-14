@@ -23,10 +23,12 @@ The following platform and feature boundaries apply to `purust 1.0.0`:
 
 ## Rust FFI and Cargo integration
 
-- **Pinned Cargo dependencies only**: `<Module>.rs.cargo.json` supports exact
-  semver crates.io dependencies (`=major.minor.patch`) with `features` and
-  `default-features`; git/path dependencies and custom Cargo build scripts are
-  not declared through schema 1.
+- **Cargo manifest subset**: root `Cargo.toml` supports `[dependencies]`,
+  `[workspace.dependencies]`, `[patch.*]` (including registry versions,
+  `features`, `default-features`, `path`, `git`, `branch`/`tag`/`rev`,
+  `package`, and `registry`), plus sibling `Cargo.lock` syncing; custom
+  per-crate `build.rs` scripts or `[target.'cfg(...)'.dependencies]` tables
+  are not parsed directly (wrap complex native builds in a local `path` crate).
 - **Arity and type alignment**: idiomatic `.rs` bridges check PureScript vs.
   Rust parameter counts and emit a `compile_error!` when they disagree; exotic
   higher-rank or non-closed row types can always drop down to `purust_core::Value`

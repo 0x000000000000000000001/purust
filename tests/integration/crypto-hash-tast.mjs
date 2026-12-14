@@ -57,8 +57,8 @@ try {
   visit('CryptoHashProbe');
   const snapshot = join(directory, 'purust.mjs'); writeFileSync(snapshot, readFileSync(join(root, 'bin/purust.js')));
   report.bundleAtStart = hash(join(root, 'bin/purust.js'));
-  report.inputs = [purs, snapshot, fileURLToPath(import.meta.url), join(profile, 'spago.lock'), ...sources.values(),
-    ...[...sources.values()].flatMap(path => ['.js', '.rs', '.rs.cargo.json'].map(ext => path.replace(/\.purs$/, ext)).filter(existsSync))]
+  report.inputs = [purs, snapshot, fileURLToPath(import.meta.url), join(profile, 'spago.lock'), join(profile, 'Cargo.toml'), ...sources.values(),
+    ...[...sources.values()].flatMap(path => ['.js', '.rs'].map(ext => path.replace(/\.purs$/, ext)).filter(existsSync))]
     .map(path => ({ path, sha256: hash(path) }));
   const tast = join(directory, 'tast'), rust = join(directory, 'rust');
   run('tast', purs, ['compile', ...sources.values(), '--codegen', 'corefn,js', '--output', tast]);
@@ -77,7 +77,7 @@ const source=request.source.replace("import('xxhash-wasm')",'import('+JSON.strin
 const ffi=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
 console.log(JSON.stringify(await Promise.all(request.inputs.map(input=>ffi._xxhash64(input)()))));`, remote(request)]).stdout);
   assert.equal(reference.length, referenceInputs.length); report.reference = reference;
-  run('generate', process.execPath, ['--stack-size=65536', snapshot, '--source', tast, '--out', rust, '--main', 'CryptoHashProbe', '--threaded']);
+  run('generate', process.execPath, ['--stack-size=65536', snapshot, '--source', tast, '--out', rust, '--main', 'CryptoHashProbe', '--threaded', '--cargo-toml', join(profile, 'Cargo.toml')]);
   const ffiFile = join(rust, 'Purs_Util_Crypto_Hash/src/lib.rs');
   let code = readFileSync(ffiFile, 'utf8');
   assert.ok(code.includes(threadedRust(readFileSync(source.replace(/\.purs$/, '.rs'), 'utf8'))));

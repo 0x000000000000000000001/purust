@@ -10,6 +10,8 @@ module Purust.CodeGen.Loop.Ownership
   , canScalarizeLocalIntRef
   , canDirectSlotMutate
   , onlyBorrowedRefPropUses
+  , FusedRegexMatchMode(..)
+  , extractFusedRegexMatchFirstBranch
   , extractFusedRegexMatchFirstLenBranch
   ) where
 
@@ -461,15 +463,24 @@ onlyBorrowedRefPropUses targetVar = go
     LetRec _ _ _ -> not (exprMentionsVar targetVar e)
     _ -> Array.all go (exprChildren e)
 
--- | Match `case Regex.match re s of Just arr -> case fromJust (head arr) of Just tok -> ... length tok ...; Nothing -> n; Nothing -> n`
--- | and rewrite `length tok` directly to `lenVar :: i64` from `Data_String_Regex_match_first_len`.
-extractFusedRegexMatchFirstLenBranch
+data FusedRegexMatchMode
+  = FusedRegexMatchLen
+  | FusedRegexMatchStr
+
+-- | Match `case Regex.match re s of Just arr -> case fromJust (head arr) of Just tok -> ...; ...`
+-- | (supporting both 1-arm + fallback and 2-arm branches).
+-- | When `tok` is only used via `Data.String.CodeUnits.length`, rewrites to `FusedRegexMatchLen`
+-- | (`Data_String_Regex_match_first_len`); otherwise rewrites `tok` directly to an unboxed `String`
+-- | via `FusedRegexMatchStr` (`Data_String_Regex_match_first_str_ref`), eliminating the intermediate
+-- | `Maybe (NonEmptyArray (Maybe String))` wrapper allocations.
+extractFusedRegexMatchFirstBranch
   :: String
   -> String
   -> String
+  -> String
   -> NeutralExpr
-  -> Maybe { justArm :: NeutralExpr, nothingArm :: NeutralExpr }
-extractFusedRegexMatchFirstLenBranch currentMod targetName lenVar body =
+  -> Maybe { mode :: FusedRegexMatchMode, justArm :: NeutralExpr, nothingArm :: NeutralExpr }
+extractFusedRegexMatchFirstBranch currentMod targetName lenVar strVar body =
   let
     identOf mbId lvl = case mbId of
       Just (Ident n) -> sanitizeIdent n
@@ -519,14 +530,12 @@ extractFusedRegexMatchFirstLenBranch currentMod targetName lenVar body =
         , isUnwrapJustBranch (identOf ixMbId ixLvl) ixBody -> true
       _ -> false
     lenLocal = NeutralExpr (Typed Int (NeutralExpr (Local (Just (Ident lenVar)) (Level (-942)))))
-    rewriteTokLen tokVar = go
+    strLocal = NeutralExpr (Typed String (NeutralExpr (Local (Just (Ident strVar)) (Level (-943)))))
+    rewriteWith matchSpecial tokVar = go
       where
-      go e@(NeutralExpr syn) = case stripCodegenWrappers e of
-        NeutralExpr (App lFn lArgs)
-          | directCallName currentMod lFn == Just "Data_String_CodeUnits_length"
-          , [ tokArg ] <- NonEmptyArray.toArray lArgs
-          , isJustFieldOf tokVar tokArg -> Just lenLocal
-        _ -> case syn of
+      go e@(NeutralExpr syn) = case matchSpecial tokVar e of
+        Just replacement -> Just replacement
+        Nothing -> case syn of
           Typed ty inner -> map (\i' -> NeutralExpr (Typed ty i')) (go inner)
           Syn.TypeApp inner t -> map (\i' -> NeutralExpr (Syn.TypeApp i' t)) (go inner)
           Local mbId lvl -> if identOf mbId lvl == tokVar then Nothing else Just e
@@ -551,18 +560,32 @@ extractFusedRegexMatchFirstLenBranch currentMod targetName lenVar body =
             in if nm == tokVar then map (\v' -> NeutralExpr (Let mbId lvl v' b)) (go v)
                else (\v' b' -> NeutralExpr (Let mbId lvl v' b')) <$> go v <*> go b
           _ -> if Set.member tokVar (freeVariables e) then Nothing else Just e
+    matchTokLen tokVar e = case stripCodegenWrappers e of
+      NeutralExpr (App lFn lArgs)
+        | directCallName currentMod lFn == Just "Data_String_CodeUnits_length"
+        , [ tokArg ] <- NonEmptyArray.toArray lArgs
+        , isJustFieldOf tokVar tokArg -> Just lenLocal
+      NeutralExpr (UncurriedApp lFn lArgs)
+        | directCallName currentMod lFn == Just "Data_String_CodeUnits_length"
+        , [ tokArg ] <- lArgs
+        , isJustFieldOf tokVar tokArg -> Just lenLocal
+      _ -> Nothing
+    matchTokStr tokVar e =
+      if isJustFieldOf tokVar e then Just strLocal else Nothing
+    rewriteTok tokVar arm =
+      case rewriteWith matchTokLen tokVar arm of
+        Just j' -> Just { mode: FusedRegexMatchLen, justArm: j' }
+        Nothing -> map (\j' -> { mode: FusedRegexMatchStr, justArm: j' }) (rewriteWith matchTokStr tokVar arm)
+    -- `Regex.match` always produces `Just fullMatch` at index 0 whenever the outer match is `Just`,
+    -- so any inner `Nothing` / fallback arm on `head arr` is unreachable.
     matchTokBranch hNm hBody = case stripCodegenWrappers hBody of
-      NeutralExpr (Branch pairs def) ->
-        case NonEmptyArray.toArray pairs of
-          [ Pair c1 a1, Pair c2 a2 ]
-            | matchIsTag hNm "Just" c1 && matchIsTag hNm "Nothing" c2
-            , not (Set.member hNm (freeVariables a2))
-            , not (Set.member hNm (freeVariables def)) ->
-                rewriteTokLen hNm a1
-            | matchIsTag hNm "Nothing" c1 && matchIsTag hNm "Just" c2
-            , not (Set.member hNm (freeVariables a1))
-            , not (Set.member hNm (freeVariables def)) ->
-                rewriteTokLen hNm a2
+      NeutralExpr (Branch pairs _) ->
+        case Array.uncons (NonEmptyArray.toArray pairs) of
+          Just { head: Pair c1 a1, tail: rest }
+            | matchIsTag hNm "Just" c1 -> rewriteTok hNm a1
+            | matchIsTag hNm "Nothing" c1
+            , [ Pair c2 a2 ] <- rest
+            , matchIsTag hNm "Just" c2 -> rewriteTok hNm a2
           _ -> Nothing
       _ -> Nothing
     matchInnerJustArm justArm = case stripCodegenWrappers justArm of
@@ -581,17 +604,44 @@ extractFusedRegexMatchFirstLenBranch currentMod targetName lenVar body =
                     matchTokBranch (identOf hMbId hLvl) hBody
               _ -> Nothing
       _ -> Nothing
+    freeInPairs = Array.any (\(Pair c b) -> Set.member targetName (freeVariables c) || Set.member targetName (freeVariables b))
   in case stripCodegenWrappers body of
     NeutralExpr (Branch pairs def) ->
-      case NonEmptyArray.toArray pairs of
-        [ Pair c1 a1, Pair c2 a2 ]
-          | matchIsTag targetName "Just" c1 && matchIsTag targetName "Nothing" c2
-          , not (Set.member targetName (freeVariables a2))
-          , not (Set.member targetName (freeVariables def)) ->
-              map (\j' -> { justArm: j', nothingArm: a2 }) (matchInnerJustArm a1)
-          | matchIsTag targetName "Nothing" c1 && matchIsTag targetName "Just" c2
+      case Array.uncons (NonEmptyArray.toArray pairs) of
+        Just { head: Pair c1 a1, tail: rest }
+          | matchIsTag targetName "Just" c1 ->
+              case rest of
+                [] | not (Set.member targetName (freeVariables def)) ->
+                  map (\r -> { mode: r.mode, justArm: r.justArm, nothingArm: def }) (matchInnerJustArm a1)
+                [ Pair c2 a2 ]
+                  | matchIsTag targetName "Nothing" c2
+                  , not (Set.member targetName (freeVariables a2))
+                  , not (Set.member targetName (freeVariables def)) ->
+                      map (\r -> { mode: r.mode, justArm: r.justArm, nothingArm: a2 }) (matchInnerJustArm a1)
+                _ | not (freeInPairs rest) && not (Set.member targetName (freeVariables def)) ->
+                  case NonEmptyArray.fromArray rest of
+                    Just restNe ->
+                      map (\r -> { mode: r.mode, justArm: r.justArm, nothingArm: NeutralExpr (Branch restNe def) }) (matchInnerJustArm a1)
+                    Nothing -> Nothing
+                _ -> Nothing
+          | matchIsTag targetName "Nothing" c1
+          , [ Pair c2 a2 ] <- rest
+          , matchIsTag targetName "Just" c2
           , not (Set.member targetName (freeVariables a1))
           , not (Set.member targetName (freeVariables def)) ->
-              map (\j' -> { justArm: j', nothingArm: a1 }) (matchInnerJustArm a2)
+              map (\r -> { mode: r.mode, justArm: r.justArm, nothingArm: a1 }) (matchInnerJustArm a2)
         _ -> Nothing
     _ -> Nothing
+
+extractFusedRegexMatchFirstLenBranch
+  :: String
+  -> String
+  -> String
+  -> NeutralExpr
+  -> Maybe { justArm :: NeutralExpr, nothingArm :: NeutralExpr }
+extractFusedRegexMatchFirstLenBranch currentMod targetName lenVar body =
+  case extractFusedRegexMatchFirstBranch currentMod targetName lenVar ("__purust_re_str_" <> targetName) body of
+    Just r -> case r.mode of
+      FusedRegexMatchLen -> Just { justArm: r.justArm, nothingArm: r.nothingArm }
+      FusedRegexMatchStr -> Nothing
+    Nothing -> Nothing

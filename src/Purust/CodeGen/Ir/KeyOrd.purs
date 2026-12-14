@@ -85,8 +85,8 @@ emitStackTupleKeyPart tupleRust emitBoxed kind varName fieldExpr otherValRef arg
     , cmpExpr: "{ let __y = " <> otherValRef <> ".unwrap_number(); if " <> fieldExpr <> " < __y { std::cmp::Ordering::Less } else if " <> fieldExpr <> " == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }"
     }
   OrdString ->
-    { bind: "let " <> varName <> ": String = " <> emitBoxed String argAlive expr <> "; "
-    , tyStr: "String"
+    { bind: "let " <> varName <> ": purust_core::PursString = " <> emitBoxed String argAlive expr <> "; "
+    , tyStr: "purust_core::PursString"
     , cmpExpr: fieldExpr <> ".as_str().cmp(" <> otherValRef <> ".unwrap_string_ref())"
     }
   other ->

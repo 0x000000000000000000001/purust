@@ -75,7 +75,8 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
 
     RRawString _ ->
       let raw = "(" <> expr <> ").0"
-      in if targetIsBoxed then "purust_core::Value::String(" <> raw <> ")" else raw
+      in if targetIsBoxed then "purust_core::Value::SharedString(purust_core::PursString::from_std_string(" <> raw <> "))"
+         else "purust_core::PursString::from_std_string(" <> raw <> ")"
 
     RCow inner -> case resolveAliasWith opaqueHandles parsed inner of
       RNamed "str" [] -> strRet ("(" <> expr <> ").as_ref()")
@@ -111,6 +112,7 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
         "bool" -> "(" <> expr <> ").unwrap_bool()"
         "char" -> "(" <> expr <> ").unwrap_char()"
         "String" -> "(" <> expr <> ").unwrap_string()"
+        "purust_core::PursString" -> "(" <> expr <> ").unwrap_purs_string()"
         "()" -> "{ let _ = " <> expr <> "; () }"
         _ -> expr
 
@@ -211,8 +213,8 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
     let i = "(" <> e <> ") as i64"
     in if targetIsBoxed then "purust_core::Value::Int(" <> i <> ")" else i
   strRet sRef =
-    let enc = "purust_core::purust_string_from_utf8(" <> sRef <> ")"
-    in if targetIsBoxed then "purust_core::Value::String(" <> enc <> ")" else enc
+    let enc = "purust_core::PursString::from_std_string(purust_core::purust_string_from_utf8(" <> sRef <> "))"
+    in if targetIsBoxed then "purust_core::Value::SharedString(" <> enc <> ")" else enc
   intSliceRet e =
     "purust_core::Value::IntArray(std::rc::Rc::new((" <> e <> ").iter().map(|__el| (*__el) as i64).collect()))"
 
