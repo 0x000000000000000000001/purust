@@ -142,11 +142,27 @@ uncurriedFnArity fqn args = case fqn of
     , Array.length args - 1 <= maxNativeFunctionArity -> Just (Array.length args - 1)
   _ -> Nothing
 
+-- Higher-order function parameters (taking or returning another function)
+-- should stay boxed as `Any` across uncurried `FnN` companions: unboxing
+-- `Value -> Func1<Func1<...>>` and re-boxing back into `Value::TypedFunc`
+-- allocates nested `Rc` adapter closures on every call.
+normalizeUncurriedParamTy :: ExprType -> ExprType
+normalizeUncurriedParamTy ty = case unwrapType ty of
+  Func args ret | Array.any isFuncTy args || isFuncTy ret -> Any
+  _ -> ty
+  where
+  isFuncTy t = case unwrapType t of
+    Func _ _ -> true
+    _ -> false
+
 uncurriedFnSignature :: ExprType -> Maybe { argTypes :: Array ExprType, retType :: ExprType }
 uncurriedFnSignature ty = case unwrapType ty of
   ADT _ fqn typeArgs
     | Just n <- uncurriedFnArity fqn typeArgs ->
-        Just { argTypes: Array.take n typeArgs, retType: fromMaybe Any (Array.last typeArgs) }
+        Just
+          { argTypes: map normalizeUncurriedParamTy (Array.take n typeArgs)
+          , retType: normalizeUncurriedParamTy (fromMaybe Any (Array.last typeArgs))
+          }
   _ -> Nothing
 
 -- Direct subexpressions, used by the conservative scans below. Unlisted

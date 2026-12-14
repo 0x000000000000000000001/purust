@@ -74,6 +74,42 @@ pursStringRuntimeSource =
   "    #[inline(always)]\n" <>
   "    fn is_large(&self) -> bool { self.raw[15] == 0xE0 }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub fn needs_drop(&self) -> bool { self.is_shared_slice() || self.is_large() }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn slice_bytes(&self, start: usize, end: usize) -> Self {\n" <>
+  "        let len = end.saturating_sub(start);\n" <>
+  "        if len == 0 { return Self::EMPTY; }\n" <>
+  "        if len <= PURS_STR_INLINE_CAP {\n" <>
+  "            let slice = unsafe { self.as_str().as_bytes().get_unchecked(start..end) };\n" <>
+  "            return Self::from_inline_bytes(slice, self.is_ascii_fast() || slice.is_ascii());\n" <>
+  "        }\n" <>
+  "        if self.is_shared_slice() {\n" <>
+  "            let base_start = self.start_raw() as usize;\n" <>
+  "            let new_start = base_start + start;\n" <>
+  "            let cap_len = unsafe { self.buf_ref().data.len() };\n" <>
+  "            if len <= 64 && cap_len >= 4096 && len.saturating_mul(64) < cap_len {\n" <>
+  "                let owned = unsafe { self.buf_ref().data.get_unchecked(new_start..new_start + len) }.to_owned();\n" <>
+  "                return Self::from_std_string(owned);\n" <>
+  "            }\n" <>
+  "            let ptr = self.ptr_raw() as *const PursStrBuf;\n" <>
+  "            unsafe { std::rc::Rc::increment_strong_count(ptr); }\n" <>
+  "            let mut raw = [0u8; 16];\n" <>
+  "            raw[0..8].copy_from_slice(&(ptr as u64).to_le_bytes());\n" <>
+  "            raw[8..12].copy_from_slice(&(new_start as u32).to_le_bytes());\n" <>
+  "            raw[12..16].copy_from_slice(&((len as u32) | 0x8000_0000).to_le_bytes());\n" <>
+  "            return Self { raw, _marker: std::marker::PhantomData };\n" <>
+  "        }\n" <>
+  "        if self.is_static() {\n" <>
+  "            let new_ptr = unsafe { (self.ptr_raw() as *const u8).add(start) } as usize;\n" <>
+  "            let mut raw = [0u8; 16];\n" <>
+  "            raw[0..8].copy_from_slice(&(new_ptr as u64).to_le_bytes());\n" <>
+  "            raw[8] = self.raw[8];\n" <>
+  "            raw[12..16].copy_from_slice(&((len as u32) | 0xC000_0000).to_le_bytes());\n" <>
+  "            return Self { raw, _marker: std::marker::PhantomData };\n" <>
+  "        }\n" <>
+  "        Self::from_str_slice(&self.as_str()[start..end])\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
   "    fn ptr_raw(&self) -> usize {\n" <>
   "        u64::from_le_bytes([\n" <>
   "            self.raw[0], self.raw[1], self.raw[2], self.raw[3],\n" <>
@@ -126,8 +162,9 @@ pursStringRuntimeSource =
   "        if bytes.len() <= PURS_STR_MAX_STATIC_LEN {\n" <>
   "            let ptr = (bytes.as_ptr() as usize as u64).to_le_bytes();\n" <>
   "            let ln = ((bytes.len() as u32) | 0xC000_0000).to_le_bytes();\n" <>
+  "            let ascii_flag = if s.is_ascii() { 1 } else { 0 };\n" <>
   "            return Self {\n" <>
-  "                raw: [ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[5], ptr[6], ptr[7], 0, 0, 0, 0, ln[0], ln[1], ln[2], ln[3]],\n" <>
+  "                raw: [ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[5], ptr[6], ptr[7], ascii_flag, 0, 0, 0, ln[0], ln[1], ln[2], ln[3]],\n" <>
   "                _marker: std::marker::PhantomData,\n" <>
   "            };\n" <>
   "        }\n" <>
@@ -198,6 +235,8 @@ pursStringRuntimeSource =
   "        } else if self.is_shared_slice() || self.is_large() {\n" <>
   "            let f = unsafe { self.buf_ref().flags() };\n" <>
   "            if f == 1 { true } else { self.as_str().is_ascii() }\n" <>
+  "        } else if self.raw[8] != 0 {\n" <>
+  "            true\n" <>
   "        } else {\n" <>
   "            self.as_str().is_ascii()\n" <>
   "        }\n" <>
@@ -210,6 +249,8 @@ pursStringRuntimeSource =
   "        } else if self.is_shared_slice() || self.is_large() {\n" <>
   "            let f = unsafe { self.buf_ref().flags() };\n" <>
   "            if f <= 2 { true } else { str_is_unshifted_utf8(self.as_str()) }\n" <>
+  "        } else if self.raw[8] != 0 {\n" <>
+  "            true\n" <>
   "        } else {\n" <>
   "            str_is_unshifted_utf8(self.as_str())\n" <>
   "        }\n" <>
@@ -227,7 +268,28 @@ pursStringRuntimeSource =
   "            if f == 1 { return len as i64; }\n" <>
   "            return str_cu_length(self.as_str());\n" <>
   "        }\n" <>
+  "        if self.is_static() && self.raw[8] != 0 {\n" <>
+  "            return (self.len_word() & 0x1FFF_FFFF) as i64;\n" <>
+  "        }\n" <>
   "        str_cu_length(self.as_str())\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn cp_len(&self) -> i64 {\n" <>
+  "        if self.is_inline() {\n" <>
+  "            let len = (self.raw[15] & 0x0F) as usize;\n" <>
+  "            if (self.raw[15] & 0x40) != 0 { return len as i64; }\n" <>
+  "            return str_cp_length(self.as_str());\n" <>
+  "        }\n" <>
+  "        if self.is_shared_slice() {\n" <>
+  "            let f = unsafe { self.buf_ref().flags() };\n" <>
+  "            let len = (self.len_word() & 0x3FFF_FFFF) as usize;\n" <>
+  "            if f == 1 { return len as i64; }\n" <>
+  "            return str_cp_length(self.as_str());\n" <>
+  "        }\n" <>
+  "        if self.is_static() && self.raw[8] != 0 {\n" <>
+  "            return (self.len_word() & 0x1FFF_FFFF) as i64;\n" <>
+  "        }\n" <>
+  "        str_cp_length(self.as_str())\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn drop_cu(self, count: i64) -> Self {\n" <>
@@ -475,7 +537,7 @@ pursStringRuntimeSource =
   "        self.as_str().to_owned()\n" <>
   "    }\n" <>
   "}\n" <>
-  "impl Clone for PursString {\n" <>
+  "impl std::clone::Clone for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn clone(&self) -> Self {\n" <>
   "        if self.is_shared_slice() || self.is_large() {\n" <>
@@ -485,7 +547,7 @@ pursStringRuntimeSource =
   "        Self { raw: self.raw, _marker: std::marker::PhantomData }\n" <>
   "    }\n" <>
   "}\n" <>
-  "impl Drop for PursString {\n" <>
+  "impl std::ops::Drop for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn drop(&mut self) {\n" <>
   "        if self.is_shared_slice() || self.is_large() {\n" <>
@@ -494,7 +556,7 @@ pursStringRuntimeSource =
   "        }\n" <>
   "    }\n" <>
   "}\n" <>
-  "impl Default for PursString {\n" <>
+  "impl std::default::Default for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn default() -> Self { Self::EMPTY }\n" <>
   "}\n" <>
@@ -503,7 +565,7 @@ pursStringRuntimeSource =
   "    #[inline(always)]\n" <>
   "    fn deref(&self) -> &str { self.as_str() }\n" <>
   "}\n" <>
-  "impl AsRef<str> for PursString {\n" <>
+  "impl std::convert::AsRef<str> for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn as_ref(&self) -> &str { self.as_str() }\n" <>
   "}\n" <>
@@ -511,34 +573,34 @@ pursStringRuntimeSource =
   "    #[inline(always)]\n" <>
   "    fn borrow(&self) -> &str { self.as_str() }\n" <>
   "}\n" <>
-  "impl PartialEq for PursString {\n" <>
+  "impl std::cmp::PartialEq for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn eq(&self, other: &Self) -> bool { self.as_str() == other.as_str() }\n" <>
   "}\n" <>
-  "impl Eq for PursString {}\n" <>
-  "impl PartialEq<str> for PursString {\n" <>
+  "impl std::cmp::Eq for PursString {}\n" <>
+  "impl std::cmp::PartialEq<str> for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn eq(&self, other: &str) -> bool { self.as_str() == other }\n" <>
   "}\n" <>
-  "impl PartialEq<&str> for PursString {\n" <>
+  "impl std::cmp::PartialEq<&str> for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn eq(&self, other: &&str) -> bool { self.as_str() == *other }\n" <>
   "}\n" <>
-  "impl PartialEq<String> for PursString {\n" <>
+  "impl std::cmp::PartialEq<String> for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn eq(&self, other: &String) -> bool { self.as_str() == other.as_str() }\n" <>
   "}\n" <>
-  "impl PartialOrd for PursString {\n" <>
+  "impl std::cmp::PartialOrd for PursString {\n" <>
   "    #[inline(always)]\n" <>
-  "    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) }\n" <>
+  "    fn partial_cmp(&self, other: &Self) -> std::option::Option<std::cmp::Ordering> { std::option::Option::Some(std::cmp::Ord::cmp(self, other)) }\n" <>
   "}\n" <>
-  "impl Ord for PursString {\n" <>
+  "impl std::cmp::Ord for PursString {\n" <>
   "    #[inline(always)]\n" <>
-  "    fn cmp(&self, other: &Self) -> std::cmp::Ordering { self.as_str().cmp(other.as_str()) }\n" <>
+  "    fn cmp(&self, other: &Self) -> std::cmp::Ordering { std::cmp::Ord::cmp(self.as_str(), other.as_str()) }\n" <>
   "}\n" <>
   "impl std::hash::Hash for PursString {\n" <>
   "    #[inline(always)]\n" <>
-  "    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.as_str().hash(state); }\n" <>
+  "    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { std::hash::Hash::hash(self.as_str(), state); }\n" <>
   "}\n" <>
   "impl std::fmt::Display for PursString {\n" <>
   "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.as_str()) }\n" <>
@@ -546,15 +608,15 @@ pursStringRuntimeSource =
   "impl std::fmt::Debug for PursString {\n" <>
   "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Debug::fmt(self.as_str(), f) }\n" <>
   "}\n" <>
-  "impl From<&'static str> for PursString {\n" <>
+  "impl std::convert::From<&'static str> for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn from(s: &'static str) -> Self { Self::from_static(s) }\n" <>
   "}\n" <>
-  "impl From<String> for PursString {\n" <>
+  "impl std::convert::From<String> for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn from(s: String) -> Self { Self::from_std_string(s) }\n" <>
   "}\n" <>
-  "impl From<PursString> for String {\n" <>
+  "impl std::convert::From<PursString> for String {\n" <>
   "    #[inline(always)]\n" <>
   "    fn from(s: PursString) -> Self { s.into_std_string() }\n" <>
   "}\n" <>

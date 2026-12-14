@@ -293,13 +293,13 @@ tryEmitCowTraverseMaybe { emitExpr, renames, valueEnums, currentMod, allZeroArit
     "        let mut __cow_ok = true;\n" <>
     preflightLoop <>
     "        if __cow_ok {\n" <>
-    "            let __cow_owned = std::mem::replace(&mut " <> arrNm <> ", purust_core::Value::Unit);\n" <>
-    "            match __cow_owned {\n" <>
-    "                purust_core::Value::Array(mut __cow_rc) => if let std::option::Option::Some(__cow_vec) = std::rc::Rc::get_mut(&mut __cow_rc) {\n" <>
+    "            let mut __cow_owned = std::mem::replace(&mut " <> arrNm <> ", purust_core::Value::Unit);\n" <>
+    "            match &mut __cow_owned {\n" <>
+    "                purust_core::Value::Array(__cow_rc) => if let std::option::Option::Some(__cow_vec) = std::rc::Rc::get_mut(__cow_rc) {\n" <>
     "                    for __cow_slot in __cow_vec.iter_mut() {\n" <>
     cowSlotBody <>
     "                    }\n" <>
-    "                    std::option::Option::Some(purust_core::Value::Array(__cow_rc))\n" <>
+    "                    std::option::Option::Some(__cow_owned)\n" <>
     "                } else {\n" <>
     "                    purust_core::cold_call(|| {\n" <>
     "                        let mut __cow_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__cow_rc.len());\n" <>

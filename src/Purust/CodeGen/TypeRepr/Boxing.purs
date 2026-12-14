@@ -242,7 +242,10 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                          -- Layout facts retain the PureScript name, including
                          -- apostrophes; Rust identifier mangling is separate.
                          name = fromMaybe className (Array.last fqn)
-                         in isForeignHandle valueEnums modName name || (modName == "Foreign_Object" && name == "Object")
+                         isFastSharedStdlibHandle =
+                           (modName == "Data_Lazy" && name == "Lazy")
+                             || (modName == "Data_String_Regex" && name == "Regex")
+                         in (isForeignHandle valueEnums modName name && not isFastSharedStdlibHandle) || (modName == "Foreign_Object" && name == "Object")
                      _ -> false
                    valueEnumActual = case unwrapType actual of
                      ADT className fqn _ ->

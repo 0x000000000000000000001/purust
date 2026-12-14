@@ -523,7 +523,7 @@ fieldScalar = case _ of
 
 unboxField :: Schema -> String -> String
 unboxField schema value = case fieldScalar schema of
-  Just (Tuple _ "String") -> "match " <> value <> " { purust_core::Value::String(value) => value, purust_core::Value::SharedString(value) => value.into_std_string(), _ => return None }"
+  Just (Tuple _ "String") -> "match &" <> value <> " { purust_core::Value::String(value) => value.clone(), purust_core::Value::SharedString(value) => value.as_str().to_owned(), _ => return None }"
   Just (Tuple _ variant) -> "match " <> value <> " { purust_core::Value::" <> variant <> "(value) => value, _ => return None }"
   Nothing -> value
 

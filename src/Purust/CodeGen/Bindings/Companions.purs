@@ -316,6 +316,7 @@ buildEqCompanion emitExpr renames valueEnums modNameStr allZeroArity reuseContex
 
 emitUncurriedBinding
   :: { emitExpr :: EmitExprFn
+     , threaded :: Boolean
      , renames :: Map.Map String String
      , valueEnums :: ValueEnums
      , modNameStr :: String
@@ -327,21 +328,52 @@ emitUncurriedBinding
      , identName :: String
      , retCode :: String
      , bodyCodeFinal :: String
+     , rawBodyCode :: String
+     , memoizeCaf :: Boolean
      , expr :: NeutralExpr
      , sig :: { argTypes :: Array ExprType, retType :: ExprType }
      }
   -> String
-emitUncurriedBinding { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, rawIdentName, identName, retCode, bodyCodeFinal, expr, sig } =
+emitUncurriedBinding { emitExpr, threaded, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, rawIdentName, identName, retCode, bodyCodeFinal, rawBodyCode, memoizeCaf, expr, sig } =
   let
     fnCompanionName = identName <> "__purust_fn"
     n = Array.length sig.argTypes
     companionRetStr = codegenExprTypeWithValueEnums valueEnums modNameStr true sig.retType
     fallbackParams = Array.mapWithIndex (\i ty -> "mut _a" <> show i <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty) sig.argTypes
     fallbackBoxedArgs = Array.mapWithIndex (\i ty -> boxUnbox renames valueEnums globalClassFields modNameStr Any ty ("_a" <> show i)) sig.argTypes
+    fallbackCallOn targetExpr =
+      boxUnbox renames valueEnums globalClassFields modNameStr sig.retType Any ("(" <> targetExpr <> ").call_func" <> show n <> "(" <> String.joinWith ", " fallbackBoxedArgs <> ")")
     fallbackCompanion =
       "pub fn " <> fnCompanionName <> "(" <> String.joinWith ", " fallbackParams <> ") -> " <> companionRetStr <> " {\n" <>
-      "    " <> boxUnbox renames valueEnums globalClassFields modNameStr sig.retType Any ("(" <> identName <> "()).unwrap_func" <> show n <> "()(" <> String.joinWith ", " fallbackBoxedArgs <> ")") <> "\n" <>
+      "    " <> fallbackCallOn (identName <> "()") <> "\n" <>
       "}\n\n"
+    memoizedFallbackPair =
+      let cellTy = "purust_core::module_values::Cell<" <> retCode <> ">"
+      in if threaded then
+        let cellHelper = identName <> "__purust_cell_get"
+        in "#[inline]\nfn " <> cellHelper <> "() -> &'static " <> retCode <> " {\n" <>
+           "    static __PURUST_MODULE_VALUE: " <> cellTy <> " = purust_core::module_values::Cell::new();\n" <>
+           "    __PURUST_MODULE_VALUE.get_or_init(\"" <> identName <> "\", || {\n" <> rawBodyCode <> "\n    })\n" <>
+           "}\n\n" <>
+           "pub fn " <> identName <> "() -> " <> retCode <> " {\n" <>
+           "    " <> cellHelper <> "().clone()\n" <>
+           "}\n\n" <>
+           "pub fn " <> fnCompanionName <> "(" <> String.joinWith ", " fallbackParams <> ") -> " <> companionRetStr <> " {\n" <>
+           "    let __purust_caf_v = " <> cellHelper <> "();\n" <>
+           "    " <> fallbackCallOn "__purust_caf_v" <> "\n" <>
+           "}\n\n"
+      else
+        let cellHelper = identName <> "__purust_cell_with"
+        in "#[inline]\nfn " <> cellHelper <> "<__R>(__f: impl FnOnce(&" <> retCode <> ") -> __R) -> __R {\n" <>
+           "    std::thread_local! { static __PURUST_MODULE_VALUE: " <> cellTy <> " = const { purust_core::module_values::Cell::new() }; }\n" <>
+           "    __PURUST_MODULE_VALUE.with(|slot| __f(slot.get_or_init(\"" <> identName <> "\", || {\n" <> rawBodyCode <> "\n    })))\n" <>
+           "}\n\n" <>
+           "pub fn " <> identName <> "() -> " <> retCode <> " {\n" <>
+           "    " <> cellHelper <> "(|__purust_caf_v| __purust_caf_v.clone())\n" <>
+           "}\n\n" <>
+           "pub fn " <> fnCompanionName <> "(" <> String.joinWith ", " fallbackParams <> ") -> " <> companionRetStr <> " {\n" <>
+           "    " <> cellHelper <> "(|__purust_caf_v| " <> fallbackCallOn "__purust_caf_v" <> ")\n" <>
+           "}\n\n"
   in case extractUncurriedAbs expr of
     Just (Tuple rawParams uBody) | Array.length rawParams == n ->
       let
@@ -384,7 +416,9 @@ emitUncurriedBinding { emitExpr, renames, valueEnums, modNameStr, allZeroArity, 
         "    " <> wrapperBody <> "\n" <>
         "}\n\n"
     _ ->
-      "pub fn " <> identName <> "()" <> (if retCode == "" then "" else " -> " <> retCode) <> " {\n" <>
-      bodyCodeFinal <> "\n" <>
-      "}\n\n" <>
-      fallbackCompanion
+      if memoizeCaf then memoizedFallbackPair
+      else
+        "pub fn " <> identName <> "()" <> (if retCode == "" then "" else " -> " <> retCode) <> " {\n" <>
+        bodyCodeFinal <> "\n" <>
+        "}\n\n" <>
+        fallbackCompanion

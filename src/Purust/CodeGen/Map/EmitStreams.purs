@@ -457,7 +457,7 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
             pAlive = Set.delete vP (Set.delete kP (Set.union predAlive outerFree))
             bindK = if kP == "_" then ""
                     else if borrowKey then "let " <> kP <> ": &str = __k; "
-                    else if unwrapType kTy == String then "let mut " <> kP <> ": String = __k.to_owned(); "
+                    else if unwrapType kTy == String then "let mut " <> kP <> ": purust_core::PursString = purust_core::PursString::from_str_slice(__k); "
                     else "let mut " <> kP <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod kTy Any "purust_core::Value::String(__k.to_owned())" <> "; "
             bindV = if vP == "_" then "" else "let mut " <> vP <> " = " <> unboxValRef vTy "__v" <> "; "
             bodyRaw = emitExpr renames valueEnums currentMod allZeroArity pReuse Nothing aritiesMap globalClassFields pBound pAlive false pBody

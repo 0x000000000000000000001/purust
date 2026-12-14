@@ -291,7 +291,7 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
         Just code -> code
         Nothing ->
           let sCode = boxTo String curReuse curBound curAlive expr
-          in "{ let __si_s: String = " <> sCode <> "; __purust_out.push_str(__si_s.as_str()); }"
+          in "{ let __si_s: purust_core::PursString = " <> sCode <> "; __purust_out.push_str(__si_s.as_str()); }"
     NeutralExpr (App fn as) ->
       let asArr = NonEmptyArray.toArray as
           fNmMb = directCallName currentMod fn
@@ -348,10 +348,10 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
                   Just nm | map unwrapType (Map.lookup nm curBound) == Just String ->
                     "purust_core::purust_show_string_into(&mut *__purust_out, " <> nm <> ".as_str());"
                   _ ->
-                    "{ let __si_ps: String = " <> boxTo String curReuse curBound curAlive a <> "; purust_core::purust_show_string_into(&mut *__purust_out, __si_ps.as_str()); }"
+                    "{ let __si_ps: purust_core::PursString = " <> boxTo String curReuse curBound curAlive a <> "; purust_core::purust_show_string_into(&mut *__purust_out, __si_ps.as_str()); }"
                 _, _ ->
                   let sCode = boxTo String curReuse curBound curAlive expr
-                  in "{ let __si_s: String = " <> sCode <> "; __purust_out.push_str(__si_s.as_str()); }"
+                  in "{ let __si_s: purust_core::PursString = " <> sCode <> "; __purust_out.push_str(__si_s.as_str()); }"
     _ -> case emitCtorStrBorrow curReuse curBound expr of
       Just stmt -> stmt
       Nothing -> case localVarName expr of
@@ -360,7 +360,7 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
         Just nm | map unwrapType (Map.lookup nm curBound) == Just String -> "__purust_out.push_str(" <> nm <> ".as_str());"
         _ ->
           let sCode = boxTo String curReuse curBound curAlive expr
-          in "{ let __si_s: String = " <> sCode <> "; __purust_out.push_str(__si_s.as_str()); }"
+          in "{ let __si_s: purust_core::PursString = " <> sCode <> "; __purust_out.push_str(__si_s.as_str()); }"
 
   -- | Recognize a single self-recursive TCO worker `w(p0..acc..pn)` whose
   -- | `String` accumulator `acc` is only appended to on the right and returned

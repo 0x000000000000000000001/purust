@@ -700,8 +700,10 @@ impl Value {
     }
     #[inline]
     pub fn __purust_foreign_object_into(self) -> std::rc::Rc<SharedRecord> {
-        if let Value::Class(native) = self {
-            match native.downcast::<std::rc::Rc<SharedRecord>>() {
+        let mut this = std::mem::ManuallyDrop::new(self);
+        if let Value::Class(native) = &mut *this {
+            let owned = unsafe { std::ptr::read(native) };
+            match owned.downcast::<std::rc::Rc<SharedRecord>>() {
                 Ok(boxed_rc) => match std::rc::Rc::try_unwrap(boxed_rc) {
                     Ok(inner) => return inner,
                     Err(shared) => return (*shared).clone(),
@@ -709,7 +711,7 @@ impl Value {
                 Err(other) => return Value::Class(other).__purust_foreign_object(),
             }
         }
-        self.__purust_foreign_object()
+        std::mem::ManuallyDrop::into_inner(this).__purust_foreign_object()
     }
 }
 `;

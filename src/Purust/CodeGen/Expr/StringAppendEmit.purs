@@ -198,7 +198,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                         let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false arg
                             ty = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
                             strCode = boxUnbox renames valueEnums globalClassFields currentMod String ty raw
-                        in { decl: "    let " <> varName <> ": String = " <> strCode <> ";\n"
+                        in { decl: "    let " <> varName <> ": purust_core::PursString = " <> strCode <> ";\n"
                            , cap: "(" <> varName <> ".len() + 2)"
                            , push: "    purust_core::purust_show_string_into(&mut __sb, " <> varName <> ".as_str());\n"
                            }

@@ -68,7 +68,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                         vecVar <> ".push_str_ascii(" <> nm <> ".as_str(), " <> nm <> ".is_ascii());"
                       _ ->
                         let sCode = boxToWithAlive String bound alive item
-                        in "{ let __sv_s: String = " <> sCode <> "; " <> vecVar <> ".push_str(__sv_s.as_str()); }"
+                        in "{ let __sv_s: purust_core::PursString = " <> sCode <> "; " <> vecVar <> ".push_str(__sv_s.as_str()); }"
               in if reuseContext.targetUnboxedRet == Just UnboxedStrArray then
                    "{ " <> pushCode <> " " <> vecVar <> " }"
                  else
@@ -373,15 +373,15 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                         sharedL =
                           if withIndex then "            for (__map_i, __map_ref) in __map_rc.iter().enumerate() { __map_out.push(__map_fn(__map_i, __map_ref.clone())); }\n"
                           else "            for __map_ref in __map_rc.iter() { __map_out.push(__map_fn(__map_ref.clone())); }\n"
-                      in "{\n    let __map_arr = " <> arrCode <> ";\n"
-                           <> "    match __map_arr {\n"
-                           <> "        purust_core::Value::Array(mut __map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(&mut __map_rc) {\n"
-                           <> cowL <> "            purust_core::Value::Array(__map_rc)\n"
+                      in "{\n    let mut __map_arr = " <> arrCode <> ";\n"
+                           <> "    match &mut __map_arr {\n"
+                           <> "        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(__map_rc) {\n"
+                           <> cowL <> "            __map_arr\n"
                            <> "        } else {\n"
                            <> "            purust_core::cold_call(|| {\n" <> fnDef
                            <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n"
                            <> sharedL <> "                " <> outWrap <> "\n            })\n        },\n"
-                           <> "        __map_arr => {\n"
+                           <> "        _ => {\n"
                            <> "            purust_core::cold_call(|| {\n" <> fnDef
                            <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n"
                            <> iterBoxed <> "                " <> outWrap <> "\n            })\n        }\n    }\n}"
@@ -430,7 +430,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                             "            for (__map_i, __map_ref) in __map_rc.iter().enumerate() {\n" <> bindIdx <> sharedBindEl <> "                __map_out.push(" <> outElemPush <> ");\n            }\n"
                           else
                             "            for __map_ref in __map_rc.iter() {\n" <> sharedBindEl <> "                __map_out.push(" <> outElemPush <> ");\n            }\n"
-                    in "{\n    let __map_arr = " <> arrCode <> ";\n    match __map_arr {\n        purust_core::Value::Array(mut __map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(&mut __map_rc) {\n" <> cowLoop <> "            purust_core::Value::Array(__map_rc)\n        } else {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n" <> sharedLoop <> "                " <> outWrap <> "\n            })\n        },\n        __map_arr => {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
+                    in "{\n    let mut __map_arr = " <> arrCode <> ";\n    match &mut __map_arr {\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(__map_rc) {\n" <> cowLoop <> "            __map_arr\n        } else {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n" <> sharedLoop <> "                " <> outWrap <> "\n            })\n        },\n        _ => {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
                        (if unwrapType elTy == Any then
                          "            match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
                          "                purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n                }\n" <>

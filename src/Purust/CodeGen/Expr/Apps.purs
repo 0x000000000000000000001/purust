@@ -24,7 +24,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), ExprCtx, STArrElemKind(..), UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, getTyPrefix, localVarName, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, hasTailSelfCall, inferTypeExpr, isClassDictType, isPureClosedExpr, matchBalancedSlabCall, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, directNowEffectCall, evalEffectCode, extractTailRecCallback, ownedFieldsPattern, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (alphaRenameLocal, expandLocalFnCaptures, inlineEffectLoopCall, inlineRefModifyCall, rewriteLazyDictApp, rewriteLazyForceApp)
@@ -625,16 +625,16 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                           , Just sv <- Array.head (Array.catMaybes [ Map.lookup aNm reuseContext.intArraySliceVars, Map.lookup aNm reuseContext.boxedArraySliceVars, Map.lookup aNm reuseContext.numArraySliceVars ]) ->
                               Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("(" <> sv <> ".len() as i64)"))
                         Just "Data_Lazy_force", [ lArg ]
-                          | Just lNm <- localVarName lArg
-                          , Just lTy <- Map.lookup lNm bound
+                          | Just lNm <- localVarName lArg, Just lTy <- Map.lookup lNm bound
                           , lazyTyStr <- (if currentMod == "Data_Lazy" then "std::rc::Rc<crate::Lazy>" else "std::rc::Rc<Purs_Data_Lazy::Lazy>")
                           , codegenExprTypeWithValueEnums valueEnums currentMod false lTy == lazyTyStr ->
                               let prefix = if currentMod == "Data_Lazy" then "crate::" else "Purs_Data_Lazy::"
-                                  forceCall =
-                                    if not (Set.member lNm alive) && not (Set.member lNm reuseContext.borrowedAdtVars) && not (Set.member lNm reuseContext.borrowedRcAdtVars) then
-                                      prefix <> "Data_Lazy_force(" <> lNm <> ")"
-                                    else
-                                      prefix <> "Data_Lazy_force_ref(" <> lNm <> ".as_ref())"
+                                  forceCall = if not (Set.member lNm alive) && not (Set.member lNm reuseContext.borrowedAdtVars) && not (Set.member lNm reuseContext.borrowedRcAdtVars) then prefix <> "Data_Lazy_force(" <> lNm <> ")" else prefix <> "Data_Lazy_force_ref(" <> lNm <> ".as_ref())"
+                              in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Any forceCall)
+                        Just "Data_Lazy_force", [ lArg ]
+                          | NeutralExpr (Accessor base (GetProp prop)) <- stripCodegenWrappers lArg, Just baseNm <- localVarName base ->
+                              let prefix = if currentMod == "Data_Lazy" then "crate::" else "Purs_Data_Lazy::"
+                                  forceCall = prefix <> "Data_Lazy_force_ref((&*(" <> baseNm <> ").__purust_borrow_" <> recordFieldIdent renames prop <> "()).unwrap_class::<" <> prefix <> "Lazy>())"
                               in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Any forceCall)
                         _, _ -> Nothing
                   emitCoerceErase _ =

@@ -339,7 +339,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
                           "        let mut __trav_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__trav_arr.array_len());\n        for (__trav_i, __trav_el) in __trav_arr.array_iter().enumerate() {\n" <> bindIdx <> bindElBoxed <> "            __trav_out.push(" <> effVal <> ");\n        }\n        __trav_out"
                         else
                           "        let mut __trav_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__trav_arr.array_len());\n        for __trav_el in __trav_arr.array_iter() {\n" <> bindElBoxed <> "            __trav_out.push(" <> effVal <> ");\n        }\n        __trav_out"
-                  in "    let __trav_out: " <> outDecl <> " = match __trav_arr {\n        purust_core::Value::Int32Array(__trav_ints) => " <> int32MapExpr <> ",\n        purust_core::Value::IntArray(__trav_ints) => " <> intMapExpr <> ",\n        __trav_arr => {\n" <> boxedLoop <> "\n        }\n    };"
+                  in "    let __trav_out: " <> outDecl <> " = match &__trav_arr {\n        purust_core::Value::Int32Array(__trav_ints) => " <> int32MapExpr <> ",\n        purust_core::Value::IntArray(__trav_ints) => " <> intMapExpr <> ",\n        _ => {\n" <> boxedLoop <> "\n        }\n    };"
                 else
                   let isLazy = case kind of
                         ArrayMonadMaybe -> bodyCanFail body
@@ -374,7 +374,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
                             "        for __trav_el in __trav_arr.array_iter() {\n" <> bindElBoxed <> "            " <> stepCodePlain <> "\n        }"
                   in "    let mut __trav_out: " <> outDecl <> " = " <> initVec <> ";\n" <>
                      (if unwrapType elTy == Int || unwrapType elTy == Any then
-                       "    match __trav_arr {\n        purust_core::Value::Int32Array(__trav_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::Value::IntArray(__trav_ints) => {\n" <> intLoop <> "\n        }\n        __trav_arr => {\n" <> boxedLoop <> "\n        }\n    }"
+                       "    match &__trav_arr {\n        purust_core::Value::Int32Array(__trav_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::Value::IntArray(__trav_ints) => {\n" <> intLoop <> "\n        }\n        _ => {\n" <> boxedLoop <> "\n        }\n    }"
                      else boxedLoop)
           in case kind of
             ArrayMonadEffect ->

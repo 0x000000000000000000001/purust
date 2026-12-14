@@ -488,14 +488,14 @@ tryEmitFoldStrConcat fc =
       in case matchAppend body of
         Just rhs | elParam /= "_" && localVarName rhs == Just elParam ->
           Just $
-            "{\n    let mut __fl_acc: String = " <> initCode <> ";\n" <>
+            "{\n    let mut __fl_acc: String = (" <> initCode <> ").into_std_string();\n" <>
             "    let __fl_arr = " <> arrCode <> ";\n" <>
             "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
             "        purust_core::purust_concat_string_slice(&mut __fl_acc, __fl_slice);\n" <>
             "    } else {\n" <>
             "        for __fl_el in __fl_arr.array_iter() { __fl_acc.push_str(__fl_el.unwrap_string_ref()); }\n" <>
             "    }\n" <>
-            "    __fl_acc\n}"
+            "    purust_core::PursString::from_std_string(__fl_acc)\n}"
         _ -> Nothing
 
 tryEmitFoldMapToArray :: FoldCtx -> Maybe String

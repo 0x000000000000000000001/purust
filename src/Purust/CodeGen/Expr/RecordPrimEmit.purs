@@ -176,7 +176,7 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                         "    __sr_out.push_str(\"{ \");\n" <>
                         String.joinWith "" fStmts <>
                         "    __sr_out.push_str(\" }\");\n" <>
-                        "    __sr_out\n}"
+                        "    purust_core::PursString::from_std_string(__sr_out)\n}"
                 _ -> Nothing
             recCode = emitBoxed Any (Set.union alive dictVars) recExpr
             fieldStmts = Array.mapWithIndex (\i f ->
@@ -197,7 +197,7 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                 "    __sr_out.push_str(\"{ \");\n" <>
                 String.joinWith "" fieldStmts <>
                 "    __sr_out.push_str(\" }\");\n" <>
-                "    __sr_out\n}"
+                "    purust_core::PursString::from_std_string(__sr_out)\n}"
               ) virtualShowCode
         in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String code)
     Nothing -> case directCallName currentMod fn, args of

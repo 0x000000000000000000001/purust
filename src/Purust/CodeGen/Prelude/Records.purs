@@ -28,9 +28,11 @@ type RecordNames =
 type RecordSections =
   { recordStructs :: String
   , inlineRecordVariants :: String
+  , inlineEntryCount :: Int
   , inlineCopyPat :: String
   , boxedRecordVariants :: String
   , recordCloneArms :: String
+  , recordPerceusRawArms :: String
   , getMethods :: String
   , dynamicGetMethod :: String
   , dynamicBorrowMethod :: String
@@ -452,12 +454,20 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
            "    pub fn set_" <> sf <> "(&mut self, val: UnknownType) {\n" <> slowBody <> "    }\n"
     ) setFields
 
+    recordPerceusRawArms = Array.foldMap (\entry ->
+      "            Value::" <> entry.structName <> "(p) => Some(p.as_raw_u8()),\n"
+    ) boxedEntries
+
+    inlineEntryCount = Array.length inlineEntries
+
   in
     { recordStructs
     , inlineRecordVariants
+    , inlineEntryCount
     , inlineCopyPat
     , boxedRecordVariants
     , recordCloneArms
+    , recordPerceusRawArms
     , getMethods
     , dynamicGetMethod
     , dynamicBorrowMethod

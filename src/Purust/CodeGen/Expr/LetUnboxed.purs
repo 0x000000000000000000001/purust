@@ -702,8 +702,8 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
           in if not isBorrowed && not (Set.member rInNm alive) && exprSizeWithin 140 rwBody then
                "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n" <>
                "    match " <> rInNm <> " {\n" <>
-               "        purust_core::Value::" <> rec.structName <> "(__r) => {\n" <>
-               "            let " <> ptrVar <> ": &" <> rec.structName <> " = &*__r;\n" <>
+               "        purust_core::Value::" <> rec.structName <> "(ref __r) => {\n" <>
+               "            let " <> ptrVar <> ": &" <> rec.structName <> " = &**__r;\n" <>
                "            " <> bodyCode <> "\n        }\n" <>
                "        __other => {\n" <>
                "            let " <> slowVar <> " = __other.__purust_materialize_" <> rec.structName <> "();\n" <>
@@ -731,7 +731,7 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
         let valExpr = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val
             bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
         in if exprSizeWithin 65 body then
-             "match " <> valExpr <> " {\n    purust_core::Value::" <> rec.structName <> "(__r) => {\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*__r;\n        " <> bodyCode <> "\n    }\n    __other => {\n        let " <> slowVar <> " = __other.__purust_materialize_" <> rec.structName <> "();\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n        " <> bodyCode <> "\n    }\n}"
+             "match " <> valExpr <> " {\n    purust_core::Value::" <> rec.structName <> "(ref __r) => {\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &**__r;\n        " <> bodyCode <> "\n    }\n    __other => {\n        let " <> slowVar <> " = __other.__purust_materialize_" <> rec.structName <> "();\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n        " <> bodyCode <> "\n    }\n}"
            else
              "{\n    let " <> valVar <> " = " <> valExpr <> ";\n" <>
              "    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>

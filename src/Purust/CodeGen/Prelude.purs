@@ -47,6 +47,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
     , inlineCopyPat
     , boxedRecordVariants
     , recordCloneArms
+    , recordPerceusRawArms
     , getMethods
     , dynamicGetMethod
     , dynamicBorrowMethod
@@ -98,7 +99,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
 
     funcCloneArms = Array.foldMap (\arity ->
       "            Value::Func" <> show arity <> "(v) => Value::Func" <> show arity <> "(v.clone()),\n"
-    ) (Array.range 1 maxNativeFunctionArity)
+    ) (Array.range 5 maxNativeFunctionArity)
 
     funcUnwraps = Array.foldMap emitFuncUnwrapForArity (Array.range 1 maxNativeFunctionArity)
 
@@ -134,12 +135,12 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    String(String),\n" <>
   funcVariants <>
   "    TypedFunc(std::rc::Rc<TypedFuncBox>),\n" <>
-  "    Thunk(perceus_ptr::PerceusPtr<Thunk>),\n" <>
-  "    Record_a(perceus_ptr::PerceusPtr<Record_a>),\n" <>
-  "    DynamicRecord(perceus_ptr::PerceusPtr<RecordFields>),\n" <>
   "    NativeRecord(std::rc::Rc<dyn NativeRecord>),\n" <>
   "    NativeArray(std::rc::Rc<NativeArrayOwner>),\n" <>
   "    NativeElement(std::rc::Rc<NativeArrayOwner>, usize),\n" <>
+  "    Thunk(perceus_ptr::PerceusPtr<Thunk>),\n" <>
+  "    Record_a(perceus_ptr::PerceusPtr<Record_a>),\n" <>
+  "    DynamicRecord(perceus_ptr::PerceusPtr<RecordFields>),\n" <>
   boxedRecordVariants <>
   "}\n" <>
   "#[cfg(target_pointer_width = \"64\")]\n" <>
@@ -148,6 +149,14 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    #[inline(always)]\n" <>
   "    fn clone(&self) -> Self {\n" <>
   "        if self.is_copy_value() { return unsafe { std::ptr::read(self) }; }\n" <>
+  "        if perceus_ptr::INLINE_PERCEUS_U32 {\n" <>
+  "            if let Some(ptr) = self.perceus_raw() {\n" <>
+  "                unsafe {\n" <>
+  "                    perceus_ptr::inc_raw_u32(ptr);\n" <>
+  "                    return std::ptr::read(self);\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "        }\n" <>
   "        match self {\n" <>
   "            Value::FastClass(v) => Value::FastClass(v.clone()),\n" <>
   "            Value::ClassShared(v) => Value::ClassShared(std::rc::Rc::clone(v)),\n" <>
@@ -157,6 +166,11 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::IntArray(v) => Value::IntArray(std::rc::Rc::clone(v)),\n" <>
   "            Value::NumberArray(v) => Value::NumberArray(std::rc::Rc::clone(v)),\n" <>
   "            Value::SharedString(v) => Value::SharedString(v.clone()),\n" <>
+  "            Value::Func1(v) => Value::Func1(v.clone()),\n" <>
+  "            Value::Func2(v) => Value::Func2(v.clone()),\n" <>
+  "            Value::Func3(v) => Value::Func3(v.clone()),\n" <>
+  "            Value::Func4(v) => Value::Func4(v.clone()),\n" <>
+  "            Value::TypedFunc(v) => Value::TypedFunc(std::rc::Rc::clone(v)),\n" <>
   "            _ => self.clone_slow(),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -166,18 +180,27 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    pub fn is_copy_value(&self) -> bool {\n" <>
   "        matches!(self, " <> inlineCopyPat <> ")\n" <>
   "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    fn perceus_raw(&self) -> Option<*mut u8> {\n" <>
+  "        match self {\n" <>
+  "            Value::Thunk(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::Record_a(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::DynamicRecord(p) => Some(p.as_raw_u8()),\n" <>
+  recordPerceusRawArms <>
+  "            _ => None,\n" <>
+  "        }\n" <>
+  "    }\n" <>
   "    #[inline(never)]\n" <>
   "    fn clone_slow(&self) -> Self {\n" <>
   "        match self {\n" <>
   "            Value::String(v) => Value::String(v.clone()),\n" <>
   funcCloneArms <>
-  "            Value::TypedFunc(v) => Value::TypedFunc(std::rc::Rc::clone(v)),\n" <>
-  "            Value::Thunk(v) => Value::Thunk(v.clone()),\n" <>
-  "            Value::Record_a(v) => Value::Record_a(v.clone()),\n" <>
-  "            Value::DynamicRecord(v) => Value::DynamicRecord(v.clone()),\n" <>
   "            Value::NativeRecord(v) => Value::NativeRecord(std::rc::Rc::clone(v)),\n" <>
   "            Value::NativeArray(v) => Value::NativeArray(std::rc::Rc::clone(v)),\n" <>
   "            Value::NativeElement(v, idx) => Value::NativeElement(std::rc::Rc::clone(v), *idx),\n" <>
+  "            Value::Thunk(v) => Value::Thunk(v.clone()),\n" <>
+  "            Value::Record_a(v) => Value::Record_a(v.clone()),\n" <>
+  "            Value::DynamicRecord(v) => Value::DynamicRecord(v.clone()),\n" <>
   recordCloneArms <>
   "            _ => unreachable!(),\n" <>
   "        }\n" <>
@@ -236,6 +259,11 @@ emitFuncUnwrapForArity arity =
      "        match self {\n" <>
      "            Value::Func" <> show arity <> "(Func" <> show arity <> "::Static(f)) => f(" <> callArgNames <> "),\n" <>
      "            Value::Func" <> show arity <> "(Func" <> show arity <> "::Shared(rc)) => rc(" <> callArgNames <> "),\n" <>
+     "            Value::TypedFunc(b) => match &b.dynamic {\n" <>
+     "                Value::Func" <> show arity <> "(Func" <> show arity <> "::Static(f)) => f(" <> callArgNames <> "),\n" <>
+     "                Value::Func" <> show arity <> "(Func" <> show arity <> "::Shared(rc)) => rc(" <> callArgNames <> "),\n" <>
+     "                _ => self.unwrap_func" <> show arity <> "_slow().invoke(" <> callArgNames <> "),\n" <>
+     "            },\n" <>
      "            _ => self.unwrap_func" <> show arity <> "_slow().invoke(" <> callArgNames <> "),\n" <>
      "        }\n" <>
      "    }\n" <>

@@ -50,11 +50,8 @@ valueCoreMethodsSource funcUnwraps =
   "    fn into_unit_slow(self) { self.unwrap_unit(); }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn drop_fast(self) {\n" <>
-  "        if self.is_copy_value() { std::mem::forget(self); return; }\n" <>
-  "        self.drop_slow();\n" <>
+  "        drop(self);\n" <>
   "    }\n" <>
-  "    #[cold]\n    #[inline(never)]\n" <>
-  "    fn drop_slow(self) { drop(self); }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn unwrap_int(&self) -> i64 {\n" <>
   "        if let Value::Int(v) = self { *v } else { self.unwrap_int_slow() }\n" <>
@@ -124,7 +121,7 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn into_str_cu_length(self) -> i64 {\n" <>
-  "        if let Value::SharedString(v) = self { return v.cu_len(); }\n" <>
+  "        if let Value::SharedString(ref v) = self { return v.cu_len(); }\n" <>
   "        self.into_str_cu_length_slow()\n" <>
   "    }\n" <>
   "    #[cold]\n" <>
@@ -138,6 +135,20 @@ valueCoreMethodsSource funcUnwraps =
   "        match self.resolve() {\n" <>
   "            Value::SharedString(v) => v.cu_len(),\n" <>
   "            Value::String(v) => str_cu_length(v.as_str()),\n" <>
+  "            _ => panic!(\"Expected String\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn str_cp_length(&self) -> i64 {\n" <>
+  "        if let Value::SharedString(v) = self { return v.cp_len(); }\n" <>
+  "        self.str_cp_length_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn str_cp_length_slow(&self) -> i64 {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::SharedString(v) => v.cp_len(),\n" <>
+  "            Value::String(v) => str_cp_length(v.as_str()),\n" <>
   "            _ => panic!(\"Expected String\"),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -209,10 +220,11 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn into_string(self) -> String {\n" <>
-  "        match self {\n" <>
-  "            Value::String(v) => v,\n" <>
-  "            Value::SharedString(v) => v.into_std_string(),\n" <>
-  "            other => other.unwrap_string(),\n" <>
+  "        let mut this = std::mem::ManuallyDrop::new(self);\n" <>
+  "        match &mut *this {\n" <>
+  "            Value::String(v) => unsafe { std::ptr::read(v) },\n" <>
+  "            Value::SharedString(v) => unsafe { std::ptr::read(v) }.into_std_string(),\n" <>
+  "            _ => std::mem::ManuallyDrop::into_inner(this).unwrap_string(),\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
@@ -234,10 +246,11 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn into_purs_string(self) -> PursString {\n" <>
-  "        match self {\n" <>
-  "            Value::SharedString(v) => v,\n" <>
-  "            Value::String(v) => PursString::from_std_string(v),\n" <>
-  "            other => other.unwrap_purs_string(),\n" <>
+  "        let mut this = std::mem::ManuallyDrop::new(self);\n" <>
+  "        match &mut *this {\n" <>
+  "            Value::SharedString(v) => unsafe { std::ptr::read(v) },\n" <>
+  "            Value::String(v) => PursString::from_std_string(unsafe { std::ptr::read(v) }),\n" <>
+  "            _ => std::mem::ManuallyDrop::into_inner(this).unwrap_purs_string(),\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
@@ -462,13 +475,15 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn into_class_shared<T: std::any::Any + 'static>(self) -> std::rc::Rc<T> {\n" <>
-  "        if let Value::FastClass(v) = self {\n" <>
-  "            match v.into_rc::<T>() {\n" <>
+  "        let mut this = std::mem::ManuallyDrop::new(self);\n" <>
+  "        if let Value::FastClass(v) = &mut *this {\n" <>
+  "            let owned = unsafe { std::ptr::read(v) };\n" <>
+  "            match owned.into_rc::<T>() {\n" <>
   "                Ok(r) => return r,\n" <>
   "                Err(v) => return Value::FastClass(v).unwrap_class_shared_slow::<T>(),\n" <>
   "            }\n" <>
   "        }\n" <>
-  "        self.unwrap_class_shared_slow::<T>()\n" <>
+  "        std::mem::ManuallyDrop::into_inner(this).unwrap_class_shared_slow::<T>()\n" <>
   "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>

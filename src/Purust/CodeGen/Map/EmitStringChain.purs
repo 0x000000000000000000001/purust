@@ -61,7 +61,7 @@ emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity re
       in if Set.member nSan reuseContext.borrowedStrVars then { bind: "", ref: nSan }
          else if unwrapType localTy == String then { bind: "", ref: nSan <> ".as_str()" }
          else if codegenExprTypeWithValueEnums valueEnums currentMod false localTy == "crate::UnknownType" then { bind: "", ref: nSan <> ".unwrap_string_ref()" }
-         else { bind: "let __lsm_ks_" <> tag <> ": String = " <> emitBox String <> "; ", ref: "__lsm_ks_" <> tag <> ".as_str()" }
+         else { bind: "let __lsm_ks_" <> tag <> ": purust_core::PursString = " <> emitBox String <> "; ", ref: "__lsm_ks_" <> tag <> ".as_str()" }
     NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
       | Just bNm <- localVarName base
       , not (Map.member bNm reuseContext.unboxedVars)
@@ -88,8 +88,8 @@ emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity re
                let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
                    baseRef = if isBorrowed then bNm else "(" <> bNm <> ").as_ref()"
                in { bind: "", ref: "{ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExpr <> ", _ => unreachable!() } }" }
-             else { bind: "let __lsm_ks_" <> tag <> ": String = " <> emitBox String <> "; ", ref: "__lsm_ks_" <> tag <> ".as_str()" }
-    _ -> { bind: "let __lsm_ks_" <> tag <> ": String = " <> emitBox String <> "; ", ref: "__lsm_ks_" <> tag <> ".as_str()" }
+             else { bind: "let __lsm_ks_" <> tag <> ": purust_core::PursString = " <> emitBox String <> "; ", ref: "__lsm_ks_" <> tag <> ".as_str()" }
+    _ -> { bind: "let __lsm_ks_" <> tag <> ": purust_core::PursString = " <> emitBox String <> "; ", ref: "__lsm_ks_" <> tag <> ".as_str()" }
 
 emitLinearStringMapChain
   :: EmitExprFn -> Map.Map String String

@@ -292,14 +292,14 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
         _ ->
           let sepAlive = Set.unions [ alive, freeVariables fExpr, freeVariables arr ]
               sepCode = boxToWithAlive String bound sepAlive sepE
-          in Tuple ("    let __jw_sep: String = " <> sepCode <> ";\n") ("if __jw_i > 0 { " <> outDot <> ".push_str(__jw_sep.as_str()); }\n")
+          in Tuple ("    let __jw_sep: purust_core::PursString = " <> sepCode <> ";\n") ("if __jw_i > 0 { " <> outDot <> ".push_str(__jw_sep.as_str()); }\n")
     hasSep = case mbSep of
       Just _ -> true
       Nothing -> false
     initOut capExpr =
       if isDirectTarget then ""
       else "    let mut __fm_out = String::with_capacity(" <> capExpr <> ");\n"
-    retOut = if isDirectTarget then "()" else "__fm_out"
+    retOut = if isDirectTarget then "()" else "purust_core::PursString::from_std_string(__fm_out)"
     mkBorrowEnv stepReuse stepBound stepAlive argsArr =
       { emitExpr, renames, valueEnums, modNameStr: currentMod, allZeroArity
       , reuseContext: stepReuse, argBaseCtx: stepReuse { targetArrayPush = Nothing, targetUnboxedRet = Nothing, targetStrOut = Nothing }
@@ -491,7 +491,7 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
           "    }\n    " <> retOut <> "\n}"
         _ ->
           let patCode = boxToWithAlive String bound outerAlive patE
-          in "{\n" <> sepDecl <> strBind <> "    let __jw_s: &str = " <> strRef <> ";\n    let __jw_pat_own: String = " <> patCode <> ";\n    let __jw_pat: &str = __jw_pat_own.as_str();\n" <> initOut "__jw_s.len()" <>
+          in "{\n" <> sepDecl <> strBind <> "    let __jw_s: &str = " <> strRef <> ";\n    let __jw_pat_own: purust_core::PursString = " <> patCode <> ";\n    let __jw_pat: &str = __jw_pat_own.as_str();\n" <> initOut "__jw_s.len()" <>
              "    if __jw_pat.is_empty() {\n" <> charLoop <> "    } else {\n" <>
              "        for (__jw_i, __jw_part) in __jw_s.split(__jw_pat).enumerate() {\n" <>
              iterBody <>

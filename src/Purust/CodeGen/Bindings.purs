@@ -25,7 +25,7 @@ import Purust.CodeGen.Expr.AbsEmit (genAbs, tryEmitAdaptedAbs)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, inferTypeExpr)
 import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift)
 import Purust.CodeGen.List.SpineFusion (emitSpineCompanions)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.ListIntrinsics as ListIntrinsics
@@ -115,15 +115,45 @@ codegenBindingGroup emitExpr options valueEnums _ modNameStr allZeroArity reuseC
                 NeutralExpr (UncurriedAbs _ _) -> true
                 _ -> false) props
             _ -> false
-          bodyCodeFinal =
-            if (not group.recursive || isPureLambdaDict) && not emitted.isFunc
+          isPureLazyInitExpr :: NeutralExpr -> Boolean
+          isPureLazyInitExpr e = case stripCodegenWrappers e of
+            NeutralExpr (Abs _ _) -> true
+            NeutralExpr (UncurriedAbs _ _) -> true
+            NeutralExpr (UncurriedEffectAbs _ _) -> true
+            NeutralExpr (CtorDef _ _ _ _) -> true
+            NeutralExpr (Lit (LitRecord props)) -> Array.all (\(Prop _ v) -> isPureLazyInitExpr v) props
+            NeutralExpr (CtorSaturated _ _ _ _ fields) -> Array.all (\(Tuple _ v) -> isPureLazyInitExpr v) fields
+            NeutralExpr (App fn args)
+              | directCallName modNameStr fn == Just "Data_Lazy_defer" ->
+                  Array.all isPureLazyInitExpr (NonEmptyArray.toArray args)
+            NeutralExpr (Let _ _ v b) -> isPureLazyInitExpr v && isPureLazyInitExpr b
+            _ -> false
+          isNonTrivialCafRhs = case stripCodegenWrappers expr of
+            NeutralExpr (Let _ _ _ _) -> true
+            NeutralExpr (LetRec _ _ _) -> true
+            NeutralExpr (App _ _) -> true
+            NeutralExpr (UncurriedApp _ _) -> true
+            NeutralExpr (Branch _ _) -> true
+            _ -> false
+          isMemoizedNormal =
+            (not group.recursive || isPureLambdaDict || isPureLazyInitExpr expr) && not emitted.isFunc
               && (Set.member ident options.moduleValues || isClassDictValue)
-              && not (Set.member identName reuseContext.privateWorkers) then
+              && not (Set.member identName reuseContext.privateWorkers)
+          isMemoizedUncurriedCaf =
+            not emitted.isFunc
+              && not (Set.member identName reuseContext.privateWorkers)
+              && not (isEffectNode expr)
+              && Set.isEmpty (freeVariables expr)
+              && emitted.retCode /= ""
+              && emitted.retCode /= "()"
+              && (isMemoizedNormal || (not group.recursive && isNonTrivialCafRhs) || (group.recursive && isPureLazyInitExpr expr))
+          bodyCodeFinal =
+            if isMemoizedNormal then
               ModuleValues.memoizedBody options.threaded identName emitted.retCode bodyCodeWithLoop
             else bodyCodeWithLoop
         in case emitted.isFunc, Map.lookup identName reuseContext.uncurriedFns of
           false, Just sig ->
-            emitUncurriedBinding { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, rawIdentName, identName, retCode: emitted.retCode, bodyCodeFinal, expr, sig }
+            emitUncurriedBinding { emitExpr, threaded: options.threaded, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, rawIdentName, identName, retCode: emitted.retCode, bodyCodeFinal, rawBodyCode: bodyCodeWithLoop, memoizeCaf: isMemoizedUncurriedCaf, expr, sig }
           _, _ ->
             renderBindingRust group.recursive isSelfRecursive reuseContext globalClassFields rawIdentName identName inferredType expr emitted bodyCodeFinal
       code = foldMap emitOne group.bindings

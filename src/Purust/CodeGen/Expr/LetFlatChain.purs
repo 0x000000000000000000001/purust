@@ -23,7 +23,7 @@ import Data.String as String
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level, Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level, Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
@@ -254,8 +254,39 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
               | otherwise = case Array.index entries i, Array.index afterArr i of
                   Just cl, Just af -> go (i + 1) (emitOneBinding indent aliveBase af st cl)
                   _, _ -> st
-          emitLetsSeq entries tailFv =
+          isDeadPureValue :: NeutralExpr -> Boolean
+          isDeadPureValue e = isDeadPureNullary e || case stripCodegenWrappers e of
+            NeutralExpr (Local _ _) -> true
+            NeutralExpr (Lit (LitArray xs)) -> Array.all isDeadPureValue xs
+            NeutralExpr (Lit (LitRecord ps)) -> Array.all (\(Prop _ v) -> isDeadPureValue v) ps
+            NeutralExpr (Lit _) -> true
+            NeutralExpr (Abs _ _) -> true
+            NeutralExpr (UncurriedAbs _ _) -> true
+            NeutralExpr (UncurriedEffectAbs _ _) -> true
+            NeutralExpr (CtorDef _ _ _ _) -> true
+            NeutralExpr PrimUndefined -> true
+            NeutralExpr (Accessor base _) -> isDeadPureValue base
+            NeutralExpr (PrimOp (Op1 _ a)) -> isDeadPureValue a
+            NeutralExpr (PrimOp (Op2 _ a b)) -> isDeadPureValue a && isDeadPureValue b
+            NeutralExpr (CtorSaturated _ _ _ _ fields) -> Array.all (\(Tuple _ v) -> isDeadPureValue v) fields
+            _ -> false
+          pruneDeadPureLets entries tailFv =
+            go (Array.length entries - 1) tailFv Nil
+            where
+            go i live acc
+              | i < 0 = Array.fromFoldable acc
+              | otherwise = case Array.index entries i of
+                  Just cl ->
+                    let nm = localIdentOf cl.ident cl.level
+                    in if not (Set.member nm live) && isDeadPureValue cl.value then
+                         go (i - 1) live acc
+                       else
+                         let live' = Set.union (freeVariables cl.value) (Set.delete nm live)
+                         in go (i - 1) live' (Cons cl acc)
+                  Nothing -> Array.fromFoldable acc
+          emitLetsSeq rawEntries tailFv =
             let
+              entries = pruneDeadPureLets rawEntries tailFv
               liveness = computeChainLiveness entries tailFv
               n = Array.length entries
               canOutline = n >= 32

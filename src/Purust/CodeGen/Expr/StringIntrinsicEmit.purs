@@ -115,11 +115,11 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
     Just "Data_String_CodeUnits_drop", [ nArg, sArg ] ->
       let nCode = emitBoxed Int (Set.union alive (freeVariables sArg)) nArg
           sCode = emitBoxed String alive sArg
-      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("(" <> sCode <> ").drop_cu(" <> nCode <> ")"))
+      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("{ let __cu_n: i64 = " <> nCode <> "; (" <> sCode <> ").drop_cu(__cu_n) }"))
     Just "Data_String_CodeUnits_take", [ nArg, sArg ] ->
       let nCode = emitBoxed Int (Set.union alive (freeVariables sArg)) nArg
           sCode = emitBoxed String alive sArg
-      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("(" <> sCode <> ").take_cu(" <> nCode <> ")"))
+      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("{ let __cu_n: i64 = " <> nCode <> "; (" <> sCode <> ").take_cu(__cu_n) }"))
     Just "Data_String_CodeUnits_slice", [ bArg, eArg, sArg ] ->
       let bAlive = Set.unions [ alive, freeVariables eArg, freeVariables sArg ]
           eAlive = Set.union alive (freeVariables sArg)
@@ -132,10 +132,10 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
            in Just ("{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_cow_ascii(__sl_b, __sl_e, " <> sRef <> ", " <> av <> ") }")
          else case localVarName sArg of
            Just nm | not (Set.member nm reuseContext.borrowedStrVars), map unwrapType (Map.lookup nm bound) == Just String ->
-             Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("(" <> nm <> ").slice_cu(" <> bCode <> ", " <> eCode <> ")"))
+             Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; (" <> nm <> ").slice_cu(__sl_b, __sl_e) }"))
            _ ->
              let sCode = emitBoxed String alive sArg
-             in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("(" <> sCode <> ").slice_cu(" <> bCode <> ", " <> eCode <> ")"))
+             in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; (" <> sCode <> ").slice_cu(__sl_b, __sl_e) }"))
     Just "Data_String_CodeUnits_fromCharArray", [ arrArg ] ->
       let matchMapToChar e =
             let matchMap mFn mArgs = case directCallName currentMod mFn, mArgs of

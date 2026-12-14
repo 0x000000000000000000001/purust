@@ -466,7 +466,7 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
                Just nm | map unwrapType (Map.lookup nm bound) == Just String -> "let __lr_arg_" <> show i <> ": &str = " <> nm <> ".as_str();"
                _ ->
                  let aRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aAlive false arg
-                 in "let __lr_arg_own_" <> show i <> ": String = " <> boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) aRaw <> "; let __lr_arg_" <> show i <> ": &str = __lr_arg_own_" <> show i <> ".as_str();"
+                 in "let __lr_arg_own_" <> show i <> ": purust_core::PursString = " <> boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) aRaw <> "; let __lr_arg_" <> show i <> ": &str = __lr_arg_own_" <> show i <> ".as_str();"
          else if map _.mapIdx flatMapFoldSpec == Just i then
            case flatMapFoldSpec, localVarName arg of
              Just fm, Just fmNm -> "let __lr_arg_" <> show i <> " = " <> (if fm.flatKind == FlatSortedMap then fmNm <> ".as_slice()" else "&" <> fmNm) <> ";"
@@ -517,7 +517,7 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
                                 Just nm | map unwrapType (Map.lookup nm bound) == Just String -> Tuple "" (nm <> ".as_str()")
                                 _ ->
                                   let kr = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound kAlive false sng.kE
-                                  in Tuple ("let __dlsm_k_" <> show i <> ": String = " <> boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound sng.kE) kr <> "; ") ("__dlsm_k_" <> show i <> ".as_str()")
+                                  in Tuple ("let __dlsm_k_" <> show i <> ": purust_core::PursString = " <> boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound sng.kE) kr <> "; ") ("__dlsm_k_" <> show i <> ".as_str()")
                             vRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aAlive false sng.vE
                             vCode = boxUnbox renames valueEnums globalClassFields currentMod vTargetTy (inferTypeExpr currentMod aritiesMap globalClassFields bound sng.vE) vRaw
                         in "let __lr_arg_" <> show i <> ": " <> mapPfx <> "__PurustLinearStringMap" <> valTyStr <> " = { " <> kPre <> mapPfx <> "__PurustLinearStringMap::from_singleton_str(" <> kRef <> ", " <> vCode <> ") };"

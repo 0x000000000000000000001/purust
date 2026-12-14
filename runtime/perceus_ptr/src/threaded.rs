@@ -132,6 +132,17 @@ impl<T> LazyThunk<T> {
     }
 }
 
+/// Threaded `PerceusPtr<T>` delegates to `Arc<T>`, not the local `u32` header.
+pub const INLINE_PERCEUS_U32: bool = false;
+
+#[inline(always)]
+pub unsafe fn inc_raw_u32(_ptr: *mut u8) {}
+
+#[inline(always)]
+pub unsafe fn dec_shared_raw_u32(_ptr: *mut u8) -> bool {
+    false
+}
+
 /// Shared immutable data with copy-on-write updates in concurrent programs.
 pub struct PerceusPtr<T>(Arc<T>);
 
@@ -144,6 +155,10 @@ impl<T> PerceusPtr<T> {
         let arc = Arc::new(value);
         std::mem::forget(Arc::clone(&arc));
         Self(arc)
+    }
+    #[inline(always)]
+    pub fn as_raw_u8(&self) -> *mut u8 {
+        std::ptr::null_mut()
     }
     pub fn is_unique(&self) -> bool {
         Arc::strong_count(&self.0) == 1

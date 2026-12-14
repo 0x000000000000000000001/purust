@@ -167,7 +167,7 @@ emitTcoTemps env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                      let elRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false elE
                          elTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound elE
                          elCode = boxUnbox renames valueEnums globalClassFields modNameStr String elTy elRaw
-                     in "        let _tco_svs_" <> show i <> ": String = " <> elCode <> ";\n"
+                     in "        let _tco_svs_" <> show i <> ": purust_core::PursString = " <> elCode <> ";\n"
                Nothing -> ""
            Nothing, Nothing, Just pSan, _, Just argExpr ->
              case matchStackStrAppend modNameStr pSan argExpr of
@@ -181,7 +181,7 @@ emitTcoTemps env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                  let sRaw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false rhs
                      sTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound rhs
                      sCode = boxUnbox renames valueEnums globalClassFields modNameStr String sTy sRaw
-                 in "        let _tco_sss_" <> show i <> ": String = " <> sCode <> ";\n"
+                 in "        let _tco_sss_" <> show i <> ": purust_core::PursString = " <> sCode <> ";\n"
                _ -> ""
            Nothing, Nothing, Nothing, Just (Tuple pSan _), Just argExpr ->
              case matchArraySnoc modNameStr pSan argExpr of

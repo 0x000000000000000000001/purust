@@ -123,37 +123,37 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                       valueCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false valueArg
                   in "{ let _purust_replicated = " <> valueCode <> "; (" <> countCode <> ").max(0) }"
             _ ->
-              let emitLenStrFn fnName sExpr =
+              let emitLenStrFn fnName pursMethod valMethod sExpr =
                     case stripCodegenWrappers sExpr of
                       NeutralExpr (Lit (LitString lit)) -> fnName <> "(" <> rustStrLiteral lit <> ")"
                       _ -> case localVarName sExpr of
                         Just nm | Set.member nm reuseContext.borrowedStrVars -> fnName <> "(" <> nm <> ")"
                         Just nm -> case map unwrapType (Map.lookup nm bound) of
-                          Just String -> fnName <> "(" <> nm <> ".as_str())"
-                          Just Any -> fnName <> "((" <> nm <> ").unwrap_string_ref())"
+                          Just String -> "(" <> nm <> ")." <> pursMethod <> "()"
+                          Just Any -> "(" <> nm <> ")." <> valMethod <> "()"
                           _ ->
                             let sRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false sExpr
                                 sTy = inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr
-                            in "{ let __len_s = " <> boxUnbox renames valueEnums globalClassFields currentMod String sTy sRaw <> "; " <> fnName <> "(__len_s.as_str()) }"
+                            in "{ let __len_s = " <> boxUnbox renames valueEnums globalClassFields currentMod String sTy sRaw <> "; __len_s." <> pursMethod <> "() }"
                         Nothing ->
                           let sRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false sExpr
                               sTy = inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr
-                          in if unwrapType sTy == String then "{ let __len_s = " <> sRaw <> "; " <> fnName <> "(__len_s.as_str()) }"
-                             else "{ let __len_s = " <> boxUnbox renames valueEnums globalClassFields currentMod Any sTy sRaw <> "; " <> fnName <> "(__len_s.unwrap_string_ref()) }"
+                          in if unwrapType sTy == String then "{ let __len_s = " <> sRaw <> "; __len_s." <> pursMethod <> "() }"
+                             else "{ let __len_s = " <> boxUnbox renames valueEnums globalClassFields currentMod Any sTy sRaw <> "; __len_s." <> valMethod <> "() }"
                   strArrLenFn e = case stripCodegenWrappers e of
                     NeutralExpr (App pFn pArgs) -> case directCallName currentMod pFn, NonEmptyArray.toArray pArgs of
-                      Just "Data_String_CodePoints_toCodePointArray", [ s ] -> Just (Tuple "purust_core::str_cp_length" s)
-                      Just "Data_String_CodePoints__toCodePointArray", [ _, _, s ] -> Just (Tuple "purust_core::str_cp_length" s)
-                      Just "Data_String_CodeUnits_toCharArray", [ s ] -> Just (Tuple "purust_core::str_cu_length" s)
+                      Just "Data_String_CodePoints_toCodePointArray", [ s ] -> Just { fnName: "purust_core::str_cp_length", pursMethod: "cp_len", valMethod: "str_cp_length", sExpr: s }
+                      Just "Data_String_CodePoints__toCodePointArray", [ _, _, s ] -> Just { fnName: "purust_core::str_cp_length", pursMethod: "cp_len", valMethod: "str_cp_length", sExpr: s }
+                      Just "Data_String_CodeUnits_toCharArray", [ s ] -> Just { fnName: "purust_core::str_cu_length", pursMethod: "cu_len", valMethod: "str_cu_length", sExpr: s }
                       _, _ -> Nothing
                     NeutralExpr (UncurriedApp pFn pArgs) -> case directCallName currentMod pFn, pArgs of
-                      Just "Data_String_CodePoints_toCodePointArray", [ s ] -> Just (Tuple "purust_core::str_cp_length" s)
-                      Just "Data_String_CodePoints__toCodePointArray", [ _, _, s ] -> Just (Tuple "purust_core::str_cp_length" s)
-                      Just "Data_String_CodeUnits_toCharArray", [ s ] -> Just (Tuple "purust_core::str_cu_length" s)
+                      Just "Data_String_CodePoints_toCodePointArray", [ s ] -> Just { fnName: "purust_core::str_cp_length", pursMethod: "cp_len", valMethod: "str_cp_length", sExpr: s }
+                      Just "Data_String_CodePoints__toCodePointArray", [ _, _, s ] -> Just { fnName: "purust_core::str_cp_length", pursMethod: "cp_len", valMethod: "str_cp_length", sExpr: s }
+                      Just "Data_String_CodeUnits_toCharArray", [ s ] -> Just { fnName: "purust_core::str_cu_length", pursMethod: "cu_len", valMethod: "str_cu_length", sExpr: s }
                       _, _ -> Nothing
                     _ -> Nothing
               in case strArrLenFn a of
-                Just (Tuple fnName sExpr) -> emitLenStrFn fnName sExpr
+                Just info -> emitLenStrFn info.fnName info.pursMethod info.valMethod info.sExpr
                 Nothing -> case stripCodegenWrappers a of
                   NeutralExpr (Accessor recBase (GetProp k))
                     | Just bNm <- localVarName recBase

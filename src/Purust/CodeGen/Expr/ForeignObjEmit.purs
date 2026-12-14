@@ -305,7 +305,7 @@ emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroAri
                   pReuse = if vIsAnyRef then pReuse0 { borrowedRefValVars = Set.insert vP pReuse0.borrowedRefValVars } else pReuse0
                   pOuterFree = Set.delete vP (Set.delete kP pBodyFvs)
                   pAlive = Set.delete vP (Set.delete kP (Set.union alive pOuterFree))
-                  bindK = if kUsed then "let mut " <> kP <> ": String = __fo_k.to_string(); " else ""
+                  bindK = if kUsed then "let mut " <> kP <> ": purust_core::PursString = purust_core::PursString::from_str_slice(&*__fo_k); " else ""
                   bindV =
                     if not vUsed then ""
                     else if mIsCopyScalar then
@@ -330,7 +330,7 @@ emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroAri
                   pBound = if vP /= "_" then Map.insert vP vTy b0 else b0
                   outerFree = Set.delete vP (Set.delete kP bodyFvs)
                   pAlive = Set.delete vP (Set.delete kP (Set.union alive outerFree))
-                  bindK = if kUsed then "let mut " <> kP <> ": String = __fo_k.to_string(); " else ""
+                  bindK = if kUsed then "let mut " <> kP <> ": purust_core::PursString = purust_core::PursString::from_str_slice(&*__fo_k); " else ""
                   bindV = if vP == "_" then "" else "let mut " <> vP <> " = " <> unboxValRef vTy "__fo_v" <> "; "
                   bodyRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields pBound pAlive false pBody
                   bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields pBound pBody
@@ -430,7 +430,7 @@ emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroAri
               outerFree = Set.delete vP (Set.delete kP (Set.delete accP bodyFvs))
               fAlive = Set.delete vP (Set.delete kP (Set.delete accP (Set.union alive outerFree)))
               accPat = if accP == "_" then "_fo_acc" else "mut " <> accP
-              bindK = if kUsed then "let mut " <> kP <> ": String = __fo_k.to_string(); " else ""
+              bindK = if kUsed then "let mut " <> kP <> ": purust_core::PursString = purust_core::PursString::from_str_slice(&*__fo_k); " else ""
               bindV = if vP == "_" then "" else "let mut " <> vP <> " = " <> unboxValRef vTy "__fo_v" <> "; "
               bodyRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields fBound fAlive false fBody
               bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields fBound fBody

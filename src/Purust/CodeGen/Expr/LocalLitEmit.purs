@@ -62,7 +62,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 Just Number -> "match &" <> sv <> " { purust_core::Value::Number(__n) => purust_core::Value::Number(*__n), __rb => __rb.clone() }"
                 Just Boolean -> "match &" <> sv <> " { purust_core::Value::Bool(__b) => purust_core::Value::Bool(*__b), __rb => __rb.clone() }"
                 Just Char -> "match &" <> sv <> " { purust_core::Value::Char(__c) => purust_core::Value::Char(*__c), __rb => __rb.clone() }"
-                Just String -> "match &" <> sv <> " { purust_core::Value::SharedString(ref __s) => purust_core::Value::SharedString(std::rc::Rc::clone(__s)), __rb => __rb.clone() }"
+                Just String -> "match &" <> sv <> " { purust_core::Value::SharedString(ref __s) => purust_core::Value::SharedString(__s.clone()), __rb => __rb.clone() }"
                 Just (Array Int) -> "match &" <> sv <> " { purust_core::Value::Int32Array(ref __a) => purust_core::Value::Int32Array(std::rc::Rc::clone(__a)), purust_core::Value::IntArray(ref __a) => purust_core::Value::IntArray(std::rc::Rc::clone(__a)), __rb => __rb.clone() }"
                 Just (Array Number) -> "match &" <> sv <> " { purust_core::Value::NumberArray(ref __a) => purust_core::Value::NumberArray(std::rc::Rc::clone(__a)), __rb => __rb.clone() }"
                 _ -> sv <> ".clone()"

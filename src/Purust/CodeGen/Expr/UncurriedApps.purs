@@ -15,7 +15,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), UnboxedRetKind(..), STArrElemKind(..), FusedOptCall(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, freeVariables, localVarName, stArrBoxElem, stArrElemRustType, stArrElemType, stArrGetOpt, stArrStoreVal)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, directCallName, freeVariables, localVarName, stArrBoxElem, stArrElemRustType, stArrElemType, stArrGetOpt, stArrStoreVal)
 import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, extractPeekImplCall, extractPopImplCall, inferTypeExpr, unboxRet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, directUncurriedEffectCall, matchFusedOptCall)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
@@ -161,17 +161,17 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
           Just (Tuple fnNm ufn) | Array.length args == Array.length ufn.argTypes ->
             let n = Array.length args
                 argsFree = map freeVariables args
-                argBinds = Array.mapWithIndex (\i arg ->
+                argInfos = Array.mapWithIndex (\i arg ->
                   let subsequent = Array.drop (i + 1) argsFree
                       aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
                       argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
                       argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
                       expectedArgTy = fromMaybe Any (Array.index ufn.argTypes i)
-                      expectedArgTyStr = codegenExprTypeWithValueEnums valueEnums currentMod false expectedArgTy
-                  in "let __ua_" <> show i <> ": " <> expectedArgTyStr <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode <> "; "
+                  in { idx: i, argCode, argTy, expectedArgTy }
                 ) args
-                fastArgs = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__ua_" <> show i) args)
-                slowArgs = String.joinWith ", " (Array.mapWithIndex (\i expectedArgTy -> boxUnbox renames valueEnums globalClassFields currentMod Any expectedArgTy ("__ua_" <> show i)) ufn.argTypes)
+                argBinds = map (\a -> "let __ua_raw_" <> show a.idx <> " = " <> a.argCode <> "; ") argInfos
+                fastArgs = String.joinWith ", " (map (\a -> boxUnbox renames valueEnums globalClassFields currentMod a.expectedArgTy a.argTy ("__ua_raw_" <> show a.idx)) argInfos)
+                slowArgs = String.joinWith ", " (map (\a -> boxUnbox renames valueEnums globalClassFields currentMod Any a.argTy ("__ua_raw_" <> show a.idx)) argInfos)
                 slowCall = boxUnbox renames valueEnums globalClassFields currentMod ufn.retType Any ("(" <> fnNm <> ").call_func" <> show n <> "(" <> slowArgs <> ")")
                 callCode = "{ " <> String.joinWith "" argBinds <> "if let std::option::Option::Some(ref __ufn) = " <> ufn.varName <> " { __ufn.invoke(" <> fastArgs <> ") } else { " <> slowCall <> " } }"
             in wrapUa (boxUnbox renames valueEnums globalClassFields currentMod appTy ufn.retType callCode)

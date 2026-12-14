@@ -317,7 +317,7 @@ tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
                                       ty = inferTypeExpr modNameStr aritiesMap globalClassFields bound argExpr
                                       sOwned = boxUnbox renames valueEnums globalClassFields modNameStr String ty raw
                                       oVar = "__si_own_" <> show i
-                                  in { bind: "let " <> oVar <> ": String = " <> sOwned <> "; ", arg: oVar <> ".as_str()", ascii: Just (oVar <> ".is_ascii()") }
+                                  in { bind: "let " <> oVar <> ": purust_core::PursString = " <> sOwned <> "; ", arg: oVar <> ".as_str()", ascii: Just (oVar <> ".is_ascii_fast()") }
                      else
                        { bind: "", arg: emitBorrowedStrArg env true argExpr argAlive, ascii: Nothing }
                    else if isAdtB then case spec.adtBorrow of

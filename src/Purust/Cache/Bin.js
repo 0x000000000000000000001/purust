@@ -41,7 +41,16 @@ export const writeBinFileAtomic = () => () => () => false;
 export const fileMatchesSha256 = () => () => () => false;
 export const sha256Utf8 = (s) => crypto.createHash("sha256").update(s, "utf8").digest("hex");
 export const sha256BinBytes = () => "";
-export const exeFingerprint = () => "js";
+export const exeFingerprint = () => {
+  const entry = process.argv[1];
+  if (!entry) return "js";
+  try {
+    const st = fs.statSync(entry, { bigint: true });
+    return st.isFile() ? `js:${st.size}:${st.mtimeNs}` : "js";
+  } catch {
+    return "js";
+  }
+};
 export const fileStamp = (p) => () => {
   try {
     const st = fs.statSync(p, { bigint: true });

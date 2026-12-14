@@ -12,38 +12,38 @@ arrayAndShowRuntimeSource =
   "    std::thread_local! { static EMPTY: UnknownType = Value::Array(std::rc::Rc::new(Vec::new())); }\n" <>
   "    EMPTY.with(|v| v.clone())\n" <>
   "}\n\n" <>
-  "#[inline(always)]\npub fn purust_array_snoc(arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
-  "    match arr {\n" <>
-  "        Value::Array(mut v) => {\n" <>
+  "#[inline(always)]\npub fn purust_array_snoc(mut arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
+  "    match &mut arr {\n" <>
+  "        Value::Array(v) => {\n" <>
   "            if !v.is_empty() {\n" <>
-  "                if let Some(vec) = std::rc::Rc::get_mut(&mut v) {\n" <>
+  "                if let Some(vec) = std::rc::Rc::get_mut(v) {\n" <>
   "                    vec.push(item);\n" <>
-  "                    return Value::Array(v);\n" <>
+  "                    return arr;\n" <>
   "                }\n" <>
   "            }\n" <>
-  "            purust_array_snoc_slow(Value::Array(v), item)\n" <>
+  "            purust_array_snoc_slow(arr, item)\n" <>
   "        }\n" <>
-  "        Value::Int32Array(mut v) => {\n" <>
+  "        Value::Int32Array(v) => {\n" <>
   "            if let Value::Int(n) = item {\n" <>
   "                if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) {\n" <>
-  "                    if let Some(vec) = std::rc::Rc::get_mut(&mut v) {\n" <>
+  "                    if let Some(vec) = std::rc::Rc::get_mut(v) {\n" <>
   "                        vec.push(n as i32);\n" <>
-  "                        return Value::Int32Array(v);\n" <>
+  "                        return arr;\n" <>
   "                    }\n" <>
   "                }\n" <>
   "            }\n" <>
-  "            purust_array_snoc_slow(Value::Int32Array(v), item)\n" <>
+  "            purust_array_snoc_slow(arr, item)\n" <>
   "        }\n" <>
-  "        other => purust_array_snoc_slow(other, item),\n" <>
+  "        _ => purust_array_snoc_slow(arr, item),\n" <>
   "    }\n" <>
   "}\n\n" <>
-  "#[cold]\n#[inline(never)]\nfn purust_array_snoc_slow(arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
-  "    match arr {\n" <>
-  "        Value::Int32Array(mut v) => match item {\n" <>
+  "#[cold]\n#[inline(never)]\nfn purust_array_snoc_slow(mut arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
+  "    match &mut arr {\n" <>
+  "        Value::Int32Array(v) => match item {\n" <>
   "            Value::Int(n) => {\n" <>
   "                if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) {\n" <>
-  "                    std::rc::Rc::make_mut(&mut v).push(n as i32);\n" <>
-  "                    Value::Int32Array(v)\n" <>
+  "                    std::rc::Rc::make_mut(v).push(n as i32);\n" <>
+  "                    arr\n" <>
   "                } else {\n" <>
   "                    let mut out = Vec::with_capacity(v.len() + 1);\n" <>
   "                    out.extend(v.iter().map(|&x| x as i64));\n" <>
@@ -58,8 +58,8 @@ arrayAndShowRuntimeSource =
   "                Value::Array(std::rc::Rc::new(out))\n" <>
   "            }\n" <>
   "        }\n" <>
-  "        Value::IntArray(mut v) => match item {\n" <>
-  "            Value::Int(n) => { std::rc::Rc::make_mut(&mut v).push(n); Value::IntArray(v) }\n" <>
+  "        Value::IntArray(v) => match item {\n" <>
+  "            Value::Int(n) => { std::rc::Rc::make_mut(v).push(n); arr }\n" <>
   "            other => {\n" <>
   "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
   "                out.extend(v.iter().map(|&x| Value::Int(x)));\n" <>
@@ -67,8 +67,8 @@ arrayAndShowRuntimeSource =
   "                Value::Array(std::rc::Rc::new(out))\n" <>
   "            }\n" <>
   "        }\n" <>
-  "        Value::NumberArray(mut v) => match item {\n" <>
-  "            Value::Number(f) => { std::rc::Rc::make_mut(&mut v).push(f); Value::NumberArray(v) }\n" <>
+  "        Value::NumberArray(v) => match item {\n" <>
+  "            Value::Number(f) => { std::rc::Rc::make_mut(v).push(f); arr }\n" <>
   "            other => {\n" <>
   "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
   "                out.extend(v.iter().map(|&x| Value::Number(x)));\n" <>
@@ -76,51 +76,54 @@ arrayAndShowRuntimeSource =
   "                Value::Array(std::rc::Rc::new(out))\n" <>
   "            }\n" <>
   "        }\n" <>
-  "        Value::Array(mut v) => {\n" <>
+  "        Value::Array(v) => {\n" <>
   "            if v.is_empty() {\n" <>
   "                match item {\n" <>
   "                    Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(std::rc::Rc::new(vec![n as i32])) } else { Value::IntArray(std::rc::Rc::new(vec![n])) },\n" <>
   "                    Value::Number(f) => Value::NumberArray(std::rc::Rc::new(vec![f])),\n" <>
-  "                    other => { std::rc::Rc::make_mut(&mut v).push(other); Value::Array(v) }\n" <>
+  "                    other => { std::rc::Rc::make_mut(v).push(other); arr }\n" <>
   "                }\n" <>
-  "            } else { std::rc::Rc::make_mut(&mut v).push(item); Value::Array(v) }\n" <>
+  "            } else { std::rc::Rc::make_mut(v).push(item); arr }\n" <>
   "        }\n" <>
-  "        other => {\n" <>
-  "            let mut out = Vec::with_capacity(other.array_len() + 1);\n" <>
-  "            out.extend(other.array_iter());\n" <>
+  "        _ => {\n" <>
+  "            let mut out = Vec::with_capacity(arr.array_len() + 1);\n" <>
+  "            out.extend(arr.array_iter());\n" <>
   "            out.push(item);\n" <>
   "            Value::Array(std::rc::Rc::new(out))\n" <>
   "        }\n" <>
   "    }\n" <>
   "}\n\n" <>
   "#[inline]\npub fn purust_array_into_int32_vec(v: UnknownType) -> Vec<i32> {\n" <>
-  "    match v {\n" <>
-  "        Value::Int32Array(rc) => std::rc::Rc::try_unwrap(rc).unwrap_or_else(|r| (*r).clone()),\n" <>
-  "        Value::IntArray(rc) => rc.iter().map(|&x| x as i32).collect(),\n" <>
-  "        Value::Array(rc) => rc.iter().map(|x| x.unwrap_int() as i32).collect(),\n" <>
-  "        other => other.array_iter().map(|x| x.unwrap_int() as i32).collect(),\n" <>
+  "    let mut this = std::mem::ManuallyDrop::new(v);\n" <>
+  "    match &mut *this {\n" <>
+  "        Value::Int32Array(rc) => std::rc::Rc::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::IntArray(rc) => { let out = rc.iter().map(|&x| x as i32).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
+  "        Value::Array(rc) => { let out = rc.iter().map(|x| x.unwrap_int() as i32).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
+  "        _ => std::mem::ManuallyDrop::into_inner(this).array_iter().map(|x| x.unwrap_int() as i32).collect(),\n" <>
   "    }\n" <>
   "}\n\n" <>
   "#[inline]\npub fn purust_array_into_number_vec(v: UnknownType) -> Vec<f64> {\n" <>
-  "    match v {\n" <>
-  "        Value::NumberArray(rc) => std::rc::Rc::try_unwrap(rc).unwrap_or_else(|r| (*r).clone()),\n" <>
-  "        Value::Array(rc) => rc.iter().map(|x| x.unwrap_number()).collect(),\n" <>
-  "        other => other.array_iter().map(|x| x.unwrap_number()).collect(),\n" <>
+  "    let mut this = std::mem::ManuallyDrop::new(v);\n" <>
+  "    match &mut *this {\n" <>
+  "        Value::NumberArray(rc) => std::rc::Rc::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::Array(rc) => { let out = rc.iter().map(|x| x.unwrap_number()).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
+  "        _ => std::mem::ManuallyDrop::into_inner(this).array_iter().map(|x| x.unwrap_number()).collect(),\n" <>
   "    }\n" <>
   "}\n\n" <>
   "#[inline]\npub fn purust_array_into_bool_vec(v: UnknownType) -> Vec<bool> {\n" <>
-  "    match v {\n" <>
+  "    match &v {\n" <>
   "        Value::Array(rc) => rc.iter().map(|x| x.unwrap_bool()).collect(),\n" <>
-  "        other => other.array_iter().map(|x| x.unwrap_bool()).collect(),\n" <>
+  "        _ => v.array_iter().map(|x| x.unwrap_bool()).collect(),\n" <>
   "    }\n" <>
   "}\n\n" <>
   "#[inline]\npub fn purust_array_into_boxed_vec(v: UnknownType) -> Vec<UnknownType> {\n" <>
-  "    match v {\n" <>
-  "        Value::Array(rc) => std::rc::Rc::try_unwrap(rc).unwrap_or_else(|r| (*r).clone()),\n" <>
-  "        Value::Int32Array(rc) => rc.iter().map(|&x| Value::Int(x as i64)).collect(),\n" <>
-  "        Value::IntArray(rc) => rc.iter().map(|&x| Value::Int(x)).collect(),\n" <>
-  "        Value::NumberArray(rc) => rc.iter().map(|&x| Value::Number(x)).collect(),\n" <>
-  "        other => other.array_iter().collect(),\n" <>
+  "    let mut this = std::mem::ManuallyDrop::new(v);\n" <>
+  "    match &mut *this {\n" <>
+  "        Value::Array(rc) => std::rc::Rc::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::Int32Array(rc) => { let out = rc.iter().map(|&x| Value::Int(x as i64)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
+  "        Value::IntArray(rc) => { let out = rc.iter().map(|&x| Value::Int(x)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
+  "        Value::NumberArray(rc) => { let out = rc.iter().map(|&x| Value::Number(x)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
+  "        _ => std::mem::ManuallyDrop::into_inner(this).array_iter().collect(),\n" <>
   "    }\n" <>
   "}\n\n" <>
   "#[inline]\npub fn purust_show_int_into(out: &mut String, mut n: i64) {\n" <>

@@ -248,6 +248,45 @@ struct PerceusBox<T> {
     data: T,
 }
 
+/// Whether `PerceusPtr<T>` uses the local `#[repr(C)]` leading `u32` refcount header.
+pub const INLINE_PERCEUS_U32: bool = true;
+
+/// Increment the refcount of a raw `PerceusPtr` payload pointer directly.
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
+pub unsafe fn inc_raw_u32(ptr: *mut u8) {
+    unsafe {
+        let count_ptr = ptr as *mut u32;
+        let count = *count_ptr;
+        if count != u32::MAX {
+            *count_ptr = count.saturating_add(1);
+        }
+    }
+}
+
+/// Decrement the refcount of a raw `PerceusPtr` payload pointer if shared (`count > 1`).
+/// Returns `true` if handled (shared or sticky, no deallocation needed), or `false` if unique (`count == 1`).
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
+pub unsafe fn dec_shared_raw_u32(ptr: *mut u8) -> bool {
+    unsafe {
+        let count_ptr = ptr as *mut u32;
+        let count = *count_ptr;
+        if count > 1 {
+            if count != u32::MAX {
+                *count_ptr = count - 1;
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub struct PerceusPtr<T> {
     ptr: NonNull<PerceusBox<T>>,
 }
@@ -292,6 +331,12 @@ impl<T> PerceusPtr<T> {
     pub unsafe fn set_count(&self, count: u32) {
         let b = self.ptr.as_ptr();
         unsafe { (*b).count = count; }
+    }
+
+    /// Return the raw pointer to the `PerceusBox` header (whose leading `u32` is the refcount).
+    #[inline(always)]
+    pub fn as_raw_u8(&self) -> *mut u8 {
+        self.ptr.as_ptr() as *mut u8
     }
 
     /// Return whether this pointer is uniquely owned (enabling FBIP reuse).

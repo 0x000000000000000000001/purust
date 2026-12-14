@@ -7,7 +7,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl)
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..))
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
@@ -214,14 +214,14 @@ scanLegacyFns modPrefix legacyNames rustSource toks = go 0 0 []
             closeParen = skipBalanced "(" ")" openParen
             paramGroups = splitTopLevel (openParen + 1) (closeParen - 1)
             params = Array.mapMaybe parseParamGroup paramGroups
-            Tuple retTy rawRetTy afterRet =
+            { retTy, rawRetTy, afterRet } =
               if isP "->" (tokAt closeParen) then
                 let
                   retEnd = findRetEnd (closeParen + 1)
                   retToks = Array.slice (closeParen + 1) retEnd toks
-                in Tuple (parseRustType retToks) (sliceToks rustSource retToks) retEnd
+                in { retTy: parseRustType retToks, rawRetTy: sliceToks rustSource retToks, afterRet: retEnd }
               else
-                Tuple RUnit "" closeParen
+                { retTy: RUnit, rawRetTy: "", afterRet: closeParen }
             bodyEnd = skipToBodyEnd afterRet
           in
             if Array.length params == Array.length paramGroups then
@@ -265,8 +265,8 @@ scanLegacyFns modPrefix legacyNames rustSource toks = go 0 0 []
     where
     goC k d
       | k >= Array.length ts = Nothing
-      | d == 0 && Just { kind: TokPunct ":" } == Array.index ts k = Just k
       | otherwise = case Array.index ts k of
+          Just { kind: TokPunct ":" } | d == 0 -> Just k
           Just { kind: TokPunct p } | p == "(" || p == "[" || p == "{" || p == "<" -> goC (k + 1) (d + 1)
           Just { kind: TokPunct p } | p == ")" || p == "]" || p == "}" || p == ">" -> goC (k + 1) (max 0 (d - 1))
           _ -> goC (k + 1) d

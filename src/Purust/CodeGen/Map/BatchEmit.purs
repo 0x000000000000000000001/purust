@@ -327,7 +327,7 @@ emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
             _ ->
               let ksCode = boxUnbox renames valueEnums globalClassFields currentMod String kTy kRaw
               in Just
-                { prep: "let __lm_k_" <> tag <> ": String = " <> ksCode <> "; let __lm_v_" <> tag <> " = " <> vCode <> "; "
+                { prep: "let __lm_k_" <> tag <> ": purust_core::PursString = " <> ksCode <> "; let __lm_v_" <> tag <> " = " <> vCode <> "; "
                 , apply: lm.varName <> ".insert_owned(__lm_k_" <> tag <> ", __lm_v_" <> tag <> "); "
                 }
         LinearStringIntMap ->
@@ -343,7 +343,7 @@ emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
             _ ->
               let ksCode = boxUnbox renames valueEnums globalClassFields currentMod String kTy kRaw
               in Just
-                { prep: "let __lm_k_" <> tag <> ": String = " <> ksCode <> "; let __lm_v_" <> tag <> ": i64 = " <> vCode <> "; "
+                { prep: "let __lm_k_" <> tag <> ": purust_core::PursString = " <> ksCode <> "; let __lm_v_" <> tag <> ": i64 = " <> vCode <> "; "
                 , apply: lm.varName <> ".insert_owned(__lm_k_" <> tag <> ", __lm_v_" <> tag <> "); "
                 }
         LinearTupleIntStrMap -> Nothing
@@ -371,7 +371,7 @@ emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
                 kTy = inferTypeExpr currentMod aritiesMap globalClassFields bound key
                 ksCode = boxUnbox renames valueEnums globalClassFields currentMod String kTy kRaw
             in Just
-              { prep: "let __lm_k_" <> tag <> ": String = " <> ksCode <> "; "
+              { prep: "let __lm_k_" <> tag <> ": purust_core::PursString = " <> ksCode <> "; "
               , apply: lm.varName <> ".remove(__lm_k_" <> tag <> ".as_str()); "
               }
       else
