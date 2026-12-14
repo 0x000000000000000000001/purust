@@ -65,6 +65,7 @@ import Purust.Cache.Wire
   , hashImplementations
   )
 import Purust.Parallel as Parallel
+import Purust.Workspace.Grouping as Grouping
 
 cacheCorruptMarker :: String
 cacheCorruptMarker = "__PURUST_NATIVE_CACHE_CORRUPT__"
@@ -134,7 +135,7 @@ type FreshSaveInput =
 hashContext :: CacheContext -> String
 hashContext ctx =
   Bin.sha256Utf8 $ String.joinWith "\x00"
-    [ "purust/native-cache-v2"
+    [ "purust/native-cache-v3"
     , ctx.exeFingerprint
     , show ctx.devMode
     , show ctx.threadedFlag
@@ -192,10 +193,11 @@ prepareSession ctx modules = do
 
 preloadMeta :: Int -> NativeSession -> Effect (Map String LoadedEntry)
 preloadMeta jobs session = do
-  entries <- Parallel.parMapEffect jobs loadOne session.orderedNames
+  savedGroups <- Grouping.loadSavedGroupMap session.outDir
+  entries <- Parallel.parMapEffect jobs (loadOne savedGroups) session.orderedNames
   pure $ Map.fromFoldable (Array.mapMaybe (\mb -> map (\e -> Tuple e.name e) mb) entries)
   where
-  loadOne name = case Map.lookup name session.selfKeys of
+  loadOne savedGroups name = case Map.lookup name session.selfKeys of
     Nothing -> pure Nothing
     Just selfKey -> do
       bytes <- Bin.loadCacheMeta session.directory selfKey name
@@ -203,10 +205,15 @@ preloadMeta jobs session = do
       case mbMeta of
         Just meta | meta.moduleName == name -> do
           let san = String.replaceAll (Pattern ".") (Replacement "_") name
-              modDir = session.outDir <> "/Purs_" <> san
-          rsOk <- Bin.fileMatchesSha256 (modDir <> "/src/lib.rs") meta.libRsSha
-          tomlOk <- if rsOk then Bin.fileMatchesSha256 (modDir <> "/Cargo.toml") meta.cargoTomlSha else pure false
-          pure (Just { name, selfKey, meta, diskOk: rsOk && tomlOk })
+              soloName = "Purs_" <> san
+          diskOk <- case Map.lookup san savedGroups of
+            Just g | g /= soloName ->
+              Bin.fileMatchesSha256 (session.outDir <> "/" <> g <> "/src/mods/Purs_" <> san <> ".rs") meta.libRsSha
+            _ -> do
+              let modDir = session.outDir <> "/" <> soloName
+              rsOk <- Bin.fileMatchesSha256 (modDir <> "/src/lib.rs") meta.libRsSha
+              if rsOk then Bin.fileMatchesSha256 (modDir <> "/Cargo.toml") meta.cargoTomlSha else pure false
+          pure (Just { name, selfKey, meta, diskOk })
         _ -> pure Nothing
 
 promotePrefix

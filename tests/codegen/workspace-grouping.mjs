@@ -1,0 +1,139 @@
+// Unit tests for acyclic DAG crate grouping, Cargo dep conflict isolation,
+// and zero-rewrite submodule source wrapping.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as Map from '../../output/Data.Map/index.js';
+import { Tuple } from '../../output/Data.Tuple/index.js';
+import { ordString } from '../../output/Data.Ord/index.js';
+import {
+  partitionWorkspaceGroups,
+  mergeGroupCargoDeps,
+  wrapGroupedModuleSource,
+  crateRefFor,
+} from '../../output/Purust.Workspace.Grouping/index.js';
+
+const mapFrom = entries =>
+  entries.reduce((acc, [k, v]) => Map.insert(ordString)(k)(v)(acc), Map.empty);
+
+const mapLookup = (m, k) => {
+  const res = Map.lookup(ordString)(k)(m);
+  return res.value0;
+};
+
+const node = (deps = [], codeSize = 10_000, cargo = '', needsFancyRegex = false, needsTokio = false) => ({
+  deps,
+  codeSize,
+  cargo,
+  needsFancyRegex,
+  needsTokio,
+});
+
+function assertAcyclic(nodesObj, plan) {
+  const groups = plan.groupOrder;
+  const gdeps = new globalThis.Map(groups.map(g => [g, new Set()]));
+  for (const [m, n] of Object.entries(nodesObj)) {
+    const mg = mapLookup(plan.modToGroup, m);
+    assert.ok(mg, `module ${m} must be assigned to a group`);
+    for (const d of n.deps) {
+      const dg = mapLookup(plan.modToGroup, d);
+      if (dg && dg !== mg) gdeps.get(mg).add(dg);
+    }
+  }
+  // Kahn topological check
+  const indeg = new globalThis.Map(groups.map(g => [g, gdeps.get(g).size]));
+  const rdeps = new globalThis.Map(groups.map(g => [g, []]));
+  for (const [g, ds] of gdeps.entries()) {
+    for (const d of ds) rdeps.get(d).push(g);
+  }
+  const q = groups.filter(g => indeg.get(g) === 0);
+  let visited = 0;
+  while (q.length > 0) {
+    const u = q.shift();
+    visited++;
+    for (const v of rdeps.get(u)) {
+      indeg.set(v, indeg.get(v) - 1);
+      if (indeg.get(v) === 0) q.push(v);
+    }
+  }
+  assert.equal(visited, groups.length, 'grouped crate DAG must be acyclic');
+}
+
+test('keeps main module solo and produces acyclic star-split groups', () => {
+  // Build a star graph: Hub (level 1, 20 KB) -> 10 heavy leaves (level 2, 150 KB each) -> Main (level 3)
+  const nodesObj = { Hub: node([], 20_000) };
+  const leaves = [];
+  for (let i = 0; i < 10; i++) {
+    const name = `Feat_Leaf_${i}`;
+    leaves.push(name);
+    nodesObj[name] = node(['Hub'], 150_000);
+  }
+  nodesObj.App_Main = node(leaves, 5_000);
+  const nodesMap = mapFrom(Object.entries(nodesObj));
+  const plan = partitionWorkspaceGroups('App_Main')(nodesMap);
+
+  assertAcyclic(nodesObj, plan);
+  assert.equal(mapLookup(plan.modToGroup, 'App_Main'), 'Purs_App_Main');
+  // Star-splitting must split the 1.5 MB level-2 fanout into multiple parallel crates
+  assert.ok(plan.groupOrder.length >= 4, `expected >= 4 groups, got ${plan.groupOrder.length}`);
+  assert.equal(crateRefFor(plan.modToGroup)('App_Main'), 'Purs_App_Main');
+  assert.match(crateRefFor(plan.modToGroup)('Hub'), /^purs_g\d+::Purs_Hub$/);
+});
+
+test('separates same-level modules with conflicting Cargo dependency specs', () => {
+  const nodesObj = {
+    A_One: node([], 10_000, 'uuid = { version = "=1.10.0", features = ["v4"] }\n'),
+    A_Two: node([], 10_000, 'uuid = { version = "=1.11.0", features = ["v7"] }\n'),
+    A_Same: node([], 10_000, 'uuid = { version = "=1.10.0", features = ["v4"] }\n'),
+    Main: node(['A_One', 'A_Two', 'A_Same'], 1_000),
+  };
+  const plan = partitionWorkspaceGroups('Main')(mapFrom(Object.entries(nodesObj)));
+  assertAcyclic(nodesObj, plan);
+  assert.notEqual(
+    mapLookup(plan.modToGroup, 'A_One'),
+    mapLookup(plan.modToGroup, 'A_Two'),
+    'conflicting Cargo specs must not share a group crate',
+  );
+  assert.equal(
+    mergeGroupCargoDeps(true)([
+      { modKey: 'A_One', cargo: 'uuid = { version = "=1.10.0" }\n', needsFancyRegex: false, needsTokio: true },
+      { modKey: 'A_Same', cargo: 'uuid = { version = "=1.10.0" }\n', needsFancyRegex: true, needsTokio: true },
+    ]).match(/uuid =/g).length,
+    1,
+    'identical Cargo deps must be deduplicated',
+  );
+});
+
+test('wrapGroupedModuleSource preserves __purust_ffi body while injecting aliases and rewriting crate:: outside FFI', () => {
+  const modToGroup = mapFrom([
+    ['Data_Maybe', 'purs_g000'],
+    ['Util_Router', 'purs_g001'],
+    ['Util_Sibling', 'purs_g001'],
+  ]);
+  const raw = [
+    '#! [allow(warnings)]',
+    '#![allow(warnings)]',
+    'use perceus_ptr::PerceusPtr;',
+    'use purust_core::*;',
+    'use Purs_Data_Maybe::*;',
+    'pub fn router_val() -> crate::RouterHandle { crate::RouterHandle }',
+    'mod __purust_ffi {',
+    '    pub struct RouterHandle;',
+    '    pub fn f(x: crate::UnknownType) -> Purs_Data_Maybe::Maybe { let _ = x; unimplemented!() }',
+    '} // __purust_ffi_end',
+    '',
+    'pub fn Util_Router_bridge(x: crate::RouterHandle) -> crate::RouterHandle { x }',
+  ].join('\n');
+
+  const wrapped = wrapGroupedModuleSource('Util_Router')('purs_g001')(true)(['Data_Maybe', 'Util_Sibling'])(modToGroup)(raw);
+  assert.ok(!wrapped.includes('#![allow(warnings)]'), 'inner crate attributes stripped from submodule');
+  assert.ok(wrapped.includes('use self as Purs_Util_Router;'), 'self alias injected at module top');
+  assert.ok(wrapped.includes('use purs_g000::Purs_Data_Maybe;'), 'cross-group alias injected');
+  assert.ok(wrapped.includes('use crate::Purs_Util_Sibling;'), 'intra-group alias uses crate::');
+  assert.ok(wrapped.includes('pub fn router_val() -> self::RouterHandle { self::RouterHandle }'), 'crate:: rewritten outside FFI');
+  assert.ok(wrapped.includes('pub fn Util_Router_bridge(x: self::RouterHandle) -> self::RouterHandle'), 'crate:: rewritten after __purust_ffi_end');
+  // Inside mod __purust_ffi: user `crate::UnknownType` preserved verbatim, and `super as Purs_Util_Router` + dep aliases injected!
+  const ffiSection = wrapped.slice(wrapped.indexOf('mod __purust_ffi {'), wrapped.indexOf('} // __purust_ffi_end'));
+  assert.ok(ffiSection.includes('use super as Purs_Util_Router;'), 'mod __purust_ffi gets super alias');
+  assert.ok(ffiSection.includes('use purs_g000::Purs_Data_Maybe;'), 'mod __purust_ffi gets dep aliases');
+  assert.ok(ffiSection.includes('x: crate::UnknownType'), 'user crate:: inside mod __purust_ffi stays untouched');
+});

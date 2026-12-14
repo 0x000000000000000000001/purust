@@ -1,9 +1,10 @@
 -- | Computes module dependency graphs and `--main` reachability pruning.
-module Purust.Dependencies (transitiveImports) where
+module Purust.Dependencies (transitiveImports, transitiveImportsFor) where
 
 import Prelude
 import Data.Array as Array
 import Data.Foldable (foldl)
+import Data.List (List(..))
 import Data.Map as Map
 import Data.Maybe (fromMaybe)
 import Data.Set as Set
@@ -23,6 +24,28 @@ transitiveImports graph =
   in Map.fromFoldable $ map (\name -> Tuple name $ Set.fromFoldable $ Array.mapMaybe (Array.index names)
        (fromMaybe [] (Map.lookup name indices >>= Array.index closed)))
        (Set.toUnfoldable (Map.keys graph) :: Array String)
+
+-- | Targeted transitive imports computed only for the requested root keys.
+-- | Avoids building O(V) large Sets on incremental rebuilds when only a few
+-- | modules are fresh.
+transitiveImportsFor :: Array String -> Map.Map String (Set.Set String) -> Map.Map String (Set.Set String)
+transitiveImportsFor targets graph =
+  Map.fromFoldable (map (\root -> Tuple root (reachFrom root)) targets)
+  where
+  reachFrom root =
+    let
+      direct = fromMaybe Set.empty (Map.lookup root graph)
+      start = Set.toUnfoldable direct :: List String
+    in dfs start direct
+  dfs Nil visited = visited
+  dfs (Cons u rest) visited =
+    let
+      nbrs = Set.toUnfoldable (fromMaybe Set.empty (Map.lookup u graph)) :: Array String
+      step acc v =
+        if Set.member v acc.visited then acc
+        else { visited: Set.insert v acc.visited, queue: Cons v acc.queue }
+      next = foldl step { visited, queue: rest } nbrs
+    in dfs next.queue next.visited
 
 foreign import closureImpl :: (Array (Array Int) -> Array (Array Int)) -> Array (Array Int) -> Array (Array Int)
 

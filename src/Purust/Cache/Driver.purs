@@ -365,7 +365,11 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       if entry.diskOk then
         pure $ Tuple key (CachedOnDisk
           { crateImports: entry.meta.crateImports
+          , directDeps: entry.meta.directDeps
+          , codeSize: entry.meta.codeSize
           , cargo: entry.meta.cargo
+          , needsFancyRegex: entry.meta.needsFancyRegex
+          , needsTokio: entry.meta.needsTokio
           , coreUsageTokens: entry.meta.coreUsageTokens
           , hasSpecAccessor: entry.meta.hasSpecAccessor
           , hasFfi: entry.meta.hasFfi
@@ -400,6 +404,10 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
         existingShapeKeys = Set.fromFoldable (map canonicalShapeKey prep.allShapes)
         missingPostPbo = Array.filter (\occ -> not (Set.member (canonicalShapeKey occ.shape) existingShapeKeys)) postPboShapes
         finalShapes = if Array.null missingPostPbo then prep.allShapes else prep.allShapes <> chooseRecordShapes missingPostPbo
+    let keyToDotted = Map.fromFoldable (map (\n -> Tuple (sanitizeModKey n) n) session.orderedNames)
+        loadCachedRustForKey modKey = case Map.lookup modKey keyToDotted >>= flip Map.lookup restoredMap of
+          Nothing -> pure Nothing
+          Just entry -> Just <$> Store.loadCachedRustOrFail session' entry
     writtenShas <- emitWorkspaceIncremental
       { outDir: opts.outDir
       , threaded: prep.threaded
@@ -410,14 +418,14 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       , globalArities: prep.globalArities
       , moduleExports
       , allModules: allWsMods
+      , loadCachedRust: loadCachedRustForKey
       }
     -- Build FreshSaveInput list and persist to .purust-cache in parallel.
-    let keyToDotted = Map.fromFoldable (map (\n -> Tuple (sanitizeModKey n) n) session.orderedNames)
     saveInputs <- Parallel.parMapEffect jobs (\(Tuple name item) -> do
       inp <- lookupOrReadInput item.coreFn
       sum <- lookupOrComputeSummary item.coreFn inp
       let modKey = item.res.modKey
-          shas = fromMaybe { libRsSha: "", cargoTomlSha: "" } (Map.lookup modKey writtenShas)
+          shas = fromMaybe { libRsSha: "", cargoTomlSha: "", directDeps: [], codeSize: 0, needsFancyRegex: false, needsTokio: false } (Map.lookup modKey writtenShas)
           effs = fromMaybe [] (Map.lookup name prep.ffiDirectEffsByMod)
           toks = fromMaybe [] (Map.lookup name freshTokensMap)
           hasSpec = String.contains (Pattern ("pub fn " <> modKey <> "_spec()")) item.res.generated.code
@@ -442,8 +450,8 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , classFields: sum.classFields
             , valueEnums: sum.valueEnums
             , uncurriedFns: sum.uncurriedFns
-            , shapes: sum.shapes
-            , postPboShapes: item.res.shapes
+            , shapes: dedupShapes sum.shapes
+            , postPboShapes: dedupShapes item.res.shapes
             , classShapes: sum.classShapes
             , classLabels: sum.classLabels
             , strBorrowFns: item.modBorrow
@@ -453,7 +461,11 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , recordTypesHash: sum.recordTypesHash
             , coreUsageTokens: toks
             , crateImports: item.res.generated.imports
+            , directDeps: shas.directDeps
+            , codeSize: shas.codeSize
             , cargo: item.res.generated.cargo
+            , needsFancyRegex: shas.needsFancyRegex
+            , needsTokio: shas.needsTokio
             , hasFfi: item.res.hasFfi
             , hasSpecAccessor: hasSpec
             , libRsSha: shas.libRsSha
@@ -754,3 +766,11 @@ sanitizeModKey = String.replaceAll (Pattern ".") (Replacement "_")
 canonicalShape :: String -> String
 canonicalShape shape =
   String.joinWith "," (Array.nub (Array.sortBy compare (Array.filter (not <<< String.null) (String.split (Pattern ",") shape))))
+
+dedupShapes :: Array { literal :: Boolean, shape :: String } -> Array { literal :: Boolean, shape :: String }
+dedupShapes occs =
+  (foldl (\acc occ ->
+    let k = Tuple occ.literal occ.shape
+    in if Set.member k acc.seen then acc
+       else { seen: Set.insert k acc.seen, out: Array.snoc acc.out occ }
+  ) { seen: Set.empty, out: [] } occs).out

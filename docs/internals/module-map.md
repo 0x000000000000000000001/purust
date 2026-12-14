@@ -271,6 +271,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Emission`<br>`src/Purust/Emission.purs` | Emit | Parallel per-module Rust emission harness across compiler hosts. |
 | `Purust.Threading`<br>`src/Purust/Threading.purs` | Emit | Detects reachable async/threaded modules or FFI and rewrites emitted Rust and prelude sources between `Rc` and `Arc` / Tokio. |
 | `Purust.Workspace`<br>`src/Purust/Workspace.purs` | Emit | Emits the standalone Cargo workspace manifest, crate files, FFI wiring, and `main.rs`. |
+| `Purust.Workspace.Grouping`<br>`src/Purust/Workspace/Grouping.purs` | Emit | Partitions large module DAGs into shallow acyclic Cargo crate groups with persistent incremental stability and zero-rewrite submodule headers. |
 
 ## Runtime and Collection Intrinsics
 

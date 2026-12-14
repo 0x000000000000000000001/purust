@@ -395,27 +395,28 @@ renderBindingRust isGroupRec isSelfRecursive reuseContext globalClassFields rawI
     isPureTcoSmall = isSelfRecursive && exprSizeWithin 50 expr
       && not (String.contains (Pattern (identName <> "(")) bodyCodeFinal)
       && not (String.contains (Pattern (identName <> "__aborrow(")) bodyCodeFinal)
+    bodySmallForInline = String.length bodyCodeFinal <= 3500
     shouldInline = not reuseContext.devMode && isFunc && rawIdentName /= "main"
       && (Set.member identName reuseContext.functionIterators
           || isPureTcoSmall
           || (case Map.lookup identName reuseContext.unboxedRetFns of
-                Just (UnboxedRecord _) -> exprSizeWithin 120 expr
-                Just UnboxedStrArray -> exprSizeWithin 140 expr
-                Just (UnboxedTuple _ _) -> exprSizeWithin 80 expr
-                Just (UnboxedEitherTuple _ _ _) -> exprSizeWithin 90 expr
-                Just (UnboxedEither _ _) -> exprSizeWithin 80 expr
+                Just (UnboxedRecord _) -> exprSizeWithin 120 expr && bodySmallForInline
+                Just UnboxedStrArray -> exprSizeWithin 140 expr && bodySmallForInline
+                Just (UnboxedTuple _ _) -> exprSizeWithin 80 expr && bodySmallForInline
+                Just (UnboxedEitherTuple _ _ _) -> exprSizeWithin 90 expr && bodySmallForInline
+                Just (UnboxedEither _ _) -> exprSizeWithin 80 expr && bodySmallForInline
                 _ -> false)
           || (not isSelfRecursive && not isGroupRec
               && (exprSizeWithin 40 expr
-                  || (Map.member identName reuseContext.sborrowAsciiFns && exprSizeWithin 55 expr)
-                  || (Array.any isDictOrFuncTy fnArgTypes && exprSizeWithin 120 expr))))
+                  || (Map.member identName reuseContext.sborrowAsciiFns && exprSizeWithin 55 expr && bodySmallForInline)
+                  || (Array.any isDictOrFuncTy fnArgTypes && exprSizeWithin 120 expr && bodySmallForInline))))
     inlineAttr = if shouldInline then "#[inline]\n" else ""
   in case borrowCompanion of
     Just bc ->
       let wRet = fromMaybe retCode bc.workerRetCode
           sMiddle = case bc.sborrowMiddle of
             Just sm ->
-              "#[inline]\n" <>
+              (if bodySmallForInline then "#[inline]\n" else "") <>
               (if sm.isPub && not (Set.member identName reuseContext.privateWorkers) then "pub fn " else "fn ") <> identName <> sm.suffix <> sm.lifetime <> "(" <> sm.params <> ")" <> (if retCode == "" then "" else " -> " <> retCode) <> " {\n" <>
               "    " <> sm.body <> "\n" <>
               "}\n\n"

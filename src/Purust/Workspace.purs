@@ -1,4 +1,4 @@
--- | Emits the Cargo workspace manifest, per-module crates, and `src/main.rs` entrypoint.
+-- | Emits the Cargo workspace manifest, module or DAG-grouped crates, and `src/main.rs` entrypoint.
 module Purust.Workspace
   ( GeneratedModule
   , WorkspaceModule(..)
@@ -10,8 +10,10 @@ module Purust.Workspace
 import Prelude
 
 import Data.Array as Array
+import Data.Foldable (foldl)
 import Data.FunctorWithIndex (mapWithIndex)
 import Data.List as List
+import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Newtype (unwrap)
@@ -30,7 +32,8 @@ import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
 import Purust.Dependencies as Dependencies
 import Purust.Parallel as Parallel
 import Purust.Runtime (writeRuntime, writeTextFileIfChanged, runtimeDependency, microtasksSource)
-import Purust.Threading (directRustDeps, parseCoreUsageTokens, scanPurustCoreUsageRaw, threadedRust, threadedPrelude)
+import Purust.Threading (CoreUsageFilter, directRustDeps, parseCoreUsageTokens, scanPurustCoreUsageRaw, threadedRust, threadedPrelude)
+import Purust.Workspace.Grouping as Grouping
 
 type GeneratedModule = { code :: String, imports :: Array String, cargo :: String }
 
@@ -38,7 +41,11 @@ data WorkspaceModule
   = FreshModule GeneratedModule (Array String) Boolean
   | CachedOnDisk
       { crateImports :: Array String
+      , directDeps :: Array String
+      , codeSize :: Int
       , cargo :: String
+      , needsFancyRegex :: Boolean
+      , needsTokio :: Boolean
       , coreUsageTokens :: Array String
       , hasSpecAccessor :: Boolean
       , hasFfi :: Boolean
@@ -49,18 +56,32 @@ data WorkspaceModule
 type WrittenCrateShas =
   { libRsSha :: String
   , cargoTomlSha :: String
+  , directDeps :: Array String
+  , codeSize :: Int
+  , needsFancyRegex :: Boolean
+  , needsTokio :: Boolean
+  }
+
+type ResolvedMeta =
+  { key :: String
+  , directDeps :: Array String
+  , codeSize :: Int
+  , cargo :: String
+  , needsFancyRegex :: Boolean
+  , needsTokio :: Boolean
+  , fresh :: Maybe GeneratedModule
   }
 
 emitWorkspace ::
   { outDir :: String
   , threaded :: Boolean
   , mainModule :: String
-  , fieldRenameMap :: Map.Map String String
+  , fieldRenameMap :: Map String String
   , typedRecordLayouts :: TypedRecordLayouts
   , allShapes :: Array String
-  , globalArities :: Map.Map String ExprType
+  , globalArities :: Map String ExprType
   , finalModules :: List.List (Module Ann)
-  , allModules :: Map.Map String GeneratedModule
+  , allModules :: Map String GeneratedModule
   } -> Effect Unit
 emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, finalModules, allModules } = do
   let
@@ -83,37 +104,98 @@ emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts
     , globalArities
     , moduleExports: map (\m -> { dotted: m.dotted, exports: m.exports }) metaByKey
     , allModules: wsMods
+    , loadCachedRust: \_ -> pure Nothing
     }
 
 emitWorkspaceIncremental ::
   { outDir :: String
   , threaded :: Boolean
   , mainModule :: String
-  , fieldRenameMap :: Map.Map String String
+  , fieldRenameMap :: Map String String
   , typedRecordLayouts :: TypedRecordLayouts
   , allShapes :: Array String
-  , globalArities :: Map.Map String ExprType
-  , moduleExports :: Map.Map String { dotted :: String, exports :: Array String }
-  , allModules :: Map.Map String WorkspaceModule
-  } -> Effect (Map.Map String WrittenCrateShas)
-emitWorkspaceIncremental { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, moduleExports, allModules } = do
+  , globalArities :: Map String ExprType
+  , moduleExports :: Map String { dotted :: String, exports :: Array String }
+  , allModules :: Map String WorkspaceModule
+  , loadCachedRust :: String -> Effect (Maybe GeneratedModule)
+  } -> Effect (Map String WrittenCrateShas)
+emitWorkspaceIncremental { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, moduleExports, allModules, loadCachedRust } = do
   outExists <- FS.exists outDir
   when (not outExists) (FS.mkdir outDir)
   srcExists <- FS.exists (outDir <> "/src")
   when (not srcExists) (FS.mkdir (outDir <> "/src"))
   writeRuntime outDir
 
+  jobs <- Parallel.defaultJobs
   let
     importsOf = case _ of
       FreshModule g _ _ -> Set.fromFoldable g.imports
       CachedOnDisk c -> Set.fromFoldable c.crateImports
-    finalTcMap = Dependencies.transitiveImports (map importsOf allModules)
     allModuleEntries = Map.toUnfoldable allModules :: Array (Tuple String WorkspaceModule)
-    allCoreTokens = Array.sort <<< Array.nub $ Array.concatMap (\(Tuple _ wm) -> case wm of
-      FreshModule _ toks _ -> toks
-      CachedOnDisk c -> c.coreUsageTokens
+    freshEntries = Array.mapMaybe (\(Tuple k wm) -> case wm of
+      FreshModule g _ hasFfi -> Just { key: k, generated: g, hasFfi }
+      CachedOnDisk _ -> Nothing
     ) allModuleEntries
+    rawGraph = map importsOf allModules
+    finalTcMap =
+      if Array.null freshEntries then Map.empty
+      else if Array.length freshEntries * 8 < Map.size allModules then
+        Dependencies.transitiveImportsFor (map _.key freshEntries) rawGraph
+      else
+        Dependencies.transitiveImports rawGraph
+    allCoreTokens = Set.toUnfoldable $ foldl (\acc (Tuple _ wm) -> case wm of
+      FreshModule _ toks _ -> foldl (flip Set.insert) acc toks
+      CachedOnDisk c -> foldl (flip Set.insert) acc c.coreUsageTokens
+    ) Set.empty allModuleEntries :: Array String
     coreUsage = parseCoreUsageTokens allCoreTokens
+
+  -- Resolve direct Rust crate deps and Cargo flags for fresh modules in parallel.
+  threshold <- Grouping.readGroupThreshold
+  let useGrouped = Map.size allModules > threshold
+  freshResolvedArr <- Parallel.parMapEffect jobs (\{ key: k, generated: g, hasFfi } -> do
+    let tcDepSet = Set.delete k (fromMaybe Set.empty (Map.lookup k finalTcMap))
+        tcDepList = Array.sort (Set.toUnfoldable tcDepSet :: Array String)
+        usedDirect = Set.fromFoldable (directRustDeps tcDepList g.code)
+        keptRaw = if hasFfi then Set.intersection tcDepSet (Set.fromFoldable g.imports) else Set.empty
+        modDepList =
+          if useGrouped then Array.sort (Set.toUnfoldable (Set.union usedDirect keptRaw) :: Array String)
+          else tcDepList
+        needsFancyRegex = String.contains (Pattern "fancy_regex") g.code
+        needsTokio = threaded && String.contains (Pattern "tokio") g.code && not (String.contains (Pattern "tokio =") g.cargo)
+    pure $ Tuple k
+      { key: k
+      , directDeps: modDepList
+      , codeSize: String.length g.code
+      , cargo: g.cargo
+      , needsFancyRegex
+      , needsTokio
+      , fresh: Just g
+      }
+  ) freshEntries
+  let
+    freshResolvedMap = Map.fromFoldable freshResolvedArr
+    resolvedAll = Map.fromFoldable $ map (\(Tuple k wm) -> case Map.lookup k freshResolvedMap of
+      Just r -> Tuple k r
+      Nothing -> case wm of
+        CachedOnDisk c -> Tuple k
+          { key: k
+          , directDeps: c.directDeps
+          , codeSize: c.codeSize
+          , cargo: c.cargo
+          , needsFancyRegex: c.needsFancyRegex
+          , needsTokio: c.needsTokio
+          , fresh: Nothing
+          }
+        FreshModule g _ _ -> Tuple k
+          { key: k
+          , directDeps: []
+          , codeSize: String.length g.code
+          , cargo: g.cargo
+          , needsFancyRegex: false
+          , needsTokio: false
+          , fresh: Just g
+          }
+    ) allModuleEntries
 
   let mainModuleSanitized = String.replaceAll (Pattern ".") (Replacement "_") mainModule
   let specModules =
@@ -135,44 +217,77 @@ emitWorkspaceIncremental { outDir, threaded, mainModule, fieldRenameMap, typedRe
             )
             allModuleEntries
         else []
-  let registrationDeps =
-        if Array.null specModules then ""
-        else "Purs_Test_Spec_Discovery = { path = \"Purs_Test_Spec_Discovery\" }\n"
-          <> String.joinWith "" (map (\(Tuple _ key) -> "Purs_" <> key <> " = { path = \"Purs_" <> key <> "\" }\n") specModules)
-  let registrations = String.joinWith "" (map (\(Tuple dotted key) ->
-        "    Purs_Test_Spec_Discovery::purust_register_spec(" <> show dotted <> ".to_string(), || purust_core::Value::Class(std::rc::Rc::new(Purs_" <> key <> "::" <> key <> "_spec())));\n"
-      ) specModules)
-  let workspaceMembers = "\"perceus_ptr\", \"purust_core\", " <> String.joinWith ", " (map (\(Tuple k _) -> "\"Purs_" <> k <> "\"") allModuleEntries)
   let runsAff = threaded && Map.member "Effect_Aff" allModules
-  let affDependency = if runsAff then "Purs_Effect_Aff = { path = \"Purs_Effect_Aff\" }\n" else ""
   let usedValueEnums = valueEnumFieldsFromLayouts typedRecordLayouts
-  let alreadyRootDeps = Set.fromFoldable $
-        [ mainModuleSanitized ]
-          <> (if Array.null specModules then [] else [ "Test_Spec_Discovery" ] <> map (\(Tuple _ key) -> key) specModules)
+  let releaseProfileExtra =
+        if Map.size allModules <= 512 then "lto = \"thin\"\n"
+        else "incremental = true\ncodegen-units = 16\n"
+
+  let extraRootModKeys =
+        (if Array.null specModules then [] else [ "Test_Spec_Discovery" ] <> map (\(Tuple _ key) -> key) specModules)
           <> (if runsAff then [ "Effect_Aff" ] else [])
-  let valueEnumDepMods = Array.fromFoldable $ Set.difference
-        (Set.fromFoldable (Array.filter (\m -> Map.member m allModules) (map _.modName usedValueEnums)))
-        alreadyRootDeps
-  let valueEnumDeps = String.joinWith "" (map (\m -> "Purs_" <> m <> " = { path = \"Purs_" <> m <> "\" }\n") valueEnumDepMods)
-  let valueEnumInit =
-        if Array.null usedValueEnums then ""
-        else
-          let boxers = String.joinWith ", " (map (\e -> "Purs_" <> e.modName <> "::" <> sanitizeIdentPure e.enumName <> "::__purust_box_u8") usedValueEnums)
-              unboxers = String.joinWith ", " (map (\e -> "Purs_" <> e.modName <> "::" <> sanitizeIdentPure e.enumName <> "::__purust_unbox_u8") usedValueEnums)
-          in "    purust_core::__purust_init_value_enums([" <> boxers <> "], [" <> unboxers <> "]);\n"
-  let ltoLine = if Map.size allModules <= 512 then "lto = \"thin\"\n" else ""
-  let rootCargoToml = "[workspace]\nmembers = [\n  " <> workspaceMembers <> "\n]\n\n[package]\nname = \"purust_output\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[profile.dev]\ndebug = false\n\n[profile.release]\ndebug = false\nopt-level = 3\n" <> ltoLine <> "\n[dependencies]\nmimalloc = \"0.1.32\"\nPurs_" <> mainModuleSanitized <> " = { path = \"Purs_" <> mainModuleSanitized <> "\" }\npurust_core = { path = \"purust_core\" }\n" <> registrationDeps <> valueEnumDeps <> runtimeDependency threaded "perceus_ptr"
-  writeTextFileIfChanged (outDir <> "/Cargo.toml") (rootCargoToml <> affDependency)
+          <> Array.filter (\m -> Map.member m allModules) (map _.modName usedValueEnums)
+  mbGroupPlan <-
+    if useGrouped then do
+      let allGroupNodes = map (\r ->
+            { deps: r.directDeps
+            , codeSize: r.codeSize
+            , cargo: r.cargo
+            , needsFancyRegex: r.needsFancyRegex
+            , needsTokio: r.needsTokio
+            }) resolvedAll
+          reachable = Grouping.reachableModules (Array.cons mainModuleSanitized extraRootModKeys) allGroupNodes
+          groupNodes = Map.filterKeys (\k -> Set.member k reachable) allGroupNodes
+      Just <$> Grouping.computeOrReuseGroupPlan outDir mainModuleSanitized groupNodes
+    else do
+      let gpath = Grouping.groupsFilePath outDir
+      hasOld <- FS.exists gpath
+      when hasOld (FS.unlink gpath)
+      pure Nothing
+
+  let
+    modToGroup = case mbGroupPlan of
+      Just plan -> plan.modToGroup
+      Nothing -> Map.empty
+    crateNameFor k = fromMaybe ("Purs_" <> k) (Map.lookup k modToGroup)
+    modRefFor k = Grouping.crateRefFor modToGroup k
+    workspaceMemberNames = case mbGroupPlan of
+      Just plan -> plan.groupOrder
+      Nothing -> map (\(Tuple k _) -> "Purs_" <> k) allModuleEntries
+    workspaceMembers = "\"perceus_ptr\", \"purust_core\", " <> String.joinWith ", " (map (\m -> "\"" <> m <> "\"") workspaceMemberNames)
+    mainCrateName = crateNameFor mainModuleSanitized
+    extraRootCrates = Array.sort <<< Array.nub <<< Array.filter (_ /= mainCrateName) $ map crateNameFor extraRootModKeys
+    extraRootDeps = String.joinWith "" (map (\c -> c <> " = { path = \"" <> c <> "\" }\n") extraRootCrates)
+    registrations = String.joinWith "" (map (\(Tuple dotted key) ->
+      "    " <> modRefFor "Test_Spec_Discovery" <> "::purust_register_spec(" <> show dotted <> ".to_string(), || purust_core::Value::Class(std::rc::Rc::new(" <> modRefFor key <> "::" <> key <> "_spec())));\n"
+    ) specModules)
+    valueEnumInit =
+      if Array.null usedValueEnums then ""
+      else
+        let boxers = String.joinWith ", " (map (\e -> modRefFor e.modName <> "::" <> sanitizeIdentPure e.enumName <> "::__purust_box_u8") usedValueEnums)
+            unboxers = String.joinWith ", " (map (\e -> modRefFor e.modName <> "::" <> sanitizeIdentPure e.enumName <> "::__purust_unbox_u8") usedValueEnums)
+        in "    purust_core::__purust_init_value_enums([" <> boxers <> "], [" <> unboxers <> "]);\n"
+    rootCargoToml =
+      "[workspace]\nmembers = [\n  " <> workspaceMembers <> "\n]\n\n"
+        <> "[package]\nname = \"purust_output\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n"
+        <> "[profile.dev]\ndebug = false\ncodegen-units = 16\n\n"
+        <> "[profile.release]\ndebug = false\nopt-level = 3\n" <> releaseProfileExtra <> "\n"
+        <> "[dependencies]\nmimalloc = \"0.1.32\"\n"
+        <> mainCrateName <> " = { path = \"" <> mainCrateName <> "\" }\n"
+        <> "purust_core = { path = \"purust_core\" }\n"
+        <> extraRootDeps
+        <> runtimeDependency threaded "perceus_ptr"
+  writeTextFileIfChanged (outDir <> "/Cargo.toml") rootCargoToml
 
   let nativeMain = case Map.lookup (mainModuleSanitized <> "_main") globalArities of
         Just (Func [ Unit ] _) -> true
         _ -> false
-  let runMain = if nativeMain
-        then "Purs_" <> mainModuleSanitized <> "::main(())"
-        else "let _effect = Purs_" <> mainModuleSanitized <> "::main();\n    (_effect.unwrap_func1())(purust_core::Value::Unit)"
-  let mainBody = if runsAff then "Purs_Effect_Aff::purust_aff_run_main(|| {\n" <> registrations <> "    " <> runMain <> " });"
+      runMain = if nativeMain
+        then modRefFor mainModuleSanitized <> "::main(())"
+        else "let _effect = " <> modRefFor mainModuleSanitized <> "::main();\n    (_effect.unwrap_func1())(purust_core::Value::Unit)"
+      mainBody = if runsAff then modRefFor "Effect_Aff" <> "::purust_aff_run_main(|| {\n" <> registrations <> "    " <> runMain <> " });"
         else "purust_core::microtasks::run_main(|| {\n" <> registrations <> "    " <> runMain <> " });"
-  let mainEntry =
+      mainEntry =
         "#[global_allocator]\nstatic GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;\n\n"
         <> "fn main() {\n"
         <> valueEnumInit
@@ -199,6 +314,24 @@ emitWorkspaceIncremental { outDir, threaded, mainModule, fieldRenameMap, typedRe
         <> "}\n"
   writeTextFileIfChanged (outDir <> "/src/main.rs") (if threaded then threadedRust mainEntry else mainEntry)
 
+  emitCoreCrate outDir threaded allCoreTokens (if useGrouped then Just coreUsage else Nothing) fieldRenameMap typedRecordLayouts allShapes
+
+  case mbGroupPlan of
+    Nothing ->
+      emitUngroupedCrates jobs outDir threaded freshResolvedArr
+    Just plan ->
+      emitGroupedCrates jobs outDir threaded mainModuleSanitized plan resolvedAll loadCachedRust
+
+emitCoreCrate
+  :: String
+  -> Boolean
+  -> Array String
+  -> Maybe CoreUsageFilter
+  -> Map String String
+  -> TypedRecordLayouts
+  -> Array String
+  -> Effect Unit
+emitCoreCrate outDir threaded allCoreTokens mbCoreUsage fieldRenameMap typedRecordLayouts allShapes = do
   let coreDir = outDir <> "/purust_core"
   coreExists <- FS.exists coreDir
   when (not coreExists) do
@@ -208,7 +341,10 @@ emitWorkspaceIncremental { outDir, threaded, mainModule, fieldRenameMap, typedRe
   exeFp <- Bin.exeFingerprint
   let coreLibPath = coreDir <> "/src/lib.rs"
       coreStampPath = coreDir <> "/.purust-core.sha"
-      coreInputHash = hashCoreInputs exeFp threaded allCoreTokens fieldRenameMap typedRecordLayouts allShapes
+      coreTokensKey = case mbCoreUsage of
+        Just _ -> allCoreTokens
+        Nothing -> [ "__all__" ]
+      coreInputHash = hashCoreInputs exeFp threaded coreTokensKey fieldRenameMap typedRecordLayouts allShapes
   coreLibExists <- FS.exists coreLibPath
   coreStampMatches <- if coreLibExists then do
       stampExists <- FS.exists coreStampPath
@@ -216,52 +352,146 @@ emitWorkspaceIncremental { outDir, threaded, mainModule, fieldRenameMap, typedRe
       else pure false
     else pure false
   when (not coreStampMatches) do
-    let preludeRsContent = (if threaded then threadedPrelude else identity) (codegenPreludeWithRenamesLayoutsAndUsage (Just coreUsage) fieldRenameMap typedRecordLayouts allShapes)
+    let preludeRsContent = (if threaded then threadedPrelude else identity) (codegenPreludeWithRenamesLayoutsAndUsage mbCoreUsage fieldRenameMap typedRecordLayouts allShapes)
     writeTextFileIfChanged coreLibPath (preludeRsContent <> "\npub mod microtasks {\n"
       <> (if threaded then threadedRust microtasksSource else microtasksSource) <> "\n}\n")
     FS.writeTextFile UTF8 coreStampPath coreInputHash
 
-  jobs <- Parallel.defaultJobs
-  let freshEntries = Array.mapMaybe (\(Tuple k wm) -> case wm of
-        FreshModule g _ hasFfi -> Just { key: k, generated: g, hasFfi }
-        CachedOnDisk _ -> Nothing
-      ) allModuleEntries
-  written <- Parallel.parMapEffect jobs (\{ key: k, generated: { code: v, imports: rawImps, cargo }, hasFfi } -> do
-    let modDir = outDir <> "/Purs_" <> k
-    modExists <- FS.exists modDir
-    when (not modExists) do
-      FS.mkdir modDir
-      FS.mkdir (modDir <> "/src")
-    -- Keep only direct crate dependencies (guaranteed acyclic by intersecting
-    -- with the transitive closure `finalTcMap`, and exact via `directRustDeps`).
-    -- Non-FFI generated Rust always qualifies cross-crate items, so unused
-    -- PureScript imports can be dropped from Cargo.toml `[dependencies]`.
-    let tcDepSet = Set.delete k (fromMaybe Set.empty (Map.lookup k finalTcMap))
-        tcDepList = Set.toUnfoldable tcDepSet :: Array String
-        usedDirect = Set.fromFoldable (directRustDeps tcDepList v)
-        keptRaw = if hasFfi then Set.intersection tcDepSet (Set.fromFoldable rawImps) else Set.empty
-        modDepList = Set.toUnfoldable (Set.union usedDirect keptRaw) :: Array String
-        needsFancyRegex = String.contains (Pattern "fancy_regex") v
-        needsTokio = threaded && String.contains (Pattern "tokio") v && not (String.contains (Pattern "tokio =") cargo)
-        fancyRegexDep = if needsFancyRegex then "fancy-regex = \"0.13\"\n" else ""
-        regexAutomataDep = if k == "Data_String_Regex" then "regex-automata = { version = \"0.4\", default-features = false, features = [\"alloc\", \"syntax\", \"meta\", \"nfa\", \"dfa\", \"hybrid\"] }\n" else ""
-        modDeps = "purust_core = { path = \"../purust_core\" }\n" <> runtimeDependency threaded "../perceus_ptr" <> fancyRegexDep <> regexAutomataDep <> String.joinWith "\n" (map (\i -> "Purs_" <> i <> " = { path = \"../Purs_" <> i <> "\" }") modDepList)
-        modCargoToml = configureThreading needsTokio ("[package]\nname = \"Purs_" <> k <> "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> modDeps <> (if cargo == "" then "" else "\n" <> cargo))
-    writeTextFileIfChanged (modDir <> "/Cargo.toml") modCargoToml
-    let newImportsRust = String.joinWith "\n" (map (\i -> "use Purs_" <> i <> "::*;") modDepList)
-        strippedV = stripExistingPursImports v
-        finalCode = (if threaded then threadedRust else identity)
-          (String.replace (Pattern "use purust_core::*;\n") (Replacement ("use purust_core::*;\n" <> newImportsRust <> "\n")) strippedV)
-    writeTextFileIfChanged (modDir <> "/src/lib.rs") finalCode
-    pure $ Tuple k { libRsSha: Bin.sha256Utf8 finalCode, cargoTomlSha: Bin.sha256Utf8 modCargoToml }
-  ) freshEntries
-  pure (Map.fromFoldable written)
+emitUngroupedCrates
+  :: Int
+  -> String
+  -> Boolean
+  -> Array (Tuple String ResolvedMeta)
+  -> Effect (Map String WrittenCrateShas)
+emitUngroupedCrates jobs outDir threaded freshResolvedArr = do
+  written <- Parallel.parMapEffect jobs (\(Tuple k r) -> case r.fresh of
+    Nothing -> pure Nothing
+    Just g -> do
+      let modDir = outDir <> "/Purs_" <> k
+      ensureDir modDir
+      ensureDir (modDir <> "/src")
+      let fancyRegexDep = if r.needsFancyRegex then "fancy-regex = \"0.13\"\n" else ""
+          regexAutomataDep = if k == "Data_String_Regex" then "regex-automata = { version = \"0.4\", default-features = false, features = [\"alloc\", \"syntax\", \"meta\", \"nfa\", \"dfa\", \"hybrid\"] }\n" else ""
+          modDeps = "purust_core = { path = \"../purust_core\" }\n"
+            <> runtimeDependency threaded "../perceus_ptr"
+            <> fancyRegexDep <> regexAutomataDep
+            <> String.joinWith "\n" (map (\i -> "Purs_" <> i <> " = { path = \"../Purs_" <> i <> "\" }") r.directDeps)
+          modCargoToml = configureThreading r.needsTokio ("[package]\nname = \"Purs_" <> k <> "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> modDeps <> (if g.cargo == "" then "" else "\n" <> g.cargo))
+      writeTextFileIfChanged (modDir <> "/Cargo.toml") modCargoToml
+      let newImportsRust = String.joinWith "\n" (map (\i -> "use Purs_" <> i <> "::*;") r.directDeps)
+          strippedV = stripExistingPursImports g.code
+          finalCode = (if threaded then threadedRust else identity)
+            (String.replace (Pattern "use purust_core::*;\n") (Replacement ("use purust_core::*;\n" <> newImportsRust <> "\n")) strippedV)
+      writeTextFileIfChanged (modDir <> "/src/lib.rs") finalCode
+      pure $ Just $ Tuple k
+        { libRsSha: Bin.sha256Utf8 finalCode
+        , cargoTomlSha: Bin.sha256Utf8 modCargoToml
+        , directDeps: r.directDeps
+        , codeSize: r.codeSize
+        , needsFancyRegex: r.needsFancyRegex
+        , needsTokio: r.needsTokio
+        }
+  ) freshResolvedArr
+  pure (Map.fromFoldable (Array.catMaybes written))
+
+emitGroupedCrates
+  :: Int
+  -> String
+  -> Boolean
+  -> String
+  -> Grouping.GroupPlan
+  -> Map String ResolvedMeta
+  -> (String -> Effect (Maybe GeneratedModule))
+  -> Effect (Map String WrittenCrateShas)
+emitGroupedCrates jobs outDir threaded mainKey plan resolvedAll loadCachedRust = do
+  let soloMainName = "Purs_" <> mainKey
+      dirtyGroups = Set.fromFoldable $ Array.mapMaybe (\(Tuple k r) -> case r.fresh of
+        Just _ -> Map.lookup k plan.modToGroup
+        Nothing -> Nothing
+      ) (Map.toUnfoldable resolvedAll :: Array (Tuple String ResolvedMeta))
+      groupsToUpdate =
+        if plan.repartitioned then plan.groupOrder
+        else Array.filter (\g -> Set.member g dirtyGroups) plan.groupOrder
+  -- 1. Emit Cargo.toml and src/lib.rs for updated (or all, when repartitioned) group crates in parallel.
+  groupTomlShasArr <- Parallel.parMapEffect jobs (\gname -> do
+    let members = fromMaybe [] (Map.lookup gname plan.groupMembers)
+        isSoloMain = gname == soloMainName
+        gdir = outDir <> "/" <> gname
+    ensureDir gdir
+    ensureDir (gdir <> "/src")
+    when (not isSoloMain) (ensureDir (gdir <> "/src/mods"))
+    let depGroups = Array.sort <<< Array.nub $ Array.concatMap (\m ->
+          case Map.lookup m resolvedAll of
+            Nothing -> []
+            Just r -> Array.mapMaybe (\d ->
+              case Map.lookup d plan.modToGroup of
+                Just dg | dg /= gname -> Just dg
+                _ -> Nothing
+            ) r.directDeps
+        ) members
+        cargoItems = Array.mapMaybe (\m ->
+          map (\r -> { modKey: m, cargo: r.cargo, needsFancyRegex: r.needsFancyRegex, needsTokio: r.needsTokio })
+            (Map.lookup m resolvedAll)
+        ) members
+        extDeps = Grouping.mergeGroupCargoDeps threaded cargoItems
+        groupDeps =
+          "purust_core = { path = \"../purust_core\" }\n"
+            <> runtimeDependency threaded "../perceus_ptr"
+            <> String.joinWith "" (map (\dg -> dg <> " = { path = \"../" <> dg <> "\" }\n") depGroups)
+            <> extDeps
+        groupCargoToml =
+          "[package]\nname = \"" <> gname <> "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> groupDeps
+    writeTextFileIfChanged (gdir <> "/Cargo.toml") groupCargoToml
+    when (not isSoloMain) $
+      writeTextFileIfChanged (gdir <> "/src/lib.rs") (Grouping.emitGroupLibRs members)
+    pure (Tuple gname (Bin.sha256Utf8 groupCargoToml))
+  ) groupsToUpdate
+  let groupTomlShaMap = Map.fromFoldable groupTomlShasArr
+
+  -- 2. Emit module .rs files: always fresh reachable modules, plus all reachable modules when repartitioned.
+  let activeResolvedArr = Array.filter (\(Tuple k _) -> Map.member k plan.modToGroup) (Map.toUnfoldable resolvedAll :: Array (Tuple String ResolvedMeta))
+      toWrite =
+        if plan.repartitioned then activeResolvedArr
+        else Array.filter (\(Tuple _ r) -> case r.fresh of
+          Just _ -> true
+          Nothing -> false
+        ) activeResolvedArr
+  written <- Parallel.parMapEffect jobs (\(Tuple k r) -> do
+    mbGen <- case r.fresh of
+      Just g -> pure (Just g)
+      Nothing -> loadCachedRust k
+    case mbGen of
+      Nothing -> pure Nothing
+      Just g -> do
+        let gname = fromMaybe ("Purs_" <> k) (Map.lookup k plan.modToGroup)
+            isSubmod = gname /= "Purs_" <> k
+            targetPath =
+              if isSubmod then outDir <> "/" <> gname <> "/src/mods/Purs_" <> k <> ".rs"
+              else outDir <> "/" <> gname <> "/src/lib.rs"
+            wrapped = Grouping.wrapGroupedModuleSource k gname isSubmod r.directDeps plan.modToGroup g.code
+            finalCode = if threaded then threadedRust wrapped else wrapped
+        writeTextFileIfChanged targetPath finalCode
+        pure $ Just $ Tuple k
+          { libRsSha: Bin.sha256Utf8 finalCode
+          , cargoTomlSha: fromMaybe "" (Map.lookup gname groupTomlShaMap)
+          , directDeps: r.directDeps
+          , codeSize: r.codeSize
+          , needsFancyRegex: r.needsFancyRegex
+          , needsTokio: r.needsTokio
+          }
+  ) toWrite
+  pure (Map.fromFoldable (Array.catMaybes written))
+
+ensureDir :: String -> Effect Unit
+ensureDir dir = do
+  exists <- FS.exists dir
+  when (not exists) (FS.mkdir dir)
 
 hashCoreInputs
   :: String
   -> Boolean
   -> Array String
-  -> Map.Map String String
+  -> Map String String
   -> TypedRecordLayouts
   -> Array String
   -> String

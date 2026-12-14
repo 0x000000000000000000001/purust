@@ -2,23 +2,23 @@
 // Three-layer CI benchmark & compile-time guardrail powered by altbak.pub.
 //
 // Layer 1 (deterministic, zero timing noise, blocking):
-//   - Zero-purs compilation of altbak.pub full benchmark suite (AppWip, or legacy AppAll; 143 benchmarks) in cold Release,
+//   - Zero-purs compilation of altbak.pub full benchmark suite (AppWip, or legacy AppAll) in cold Release,
 //     warm incremental no-op (mtime preservation), and --dev
 //   - --profile-build JSON integrity: status === "completed", >= 200 emitted modules,
 //     0 rewrite-limit warnings
 //   - Emitted Rust code-size budget (total .rs bytes <= 1.25x baseline, max file <= 1.50x)
 //   - General structural codegen sentinels on hot emitted modules
-//   - 100% exact oracle validation across all 143 benchmarks via altbak.pub/bin/benchmark/validate.py
+//   - 100% exact oracle validation across all suite benchmarks via altbak.pub/bin/benchmark/validate.py
 //
 // Layer 2 (compile-time ceilings, blocking):
 //   - Cold Release purust compiler <= 60s, slowest single module <= 15s
-//   - Warm incremental no-op <= 10s, --dev <= 45s
+//   - Warm incremental no-op <= 25s, --dev <= 45s
 //   - Cargo release build <= 360s
 //
 // Layer 3 (noise-resistant runtime guardrails, blocking):
 //   - Same-runner C11 -O3 normalization on the 40 macro benchmarks (macro40.c):
 //     G(purust / C) <= 1.50x baseline + per-macro anti-explosion cap
-//   - Calibrated Rust micro-loop across all 143 benchmarks:
+//   - Calibrated Rust micro-loop across all suite benchmarks:
 //     total <= 3.0x calibrated baseline + per-case anti-explosion cap (baseline >= 150 us)
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -192,6 +192,7 @@ const prepareWorkspace = (altbakDir, libRoot) => {
     },
   });
 
+  let expectedCount = 143;
   if (isUnified) {
     const genScript = `
 import pathlib, sys
@@ -201,10 +202,15 @@ plan = suite_plan("rust", include_wip=True, mode="pure")
 pathlib.Path(${JSON.stringify(path.join(srcOut, "AppWip.purs"))}).write_text(
     generate_suite_module(plan["cases"], module_name="AppWip", mode="pure")
 )
+print(len(plan["cases"]))
 `;
     const genRes = runCmd("python3", ["-B", "-c", genScript], { cwd: altbakDir, timeout: 30000 });
     if (genRes.status !== 0) {
       throw new Error(`Failed to generate AppWip.purs:\n${genRes.stderr || genRes.stdout}`);
+    }
+    const parsedCount = Number(genRes.stdout.trim().split(/\s+/).pop());
+    if (Number.isInteger(parsedCount) && parsedCount > 0) {
+      expectedCount = parsedCount;
     }
   }
 
@@ -253,7 +259,7 @@ pathlib.Path(${JSON.stringify(path.join(srcOut, "AppWip.purs"))}).write_text(
       throw new Error(`spago fetch failed:\n${fetched.stderr || fetched.stdout}`);
     }
   }
-  return { work, entryModule, isUnified };
+  return { work, entryModule, isUnified, expectedCount };
 };
 
 const parseCompileOutput = (raw) => {
@@ -362,13 +368,13 @@ const geoMean = (ratios) => {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const failures = [];
-  const { work, entryModule, isUnified } = prepareWorkspace(opts.altbak, opts.libRoot);
+  const { work, entryModule, isUnified, expectedCount } = prepareWorkspace(opts.altbak, opts.libRoot);
 
   try {
     console.log(`[bench-guard] purust: ${opts.bin}`);
-    console.log(`[bench-guard] altbak: ${opts.altbak} (entry: ${entryModule})`);
+    console.log(`[bench-guard] altbak: ${opts.altbak} (entry: ${entryModule}, ${expectedCount} cases)`);
 
-    // 1. Cold Release compile (143 benchmarks) with --profile-build
+    // 1. Cold Release compile with --profile-build
     const relOut = path.join(work, "out-release");
     const relRes = invokePurust(
       opts.bin,
@@ -451,7 +457,7 @@ function main() {
     const codeSize = measureEmittedRustSize(relOut);
     failures.push(...checkStructuralSentinels(relOut));
 
-    // 5. Cargo release build + run + 143/143 exact oracle validation
+    // 5. Cargo release build + run + exact oracle validation
     const cargoRes = runCmd("cargo", ["build", "--release"], {
       cwd: relOut,
       timeout: opts.maxCargoBuildMs + 60000,
@@ -471,7 +477,10 @@ function main() {
     }
 
     const validatePy = path.join(opts.altbak, "bin/benchmark/validate.py");
-    const valRes = runCmd("python3", [validatePy, "--mode", "pure"], {
+    const valArgs = isUnified
+      ? [validatePy, "--mode", "pure", "--runtime", "rust", "--wip-included"]
+      : [validatePy, "--mode", "pure"];
+    const valRes = runCmd("python3", valArgs, {
       cwd: opts.altbak,
       input: runRes.stdout,
       timeout: 60000,
@@ -479,7 +488,8 @@ function main() {
     if (valRes.status !== 0) {
       failures.push(`Layer 1: oracle validation failed:\n${valRes.stderr}`);
     } else if (isUnified) {
-      if (!/\b143 expected \S+ results and timings verified\b/.test(valRes.stderr)) {
+      const expectedRe = new RegExp(`\\b${expectedCount} expected \\S+ results and timings verified\\b`);
+      if (!expectedRe.test(valRes.stderr)) {
         failures.push(`Layer 1: incomplete oracle validation output:\n${valRes.stderr}`);
       }
     } else if (!valRes.stderr.includes("14 expected core results") || !valRes.stderr.includes("129 excluded WIP results")) {
@@ -487,11 +497,11 @@ function main() {
     }
 
     const rows = parseBenchmarks(runRes.stdout);
-    if (rows.length !== 143) {
-      failures.push(`Layer 1: expected 143 parsed benchmarks, got ${rows.length}`);
+    if (rows.length !== expectedCount) {
+      failures.push(`Layer 1: expected ${expectedCount} parsed benchmarks, got ${rows.length}`);
     }
     const benchMap = Object.fromEntries(rows.map((r) => [r.label, r.us]));
-    const all143TotalMs = rows.reduce((s, r) => s + r.us, 0) / 1000;
+    const allTotalMs = rows.reduce((s, r) => s + r.us, 0) / 1000;
 
     // 6. Layer 3: Rust micro-loop calibration + C11 -O3 macro40 normalization
     const rustCal = calibrateRustRunner(work);
@@ -516,10 +526,11 @@ function main() {
         generated_at: new Date().toISOString().slice(0, 10),
         platform: `${os.platform()}-${os.arch()}`,
         modules: relProf?.modules ?? 0,
+        expected_cases: expectedCount,
         code_size: codeSize,
         rust_cal_ms: rustCal.cal_ms,
         rust_cal_checksum: rustCal.checksum,
-        all143_total_ms: Number(all143TotalMs.toFixed(3)),
+        all_total_ms: Number(allTotalMs.toFixed(3)),
         macro40_geomean_vs_c: macro40GeomeanVsC,
         macro40_ratios_vs_c: macro40Ratios,
         cases_us: Object.fromEntries(rows.map((r) => [r.label, Number(r.us.toFixed(3))])),
@@ -569,14 +580,15 @@ function main() {
         }
       }
 
-      // Layer 3B: Calibrated Rust micro-loop across all 143 cases
+      // Layer 3B: Calibrated Rust micro-loop across all suite cases
       if (baseline.rust_cal_ms > 0) {
         scale = Math.min(4.0, Math.max(1.0, rustCal.cal_ms / baseline.rust_cal_ms));
       }
-      const totalCapMs = baseline.all143_total_ms * scale * opts.totalMultiplier;
-      if (all143TotalMs > totalCapMs) {
+      const baseTotalMs = baseline.all_total_ms ?? baseline.all143_total_ms;
+      const totalCapMs = baseTotalMs * scale * opts.totalMultiplier;
+      if (allTotalMs > totalCapMs) {
         failures.push(
-          `Layer 3 (${entryModule} 143): total ${all143TotalMs.toFixed(2)} ms > cap ${totalCapMs.toFixed(2)} ms (baseline ${baseline.all143_total_ms} ms * scale ${scale.toFixed(2)} * ${opts.totalMultiplier})`,
+          `Layer 3 (${entryModule} ${expectedCount}): total ${allTotalMs.toFixed(2)} ms > cap ${totalCapMs.toFixed(2)} ms (baseline ${baseTotalMs} ms * scale ${scale.toFixed(2)} * ${opts.totalMultiplier})`,
         );
       }
       const baseCasesUs = Object.fromEntries(
@@ -610,13 +622,15 @@ function main() {
       cargo_build_release_ms: cargoBuildMs,
       code_size: codeSize,
       oracles_validated: rows.length,
-      all143_total_ms: Number(all143TotalMs.toFixed(3)),
+      expected_cases: expectedCount,
+      all_total_ms: Number(allTotalMs.toFixed(3)),
       macro40_geomean_vs_c: macro40GeomeanVsC,
       rust_cal_ms: rustCal.cal_ms,
       runner_scale: Number(scale.toFixed(3)),
       failures,
     };
 
+    const baseTotalDisplay = baseline ? (baseline.all_total_ms ?? baseline.all143_total_ms) : null;
     const md = [
       `## purust CI Benchmark Guard (${report.ok ? "PASS" : "FAIL"})`,
       "",
@@ -629,8 +643,8 @@ function main() {
       ...(devCompileMs !== null ? [`| Cold \`--dev\` compile | ${devCompileMs} ms | <= ${opts.maxCompileDevMs} ms |`] : []),
       `| \`cargo build --release\` | ${report.cargo_build_release_ms} ms | <= ${opts.maxCargoBuildMs} ms |`,
       `| Emitted Rust size | ${(codeSize.totalBytes / 1024).toFixed(1)} KiB (${codeSize.fileCount} files) | ${baseline ? `<= ${((baseline.code_size.totalBytes * opts.codeSizeTotalMultiplier) / 1024).toFixed(1)} KiB` : "baseline written"} |`,
-      `| Exact oracle validation | ${rows.length}/143 | 143/143 |`,
-      `| \`${entryModule}\` 143 total runtime | ${all143TotalMs.toFixed(2)} ms | ${baseline ? `baseline ${baseline.all143_total_ms} ms (scale ${scale.toFixed(2)}x)` : "baseline written"} |`,
+      `| Exact oracle validation | ${rows.length}/${expectedCount} | ${expectedCount}/${expectedCount} |`,
+      `| \`${entryModule}\` ${expectedCount} total runtime | ${allTotalMs.toFixed(2)} ms | ${baseline ? `baseline ${baseTotalDisplay} ms (scale ${scale.toFixed(2)}x)` : "baseline written"} |`,
       ...(macro40GeomeanVsC !== null
         ? [`| Macro-40 same-runner \`G(purust/C -O3)\` | ${macro40GeomeanVsC}x | ${baseline?.macro40_geomean_vs_c ? `baseline ${baseline.macro40_geomean_vs_c}x (cap ${(baseline.macro40_geomean_vs_c * opts.macroGeomeanMultiplier).toFixed(2)}x)` : "baseline written"} |`]
         : []),

@@ -119,7 +119,7 @@ adaptFfi cfg foreignMap rustSource =
             "#[allow(non_snake_case, dead_code, unused_imports, unused_variables)]\n" <>
             "mod __purust_ffi {\n" <>
             cleanedSource <>
-            "\n}\n\n" <>
+            "\n} // __purust_ffi_end\n\n" <>
             reexportCode <>
             bridgesCode <> "\n"
         in
