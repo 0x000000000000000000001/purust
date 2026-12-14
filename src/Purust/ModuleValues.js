@@ -47,8 +47,15 @@ pub mod module_values {
             Self { value: OnceLock::new(), state: Mutex::new(State::Empty), ready: Condvar::new() }
         }
 
+        #[inline(always)]
         pub fn get_or_init(&self, name: &'static str, init: impl FnOnce() -> T) -> &T {
             if let Some(value) = self.value.get() { return value; }
+            self.init_slow(name, init)
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn init_slow(&self, name: &'static str, init: impl FnOnce() -> T) -> &T {
             let current = thread::current().id();
             let key = self as *const Self as usize;
             let mut state = self.state.lock().unwrap();

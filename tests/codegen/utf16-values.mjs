@@ -57,7 +57,7 @@ ${generated}
 fn main() {
     use foreign::*;
     ${samples.map((value, i) => `assert_eq!(purust_string_to_utf16(&Utf16Values_sample${i}()), vec![${units(value)}]);
-    assert_eq!(Data_Show_showStringImpl(Utf16Values_sample${i}()), Utf16Values_shown${i}());`).join('\n')}
+    assert_eq!(Data_Show_showStringImpl(Utf16Values_sample${i}().into_std_string()), Utf16Values_shown${i}());`).join('\n')}
     ${characters.map((value, i) => `assert_eq!(Data_Enum_toCharCode(Utf16Values_char${i}()), ${value.charCodeAt(0)});
     assert_eq!(Data_Show_showCharImpl(Utf16Values_char${i}()), Utf16Values_shownChar${i}());`).join('\n')}
     for unit in 0u16..=u16::MAX {

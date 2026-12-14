@@ -6,8 +6,9 @@ module Purust.CodeGen.Expr.UncurriedApps
 
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Literal(..))
 import Data.String as String
 import Data.Array as Array
 import Data.Tuple (Tuple(..))
@@ -15,7 +16,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), UnboxedRetKind(..), STArrElemKind(..), FusedOptCall(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, directCallName, freeVariables, localVarName, stArrBoxElem, stArrElemRustType, stArrElemType, stArrGetOpt, stArrStoreVal)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, freeVariables, localVarName, stArrBoxElem, stArrElemRustType, stArrElemType, stArrGetOpt, stArrStoreVal, stripCodegenWrappers)
 import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, extractPeekImplCall, extractPopImplCall, inferTypeExpr, unboxRet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, directUncurriedEffectCall, matchFusedOptCall)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
@@ -27,7 +28,26 @@ import Purust.CodeGen.Expr.AppEmit (genApp)
 
 emitUncurriedAppArm :: ExprCtx -> NeutralExpr -> Array NeutralExpr -> String
 emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } fn args =
-    let appTy = inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr (UncurriedApp fn args))
+    let isSpecialTypedInner (NeutralExpr e) = case e of
+          Abs _ _ -> true
+          UncurriedAbs _ _ -> true
+          UncurriedEffectAbs _ _ -> true
+          Lit (LitRecord _) -> true
+          Let _ _ _ _ -> true
+          LetRec _ _ _ -> true
+          PrimUndefined -> true
+          Typed _ inner -> isSpecialTypedInner inner
+          Syn.TypeApp inner _ -> isSpecialTypedInner inner
+          _ -> false
+        stripRedundantAnyTyped expectedTy expr =
+          if codegenExprTypeWithValueEnums valueEnums currentMod false expectedTy /= "crate::UnknownType" then expr
+          else case expr of
+            NeutralExpr (Typed _ _) ->
+              let inner = stripCodegenWrappers expr
+                  innerRustTy = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound inner)
+              in if not (isSpecialTypedInner inner) && innerRustTy == "crate::UnknownType" then inner else expr
+            _ -> expr
+        appTy = inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr (UncurriedApp fn args))
         wrapUa code = case reuseContext.targetUnboxedRet of
           Just uk -> unboxRet renames valueEnums globalClassFields currentMod uk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed uk) appTy code)
           Nothing -> code
@@ -100,12 +120,13 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
               in case mbStCall of
                 Just stRes -> Just stRes
                 Nothing ->
-                  let argCodes = Array.mapWithIndex (\i arg ->
+                  let argCodes = Array.mapWithIndex (\i rawArg ->
                         let subsequent = Array.drop (i + 1) argsFree
                             aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                            expectedArgTy = fromMaybe Any (Array.index lInfo.paramTypes i)
+                            arg = stripRedundantAnyTyped expectedArgTy rawArg
                             argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
                             argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
-                            expectedArgTy = fromMaybe Any (Array.index lInfo.paramTypes i)
                         in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
                       ) args
                       directCall = lInfo.fnName <> "(" <> String.joinWith ", " (capCodes <> argCodes) <> ")"
@@ -123,7 +144,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                        let capBinds = Array.mapWithIndex (\i c ->
                              "let mut __ldf_c_" <> show i <> " = " <>
                              (if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
-                              else if Set.member c reuseContext.borrowedStrVars then c <> ".to_owned()"
+                              else if Set.member c reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> c <> ")"
                               else c <> ".clone()") <> ";") lInfo.captures
                            argBinds = Array.mapWithIndex (\i a -> "let mut __ldf_a_" <> show i <> " = " <> a <> ";") argCodes
                            thunkCallArgs =
@@ -146,12 +167,13 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
         | Just sig <- Map.lookup fullName reuseContext.uncurriedFns
         , Array.length args == Array.length sig.argTypes ->
             let argsFree = map freeVariables args
-                argCodes = Array.mapWithIndex (\i arg ->
+                argCodes = Array.mapWithIndex (\i rawArg ->
                   let subsequent = Array.drop (i + 1) argsFree
                       aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                      expectedArgTy = fromMaybe Any (Array.index sig.argTypes i)
+                      arg = stripRedundantAnyTyped expectedArgTy rawArg
                       argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
                       argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
-                      expectedArgTy = fromMaybe Any (Array.index sig.argTypes i)
                   in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
                 ) args
                 callCode = fullName <> "__purust_fn(" <> String.joinWith ", " argCodes <> ")"
@@ -161,12 +183,13 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
           Just (Tuple fnNm ufn) | Array.length args == Array.length ufn.argTypes ->
             let n = Array.length args
                 argsFree = map freeVariables args
-                argInfos = Array.mapWithIndex (\i arg ->
+                argInfos = Array.mapWithIndex (\i rawArg ->
                   let subsequent = Array.drop (i + 1) argsFree
                       aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                      expectedArgTy = fromMaybe Any (Array.index ufn.argTypes i)
+                      arg = stripRedundantAnyTyped expectedArgTy rawArg
                       argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
                       argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
-                      expectedArgTy = fromMaybe Any (Array.index ufn.argTypes i)
                   in { idx: i, argCode, argTy, expectedArgTy }
                 ) args
                 argBinds = map (\a -> "let __ua_raw_" <> show a.idx <> " = " <> a.argCode <> "; ") argInfos

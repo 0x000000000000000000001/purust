@@ -91,10 +91,10 @@ fn main() {
         assert_eq!(executions.get(), before + 1);
     }
 
-    let crash: fn(String) -> Value = Partial__crashWith;
+    let crash: fn(purust_core::PursString) -> Value = Partial__crashWith;
     let old_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let result = std::panic::catch_unwind(|| crash("partial diagnostic".to_owned()));
+    let result = std::panic::catch_unwind(|| crash("partial diagnostic".into()));
     std::panic::set_hook(old_hook);
     let error = match result {
         Err(error) => error,

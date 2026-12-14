@@ -390,6 +390,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                 , Map.keys reuseContext.stackListParams
                 , Map.keys reuseContext.twoListQueues
                 , Map.keys reuseContext.intRefVars
+                , Map.keys reuseContext.valRefVars
                 , Map.keys reuseContext.intSTArrVars
                 , Set.difference reuseContext.sliceOnlyIntVars rawSliceCands
                 , Map.keys reuseContext.numArraySliceVars

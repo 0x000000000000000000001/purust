@@ -38,7 +38,7 @@ import Purust.CodeGen.Map.Emit (emitMapIntrinsicCall)
 import Purust.CodeGen.Map.BatchEmit (emitLinearMapUpdate)
 import Purust.CodeGen.Array.Emit (emitArrayIntrinsic)
 import Purust.CodeGen.Array.EmitConstTraverse (emitConstArrayTraverse)
-import Purust.CodeGen.Effect.Emit (emitInlineRefModify, emitInlineEffectLoop, emitTailRecPure, emitTailRecEffect, emitDirectStateIdTraverse, emitSTArrPokeExpr, tryEmitSTWorkerCall)
+import Purust.CodeGen.Effect.Emit (emitInlineRefModify, emitInlineEffectLoop, emitTailRecPure, emitTailRecEffect, emitDirectStateIdTraverse, emitSTArrPokeExpr, emitValRefApp, tryEmitSTWorkerCall)
 import Purust.CodeGen.Expr.AppEmit (genApp)
 
 emitAppArm :: ExprCtx -> NeutralExpr -> NonEmptyArray.NonEmptyArray NeutralExpr -> String
@@ -400,7 +400,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         Just s@(SnocArray { arr }), Just UnboxedStrArray | isJust (localVarName arr >>= \nm -> Map.lookup nm reuseContext.snocStrParams) -> emitArrWith uCtx s
                         _, _ -> Nothing
                   emitLoopIntCell _ =
-                    if not inEffectBlock || isNothing mbDirectFn || (Map.isEmpty reuseContext.intRefVars && Map.isEmpty reuseContext.intSTArrVars) then Nothing
+                    if not inEffectBlock || isNothing mbDirectFn || (Map.isEmpty reuseContext.intRefVars && Map.isEmpty reuseContext.valRefVars && Map.isEmpty reuseContext.intSTArrVars) then Nothing
                     else case mbDirectFn, argsArr of
                       Just "Control_Monad_ST_Internal_read", [ refE ]
                         | Just nm <- localVarName refE
@@ -462,7 +462,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                 if canMove then "crate::mk_array(std::mem::take(&mut *" <> stInfo.vecVar <> ").into_iter().map(purust_core::Value::box_shared).collect())"
                                 else "crate::mk_array(" <> stInfo.vecVar <> ".iter().map(|__x| purust_core::Value::box_shared(__x.clone())).collect())"
                               STArrBoxed -> "crate::mk_array(" <> vecExpr <> ")"
-                      _, _ -> Nothing
+                      _, _ -> emitValRefApp emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive mbDirectFn argsArr
                   emitRefMod _ = if inEffectBlock && isJust mbDirectFn then map (\modSpec -> emitInlineRefModify emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedEffScalar = reuseContext.targetUnboxedEffScalar }) aritiesMap globalClassFields bound alive modSpec) (inlineRefModifyCall currentMod fn argsArr) else Nothing
                   isSelfTcoCall = case mbLoop of
                     Just { name: ln, params: lp, tco: true } ->
@@ -705,6 +705,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                   || Set.member nm reuseContext.borrowedRcAdtVars
                                   || Map.member nm reuseContext.intSTArrVars
                                   || Map.member nm reuseContext.intRefVars
+                                  || Map.member nm reuseContext.valRefVars
                                   || case mbLoop of
                                        Just l -> nm == l.name || Array.elem nm l.params
                                        Nothing -> false)

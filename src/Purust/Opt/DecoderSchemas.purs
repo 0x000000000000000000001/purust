@@ -411,7 +411,7 @@ moveArgument ty value = case ty of
   CF.Int -> unboxField (Scalar "Int") value
   CF.Number -> unboxField (Scalar "Number") value
   CF.Boolean -> unboxField (Scalar "Boolean") value
-  CF.String -> unboxField (Scalar "String") value
+  CF.String -> "match &" <> value <> " { purust_core::Value::SharedString(value) => value.clone(), purust_core::Value::String(value) => purust_core::PursString::from_str_slice(value.as_str()), _ => return None }"
   _ -> value
 
 resultType :: CF.ExprType
@@ -595,10 +595,12 @@ programCode borrowed unboxed names name = case _ of
       <> programCode (if predicate then Set.insert level borrowed else borrowed) (if isUnboxed then Set.insert level unboxed else unboxed) names (name <> "_next") next
   Choice level literal yes no -> "if " <> (if Set.member level borrowed then local level <> ".string_eq(" <> quote literal <> ")?"
       else if Set.member level unboxed then local level <> " == " <> quote literal
-      else "matches!(&" <> local level <> ", purust_core::Value::String(value) if value == " <> quote literal <> ")") <> " {\n"
+      else local level <> ".as_str() == Some(" <> quote literal <> ")") <> " {\n"
     <> programCode borrowed unboxed names (name <> "_yes") yes <> "\n} else {\n" <> programCode borrowed unboxed names (name <> "_no") no <> "\n}"
   ReturnValue value -> "Some(" <> name <> "_construct(" <> String.joinWith "," (map (\(Tuple level ty) ->
-    if Set.member level unboxed then local level else moveArgument ty (local level)) (parameters value)) <> "))"
+    if Set.member level unboxed then
+      if ty == CF.String then "purust_core::PursString::from_std_string(" <> local level <> ")" else local level
+    else moveArgument ty (local level)) (parameters value)) <> "))"
   Reject -> "None"
 
 emittedChildren :: Boolean -> Boolean -> String -> Schema -> Array (Tuple String Schema)

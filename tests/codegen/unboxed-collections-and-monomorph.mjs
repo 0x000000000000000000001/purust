@@ -467,11 +467,11 @@ fn main() {
         mk_string("k_foobar"),
         mk_string("zeta_long_key_exceeding_8_bytes"),
     ]));
-    assert!(UnboxedCollectionsGen_checkConcat("foo".to_owned(), "bar".to_owned(), sset.clone()));
-    assert!(!UnboxedCollectionsGen_checkConcat("foo".to_owned(), "baz".to_owned(), sset.clone()));
+    assert!(UnboxedCollectionsGen_checkConcat("foo".into(), "bar".into(), sset.clone()));
+    assert!(!UnboxedCollectionsGen_checkConcat("foo".into(), "baz".into(), sset.clone()));
     let ro = Purs_Data_Map_Internal::__PurustRoStrHashMap::from_map(sset.as_ref());
-    assert!(UnboxedCollectionsGen_checkConcat__ro_strmap("foo".to_owned(), "bar".to_owned(), &ro));
-    assert!(!UnboxedCollectionsGen_checkConcat__ro_strmap("foo".to_owned(), "baz".to_owned(), &ro));
+    assert!(UnboxedCollectionsGen_checkConcat__ro_strmap("foo".into(), "bar".into(), &ro));
+    assert!(!UnboxedCollectionsGen_checkConcat__ro_strmap("foo".into(), "baz".into(), &ro));
     assert!(ro.contains_key("alpha"));
     assert!(ro.contains_key("zeta_long_key_exceeding_8_bytes"));
     assert!(!ro.contains_key("missing"));

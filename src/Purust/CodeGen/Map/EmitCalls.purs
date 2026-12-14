@@ -72,14 +72,13 @@ emitMapIntrinsicCallMode emitExpr flatMode renames valueEnums currentMod allZero
     hasTupleAdt = Map.member "Data_Tuple_Tuple" aritiesMap
     isSizeOrEmptyCandidate = case directCallName currentMod fn, argsArr of
       Just fnNm, [ _ ] ->
-        fnNm == "Data_Map_Internal_size"
-          || fnNm == "Data_Set_size"
-          || fnNm == "Data_Map_Internal_isEmpty"
-          || fnNm == "Data_Set_isEmpty"
+        fnNm == "Data_Map_Internal_size" || fnNm == "Data_Set_size" || fnNm == "Data_Map_Internal_isEmpty" || fnNm == "Data_Set_isEmpty"
       _, _ -> false
     isFoldCandidate = hasMapAdt && case stripCodegenWrappers fn, argsArr of
       NeutralExpr (Accessor _ (GetProp propName)), [ _, _, _ ] ->
         propName == "foldl" || propName == "foldlWithIndex"
+      _, [ _, _, _, _ ] ->
+        directCallName currentMod fn == Just "Data_Foldable_foldl" || directCallName currentMod fn == Just "Data_FoldableWithIndex_foldlWithIndex"
       _, _ -> false
     matchedCall =
       if isSizeOrEmptyCandidate || isFoldCandidate then Nothing

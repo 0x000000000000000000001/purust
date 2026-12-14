@@ -428,7 +428,7 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
       in case localVarName sArg of
         Just nm | Set.member nm reuseContext.borrowedStrVars ->
           Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String
-            ("{ let __tl_s: &str = " <> nm <> "; if __tl_s.is_ascii() { purust_core::purust_ascii_to_lower_purs(__tl_s) } else { " <> commonPrefix <> "Data_String_Common_toLower(__tl_s.to_owned()) } }"))
+            ("{ let __tl_s: &str = " <> nm <> "; if __tl_s.is_ascii() { purust_core::purust_ascii_to_lower_purs(__tl_s) } else { " <> commonPrefix <> "Data_String_Common_toLower(purust_core::PursString::from_str_slice(__tl_s)) } }"))
         Just nm ->
           let sTy = fromMaybe Any (Map.lookup nm bound)
               sRepr = codegenExprTypeWithValueEnums valueEnums currentMod false sTy
@@ -437,7 +437,7 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                  ("{ let __tl_v = &(" <> nm <> "); if __tl_v.str_is_ascii_fast() { purust_core::purust_ascii_to_lower_purs(__tl_v.unwrap_string_ref()) } else { " <> commonPrefix <> "Data_String_Common_toLower(__tl_v.unwrap_string()) } }"))
              else if (sRepr == "purust_core::PursString" || sRepr == "String") && Set.member nm alive then
                Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String
-                 ("{ if (" <> nm <> ").is_ascii_fast() { purust_core::purust_ascii_to_lower_purs((" <> nm <> ").as_str()) } else { " <> commonPrefix <> "Data_String_Common_toLower((" <> nm <> ").as_str().to_owned()) } }"))
+                 ("{ if (" <> nm <> ").is_ascii_fast() { purust_core::purust_ascii_to_lower_purs((" <> nm <> ").as_str()) } else { " <> commonPrefix <> "Data_String_Common_toLower(purust_core::PursString::from_str_slice((" <> nm <> ").as_str())) } }"))
              else Nothing
         Nothing -> Nothing
     Just "Data_String_Common_toUpper", [ sArg ] ->
@@ -445,7 +445,7 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
       in case localVarName sArg of
         Just nm | Set.member nm reuseContext.borrowedStrVars ->
           Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String
-            ("{ let __tu_s: &str = " <> nm <> "; if __tu_s.is_ascii() { purust_core::purust_ascii_to_upper_purs(__tu_s) } else { " <> commonPrefix <> "Data_String_Common_toUpper(__tu_s.to_owned()) } }"))
+            ("{ let __tu_s: &str = " <> nm <> "; if __tu_s.is_ascii() { purust_core::purust_ascii_to_upper_purs(__tu_s) } else { " <> commonPrefix <> "Data_String_Common_toUpper(purust_core::PursString::from_str_slice(__tu_s)) } }"))
         Just nm ->
           let sTy = fromMaybe Any (Map.lookup nm bound)
               sRepr = codegenExprTypeWithValueEnums valueEnums currentMod false sTy
@@ -454,7 +454,7 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                  ("{ let __tu_v = &(" <> nm <> "); if __tu_v.str_is_ascii_fast() { purust_core::purust_ascii_to_upper_purs(__tu_v.unwrap_string_ref()) } else { " <> commonPrefix <> "Data_String_Common_toUpper(__tu_v.unwrap_string()) } }"))
              else if (sRepr == "purust_core::PursString" || sRepr == "String") && Set.member nm alive then
                Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String
-                 ("{ if (" <> nm <> ").is_ascii_fast() { purust_core::purust_ascii_to_upper_purs((" <> nm <> ").as_str()) } else { " <> commonPrefix <> "Data_String_Common_toUpper((" <> nm <> ").as_str().to_owned()) } }"))
+                 ("{ if (" <> nm <> ").is_ascii_fast() { purust_core::purust_ascii_to_upper_purs((" <> nm <> ").as_str()) } else { " <> commonPrefix <> "Data_String_Common_toUpper(purust_core::PursString::from_str_slice((" <> nm <> ").as_str())) } }"))
              else Nothing
         Nothing -> Nothing
     _, _ -> Nothing

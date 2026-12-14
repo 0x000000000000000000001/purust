@@ -74,6 +74,7 @@ shadowReuseVars names ctx =
           || Map.member s r.unboxedVars
           || Map.member s r.unboxedRecStateVars
           || Map.member s r.intRefVars
+          || Map.member s r.valRefVars
           || Map.member s r.intSTArrVars
           || Map.member s r.intArraySliceVars
           || Set.member s r.int32SliceVars
@@ -128,6 +129,7 @@ shadowReuseVars names ctx =
             , unboxedVars = Map.delete s r.unboxedVars
             , unboxedRecStateVars = Map.delete s r.unboxedRecStateVars
             , intRefVars = Map.delete s r.intRefVars
+            , valRefVars = Map.delete s r.valRefVars
             , intSTArrVars = Map.delete s r.intSTArrVars
             , intArraySliceVars = Map.delete s r.intArraySliceVars
             , int32SliceVars = Set.delete s r.int32SliceVars
@@ -206,6 +208,7 @@ isSpecialLocalVar :: ReuseContext -> String -> Boolean
 isSpecialLocalVar r v =
   Map.member v r.hoistedRefs
     || Map.member v r.intRefVars
+    || Map.member v r.valRefVars
     || Map.member v r.intSTArrVars
     || Map.member v r.intArraySliceVars
     || Set.member v r.int32SliceVars
@@ -323,6 +326,7 @@ emptyReuseContext =
   , hasStandardListMod: false
   , hoistedRefs: Map.empty
   , intRefVars: Map.empty
+  , valRefVars: Map.empty
   , intSTArrVars: Map.empty
   , intArraySliceVars: Map.empty
   , int32SliceVars: Set.empty

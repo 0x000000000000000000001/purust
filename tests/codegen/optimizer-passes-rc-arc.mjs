@@ -458,7 +458,7 @@ fn main() {
     assert_eq!(OptimizerPassesRcArc_evalExpr(z1), 0);
     assert_eq!(OptimizerPassesRcArc_evalExpr(o0), 1);
     assert_eq!(OptimizerPassesRcArc_evalExpr(v7), 7);
-    assert_eq!(OptimizerPassesRcArc_fmtTag("core".to_owned()), "pre:core:suf");
+    assert_eq!(OptimizerPassesRcArc_fmtTag("core".into()), "pre:core:suf");
 
     // 8. PairIntFlat FlatVal (non-Int payloads, alter_in_place_opt, rekey, pop_min/max, >128 B-tree promotion)
     let mut pmv = Purs_Data_Map_Internal::__PurustPairMap::new();

@@ -161,7 +161,7 @@ fn main() {
     let uncons = Data_Array_unconsImpl().unwrap_func1()(empty).unwrap_func1()(next);
     assert_eq!(uncons.unwrap_func1()(mk_array(vec![])).unwrap_int(), 42);
     assert_eq!(uncons.unwrap_func1()(mk_array(vec![mk_int(7), mk_int(8)])).unwrap_int(), 8);
-    let assertion = assert_ffi::Test_Assert_assertImpl("unit".to_owned(), true);
+    let assertion = assert_ffi::Test_Assert_assertImpl("unit".into(), true);
     assert!(matches!(assertion.unwrap_func1()(Value::Unit), Value::Unit));
     let continuation = Func1::Static(|(): ()| mk_int(7));
     let check = assert_ffi::Test_Assert_checkThrows(continuation);

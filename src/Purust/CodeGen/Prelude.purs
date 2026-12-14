@@ -254,6 +254,29 @@ emitFuncUnwrapForArity arity =
                   in "else if let Value::Func" <> show a <> "(v) = value { let f = v.clone(); Func" <> show arity <> "::Shared(std::rc::Rc::new(move |" <> argsDecl <> "| -> UnknownType { " <> outerClones <> " crate::Value::Func" <> show rem <> "(Func" <> show rem <> "::Shared(std::rc::Rc::new({ let f2 = f.clone(); move |" <> remDecls <> "| -> UnknownType { f2.invoke(" <> allCalls <> ") } }))) })) }"
                 ) (Array.range (arity + 1) maxNativeFunctionArity))
           in "        if let Value::Func" <> show arity <> "(v) = value { v.clone() } " <> underSaturatedArms <> (if overSaturatedArms /= "" then " " <> overSaturatedArms else "") <> " else { panic!(\"Expected Func" <> show arity <> " or compatible function - got something else\"); }\n"
+      callSlowBody =
+        if arity == 1 then
+          "        let value = match self.resolve() { Value::TypedFunc(b) => b.dynamic.resolve(), other => other };\n" <>
+          "        if let Value::Func1(v) = value { v.invoke(a1) } else if let Value::Record_a(v) = value { v.call.as_ref().unwrap().invoke(a1) } " <>
+          String.joinWith " " (map (\a -> "else if let Value::Func" <> show a <> "(v) = value { let f = v.clone(); crate::Value::Func" <> show (a - 1) <> "(Func" <> show (a - 1) <> "::Shared(std::rc::Rc::new(move |" <> String.joinWith ", " (map (\i -> "mut r" <> show i <> ": UnknownType") (Array.range 1 (a - 1))) <> "| -> UnknownType { f.invoke(a1.clone(), " <> String.joinWith ", " (map (\i -> "r" <> show i) (Array.range 1 (a - 1))) <> ") }))) }") (Array.range 2 maxNativeFunctionArity)) <>
+          " else { panic!(\"Expected Func1\"); }\n"
+        else
+          let underCallArms = String.joinWith " " (map (\a ->
+                let rem = arity - a
+                    firstArgs = String.joinWith ", " (map (\i -> "a" <> show i) (Array.range 1 a))
+                    restArgs = String.joinWith ", " (map (\i -> "a" <> show i) (Array.range (a + 1) arity))
+                in "else if let Value::Func" <> show a <> "(v) = value { v.invoke(" <> firstArgs <> ").call_func" <> show rem <> "(" <> restArgs <> ") }"
+              ) (Array.range 1 (arity - 1)))
+              overCallArms =
+                if arity >= maxNativeFunctionArity then ""
+                else String.joinWith " " (map (\a ->
+                  let rem = a - arity
+                      remDecls = String.joinWith ", " (map (\i -> "mut r" <> show i <> ": UnknownType") (Array.range 1 rem))
+                      allCalls = String.joinWith ", " (map (\i -> "a" <> show i <> ".clone()") (Array.range 1 arity) <> map (\i -> "r" <> show i) (Array.range 1 rem))
+                  in "else if let Value::Func" <> show a <> "(v) = value { let f = v.clone(); crate::Value::Func" <> show rem <> "(Func" <> show rem <> "::Shared(std::rc::Rc::new(move |" <> remDecls <> "| -> UnknownType { f.invoke(" <> allCalls <> ") }))) }"
+                ) (Array.range (arity + 1) maxNativeFunctionArity))
+          in "        let value = match self.resolve() { Value::TypedFunc(b) => b.dynamic.resolve(), other => other };\n" <>
+             "        if let Value::Func" <> show arity <> "(v) = value { v.invoke(" <> callArgNames <> ") } " <> underCallArms <> (if overCallArms /= "" then " " <> overCallArms else "") <> " else { panic!(\"Expected Func" <> show arity <> " or compatible function - got something else\"); }\n"
   in "    #[inline(always)]\n" <>
      "    pub fn call_func" <> show arity <> "(&self, " <> callParams <> ") -> UnknownType {\n" <>
      "        match self {\n" <>
@@ -262,10 +285,15 @@ emitFuncUnwrapForArity arity =
      "            Value::TypedFunc(b) => match &b.dynamic {\n" <>
      "                Value::Func" <> show arity <> "(Func" <> show arity <> "::Static(f)) => f(" <> callArgNames <> "),\n" <>
      "                Value::Func" <> show arity <> "(Func" <> show arity <> "::Shared(rc)) => rc(" <> callArgNames <> "),\n" <>
-     "                _ => self.unwrap_func" <> show arity <> "_slow().invoke(" <> callArgNames <> "),\n" <>
+     "                _ => self.call_func" <> show arity <> "_slow(" <> callArgNames <> "),\n" <>
      "            },\n" <>
-     "            _ => self.unwrap_func" <> show arity <> "_slow().invoke(" <> callArgNames <> "),\n" <>
+     "            _ => self.call_func" <> show arity <> "_slow(" <> callArgNames <> "),\n" <>
      "        }\n" <>
+     "    }\n" <>
+     "    #[cold]\n" <>
+     "    #[inline(never)]\n" <>
+     "    fn call_func" <> show arity <> "_slow(&self, " <> callParams <> ") -> UnknownType {\n" <>
+     callSlowBody <>
      "    }\n" <>
      "    #[inline(always)]\n" <>
      "    pub fn unwrap_func" <> show arity <> "(&self) -> Func" <> show arity <> "<" <> typeParams <> "> {\n" <>

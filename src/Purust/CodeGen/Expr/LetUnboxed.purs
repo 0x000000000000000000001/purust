@@ -57,6 +57,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
     || Map.member name reuseContext.unboxedVars
     || Map.member name reuseContext.unboxedRecStateVars
     || Map.member name reuseContext.intRefVars
+    || Map.member name reuseContext.valRefVars
     || Map.member name reuseContext.intSTArrVars
     || Map.member name reuseContext.intArraySliceVars
     || Map.member name reuseContext.numArraySliceVars
@@ -99,6 +100,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       , unboxedVars = Map.delete name reuseContext.unboxedVars
       , unboxedRecStateVars = Map.delete name reuseContext.unboxedRecStateVars
       , intRefVars = Map.delete name reuseContext.intRefVars
+      , valRefVars = Map.delete name reuseContext.valRefVars
       , intSTArrVars = Map.delete name reuseContext.intSTArrVars
       , intArraySliceVars = Map.delete name reuseContext.intArraySliceVars
       , int32SliceVars = Set.delete name reuseContext.int32SliceVars

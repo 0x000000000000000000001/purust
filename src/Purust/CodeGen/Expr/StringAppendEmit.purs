@@ -101,7 +101,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                         bRepr = codegenExprTypeWithValueEnums valueEnums currentMod false bTy
                         isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
                         isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
-                        fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "__f.as_str()"
+                        fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "(&**__f)"
                                 else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                                 else ""
                     in if fExpr /= "" && (isRc || isBorrowed) then

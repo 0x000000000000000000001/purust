@@ -244,7 +244,7 @@ fn main() {
         }
     }
     for &fv in &[f64::NAN, -0.0_f64, 0.0_f64, f64::INFINITY, f64::NEG_INFINITY, 3.25_f64] {
-        let out = OutlineAndRecords_longLetChain(10, fv, true, "hello-slow".to_owned());
+        let out = OutlineAndRecords_longLetChain(10, fv, true, "hello-slow".into());
         assert_eq!(out.get_val().unwrap_int(), 10 + expected_delta + 10);
         assert!(out.get_flag().unwrap_bool());
         assert_eq!(out.get_slow().unwrap_string_ref(), "hello-slow");
@@ -254,31 +254,31 @@ fn main() {
     }
 
     // 2. Large outlined multi-arm Branch: Record arm, ADT arm, Int arm, default arm, and panic unwind arm.
-    let base_rec = OutlineAndRecords_longLetChain(5, -0.0_f64, false, "seed".to_owned());
+    let base_rec = OutlineAndRecords_longLetChain(5, -0.0_f64, false, "seed".into());
     let base_val = base_rec.get_val().unwrap_int();
     let arm_extra: i64 = (0..14_i64).map(|i| i + 2).sum();
 
-    let r0 = OutlineAndRecords_bigBranch(0, f64::NEG_INFINITY, "arm0".to_owned(), base_rec.clone());
+    let r0 = OutlineAndRecords_bigBranch(0, f64::NEG_INFINITY, "arm0".into(), base_rec.clone());
     assert_eq!(r0.get_val().unwrap_int(), base_val + 100 + arm_extra);
     assert_eq!(r0.get_slow().unwrap_string_ref(), "arm0");
     assert_eq!(r0.get_num().unwrap_number().to_bits(), f64::NEG_INFINITY.to_bits());
 
-    let r1 = OutlineAndRecords_bigBranch(1, f64::NAN, "arm1".to_owned(), base_rec.clone());
+    let r1 = OutlineAndRecords_bigBranch(1, f64::NAN, "arm1".into(), base_rec.clone());
     assert!(r1.get_flag().unwrap_bool());
     assert!(r1.get_num().unwrap_number().is_nan());
     assert_eq!(r1.get_slow().unwrap_string_ref(), "arm1-adt");
     assert_eq!(r1.get_val().unwrap_int(), 1 + 200 + arm_extra);
 
-    let r2 = OutlineAndRecords_bigBranch(2, 0.0, "arm2".to_owned(), base_rec.clone());
+    let r2 = OutlineAndRecords_bigBranch(2, 0.0, "arm2".into(), base_rec.clone());
     assert_eq!(r2.get_val().unwrap_int(), base_val + 300 + arm_extra);
     assert_eq!(r2.get_slow().unwrap_string_ref(), "seed");
 
-    let r_def = OutlineAndRecords_bigBranch(99, -0.0_f64, "def".to_owned(), base_rec.clone());
+    let r_def = OutlineAndRecords_bigBranch(99, -0.0_f64, "def".into(), base_rec.clone());
     assert_eq!(r_def.get_val().unwrap_int(), 99 + 500 + arm_extra);
     assert_eq!(r_def.get_num().unwrap_number().to_bits(), (-0.0_f64).to_bits());
 
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = OutlineAndRecords_bigBranch(3, 0.0, "boom".to_owned(), base_rec.clone());
+        let _ = OutlineAndRecords_bigBranch(3, 0.0, "boom".into(), base_rec.clone());
     }));
     assert!(caught.is_err(), "panic inside outlined branch arm must unwind cleanly");
 

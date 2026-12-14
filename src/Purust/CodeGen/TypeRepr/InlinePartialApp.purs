@@ -9,7 +9,7 @@ import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
@@ -28,6 +28,23 @@ import Purust.CodeGen.TypeRepr.Render (extractAllArgTypes)
 -- | closures (e.g. Church numeral composition, unused branch helpers).
 inlinePartialAppLet :: String -> Map.Map String ExprType -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
 inlinePartialAppLet currentMod aritiesMap letName letVal cont = case stripCodegenWrappers letVal of
+  NeutralExpr (Abs params lamBody)
+    | paramsArr <- NonEmptyArray.toArray params
+    , paramNames <- map (\(Tuple m l) -> identNameOf m l) paramsArr
+    , Array.length (Array.nub paramNames) == Array.length paramNames
+    , lamFvs <- Set.difference (freeVariables lamBody) (Set.fromFoldable paramNames)
+    , not (Set.member letName lamFvs) ->
+        let Tuple targetName targetCont = case cont of
+              NeutralExpr (Let mbA aLvl aVal aBody)
+                | localVarName aVal == Just letName
+                , aNm <- identNameOf mbA aLvl
+                , aNm /= letName
+                , not (Set.member letName (freeVariables aBody))
+                , not (Set.member aNm lamFvs) -> Tuple aNm aBody
+              _ -> Tuple letName cont
+        in case rewriteSingleAbsCall targetName lamFvs paramsArr paramNames lamBody targetCont of
+          Just { count: 1, expr: rewritten } -> Just rewritten
+          _ -> Nothing
   NeutralExpr (App fn partialArgs)
     | pArr <- NonEmptyArray.toArray partialArgs
     , allTrivial <- Array.all isTrivialPureArg pArr
@@ -43,6 +60,9 @@ inlinePartialAppLet currentMod aritiesMap letName letVal cont = case stripCodege
           _ -> Nothing
   _ -> Nothing
   where
+  identNameOf mbId lvl = case mbId of
+    Just (Ident n) -> sanitizeIdentPure n
+    Nothing -> "lvl_" <> show (unwrap lvl)
   isPureAbsArg e = case stripCodegenWrappers e of
     NeutralExpr (Abs _ _) -> true
     NeutralExpr (UncurriedAbs _ _) -> true
@@ -57,6 +77,143 @@ inlinePartialAppLet currentMod aritiesMap letName letVal cont = case stripCodege
     Nothing -> case stripCodegenWrappers fn of
       NeutralExpr (Accessor dictBase (GetProp _)) -> isJust (directCallName currentMod dictBase)
       _ -> false
+
+rewriteSingleAbsCall
+  :: String
+  -> Set.Set String
+  -> Array (Tuple (Maybe Ident) Syn.Level)
+  -> Array String
+  -> NeutralExpr
+  -> NeutralExpr
+  -> Maybe { count :: Int, expr :: NeutralExpr }
+rewriteSingleAbsCall targetName lamFvs paramsArr paramNames lamBody = go
+  where
+  nParams = Array.length paramsArr
+  identNameOf mbId lvl = case mbId of
+    Just (Ident n) -> sanitizeIdentPure n
+    Nothing -> "lvl_" <> show (unwrap lvl)
+  combineList :: forall a. (a -> Maybe { count :: Int, expr :: a }) -> Array a -> Maybe { count :: Int, expr :: Array a }
+  combineList f xs = Array.foldl (\mbAcc x -> do
+      acc <- mbAcc
+      r <- f x
+      let total = acc.count + r.count
+      guard (total <= 1)
+      pure { count: total, expr: Array.snoc acc.expr r.expr }
+    ) (Just { count: 0, expr: [] }) xs
+  noParamCapture argsArr =
+    let argFvs = map freeVariables argsArr
+    in Array.all (\i ->
+      case Array.index paramNames i of
+        Just pNm -> Array.all (\j -> not (Set.member pNm (fromMaybe Set.empty (Array.index argFvs j)))) (Array.range (i + 1) (nParams - 1))
+        Nothing -> false
+    ) (Array.range 0 (nParams - 2))
+  go e@(NeutralExpr syntax) = case syntax of
+    App head args
+      | localVarName head == Just targetName
+      , argsArr <- NonEmptyArray.toArray args
+      , Array.length argsArr == nParams -> do
+          ra <- combineList go argsArr
+          guard (ra.count == 0)
+          guard (nParams <= 1 || noParamCapture ra.expr)
+          let inlined = Array.foldr (\(Tuple (Tuple mbP pLvl) a) acc -> NeutralExpr (Let mbP pLvl a acc)) lamBody (Array.zip paramsArr ra.expr)
+          pure { count: 1, expr: inlined }
+    Local mbId lvl ->
+      if identNameOf mbId lvl == targetName then Nothing else Just { count: 0, expr: e }
+    Var _ -> Just { count: 0, expr: e }
+    CtorDef _ _ _ _ -> Just { count: 0, expr: e }
+    PrimUndefined -> Just { count: 0, expr: e }
+    Fail _ -> Just { count: 0, expr: e }
+    Lit lit -> case lit of
+      LitArray xs -> map (\r -> { count: r.count, expr: NeutralExpr (Lit (LitArray r.expr)) }) (combineList go xs)
+      LitRecord ps -> map (\r -> { count: r.count, expr: NeutralExpr (Lit (LitRecord r.expr)) }) (combineList (\(Prop k v) -> map (\rv -> { count: rv.count, expr: Prop k rv.expr }) (go v)) ps)
+      _ -> Just { count: 0, expr: e }
+    App head args -> do
+      rf <- go head
+      ra <- combineList go (NonEmptyArray.toArray args)
+      let total = rf.count + ra.count
+      guard (total <= 1)
+      argsNe <- NonEmptyArray.fromArray ra.expr
+      pure { count: total, expr: NeutralExpr (App rf.expr argsNe) }
+    UncurriedApp head args -> do
+      rf <- go head
+      ra <- combineList go args
+      let total = rf.count + ra.count
+      guard (total <= 1)
+      pure { count: total, expr: NeutralExpr (UncurriedApp rf.expr ra.expr) }
+    UncurriedEffectApp head args -> do
+      rf <- go head
+      ra <- combineList go args
+      let total = rf.count + ra.count
+      guard (total <= 1)
+      pure { count: total, expr: NeutralExpr (UncurriedEffectApp rf.expr ra.expr) }
+    Accessor base acc -> map (\rb -> { count: rb.count, expr: NeutralExpr (Accessor rb.expr acc) }) (go base)
+    Update base props -> do
+      rb <- go base
+      rp <- combineList (\(Prop k v) -> map (\rv -> { count: rv.count, expr: Prop k rv.expr }) (go v)) props
+      let total = rb.count + rp.count
+      guard (total <= 1)
+      pure { count: total, expr: NeutralExpr (Update rb.expr rp.expr) }
+    CtorSaturated q ct tn cn fields ->
+      map (\rf -> { count: rf.count, expr: NeutralExpr (CtorSaturated q ct tn cn rf.expr) }) (combineList (\(Tuple k v) -> map (\rv -> { count: rv.count, expr: Tuple k rv.expr }) (go v)) fields)
+    PrimOp op -> case op of
+      Op1 op1 a -> map (\ra -> { count: ra.count, expr: NeutralExpr (PrimOp (Op1 op1 ra.expr)) }) (go a)
+      Op2 op2 a b -> do
+        ra <- go a
+        rb <- go b
+        let total = ra.count + rb.count
+        guard (total <= 1)
+        pure { count: total, expr: NeutralExpr (PrimOp (Op2 op2 ra.expr rb.expr)) }
+    PrimEffect eff -> case eff of
+      EffectRefNew a -> map (\r -> { count: r.count, expr: NeutralExpr (PrimEffect (EffectRefNew r.expr)) }) (go a)
+      EffectRefRead a -> map (\r -> { count: r.count, expr: NeutralExpr (PrimEffect (EffectRefRead r.expr)) }) (go a)
+      EffectRefWrite a b -> do
+        ra <- go a
+        rb <- go b
+        let total = ra.count + rb.count
+        guard (total <= 1)
+        pure { count: total, expr: NeutralExpr (PrimEffect (EffectRefWrite ra.expr rb.expr)) }
+    Branch pairs def -> do
+      rp <- combineList (\(Pair c b) -> do
+        rc <- go c
+        rb <- go b
+        let total = rc.count + rb.count
+        guard (total <= 1)
+        pure { count: total, expr: Pair rc.expr rb.expr }
+      ) (NonEmptyArray.toArray pairs)
+      rd <- go def
+      let total = rp.count + rd.count
+      guard (total <= 1)
+      pairsNe <- NonEmptyArray.fromArray rp.expr
+      pure { count: total, expr: NeutralExpr (Branch pairsNe rd.expr) }
+    Let mbId lvl v b -> do
+      let nm = identNameOf mbId lvl
+      rv <- go v
+      if nm == targetName then pure { count: rv.count, expr: NeutralExpr (Let mbId lvl rv.expr b) }
+      else if Set.member nm lamFvs then
+        if Set.member targetName (freeVariables b) then Nothing
+        else pure { count: rv.count, expr: NeutralExpr (Let mbId lvl rv.expr b) }
+      else do
+        rb <- go b
+        let total = rv.count + rb.count
+        guard (total <= 1)
+        pure { count: total, expr: NeutralExpr (Let mbId lvl rv.expr rb.expr) }
+    Typed ty inner -> map (\r -> { count: r.count, expr: NeutralExpr (Typed ty r.expr) }) (go inner)
+    Syn.TypeApp inner t -> map (\r -> { count: r.count, expr: NeutralExpr (Syn.TypeApp r.expr t) }) (go inner)
+    EffectPure a -> map (\r -> { count: r.count, expr: NeutralExpr (EffectPure r.expr) }) (go a)
+    EffectBind mbId lvl v b -> do
+      let nm = identNameOf mbId lvl
+      rv <- go v
+      if nm == targetName then pure { count: rv.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr b) }
+      else if Set.member nm lamFvs then
+        if Set.member targetName (freeVariables b) then Nothing
+        else pure { count: rv.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr b) }
+      else do
+        rb <- go b
+        let total = rv.count + rb.count
+        guard (total <= 1)
+        pure { count: total, expr: NeutralExpr (EffectBind mbId lvl rv.expr rb.expr) }
+    _ ->
+      if Set.member targetName (freeVariables e) then Nothing else Just { count: 0, expr: e }
 
 rewritePartialCalls :: Int -> Boolean -> String -> Set.Set String -> NeutralExpr -> Array NeutralExpr -> NeutralExpr -> Maybe { count :: Int, expr :: NeutralExpr }
 rewritePartialCalls maxDup allowInsideAbs letName pFvs fn pArr = go

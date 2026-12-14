@@ -480,7 +480,7 @@ fn main() {
     assert!(rv.get_v().unwrap_number().is_sign_negative());
 
     // 3. UnboxedMaybeStrRef: in-bounds, out-of-bounds, negative index, UTF-16 surrogate pair
-    let rocket = purust_string_from_utf8("🚀");
+    let rocket: purust_core::PursString = purust_string_from_utf8("🚀").into();
     assert_eq!(${M}_splitStrFieldOrDefault("alpha".into(), "beta".into(), rocket.clone(), 0), 5);
     assert_eq!(${M}_splitStrFieldOrDefault("alpha".into(), "beta".into(), rocket.clone(), 1), 4);
     assert_eq!(${M}_splitStrFieldOrDefault("alpha".into(), "beta".into(), rocket, 2), 2);

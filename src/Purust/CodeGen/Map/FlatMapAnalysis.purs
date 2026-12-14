@@ -261,6 +261,10 @@ matchFlatMapLet currentMod reuseContext aritiesMap name val body =
                           | (propName == "foldl" && (directCallName currentMod foldDict == Just "Data_Set_foldableSet" || directCallName currentMod foldDict == Just "Data_Map_Internal_foldableMap"))
                             || (propName == "foldlWithIndex" && directCallName currentMod foldDict == Just "Data_Map_Internal_foldableWithIndexMap") ->
                               checkMapFoldParts (propName == "foldlWithIndex") stepFn initExpr srcExpr
+                        _, [ foldDict, stepFn, initExpr, srcExpr ]
+                          | (directCallName currentMod f == Just "Data_Foldable_foldl" && (directCallName currentMod foldDict == Just "Data_Set_foldableSet" || directCallName currentMod foldDict == Just "Data_Map_Internal_foldableMap"))
+                            || (directCallName currentMod f == Just "Data_FoldableWithIndex_foldlWithIndex" && directCallName currentMod foldDict == Just "Data_Map_Internal_foldableWithIndexMap") ->
+                              checkMapFoldParts (directCallName currentMod f == Just "Data_FoldableWithIndex_foldlWithIndex") stepFn initExpr srcExpr
                         _, _ -> case ListIntrinsics.matchListIntrinsicCall currentMod true true f as of
                           Just (ListFoldl { foldFn: stepFn, init: initExpr, list })
                             | Just { mapExpr: srcExpr, fieldIdx } <- extractMapKeysOrValsExpr hasMapAdt list

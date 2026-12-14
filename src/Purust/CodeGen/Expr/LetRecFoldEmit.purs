@@ -433,7 +433,7 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
                      Just nm | map unwrapType (Map.lookup nm bound) == Just String -> "purust_core::SmallStr::from_str(" <> nm <> ".as_str())"
                      _ ->
                        let sRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound slotAlive false slotE
-                       in "purust_core::SmallStr::from_string(" <> boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound slotE) sRaw <> ")"
+                       in "purust_core::SmallStr::from_str((" <> boxUnbox renames valueEnums globalClassFields currentMod String (inferTypeExpr currentMod aritiesMap globalClassFields bound slotE) sRaw <> ").as_str())"
                  _ ->
                    let expTy = worklistSlotExprType slotKind
                        raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound slotAlive false slotE

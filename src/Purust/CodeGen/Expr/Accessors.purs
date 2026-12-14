@@ -293,7 +293,7 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
           if m == "Data_Tuple" && sanitizeIdent tyNameStr == "Tuple" && sanitizeIdent ctorName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) then
             let resTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
                 Tuple slotVar slotKind = if fieldIdx == 0 then Tuple uv.fstVar uv.fstKind else Tuple uv.sndVar uv.sndKind
-                rawCode = if slotKind == WlString then slotVar <> ".as_str().to_owned()" else slotVar
+                rawCode = if slotKind == WlString then "purust_core::PursString::from_str_slice(" <> slotVar <> ".as_str())" else slotVar
             in Just (wrapAcc (boxUnbox renames valueEnums globalClassFields currentMod resTy (worklistSlotExprType slotKind) rawCode))
           else Nothing
     in case directWlTuple, directUnboxedRightTuple of
@@ -342,7 +342,7 @@ emitAccessorCtorFieldArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZer
                             isStrField = Set.member fieldIdx strSet
                         in if isArenaValueExpr ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound base then
                              let arenaEnum = "crate::" <> ar.adt.arenaEnumName
-                                 fExtract = if isRecField then "*f" else if isStrField then "(*f).to_owned()" else "f.clone()"
+                                 fExtract = if isRecField then "*f" else if isStrField then "purust_core::PursString::from_str_slice(*f)" else "f.clone()"
                              in Just (emitBorrowedAdt base modName tyNameStr arenaEnum alive (\refExpr ->
                                   "{ match " <> refExpr <> " { " <> arenaEnum <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fExtract <> ", _ => unreachable!() } }"))
                            else if isRcInExpr ar currentMod base then

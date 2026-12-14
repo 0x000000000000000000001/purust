@@ -590,6 +590,18 @@ pursStringRuntimeSource =
   "    #[inline(always)]\n" <>
   "    fn eq(&self, other: &String) -> bool { self.as_str() == other.as_str() }\n" <>
   "}\n" <>
+  "impl std::cmp::PartialEq<PursString> for String {\n" <>
+  "    #[inline(always)]\n" <>
+  "    fn eq(&self, other: &PursString) -> bool { self.as_str() == other.as_str() }\n" <>
+  "}\n" <>
+  "impl std::cmp::PartialEq<PursString> for &str {\n" <>
+  "    #[inline(always)]\n" <>
+  "    fn eq(&self, other: &PursString) -> bool { *self == other.as_str() }\n" <>
+  "}\n" <>
+  "impl std::cmp::PartialEq<PursString> for str {\n" <>
+  "    #[inline(always)]\n" <>
+  "    fn eq(&self, other: &PursString) -> bool { self == other.as_str() }\n" <>
+  "}\n" <>
   "impl std::cmp::PartialOrd for PursString {\n" <>
   "    #[inline(always)]\n" <>
   "    fn partial_cmp(&self, other: &Self) -> std::option::Option<std::cmp::Ordering> { std::option::Option::Some(std::cmp::Ord::cmp(self, other)) }\n" <>
@@ -608,9 +620,9 @@ pursStringRuntimeSource =
   "impl std::fmt::Debug for PursString {\n" <>
   "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Debug::fmt(self.as_str(), f) }\n" <>
   "}\n" <>
-  "impl std::convert::From<&'static str> for PursString {\n" <>
+  "impl std::convert::From<&str> for PursString {\n" <>
   "    #[inline(always)]\n" <>
-  "    fn from(s: &'static str) -> Self { Self::from_static(s) }\n" <>
+  "    fn from(s: &str) -> Self { Self::from_str_slice(s) }\n" <>
   "}\n" <>
   "impl std::convert::From<String> for PursString {\n" <>
   "    #[inline(always)]\n" <>

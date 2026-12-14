@@ -127,7 +127,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     declaredFieldTy = case Map.lookup ctorFqn aritiesMap of
                       Just ctorTy -> fromMaybe Any (Array.index (extractAllArgTypes ctorTy) fieldIdx)
                       Nothing -> Any
-                    fieldBorrow = if unwrapType declaredFieldTy == String then "__f.as_str()" else "__f.unwrap_string_ref()"
+                    fieldBorrow = if unwrapType declaredFieldTy == String then "(&**__f)" else "__f.unwrap_string_ref()"
                     defaultMatch refE = "match " <> refE <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fieldBorrow <> ", _ => unreachable!() }"
                 in case String.stripPrefix (Pattern "__LOCAL:") baseRefExpr of
                   Nothing -> defaultMatch baseRefExpr
@@ -138,17 +138,17 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     _ ->
                       case Map.lookup nm reuseContext.unboxedVars of
                         Just (UnboxedEither _ rTy) | modName == "Data_Either" && cName == "Right" && fieldIdx == 0 ->
-                          let fb = if unwrapType rTy == String then "__f.as_str()" else "__f.unwrap_string_ref()"
+                          let fb = if unwrapType rTy == String then "(&**__f)" else "__f.unwrap_string_ref()"
                           in "match " <> nm <> " { std::result::Result::Ok(ref __f) => " <> fb <> ", _ => unreachable!() }"
                         Just (UnboxedEither lTy _) | modName == "Data_Either" && cName == "Left" && fieldIdx == 0 ->
-                          let fb = if unwrapType lTy == String then "__f.as_str()" else "__f.unwrap_string_ref()"
+                          let fb = if unwrapType lTy == String then "(&**__f)" else "__f.unwrap_string_ref()"
                           in "match " <> nm <> " { std::result::Result::Err(ref __f) => " <> fb <> ", _ => unreachable!() }"
                         Just (UnboxedTuple t0 t1) | modName == "Data_Tuple" && cName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) ->
                           let fTy = if fieldIdx == 0 then t0 else t1
                           in if unwrapType fTy == String then "&*(" <> nm <> ")." <> show fieldIdx
                              else "(" <> nm <> ")." <> show fieldIdx <> ".unwrap_string_ref()"
                         Just (UnboxedMaybe fTy) | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
-                          let fb = if unwrapType fTy == String then "__f.as_str()" else "__f.unwrap_string_ref()"
+                          let fb = if unwrapType fTy == String then "(&**__f)" else "__f.unwrap_string_ref()"
                           in "match " <> nm <> " { std::option::Option::Some(ref __f) => " <> fb <> ", _ => unreachable!() }"
                         Just UnboxedMaybeRef | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
                           "match " <> nm <> " { std::option::Option::Some(__f) => __f.unwrap_string_ref(), _ => unreachable!() }"

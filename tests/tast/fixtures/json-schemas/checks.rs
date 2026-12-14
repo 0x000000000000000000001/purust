@@ -26,16 +26,16 @@ static ALLOCATOR: Counting = Counting;
 fn parse(text: &str) -> Value {
     Purs_Data_Argonaut_Core::purust_json_parse_text(text).unwrap()
 }
-fn print(result: Rc<Either>) -> String { SchemaProbe_fingerprint(result) }
+fn print(result: Rc<Either>) -> String { SchemaProbe_fingerprint(result).into_std_string() }
 fn decoded(text: &str) -> String { print(SchemaProbe_decode(parse(text))) }
 
 fn ordinary_text(text: String) -> String {
-    print(SchemaProbe_decodeWith(purust_core::Func1::Static(SchemaProbe_decode), text))
+    print(SchemaProbe_decodeWith(purust_core::Func1::Static(SchemaProbe_decode), purust_core::PursString::from_std_string(text)))
 }
 
 #[test]
 fn constructors_transfer_owned_arguments_and_preserve_partial_captures() {
-    let original = "owned constructor string".to_owned();
+    let original = purust_core::PursString::from_std_string("owned constructor string".to_owned());
     let label = original.clone();
     let address = label.as_ptr();
     let limit = Rc::new(Purs_Data_Maybe::Maybe::Just(Value::Int(17)));
@@ -205,11 +205,11 @@ fn text_validates_ignored_fields_and_keeps_parser_errors() {
         assert_eq!(print(SchemaProbe_decodeText(raw.into())), ordinary_text(raw.into()), "{raw}");
     }
     let deep = format!("{{\"actions\":[],\"active\":true,\"ignored\":{}0{}}}", "[".repeat(300), "]".repeat(300));
-    assert_eq!(print(SchemaProbe_decodeText(deep.clone())), ordinary_text(deep));
+    assert_eq!(print(SchemaProbe_decodeText(deep.clone().into())), ordinary_text(deep));
     let raw = r#"{"actions":[{"kind":"open","label":"value\"quoted\uD800"}],"active":true,"ignored":[null,false,-1.7e+9]}"#;
     for end in 0..raw.len() {
         let truncated = &raw[..end];
-        assert_eq!(print(SchemaProbe_decodeText(truncated.into())), ordinary_text(truncated.into()));
+        assert_eq!(print(SchemaProbe_decodeText(purust_core::PursString::from_str_slice(truncated))), ordinary_text(truncated.into()));
     }
 }
 
@@ -217,26 +217,26 @@ fn text_validates_ignored_fields_and_keeps_parser_errors() {
 fn normalized_keys_strings_and_numeric_boundaries() {
     for number in ["0", "-0", "1.0", "1e0", "2147483647", "-2147483648", "2147483648", "-2147483649", "2147483647.00000001", "-2147483648.00000001", "21474836470e-1", "9999999999", "1.5", "1e400", "5e-324", "9007199254740993"] {
         let raw = format!("{{\"actions\":[{{\"kind\":\"close\",\"code\":{number},\"lines\":[{{\"count\":1,\"cost\":{number}}}]}}],\"active\":true}}");
-        assert_eq!(print(SchemaProbe_decodeText(raw.clone())), ordinary_text(raw.clone()), "{raw}");
+        assert_eq!(print(SchemaProbe_decodeText(raw.clone().into())), ordinary_text(raw.clone()), "{raw}");
     }
     for start in (0..65536u32).step_by(256) {
         let text: String = (start..start+256).map(|unit| format!("\\u{unit:04x}")).collect();
         let raw = format!("{{\"actions\":[{{\"kind\":\"open\",\"label\":\"{text}\"}}],\"active\":true}}");
-        assert_eq!(print(SchemaProbe_decodeText(raw.clone())), ordinary_text(raw));
+        assert_eq!(print(SchemaProbe_decodeText(raw.clone().into())), ordinary_text(raw));
     }
     for number in ["9".repeat(4096), format!("1e{}", "9".repeat(4096)), format!("-0.{}1", "0".repeat(4096))] {
         let raw = format!("{{\"actions\":[],\"active\":true,\"ignored\":{number}}}");
-        assert_eq!(print(SchemaProbe_decodeText(raw.clone())), ordinary_text(raw));
+        assert_eq!(print(SchemaProbe_decodeText(raw.clone().into())), ordinary_text(raw));
     }
     for escape in [r#"\""#, r#"\uD800"#, r#"\uD800\uDFFF"#, r#"\n\t\b"#] {
         let raw = format!("{{\"actions\":[{{\"kind\":\"open\",\"label\":\"{}{escape}{}\"}}],\"active\":true}}", "plain é ".repeat(256), "tail ".repeat(256));
-        assert_eq!(print(SchemaProbe_decodeText(raw.clone())), ordinary_text(raw));
+        assert_eq!(print(SchemaProbe_decodeText(raw.clone().into())), ordinary_text(raw));
     }
 }
 
 #[test]
 fn differential_outputs_through_polymorphic_abi() {
-    let mut output = Vec::new();
+    let mut output: Vec<String> = Vec::new();
     for raw in [
         r#"{"integers":[],"decimals":[],"flags":[],"names":[],"lines":[],"groups":[]}"#,
         r#"{"integers":[-2147483648,0,2147483647],"decimals":[-0,1e-300,1.5],"flags":[true,false,true],"names":["a","\ud800","\udfff"],"lines":[{"count":1,"cost":3},{"count":2,"cost":2},{"count":3,"cost":1}],"groups":[[],[{"count":7,"cost":0}]]}"#,
@@ -246,7 +246,7 @@ fn differential_outputs_through_polymorphic_abi() {
         let result = SchemaProbe_decodeArraysText(raw.into());
         assert_eq!(SchemaProbe_fingerprintArrays(result.clone()), SchemaProbe_fingerprintArrays(SchemaProbe_decodeArrays(parse(raw))));
         if let Either::Right(value) = result.as_ref() {
-            output.push(SchemaProbe_arrayOps(value.clone()));
+            output.push(SchemaProbe_arrayOps(value.clone()).into_std_string());
             // Public fromArray keeps the native representation. Feed it back
             // into both the generated DOM decoder and the ordinary fallback.
             let input = parse(raw);
@@ -260,7 +260,7 @@ fn differential_outputs_through_polymorphic_abi() {
             }
             assert_eq!(SchemaProbe_fingerprintArrays(result.clone()), SchemaProbe_fingerprintArrays(SchemaProbe_decodeArrays(input)));
         }
-        output.push(SchemaProbe_fingerprintArrays(result));
+        output.push(SchemaProbe_fingerprintArrays(result).into_std_string());
     }
     let mut seed: u32 = 0x52705eed;
     for index in 0..512 {
@@ -270,7 +270,7 @@ fn differential_outputs_through_polymorphic_abi() {
         let active = ["true", "false", "null", "5"][index % 4];
         let optional = ["", ",\"note\":null", ",\"note\":\"unicode\\ud800\\uffff\"", ",\"note\":3"][index % 4];
         let raw = format!("{{\"actions\":[{{\"kind\":\"{kind}\",\"label\":\"title{index}\",\"limit\":{code},\"code\":{code},\"lines\":[{{\"cost\":0.5,\"count\":{index}}}]}}],\"active\":{active}{optional}}}");
-        let result = SchemaProbe_decodeText(raw.clone());
+        let result = SchemaProbe_decodeText(raw.clone().into());
         assert_eq!(print(result.clone()), decoded(&raw));
         if let Either::Right(value) = result.as_ref() {
             output.push(SchemaProbe_consume(value.clone()).to_string());

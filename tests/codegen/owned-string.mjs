@@ -26,7 +26,7 @@ const generated = codegenModule(arities)(emptyMap)({ name: 'OwnedString', dataDe
     new Tuple('alias', new Typed(echo, new Var(new Qualified(new Just('OwnedString'), 'echo')))),
   ] }],
 });
-assert.ok(generated.includes('purust_core::mk_shared_string(') || generated.includes('purust_core::Value::String('));
+assert.ok(generated.includes('purust_core::mk_shared_string(') || generated.includes('purust_core::Value::SharedString(') || generated.includes('purust_core::Value::String('));
 const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const directory = mkdtempSync(join(tmpdir(), 'purust-owned-string-'));
 const source = join(directory, 'main.rs'), binary = join(directory, 'main');
@@ -34,9 +34,9 @@ writeFileSync(source, `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}] mod perceus_ptr;
 ${generated}
-fn OwnedString_echo(value: String) -> String { value }
+fn OwnedString_echo(value: purust_core::PursString) -> purust_core::PursString { value }
 fn main() {
-    let owned = "function alias must transfer its argument".to_owned();
+    let owned: purust_core::PursString = "function alias must transfer its argument".to_owned().into();
     let address = owned.as_ptr();
     assert_eq!(OwnedString_alias(owned).as_ptr(), address);
     assert_eq!(purust_string_to_utf16(&OwnedString_value(Func1::Static(|x| x)).unwrap_string()),

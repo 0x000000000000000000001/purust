@@ -135,6 +135,7 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
             && not (Set.member nm refUses.shadowed)
             && not (Map.member nm baseReuse.hoistedRefs)
             && not (Map.member nm baseReuse.intRefVars)
+            && not (Map.member nm baseReuse.valRefVars)
             && case Map.lookup nm innerBound of
                  Just ty -> codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType"
                  Nothing -> false

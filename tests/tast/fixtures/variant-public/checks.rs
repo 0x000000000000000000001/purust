@@ -1,9 +1,9 @@
 use Purs_VariantPublicProbe::*;
 use Purs_Data_Ordering::Ordering::{LT, EQ, GT};
-use purust_core::{Value, Func1, purust_string_from_utf8 as ps};
+use purust_core::{Value, Func1, PursString, purust_string_from_utf8 as ps};
 use std::rc::Rc;
 fn int(n: i64) -> Value { VariantPublicProbe_integer(n) }
-fn text(s: &str) -> Value { VariantPublicProbe_text(ps(s)) }
+fn text(s: &str) -> Value { VariantPublicProbe_text(PursString::from_std_string(ps(s))) }
 #[test]
 fn injection_keeps_record_tag_and_payload() {
     let x = int(7); assert_eq!(x.get_type_kw().unwrap_string(), "integer"); assert_eq!(x.get_value().unwrap_int(), 7);
@@ -17,7 +17,7 @@ fn match_dispatches_record_callbacks() {
 }
 #[test]
 fn on_skips_unselected_callback() {
-    assert_eq!(VariantPublicProbe_onlyInteger(Func1::Static(|n| format!("callback:{n}")), int(8)), "callback:8");
+    assert_eq!(VariantPublicProbe_onlyInteger(Func1::Static(|n| PursString::from_std_string(format!("callback:{n}"))), int(8)), "callback:8");
     assert_eq!(VariantPublicProbe_onlyInteger(Func1::Static(|_| panic!("must skip")), text("x")), "skip");
 }
 #[test]

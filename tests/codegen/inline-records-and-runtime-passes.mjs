@@ -413,9 +413,9 @@ fn main() {
     // 3. varsUsedInInt32Ops (exact 32-bit int_mul wrapping on large inputs) + safe charAt Int32 loop
     assert_eq!(InlineRecAndRuntime_mulOnlyLoop(1, 100_000, 100_000), purust_core::int_mul(100_000, 100_000));
     assert_eq!(InlineRecAndRuntime_mulOnlyLoop(2, 7, 13), 7 * 13 * 13);
-    assert_eq!(InlineRecAndRuntime_countCharLoop("hello".to_owned(), 5), 5);
-    assert_eq!(InlineRecAndRuntime_countCharLoop("café🚀".to_owned(), 6), 5);
-    assert_eq!(InlineRecAndRuntime_countCharLoop("".to_owned(), 0), 0);
+    assert_eq!(InlineRecAndRuntime_countCharLoop("hello".into(), 5), 5);
+    assert_eq!(InlineRecAndRuntime_countCharLoop("café🚀".into(), 6), 5);
+    assert_eq!(InlineRecAndRuntime_countCharLoop("".into(), 0), 0);
 
     // 4. Top-level boxed Array Record slice hoisting
     let big_rec = |x: f64, s: &str| Record_a_b_label::into_value(Record_a_b_label { a: x, b: -x, label: Some(mk_string(s)), ..Default::default() });

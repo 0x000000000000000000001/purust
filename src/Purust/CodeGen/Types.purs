@@ -378,6 +378,7 @@ type ReuseContext =
   , hasStandardListMod :: Boolean
   , hoistedRefs :: Map String { cellVar :: String, isST :: Boolean }
   , intRefVars :: Map String { valVar :: String, isST :: Boolean, trackWritten :: Maybe String }
+  , valRefVars :: Map String { valVar :: String, isST :: Boolean }
   , intSTArrVars :: Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
   , intArraySliceVars :: Map String String
   , int32SliceVars :: Set String

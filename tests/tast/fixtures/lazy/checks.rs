@@ -25,7 +25,7 @@ fn the_control_lazy_dictionary_wraps_the_foreign_lazy_payload() {
         seen.fetch_add(1, Ordering::SeqCst);
         Value::Class(Rc::new(LazyProbe_construct(42)))
     })));
-    let value = boxed.unwrap_class::<Rc<Lazy>>().clone();
+    let value = boxed.unwrap_class_shared::<Lazy>();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(LazyProbe_consume(value.clone()), 42);
     assert_eq!(LazyProbe_consume(value), 42);

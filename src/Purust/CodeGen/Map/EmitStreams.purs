@@ -177,7 +177,7 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                   isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
                   isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
                   isBorrowedRc = Set.member bNm reuseContext.borrowedRcAdtVars
-                  fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "__f.as_str()"
+                  fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "(&**__f)"
                           else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                           else ""
               in if fExpr /= "" && (isRc || isBorrowed || isBorrowedRc) then
@@ -516,12 +516,19 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
         in "{ let mut __ms_m = " <> srcHm <> "; " <> p.bind <> "let __ms_pred = " <> p.fn <> "; __ms_m.retain(|__k, __v| __ms_pred(__k.as_str(), __v)); __ms_m }"
       _ -> "unreachable!()"
     emitMapFoldCall = if not hasMapAdt then Nothing else
-      case stripCodegenWrappers fn, argsArr of
-        NeutralExpr (Accessor foldDict (GetProp propName)), [ stepFn, initExpr, srcExpr ]
-          | (propName == "foldl" && (directCallName currentMod foldDict == Just "Data_Set_foldableSet" || directCallName currentMod foldDict == Just "Data_Map_Internal_foldableMap"))
-            || (propName == "foldlWithIndex" && directCallName currentMod foldDict == Just "Data_Map_Internal_foldableWithIndexMap") ->
+      let matchFoldMethod = case stripCodegenWrappers fn, argsArr of
+            NeutralExpr (Accessor foldDict (GetProp propName)), [ stepFn, initExpr, srcExpr ]
+              | (propName == "foldl" && (directCallName currentMod foldDict == Just "Data_Set_foldableSet" || directCallName currentMod foldDict == Just "Data_Map_Internal_foldableMap"))
+                || (propName == "foldlWithIndex" && directCallName currentMod foldDict == Just "Data_Map_Internal_foldableWithIndexMap") ->
+                  Just { foldDict, isWithIdx: propName == "foldlWithIndex", stepFn, initExpr, srcExpr }
+            _, [ foldDict, stepFn, initExpr, srcExpr ]
+              | (directCallName currentMod fn == Just "Data_Foldable_foldl" && (directCallName currentMod foldDict == Just "Data_Set_foldableSet" || directCallName currentMod foldDict == Just "Data_Map_Internal_foldableMap"))
+                || (directCallName currentMod fn == Just "Data_FoldableWithIndex_foldlWithIndex" && directCallName currentMod foldDict == Just "Data_Map_Internal_foldableWithIndexMap") ->
+                  Just { foldDict, isWithIdx: directCallName currentMod fn == Just "Data_FoldableWithIndex_foldlWithIndex", stepFn, initExpr, srcExpr }
+            _, _ -> Nothing
+      in case matchFoldMethod of
+        Just { foldDict, isWithIdx, stepFn, initExpr, srcExpr } ->
               let isSetKey = directCallName currentMod foldDict == Just "Data_Set_foldableSet"
-                  isWithIdx = propName == "foldlWithIndex"
                   extractedStep = if isWithIdx then
                     case extractDirectAbsParams 3 stepFn of
                       Just (Tuple [ kP, accP, vP ] sBody) ->
@@ -616,7 +623,7 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                           let vecCode = emitMapStreamToVec srcAlive stream
                           in "{ let mut __mf_acc: " <> accTyStr <> " = " <> initCode <> "; let __mf_vec = " <> vecCode <> "; let mut __mf_step = " <> stepClosure <> "; for (__k, __v) in &__mf_vec { __mf_acc = __mf_step(__mf_acc, __k, __v); } __mf_acc }"
                   in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy st.accTy foldExpr)
-        _, _ -> Nothing
+        Nothing -> Nothing
     mkStream e = MapIntrinsics.matchMapStream currentMod reuseContext.localOrdKinds hasMapAdt hasTupleAdt e
     callToStream = case _ of
       MapUnion r -> Just (StreamUnion { ord: r.ord, keyKind: r.keyKind, left: mkStream r.left, right: mkStream r.right })

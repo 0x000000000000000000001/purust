@@ -348,13 +348,27 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                     Nothing -> m) reuseContext.knownValPayloadTys dp.detachedList
                 _ -> reuseContext.knownValPayloadTys
               stagedReuse = (shadowReuseVars (Array.cons "_base" dp.detachedVarNames) reuseContext) { knownValPayloadTys = detachedPayloadTys }
-          in Array.mapWithIndex (\i (Tuple name v) ->
-            let restExprs = map snd (Array.drop (i + 1) dp.rewrittenStaged)
+              detachedSet = Set.fromFoldable dp.detachedVarNames
+              isDirectDetachedUpdate v = case stripCodegenWrappers v of
+                NeutralExpr (Update uBase _) -> case localVarName uBase of
+                  Just uNm -> Set.member uNm detachedSet
+                  Nothing -> false
+                _ -> false
+              indexed = Array.mapWithIndex (\i pair -> { idx: i, pair }) dp.rewrittenStaged
+              -- Evaluate pure readers of a detached field before direct in-place
+              -- updates of that detached field so the updater is the last use.
+              evalItems =
+                let readers = Array.filter (\x -> not (isDirectDetachedUpdate (snd x.pair))) indexed
+                    updaters = Array.filter (\x -> isDirectDetachedUpdate (snd x.pair)) indexed
+                in if Array.null readers || Array.null updaters then indexed else readers <> updaters
+          in Array.mapWithIndex (\pos item ->
+            let Tuple name v = item.pair
+                restExprs = map (\x -> snd x.pair) (Array.drop (pos + 1) evalItems)
                 laterVars = Array.foldl (\acc sv -> Set.union acc (freeVariables sv))
                   (Set.insert "_base" alive) restExprs
                 disjointTup = disjointTupleMoveVars valueEnums currentMod stagedReuse.unboxedVars (Set.insert "_base" alive) v restExprs
-                tTy = fromMaybe Any (Array.index stagedTargetTys i)
-            in "let " <> name <> " = " <> stagedValueWith stagedReuse stagedBound (Set.difference laterVars disjointTup) tTy v <> ";") dp.rewrittenStaged
+                tTy = fromMaybe Any (Array.index stagedTargetTys item.idx)
+            in "let " <> name <> " = " <> stagedValueWith stagedReuse stagedBound (Set.difference laterVars disjointTup) tTy v <> ";") evalItems
         Nothing -> if stageValues then Array.mapWithIndex (\i (Tuple name v) ->
           let laterBase = if moveAfterProps then Set.union baseVars alive else alive
               restExprs = map snd (Array.drop (i + 1) staged)

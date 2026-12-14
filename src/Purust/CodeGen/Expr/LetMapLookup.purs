@@ -194,7 +194,7 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
                   isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
                   isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
                   isBorrowedRc = Set.member bNm reuseContext.borrowedRcAdtVars
-                  fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "__f.as_str()"
+                  fExpr = if fieldRepr == "purust_core::PursString" || fieldRepr == "String" then "(&**__f)"
                           else if fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value" then "__f.unwrap_string_ref()"
                           else ""
               in if fExpr /= "" && (isRc || isBorrowed || isBorrowedRc) then

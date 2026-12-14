@@ -477,6 +477,7 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
                   && Set.member nm contFvs
                   && not (Map.member nm r.intSTArrVars)
                   && not (Map.member nm r.intRefVars)
+                  && not (Map.member nm r.valRefVars)
                   && not (Map.member nm r.intArraySliceVars)
                   && not (Map.member nm r.numArraySliceVars)
                   && not (Map.member nm r.boxedArraySliceVars)

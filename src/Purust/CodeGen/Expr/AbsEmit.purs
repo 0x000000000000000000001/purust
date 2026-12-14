@@ -131,7 +131,7 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
       cloneOutsideExpr v =
         let sv = sanitizeIdent v
         in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
-           else if Set.member v reuseContext.borrowedStrVars then sv <> ".to_owned()"
+           else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
            else sv <> ".clone()"
     in if isFuncN then
       let
@@ -260,7 +260,7 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
     cloneOutsideExpr v =
       let sv = sanitizeIdent v
       in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
-         else if Set.member v reuseContext.borrowedStrVars then sv <> ".to_owned()"
+         else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
          else sv <> ".clone()"
     boxedBody = if executeEffect then
         let rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body

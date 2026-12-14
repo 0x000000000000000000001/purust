@@ -1,11 +1,11 @@
 use Purs_ForeignProbe::*;
 use Purs_Foreign::ForeignError;
 use Purs_Data_Ordering::Ordering::{LT, EQ, GT};
-use purust_core::{Value, Func1, purust_string_from_utf8 as ps};
+use purust_core::{Value, Func1, PursString, purust_string_from_utf8 as ps};
 use std::rc::Rc;
-fn msg(s: &str) -> Rc<ForeignError> { ForeignProbe_message(ps(s)) }
+fn msg(s: &str) -> Rc<ForeignError> { ForeignProbe_message(PursString::from_std_string(ps(s))) }
 fn index(i: i64, e: Rc<ForeignError>) -> Rc<ForeignError> { ForeignProbe_atIndex(i, e) }
-fn property(s: &str, e: Rc<ForeignError>) -> Rc<ForeignError> { ForeignProbe_atProperty(ps(s), e) }
+fn property(s: &str, e: Rc<ForeignError>) -> Rc<ForeignError> { ForeignProbe_atProperty(PursString::from_std_string(ps(s)), e) }
 fn four() -> Vec<Rc<ForeignError>> { vec![msg("bad"), ForeignProbe_mismatch("String".into(), "Number".into()), index(2, msg("bad")), property("é🙂", msg("bad"))] }
 #[test]
 fn constructors_and_patterns_are_native() {
@@ -58,7 +58,7 @@ fn polymorphism_and_constructor_callback() {
 #[test]
 fn primitive_foreign_roundtrips() {
     for x in [i32::MIN as i64, 0, i32::MAX as i64] { assert_eq!(ForeignProbe_roundInt(x), x); }
-    for x in ["", "é🙂"] { assert_eq!(ForeignProbe_roundString(ps(x)), ps(x)); }
+    for x in ["", "é🙂"] { assert_eq!(ForeignProbe_roundString(PursString::from_std_string(ps(x))), ps(x)); }
 }
 #[test]
 fn generic_foreign_preserves_values_and_handles() {

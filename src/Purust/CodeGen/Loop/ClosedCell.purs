@@ -518,6 +518,7 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
       (not (Set.member nm loopParams) || isJust (selfParamIdx nm))
         && not (Set.member nm cells.shadowed)
         && not (Map.member nm reuseContext.intRefVars)
+        && not (Map.member nm reuseContext.valRefVars)
         && not (Map.member nm reuseContext.intSTArrVars)
         && case Map.lookup nm loopBound of
              Just ty -> codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType"

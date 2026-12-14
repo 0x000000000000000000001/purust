@@ -3,6 +3,7 @@ module Purust.CodeGen.Effect.EmitSTOps
   ( emitSTArrPokeExpr
   , tryEmitSTWorkerCall
   , emitDiscardedIntCellEffect
+  , emitValRefApp
   ) where
 
 import Prelude
@@ -279,6 +280,11 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
           Nothing -> ""
     in "{ " <> h.valVar <> " = " <> valInt <> ";" <> markWr <> " }"
 
+  emitValWrite curB h valE =
+    let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curB alive false valE
+        valBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curB valE) raw
+    in "{ " <> h.valVar <> " = " <> valBox <> "; }"
+
   emitSTArrPoke curB stInfo arrNm idxE valE =
     emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields curB alive false stInfo arrNm idxE valE
 
@@ -293,6 +299,10 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
       | Just nm <- localVarName refE
       , Just h <- Map.lookup nm reuseContext.intRefVars
       , h.isST -> Just (emitRefWrite curB h valE)
+    NeutralExpr (PrimEffect (EffectRefWrite refE valE))
+      | Just nm <- localVarName refE
+      , Just h <- Map.lookup nm reuseContext.valRefVars
+      , h.isST -> Just (emitValWrite curB h valE)
     NeutralExpr (App fn args) ->
       let argsArr = NonEmptyArray.toArray args
       in case directCallName currentMod fn, argsArr of
@@ -300,10 +310,18 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
           | Just nm <- localVarName refE
           , Just h <- Map.lookup nm reuseContext.intRefVars
           , h.isST -> Just (emitRefWrite curB h valE)
+        Just "Control_Monad_ST_Internal_write", [ valE, refE ]
+          | Just nm <- localVarName refE
+          , Just h <- Map.lookup nm reuseContext.valRefVars
+          , h.isST -> Just (emitValWrite curB h valE)
         Just "Effect_Ref_write", [ valE, refE ]
           | Just nm <- localVarName refE
           , Just h <- Map.lookup nm reuseContext.intRefVars
           , not h.isST -> Just (emitRefWrite curB h valE)
+        Just "Effect_Ref_write", [ valE, refE ]
+          | Just nm <- localVarName refE
+          , Just h <- Map.lookup nm reuseContext.valRefVars
+          , not h.isST -> Just (emitValWrite curB h valE)
         Just "Data_Array_ST_poke", [ idxE, valE, arrE ]
           | Just nm <- localVarName arrE
           , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
@@ -372,3 +390,36 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
           in map (\rest -> "{ " <> bindPrefix <> rest <> "; }") (go nextB cont)
         Nothing -> Nothing
     _ -> Nothing
+
+emitValRefApp
+  :: EmitExprFn -> Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Maybe String
+  -> Array NeutralExpr
+  -> Maybe String
+emitValRefApp emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive mbDirectFn argsArr =
+  case mbDirectFn, argsArr of
+    Just "Control_Monad_ST_Internal_read", [ refE ]
+      | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, h.isST ->
+          Just (h.valVar <> ".clone()")
+    Just "Effect_Ref_read", [ refE ]
+      | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, not h.isST ->
+          Just (h.valVar <> ".clone()")
+    Just "Control_Monad_ST_Internal_write", [ valE, refE ]
+      | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, h.isST ->
+          let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
+              valBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
+          in Just ("{ let __rw_v: crate::UnknownType = " <> valBox <> "; " <> h.valVar <> " = __rw_v.clone(); __rw_v }")
+    Just "Effect_Ref_write", [ valE, refE ]
+      | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, not h.isST ->
+          let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
+              valBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
+          in Just ("{ let __rw_v: crate::UnknownType = " <> valBox <> "; " <> h.valVar <> " = __rw_v.clone(); __rw_v }")
+    _, _ -> Nothing

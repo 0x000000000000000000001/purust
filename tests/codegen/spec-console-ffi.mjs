@@ -43,7 +43,7 @@ fn run(effect: Value) -> Value {
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("construct") {
-        let _unused = test_spec_console::Test_Spec_Console_write(String::from("must stay silent"));
+        let _unused = test_spec_console::Test_Spec_Console_write(String::from("must stay silent").into());
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("closed") {
@@ -51,17 +51,17 @@ fn main() {
             extern "C" { fn close(fd: i32) -> i32; }
             // Close only this test process's stdout to exercise the real error path.
             assert_eq!(unsafe { close(1) }, 0);
-            let action = test_spec_console::Test_Spec_Console_write(String::from("closed output"));
+            let action = test_spec_console::Test_Spec_Console_write(String::from("closed output").into());
             run(action.clone()).unwrap_unit();
             run(action).unwrap_unit();
         }
         return;
     }
-    let repeated = test_spec_console::Test_Spec_Console_write(String::from("repeat"));
-    let empty = test_spec_console::Test_Spec_Console_write(String::new());
-    let ansi = test_spec_console::Test_Spec_Console_write(String::from("\\u{1b}[31mred\\u{1b}[0m"));
-    let pair = test_spec_console::Test_Spec_Console_write(purust_string_from_utf16(&[0xd83e, 0xdd80]));
-    let isolated = test_spec_console::Test_Spec_Console_write(purust_string_from_utf16(&[0xd800]));
+    let repeated = test_spec_console::Test_Spec_Console_write(String::from("repeat").into());
+    let empty = test_spec_console::Test_Spec_Console_write(String::new().into());
+    let ansi = test_spec_console::Test_Spec_Console_write(String::from("\\u{1b}[31mred\\u{1b}[0m").into());
+    let pair = test_spec_console::Test_Spec_Console_write(purust_string_from_utf16(&[0xd83e, 0xdd80]).into());
+    let isolated = test_spec_console::Test_Spec_Console_write(purust_string_from_utf16(&[0xd800]).into());
 
     // Constructing the effect must not write anything.
     run(repeated.clone()).unwrap_unit();

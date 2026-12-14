@@ -386,7 +386,9 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
               boxedArgs = Array.mapWithIndex (\i argCode -> boxUnbox renames valueEnums globalClassFields modNameStr Any (argTypeAt i) argCode) argsCodeArray
           in buildCall Any ("(" <> accCode <> ").call_func" <> show fnArity <> "(" <> String.joinWith ", " boxedArgs <> ")") fnArity
         _ ->
-          buildCall Any ("(" <> accCode <> ").call_func1(" <> boxUnbox renames valueEnums globalClassFields modNameStr Any (argTypeAt idx) (fromMaybe "" (Array.index argsCodeArray idx)) <> ")") (idx + 1)
+          let rem = min maxNativeFunctionArity (Array.length argsCodeArray - idx)
+              boxedArgs = Array.mapWithIndex (\i argCode -> boxUnbox renames valueEnums globalClassFields modNameStr Any (argTypeAt (idx + i)) argCode) (Array.slice idx (idx + rem) argsCodeArray)
+          in buildCall Any ("(" <> accCode <> ").call_func" <> show rem <> "(" <> String.joinWith ", " boxedArgs <> ")") (idx + rem)
     m = Array.length argsArray
     tcoEnv = { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, borrowEnv, argsArray, argsCodeArray, argTypeAt, effectiveArgsFree, invariantTcoVars, borrowedFnVars, isInvariantTcoArg }
     isAnyTcoCall = case mbLoop of
@@ -630,7 +632,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
     , \_ -> tryEmitDirectUnboxedTopCall specialEnv
     , \_ -> tryEmitDirectHoTopCall specialEnv
     , \_ -> if isAnyTcoCall then Nothing else tryEmitParametricChurchDispatch emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArray
-    , \_ -> if isAnyTcoCall || isUncurried || reuseContext.devMode || isJust directDictMethod || m /= 1 then Nothing else case stripCodegenWrappers fn of
+    , \_ -> if isAnyTcoCall || isUncurried || reuseContext.devMode || isJust directDictMethod || m < 1 || m > maxNativeFunctionArity then Nothing else case stripCodegenWrappers fn of
         NeutralExpr (Accessor base (GetProp k))
           | Just baseNm <- localVarName base
           , isUnconvertedLocal operandType base
@@ -642,12 +644,13 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
           , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes (inferTypeExpr modNameStr aritiesMap globalClassFields bound base)
           , Set.member k rec.fieldSet
           , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
-          , Just a0Code <- Array.index argsCodeArray 0 ->
+          , Array.length argsCodeArray == m ->
               let baseRef = if Set.member baseNm reuseContext.borrowedRefValVars then baseNm else "&" <> baseNm
-                  boxedA0 = boxUnbox renames valueEnums globalClassFields modNameStr Any (argTypeAt 0) a0Code
+                  argBinds = Array.mapWithIndex (\i aCode -> "let __rc_a" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields modNameStr Any (argTypeAt i) aCode <> "; ") argsCodeArray
+                  argNames = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__rc_a" <> show i) argsCodeArray)
                   fIdent = recordFieldIdent renames k
                   fBase = fieldBase renames k
-                  callExpr = "{ let __rc_a0 = " <> boxedA0 <> "; match " <> baseRef <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> fIdent <> ".as_ref().unwrap().call_func1(__rc_a0), __rb => purust_core::cold_call(|| (__rb.__purust_borrow_" <> fBase <> "()).call_func1(__rc_a0)) } }"
+                  callExpr = "{ " <> String.joinWith "" argBinds <> "match " <> baseRef <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> fIdent <> ".as_ref().unwrap().call_func" <> show m <> "(" <> argNames <> "), __rb => purust_core::cold_call(|| (__rb.__purust_borrow_" <> fBase <> "()).call_func" <> show m <> "(" <> argNames <> ")) } }"
               in Just (wrapTargetBoxed (boxUnbox renames valueEnums globalClassFields modNameStr appTy Any callExpr))
         _ -> Nothing
     ] (\_ -> let pr = emitPlainResult unit in if isAnyTcoCall then pr else wrapTargetBoxed pr)
