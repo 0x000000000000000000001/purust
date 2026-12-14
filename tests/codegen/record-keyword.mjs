@@ -73,7 +73,7 @@ assert.match(code, /pub type_kw: Option<UnknownType>/);
 assert.match(code, /pub fn get_final\(/);
 assert.match(code, /pub fn set_final\(/);
 assert.match(code, /pub fn __purust_borrow_final\(/);
-assert.match(code, /"final" => self\.r#final\.clone\(\)/);
+assert.match(code, /"final" => self\.r#final\.as_ref\(\)\.map\(std::borrow::Cow::Borrowed\)/);
 assert.match(code, /r\.r#final\.as_ref\(\)/);
 assert.match(code, /mut_r\.r#final = Some\(val\)/);
 assert.match(code, /rec_make_mut\(r\)\.r#final = Some\(value\)/);
@@ -85,7 +85,7 @@ for (const field of ['async', 'match', 'where']) {
   assert.match(code, new RegExp(`pub ${field}_kw: Option<UnknownType>`));
   assert.match(code, new RegExp(`pub fn get_${field}\\(`));
   assert.match(code, new RegExp(`pub fn set_${field}\\(`));
-  assert.match(code, new RegExp(`"${field}" => self\\.r#${field}\\.clone\\(\\)`));
+  assert.match(code, new RegExp(`"${field}" => self\\.r#${field}\\.as_ref\\(\\)\\.map\\(std::borrow::Cow::Borrowed\\)`));
   assert.doesNotMatch(code, new RegExp(`\\.${field}\\b|\\bpub ${field}:|(?:Record_|get_|set_|__purust_borrow_)r#${field}`));
 }
 
@@ -98,7 +98,7 @@ for (const [label, renamed] of Object.entries(renamedKeywords)) {
   assert.match(code, new RegExp(`pub fn get_${renamed}\\(`));
   assert.match(code, new RegExp(`pub fn set_${renamed}\\(`));
   assert.match(code, new RegExp(`pub fn __purust_borrow_${renamed}\\(`));
-  assert.match(code, new RegExp(`"${label}" => self\\.${renamed}\\.clone\\(\\)`));
+  assert.match(code, new RegExp(`"${label}" => self\\.${renamed}\\.as_ref\\(\\)\\.map\\(std::borrow::Cow::Borrowed\\)`));
   assert.match(code, new RegExp(`r\\.${renamed}\\.as_ref\\(\\)`));
   assert.match(code, new RegExp(`mut_r\\.${renamed} = Some\\(val\\)`));
   assert.match(code, new RegExp(`rec_make_mut\\(r\\)\\.${renamed} = Some\\(value\\)`));
@@ -111,7 +111,7 @@ for (const field of rawKeywords) {
   assert.equal(sanitizeIdent(field), field);
   assert.equal(fieldBase(field), field);
   assert.match(code, new RegExp(`pub r#${field}: Option<UnknownType>`));
-  assert.match(code, new RegExp(`"${field}" => self\\.r#${field}\\.clone\\(\\)`));
+  assert.match(code, new RegExp(`"${field}" => self\\.r#${field}\\.as_ref\\(\\)\\.map\\(std::borrow::Cow::Borrowed\\)`));
   assert.match(code, new RegExp(`r\\.r#${field}\\.as_ref\\(\\)`));
   assert.match(code, new RegExp(`mut_r\\.r#${field} = Some\\(val\\)`));
   assert.doesNotMatch(code, new RegExp(`\\bpub ${field}:`));
@@ -126,7 +126,7 @@ for (const [label, renamed] of [['01', '_01'], ['2', '_2'], ['_', '_underscore']
   assert.match(code, new RegExp(`pub ${renamed}: Option<UnknownType>`));
   assert.match(code, new RegExp(`pub fn get_${renamed}\\(`));
   assert.match(code, new RegExp(`pub fn set_${renamed}\\(`));
-  assert.match(code, new RegExp(`"${label}" => self\\.${renamed}\\.clone\\(\\)`));
+  assert.match(code, new RegExp(`"${label}" => self\\.${renamed}\\.as_ref\\(\\)\\.map\\(std::borrow::Cow::Borrowed\\)`));
   assert.doesNotMatch(code, new RegExp(`\\bpub ${label}:`));
 }
 assert.match(code, /pub struct Record__01__2_other/);

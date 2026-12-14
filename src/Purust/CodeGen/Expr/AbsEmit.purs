@@ -166,7 +166,10 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
         retTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true innermostExpectedRetTy
         
         toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection capturedVars mustCloneOutside))
-        outsideClonesCode = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> cloneOutsideExpr v <> ";\n") toCloneOutside)
+        ufnCloneFor v = case Map.lookup (sanitizeIdent v) absReuse.unwrappedUncurriedVars of
+          Just ufn -> "    let " <> ufn.varName <> " = " <> ufn.varName <> ".clone();\n"
+          Nothing -> ""
+        outsideClonesCode = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> cloneOutsideExpr v <> ";\n" <> ufnCloneFor v) toCloneOutside)
         
         realCapturedVars = Set.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) capturedVars
         
@@ -213,7 +216,10 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
                thisClosureCaptures = Set.delete p neededByInner
                realThisClosureCaptures = Set.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) thisClosureCaptures
                toClone = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable thisClosureCaptures)
-               clonesCode = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") toClone)
+               ufnCloneInner v = case Map.lookup (sanitizeIdent v) absReuse.unwrappedUncurriedVars of
+                 Just ufn -> "    let " <> ufn.varName <> " = " <> ufn.varName <> ".clone();\n"
+                 Nothing -> ""
+               clonesCode = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n" <> ufnCloneInner v) toClone)
                
                newCode = if Set.isEmpty realThisClosureCaptures then
                    "purust_core::Func1::Static(|" <> pCode <> "| -> " <> retTyStr <> " {\n" <>
@@ -227,7 +233,10 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
         ) initialState (Array.mapWithIndex Tuple paramsArr)
         
         toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection finalState.freeVars mustCloneOutside))
-        outsideClonesCode = String.joinWith "" (map (\v -> "let mut " <> sanitizeIdent v <> " = " <> cloneOutsideExpr v <> ";\n    ") toCloneOutside)
+        ufnCloneOuter v = case Map.lookup (sanitizeIdent v) absReuse.unwrappedUncurriedVars of
+          Just ufn -> "let " <> ufn.varName <> " = " <> ufn.varName <> ".clone();\n    "
+          Nothing -> ""
+        outsideClonesCode = String.joinWith "" (map (\v -> "let mut " <> sanitizeIdent v <> " = " <> cloneOutsideExpr v <> ";\n    " <> ufnCloneOuter v) toCloneOutside)
         wrappedCode = if Array.length toCloneOutside > 0 then
             "{\n    " <> outsideClonesCode <> finalState.code <> "\n}"
           else finalState.code
@@ -279,7 +288,10 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
     letBindingsAndDrops = (Array.foldr processParam { code: "", bound: Set.empty } (Array.mapWithIndex Tuple paramsArr)).code
     retTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true outerRetTy
     toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection capturedVars mustCloneOutside))
-    outsideClonesCode = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> cloneOutsideExpr v <> ";\n") toCloneOutside)
+    ufnCloneAdapted v = case Map.lookup (sanitizeIdent v) absReuse.unwrappedUncurriedVars of
+      Just ufn -> "    let " <> ufn.varName <> " = " <> ufn.varName <> ".clone();\n"
+      Nothing -> ""
+    outsideClonesCode = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> cloneOutsideExpr v <> ";\n" <> ufnCloneAdapted v) toCloneOutside)
     realCapturedVars = Set.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) capturedVars
     closureCode = if Set.isEmpty realCapturedVars then
         "purust_core::Func" <> show arity <> "::Static(|" <> argsCode <> "| -> " <> retTyStr <> " {\n" <> letBindingsAndDrops <> "    " <> boxedBody <> "\n} as fn(" <> String.joinWith ", " outerTypeStrs <> ") -> " <> retTyStr <> ")"

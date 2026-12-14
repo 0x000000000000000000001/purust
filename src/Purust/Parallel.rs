@@ -1,66 +1,54 @@
-pub fn Purust_Parallel_isNative() -> bool { false }
+use purust_core::Value;
+use std::collections::VecDeque;
 
-pub fn Purust_Parallel_defaultJobs() -> Value {
-    Value::Func1(Func1::Shared(std::rc::Rc::new(|_| Value::Int(1))))
+pub struct JobPool {
+    queue: VecDeque<Result<Value, String>>,
 }
 
-pub fn Purust_Parallel_newJobPool(_jobs: i64) -> Value {
-    Value::Func1(Func1::Shared(std::rc::Rc::new(|_| {
-        Value::Class(std::rc::Rc::new(std::cell::RefCell::new(std::collections::VecDeque::<Result<Value, String>>::new())))
-    })))
+pub struct AnyFuture {
+    value: Value,
 }
 
-pub fn Purust_Parallel_forkRaw(_pool: Value, action: Value) -> Value {
-    Value::Func1(Func1::Shared(std::rc::Rc::new(move |_| {
-        let _ = action.unwrap_func1()(Value::Unit);
-        Value::Unit
-    })))
+pub const isNative: bool = false;
+
+pub fn defaultJobs() -> i64 {
+    1
 }
 
-pub fn Purust_Parallel_completeJobImpl(pool: Value, val: Value) -> Value {
-    Value::Func1(Func1::Shared(std::rc::Rc::new(move |_| {
-        pool.unwrap_class::<std::cell::RefCell<std::collections::VecDeque<Result<Value, String>>>>().borrow_mut().push_back(Ok(val.clone()));
-        Value::Unit
-    })))
+pub fn newJobPool(_jobs: i64) -> JobPool {
+    JobPool {
+        queue: VecDeque::new(),
+    }
 }
 
-pub fn Purust_Parallel_failJob(pool: Value, msg: String) -> Value {
-    Value::Func1(Func1::Shared(std::rc::Rc::new(move |_| {
-        pool.unwrap_class::<std::cell::RefCell<std::collections::VecDeque<Result<Value, String>>>>().borrow_mut().push_back(Err(msg.clone()));
-        Value::Unit
-    })))
+pub fn forkRaw(_pool: &Value, action: impl Fn()) {
+    action();
 }
 
-pub fn Purust_Parallel_awaitJobImpl(pool: Value) -> Value {
-    Value::Func1(Func1::Shared(std::rc::Rc::new(move |_| {
-        match pool.unwrap_class::<std::cell::RefCell<std::collections::VecDeque<Result<Value, String>>>>().borrow_mut().pop_front() {
-            Some(Ok(v)) => v,
-            Some(Err(e)) => panic!("{}", e),
-            None => panic!("JobPool queue is empty"),
-        }
-    })))
+pub fn completeJobImpl(pool: &mut JobPool, val: Value) {
+    pool.queue.push_back(Ok(val));
 }
 
-pub fn Purust_Parallel_spawnFutureImpl(_pool: Value, thunk: Value) -> Value {
-    Value::Func1(Func1::Shared(std::rc::Rc::new(move |_| {
-        let eff = thunk.unwrap_func1()(Value::Unit);
-        eff.unwrap_func1()(Value::Unit)
-    })))
+pub fn failJob(pool: &mut JobPool, msg: &str) {
+    pool.queue.push_back(Err(msg.to_owned()));
 }
 
-pub fn Purust_Parallel_awaitFutureImpl(fut: Value) -> Value {
-    Value::Func1(Func1::Shared(std::rc::Rc::new(move |_| fut.clone())))
+pub fn awaitJobImpl(pool: &mut JobPool) -> Value {
+    match pool.queue.pop_front() {
+        Some(Ok(v)) => v,
+        Some(Err(e)) => panic!("{}", e),
+        None => panic!("JobPool queue is empty"),
+    }
 }
 
-pub fn Purust_Parallel_parMapEffectImpl(_jobs: i64, f: Value, xs: Value) -> Value {
-    Value::Func1(Func1::Shared(std::rc::Rc::new(move |_| {
-        let arr = xs.unwrap_array();
-        let func = f.unwrap_func1();
-        let mut out = Vec::with_capacity(arr.len());
-        for x in arr.iter() {
-            let eff = func(x.clone());
-            out.push(eff.unwrap_func1()(Value::Unit));
-        }
-        mk_array(out)
-    })))
+pub fn spawnFutureImpl(_pool: &Value, thunk: impl Fn(()) -> Value) -> AnyFuture {
+    AnyFuture { value: thunk(()) }
+}
+
+pub fn awaitFutureImpl(fut: &AnyFuture) -> Value {
+    fut.value.clone()
+}
+
+pub fn parMapEffectImpl(_jobs: i64, f: impl Fn(Value) -> Value, xs: &[Value]) -> Vec<Value> {
+    xs.iter().map(|x| f(x.clone())).collect()
 }

@@ -141,21 +141,21 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 ### Compilation
 
-**Faster** cold builds on the native Rust binary than on the JS host.
+**Faster end-to-end than `purs → JS` in `--dev` (opt-in), including `cargo build` (even with its additional AOT compilation steps compared to JIT JS backends), with ~1.4 s single-file incremental rebuilds in full LLVM `-O3` release mode.**
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-compile-dark.svg?v=4a5d9a82">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-compile-light.svg?v=14ed5c91">
-  <img alt="Cold backend compilation: purust Rust native vs JS host (lower is better)" src="docs/assets/bench-compile-light.svg?v=14ed5c91">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-dark.svg?v=c7540898">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-light.svg?v=675f0106">
+  <img alt="End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-light.svg?v=675f0106">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-compile-ratio-js-dark.svg?v=419c8374">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-compile-ratio-js-light.svg?v=1f77f35d">
-  <img alt="Cold backend compilation ratio vs JS host: purust Rust native vs JS host (lower is better)" src="docs/assets/bench-compile-ratio-js-light.svg?v=1f77f35d">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-ratio-js-dark.svg?v=19fec80d">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-ratio-js-light.svg?v=9d807329">
+  <img alt="End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-ratio-js-light.svg?v=9d807329">
 </picture>
 
-<sub>Source table: [N projects cold (vs JS host)](https://github.com/0x000000000000000000001/altbak.pub#-to-rust)</sub>
+<sub>Source table: [`b8x` JS vs Go vs PHP vs Rust](https://github.com/0x000000000000000000001/altbak.pub#focus-on-b8x-js-vs-go-vs-php-vs-rust-end-to-end-compilation-2711-modules-testmain)<br>Related table: [N projects cold (vs JS host)](https://github.com/0x000000000000000000001/altbak.pub#-to-rust)</sub>
 
 ## Why purust?
 
@@ -247,12 +247,12 @@ Your `.rs` and `.js` files can live side by side next to the exact same `.purs` 
 
 ## Ownership, mutability, and linearity
 
-PureScript allows unrestricted aliasing and replayable effects, so `purust` wraps `foreign import data H` values in `Rc<H>` (or `Arc<H>` when `Aff` / async is reachable). Shared `&H` borrows work directly, while `&mut self` and non-`Clone` consuming `self` methods are handled with **100% safe Rust (zero `unsafe`)** and **standard PureScript**, along four progressive patterns:
+PureScript allows unrestricted aliasing and replayable effects, so `purust` wraps `foreign import data H` values in `Rc<H>` (or `Arc<H>` when `Aff` / async is reachable). Read-only `&H` handles have zero wrapper overhead, while `&mut H` and non-`Clone` by-value `H` moves in `Effect` / `EffectFnAff` are guarded automatically with **100% safe Rust (zero `unsafe`)** and **standard PureScript**, along four progressive patterns:
 
 | Case | Pattern | Guarantees |
 | --- | --- | --- |
-| Shared handles, pure data, `async fn` (~90% of crates) | [Direct idiomatic FFI](docs/ffi-ownership.md#case-1-shared-handles-pure-data-and-async-functions) (`&H`, `Result`, Tokio) | Static types + automatic `Aff` cancellation |
-| Non-`Clone` resources (`&mut self`, `commit(self)`) | [`Mutex<Option<T>>` + `generalBracket`](docs/ffi-ownership.md#case-2-mutable-borrows-and-consuming-methods) | Leak-free cleanup on success, exception, and cancel; clean error on escaped use |
+| Shared handles, pure data, `async fn` (~90% of crates) | [Direct idiomatic FFI](docs/ffi-ownership.md#case-1-shared-handles-pure-data-and-async-functions) (`&H`, `Result`, Tokio) | Zero wrapper overhead + automatic `Aff` cancellation |
+| Non-`Clone` resources (`&mut H`, `commit(tx: Tx)`) | [Automatic `&mut H` / `H` + `generalBracket`](docs/ffi-ownership.md#case-2-mutable-borrows-and-consuming-methods) (`RefCell` / `Mutex<Option<H>>`, `// purust:consume`) | Zero manual lock boilerplate; leak-free cleanup on success, exception, and cancel; clean error on aliasing or escaped use |
 | Compile-time anti-escape with ordinary `do` | [`ST`-style rank-2 region (`TxM s`)](docs/ffi-ownership.md#case-3-compile-time-anti-escape-with-normal-do-notation) | Compile-time `EscapedSkolem` on handle escape + `generalBracket` cleanup |
 | Strict intra-block state machines (`Open -> Closed`) | [Ad-hoc `QualifiedDo` indexed monad](docs/ffi-ownership.md#case-4-strict-intra-block-state-transitions) (~15 lines, 0 deps) | Compile-time state transitions + `generalBracket` fallback cleanup |
 

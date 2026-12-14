@@ -115,4 +115,95 @@ main = do
     _ -> false) "aliasedResult Err"
   -- Legacy FFI coexistence
   check (L.legacyAdd 20 22 == 1042) "legacy coexistence"
+  -- Case B1: &mut H, borrowed returns (&str, &[i64], &[u8]), Option<&mut H>, Display Err, aliasing, reentrancy
+  mc1 <- I.newMutCounter 10 "abc"
+  mc2 <- I.newMutCounter 5 "xyz"
+  b1 <- I.bumpMut mc1 4
+  r1 <- I.readMut mc1
+  lbl <- I.peekLabel mc1
+  hist <- I.peekHistory mc1
+  bytes <- I.peekBytes mc1
+  check (b1 == 14 && r1 == 14 && lbl == "abc" && hist == [10, 14] && bytes == [97, 98, 99]) "MutCounter basics and borrowed returns"
+  mbSome <- I.maybeBumpMut (Just mc1) 6
+  mbNone <- I.maybeBumpMut Nothing 6
+  check (mbSome == 20 && mbNone == (-1)) "Option<&mut MutCounter>"
+  -- Custom Display error must NOT poison Mutex in threaded mode
+  chkErr <- try (I.checkedBumpMut mc1 (-3))
+  check (case chkErr of
+    Left e -> message e == "custom:negative"
+    _ -> false) "checkedBumpMut CustomErr"
+  chkOk <- I.checkedBumpMut mc1 2
+  check (chkOk == 22) "checkedBumpMut usable after Err (no poisoning)"
+  -- Distinct merge succeeds, aliased merge fails cleanly without deadlock or poisoning
+  mDistinct <- I.mergeMut mc1 mc2
+  check (mDistinct == 27) "mergeMut distinct"
+  mAlias <- try (I.mergeMut mc1 mc1)
+  check (case mAlias of
+    Left e -> message e == "MutCounter is already borrowed"
+    _ -> false) "mergeMut aliased no deadlock"
+  afterAlias <- I.bumpMut mc1 3
+  check (afterAlias == 30) "MutCounter usable after aliased error"
+  -- Callback reentrancy (caught inside callback keeps handle usable)
+  reentErrRef <- Ref.new ""
+  I.withMutCallback mc1 do
+    r <- try (I.bumpMut mc1 1)
+    case r of
+      Left e -> Ref.write (message e) reentErrRef
+      Right _ -> Ref.write "unexpected-ok" reentErrRef
+  reentMsg <- Ref.read reentErrRef
+  afterCb <- I.readMut mc1
+  check (reentMsg == "MutCounter is already borrowed" && afterCb == 41) "callback reentrancy caught"
+  -- Callback reentrancy (uncaught inside callback propagates cleanly)
+  mcThrow <- I.newMutCounter 1 "tmp"
+  uncaughtReent <- try (I.withMutCallback mcThrow (void (I.bumpMut mcThrow 1)))
+  check (case uncaughtReent of
+    Left e -> message e == "MutCounter is already borrowed"
+    _ -> false) "callback reentrancy uncaught"
+  -- Case B2: &mut H + by-value consume (Hasher)
+  hasher <- I.newHasher
+  I.updateHasher hasher "ab"
+  I.updateHasher hasher "cd"
+  hlen <- I.peekHasherLen hasher
+  digest <- I.finalizeHasher hasher
+  check (hlen == 4 && digest == "abcd") "Hasher normal lifecycle"
+  hDouble <- try (I.finalizeHasher hasher)
+  hAfterMut <- try (I.updateHasher hasher "ef")
+  hAfterRead <- try (I.peekHasherLen hasher)
+  check (case hDouble of
+    Left e -> message e == "Hasher already consumed"
+    _ -> false) "Hasher double consume"
+  check (case hAfterMut of
+    Left e -> message e == "Hasher already consumed"
+    _ -> false) "Hasher mut after consume"
+  check (case hAfterRead of
+    Left e -> message e == "Hasher already consumed"
+    _ -> false) "Hasher read after consume"
+  -- Case B2 opt-out: #[derive(Clone)] + &mut H stays reusable
+  cc <- I.newCloneCounter 10
+  I.bumpCloneCounter cc
+  cs1 <- I.snapshotCloneCounter cc
+  I.bumpCloneCounter cc
+  cs2 <- I.snapshotCloneCounter cc
+  cs3 <- I.snapshotCloneCounter cc
+  check (cs1 == 11 && cs2 == 12 && cs3 == 12) "CloneCounter not auto-consumed"
+  -- Case C: // purust:consume (OneShotToken) + CopyId negative control
+  tok <- I.newOneShot "42"
+  tok1 <- I.claimOneShot tok
+  tok2 <- try (I.claimOneShot tok)
+  check (tok1 == "tok:42") "OneShotToken first claim"
+  check (case tok2 of
+    Left e -> message e == "OneShotToken already consumed"
+    _ -> false) "OneShotToken second claim rejected"
+  cid <- I.newCopyId 9001
+  cid1 <- I.readCopyId cid
+  cid2 <- I.readCopyId cid
+  check (cid1 == 9001 && cid2 == 9001) "CopyId reusable across calls"
+  -- Phase 5 ergonomic multi-form String/Array variants + zero-copy f64 slice
+  check (I.cowSliceToBox [1, 2, 3] == [2, 4, 6]) "cowSliceToBox"
+  check (I.asRefSliceToIter [4, 5] == [5, 6]) "asRefSliceToIter"
+  check (I.iterSliceToVec [2, 5] == [6, 15]) "iterSliceToVec"
+  check (I.smartSlicesLen [1, 2] [3, 4, 5] [6] == 6) "smartSlicesLen"
+  check (I.cowStrToBox "hi 🦀" == "cow:hi 🦀") "cowStrToBox"
+  check (I.asRefIntoStr "foo" "bar" == "foo+bar") "asRefIntoStr"
+  check (I.sumF64Slice [1.5, 2.25, 0.25] == 4.0) "sumF64Slice"
   log "IDIOMATIC_SYNC_OK"

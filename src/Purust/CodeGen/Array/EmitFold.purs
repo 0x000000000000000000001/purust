@@ -166,12 +166,15 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
           cleanedReuse = reuseContext
             { borrowedStrVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedStrVars)
             , borrowedAdtVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedAdtVars)
+            , borrowedRefValVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedRefValVars)
             }
           stepReuseContext =
             if borrowStrEl then cleanedReuse { borrowedStrVars = Set.insert elParam cleanedReuse.borrowedStrVars }
             else case borrowAdtTy of
               Just _ -> cleanedReuse { borrowedAdtVars = Set.insert elParam cleanedReuse.borrowedAdtVars }
-              Nothing -> cleanedReuse
+              Nothing ->
+                if borrowRecordEl then cleanedReuse { borrowedRefValVars = Set.insert elParam cleanedReuse.borrowedRefValVars }
+                else cleanedReuse
           b0 = if accParam /= "_" then Map.insert accParam accTy bound else bound
           loopBound = if elParam /= "_" then Map.insert elParam elTy b0 else b0
           outerFree = Set.delete elParam (Set.delete accParam (freeVariables body))
@@ -185,6 +188,7 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
             in boxUnbox renames valueEnums globalClassFields currentMod accTy actual raw
           boxedBindEl = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n" else ""
           sliceBindEl = if elParam /= "_" then "            let " <> elParam <> " = __fl_el;\n" else ""
+          refOwnedBindEl = if elParam /= "_" then "            let __fl_el_owned = __fl_el;\n            let " <> elParam <> " = &__fl_el_owned;\n" else ""
           strSliceBindEl = if elParam /= "_" then "                let mut " <> elParam <> ": &str = (__fl_el).unwrap_string_ref();\n" else ""
           strOwnedBindEl = if elParam /= "_" then "                let __fl_s_owned = (__fl_el).into_string();\n                let mut " <> elParam <> ": &str = __fl_s_owned.as_str();\n" else ""
           intBindEl = if elParam /= "_" then "            let mut " <> elParam <> ": i64 = __fl_el;\n" else ""
@@ -236,7 +240,7 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
                   "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n" <>
                   "        } else {\n" <>
                   "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                  bindAcc <> boxedBindEl <>
+                  bindAcc <> refOwnedBindEl <>
                   "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n        }"
                 else
                   "        for __fl_el in __fl_arr.array_iter() {\n" <>
@@ -271,7 +275,7 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
                 { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive
                 , isRight, fExpr, init, arr, boxToWithAlive, accTy, elTy, accTyStr, initCode, arrCode, body
                 , accParam, elParam, borrowStrEl, borrowAdtTy, borrowScalarSliceMethod, borrowRecordEl, cleanedReuse, stepReuseContext
-                , loopBound, loopAlive, bindAcc, mkStepBody, mkBoxedIter, boxedBindEl, sliceBindEl, strSliceBindEl, strOwnedBindEl
+                , loopBound, loopAlive, bindAcc, mkStepBody, mkBoxedIter, boxedBindEl, sliceBindEl, refOwnedBindEl, strSliceBindEl, strOwnedBindEl
                 , intBindEl, numBindEl, mapPrefix, tupleRust, hasMapAdt, mapRustRepr, isMapAcc, bodyMapCall
                 }
             in firstLazyOr

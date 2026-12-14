@@ -51,6 +51,7 @@ type FoldCtx =
   , mkBoxedIter :: String -> String
   , boxedBindEl :: String
   , sliceBindEl :: String
+  , refOwnedBindEl :: String
   , strSliceBindEl :: String
   , strOwnedBindEl :: String
   , intBindEl :: String

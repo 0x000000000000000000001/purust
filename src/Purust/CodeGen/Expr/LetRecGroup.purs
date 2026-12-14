@@ -186,7 +186,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      if isJust viewCandidate || isJust stackListParam || not (Map.member "Data_List_Types_Cons" aritiesMap) then Nothing
                      else analyzeTwoListQueueParam valueEnums currentMod reuseContext.localCtorHelpers aritiesMap globalClassFields innerBound (sanitizeIdent n) paramPairs innerExpr
                    genWorkerReuse =
-                     let baseGenCtx = boxCtx { intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty }
+                     let baseGenCtx = boxCtx { intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, unwrappedUncurriedVars = Map.empty }
                          r1 = case linearMapParam of
                            Just lm -> baseGenCtx { linearLoopMaps = Map.insert lm.paramName { kind: lm.kind, varName: lm.varName } baseGenCtx.linearLoopMaps }
                            Nothing -> baseGenCtx
@@ -614,6 +614,7 @@ tryEmitDirectGroupLetRec { emitExpr, renames, valueEnums, currentMod, allZeroAri
                            , targetUnboxedRet = itemUnboxed
                            , localDirectFns = groupReuse.localDirectFns
                            , stWorkerSpecs = groupReuse.stWorkerSpecs
+                           , unwrappedUncurriedVars = Map.empty
                            })
                          isSelfRec = Set.member it.nSan (freeVariables it.val)
                          workerLoop =

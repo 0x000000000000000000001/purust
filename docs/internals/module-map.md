@@ -36,7 +36,9 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Ffi.Lexer`<br>`src/Purust/Ffi/Lexer.purs` | Emit | Lightweight Rust token scanner for idiomatic `.rs` FFI files (attributes, comments, raw strings, literals). |
 | `Purust.Ffi.Parser`<br>`src/Purust/Ffi/Parser.purs` | Emit | Parses `pub fn`, `pub async fn`, `pub const`, `pub struct`, generics, tuples, and export attributes from `.rs` FFI modules. |
 | `Purust.Ffi.Types`<br>`src/Purust/Ffi/Types.purs` | Emit | PureScript type classifiers, record-struct field matching, and Rust type-alias/generic parameter resolution. |
-| `Purust.Ffi.Adapt`<br>`src/Purust/Ffi/Adapt.purs` | Emit | Parameter, return value, callback, struct, tuple, and handle adaptation between PureScript ABI and Rust. |
+| `Purust.Ffi.Handles`<br>`src/Purust/Ffi/Handles.purs` | Emit | Opaque handle mutability, synchronization (`RefCell`/`Mutex`), consumption analysis, and lock/aliasing helpers. |
+| `Purust.Ffi.Adapt`<br>`src/Purust/Ffi/Adapt.purs` | Emit | Parameter, callback, struct, tuple, zero-copy slice, and handle adaptation from PureScript ABI to Rust. |
+| `Purust.Ffi.AdaptReturn`<br>`src/Purust/Ffi/AdaptReturn.purs` | Emit | Return value adaptation from idiomatic Rust types (`Result`, `Option`, `&[T]`, `Cow`, handles, structs) to PureScript ABI. |
 | `Purust.Ffi.Bridge`<br>`src/Purust/Ffi/Bridge.purs` | Emit | Generates typed crate-root bridges (`Effect`, `EffectFnAff`, uncurried `FnN`, pure values) and arity diagnostics while keeping legacy `.rs` files verbatim. |
 
 ## Preparation and Whole-Program Analysis

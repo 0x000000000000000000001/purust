@@ -1,6 +1,8 @@
 // Unit & contract tests for idiomatic Rust FFI bridge ergonomics:
 // polymorphic generics (<T>), Tuple (A, B), #[purust(name = "...")],
-// local zero-dep Effect, and crisp compile_error! arity diagnostics.
+// local zero-dep Effect, crisp compile_error! diagnostics, automatic handle
+// mutability/consumption (Cases A, B1, B2, C), aliasing & lock selection,
+// zero-copy slices, and multi-form String/Array variants.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fromFoldable as mapFromFoldable, empty as emptyMap } from '../../output/Data.Map/index.js';
@@ -10,7 +12,7 @@ import { ordString } from '../../output/Data.Ord/index.js';
 import { Just } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
 import {
-  ADT, Any, Array as ArrTy, ForAll, Func, Int, String as Str, TypeVar,
+  ADT, Any, Array as ArrTy, ForAll, Func, Int, Number as Num, String as Str, TypeVar,
 } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import { adaptFfi } from '../../output/Purust.IdiomaticFfi/index.js';
 
@@ -27,7 +29,13 @@ const baseCfg = {
 const mkForeigns = (entries) =>
   mapFromFoldable(ordString)(foldableArray)(entries.map(([k, ty]) => new Tuple(k, new Just(ty))));
 
-test('polymorphic generics <T: Clone> resolve to purust_core::Value without handle unboxing', () => {
+const effTy = (inner) => new ADT('Effect', ['Effect', 'Effect'], [inner]);
+const affTy = (inner) => new ADT('EffectFnAff', ['Effect', 'Aff', 'Compat', 'EffectFnAff'], [inner]);
+const maybeTy = (inner) => new ADT('Maybe', ['Data', 'Maybe', 'Maybe'], [inner]);
+const unitTy = new ADT('Unit', ['Data', 'Unit', 'Unit'], []);
+const handleAdt = (name) => new ADT(name, ['Demo', name], []);
+
+test('polymorphic generics <T: Clone> resolve to purust_core::Value with zero-copy &[T] slice borrow', () => {
   const tvA = new TypeVar('a');
   const firstOrTy = new ForAll('a', new Func([tvA, new ArrTy(tvA)], tvA));
   const rust = `
@@ -38,7 +46,8 @@ pub fn firstOr<T: Clone>(fallback: T, xs: &[T]) -> T {
   const res = adaptFfi(baseCfg)(mkForeigns([['firstOr', firstOrTy]]))(rust);
   assert.equal(res.isIdiomatic, true);
   assert.match(res.code, /pub fn Demo_firstOr\(a0: crate::UnknownType, a1: crate::UnknownType\) -> crate::UnknownType/);
-  assert.match(res.code, /__purust_ffi::firstOr\(a0, __arg1_vec\.as_slice\(\)\)/);
+  assert.match(res.code, /purust_core::Value::Array\(__arr\) => __arr\.as_slice\(\)/);
+  assert.match(res.code, /__purust_ffi::firstOr\(a0, __arg1_slice\)/);
   assert.doesNotMatch(res.code, /unwrap_class_shared::<crate::T>/);
 });
 
@@ -96,7 +105,7 @@ pub fn printReport(greeting: &str, fib10: i32) {
 });
 
 test('EffectFnAff cooperative cancel accepts leak-free tokio::sync::oneshot::Receiver<()> and Arc<AtomicBool>', () => {
-  const affStr = new ADT('EffectFnAff', ['Effect', 'Aff', 'Compat', 'EffectFnAff'], [Str.value]);
+  const affStr = affTy(Str.value);
   const ty = new Func([Str.value], affStr);
 
   const oneshotRust = `
@@ -125,7 +134,7 @@ pub async fn pollJob(cancelled: Arc<AtomicBool>, id: &str) -> Result<String, Str
   assert.match(r2.code, /__purust_ffi::pollJob\(__cancel\.flag\(\), __arg0_cow\.as_ref\(\)\)\.await/);
 
   // Arity matches user arg count (no extra param) => do NOT hijack Arc<AtomicBool> as cancel token!
-  const handleTy = new ADT('MyFlag', ['Demo', 'MyFlag'], []);
+  const handleTy = handleAdt('MyFlag');
   const tyHandle = new Func([handleTy], affStr);
   const userHandleRust = `
 use std::sync::{Arc, atomic::AtomicBool};
@@ -138,4 +147,212 @@ pub async fn readOwnFlag(flag: Arc<AtomicBool>) -> Result<String, String> {
   assert.equal(r3.isIdiomatic, true);
   assert.match(r3.code, /from_future_with\(\s*true,/);
   assert.doesNotMatch(r3.code, /__cancel\.flag\(\)/);
+});
+
+test('Case A: read-only &H handle keeps raw pub use with zero RefCell/Mutex/Option overhead', () => {
+  const hTy = handleAdt('Reader');
+  const cfg = { ...baseCfg, foreignDataNames: ['Reader'] };
+  const rust = `
+pub struct Reader { pub value: i64 }
+pub fn open(n: i64) -> Reader { Reader { value: n } }
+pub fn read(r: &Reader) -> i64 { r.value }
+`;
+  const foreigns = mkForeigns([
+    ['open', new Func([Int.value], effTy(hTy))],
+    ['read', new Func([hTy], effTy(Int.value))],
+  ]);
+  for (const threaded of [false, true]) {
+    const res = adaptFfi({ ...cfg, threaded })(foreigns)(rust);
+    assert.equal(res.isIdiomatic, true);
+    assert.match(res.code, /pub use __purust_ffi::Reader;/);
+    assert.doesNotMatch(res.code, /RefCell|Mutex|already consumed|already borrowed/);
+    const readEff = res.directEffs.find((d) => d.name === 'Demo_read');
+    assert.ok(readEff && readEff.noFastExn === true, 'Case A Effect must keep noFastExn = true');
+  }
+});
+
+test('Case B1: &mut H wraps in RefCell (Rc) or std::sync::Mutex (Arc) without Option, and disables noFastExn', () => {
+  const hTy = handleAdt('Counter');
+  const cfg = { ...baseCfg, foreignDataNames: ['Counter'] };
+  const rust = `
+pub struct Counter { pub n: i64 }
+pub fn newCounter() -> Counter { Counter { n: 0 } }
+pub fn bump(c: &mut Counter, d: i64) -> i64 { c.n += d; c.n }
+pub fn peek<'a>(c: &'a mut Counter) -> &'a [i64] { let _ = c; &[] }
+pub fn maybeBump(c: Option<&mut Counter>) { if let Some(c) = c { c.n += 1; } }
+`;
+  const foreigns = mkForeigns([
+    ['newCounter', effTy(hTy)],
+    ['bump', new Func([hTy, Int.value], effTy(Int.value))],
+    ['peek', new Func([hTy], effTy(new ArrTy(Int.value)))],
+    ['maybeBump', new Func([maybeTy(hTy)], effTy(unitTy))],
+  ]);
+
+  const rcRes = adaptFfi({ ...cfg, threaded: false })(foreigns)(rust);
+  assert.match(rcRes.code, /pub struct Counter\(pub\(crate\) std::cell::RefCell<__purust_ffi::Counter>\);/);
+  assert.doesNotMatch(rcRes.code, /Option<__purust_ffi::Counter>/);
+  assert.match(rcRes.code, /try_borrow_mut/);
+  assert.match(rcRes.code, /as_deref_mut/);
+  assert.match(rcRes.code, /IntArray\(std::rc::Rc::new\(\(__res\)\.to_vec\(\)\)\)/);
+  const bumpEff = rcRes.directEffs.find((d) => d.name === 'Demo_bump');
+  assert.ok(bumpEff && bumpEff.noFastExn === false, 'Managed handle Effect must set noFastExn = false');
+
+  const arcRes = adaptFfi({ ...cfg, threaded: true })(foreigns)(rust);
+  assert.match(arcRes.code, /pub struct Counter\(pub\(crate\) std::sync::Mutex<__purust_ffi::Counter>\);/);
+  assert.match(arcRes.code, /try_lock/);
+  assert.doesNotMatch(arcRes.code, /tokio::sync::Mutex/);
+});
+
+test('Case B1 async: async &mut H selects tokio::sync::Mutex, sync fn uses try_lock, aliasing emits ptr_eq', () => {
+  const hTy = handleAdt('Client');
+  const cfg = { ...baseCfg, threaded: true, foreignDataNames: ['Client'] };
+  const rust = `
+pub struct Client { pub n: i64 }
+pub fn newClient() -> Client { Client { n: 0 } }
+pub async fn step(c: &mut Client) -> i64 { c.n += 1; c.n }
+pub async fn merge(dst: &mut Client, src: &Client) -> i64 { dst.n += src.n; dst.n }
+pub fn peekSync(c: &Client) -> i64 { c.n }
+`;
+  const foreigns = mkForeigns([
+    ['newClient', effTy(hTy)],
+    ['step', new Func([hTy], affTy(Int.value))],
+    ['merge', new Func([hTy, hTy], affTy(Int.value))],
+    ['peekSync', new Func([hTy], effTy(Int.value))],
+  ]);
+  const res = adaptFfi(cfg)(foreigns)(rust);
+  assert.match(res.code, /pub struct Client\(pub\(crate\) tokio::sync::Mutex<__purust_ffi::Client>\);/);
+  assert.match(res.code, /std::rc::Rc::ptr_eq\(&__arg0_h, &__arg1_h\)/);
+  assert.match(res.code, /\.0\.lock\(\)\.await/);
+  assert.match(res.code, /\.0\.try_lock\(\)/);
+  assert.doesNotMatch(res.code, /blocking_lock/);
+});
+
+test('Case B2: &mut H + Effect/Aff by-value H wraps in Option; async consume-only uses std::sync::Mutex; Clone opts out', () => {
+  const hashTy = handleAdt('Hasher');
+  const txTy = handleAdt('CommitTx');
+  const cloneTy = handleAdt('CloneBox');
+  const cfg = { ...baseCfg, threaded: true, foreignDataNames: ['Hasher', 'CommitTx', 'CloneBox'] };
+  const rust = `
+pub struct Hasher { pub acc: i64 }
+pub fn newHasher() -> Hasher { Hasher { acc: 0 } }
+pub fn update(h: &mut Hasher, n: i64) { h.acc += n; }
+pub fn finalize(h: Hasher) -> i64 { h.acc }
+
+pub struct CommitTx { pub id: i64 }
+pub fn beginTx() -> CommitTx { CommitTx { id: 1 } }
+pub fn touchTx(tx: &mut CommitTx) { tx.id += 1; }
+pub async fn commitTx(tx: CommitTx) -> Result<i64, String> { Ok(tx.id) }
+
+#[derive(Debug, Clone)]
+pub struct CloneBox { pub v: i64 }
+pub fn newCloneBox() -> CloneBox { CloneBox { v: 1 } }
+pub fn bumpCloneBox(b: &mut CloneBox) { b.v += 1; }
+pub fn readOwnedCloneBox(b: CloneBox) -> i64 { b.v }
+`;
+  const foreigns = mkForeigns([
+    ['newHasher', effTy(hashTy)],
+    ['update', new Func([hashTy, Int.value], effTy(unitTy))],
+    ['finalize', new Func([hashTy], effTy(Int.value))],
+    ['beginTx', effTy(txTy)],
+    ['touchTx', new Func([txTy], effTy(unitTy))],
+    ['commitTx', new Func([txTy], affTy(Int.value))],
+    ['newCloneBox', effTy(cloneTy)],
+    ['bumpCloneBox', new Func([cloneTy], effTy(unitTy))],
+    ['readOwnedCloneBox', new Func([cloneTy], effTy(Int.value))],
+  ]);
+  const res = adaptFfi(cfg)(foreigns)(rust);
+  assert.match(res.code, /pub struct Hasher\(pub\(crate\) std::sync::Mutex<std::option::Option<__purust_ffi::Hasher>>\);/);
+  assert.match(res.code, /Hasher already consumed/);
+  assert.match(res.code, /pub struct CommitTx\(pub\(crate\) std::sync::Mutex<std::option::Option<__purust_ffi::CommitTx>>\);/);
+  assert.doesNotMatch(res.code, /tokio::sync::Mutex<std::option::Option<__purust_ffi::CommitTx>>/);
+  assert.match(res.code, /pub struct CloneBox\(pub\(crate\) std::sync::Mutex<__purust_ffi::CloneBox>\);/);
+  assert.doesNotMatch(res.code, /CloneBox already consumed/);
+});
+
+test('Case C: // purust:consume enables one-shot consumption without &mut H, while Clone/Copy stays reusable', () => {
+  const osTy = handleAdt('OneShot');
+  const idTy = handleAdt('TokenId');
+  const cfg = { ...baseCfg, foreignDataNames: ['OneShot', 'TokenId'] };
+  const rust = `
+// purust:consume
+pub struct OneShot { pub payload: i64 }
+pub fn mkOneShot(n: i64) -> OneShot { OneShot { payload: n } }
+pub fn fireOneShot(o: OneShot) -> i64 { o.payload }
+
+#[derive(Clone, Copy)]
+pub struct TokenId(pub i64);
+pub fn mkTokenId(n: i64) -> TokenId { TokenId(n) }
+pub fn useTokenId(t: TokenId) -> i64 { t.0 }
+`;
+  const foreigns = mkForeigns([
+    ['mkOneShot', new Func([Int.value], effTy(osTy))],
+    ['fireOneShot', new Func([osTy], effTy(Int.value))],
+    ['mkTokenId', new Func([Int.value], effTy(idTy))],
+    ['useTokenId', new Func([idTy], effTy(Int.value))],
+  ]);
+  const res = adaptFfi(cfg)(foreigns)(rust);
+  assert.match(res.code, /pub struct OneShot\(pub\(crate\) std::cell::RefCell<std::option::Option<__purust_ffi::OneShot>>\);/);
+  assert.match(res.code, /OneShot already consumed/);
+  assert.match(res.code, /pub use __purust_ffi::TokenId;/);
+  assert.doesNotMatch(res.code, /TokenId already consumed/);
+});
+
+test('compile_error! rejects &mut H in pure functions and &mut [T] / &mut Vec<T> on immutable Arrays', () => {
+  const hTy = handleAdt('Counter');
+  const cfg = { ...baseCfg, foreignDataNames: ['Counter'] };
+  const rust = `
+pub struct Counter { pub n: i64 }
+pub fn pureMut(c: &mut Counter) -> i64 { c.n += 1; c.n }
+pub fn mutSlice(xs: &mut [i64]) -> i64 { xs.len() as i64 }
+pub fn mutVec(xs: &mut Vec<i64>) -> i64 { xs.len() as i64 }
+`;
+  const foreigns = mkForeigns([
+    ['pureMut', new Func([hTy], Int.value)],
+    ['mutSlice', new Func([new ArrTy(Int.value)], effTy(Int.value))],
+    ['mutVec', new Func([new ArrTy(Int.value)], effTy(Int.value))],
+  ]);
+  const res = adaptFfi(cfg)(foreigns)(rust);
+  assert.match(res.code, /compile_error!\("purust FFI: `&mut \.\.\.` is only allowed in `Effect`/);
+  assert.match(res.code, /compile_error!\("purust FFI: `&mut \[T\]` is not allowed on immutable PureScript `Array`/);
+  assert.match(res.code, /compile_error!\("purust FFI: `&mut Vec<T>` is not allowed on immutable PureScript `Array`/);
+});
+
+test('Phase 5: ergonomic String and Array Rust variants plus zero-copy &[i64] / &[f64] / Cow<[T]>', () => {
+  const rust = `
+use std::borrow::Cow;
+use std::sync::Arc;
+use std::rc::Rc;
+
+pub fn sumI64(xs: &[i64]) -> i64 { xs.iter().sum() }
+pub fn sumF64(xs: &[f64]) -> f64 { xs.iter().sum() }
+pub fn cowSlice(xs: Cow<'_, [i64]>) -> Box<[i64]> { xs.into_owned().into_boxed_slice() }
+pub fn asRefSlice(xs: impl AsRef<[i64]>) -> impl IntoIterator<Item = i64> { xs.as_ref().to_vec() }
+pub fn iterIn(xs: impl IntoIterator<Item = i64>) -> Vec<i64> { xs.into_iter().collect() }
+pub fn boxRcArcSlice(a: Box<[i64]>, b: Rc<[i64]>, c: Arc<[i64]>) -> i64 { (a.len() + b.len() + c.len()) as i64 }
+pub fn cowStr(s: Cow<'_, str>) -> Box<str> { s.into_owned().into_boxed_str() }
+pub fn asRefIntoStr(a: impl AsRef<str>, b: impl Into<String>) -> String { format!("{}:{}", a.as_ref(), b.into()) }
+pub fn smartStr(a: Box<str>, b: Rc<str>, c: Arc<str>) -> Arc<str> { Arc::from(format!("{a}{b}{c}")) }
+`;
+  const foreigns = mkForeigns([
+    ['sumI64', new Func([new ArrTy(Int.value)], Int.value)],
+    ['sumF64', new Func([new ArrTy(Num.value)], Num.value)],
+    ['cowSlice', new Func([new ArrTy(Int.value)], new ArrTy(Int.value))],
+    ['asRefSlice', new Func([new ArrTy(Int.value)], new ArrTy(Int.value))],
+    ['iterIn', new Func([new ArrTy(Int.value)], new ArrTy(Int.value))],
+    ['boxRcArcSlice', new Func([new ArrTy(Int.value), new ArrTy(Int.value), new ArrTy(Int.value)], Int.value)],
+    ['cowStr', new Func([Str.value], Str.value)],
+    ['asRefIntoStr', new Func([Str.value, Str.value], Str.value)],
+    ['smartStr', new Func([Str.value, Str.value, Str.value], Str.value)],
+  ]);
+  const res = adaptFfi(baseCfg)(foreigns)(rust);
+  assert.equal(res.isIdiomatic, true);
+  assert.match(res.code, /purust_core::Value::IntArray\(__ints\) => __ints\.as_slice\(\)/);
+  assert.match(res.code, /purust_core::Value::NumberArray\(__nums\) => __nums\.as_slice\(\)/);
+  assert.match(res.code, /std::borrow::Cow::Borrowed\(__ints\.as_slice\(\)\)/);
+  assert.match(res.code, /\.into_boxed_slice\(\)/);
+  assert.match(res.code, /\.into_vec\(\)/);
+  assert.match(res.code, /into_iter\(\)\.collect::<Vec<i64>>\(\)/);
+  assert.match(res.code, /\.into_boxed_str\(\)/);
+  assert.match(res.code, /std::sync::Arc::<str>::from/);
+  assert.match(res.code, /std::rc::Rc::<str>::from/);
 });

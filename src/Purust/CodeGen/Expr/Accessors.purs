@@ -217,6 +217,7 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                               | not declFieldIsCopy
                               , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
                               , not (Set.member recNm alive)
+                              , not (Set.member recNm reuseContext.borrowedRefValVars)
                               , not (Map.member recNm reuseContext.scalarizedRecExitVars)
                               , Set.member k rec.fieldSet ->
                                   let fIdent = recordFieldIdent renames k

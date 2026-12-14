@@ -268,6 +268,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
             , sliceOnlyIntVars = Set.empty, numArraySliceVars = Map.empty, boxedArraySliceVars = Map.empty, adtArraySliceVars = Map.empty
             , countedLoopBounds = Nothing, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty
             , provenIntCtorVars = Map.empty, loopAlwaysOkCtor = Map.empty, altFailJoin = Nothing, inPlaceCompact = Nothing, suffixCopySpec = Nothing
+            , unwrappedUncurriedVars = Map.empty
             , snocVecParams = snocVecNames, snocStrParams = snocStrNames, stackStrAccParams = stackStrAccSet
             , stackStrVars = Set.union boxCtx.stackStrVars stackStrAccSet, worklistTupleParams = worklistTupleMap, worklistNextVars = Map.empty, spineInitVec = Nothing
             }

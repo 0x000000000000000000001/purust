@@ -19,12 +19,12 @@ Every idiomatic `foreign import` maps to one of **five contracts** based on its 
 | **Constant** | `greeting :: String` | `pub const greeting: &str = "hi";` | Direct conversion on access |
 | **Memoized value** | `config :: RawConfig` | `pub fn config() -> RawConfig` | Evaluated once per thread (`OnceCell`), preserving identity |
 | **Pure function** | `add :: Int -> Int -> Int` | `pub fn add(a: i32, b: i32) -> i32` | Direct unboxed call |
-| **Sync `Effect`** | `read :: Handle -> Effect String` | `pub fn read(h: &Handle) -> Result<String, io::Error>` | Automatically wrapped in a lazy, replayable `Effect` thunk; `Err(e)` raises a catchable PureScript `Error` |
-| **Uncurried `FnN` / `EffectFnN`** | `run :: EffectFn2 Int String Int` | `pub fn run(n: i64, s: &str) -> Result<i64, Error>` | Wrapped in `Value::FuncN`; `EffectFnN` propagates `Err(e)` |
-| **Async `EffectFnAff`** | `fetch :: String -> EffectFnAff String` | `pub async fn fetch(url: &str) -> Result<String, Error>` | Spawned on Tokio via `purust_core::aff`; `Err(e)` rejects `Aff` |
+| **Sync `Effect`** | `read :: Handle -> Effect String` | `pub fn read(h: &mut Handle) -> Result<String, io::Error>` | Automatically wrapped in a lazy, replayable `Effect` thunk; any `Err(e)` (`E: Display`) raises a catchable PureScript `Error` |
+| **Uncurried `FnN` / `EffectFnN`** | `run :: EffectFn2 Int String Int` | `pub fn run(n: i64, s: &str) -> Result<i64, io::Error>` | Wrapped in `Value::FuncN`; `EffectFnN` propagates any `Err(e)` (`E: Display`) |
+| **Async `EffectFnAff`** | `fetch :: String -> EffectFnAff String` | `pub async fn fetch(url: &str) -> Result<String, reqwest::Error>` | Spawned on Tokio via `purust_core::aff`; any `Err(e)` (`E: Display + Send + 'static`) rejects `Aff` directly (no `.map_err(|e| e.to_string())` needed) |
 | **Async `EffectFnAff` (cooperative cancel)** | `wait :: EffectFnAff String` | `pub async fn wait(cancel: tokio::sync::oneshot::Receiver<()>) -> Result<String, Error>` or `Arc<AtomicBool>` | Standard Tokio `oneshot::Receiver<()>` (awaitable in `tokio::select!`) or `std::sync::Arc<AtomicBool>` injected as optional 1st param with zero `purust_core` import (`purust_core::CancelToken` also supported) |
-| **Async `EffectFnAff` (sync pre-spawn)** | `query :: Handle -> String -> EffectFnAff Value` | `pub fn query(h: &Handle, sql: &str) -> impl Future<Output = Result<Value, Error>> + Send + 'static` | Runs pre-spawn setup synchronously in call order before spawning the returned future |
-| **Sync `EffectFnAff`** | `hash :: String -> EffectFnAff String` | `pub fn hash(input: &str) -> String` | Runs synchronously via `purust_core::aff::from_sync_with` (zero Tokio spawn) |
+| **Async `EffectFnAff` (sync pre-spawn)** | `query :: Handle -> String -> EffectFnAff Value` | `pub fn query(h: &mut Handle, sql: &str) -> impl Future<Output = Result<Value, Error>> + Send + 'static` | Runs pre-spawn setup synchronously in call order before spawning the returned future |
+| **Sync `EffectFnAff`** | `hash :: String -> EffectFnAff String` | `pub fn hash(input: &str) -> String` | Runs synchronously via `purust_core::aff::from_sync` (zero Tokio spawn; supports borrowed `&str` / `&[T]` returns under locks) |
 
 ### Minimal example
 
@@ -69,28 +69,39 @@ pub async fn fetchName(id: &str) -> Result<String, String> {
 
 | PureScript type | Idiomatic Rust parameter | Idiomatic Rust return | Notes |
 | --- | --- | --- | --- |
-| `String` | `&str`, `String` | `String`, `&str` | **UTF-8 by default** (zero-alloc `Cow` for ASCII/BMP). Use `purust_core::RawString` / `&RawString` to opt out for lossless UTF-16 code units. |
+| `String` | `&str`, `String`, `&String`, `Cow<'_, str>`, `Box<str>`, `Rc<str>`, `Arc<str>`, `impl AsRef<str>`, `impl Into<String>` | `String`, `&str`, `Cow<'_, str>`, `Box<str>`, `Rc<str>`, `Arc<str>`, `impl AsRef<str>`, `impl Into<String>` | **UTF-8 by default** (zero-alloc `Cow` for ASCII/BMP). Use `purust_core::RawString` / `&RawString` to opt out for lossless UTF-16 code units. |
 | `Int` | `i64`, `i32`, `isize`, `u64`, `u32`, `u16`, `u8`, `usize` | same | PureScript 32-bit `Int` carried in `i64` |
 | `Number` | `f64`, `f32` | `f64`, `f32` | IEEE-754 floating point |
 | `Boolean` | `bool` | `bool` | Native boolean |
 | `Char` | `char` | `char` | Native Rust char (UTF-16 code unit) |
 | `Unit` | `()` | `()` (or omitted) | Maps to `Value::Unit` inside `Effect` / `Aff` |
-| `Maybe a` | `Option<T>` | `Option<T>` | Supports `Option<&str>`, `Option<&[T]>`, `Option<&T>` |
+| `Maybe a` | `Option<T>` | `Option<T>` | Supports `Option<&str>`, `Option<&[T]>`, `Option<&H>`, `Option<&mut H>` |
 | `Nullable a` | `Option<T>` | `Option<T>` | Bridges `Data.Nullable.Nullable` automatically |
 | `Either l r` | `Result<R, L>` | `Result<R, L>` | `Ok` ↔ `Right`, `Err` ↔ `Left` |
 | `Tuple a b` | `(A, B)` | `(A, B)` | Bridges `Data.Tuple.Tuple` automatically (supports borrowed elements such as `(&str, i32)`) |
-| `Array a` | `Vec<T>`, `&[T]` | `Vec<T>` | Fast `IntArray` path for `Vec<i64>` / `&[i64]` |
+| `Array a` | `&[T]`, `Vec<T>`, `&Vec<T>`, `Box<[T]>`, `Rc<[T]>`, `Arc<[T]>`, `Cow<'_, [T]>`, `impl AsRef<[T]>`, `impl IntoIterator<Item = T>` | `Vec<T>`, `&[T]`, `Box<[T]>`, `Rc<[T]>`, `Arc<[T]>`, `Cow<'_, [T]>`, `impl IntoIterator<Item = T>` | Zero-copy slice borrow on `&[i64]`, `&[i32]`, `&[f64]`, `&[Value]`, and `Cow<'_, [T]>`; `&[T]` returns convert before lock guards drop |
 | Closed `{ ... }` record | `MyStruct`, `&MyStruct` | `MyStruct` | Local `pub struct`; matches exact `camelCase` or unambiguous `snake_case` fields, including nested structs |
-| `foreign import data H` | `&H`, `Arc<H>`, `Rc<H>`, `H` | `H`, `Arc<H>`, `Rc<H>` | Works for monomorphic, parameterized (`Handle s t`), and type-synonym handles |
-| `a -> Effect b`, `EffectFnN`, `a -> b` | `impl Fn(...) -> ...` | - | Automatically converts UTF-8 args and runs returned `Effect` thunks |
+| `foreign import data H` | `&H`, `&mut H`, `H`, `Option<&H>`, `Option<&mut H>`, `Arc<H>`, `Rc<H>` | `H`, `Arc<H>`, `Rc<H>` | Read-only `&H` stays unwrapped (`Rc<H>` / `Arc<H>`). `&mut H` and consuming `H` in `Effect` / `EffectFnAff` get automatic `RefCell` / `Mutex` / `Option` wrappers (see below). |
+| `a -> Effect b`, `EffectFnN`, `a -> b` | `impl Fn(...) -> ...` | - | Automatically converts UTF-8 args and runs returned `Effect` thunks (including 0-arg `Effect Unit` -> `impl Fn()`) |
 | Polymorphic `forall a. ...` | Generic `<T>` / `<T: Clone>`, `purust_core::Value`, `&Value` | `T`, `purust_core::Value` | Generic Rust type parameters (e.g. `pub fn firstOr<T: Clone>(fallback: T, xs: &[T]) -> T`, `swapPair<A, B>`) automatically instantiate to `purust_core::Value` |
+
+## Mutable handles (`&mut H`) and consuming functions (`H` by value)
+
+Opaque handles (`foreign import data H`) can use ordinary Rust `&mut H` and by-value `H` inside `Effect`, `EffectFnN`, and `EffectFnAff` without manual `RefCell`, `Mutex`, or `Option` wrappers:
+
+- **Read-only (`&H` only)**: zero wrapper (`Rc<H>` / `Arc<H>` directly, zero runtime overhead).
+- **Mutable (`&mut H` in `Effect` / `EffectFnAff`)**: `purust` wraps `H` automatically in `std::cell::RefCell<H>` (sync `Rc` builds), `std::sync::Mutex<H>` (threaded `Arc` builds when no `async fn` borrows `&H`/`&mut H`), or `tokio::sync::Mutex<H>` (when an `async fn` borrows `&H`/`&mut H`). Borrowed returns (`-> &str`, `-> &[T]`) are copied into PureScript values before the guard drops.
+- **Mutable + consuming (`&mut H` plus a by-value `H` parameter in `Effect` / `EffectFnAff`, when `H` does not derive/impl `Clone` or `Copy`)**: `purust` automatically wraps `H` in `Option<H>` inside the lock so consuming methods (`finalize(h: Hasher)`, `commit(tx: Tx)`) move `H` out at most once, releasing the lock before `.await`. Duplicate or post-consume calls raise a catchable `"H already consumed"` error.
+- **One-shot consumption without `&mut H` (`// purust:consume`)**: place `// purust:consume` above a `pub struct` / `pub type` / `pub use` (or above the consuming `pub fn`) for non-`Clone` one-shot types such as `oneshot::Sender` that have no `&mut H` methods. Without `// purust:consume`, by-value handles stay cloned (`Clone` / `Copy`), preserving reuse for value handles like IDs.
+- **Safety guards**: same-call aliasing (e.g. `merge s s` taking `(&mut H, &H)`) and callback reentrancy fail cleanly with `"H is already borrowed"` without deadlocking or poisoning a mutex.
 
 ## Compile-time diagnostics
 
-When an idiomatic Rust function's parameter count disagrees with its PureScript
-`foreign import` declaration (excluding an optional leading `CancelToken` on
-`EffectFnAff`), `purust` emits an explicit Rust `compile_error!` naming both
-sides (`Mod.ident` and `pub fn ...`) so mismatches fail cleanly at compile time.
+`purust` emits explicit Rust `compile_error!` diagnostics for common FFI mismatches:
+
+- **Arity mismatch**: when a Rust function's parameter count disagrees with its PureScript `foreign import` declaration (excluding an optional leading cancel parameter on `EffectFnAff`), naming both `Mod.ident` and `pub fn ...`.
+- **Pure `&mut`**: taking `&mut H` or `Option<&mut H>` in a pure PureScript function (outside `Effect`, `EffectFnN`, or `EffectFnAff`).
+- **Mutable slices/vectors on immutable `Array`**: taking `&mut [T]` or `&mut Vec<T>` for an immutable PureScript `Array` (use `&[T]` or `Vec<T>`, or wrap mutable state in an opaque `foreign import data` handle).
 
 ## Reserved Rust keywords
 

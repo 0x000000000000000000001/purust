@@ -62,6 +62,29 @@ settings (e.g. `.vscode/settings.json`). `purust` ignores standard non-TAST
 `corefn.json` files automatically, or you can pass `--output build` to isolate
 `purust`'s output directory from `purs ide`.
 
+### Idiomatic Rust FFI diagnostics
+
+- **`compile_error!: '&mut ...' is only allowed in Effect, EffectFnN, or EffectFnAff`**:
+  PureScript pure functions must be referentially transparent and cannot mutate
+  an opaque handle. Return `Effect a` or `EffectFnAff a` on the PureScript side,
+  or take `&H` (read-only borrow) for pure reads.
+- **`compile_error!: '&mut [T]' / '&mut Vec<T>' is not allowed on immutable PureScript Array`**:
+  PureScript `Array` values are immutable and may be shared. Take `&[T]` (zero-copy
+  borrow) or `Vec<T>`, or wrap mutable state in an opaque `foreign import data`
+  handle inside `Effect`.
+- **`rustc`: `the trait Clone is not implemented for MyHandle`**:
+  A non-`Clone` handle was passed by value (`h: MyHandle`) in a module with no
+  `&mut MyHandle` methods. Either change the parameter to `&MyHandle` if you only
+  need to borrow it, or place `// purust:consume` above `pub struct MyHandle` (or
+  above the consuming `pub fn`) for single-use consumption.
+- **Runtime `"H is already borrowed"` or `"H already consumed"`**:
+  `"H is already borrowed"` is raised cleanly (without deadlocking) when the same
+  mutable handle is aliased twice in one call (e.g. `merge s s` with
+  `(&mut H, &H)`) or re-entered from a callback while already borrowed.
+  `"H already consumed"` is raised when a consumed handle is used again after a
+  by-value move (e.g. calling `finalize` or `commit` twice). Both are normal
+  catchable `Effect` / `Aff` errors.
+
 ## FAQ
 
 **Does `purust` require Node.js or `purs` at runtime or compile time?**

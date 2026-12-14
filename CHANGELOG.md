@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Idiomatic `&mut H`, consuming `H`, and ergonomic `String` / `Array` Rust FFI (`Purust.Ffi.Handles`, `Purust.Ffi.AdaptReturn`)**:
+  - Automatic zero-`unsafe` handle wrappers based on per-module usage: read-only `&H` handles remain raw `Rc<H>` / `Arc<H>` (zero overhead); `&mut H` in `Effect` / `EffectFnN` / `EffectFnAff` wraps automatically in `std::cell::RefCell` (sync `Rc`), `std::sync::Mutex` (threaded `Arc` without async borrows), or `tokio::sync::Mutex` (when an `async fn` borrows `&H` / `&mut H`); non-`Clone` handles with both `&mut H` and by-value consumption (or explicit `// purust:consume`) wrap automatically in `Option<H>` with catchable `"already consumed"` errors and pre-`.await` lock release.
+  - Non-poisoning sync error guards, deadlock-free same-call `Rc::ptr_eq` / `Arc::ptr_eq` aliasing detection and callback reentrancy handling, `Option<&mut H>` support, 0-arg `Effect Unit` -> `impl Fn()` callbacks, and borrowed `&str` / `&[T]` return adaptation before lock guards drop.
+  - Zero-copy `&[i64]` / `&[i32]` / `&[f64]` / `&[Value]` / `Cow<'_, [T]>` slice borrowing, multi-form Rust `String` (`Cow<'_, str>`, `Box<str>`, `Rc<str>`, `Arc<str>`, `impl AsRef<str>`, `impl Into<String>`) and `Array` (`Box<[T]>`, `Rc<[T]>`, `Arc<[T]>`, `impl AsRef<[T]>`, `impl IntoIterator<Item = T>`) signatures, and explicit `compile_error!` diagnostics rejecting `&mut` in pure functions and `&mut [T]` / `&mut Vec<T>` on immutable PureScript `Array` values.
+
 ### Performance
 
 - **General compiler and runtime optimization passes (`altbak.pub` 146/146 Stable: `16.27 ms`, `0.66× /C`, `G/C = 1.15×`, `μ/C = 1.64×`, `Q₂/C = 1.36×`, `Q₄/C = 7.67×`, `Q₄/JS = 0.98×`)**:

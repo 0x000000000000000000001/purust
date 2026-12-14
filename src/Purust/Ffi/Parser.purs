@@ -48,12 +48,18 @@ data RustTy
   | RResult RustTy RustTy
   | RVec RustTy
   | RSlice RustTy
+  | RUnsizedSlice RustTy
+  | RCow RustTy
+  | RImplAsRef RustTy
+  | RImplInto RustTy
+  | RImplIntoIter RustTy
   | RTuple RustTy RustTy
   | RFuture RustTy
   | RImplFn { args :: Array RustTy, ret :: RustTy }
   | RFuncN { arity :: Int, args :: Array RustTy, ret :: RustTy }
   | RSmartPtr { kind :: String, inner :: RustTy }
   | RRef RustTy
+  | RMutRef RustTy
   | RNamed String (Array RustTy)
   | RRaw String
 
@@ -62,6 +68,7 @@ type RustParam = { name :: String, ty :: RustTy }
 type RustFn =
   { isPub :: Boolean
   , isAsync :: Boolean
+  , isConsume :: Boolean
   , rustName :: String
   , psName :: String
   , typeParams :: Array String
@@ -88,9 +95,20 @@ type ParsedRustFile =
   , consts :: Array RustConst
   , structs :: Map String RustStruct
   , pubTypes :: Set String
+  , clonedTypes :: Set String
+  , consumedTypes :: Set String
   , typeAliases :: Map String RustTy
   , stripSpans :: Array { start :: Int, end :: Int }
   }
+
+type PendingItem =
+  { exportName :: Maybe String
+  , hasConsume :: Boolean
+  , hasClone :: Boolean
+  }
+
+emptyPending :: PendingItem
+emptyPending = { exportName: Nothing, hasConsume: false, hasClone: false }
 
 tokAt :: Int -> Array Token -> Maybe Token
 tokAt = flip Array.index
@@ -144,13 +162,19 @@ skipVis idx toks
 parseRustFile :: String -> ParsedRustFile
 parseRustFile src =
   let toks = tokenize src
-  in go 0 Nothing { fns: [], consts: [], structs: Map.empty, pubTypes: Set.empty, typeAliases: Map.empty, stripSpans: [] } toks
+  in go 0 emptyPending
+       { fns: [], consts: [], structs: Map.empty, pubTypes: Set.empty
+       , clonedTypes: Set.empty, consumedTypes: Set.empty, typeAliases: Map.empty, stripSpans: []
+       }
+       toks
   where
   go idx pending acc toks = case tokAt idx toks of
     Nothing -> acc
     Just tok -> case tok.kind of
       TokExportDirective name ->
-        go (idx + 1) (Just name) acc toks
+        go (idx + 1) (pending { exportName = Just name }) acc toks
+      TokConsumeDirective ->
+        go (idx + 1) (pending { hasConsume = true }) acc toks
       -- Inner attribute #![...] or outer attribute #[...]
       TokPunct "#" ->
         if isPunct "!" (tokAt (idx + 1) toks) && isPunct "[" (tokAt (idx + 2) toks) then
@@ -159,14 +183,22 @@ parseRustFile src =
           let endIdx = skipBalanced "[" "]" (idx + 1) toks
           in case extractPurustExportAttr idx endIdx toks of
             Just { name, span } ->
-              go endIdx (Just name) (acc { stripSpans = Array.snoc acc.stripSpans span }) toks
+              go endIdx (pending { exportName = Just name }) (acc { stripSpans = Array.snoc acc.stripSpans span }) toks
             Nothing ->
-              go endIdx pending acc toks
+              let nextPending = if attrDerivesCloneOrCopy idx endIdx toks then pending { hasClone = true } else pending
+              in go endIdx nextPending acc toks
         else
-          go (idx + 1) Nothing acc toks
+          go (idx + 1) emptyPending acc toks
       _ ->
         let Tuple isPub afterVis = skipVis idx toks
         in parseTopItem isPub afterVis pending acc toks
+
+  attrDerivesCloneOrCopy startIdx endIdx toks =
+    isIdent "derive" (tokAt (startIdx + 2) toks)
+      && isPunct "(" (tokAt (startIdx + 3) toks)
+      && Array.any (\t -> case t.kind of
+        TokIdent _ n -> n == "Clone" || n == "Copy"
+        _ -> false) (Array.slice (startIdx + 4) (endIdx - 1) toks)
 
   extractPurustExportAttr startIdx endIdx toks =
     case Tuple (tokAt (startIdx + 2) toks) (tokAt (startIdx + 3) toks) of
@@ -199,14 +231,14 @@ parseRustFile src =
             let nextAcc = case mbFn of
                   Just fn -> acc { fns = Array.snoc acc.fns fn }
                   Nothing -> acc
-            in go nextIdx Nothing nextAcc toks
+            in go nextIdx emptyPending nextAcc toks
       else if isIdent "const" (tokAt idx toks) || isIdent "static" (tokAt idx toks) then
-        case parseConstItem isPub (idx + 1) pending toks of
+        case parseConstItem isPub (idx + 1) pending.exportName toks of
           Tuple mbConst nextIdx ->
             let nextAcc = case mbConst of
                   Just c -> acc { consts = Array.snoc acc.consts c }
                   Nothing -> acc
-            in go nextIdx Nothing nextAcc toks
+            in go nextIdx emptyPending nextAcc toks
       else if isIdent "struct" (tokAt idx toks) then
         case parseStructItem isPub (idx + 1) toks of
           Tuple mbStruct nextIdx ->
@@ -214,28 +246,37 @@ parseRustFile src =
                   Just st -> acc
                     { structs = Map.insert st.name st acc.structs
                     , pubTypes = if isPub then Set.insert st.name acc.pubTypes else acc.pubTypes
+                    , clonedTypes = if pending.hasClone then Set.insert st.name acc.clonedTypes else acc.clonedTypes
+                    , consumedTypes = if pending.hasConsume then Set.insert st.name acc.consumedTypes else acc.consumedTypes
                     }
                   Nothing -> acc
-            in go nextIdx Nothing nextAcc toks
+            in go nextIdx emptyPending nextAcc toks
       else if isIdent "type" (tokAt idx toks) then
         let
           endIdx = skipItemEnd (idx + 1) toks
           nextAcc = case tokAt (idx + 1) toks of
             Just { kind: TokIdent _ name } ->
               let
-                acc1 = if isPub then acc { pubTypes = Set.insert name acc.pubTypes } else acc
+                acc1 = acc
+                  { pubTypes = if isPub then Set.insert name acc.pubTypes else acc.pubTypes
+                  , consumedTypes = if pending.hasConsume then Set.insert name acc.consumedTypes else acc.consumedTypes
+                  }
               in if isPunct "=" (tokAt (idx + 2) toks) then
                    let targetToks = Array.slice (idx + 3) (endIdx - 1) toks
                    in acc1 { typeAliases = Map.insert name (parseRustType targetToks) acc1.typeAliases }
                  else acc1
             _ -> acc
-        in go endIdx Nothing nextAcc toks
+        in go endIdx emptyPending nextAcc toks
       else if isIdent "enum" (tokAt idx toks) || isIdent "trait" (tokAt idx toks) then
         let
           nextAcc = case tokAt (idx + 1) toks of
-            Just { kind: TokIdent _ name } | isPub -> acc { pubTypes = Set.insert name acc.pubTypes }
+            Just { kind: TokIdent _ name } -> acc
+              { pubTypes = if isPub then Set.insert name acc.pubTypes else acc.pubTypes
+              , clonedTypes = if pending.hasClone then Set.insert name acc.clonedTypes else acc.clonedTypes
+              , consumedTypes = if pending.hasConsume then Set.insert name acc.consumedTypes else acc.consumedTypes
+              }
             _ -> acc
-        in go (skipItemEnd (idx + 1) toks) Nothing nextAcc toks
+        in go (skipItemEnd (idx + 1) toks) emptyPending nextAcc toks
       else if isIdent "use" (tokAt idx toks) then
         let
           endIdx = skipItemEnd (idx + 1) toks
@@ -243,11 +284,34 @@ parseRustFile src =
           aliases = extractUseAliases (idx + 1) (endIdx - 1) toks
           nextAcc = acc
             { pubTypes = foldl (\s n -> Set.insert n s) acc.pubTypes exported
+            , consumedTypes =
+                if pending.hasConsume then foldl (\s n -> Set.insert n s) acc.consumedTypes exported
+                else acc.consumedTypes
             , typeAliases = foldl (\m (Tuple k v) -> Map.insert k v m) acc.typeAliases aliases
             }
-        in go endIdx Nothing nextAcc toks
+        in go endIdx emptyPending nextAcc toks
+      else if isIdent "impl" (tokAt idx toks) then
+        let
+          nextAcc = case extractImplCloneTarget (idx + 1) toks of
+            Just target -> acc { clonedTypes = Set.insert target acc.clonedTypes }
+            Nothing -> acc
+        in go (skipItemEnd idx toks) emptyPending nextAcc toks
       else
-        go (skipItemEnd idx toks) Nothing acc toks
+        go (skipItemEnd idx toks) emptyPending acc toks
+
+  extractImplCloneTarget idx toks =
+    let
+      afterGen = skipAngles idx toks
+      goI k lastId = case tokAt k toks of
+        Nothing -> Nothing
+        Just { kind: TokIdent _ "for" } | lastId == "Clone" || lastId == "Copy" ->
+          case tokAt (k + 1) toks of
+            Just { kind: TokIdent _ target } -> Just target
+            _ -> Nothing
+        Just { kind: TokIdent _ n } -> goI (k + 1) n
+        Just { kind: TokPunct "::" } -> goI (k + 1) lastId
+        _ -> Nothing
+    in goI afterGen ""
 
   scanFnQualifiers idx toks = goQ idx false
     where
@@ -281,11 +345,12 @@ parseRustFile src =
             else
               Tuple RUnit closeParen
           endIdx = skipItemEnd afterRet toks
-          psName = fromMaybe clean pending
+          psName = fromMaybe clean pending.exportName
         in Tuple
              (Just
                { isPub
                , isAsync
+               , isConsume: pending.hasConsume
                , rustName: raw
                , psName
                , typeParams: genInfo.typeParams
@@ -489,21 +554,38 @@ parseRustType rawTs =
                  RTuple (parseRustType aToks) (parseRustType bToks)
                _ -> RRaw (tokensToRaw ts)
            else RRaw (tokensToRaw ts)
-    -- References: &str, &'a str, &[T], &RawString, &CancelToken, &Value, &T
+    -- Unsized slice target [T] (only valid inside Box<[T]>, Rc<[T]>, Arc<[T]>, Cow<'_, [T]>, AsRef<[T]>)
+    Just { kind: TokPunct "[" } ->
+      let
+        closeBr = skipBalanced "[" "]" 0 ts
+        innerToks = Array.slice 1 (closeBr - 1) ts
+      in if closeBr == Array.length ts && not (hasTopLevelSemi innerToks) then
+           RUnsizedSlice (parseRustType innerToks)
+         else RRaw (tokensToRaw ts)
+    -- References: &str, &'a str, &mut T, &'a mut T, &[T], &mut [T], &RawString, &CancelToken, &Value, &T
     Just { kind: TokPunct "&" } ->
       let
-        afterRef = dropRefPrefix (Array.drop 1 ts)
-      in case Array.head afterRef of
-        Just { kind: TokIdent _ "str" } -> RStr
-        Just { kind: TokPunct "[" } ->
-          let closeBr = skipBalanced "[" "]" 0 afterRef
-          in RSlice (parseRustType (Array.slice 1 (closeBr - 1) afterRef))
-        _ -> case parseRustType afterRef of
-          RRawString _ -> RRawString true
-          RCancelToken _ -> RCancelToken true
-          RValue _ -> RValue true
-          other -> RRef other
-    -- impl Future<Output = T> / impl Fn(...) -> R
+        refInfo = scanRefPrefix false (Array.drop 1 ts)
+        afterRef = refInfo.rest
+        target = case Array.head afterRef of
+          Just { kind: TokIdent _ "str" } -> RStr
+          Just { kind: TokPunct "[" } ->
+            let
+              closeBr = skipBalanced "[" "]" 0 afterRef
+              innerToks = Array.slice 1 (closeBr - 1) afterRef
+            in if hasTopLevelSemi innerToks then RRaw (tokensToRaw afterRef)
+               else RSlice (parseRustType innerToks)
+          _ -> parseRustType afterRef
+      in if refInfo.isMut then
+        RMutRef target
+      else case target of
+        RStr -> RStr
+        RSlice elem -> RSlice elem
+        RRawString _ -> RRawString true
+        RCancelToken _ -> RCancelToken true
+        RValue _ -> RValue true
+        other -> RRef other
+    -- impl Future<Output = T> / impl Fn(...) -> R / impl AsRef<T> / impl Into<T> / impl IntoIterator<Item = T>
     Just { kind: TokIdent _ "impl" } ->
       parseTraitObject (Array.drop 1 ts)
     -- dyn ...
@@ -512,10 +594,20 @@ parseRustType rawTs =
     _ ->
       parsePathType ts
   where
-  dropRefPrefix xs = case Array.head xs of
-    Just { kind: TokLifetime _ } -> dropRefPrefix (Array.drop 1 xs)
-    Just { kind: TokIdent _ "mut" } -> dropRefPrefix (Array.drop 1 xs)
-    _ -> xs
+  scanRefPrefix isM xs = case Array.head xs of
+    Just { kind: TokLifetime _ } -> scanRefPrefix isM (Array.drop 1 xs)
+    Just { kind: TokIdent _ "mut" } -> scanRefPrefix true (Array.drop 1 xs)
+    _ -> { isMut: isM, rest: xs }
+
+  hasTopLevelSemi ys = goS 0 0
+    where
+    n = Array.length ys
+    goS k depth
+      | k >= n = false
+      | depth == 0 && isPunct ";" (tokAt k ys) = true
+      | isPunct "<" (tokAt k ys) || isPunct "(" (tokAt k ys) || isPunct "[" (tokAt k ys) = goS (k + 1) (depth + 1)
+      | isPunct ">" (tokAt k ys) || isPunct ")" (tokAt k ys) || isPunct "]" (tokAt k ys) = goS (k + 1) (max 0 (depth - 1))
+      | otherwise = goS (k + 1) depth
 
   parseTraitObject xs =
     let
@@ -523,27 +615,51 @@ parseRustType rawTs =
       lastSeg = fromMaybe "" (Array.last segs)
     in
       if lastSeg == "Future" then
-        case extractFutureOutput rest of
+        case extractAssocType "Output" rest of
           Just outTy -> RFuture outTy
+          Nothing -> RRaw (tokensToRaw xs)
+      else if lastSeg == "IntoIterator" then
+        case extractAssocType "Item" rest of
+          Just itemTy -> RImplIntoIter itemTy
+          Nothing -> RRaw (tokensToRaw xs)
+      else if lastSeg == "AsRef" then
+        case extractSingleAngleArg rest of
+          Just innerTy -> RImplAsRef innerTy
+          Nothing -> RRaw (tokensToRaw xs)
+      else if lastSeg == "Into" then
+        case extractSingleAngleArg rest of
+          Just innerTy -> RImplInto innerTy
           Nothing -> RRaw (tokensToRaw xs)
       else if lastSeg == "Fn" || lastSeg == "FnMut" || lastSeg == "FnOnce" then
         parseFnTraitArgs rest
       else
         RRaw (tokensToRaw xs)
 
-  extractFutureOutput xs =
+  extractSingleAngleArg xs =
+    if isPunct "<" (tokAt 0 xs) then
+      let
+        closeA = skipBalanced "<" ">" 0 xs
+        chunks = splitTopLevelComma (Array.slice 1 (closeA - 1) xs)
+      in map parseRustType (Array.head (Array.filter (not <<< isLifetimeChunk) chunks))
+    else Nothing
+
+  extractAssocType assocName xs =
     if isPunct "<" (tokAt 0 xs) then
       let
         closeA = skipBalanced "<" ">" 0 xs
         inner = Array.slice 1 (closeA - 1) xs
-      in findOutputEq inner
+      in findAssocEq inner
     else Nothing
     where
-    findOutputEq ys = case Array.findIndex (\t -> t.kind == TokIdent "Output" "Output") ys of
+    findAssocEq ys = case Array.findIndex (\t -> t.kind == TokIdent assocName assocName) ys of
       Just idx | isPunct "=" (tokAt (idx + 1) ys) ->
         let chunks = splitTopLevelComma (Array.drop (idx + 2) ys)
         in map parseRustType (Array.head chunks)
       _ -> Nothing
+
+  isLifetimeChunk chunk = case Array.head chunk of
+    Just { kind: TokLifetime _ } -> Array.length chunk == 1
+    _ -> false
 
   parseFnTraitArgs xs =
     if isPunct "(" (tokAt 0 xs) then
@@ -576,8 +692,10 @@ parseRustType rawTs =
       lastSeg = fromMaybe "" (Array.last segs)
       typeArgs =
         if isPunct "<" (tokAt 0 rest) then
-          let closeA = skipBalanced "<" ">" 0 rest
-          in map parseRustType (splitTopLevelComma (Array.slice 1 (closeA - 1) rest))
+          let
+            closeA = skipBalanced "<" ">" 0 rest
+            chunks = splitTopLevelComma (Array.slice 1 (closeA - 1) rest)
+          in map parseRustType (Array.filter (not <<< isLifetimeChunk) chunks)
         else []
     in case lastSeg of
       "bool" -> RBool
@@ -606,6 +724,9 @@ parseRustType rawTs =
         _ -> RNamed lastSeg typeArgs
       "Vec" -> case Array.head typeArgs of
         Just t -> RVec t
+        Nothing -> RNamed lastSeg typeArgs
+      "Cow" -> case Array.head typeArgs of
+        Just t -> RCow t
         Nothing -> RNamed lastSeg typeArgs
       "Arc" -> case Array.head typeArgs of
         Just inner -> RSmartPtr { kind: "Arc", inner }

@@ -112,7 +112,7 @@ inferLinearStrMapScalarRec renames currentMod reuseContext aritiesMap globalClas
 emitLinearStrMapFoldCore :: FoldCtx -> Maybe LinearStrMapBuildSpec
 emitLinearStrMapFoldCore fc =
   let
-    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, fExpr, init, arr, boxToWithAlive, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowRecordEl, stepReuseContext, loopBound, loopAlive, boxedBindEl, sliceBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mapPrefix } = fc
+    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, fExpr, init, arr, boxToWithAlive, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowRecordEl, stepReuseContext, loopBound, loopAlive, boxedBindEl, sliceBindEl, refOwnedBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mapPrefix } = fc
   in
     if accParam == "_" || not (Map.member "Data_Ord_ordString" aritiesMap) || not (isLinearStringMapBody currentMod reuseContext.localOrdKinds accParam body) then Nothing
     else
@@ -213,7 +213,7 @@ emitLinearStrMapFoldCore fc =
                    "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
                    "        for __fl_el in __fl_slice.iter() {\n" <> sliceBindEl <> "            " <> lsmStep <> "\n        }\n" <>
                    "    } else {\n" <>
-                   "        for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <> "            " <> lsmStep <> "\n        }\n    }\n"
+                   "        for __fl_el in __fl_arr.array_iter() {\n" <> refOwnedBindEl <> "            " <> lsmStep <> "\n        }\n    }\n"
                  else
                    "    for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <> "        " <> lsmStep <> "\n    }\n")
           valParamStr = case mbScalarRec of
@@ -284,6 +284,7 @@ tryEmitLinearStrMapFoldBuild emitExpr renames valueEnums currentMod allZeroArity
             stepReuseContext = if borrowStrEl then cleanedReuse { borrowedStrVars = Set.insert elParam cleanedReuse.borrowedStrVars } else cleanedReuse
             boxedBindEl = if elParam /= "_" then "        let mut " <> elParam <> ": " <> elTyStr <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n" else ""
             sliceBindEl = if elParam /= "_" then "            let " <> elParam <> " = __fl_el;\n" else ""
+            refOwnedBindEl = if elParam /= "_" then "            let __fl_el_owned = __fl_el;\n            let " <> elParam <> " = &__fl_el_owned;\n" else ""
             strSliceBindEl = if elParam /= "_" then "            let mut " <> elParam <> ": &str = (__fl_el).unwrap_string_ref();\n" else ""
             strOwnedBindEl = if elParam /= "_" then "            let __fl_own_s: String = (__fl_el).into_string(); let mut " <> elParam <> ": &str = __fl_own_s.as_str();\n" else ""
             intBindEl = if elParam /= "_" then "let mut " <> elParam <> ": i64 = __fl_el; " else ""
@@ -292,7 +293,7 @@ tryEmitLinearStrMapFoldBuild emitExpr renames valueEnums currentMod allZeroArity
             tupleRust = if currentMod == "Data_Tuple" then "crate::Tuple" else "Purs_Data_Tuple::Tuple"
             hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap && Map.member "Data_Tuple_Tuple" aritiesMap && Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Ord_ordInt" aritiesMap
             fc =
-              { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight: false, fExpr: r.fn, init: r.init, arr: r.arr, boxToWithAlive, accTy, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowScalarSliceMethod: Nothing, borrowRecordEl, cleanedReuse, stepReuseContext, loopBound, loopAlive, bindAcc: "", mkStepBody: \_ -> "", mkBoxedIter: \_ -> "", boxedBindEl, sliceBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mapPrefix, tupleRust, hasMapAdt, mapRustRepr: "std::rc::Rc<" <> mapPrefix <> "Map>", isMapAcc: true, bodyMapCall: Nothing }
+              { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight: false, fExpr: r.fn, init: r.init, arr: r.arr, boxToWithAlive, accTy, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowScalarSliceMethod: Nothing, borrowRecordEl, cleanedReuse, stepReuseContext, loopBound, loopAlive, bindAcc: "", mkStepBody: \_ -> "", mkBoxedIter: \_ -> "", boxedBindEl, sliceBindEl, refOwnedBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mapPrefix, tupleRust, hasMapAdt, mapRustRepr: "std::rc::Rc<" <> mapPrefix <> "Map>", isMapAcc: true, bodyMapCall: Nothing }
         in emitLinearStrMapFoldCore fc
 
 tryEmitFoldMapBatch :: FoldCtx -> Maybe String
@@ -446,7 +447,7 @@ tryEmitFoldMapBatch fc =
 tryEmitFoldCompose :: FoldCtx -> Maybe String
 tryEmitFoldCompose fc =
   let
-    { emitExpr, renames, valueEnums, currentMod, allZeroArity, aritiesMap, globalClassFields, bound, alive, isRight, init, accTy, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, borrowRecordEl, stepReuseContext, boxedBindEl } = fc
+    { emitExpr, renames, valueEnums, currentMod, allZeroArity, aritiesMap, globalClassFields, bound, alive, isRight, init, accTy, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, borrowRecordEl, stepReuseContext, boxedBindEl, refOwnedBindEl } = fc
   in
     if isRight || accParam == "_" then Nothing
     else case unwrapType accTy, stripCodegenWrappers body of
@@ -592,7 +593,7 @@ tryEmitFoldCompose fc =
                       "            }\n" <>
                       "        } else {\n" <>
                       "            for __fl_el in __comp_arr.array_iter() {\n" <>
-                      boxedBindEl <>
+                      refOwnedBindEl <>
                       "                __comp_v = " <> compStepCode <> ";\n" <>
                       "            }\n" <>
                       "        }\n"

@@ -11,7 +11,7 @@ import { foldableArray } from '../../output/Data.Foldable/index.js';
 import { ordString } from '../../output/Data.Ord/index.js';
 import { Just } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
-import { ADT, Char, Func, LitChar, LitString, String as StringType, Unit } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
+import { ADT, Char, Func, Int, LitChar, LitString, String as StringType, Unit } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import { Lit, Typed } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
 import { adaptFfi } from '../../output/Purust.IdiomaticFfi/index.js';
 import { showStringImpl, showCharImpl } from '../../../purust-prelude/src/Data/Show.js';
@@ -35,8 +35,14 @@ const generated = codegenModule(emptyMap)(emptyMap)(
 const runtime = fileURLToPath(new URL('../../runtime/perceus_ptr/src/lib.rs', import.meta.url));
 const ffi = [
   '../../../purust-prelude/src/Data/Show.rs', '../../../purust-prelude/src/Data/Bounded.rs',
-  '../../../purust-enums/src/Data/Enum.rs',
 ].map(path => readFileSync(new URL(path, import.meta.url), 'utf8')).join('\n');
+const enumFfi = adaptFfi({
+  modName: 'Data_Enum', modPrefix: 'Data_Enum_', threaded: false,
+  valueEnums: emptyMap, fieldRenames: emptyMap, knownRecordShapes: emptySet, foreignDataNames: [],
+})(mapFromFoldable(ordString)(foldableArray)([
+  new Tuple('toCharCode', new Just(new Func([Char.value], Int.value))),
+  new Tuple('fromCharCode', new Just(new Func([Int.value], Char.value))),
+]))(readFileSync(new URL('../../../purust-enums/src/Data/Enum.rs', import.meta.url), 'utf8')).code;
 const consoleFfi = adaptFfi({
   modName: 'Effect_Console', modPrefix: 'Effect_Console_', threaded: false,
   valueEnums: emptyMap, fieldRenames: emptyMap, knownRecordShapes: emptySet, foreignDataNames: [],
@@ -46,7 +52,7 @@ const consoleFfi = adaptFfi({
 const source = `${codegenPrelude(emptySet)}
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}] mod perceus_ptr;
-mod foreign { use super::*; ${ffi} ${consoleFfi} }
+mod foreign { use super::*; ${ffi} mod enum_mod { use super::*; ${enumFfi} } pub use enum_mod::{Data_Enum_toCharCode, Data_Enum_fromCharCode}; ${consoleFfi} }
 ${generated}
 fn main() {
     use foreign::*;

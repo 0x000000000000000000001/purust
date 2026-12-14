@@ -42,7 +42,7 @@ import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
 tryEmitFoldScalarRecAcc :: FoldCtx -> Maybe String
 tryEmitFoldScalarRecAcc fc =
   let
-    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight, fExpr, init, arr, boxToWithAlive, accTy, elTy, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowScalarSliceMethod, borrowRecordEl, stepReuseContext, boxedBindEl, sliceBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mapPrefix, hasMapAdt, mapRustRepr } = fc
+    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight, fExpr, init, arr, boxToWithAlive, accTy, elTy, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowScalarSliceMethod, borrowRecordEl, stepReuseContext, boxedBindEl, sliceBindEl, refOwnedBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mapPrefix, hasMapAdt, mapRustRepr } = fc
   in
     if isRight || accParam == "_" then Nothing
     else case stripCodegenWrappers init of
@@ -339,7 +339,7 @@ tryEmitFoldScalarRecAcc fc =
                                "    } else {\n" <>
                                "        purust_core::cold_call(|| {\n" <>
                                "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                               boxedBindEl <>
+                               refOwnedBindEl <>
                                "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n" <>
                                "        })\n    };\n"
                              else

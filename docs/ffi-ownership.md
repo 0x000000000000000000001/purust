@@ -2,12 +2,12 @@
 
 PureScript values can be aliased freely (`let h2 = h1`) and `Effect` / `Aff` actions can be replayed. To keep that semantics sound without `unsafe`, `purust` stores every `foreign import data H` handle behind `Rc<H>` (or `Arc<H>` when `Aff` / async FFI is reachable).
 
-As a result, idiomatic Rust FFI functions receive `&H` (shared borrow) directly, while `&mut H` and non-`Clone` by-value moves (`self`) cannot cross the boundary unchecked. In practice, real Cargo crates map cleanly onto four progressive patterns, all using **100% safe Rust (zero `unsafe`)** and **100% standard PureScript**.
+As a result, read-only `&H` handles stay completely unwrapped (`Rc<H>` / `Arc<H>` with zero overhead), while `&mut H` and non-`Clone` by-value moves (`H`) in `Effect` / `EffectFnAff` are wrapped automatically by `purust` with safe runtime guards (`RefCell` / `Mutex` / `Option`). In practice, real Cargo crates map cleanly onto four progressive patterns, all using **100% safe Rust (zero `unsafe`)** and **100% standard PureScript**.
 
 | Need | Pattern | Guarantees | Ergonomics |
 | --- | --- | --- | --- |
 | Shared handles, pure data, `async fn` (~90% of crates) | [Direct idiomatic FFI](#case-1-shared-handles-pure-data-and-async-functions) | Full Rust & PureScript type checking, automatic `Aff` cancellation | Zero wrapper boilerplate |
-| Non-`Clone` handles with `&mut self` and consuming `self` | [`Mutex<Option<T>>` + `generalBracket`](#case-2-mutable-borrows-and-consuming-methods) | No leaks on success/exception/cancel, clean runtime error on escaped use | Ordinary `Aff` `do` |
+| Non-`Clone` handles with `&mut self` and consuming `self` | [Direct `&mut H` / by-value `H` + `generalBracket`](#case-2-mutable-borrows-and-consuming-methods) | Automatic `RefCell` / `Mutex<Option<H>>` guard, leak-free cleanup on success/exception/cancel, clean runtime error on escaped use | Ordinary Rust `&mut H` / `H` + `Aff` `do` |
 | Compile-time rejection of handle escape / use-after-close | [`ST`-style rank-2 region (`TxM s`)](#case-3-compile-time-anti-escape-with-normal-do-notation) | Compile-time `EscapedSkolem` on escape + `generalBracket` cleanup | Ordinary `do`, `MonadEffect`, `MonadAff` |
 | Strict intra-block state transitions (`Open -> Closed`) | [Ad-hoc `QualifiedDo` indexed monad](#case-4-strict-intra-block-state-transitions) | Compile-time protocol transitions + `generalBracket` fallback cleanup | Local `Session.do`, zero external libs |
 
@@ -42,9 +42,8 @@ pub fn newClient() -> Client {
     Client(reqwest::Client::new())
 }
 
-pub async fn getTextImpl(client: &Client, url: &str) -> Result<String, String> {
-    let resp = client.0.get(url).send().await.map_err(|e| e.to_string())?;
-    resp.text().await.map_err(|e| e.to_string())
+pub async fn getTextImpl(client: &Client, url: &str) -> Result<String, reqwest::Error> {
+    client.0.get(url).send().await?.text().await
 }
 ```
 
@@ -52,40 +51,33 @@ pub async fn getTextImpl(client: &Client, url: &str) -> Result<String, String> {
 
 ## Case 2: Mutable borrows and consuming methods
 
-When a Rust type is non-`Clone`, needs `&mut self` (e.g. `query(&mut self)`), and consumes `self` on finalization (e.g. `commit(self)` / `rollback(self)`), wrap it in `Mutex<Option<Raw>>` (`tokio::sync::Mutex` for async methods, `std::sync::Mutex` for sync methods). This is the same zero-`unsafe` pattern used by PyO3, napi-rs, and Rustler:
+When a Rust type is non-`Clone`, needs `&mut self` (e.g. `query(&mut self)`), and consumes `self` on finalization (e.g. `commit(self)` / `rollback(self)`), write the idiomatic Rust signatures directly (`&mut Tx` and `Tx` by value). `purust` generates the safe synchronization and consumption wrapper automatically:
 
-- `Mutex` safely upgrades shared `&Tx` into exclusive `&mut RawTx` with zero `unsafe`.
-- `Option::take()` moves `RawTx` out by value at most once for `commit(self)` / `rollback(self)`. Any duplicate or post-close call cleanly returns `Err("transaction already closed")`.
-- `Effect.Aff.generalBracket` guarantees cleanup on normal completion, exceptions, **and** `Aff` fiber cancellation (`killFiber` / timeouts).
+- In sync `Rc` builds, `purust` wraps `Tx` in `std::cell::RefCell<Option<Tx>>`. In threaded `Arc` / `Aff` builds, it chooses `std::sync::Mutex<Option<Tx>>` (when no `async fn` borrows `&Tx` / `&mut Tx`) or `tokio::sync::Mutex<Option<Tx>>` (when an `async fn` borrows `&Tx` / `&mut Tx`).
+- By-value consumption (`commitImpl(tx: Tx)` / `rollbackImpl(tx: Tx)`) moves `Tx` out of `Option` before `.await` at most once. Any duplicate or post-close call cleanly rejects `Aff` (or raises an `Effect` error) with `"Tx already consumed"`.
+- Same-call aliasing (`merge s s`) and callback reentrancy fail cleanly with `"Tx is already borrowed"` without deadlocking.
+- For one-shot non-`Clone` handles that have **no** `&mut H` methods (such as `oneshot::Sender`), add a `// purust:consume` comment above the type or consuming function to opt into the same `Option` guard.
+- `Effect.Aff.generalBracket` guarantees cleanup on normal completion, exceptions, **and** `Aff` fiber cancellation (`killFiber` / timeouts), where Tokio's `abort()` drops the `MutexGuard` immediately so `rollbackImpl` runs without deadlocking.
 
 `src/Db.rs`:
 
 ```rust
-use tokio::sync::Mutex;
+pub struct Tx(RawTx);
 
-pub struct Tx(Mutex<Option<RawTx>>);
-
-pub async fn beginImpl(pool: &Pool) -> Result<Tx, String> {
-    let raw = pool.begin().await.map_err(|e| e.to_string())?;
-    Ok(Tx(Mutex::new(Some(raw))))
+pub async fn beginImpl(pool: &Pool) -> Result<Tx, sqlx::Error> {
+    Ok(Tx(pool.begin().await?))
 }
 
-pub async fn queryImpl(tx: &Tx, sql: &str) -> Result<String, String> {
-    let mut guard = tx.0.lock().await;
-    let raw = guard.as_mut().ok_or("transaction already closed")?;
-    raw.query(sql).await.map_err(|e| e.to_string())
+pub async fn queryImpl(tx: &mut Tx, sql: &str) -> Result<String, sqlx::Error> {
+    tx.0.query(sql).await
 }
 
-pub async fn commitImpl(tx: &Tx) -> Result<(), String> {
-    let raw = tx.0.lock().await.take().ok_or("transaction already closed")?;
-    raw.commit().await.map_err(|e| e.to_string())
+pub async fn commitImpl(tx: Tx) -> Result<(), sqlx::Error> {
+    tx.0.commit().await
 }
 
-pub async fn rollbackImpl(tx: &Tx) -> Result<(), String> {
-    if let Some(raw) = tx.0.lock().await.take() {
-        raw.rollback().await.map_err(|e| e.to_string())?;
-    }
-    Ok(())
+pub async fn rollbackImpl(tx: Tx) -> Result<(), sqlx::Error> {
+    tx.0.rollback().await
 }
 ```
 
@@ -121,7 +113,7 @@ withTx pool action =
 
 Because `begin`, `commit`, and `rollback` are not exported, forgetting to close or double-committing is impossible by construction. If a caller deliberately stashes `tx` in a `Ref` and calls `query tx` after `withTx`, it fails cleanly at runtime with a catchable `Aff` error.
 
-For resources with dynamic (non-lexical) lifetimes, such as a session opened in one HTTP handler and closed in another, Rust itself relies on `Arc<Mutex<Option<T>>>` as well; exposing `open` / `close` directly over the same guard works identically.
+For resources with dynamic (non-lexical) lifetimes, such as a session opened in one HTTP handler and closed in another, exposing `open` / `close` directly over the same automatically managed `&mut H` / `H` handle works identically. (If you ever need custom idempotent close semantics, you can still wrap `Mutex<Option<T>>` manually as a plain Case 1 `&Handle`.)
 
 ## Case 3: Compile-time anti-escape with normal do notation
 

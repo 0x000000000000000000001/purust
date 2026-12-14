@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Generate dark and light SVG bar charts for purust README.md.
-// All numbers come from the official altbak.pub benchmark baselines (146 full-suite tests, 58 compile projects).
+// All numbers come from the official altbak.pub benchmark baselines (full-suite runtime and b8x 2,711-module compilation).
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -109,28 +109,38 @@ const CHARTS = [
     ],
   },
   {
-    id: "bench-compile",
-    ariaLabel: "Cold backend compilation: purust Rust native vs JS host (lower is better)",
+    id: "bench-b8x",
+    ariaLabel: "End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)",
     unit: "s",
-    maxVal: 400,
-    ticks: [0, 80, 160, 240, 320, 400],
+    maxVal: 200,
+    ticks: [0, 50, 100, 150, 200],
+    caption: "2,711 modules",
+    plotLeft: 200,
     rows: [
-      { label: "purust Rust host", value: 140.73, color: "green", bold: true },
-      { label: "purust JS host", value: 348.34, color: "red", bold: false },
+      { label: "PS → IR, mu", value: 4.16, color: "green", bold: false },
+      { label: "PS → JS, iris", value: 9.80, color: "green", bold: false },
+      { label: "PS → Rust, purust --dev", value: 30.49, color: "green", bold: true },
+      { label: "PS → JS, purs", value: 48.21, color: "yellow", bold: false },
+      { label: "PS → Rust, purust", value: 151.53, color: "orange", bold: true },
     ],
   },
   {
-    id: "bench-compile-ratio-js",
-    ariaLabel: "Cold backend compilation ratio vs JS host: purust Rust native vs JS host (lower is better)",
+    id: "bench-b8x-ratio-js",
+    ariaLabel: "End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)",
     unit: "x",
     title: "Ratio /JS",
     refValue: 1,
     refLabel: "1× JS",
-    maxVal: 1.2,
-    ticks: [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2],
+    maxVal: 4,
+    ticks: [0, 1, 2, 3, 4],
+    caption: "2,711 modules",
+    plotLeft: 200,
     rows: [
-      { label: "purust Rust host", value: 0.4, display: "0.40x", color: "green", bold: true },
-      { label: "purust JS host", value: 1.0, display: "1.00x", color: "red", bold: false },
+      { label: "PS → IR, mu", value: 0.09, display: "0.09x", color: "green", bold: false },
+      { label: "PS → JS, iris", value: 0.20, display: "0.20x", color: "green", bold: false },
+      { label: "PS → Rust, purust --dev", value: 0.63, display: "0.63x", color: "green", bold: true },
+      { label: "PS → JS, purs", value: 1.0, display: "1.00x", color: "yellow", bold: false },
+      { label: "PS → Rust, purust", value: 3.14, display: "3.14x", color: "orange", bold: true },
     ],
   },
 ];
@@ -145,8 +155,8 @@ function renderSvg(chart, mode) {
   const padBottom = 38;
   const rowPitch = 40;
   const barHeight = 24;
-  const plotLeft = 176;
-  const plotWidth = 656;
+  const plotLeft = chart.plotLeft ?? 176;
+  const plotWidth = width - plotLeft - 28;
   const rowsHeight = chart.rows.length * rowPitch;
   const height = padTop + rowsHeight + padBottom;
   const axisY = padTop + rowsHeight + 4;

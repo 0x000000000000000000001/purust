@@ -1,3 +1,3 @@
-pub fn Purust_CodeGen_TypeRepr_Names_sanitizeIdentFastImpl(fallback: Func1<String, String>, value: String) -> String {
+pub fn sanitizeIdentFastImpl(fallback: impl Fn(&str) -> String, value: &str) -> String {
     fallback(value)
 }

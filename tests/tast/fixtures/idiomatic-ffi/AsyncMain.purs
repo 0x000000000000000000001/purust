@@ -5,7 +5,7 @@ import Data.Array as Array
 import Data.Either (Either(..))
 import Data.Time.Duration (Milliseconds(..))
 import Effect (Effect)
-import Effect.Aff (Aff, attempt, delay, forkAff, killFiber, launchAff_)
+import Effect.Aff (Aff, attempt, delay, forkAff, generalBracket, killFiber, launchAff_)
 import Effect.Aff.Compat (fromEffectFnAff)
 import Effect.Class (liftEffect)
 import Effect.Console (log)
@@ -95,5 +95,59 @@ main = launchAff_ do
   acked <- liftEffect (A.readFlag ackFlag)
   kept <- liftEffect (Ref.read beforePoison)
   check (not acked && kept == ["ok"]) "microtask exception stops before ack"
+
+  -- Case B1 async: &mut AsyncClient (tokio::sync::Mutex), sync try_lock, and aliased merge without deadlock
+  c1 <- liftEffect (A.newAsyncClient 10)
+  c2 <- liftEffect (A.newAsyncClient 5)
+  cs1 <- fromEffectFnAff (A.asyncStep c1 3)
+  csSync <- liftEffect (A.peekAsyncClientSync c1)
+  cmDistinct <- fromEffectFnAff (A.asyncMerge c1 c2)
+  check (cs1 == 13 && csSync == 13 && cmDistinct == 18) "AsyncClient step, sync peek, distinct merge"
+  cmAlias <- attempt (fromEffectFnAff (A.asyncMerge c1 c1))
+  check (case cmAlias of
+    Left e -> message e == "AsyncClient is already borrowed"
+    _ -> false) "AsyncClient aliased merge no deadlock"
+  csAfter <- fromEffectFnAff (A.asyncStep c1 2)
+  check (csAfter == 20) "AsyncClient usable after aliased error"
+
+  -- Case B2 async: Tx lifecycle (query -> commit -> double commit / query rejected)
+  txOkFlag <- liftEffect A.newFlag
+  tx1 <- liftEffect (A.beginTx txOkFlag)
+  q1 <- fromEffectFnAff (A.queryTx tx1 "q1")
+  q2 <- fromEffectFnAff (A.queryTx tx1 "q2")
+  committed <- fromEffectFnAff (A.commitTx tx1)
+  check (q1 == "ok:q1" && q2 == "ok:q2" && committed == "q1;q2") "Tx normal lifecycle"
+  txDoubleCommit <- attempt (fromEffectFnAff (A.commitTx tx1))
+  txQueryAfter <- attempt (fromEffectFnAff (A.queryTx tx1 "q3"))
+  check (case txDoubleCommit of
+    Left e -> message e == "Tx already consumed"
+    _ -> false) "Tx double commit rejected"
+  check (case txQueryAfter of
+    Left e -> message e == "Tx already consumed"
+    _ -> false) "Tx query after commit rejected"
+
+  -- Aff killFiber cancellation during slowQueryTx (&mut Tx) releases lock for generalBracket rollback
+  rbFlag <- liftEffect A.newFlag
+  txFiber <- forkAff $ generalBracket (liftEffect (A.beginTx rbFlag))
+    { killed: \_ tx -> fromEffectFnAff (A.rollbackTx tx)
+    , failed: \_ tx -> fromEffectFnAff (A.rollbackTx tx)
+    , completed: \_ tx -> void (fromEffectFnAff (A.commitTx tx))
+    }
+    (\tx -> fromEffectFnAff (A.slowQueryTx tx))
+  delay (Milliseconds 20.0)
+  killFiber (error "abort slow query") txFiber
+  delay (Milliseconds 30.0)
+  rbDone <- liftEffect (A.readFlag rbFlag)
+  check rbDone "killFiber during async &mut Tx releases lock for generalBracket rollback"
+
+  -- Case B2 async consume-only: CommitOnlyTx uses std::sync::Mutex (released before .await)
+  co <- liftEffect (A.newCommitOnly "hi")
+  liftEffect (A.appendCommitOnly co "-world")
+  coOut <- fromEffectFnAff (A.finishCommitOnly co)
+  coDup <- attempt (fromEffectFnAff (A.finishCommitOnly co))
+  check (coOut == "hi-world") "CommitOnlyTx finish"
+  check (case coDup of
+    Left e -> message e == "CommitOnlyTx already consumed"
+    _ -> false) "CommitOnlyTx double finish rejected"
 
   liftEffect (log "IDIOMATIC_ASYNC_OK")

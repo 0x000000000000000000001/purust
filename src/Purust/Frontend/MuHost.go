@@ -676,7 +676,7 @@ func EnqueueOutputFile(_ int64, modName string, jsonStr string) string {
 	return ""
 }
 
-func FlushAsyncOutputWriter(_ gopurs_runtime.Value) PurustMuWriteResult {
+func FlushAsyncOutputWriter[A any](_ A) PurustMuWriteResult {
 	purustMuAsyncOutMu.Lock()
 	ch := purustMuAsyncOutCh
 	purustMuAsyncOutCh = nil

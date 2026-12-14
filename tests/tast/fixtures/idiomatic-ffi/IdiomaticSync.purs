@@ -11,6 +11,11 @@ import Effect.Uncurried (EffectFn1, EffectFn2)
 
 foreign import data CounterHandle :: Type
 foreign import data BoxHandle :: Type -> Type
+foreign import data MutCounter :: Type
+foreign import data Hasher :: Type
+foreign import data CloneCounter :: Type
+foreign import data OneShotToken :: Type
+foreign import data CopyId :: Type
 
 type IntBox = BoxHandle Int
 
@@ -60,4 +65,32 @@ foreign import invokeEffectCb :: (String -> Effect Int) -> String -> Effect Int
 foreign import invokeEffectFn1 :: EffectFn1 String Unit -> String -> Effect Unit
 foreign import invokePureCb :: (Int -> Int) -> Int -> Int
 foreign import aliasedResult :: Boolean -> Effect Int
+foreign import newMutCounter :: Int -> String -> Effect MutCounter
+foreign import bumpMut :: MutCounter -> Int -> Effect Int
+foreign import readMut :: MutCounter -> Effect Int
+foreign import peekLabel :: MutCounter -> Effect String
+foreign import peekHistory :: MutCounter -> Effect (Array Int)
+foreign import peekBytes :: MutCounter -> Effect (Array Int)
+foreign import maybeBumpMut :: Maybe MutCounter -> Int -> Effect Int
+foreign import checkedBumpMut :: MutCounter -> Int -> Effect Int
+foreign import mergeMut :: MutCounter -> MutCounter -> Effect Int
+foreign import withMutCallback :: MutCounter -> Effect Unit -> Effect Unit
+foreign import newHasher :: Effect Hasher
+foreign import updateHasher :: Hasher -> String -> Effect Unit
+foreign import peekHasherLen :: Hasher -> Effect Int
+foreign import finalizeHasher :: Hasher -> Effect String
+foreign import newCloneCounter :: Int -> Effect CloneCounter
+foreign import bumpCloneCounter :: CloneCounter -> Effect Unit
+foreign import snapshotCloneCounter :: CloneCounter -> Effect Int
+foreign import newOneShot :: String -> Effect OneShotToken
+foreign import claimOneShot :: OneShotToken -> Effect String
+foreign import newCopyId :: Int -> Effect CopyId
+foreign import readCopyId :: CopyId -> Effect Int
+foreign import cowSliceToBox :: Array Int -> Array Int
+foreign import asRefSliceToIter :: Array Int -> Array Int
+foreign import iterSliceToVec :: Array Int -> Array Int
+foreign import smartSlicesLen :: Array Int -> Array Int -> Array Int -> Int
+foreign import cowStrToBox :: String -> String
+foreign import asRefIntoStr :: String -> String -> String
+foreign import sumF64Slice :: Array Number -> Number
 

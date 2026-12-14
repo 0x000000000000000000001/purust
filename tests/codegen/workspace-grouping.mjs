@@ -7,10 +7,14 @@ import { Tuple } from '../../output/Data.Tuple/index.js';
 import { ordString } from '../../output/Data.Ord/index.js';
 import {
   partitionWorkspaceGroups,
+  partitionWorkspaceGroupsFor,
   mergeGroupCargoDeps,
   wrapGroupedModuleSource,
   crateRefFor,
 } from '../../output/Purust.Workspace.Grouping/index.js';
+import { transitiveImports } from '../../output/Purust.Dependencies/index.js';
+import * as Set_ from '../../output/Data.Set/index.js';
+import { foldableArray } from '../../output/Data.Foldable/index.js';
 
 const mapFrom = entries =>
   entries.reduce((acc, [k, v]) => Map.insert(ordString)(k)(v)(acc), Map.empty);
@@ -136,4 +140,57 @@ test('wrapGroupedModuleSource preserves __purust_ffi body while injecting aliase
   assert.ok(ffiSection.includes('use super as Purs_Util_Router;'), 'mod __purust_ffi gets super alias');
   assert.ok(ffiSection.includes('use purs_g000::Purs_Data_Maybe;'), 'mod __purust_ffi gets dep aliases');
   assert.ok(ffiSection.includes('x: crate::UnknownType'), 'user crate:: inside mod __purust_ffi stays untouched');
+});
+
+test('stratifies fanout tiers without mixing high/mid/low blast radii and isolates heavy hubs', () => {
+  // 20 modules total:
+  // - Core_Base: depended on by 18/20 modules (>= 45% -> tier 2)
+  // - Shared_Util: depends on Core_Base, depended on by 6/20 modules (30% -> tier 1)
+  // - Heavy_Hub: depends on Core_Base and Shared_Util, 800 KB (>= soloModBytes) -> solo crate
+  // - 16 Leaf_* modules: low fanout (< 15% -> tier 0), some depend on Heavy_Hub and some on Core_Base
+  const nodesObj = {
+    Core_Base: node([], 20_000),
+    Shared_Util: node(['Core_Base'], 25_000),
+    Heavy_Hub: node(['Core_Base', 'Shared_Util'], 800_000),
+  };
+  const leaves = [];
+  for (let i = 0; i < 16; i++) {
+    const name = `Leaf_${i}`;
+    leaves.push(name);
+    const deps = i < 5 ? ['Heavy_Hub', 'Shared_Util', 'Core_Base'] : ['Core_Base'];
+    nodesObj[name] = node(deps, 40_000 + i * 2_000);
+  }
+  nodesObj.App_Main = node(leaves, 5_000);
+  const nodesMap = mapFrom(Object.entries(nodesObj));
+
+  for (const devMode of [false, true]) {
+    const plan = partitionWorkspaceGroupsFor(devMode)('App_Main')(nodesMap);
+    assertAcyclic(nodesObj, plan);
+    assert.equal(mapLookup(plan.modToGroup, 'App_Main'), 'Purs_App_Main');
+    const coreGrp = mapLookup(plan.modToGroup, 'Core_Base');
+    const sharedGrp = mapLookup(plan.modToGroup, 'Shared_Util');
+    const heavyGrp = mapLookup(plan.modToGroup, 'Heavy_Hub');
+    const leafGrp = mapLookup(plan.modToGroup, 'Leaf_0');
+    assert.notEqual(coreGrp, sharedGrp, `devMode=${devMode}: tier 2 Core_Base must stay separate from tier 1 Shared_Util`);
+    assert.notEqual(sharedGrp, leafGrp, `devMode=${devMode}: tier 1 Shared_Util must stay separate from tier 0 Leaf_0`);
+    const heavyMembers = mapLookup(plan.groupMembers, heavyGrp);
+    assert.deepEqual(heavyMembers, ['Heavy_Hub'], `devMode=${devMode}: 800 KB Heavy_Hub must stay solo`);
+  }
+});
+
+test('bitset transitiveImports matches exact reachability across chains, diamonds, and 70+ vertices', () => {
+  // Build > 64 vertices to exercise multi-word 32-bit/64-bit bitset paths cleanly.
+  const setFrom = xs => Set_.fromFoldable(foldableArray)(ordString)(xs);
+  const entries = [];
+  for (let i = 0; i < 72; i++) {
+    const deps = i === 0 ? [] : i % 7 === 0 ? [`M_${i - 1}`, `M_${i - 2}`] : [`M_${i - 1}`];
+    entries.push([`M_${i}`, setFrom(deps)]);
+  }
+  const closed = transitiveImports(mapFrom(entries));
+  const m71 = mapLookup(closed, 'M_71');
+  const m0 = mapLookup(closed, 'M_0');
+  assert.equal(Set_.size(m0), 0, 'leaf M_0 has empty transitive imports');
+  assert.equal(Set_.size(m71), 71, 'chain head M_71 reaches all 71 upstream nodes across >64 bitset words');
+  assert.ok(Set_.member(ordString)('M_0')(m71), 'M_71 transitively reaches M_0');
+  assert.ok(!Set_.member(ordString)('M_71')(m71), 'non-cyclic vertex does not include itself');
 });

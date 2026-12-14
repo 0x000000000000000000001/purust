@@ -2,6 +2,8 @@
 module Purust.CodeGen.ReuseContextOps
   ( emptyReuseContext
   , shadowReuseVars
+  , hasOutlineBlockingContext
+  , isSpecialLocalVar
   , firstLazy
   , firstLazyOr
   , isDeadPureNullary
@@ -165,6 +167,86 @@ shadowReuseVars names ctx =
             }
         else r
   ) ctx names
+
+-- | True when a local-scope non-local control-flow target or special block
+-- | emitter is active, preventing outlining a sub-expression into
+-- | `purust_core::__purust_outline(move || ...)`.
+hasOutlineBlockingContext :: ReuseContext -> Boolean
+hasOutlineBlockingContext r =
+  isJust r.countedLoopBounds
+    || isJust r.inPlaceCompact
+    || isJust r.suffixCopySpec
+    || isJust r.fusedInlineStr
+    || isJust r.activeArena
+    || isJust r.activeScopedEnv
+    || isJust r.targetUnboxedRet
+    || isJust r.targetUnboxedEffScalar
+    || isJust r.targetArrayPush
+    || isJust r.targetStrOut
+    || isJust r.altFailJoin
+    || isJust r.spineInitVec
+    || r.targetCowStr
+    || not (Map.isEmpty r.deadCellCandidates)
+    || not (Map.isEmpty r.hoistedCtorFields)
+    || not (Map.isEmpty r.provenIntCtorVars)
+    || not (Map.isEmpty r.localDirectFns)
+    || Array.any (\sw -> not (Array.null sw.captures)) (Array.fromFoldable (Map.values r.stWorkerSpecs))
+    || not (Map.isEmpty r.localRangeFns)
+    || not (Map.isEmpty r.localStrBorrowLoops)
+    || not (Map.isEmpty r.localAdtBorrowLoops)
+    || not (Map.isEmpty r.localStrAsciiLoops)
+    || not (Map.isEmpty r.localCapAsciiLoops)
+    || not (Map.isEmpty r.flatMapFoldLoops)
+    || not (Map.isEmpty r.localArenaRecLoops)
+
+-- | True when local variable `v` has a non-standard Rust representation
+-- | (borrowed reference, unboxed multi-var split, mutable slice/ref, etc.)
+-- | and therefore must not be cloned/moved across an `__purust_outline` boundary.
+isSpecialLocalVar :: ReuseContext -> String -> Boolean
+isSpecialLocalVar r v =
+  Map.member v r.hoistedRefs
+    || Map.member v r.intRefVars
+    || Map.member v r.intSTArrVars
+    || Map.member v r.intArraySliceVars
+    || Set.member v r.int32SliceVars
+    || Set.member v r.sliceOnlyIntVars
+    || Map.member v r.numArraySliceVars
+    || Map.member v r.boxedArraySliceVars
+    || Map.member v r.adtArraySliceVars
+    || Map.member v r.downcastAdtVars
+    || Map.member v r.downcastMaybeAdtVars
+    || Map.member v r.scalarizedRecExitVars
+    || Map.member v r.directRecPtrVars
+    || Map.member v r.borrowedTupleVars
+    || Map.member v r.unboxedTupleElemVars
+    || Map.member v r.worklistTupleParams
+    || Map.member v r.worklistNextVars
+    || Map.member v r.flatMapVars
+    || Map.member v r.hoistedForeignObjVars
+    || Map.member v r.linearLoopMaps
+    || Map.member v r.linearMapScalarRec
+    || Map.member v r.stackListParams
+    || Map.member v r.twoListQueues
+    || Map.member v r.unboxedVars
+    || Map.member v r.unboxedRecStateVars
+    || Map.member v r.unboxedLocalRecs
+    || Map.member v r.snocVecParams
+    || Map.member v r.snocStrParams
+    || Set.member v r.stackStrAccParams
+    || Map.member v r.hoParamVars
+    || Map.member v r.deferredDirectEffVars
+    || Map.member v r.unwrappedUncurriedVars
+    || Set.member v r.borrowedStrVars
+    || Set.member v r.borrowedAdtVars
+    || Set.member v r.borrowedRcAdtVars
+    || Set.member v r.borrowedRefValVars
+    || Set.member v r.stackStrVars
+    || Map.member v r.packedStr7Vars
+    || Map.member v r.knownAsciiStrVars
+    || Set.member v r.knownAsciiCharVars
+    || Set.member v r.localInt32Vars
+    || Set.member v r.smallMulIntVars
+    || Set.member v r.smallMulMaybeIntVars
 
 isDeadPureNullary :: NeutralExpr -> Boolean
 isDeadPureNullary e = case stripCodegenWrappers e of

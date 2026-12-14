@@ -410,6 +410,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
           Just entry -> Just <$> Store.loadCachedRustOrFail session' entry
     writtenShas <- emitWorkspaceIncremental
       { outDir: opts.outDir
+      , devMode: opts.devMode
       , threaded: prep.threaded
       , mainModule: opts.mainModule
       , fieldRenameMap: prep.fieldRenameMap
@@ -577,14 +578,11 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
   let fullMap = Map.union lazy.compiledMap matMap
       rawList = List.fromFoldable (Array.mapMaybe (\k -> Map.lookup k fullMap) orderedNames)
       preMonoArr = List.toUnfoldable rawList :: Array (Module Ann)
-  preMonoSums <-
-    if opts.devMode then pure []
-    else liftEffect $ Parallel.parMapEffect jobs (\mod@(Module m) -> do
-      let dotted = unwrap m.name
-      s <- computeModuleSummary false mod "" ""
-      pure (Tuple dotted { mono: s.monoSigHash, rec: s.recordTypesHash, declCount: Array.length m.decls, dataCount: Array.length m.dataDecls })
-    ) preMonoArr
-  let preMonoMap = Map.fromFoldable preMonoSums
+      preMonoMap =
+        if opts.devMode then Map.empty
+        else Map.fromFoldable $ map (\(Module m) ->
+          Tuple (unwrap m.name) { declCount: Array.length m.decls, dataCount: Array.length m.dataDecls }
+        ) preMonoArr
       monoList =
         if opts.devMode then rawList
         else monomorphizeAdts (buildGlobalTypes (Array.fromFoldable mono1)) mono1

@@ -23,6 +23,7 @@ data TokKind
   | TokChar
   | TokPunct String
   | TokExportDirective String
+  | TokConsumeDirective
   | TokOther
 
 derive instance eqTokKind :: Eq TokKind
@@ -62,12 +63,14 @@ tokenize src = Array.fromFoldable (List.reverse (go 0 Nil))
         Nothing -> acc
         Just c
           | isWs c -> go (i + 1) acc
-          -- Line comment (and // purust:export <name> directive)
+          -- Line comment (and // purust:export <name> / // purust:consume directives)
           | c == '/' && charAt (i + 1) == Just '/' ->
               let
                 end = skipToNewline (i + 2)
                 body = String.trim (sliceAt (i + 2) end src)
-              in case String.stripPrefix (Pattern "purust:export ") body of
+              in if body == "purust:consume" then
+                go end (Cons { kind: TokConsumeDirective, start: i, end } acc)
+              else case String.stripPrefix (Pattern "purust:export ") body of
                 Just exported ->
                   let name = String.trim exported
                   in if String.null name then go end acc
@@ -129,8 +132,9 @@ tokenize src = Array.fromFoldable (List.reverse (go 0 Nil))
 
   skipToNewline idx
     | idx >= len = len
-    | charAt idx == Just '\n' = idx + 1
-    | otherwise = skipToNewline (idx + 1)
+    | otherwise = case charAt idx of
+        Just '\n' -> idx + 1
+        _ -> skipToNewline (idx + 1)
 
   skipBlockComment idx depth
     | idx >= len || depth <= 0 = idx
@@ -156,12 +160,14 @@ tokenize src = Array.fromFoldable (List.reverse (go 0 Nil))
       _ -> n
     hasClosingHashes k remaining
       | remaining <= 0 = true
-      | charAt k == Just '#' = hasClosingHashes (k + 1) (remaining - 1)
-      | otherwise = false
+      | otherwise = case charAt k of
+          Just '#' -> hasClosingHashes (k + 1) (remaining - 1)
+          _ -> false
     findRawEnd k hashes
       | k >= len = len
-      | charAt k == Just '"' && hasClosingHashes (k + 1) hashes = k + 1 + hashes
-      | otherwise = findRawEnd (k + 1) hashes
+      | otherwise = case charAt k of
+          Just '"' | hasClosingHashes (k + 1) hashes -> k + 1 + hashes
+          _ -> findRawEnd (k + 1) hashes
 
   skipQuoted idx quote = goQ idx Nil
     where

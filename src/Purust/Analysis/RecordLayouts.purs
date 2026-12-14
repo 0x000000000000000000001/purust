@@ -258,7 +258,6 @@ matchesTargetRecordStruct structNameOf layouts targetSn propKeys =
 
 type CollectState =
   { closedFields :: Map String (Map String FieldObs)
-  , openFields :: Map String FieldObs
   , blockedStructs :: Set String
   , scalarVariants :: Map String (Set (Array (Tuple String RecordFieldKind)))
   }
@@ -272,30 +271,30 @@ computeTypedRecordLayouts
 computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
   let
     recordFieldObs structName field obs st =
-      let
-        curMap = fromMaybe Map.empty (Map.lookup structName st.closedFields)
-        nextObs = case Map.lookup field curMap of
-          Just prev -> mergeObs prev obs
-          Nothing -> obs
-      in
-        st { closedFields = Map.insert structName (Map.insert field nextObs curMap) st.closedFields }
+      if Set.member structName st.blockedStructs then st
+      else case Map.lookup structName st.closedFields of
+        Just curMap -> case Map.lookup field curMap of
+          Just prev ->
+            let nextObs = mergeObs prev obs
+            in if nextObs == prev then st
+               else st { closedFields = Map.insert structName (Map.insert field nextObs curMap) st.closedFields }
+          Nothing ->
+            st { closedFields = Map.insert structName (Map.insert field obs curMap) st.closedFields }
+        Nothing ->
+          st { closedFields = Map.insert structName (Map.singleton field obs) st.closedFields }
 
-    recordOpenObs field obs st =
-      let
-        nextObs = case Map.lookup field st.openFields of
-          Just prev -> mergeObs prev obs
-          Nothing -> obs
-      in
-        st { openFields = Map.insert field nextObs st.openFields }
-
-    blockStruct s st = st { blockedStructs = Set.insert s st.blockedStructs }
+    blockStruct s st =
+      if Set.member s st.blockedStructs then st
+      else st { blockedStructs = Set.insert s st.blockedStructs }
 
     recordScalarVariant structName fieldKinds st =
-      let
-        sorted = Array.sortWith (\(Tuple k _) -> k) fieldKinds
-        curSet = fromMaybe Set.empty (Map.lookup structName st.scalarVariants)
-      in
-        st { scalarVariants = Map.insert structName (Set.insert sorted curSet) st.scalarVariants }
+      if Set.member structName st.blockedStructs then st
+      else
+        let sorted = Array.sortWith (\(Tuple k _) -> k) fieldKinds
+        in case Map.lookup structName st.scalarVariants of
+          Just curSet | Set.member sorted curSet -> st
+          Just curSet -> st { scalarVariants = Map.insert structName (Set.insert sorted curSet) st.scalarVariants }
+          Nothing -> st { scalarVariants = Map.insert structName (Set.singleton sorted) st.scalarVariants }
 
     isSpecialEnumMod mn =
       mn == "Prim" || String.take 5 mn == "Prim_" || String.take 4 mn == "Prim"
@@ -378,11 +377,7 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
                 in case traverse (\(Tuple k vTy) -> map (Tuple k) (scalarRecordFieldKind vTy)) fields of
                   Just fks -> recordScalarVariant sName fks st1
                   Nothing -> st1
-            Just _ ->
-              -- Open row `{ k :: T | r }`: mark any conflicting/polymorphic open-row field type.
-              Array.foldl (\s (Tuple k vTy) ->
-                recordOpenObs k (if inForeign then ObsConflict else obsKindOf vTy) s
-              ) st fields
+            Just _ -> st
           stChildren = Array.foldl (\s (Tuple _ vTy) -> walkType inForeign vTy s) stRec fields
         in case mbTail of
           Just tailTy -> walkType inForeign tailTy stChildren
@@ -525,7 +520,7 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
         ) st3 (Map.values m.foreign)
 
     initState :: CollectState
-    initState = { closedFields: Map.empty, openFields: Map.empty, blockedStructs: Set.insert "Record_a" classStructs, scalarVariants: Map.empty }
+    initState = { closedFields: Map.empty, blockedStructs: Set.insert "Record_a" classStructs, scalarVariants: Map.empty }
 
     finalState = Array.foldl walkMod initState modules
 

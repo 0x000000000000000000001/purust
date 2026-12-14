@@ -74,6 +74,7 @@ type ResolvedMeta =
 
 emitWorkspace ::
   { outDir :: String
+  , devMode :: Boolean
   , threaded :: Boolean
   , mainModule :: String
   , fieldRenameMap :: Map String String
@@ -83,7 +84,7 @@ emitWorkspace ::
   , finalModules :: List.List (Module Ann)
   , allModules :: Map String GeneratedModule
   } -> Effect Unit
-emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, finalModules, allModules } = do
+emitWorkspace { outDir, devMode, threaded, mainModule, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, finalModules, allModules } = do
   let
     metaByKey = Map.fromFoldable $ map (\(Module mod) ->
       let dotted = unwrap mod.name
@@ -96,6 +97,7 @@ emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts
     ) allModules
   void $ emitWorkspaceIncremental
     { outDir
+    , devMode
     , threaded
     , mainModule
     , fieldRenameMap
@@ -109,6 +111,7 @@ emitWorkspace { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts
 
 emitWorkspaceIncremental ::
   { outDir :: String
+  , devMode :: Boolean
   , threaded :: Boolean
   , mainModule :: String
   , fieldRenameMap :: Map String String
@@ -119,7 +122,7 @@ emitWorkspaceIncremental ::
   , allModules :: Map String WorkspaceModule
   , loadCachedRust :: String -> Effect (Maybe GeneratedModule)
   } -> Effect (Map String WrittenCrateShas)
-emitWorkspaceIncremental { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, moduleExports, allModules, loadCachedRust } = do
+emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, moduleExports, allModules, loadCachedRust } = do
   outExists <- FS.exists outDir
   when (not outExists) (FS.mkdir outDir)
   srcExists <- FS.exists (outDir <> "/src")
@@ -221,7 +224,7 @@ emitWorkspaceIncremental { outDir, threaded, mainModule, fieldRenameMap, typedRe
   let usedValueEnums = valueEnumFieldsFromLayouts typedRecordLayouts
   let releaseProfileExtra =
         if Map.size allModules <= 512 then "lto = \"thin\"\n"
-        else "incremental = true\ncodegen-units = 16\n"
+        else "incremental = true\ncodegen-units = 64\nlto = \"off\"\n"
 
   let extraRootModKeys =
         (if Array.null specModules then [] else [ "Test_Spec_Discovery" ] <> map (\(Tuple _ key) -> key) specModules)
@@ -238,7 +241,7 @@ emitWorkspaceIncremental { outDir, threaded, mainModule, fieldRenameMap, typedRe
             }) resolvedAll
           reachable = Grouping.reachableModules (Array.cons mainModuleSanitized extraRootModKeys) allGroupNodes
           groupNodes = Map.filterKeys (\k -> Set.member k reachable) allGroupNodes
-      Just <$> Grouping.computeOrReuseGroupPlan outDir mainModuleSanitized groupNodes
+      Just <$> Grouping.computeOrReuseGroupPlan devMode outDir mainModuleSanitized groupNodes
     else do
       let gpath = Grouping.groupsFilePath outDir
       hasOld <- FS.exists gpath
@@ -449,7 +452,21 @@ emitGroupedCrates jobs outDir threaded mainKey plan resolvedAll loadCachedRust =
   let groupTomlShaMap = Map.fromFoldable groupTomlShasArr
 
   -- 2. Emit module .rs files: always fresh reachable modules, plus all reachable modules when repartitioned.
-  let activeResolvedArr = Array.filter (\(Tuple k _) -> Map.member k plan.modToGroup) (Map.toUnfoldable resolvedAll :: Array (Tuple String ResolvedMeta))
+  let allResolvedArr = Map.toUnfoldable resolvedAll :: Array (Tuple String ResolvedMeta)
+      activeResolvedArr = Array.filter (\(Tuple k _) -> Map.member k plan.modToGroup) allResolvedArr
+      prunedFreshShas = Array.mapMaybe (\(Tuple k r) ->
+        if Map.member k plan.modToGroup then Nothing
+        else case r.fresh of
+          Nothing -> Nothing
+          Just _ -> Just $ Tuple k
+            { libRsSha: ""
+            , cargoTomlSha: ""
+            , directDeps: r.directDeps
+            , codeSize: r.codeSize
+            , needsFancyRegex: r.needsFancyRegex
+            , needsTokio: r.needsTokio
+            }
+      ) allResolvedArr
       toWrite =
         if plan.repartitioned then activeResolvedArr
         else Array.filter (\(Tuple _ r) -> case r.fresh of
@@ -480,7 +497,7 @@ emitGroupedCrates jobs outDir threaded mainKey plan resolvedAll loadCachedRust =
           , needsTokio: r.needsTokio
           }
   ) toWrite
-  pure (Map.fromFoldable (Array.catMaybes written))
+  pure (Map.fromFoldable (Array.catMaybes written <> prunedFreshShas))
 
 ensureDir :: String -> Effect Unit
 ensureDir dir = do
@@ -509,7 +526,7 @@ hashCoreInputs exeFp threaded tokens fieldRenameMap typedRecordLayouts allShapes
     ) (Map.toUnfoldable typedRecordLayouts :: Array _)
   in
     Bin.sha256Utf8 $ String.joinWith "\x00"
-      [ "core-v2"
+      [ "core-v4"
       , exeFp
       , show threaded
       , String.joinWith "," tokens

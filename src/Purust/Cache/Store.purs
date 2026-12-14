@@ -193,7 +193,10 @@ prepareSession ctx modules = do
 
 preloadMeta :: Int -> NativeSession -> Effect (Map String LoadedEntry)
 preloadMeta jobs session = do
-  savedGroups <- Grouping.loadSavedGroupMap session.outDir
+  threshold <- Grouping.readGroupThreshold
+  savedGroups <-
+    if Array.length session.orderedNames > threshold then Grouping.loadSavedGroupMap session.outDir
+    else pure Map.empty
   entries <- Parallel.parMapEffect jobs (loadOne savedGroups) session.orderedNames
   pure $ Map.fromFoldable (Array.mapMaybe (\mb -> map (\e -> Tuple e.name e) mb) entries)
   where
@@ -209,6 +212,8 @@ preloadMeta jobs session = do
           diskOk <- case Map.lookup san savedGroups of
             Just g | g /= soloName ->
               Bin.fileMatchesSha256 (session.outDir <> "/" <> g <> "/src/mods/Purs_" <> san <> ".rs") meta.libRsSha
+            Nothing | not (Map.isEmpty savedGroups) && meta.libRsSha == "" ->
+              pure true
             _ -> do
               let modDir = session.outDir <> "/" <> soloName
               rsOk <- Bin.fileMatchesSha256 (modDir <> "/src/lib.rs") meta.libRsSha

@@ -16,7 +16,10 @@ module Purust.Ffi.Types
   , asClosedRecord
   , matchStructFields
   , resolveAlias
+  , resolveAliasWith
   , resolveRustTy
+  , resolveRustTyWith
+  , opaqueHandleSet
   ) where
 
 import Prelude
@@ -219,16 +222,27 @@ matchStructFields psFields rustFields
 
 --------------------------------------------------------------------------------
 
+opaqueHandleSet :: IdiomaticFfiConfig -> Set String
+opaqueHandleSet cfg =
+  Set.fromFoldable $ map (String.replaceAll (Pattern "'") (Replacement "_prime")) cfg.foreignDataNames
+
 resolveAlias :: ParsedRustFile -> RustTy -> RustTy
-resolveAlias = resolveRustTy Set.empty
+resolveAlias = resolveRustTyWith Set.empty Set.empty
+
+resolveAliasWith :: Set String -> ParsedRustFile -> RustTy -> RustTy
+resolveAliasWith opaqueHandles = resolveRustTyWith opaqueHandles Set.empty
 
 resolveRustTy :: Set String -> ParsedRustFile -> RustTy -> RustTy
-resolveRustTy tpSet parsed = go 6
+resolveRustTy = resolveRustTyWith Set.empty
+
+resolveRustTyWith :: Set String -> Set String -> ParsedRustFile -> RustTy -> RustTy
+resolveRustTyWith opaqueHandles tpSet parsed = go 6
   where
   go 0 ty = ty
   go n ty = case ty of
     RNamed name [] ->
       if Set.member name tpSet then RValue false
+      else if Set.member name opaqueHandles then ty
       else case Map.lookup name parsed.typeAliases of
         Just target -> go (n - 1) target
         Nothing -> ty
@@ -238,12 +252,18 @@ resolveRustTy tpSet parsed = go 6
     RResult okT errT -> RResult (go (n - 1) okT) (go (n - 1) errT)
     RVec inner -> RVec (go (n - 1) inner)
     RSlice inner -> RSlice (go (n - 1) inner)
+    RUnsizedSlice inner -> RUnsizedSlice (go (n - 1) inner)
+    RCow inner -> RCow (go (n - 1) inner)
+    RImplAsRef inner -> RImplAsRef (go (n - 1) inner)
+    RImplInto inner -> RImplInto (go (n - 1) inner)
+    RImplIntoIter inner -> RImplIntoIter (go (n - 1) inner)
     RTuple a b -> RTuple (go (n - 1) a) (go (n - 1) b)
     RRef inner -> case go (n - 1) inner of
       RValue _ -> RValue true
       RRawString _ -> RRawString true
       RCancelToken _ -> RCancelToken true
       other -> RRef other
+    RMutRef inner -> RMutRef (go (n - 1) inner)
     RImplFn f -> RImplFn { args: map (go (n - 1)) f.args, ret: go (n - 1) f.ret }
     RFuncN f -> RFuncN (f { args = map (go (n - 1)) f.args, ret = go (n - 1) f.ret })
     RSmartPtr s -> RSmartPtr (s { inner = go (n - 1) s.inner })

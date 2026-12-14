@@ -23,6 +23,14 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
 import Purust.CodeGen (codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
 import Purust.Ffi.Adapt (adaptParamList, adaptReturn)
+import Purust.Ffi.Handles
+  ( CallCtx(..)
+  , HandleMode(..)
+  , HandleModes
+  , analyzeHandleModes
+  , emitHandleWrapper
+  , fnUsesManagedHandle
+  )
 import Purust.Ffi.Parser (ParsedRustFile, RustConst, RustFn, RustParam, RustTy(..), parseRustFile)
 import Purust.Ffi.Types (IdiomaticFfiConfig) as FfiTypes
 import Purust.Ffi.Types
@@ -31,8 +39,9 @@ import Purust.Ffi.Types
   , asEffectFnAff
   , asUncurriedEffectFn
   , asUncurriedPureFn
-  , resolveAlias
-  , resolveRustTy
+  , opaqueHandleSet
+  , resolveAliasWith
+  , resolveRustTyWith
   )
 
 type FfiDirectEff =
@@ -49,6 +58,7 @@ type AdaptedFfi =
   , directEffs :: Array FfiDirectEff
   }
 
+--------------------------------------------------------------------------------
 -- Source Span Stripping (for #[purust_export("...")])
 --------------------------------------------------------------------------------
 
@@ -100,17 +110,18 @@ adaptFfi cfg foreignMap rustSource =
       else
         let
           cleanedSource = stripSourceSpans rustSource parsed.stripSpans
+          handleModes = analyzeHandleModes cfg parsed foreignMap
           reexports = Array.mapMaybe (\rawDataName ->
             let native = String.replaceAll (Pattern "'") (Replacement "_prime") rawDataName
             in if Set.member native parsed.pubTypes then
-                 Just ("pub use __purust_ffi::" <> native <> ";")
+                 Just (emitHandleWrapper native (fromMaybe HandleRaw (Map.lookup native handleModes)))
                else Nothing
           ) (Array.nub cfg.foreignDataNames)
           srcMentionsFastExn =
             String.contains (Pattern "fast_exn") rustSource
               || String.contains (Pattern "throwException") rustSource
               || String.contains (Pattern ".raise()") rustSource
-          bridgeResults = Array.mapMaybe (emitForeignBridge cfg parsed srcMentionsFastExn pubFnMap pubConstMap) foreignList
+          bridgeResults = Array.mapMaybe (emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap) foreignList
           handled = Set.fromFoldable (map _.rawName bridgeResults)
           directEffs = Array.mapMaybe _.directEff bridgeResults
           bridgesCode = String.joinWith "\n\n" (map _.code bridgeResults)
@@ -158,14 +169,16 @@ tyHasCallable = case _ of
 emitForeignBridge
   :: IdiomaticFfiConfig
   -> ParsedRustFile
+  -> HandleModes
   -> Boolean
   -> Map String RustFn
   -> Map String RustConst
   -> Tuple Ident (Maybe ExprType)
   -> Maybe BridgeOutput
-emitForeignBridge cfg parsed srcMentionsFastExn pubFnMap pubConstMap (Tuple (Ident rawName) mbTy) = do
+emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap (Tuple (Ident rawName) mbTy) = do
   ty <- mbTy
   let
+    opaqueHandles = opaqueHandleSet cfg
     cleanName = sanitizeIdent rawName
     bridgeName = cfg.modPrefix <> cleanName
     argTypes = extractAllArgTypes ty
@@ -178,18 +191,18 @@ emitForeignBridge cfg parsed srcMentionsFastExn pubFnMap pubConstMap (Tuple (Ide
   case lookupEither rawName cleanName pubConstMap of
     Just cItem | Array.null argTypes ->
       let
-        body = adaptReturn cfg parsed retType (abiRetTy == "crate::UnknownType") abiRetTy cItem.ty ("__purust_ffi::" <> cItem.rustName)
+        body = adaptReturn cfg parsed handleModes retType (abiRetTy == "crate::UnknownType") abiRetTy cItem.ty ("__purust_ffi::" <> cItem.rustName)
       in Just { rawName, code: sig <> " {\n    " <> body <> "\n}", directEff: Nothing }
     _ -> case lookupEither rawName cleanName pubFnMap of
       Nothing -> Nothing
       Just fn ->
         let
-          resolvedFn = resolveFnTypes parsed fn
+          resolvedFn = resolveFnTypes opaqueHandles parsed fn
         in case asEffectFnAff retType, asEffect cfg retType of
           Nothing, Just effInner | Array.length argTypes == Array.length resolvedFn.params && abiRetTy == "crate::UnknownType" ->
             let
               effName = bridgeName <> "__eff"
-              directBody = emitEffectDirectBody cfg parsed resolvedFn argTypes abiArgTys effInner
+              directBody = emitEffectDirectBody cfg parsed handleModes resolvedFn argTypes abiArgTys effInner
               effSig = "#[inline(always)]\npub fn " <> effName <> "(" <> String.joinWith ", " sigParams <> ") -> crate::UnknownType"
               callArgs = Array.mapWithIndex (\i _ -> "a" <> show i <> ".clone()") argTypes
               thunkBody =
@@ -197,26 +210,27 @@ emitForeignBridge cfg parsed srcMentionsFastExn pubFnMap pubConstMap (Tuple (Ide
                   "    purust_core::Value::Func1(purust_core::Func1::Static(|_u| { _u.drop_fast(); " <> effName <> "() }))"
                 else
                   "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |_u| { _u.drop_fast(); " <> effName <> "(" <> String.joinWith ", " callArgs <> ") })))"
-              isResultRet = case resolveAlias parsed resolvedFn.retTy of
+              isResultRet = case resolveAliasWith opaqueHandles parsed resolvedFn.retTy of
                 RResult _ _ -> true
                 _ -> false
-              hasFnParam = Array.any (\p -> case resolveAlias parsed p.ty of
+              hasFnParam = Array.any (\p -> case resolveAliasWith opaqueHandles parsed p.ty of
                 RImplFn _ -> true
                 RFuncN _ -> true
                 _ -> false) resolvedFn.params
-              noFastExn = not srcMentionsFastExn && not isResultRet && not hasFnParam && not (Array.any tyHasCallable argTypes)
+              hasManaged = fnUsesManagedHandle handleModes resolvedFn
+              noFastExn = not srcMentionsFastExn && not isResultRet && not hasFnParam && not hasManaged && not (Array.any tyHasCallable argTypes)
               code = effSig <> " {\n" <> directBody <> "\n}\n\n" <> sig <> " {\n" <> thunkBody <> "\n}"
             in Just { rawName, code, directEff: Just { name: bridgeName, effName, argTypes, noFastExn } }
           _, _ ->
             let
-              body = emitFnBridgeBody cfg parsed rawName resolvedFn argTypes abiArgTys retType abiRetTy
+              body = emitFnBridgeBody cfg parsed handleModes rawName resolvedFn argTypes abiArgTys retType abiRetTy
             in Just { rawName, code: sig <> " {\n" <> body <> "\n}", directEff: Nothing }
 
-resolveFnTypes :: ParsedRustFile -> RustFn -> RustFn
-resolveFnTypes parsed fn =
+resolveFnTypes :: Set String -> ParsedRustFile -> RustFn -> RustFn
+resolveFnTypes opaqueHandles parsed fn =
   let
     tpSet = Set.fromFoldable fn.typeParams
-    res = resolveRustTy tpSet parsed
+    res = resolveRustTyWith opaqueHandles tpSet parsed
   in fn
     { params = map (\p -> p { ty = res p.ty }) fn.params
     , retTy = res fn.retTy
@@ -231,9 +245,15 @@ rustTyMentionsName target = go
     RResult a b -> go a || go b
     RVec a -> go a
     RSlice a -> go a
+    RUnsizedSlice a -> go a
+    RCow a -> go a
+    RImplAsRef a -> go a
+    RImplInto a -> go a
+    RImplIntoIter a -> go a
     RTuple a b -> go a || go b
     RFuture a -> go a
     RRef a -> go a
+    RMutRef a -> go a
     RSmartPtr s -> go s.inner
     RImplFn f -> Array.any go f.args || go f.ret
     RFuncN f -> Array.any go f.args || go f.ret
@@ -254,6 +274,12 @@ arityMismatchBody modName rawName rustName expected actual =
   "`: PureScript declares " <> show expected <> " argument(s), Rust `pub fn " <> rustName <>
   "` takes " <> show actual <> " parameter(s)\");\n    unreachable!()"
 
+compileErrorBody :: Array String -> Maybe String
+compileErrorBody pre =
+  let errs = Array.filter (String.contains (Pattern "compile_error!(")) pre
+  in if Array.null errs then Nothing
+     else Just (String.joinWith "\n" (map (\e -> "    " <> e) errs) <> "\n    unreachable!()")
+
 lookupEither :: forall v. String -> String -> Map String v -> Maybe v
 lookupEither k1 k2 m = case Map.lookup k1 m of
   Just v -> Just v
@@ -262,6 +288,7 @@ lookupEither k1 k2 m = case Map.lookup k1 m of
 emitFnBridgeBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
+  -> HandleModes
   -> String
   -> RustFn
   -> Array ExprType
@@ -269,21 +296,21 @@ emitFnBridgeBody
   -> ExprType
   -> String
   -> String
-emitFnBridgeBody cfg parsed rawName fn argTypes abiArgTys retType abiRetTy =
+emitFnBridgeBody cfg parsed handleModes rawName fn argTypes abiArgTys retType abiRetTy =
   case asEffectFnAff retType of
     Just affInner ->
-      emitEffectFnAffBody cfg parsed rawName fn argTypes abiArgTys affInner
+      emitEffectFnAffBody cfg parsed handleModes rawName fn argTypes abiArgTys affInner
     Nothing -> case asEffect cfg retType of
       Just effInner ->
-        emitEffectBody cfg parsed rawName fn argTypes abiArgTys effInner
+        emitEffectBody cfg parsed handleModes rawName fn argTypes abiArgTys effInner
       Nothing -> case asUncurriedEffectFn retType of
         Just unc ->
-          emitUncurriedBody cfg parsed rawName true fn argTypes abiArgTys unc.arity unc.args unc.ret
+          emitUncurriedBody cfg parsed handleModes rawName true fn argTypes abiArgTys unc.arity unc.args unc.ret
         Nothing -> case asUncurriedPureFn retType of
           Just unc ->
-            emitUncurriedBody cfg parsed rawName false fn argTypes abiArgTys unc.arity unc.args unc.ret
+            emitUncurriedBody cfg parsed handleModes rawName false fn argTypes abiArgTys unc.arity unc.args unc.ret
           Nothing ->
-            emitPureBody cfg parsed rawName fn argTypes abiArgTys retType abiRetTy
+            emitPureBody cfg parsed handleModes rawName fn argTypes abiArgTys retType abiRetTy
 
 -- 1. EffectFnAff a
 
@@ -296,15 +323,17 @@ data CancelParam
 emitEffectFnAffBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
+  -> HandleModes
   -> String
   -> RustFn
   -> Array ExprType
   -> Array String
   -> ExprType
   -> String
-emitEffectFnAffBody cfg parsed rawName fn argTypes abiArgTys affInner =
+emitEffectFnAffBody cfg parsed handleModes rawName fn argTypes abiArgTys affInner =
   let
-    retTyResolved = resolveAlias parsed fn.retTy
+    opaqueHandles = opaqueHandleSet cfg
+    retTyResolved = resolveAliasWith opaqueHandles parsed fn.retTy
     hasExtraParam = Array.length fn.params == Array.length argTypes + 1
     Tuple cancelParam userParams = case Array.head fn.params of
       Just { ty: RCancelToken isRef } ->
@@ -340,147 +369,231 @@ emitEffectFnAffBody cfg parsed rawName fn argTypes abiArgTys affInner =
       CancelAtomicBool true -> ["&*__cancel_flag"]
       CancelAtomicBool false -> ["__cancel.flag()"]
     clones = Array.mapWithIndex (\i _ -> "        let a" <> show i <> " = a" <> show i <> ".clone();") argTypes
-    adapted = adaptParamList cfg parsed argTypes abiArgTys userParams (\i -> "a" <> show i) "__arg"
+    callCtx = if fn.isAsync then CtxAsyncAff else CtxSyncAff
+    adapted = adaptParamList cfg parsed handleModes callCtx argTypes abiArgTys userParams (\i -> "a" <> show i) "__arg"
     callArgs = cancelArg <> adapted.exprs
     rawCall = "__purust_ffi::" <> fn.rustName <> "(" <> String.joinWith ", " callArgs <> ")"
-  in
-    if fn.isAsync then
-      let
-        Tuple okTy callWithAwait = case retTyResolved of
-          RResult okT _ -> Tuple okT (rawCall <> ".await")
-          other -> Tuple other ("std::result::Result::<_, purust_core::Error>::Ok(" <> rawCall <> ".await)")
-        encodeBody = adaptReturn cfg parsed affInner true "crate::UnknownType" okTy "__res"
-        preLines = map (\l -> "                " <> l) (cancelPre <> adapted.pre)
-        guardKeep = case cancelParam of
-          CancelOneshot -> "                let _ = &__cancel_guard;\n"
-          _ -> ""
-      in
-        "    purust_core::aff::from_future_with(\n" <>
-        "        " <> abortOnCancel <> ",\n" <>
-        "        move |__cancel| {\n" <>
-        joinLines clones <>
-        "            async move {\n" <>
-        joinLines preLines <>
-        guardKeep <>
-        "                " <> callWithAwait <> "\n" <>
-        "            }\n" <>
-        "        },\n" <>
-        "        move |__res| " <> encodeBody <> ",\n" <>
-        "    )"
-    else case retTyResolved of
-      RFuture futOut ->
+  in case compileErrorBody adapted.pre of
+    Just errBody -> errBody
+    Nothing ->
+      if fn.isAsync then
         let
-          preLines = map (\l -> "            " <> l) (cancelPre <> adapted.pre)
-          keepGuardStmt = case cancelParam of
-            CancelOneshot -> "let __keep_cancel = __cancel_guard; "
-            _ -> ""
-          Tuple okTy futExpr = case resolveAlias parsed futOut of
+          Tuple okTy callWithAwait = case retTyResolved of
             RResult okT _ ->
-              case cancelParam of
-                CancelOneshot -> Tuple okT ("{ let __fut = " <> rawCall <> "; async move { " <> keepGuardStmt <> "__fut.await } }")
-                _ -> Tuple okT rawCall
-            other -> Tuple other ("{ let __fut = " <> rawCall <> "; async move { " <> keepGuardStmt <> "std::result::Result::<_, purust_core::Error>::Ok(__fut.await) } }")
-          encodeBody = adaptReturn cfg parsed affInner true "crate::UnknownType" okTy "__res"
+              Tuple okT (rawCall <> ".await.map_err(purust_core::PurustExceptionError::new)")
+            other ->
+              Tuple other ("std::result::Result::<_, purust_core::Error>::Ok(" <> rawCall <> ".await)")
+          encodeBody = adaptReturn cfg parsed handleModes affInner true "crate::UnknownType" okTy "__res"
+          preLines = map (\l -> "                " <> l) (cancelPre <> adapted.pre)
+          guardKeep = case cancelParam of
+            CancelOneshot -> "                let _ = &__cancel_guard;\n"
+            _ -> ""
         in
           "    purust_core::aff::from_future_with(\n" <>
           "        " <> abortOnCancel <> ",\n" <>
           "        move |__cancel| {\n" <>
           joinLines clones <>
+          "            async move {\n" <>
           joinLines preLines <>
-          "            " <> futExpr <> "\n" <>
+          guardKeep <>
+          "                " <> callWithAwait <> "\n" <>
+          "            }\n" <>
           "        },\n" <>
           "        move |__res| " <> encodeBody <> ",\n" <>
           "    )"
-      otherRet ->
-        -- Synchronous EffectFnAff (e.g. fast hashing without Tokio spawn)
-        let
-          preLines = map (\l -> "            " <> l) adapted.pre
-          Tuple okTy syncCall = case otherRet of
-            RResult okT _ -> Tuple okT rawCall
-            other -> Tuple other ("std::result::Result::<_, purust_core::Error>::Ok(" <> rawCall <> ")")
-          encodeBody = adaptReturn cfg parsed affInner true "crate::UnknownType" okTy "__res"
-        in
-          "    purust_core::aff::from_sync_with(\n" <>
-          "        move || {\n" <>
-          joinLines clones <>
-          joinLines preLines <>
-          "            " <> syncCall <> "\n" <>
-          "        },\n" <>
-          "        move |__res| " <> encodeBody <> ",\n" <>
-          "    )"
+      else case retTyResolved of
+        RFuture futOut ->
+          let
+            preLines = map (\l -> "            " <> l) (cancelPre <> adapted.pre)
+            keepGuardStmt = case cancelParam of
+              CancelOneshot -> "let __keep_cancel = __cancel_guard; "
+              _ -> ""
+            hasManaged = fnUsesManagedHandle handleModes (fn { params = userParams })
+            Tuple okTy isResFut = case resolveAliasWith opaqueHandles parsed futOut of
+              RResult okT _ -> Tuple okT true
+              other -> Tuple other false
+            encodeBody = adaptReturn cfg parsed handleModes affInner true "crate::UnknownType" okTy "__res"
+          in if hasManaged then
+            let
+              iifePre = map (\l -> "                " <> l) (cancelPre <> adapted.pre)
+              awaitArm =
+                if isResFut then "__fut.await.map_err(purust_core::PurustExceptionError::new)"
+                else "std::result::Result::<_, purust_core::Error>::Ok(__fut.await)"
+            in
+              "    purust_core::aff::from_future_with(\n" <>
+              "        " <> abortOnCancel <> ",\n" <>
+              "        move |__cancel| {\n" <>
+              joinLines clones <>
+              "            let __res_fut: std::result::Result<_, purust_core::PurustExceptionError> = (|| {\n" <>
+              joinLines iifePre <>
+              "                std::result::Result::Ok(" <> rawCall <> ")\n" <>
+              "            })();\n" <>
+              "            async move {\n" <>
+              "                match __res_fut {\n" <>
+              "                    std::result::Result::Ok(__fut) => { " <> keepGuardStmt <> awaitArm <> " }\n" <>
+              "                    std::result::Result::Err(__e) => std::result::Result::Err(__e),\n" <>
+              "                }\n" <>
+              "            }\n" <>
+              "        },\n" <>
+              "        move |__res| " <> encodeBody <> ",\n" <>
+              "    )"
+          else
+            let
+              futExpr =
+                if isResFut then
+                  case cancelParam of
+                    CancelOneshot -> "{ let __fut = " <> rawCall <> "; async move { " <> keepGuardStmt <> "__fut.await } }"
+                    _ -> rawCall
+                else
+                  "{ let __fut = " <> rawCall <> "; async move { " <> keepGuardStmt <> "std::result::Result::<_, purust_core::Error>::Ok(__fut.await) } }"
+            in
+              "    purust_core::aff::from_future_with(\n" <>
+              "        " <> abortOnCancel <> ",\n" <>
+              "        move |__cancel| {\n" <>
+              joinLines clones <>
+              joinLines preLines <>
+              "            " <> futExpr <> "\n" <>
+              "        },\n" <>
+              "        move |__res| " <> encodeBody <> ",\n" <>
+              "    )"
+        otherRet ->
+          -- Synchronous EffectFnAff (runs encodeBody before dropping handle guards so &str / &[T] work!)
+          let
+            preLines = map (\l -> "            " <> l) adapted.pre
+            syncBody = case otherRet of
+              RResult okT _ ->
+                let enc = adaptReturn cfg parsed handleModes affInner true "crate::UnknownType" okT "__res"
+                in
+                  "            match " <> rawCall <> " {\n" <>
+                  "                std::result::Result::Ok(__res) => { let __out = " <> enc <> "; std::result::Result::Ok(__out) }\n" <>
+                  "                std::result::Result::Err(__e) => std::result::Result::Err(purust_core::PurustExceptionError::new(__e)),\n" <>
+                  "            }\n"
+              other ->
+                let enc = adaptReturn cfg parsed handleModes affInner true "crate::UnknownType" other "__res"
+                in
+                  "            let __res = " <> rawCall <> ";\n" <>
+                  "            let __out = " <> enc <> ";\n" <>
+                  "            std::result::Result::<_, purust_core::Error>::Ok(__out)\n"
+          in
+            "    purust_core::aff::from_sync(\n" <>
+            "        move || {\n" <>
+            joinLines clones <>
+            joinLines preLines <>
+            syncBody <>
+            "        },\n" <>
+            "    )"
 
 -- 2. Sync Effect a
+emitSyncEffectCore
+  :: IdiomaticFfiConfig
+  -> ParsedRustFile
+  -> HandleModes
+  -> String
+  -> RustFn
+  -> Array String
+  -> String
+  -> ExprType
+  -> String
+emitSyncEffectCore cfg parsed handleModes indent fn adaptedPre rawCall effInner =
+  let
+    opaqueHandles = opaqueHandleSet cfg
+    hasManaged = fnUsesManagedHandle handleModes fn
+  in if hasManaged then
+    let
+      innerInd = indent <> "    "
+      preLines = map (\l -> innerInd <> l) adaptedPre
+      callLines = case resolveAliasWith opaqueHandles parsed fn.retTy of
+        RResult okTy _ ->
+          innerInd <> "let __res = match " <> rawCall <> " {\n" <>
+          innerInd <> "    std::result::Result::Ok(__v) => __v,\n" <>
+          innerInd <> "    std::result::Result::Err(__e) => return std::result::Result::Err(purust_core::PurustExceptionError::new(__e)),\n" <>
+          innerInd <> "};\n" <>
+          innerInd <> "let __out = " <> adaptReturn cfg parsed handleModes effInner true "crate::UnknownType" okTy "__res" <> ";\n" <>
+          innerInd <> "std::result::Result::Ok(__out)\n"
+        otherTy ->
+          innerInd <> "let __res = " <> rawCall <> ";\n" <>
+          innerInd <> "let __out = " <> adaptReturn cfg parsed handleModes effInner true "crate::UnknownType" otherTy "__res" <> ";\n" <>
+          innerInd <> "std::result::Result::Ok(__out)\n"
+    in
+      indent <> "let __call_res: std::result::Result<crate::UnknownType, purust_core::PurustExceptionError> = (|| {\n" <>
+      joinLines preLines <>
+      callLines <>
+      indent <> "})();\n" <>
+      indent <> "match __call_res {\n" <>
+      indent <> "    std::result::Result::Ok(__v) => __v,\n" <>
+      indent <> "    std::result::Result::Err(__e) => __e.raise(),\n" <>
+      indent <> "}"
+  else
+    let
+      preLines = map (\l -> indent <> l) adaptedPre
+      callLines = case resolveAliasWith opaqueHandles parsed fn.retTy of
+        RResult okTy _ ->
+          indent <> "let __res = match " <> rawCall <> " {\n" <>
+          indent <> "    std::result::Result::Ok(__v) => __v,\n" <>
+          indent <> "    std::result::Result::Err(__e) => purust_core::PurustExceptionError::new(__e).raise(),\n" <>
+          indent <> "};\n" <>
+          indent <> adaptReturn cfg parsed handleModes effInner true "crate::UnknownType" okTy "__res"
+        otherTy ->
+          indent <> "let __res = " <> rawCall <> ";\n" <>
+          indent <> adaptReturn cfg parsed handleModes effInner true "crate::UnknownType" otherTy "__res"
+    in
+      joinLines preLines <> callLines
+
 emitEffectDirectBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
+  -> HandleModes
   -> RustFn
   -> Array ExprType
   -> Array String
   -> ExprType
   -> String
-emitEffectDirectBody cfg parsed fn argTypes abiArgTys effInner =
+emitEffectDirectBody cfg parsed handleModes fn argTypes abiArgTys effInner =
   let
-    adapted = adaptParamList cfg parsed argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
-    preLines = map (\l -> "    " <> l) adapted.pre
+    adapted = adaptParamList cfg parsed handleModes CtxSyncEff argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
     rawCall = "__purust_ffi::" <> fn.rustName <> "(" <> String.joinWith ", " adapted.exprs <> ")"
-    callLines = case resolveAlias parsed fn.retTy of
-      RResult okTy _ ->
-        "    let __res = match " <> rawCall <> " {\n" <>
-        "        std::result::Result::Ok(__v) => __v,\n" <>
-        "        std::result::Result::Err(__e) => purust_core::PurustExceptionError::new(__e).raise(),\n" <>
-        "    };\n" <>
-        "    " <> adaptReturn cfg parsed effInner true "crate::UnknownType" okTy "__res"
-      otherTy ->
-        "    let __res = " <> rawCall <> ";\n" <>
-        "    " <> adaptReturn cfg parsed effInner true "crate::UnknownType" otherTy "__res"
-  in
-    joinLines preLines <> callLines
+  in case compileErrorBody adapted.pre of
+    Just errBody -> errBody
+    Nothing -> emitSyncEffectCore cfg parsed handleModes "    " fn adapted.pre rawCall effInner
 
 emitEffectBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
+  -> HandleModes
   -> String
   -> RustFn
   -> Array ExprType
   -> Array String
   -> ExprType
   -> String
-emitEffectBody cfg parsed rawName fn argTypes abiArgTys effInner =
+emitEffectBody cfg parsed handleModes rawName fn argTypes abiArgTys effInner =
   if Array.length argTypes /= Array.length fn.params then
     arityMismatchBody cfg.modName rawName fn.rustName (Array.length argTypes) (Array.length fn.params)
   else
   let
     clones = Array.mapWithIndex (\i _ -> "        let a" <> show i <> " = a" <> show i <> ".clone();") argTypes
-    adapted = adaptParamList cfg parsed argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
-    preLines = map (\l -> "        " <> l) adapted.pre
+    adapted = adaptParamList cfg parsed handleModes CtxSyncEff argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
     rawCall = "__purust_ffi::" <> fn.rustName <> "(" <> String.joinWith ", " adapted.exprs <> ")"
-    callLines = case resolveAlias parsed fn.retTy of
-      RResult okTy _ ->
-        "        let __res = match " <> rawCall <> " {\n" <>
-        "            std::result::Result::Ok(__v) => __v,\n" <>
-        "            std::result::Result::Err(__e) => purust_core::PurustExceptionError::new(__e).raise(),\n" <>
-        "        };\n" <>
-        "        " <> adaptReturn cfg parsed effInner true "crate::UnknownType" okTy "__res"
-      otherTy ->
-        "        let __res = " <> rawCall <> ";\n" <>
-        "        " <> adaptReturn cfg parsed effInner true "crate::UnknownType" otherTy "__res"
-  in
-    if Array.null argTypes then
-      "    purust_core::Value::Func1(purust_core::Func1::Static(|_| {\n" <>
-      joinLines preLines <>
-      callLines <> "\n" <>
-      "    }))"
-    else
-      "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |_| {\n" <>
-      joinLines clones <>
-      joinLines preLines <>
-      callLines <> "\n" <>
-      "    })))"
+  in case compileErrorBody adapted.pre of
+    Just errBody -> errBody
+    Nothing ->
+      let coreBody = emitSyncEffectCore cfg parsed handleModes "        " fn adapted.pre rawCall effInner
+      in
+        if Array.null argTypes then
+          "    purust_core::Value::Func1(purust_core::Func1::Static(|_| {\n" <>
+          coreBody <> "\n" <>
+          "    }))"
+        else
+          "    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |_| {\n" <>
+          joinLines clones <>
+          coreBody <> "\n" <>
+          "    })))"
 
 -- 3. Uncurried EffectFnN / FnN
 emitUncurriedBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
+  -> HandleModes
   -> String
   -> Boolean -- isEffect
   -> RustFn
@@ -490,7 +603,7 @@ emitUncurriedBody
   -> Array ExprType
   -> ExprType
   -> String
-emitUncurriedBody cfg parsed rawName isEffect fn outerArgTys outerAbiTys arity uncArgTys uncRet =
+emitUncurriedBody cfg parsed handleModes rawName isEffect fn outerArgTys outerAbiTys arity uncArgTys uncRet =
   let
     allPsTys = outerArgTys <> uncArgTys
   in if Array.length allPsTys /= Array.length fn.params then
@@ -502,38 +615,43 @@ emitUncurriedBody cfg parsed rawName isEffect fn outerArgTys outerAbiTys arity u
     varName i = if i < outerCount then "a" <> show i else "__u" <> show (i - outerCount)
     clones = Array.mapWithIndex (\i _ -> "        let a" <> show i <> " = a" <> show i <> ".clone();") outerArgTys
     uncParams = Array.mapWithIndex (\i _ -> "__u" <> show i <> ": crate::UnknownType") uncArgTys
-    adapted = adaptParamList cfg parsed allPsTys allAbiTys fn.params varName "__arg"
-    preLines = map (\l -> "        " <> l) adapted.pre
+    callCtx = if isEffect then CtxSyncEff else CtxPure
+    adapted = adaptParamList cfg parsed handleModes callCtx allPsTys allAbiTys fn.params varName "__arg"
     rawCall = "__purust_ffi::" <> fn.rustName <> "(" <> String.joinWith ", " adapted.exprs <> ")"
-    callLines = case resolveAlias parsed fn.retTy of
-      RResult okTy _ | isEffect ->
-        "        let __res = match " <> rawCall <> " {\n" <>
-        "            std::result::Result::Ok(__v) => __v,\n" <>
-        "            std::result::Result::Err(__e) => purust_core::PurustExceptionError::new(__e).raise(),\n" <>
-        "        };\n" <>
-        "        " <> adaptReturn cfg parsed uncRet true "crate::UnknownType" okTy "__res"
-      otherTy ->
-        "        let __res = " <> rawCall <> ";\n" <>
-        "        " <> adaptReturn cfg parsed uncRet true "crate::UnknownType" otherTy "__res"
-    funcN = "Func" <> show arity
-    paramHeader = String.joinWith ", " uncParams
-  in
-    if Array.null outerArgTys then
-      "    purust_core::Value::" <> funcN <> "(purust_core::" <> funcN <> "::Static(|" <> paramHeader <> "| {\n" <>
-      joinLines preLines <>
-      callLines <> "\n" <>
-      "    }))"
-    else
-      "    purust_core::Value::" <> funcN <> "(purust_core::" <> funcN <> "::Shared(std::rc::Rc::new(move |" <> paramHeader <> "| {\n" <>
-      joinLines clones <>
-      joinLines preLines <>
-      callLines <> "\n" <>
-      "    })))"
+  in case compileErrorBody adapted.pre of
+    Just errBody -> errBody
+    Nothing ->
+      let
+        coreBody =
+          if isEffect then
+            emitSyncEffectCore cfg parsed handleModes "        " fn adapted.pre rawCall uncRet
+          else
+            let
+              preLines = map (\l -> "        " <> l) adapted.pre
+              retExpr = adaptReturn cfg parsed handleModes uncRet true "crate::UnknownType" fn.retTy "__res"
+            in
+              joinLines preLines <>
+              "        let __res = " <> rawCall <> ";\n" <>
+              "        let __out = " <> retExpr <> ";\n" <>
+              "        __out"
+        funcN = "Func" <> show arity
+        paramHeader = String.joinWith ", " uncParams
+      in
+        if Array.null outerArgTys then
+          "    purust_core::Value::" <> funcN <> "(purust_core::" <> funcN <> "::Static(|" <> paramHeader <> "| {\n" <>
+          coreBody <> "\n" <>
+          "    }))"
+        else
+          "    purust_core::Value::" <> funcN <> "(purust_core::" <> funcN <> "::Shared(std::rc::Rc::new(move |" <> paramHeader <> "| {\n" <>
+          joinLines clones <>
+          coreBody <> "\n" <>
+          "    })))"
 
 -- 4. Pure functions & 0-arg memoized values
 emitPureBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
+  -> HandleModes
   -> String
   -> RustFn
   -> Array ExprType
@@ -541,35 +659,36 @@ emitPureBody
   -> ExprType
   -> String
   -> String
-emitPureBody cfg parsed rawName fn argTypes abiArgTys retType abiRetTy =
+emitPureBody cfg parsed handleModes rawName fn argTypes abiArgTys retType abiRetTy =
   if Array.length argTypes /= Array.length fn.params then
     arityMismatchBody cfg.modName rawName fn.rustName (Array.length argTypes) (Array.length fn.params)
   else
   let
-    adapted = adaptParamList cfg parsed argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
-    preLines = map (\l -> "    " <> l) adapted.pre
+    adapted = adaptParamList cfg parsed handleModes CtxPure argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
     origParams = fromMaybe fn.params (map _.params (Array.find (\f -> f.rustName == fn.rustName) parsed.fns))
     turbo = fnTurbofish fn origParams
     rawCall = "__purust_ffi::" <> fn.rustName <> turbo <> "(" <> String.joinWith ", " adapted.exprs <> ")"
-    retExpr = adaptReturn cfg parsed retType (abiRetTy == "crate::UnknownType") abiRetTy fn.retTy "__res"
-  in
-    if Array.null argTypes && Array.null fn.params then
-      -- 0-arg pure value: memoize once per thread (matching ModuleValues / Router.empty / Config)
-      "    thread_local! {\n" <>
-      "        static __PURUST_VAL: std::cell::OnceCell<" <> abiRetTy <> "> = const { std::cell::OnceCell::new() };\n" <>
-      "    }\n" <>
-      "    __PURUST_VAL.with(|__cell| {\n" <>
-      "        __cell.get_or_init(|| {\n" <>
-      "            let __res = " <> rawCall <> ";\n" <>
-      "            " <> retExpr <> "\n" <>
-      "        }).clone()\n" <>
-      "    })"
-    else
-      joinLines preLines <>
-      "    let __res = " <> rawCall <> ";\n" <>
-      "    " <> retExpr
+    retExpr = adaptReturn cfg parsed handleModes retType (abiRetTy == "crate::UnknownType") abiRetTy fn.retTy "__res"
+  in case compileErrorBody adapted.pre of
+    Just errBody -> errBody
+    Nothing ->
+      if Array.null argTypes && Array.null fn.params then
+        "    thread_local! {\n" <>
+        "        static __PURUST_VAL: std::cell::OnceCell<" <> abiRetTy <> "> = const { std::cell::OnceCell::new() };\n" <>
+        "    }\n" <>
+        "    __PURUST_VAL.with(|__cell| {\n" <>
+        "        __cell.get_or_init(|| {\n" <>
+        "            let __res = " <> rawCall <> ";\n" <>
+        "            " <> retExpr <> "\n" <>
+        "        }).clone()\n" <>
+        "    })"
+      else
+        let preLines = map (\l -> "    " <> l) adapted.pre
+        in
+          joinLines preLines <>
+          "    let __res = " <> rawCall <> ";\n" <>
+          "    let __out = " <> retExpr <> ";\n" <>
+          "    __out"
 
 joinLines :: Array String -> String
 joinLines ls = if Array.null ls then "" else String.joinWith "\n" ls <> "\n"
-
---------------------------------------------------------------------------------

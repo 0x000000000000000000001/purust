@@ -64,6 +64,16 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
   let
     targetUnboxed = callerReuseContext.targetUnboxedRet
     reuseContext = if isNothing targetUnboxed then callerReuseContext else callerReuseContext { targetUnboxedRet = Nothing }
+    wrapTargetBoxed code = case targetUnboxed of
+      Just uk -> unboxRet renames valueEnums globalClassFields modNameStr uk (boxUnbox renames valueEnums globalClassFields modNameStr (boxedTyForUnboxed uk) appTy code)
+      Nothing -> code
+  in case tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive fn originalArgs of
+    Just (Tuple actualTy c) ->
+      wrapTargetBoxed (boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy c)
+    Nothing -> emitNonPrelude targetUnboxed reuseContext wrapTargetBoxed
+  where
+  emitNonPrelude targetUnboxed reuseContext wrapTargetBoxed =
+   let
     getInner = stripCodegenWrappers
     isSpecialTypedInner (NeutralExpr e) = case e of
       Abs _ _ -> true
@@ -201,7 +211,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
         Nothing -> freeVariables fn
       else Set.empty
     aliveForFn = Set.difference (Set.union alive (Array.foldl Set.union Set.empty argsFree)) borrowedFnVars
-    fnCode = case directDictMethod of
+    emitFnCode _ = case directDictMethod of
       Just { base, field } ->
         "(" <> emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForFn false base <> ")." <> recordFieldIdent renames field
       Nothing ->
@@ -383,9 +393,6 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
       Just { name: ln, params: lp, tco: true } -> m == Array.length lp && (mbFnName == Just ln || directCallName modNameStr fn == Just ln)
       _ -> false
     specialEnv = { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, appTy, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, lookupArity, isAnyTcoCall }
-    wrapTargetBoxed code = case targetUnboxed of
-      Just uk -> unboxRet renames valueEnums globalClassFields modNameStr uk (boxUnbox renames valueEnums globalClassFields modNameStr (boxedTyForUnboxed uk) appTy code)
-      Nothing -> code
     emitTcoJump lp =
       let tempsArr = emitTcoTemps tcoEnv lp
           tempsStr = String.joinWith "" (Array.mapMaybe (\i -> Array.index tempsArr i) tcoEvalOrder)
@@ -423,24 +430,24 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                  else if Map.member (if fullName == "main" then "main" else fullName) aritiesMap then
                    emitTopLevelCall fullName
                  else
-                   case buildCall (inferTypeExpr modNameStr aritiesMap globalClassFields bound fn) fnCode 0 of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
+                   case buildCall (inferTypeExpr modNameStr aritiesMap globalClassFields bound fn) (emitFnCode unit) 0 of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
             _ -> case directDictMethod of
-              Just { accTy } -> case buildCall accTy fnCode 0 of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
+              Just { accTy } -> case buildCall accTy (emitFnCode unit) 0 of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
               Nothing -> case directTypedFunc of
-                Just { innerTy } -> case buildCall innerTy fnCode 0 of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
+                Just { innerTy } -> case buildCall innerTy (emitFnCode unit) 0 of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
                 Nothing -> case directDynamicFn of
                   Just { arity } ->
                     let boxedAnyArgs = Array.mapWithIndex (\i argCode -> boxUnbox renames valueEnums globalClassFields modNameStr Any (argTypeAt i) argCode) (Array.slice 0 arity argsCodeArray)
-                        directCall = "(" <> fnCode <> ").call_func" <> show arity <> "(" <> String.joinWith ", " boxedAnyArgs <> ")"
+                        directCall = "(" <> emitFnCode unit <> ").call_func" <> show arity <> "(" <> String.joinWith ", " boxedAnyArgs <> ")"
                     in case buildCall Any directCall arity of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
-                  Nothing -> case buildCall (inferTypeExpr modNameStr aritiesMap globalClassFields bound fn) fnCode 0 of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
+                  Nothing -> case buildCall (inferTypeExpr modNameStr aritiesMap globalClassFields bound fn) (emitFnCode unit) 0 of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
     emitTopLevelCall fullName =
       let n = lookupArity fullName
           fnTy = fromMaybe Any (Map.lookup (if fullName == "main" then "main" else fullName) aritiesMap)
           expectedArgTys = extractAllArgTypes fnTy
           boxedArgs = Array.mapWithIndex (\i argCode -> boxUnbox renames valueEnums globalClassFields modNameStr (fromMaybe Any (Array.index expectedArgTys i)) (argTypeAt i) argCode) argsCodeArray
       in if n == 0 then
-           case buildCall (inferTypeExpr modNameStr aritiesMap globalClassFields bound fn) fnCode 0 of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
+           case buildCall (inferTypeExpr modNameStr aritiesMap globalClassFields bound fn) (emitFnCode unit) 0 of Tuple actualTy callCode -> boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy callCode
          else if m == n then
            emitSaturatedTopCall fullName fnTy boxedArgs
          else if m < n then
@@ -604,10 +611,8 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                       in "{ " <> insDecls <> argBinds <> "let __se_cm = " <> ase.seVar <> ".mark(); " <> pushStmts <> "let __se_r = " <> fullName <> "__scoped(" <> String.joinWith ", " (Array.snoc argVars ase.seVar) <> "); " <> ase.seVar <> ".truncate(__se_cm); __se_r }"
               in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy retTy rawCall)
         _, _ -> Nothing
-  in firstLazyOr
+   in firstLazyOr
     [ \_ -> map (\(Tuple actualTy c) -> wrapTargetBoxed (boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy c))
-        (tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive fn originalArgs)
-    , \_ -> map (\(Tuple actualTy c) -> wrapTargetBoxed (boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy c))
         (typedTraversalCall emitExpr renames valueEnums modNameStr allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive argsArray argsCodeArray fn)
     , \_ -> map (\(Tuple actualTy c) -> wrapTargetBoxed (boxUnbox renames valueEnums globalClassFields modNameStr appTy actualTy c))
         (tryEmitHoParamVarCall specialEnv)

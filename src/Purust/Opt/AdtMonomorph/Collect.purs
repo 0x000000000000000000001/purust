@@ -11,6 +11,8 @@ module Purust.Opt.AdtMonomorph.Collect
   , collectPolyDataDecls
   , buildCtorToAdt
   , isGroundType
+  , canonicalizeType
+  , instKeyOf
   , adtKeyOf
   , collectExternalRefs
   , substituteTypeVars
@@ -41,7 +43,7 @@ import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
-import Data.Tuple (Tuple(..))
+import Data.Tuple (Tuple(..), fst)
 import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), ConstructorType(..), DataDecl, Expr(..), ExprType(..), Guard(..), Ident(..), Literal(..), Module(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..), ReExport(..))
 import Purust.Analysis.RecordLayouts (markVisitedType, newTypeVisitSet)
 import Purust.DataLayout (isNullaryEnum)
@@ -219,6 +221,31 @@ isGroundType = case _ of
 adtKeyOf :: String -> Array String -> String
 adtKeyOf name fqn =
   if Array.length fqn >= 2 then String.joinWith "." fqn else name
+
+-- | Canonicalize row field order and nested curried function arrows so
+-- | structurally equivalent PureScript types share one monomorphization key.
+canonicalizeType :: ExprType -> ExprType
+canonicalizeType = case _ of
+  Array t -> Array (canonicalizeType t)
+  Func args ret ->
+    let
+      cArgs = map canonicalizeType args
+    in case canonicalizeType ret of
+      Func rArgs rRet -> Func (cArgs <> rArgs) rRet
+      cRet -> Func cArgs cRet
+  Record row -> Record (canonicalizeType row)
+  Row props tail ->
+    Row (Array.sortWith fst (map (\(Tuple k t) -> Tuple k (canonicalizeType t)) props)) (map canonicalizeType tail)
+  ADT nm fqn args -> ADT nm fqn (map canonicalizeType args)
+  TypeApp c args -> TypeApp (canonicalizeType c) (map canonicalizeType args)
+  ForAll vs body -> ForAll vs (canonicalizeType body)
+  TypeLam vs body -> TypeLam vs (canonicalizeType body)
+  ConstrainedType cs body ->
+    ConstrainedType (map (\(Tuple c as) -> Tuple c (map canonicalizeType as)) cs) (canonicalizeType body)
+  other -> other
+
+instKeyOf :: String -> Array ExprType -> InstKey
+instKeyOf k args = Tuple k (map canonicalizeType args)
 
 -- | Collect all value-level and type-level references that cross module boundaries.
 type ExternalRefs =

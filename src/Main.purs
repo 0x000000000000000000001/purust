@@ -366,7 +366,7 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
           if Array.null missingPostPbo then allShapes
           else allShapes <> chooseRecordShapes missingPostPbo
     emitWorkspace
-      { outDir, threaded, mainModule, fieldRenameMap, typedRecordLayouts
+      { outDir, devMode, threaded, mainModule, fieldRenameMap, typedRecordLayouts
       , allShapes: finalShapes, globalArities, finalModules, allModules
       }
   tWsEnd <- liftEffect Metrics.now

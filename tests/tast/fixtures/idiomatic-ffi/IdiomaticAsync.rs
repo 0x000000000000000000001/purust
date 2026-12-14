@@ -142,3 +142,79 @@ pub async fn startStreamCountAck(
     });
     Ok(())
 }
+
+// Case B1 async: &mut AsyncClient in async fn -> tokio::sync::Mutex + try_lock in sync fn
+pub struct AsyncClient {
+    count: i64,
+}
+
+pub fn newAsyncClient(initial: i64) -> AsyncClient {
+    AsyncClient { count: initial }
+}
+
+pub async fn asyncStep(c: &mut AsyncClient, delta: i64) -> Result<i64, String> {
+    tokio::task::yield_now().await;
+    c.count += delta;
+    Ok(c.count)
+}
+
+pub fn peekAsyncClientSync(c: &AsyncClient) -> i64 {
+    c.count
+}
+
+pub async fn asyncMerge(dst: &mut AsyncClient, src: &AsyncClient) -> Result<i64, String> {
+    tokio::task::yield_now().await;
+    dst.count += src.count;
+    Ok(dst.count)
+}
+
+// Case B2 async: &mut Tx in async fn + by-value commit/rollback -> tokio::sync::Mutex<Option<Tx>>
+pub struct Tx {
+    queries: Vec<String>,
+    rollback_flag: Arc<CancelFlag>,
+}
+
+pub fn beginTx(flag: Arc<CancelFlag>) -> Tx {
+    Tx { queries: Vec::new(), rollback_flag: flag }
+}
+
+pub async fn queryTx(tx: &mut Tx, sql: &str) -> Result<String, String> {
+    tokio::task::yield_now().await;
+    tx.queries.push(sql.to_owned());
+    Ok(format!("ok:{sql}"))
+}
+
+pub async fn slowQueryTx(tx: &mut Tx) -> Result<String, String> {
+    tx.queries.push("slow".to_owned());
+    std::future::pending::<()>().await;
+    Ok("never".to_owned())
+}
+
+pub async fn commitTx(tx: Tx) -> Result<String, String> {
+    tokio::task::yield_now().await;
+    Ok(tx.queries.join(";"))
+}
+
+pub async fn rollbackTx(tx: Tx) -> Result<(), String> {
+    tokio::task::yield_now().await;
+    tx.rollback_flag.flag.store(true, Ordering::Release);
+    Ok(())
+}
+
+// Case B2 async consume-only: sync &mut + async by-value consume -> std::sync::Mutex (released before .await)
+pub struct CommitOnlyTx {
+    label: String,
+}
+
+pub fn newCommitOnly(label: &str) -> CommitOnlyTx {
+    CommitOnlyTx { label: label.to_owned() }
+}
+
+pub fn appendCommitOnly(tx: &mut CommitOnlyTx, part: &str) {
+    tx.label.push_str(part);
+}
+
+pub async fn finishCommitOnly(tx: CommitOnlyTx) -> Result<String, String> {
+    tokio::task::yield_now().await;
+    Ok(tx.label)
+}

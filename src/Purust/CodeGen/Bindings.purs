@@ -95,7 +95,7 @@ codegenBindingGroup emitExpr options valueEnums _ modNameStr allZeroArity reuseC
           allArgTypes = extractAllArgTypes inferredType
           emitted =
             if Array.length allArgTypes > 0 then
-              emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr allArgTypes
+              emitFuncBinding emitExpr options.threaded group.recursive renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr allArgTypes
             else
               emitValueOrRawAbsBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive identName inferredType expr innerExpr
           bodyCodeWithLoop =
@@ -130,10 +130,10 @@ codegenBindingGroup emitExpr options valueEnums _ modNameStr allZeroArity reuseC
     in { code, arities: mergedArities }
 
 emitFuncBinding
-  :: EmitExprFn -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext
+  :: EmitExprFn -> Boolean -> Boolean -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext
   -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Boolean
   -> String -> String -> ExprType -> NeutralExpr -> NeutralExpr -> Array ExprType -> EmittedBinding
-emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr argTypes =
+emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr allZeroArity reuseContext mergedArities globalClassFields isSelfRecursive rawIdentName identName inferredType expr innerExpr argTypes =
   let
     retType = extractFinalRetType inferredType
     extracted = case extractAbsParams (Array.length argTypes) innerExpr of
@@ -228,7 +228,7 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
             scReuse = fnReuseContext { activeScopedEnv = Just { fnName: identName, envParam, envIdx: seSpec.envIdx, seVar: "__purust_se", keyKind: seSpec.keyKind, valKind: seSpec.valKind, isArena: false } }
             Tuple scRaw scWrapped = emitFunctionBody
               { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext: scReuse, mergedArities, globalClassFields, bound
-              , rawIdentName, identName, inferredType, expr, isSelfRecursive, mbLoop, deduped, argTypes, paramPairs, retType, extracted
+              , rawIdentName, identName, inferredType, expr, isSelfRecursive, isGroupRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, retType, extracted
               , nativeOverride, mbDirectEffName: Nothing, mbStrBorrow, mbAdtBorrow, mbUnboxedRet, mbFnAscii
               }
             scInner = if isSelfRecursive && not scWrapped then "loop {\n        break " <> scRaw <> ";\n    }" else scRaw
@@ -255,7 +255,7 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
           let cowReuse = fnReuseContext { targetCowStr = true }
               Tuple cowRaw cowWrapped = emitFunctionBody
                 { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext: cowReuse, mergedArities, globalClassFields, bound
-                , rawIdentName, identName, inferredType, expr, isSelfRecursive, mbLoop, deduped, argTypes, paramPairs, retType, extracted
+                , rawIdentName, identName, inferredType, expr, isSelfRecursive, isGroupRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, retType, extracted
                 , nativeOverride, mbDirectEffName: Nothing, mbStrBorrow, mbAdtBorrow, mbUnboxedRet, mbFnAscii
                 }
               cowInner = if isSelfRecursive && not cowWrapped then "loop {\n        break " <> cowRaw <> ";\n    }" else cowRaw
@@ -289,7 +289,7 @@ emitFuncBinding emitExpr renames valueEnums modNameStr allZeroArity reuseContext
         _, _, _ ->
           Tuple "" (emitFunctionBody
             { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
-            , rawIdentName, identName, inferredType, expr, isSelfRecursive, mbLoop, deduped, argTypes, paramPairs, retType, extracted
+            , rawIdentName, identName, inferredType, expr, isSelfRecursive, isGroupRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, retType, extracted
             , nativeOverride, mbDirectEffName: map (_.info.effName) mbDirectEff, mbStrBorrow, mbAdtBorrow, mbUnboxedRet, mbFnAscii
             })
     comp = buildBorrowCompanion

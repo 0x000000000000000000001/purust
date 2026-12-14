@@ -154,6 +154,7 @@ impl<T> PerceusPtr<T> {
     pub fn drop_explicit(self) {}
 }
 impl<T: Clone> PerceusPtr<T> {
+    #[inline(never)]
     pub fn make_mut(this: &mut Self) -> &mut T {
         Arc::make_mut(&mut this.0)
     }

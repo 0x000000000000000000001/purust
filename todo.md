@@ -201,3 +201,23 @@ Objectif : permettre d'écrire du Rust **100 % idiomatique** (`&H`, `&mut H`, co
 - `README.md` : mettre à jour le tableau `Ownership, mutability, and linearity` et le lien si nécessaire.
 - `docs/internals/module-map.md` : vérifier la couverture 1:1 avec `src/Purust/Ffi/Handles.purs`.
 - `CHANGELOG.md` : consigner la nouveauté dans `[Unreleased]`.
+
+---
+
+## Phase 8 : Nettoyage et migration FFI idiomatique de l'écosystème (`b8x`, `purust`, `gopurs`, `phpurs`, `purust-*`)
+
+Une fois la DX FFI idiomatique (`&H`, `&mut H`, consommation automatique, `// purust:consume`, `Result<T, E>`, `Option<T>`, `&str`/`&[T]`) en place, passer en revue et nettoyer les fichiers FFI existants dans l'écosystème :
+
+1. **`b8x` :**
+   - Migrer et nettoyer tous les fichiers FFI `.rs` (ex. `Postgres.rs`, `RabbitMq.rs`, `Hash.rs`, `Native.rs`, `Util/Html/Clean/Clean.rs`, etc.) vers du Rust 100 % idiomatique (zéro préfixe de module, zéro thunk `Effect` / `EffectFnAff` manuel, zéro `Mutex<Option<...>>` / `RefCell` bricolé, zéro conversion UTF-16 manuelle, zéro fuite `purust_*` évitable).
+   - Harmoniser et nettoyer au passage la FFI `.go` et `.php` de `b8x` là où des reliquats manuels subsistent.
+2. **`purust` :**
+   - Auditer et nettoyer les fichiers FFI internes du compilateur (`src/**/*.rs`, `src/**/*.go`, `src/**/*.js`) : supprimer la plomberie legacy et les wrappers manuels devenus inutiles, tout en préservant les performances (ex. bitsets natifs, chemins chauds) et la compatibilité `build:native`.
+3. **`gopurs` et `phpurs` :**
+   - Auditer et nettoyer les fichiers FFI internes de `gopurs` et `phpurs` dans le même esprit de sobriété et de cohérence multi-backends (suppression des reliquats legacy, signatures idiomatiques sans fuites internes évitables).
+4. **`purust-*` (si besoin) :**
+   - Passer en revue les dépôts `purust-*` pour simplifier les `.rs` encore verbeux (préfixes de module, boxing `Value` manuel, wrappers `RefCell`/`Mutex` ou helpers `purust_*` évitables) uniquement lorsque cela n'impacte ni les performances ni les capacités du compilateur.
+
+**Critères de validation :**
+- Compilation et exécution complètes des suites de tests sur chaque dépôt touché (`b8x`, `purust`, `gopurs`, `phpurs`, `purust-*`).
+- Zéro régression de performance (runtime et temps de compilation) et respect strict de l'isolation par worktree.

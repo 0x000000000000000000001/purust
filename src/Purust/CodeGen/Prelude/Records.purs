@@ -8,9 +8,11 @@ module Purust.CodeGen.Prelude.Records
 
 import Prelude
 import Data.Array as Array
+import Data.Char as Char
 import Data.Maybe (Maybe(..), isJust)
 import Data.Set as Set
 import Data.String as String
+import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..))
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts, fieldKindCoreBoxExpr, fieldKindRustType, fieldKindStoreExpr, isInlineCopyRecord, lookupRecordFieldKind, specializedShapesFromLayouts, valueEnumFieldsFromLayouts)
 import Purust.Threading (CoreUsageFilter)
@@ -163,12 +165,6 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
           deriveAttr = if allCopy then "#[derive(Clone, Copy, Default)]" else "#[derive(Clone, Default)]"
           sizeAssert = if inlineRec then "const _: () = assert!(std::mem::size_of::<" <> structName <> ">() <= 16);\n" else ""
           slotTy = if inlineRec then "InlineRec<Self>" else "perceus_ptr::PerceusPtr<Self>"
-          getArms = Array.foldMap (\f ->
-            let rhs = case fieldKindOfStruct structName f of
-                  Just fk -> "Some(" <> fieldKindCoreBoxExpr fk ("self." <> recordNames.field f) <> ")"
-                  Nothing -> "self." <> recordNames.field f <> ".clone()"
-            in "            " <> show f <> " => " <> rhs <> ",\n"
-          ) structFields
           borrowArms = Array.foldMap (\f ->
             let rhs = case fieldKindOfStruct structName f of
                   Just fk -> "Some(std::borrow::Cow::Owned(" <> fieldKindCoreBoxExpr fk ("self." <> recordNames.field f) <> "))"
@@ -187,22 +183,19 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
             "    pub fn into_value(self) -> Value {\n" <>
             "        Value::" <> structName <> "(" <> (if inlineRec then "InlineRec::new(self)" else "perceus_ptr::PerceusPtr::new(self)") <> ")\n" <>
             "    }\n" <>
-            "    #[inline(never)]\n" <>
-            "    fn __purust_get(&self, name: &str) -> Option<Value> {\n" <>
-            "        match name {\n" <> getArms <> "            _ => None,\n        }\n    }\n" <>
-            "    #[inline(never)]\n" <>
+            "    #[cold] #[inline(never)]\n" <>
             "    fn __purust_borrow(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
             "        match name {\n" <> borrowArms <> "            _ => None,\n        }\n    }\n" <>
-            "    #[inline(never)]\n" <>
+            "    #[cold] #[inline(never)]\n" <>
             "    fn __purust_fields(&self) -> RecordFields {\n" <>
             "        let mut fields = RecordFields::with_capacity(" <> show (Array.length structFields) <> ");\n" <>
             copyFieldsOf structName structFields <>
             "        fields\n    }\n" <>
-            "    #[inline(never)]\n" <>
+            "    #[cold] #[inline(never)]\n" <>
             "    fn __purust_merge_into(&self, fields: &mut RecordFields) {\n" <>
             mergeFieldsOf structName structFields <>
             "    }\n" <>
-            "    #[inline(never)]\n" <>
+            "    #[cold] #[inline(never)]\n" <>
             "    fn __purust_set_or_widen(r: &mut " <> slotTy <> ", name: &str, value: Value) -> Option<Value> {\n" <>
             "        match name {\n" <> setArms <> "            _ => {},\n        }\n" <>
             "        let mut fields = r.__purust_fields();\n" <>
@@ -238,6 +231,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
     getMethods = Array.foldMap (\f ->
       let sf = recordNames.method f
           field = recordNames.field f
+          isReserved = not (Array.elem f genericFields)
           matchingEntries = Array.filter (\entry -> Array.elem f entry.fields) allEntries
           matchArms = Array.foldMap (\entry ->
             let expr = case fieldKindOfStruct entry.structName f of
@@ -253,36 +247,53 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
             "            Value::NativeElement(r, index) => r.field(*index, " <> show f <> ").expect(\"Missing record field\").into_owned(),\n" <>
             "            _ => panic!(\"Expected record with field " <> sf <> "\"),\n" <>
             "        }\n"
-      in if Array.length matchingEntries > 0 && Array.length matchingEntries <= 8 then
+      in if not isReserved && Array.null matchingEntries then
+           "    #[inline]\n    pub fn get_" <> sf <> "(&self) -> UnknownType { self.__purust_dyn_get_slow(" <> show f <> ") }\n"
+         else if not isReserved && Array.length matchingEntries <= 8 then
+           "    #[inline]\n    pub fn get_" <> sf <> "(&self) -> UnknownType {\n" <>
+           "        match self {\n" <> matchArms <>
+           "            _ => self.__purust_dyn_get_slow(" <> show f <> "),\n" <>
+           "        }\n    }\n"
+         else if Array.length matchingEntries > 0 && Array.length matchingEntries <= 8 then
            "    #[inline]\n    pub fn get_" <> sf <> "(&self) -> UnknownType {\n" <>
            "        match self {\n" <> matchArms <>
            "            _ => self.get_" <> sf <> "_slow(),\n" <>
            "        }\n    }\n" <>
-           "    #[cold]\n    #[inline(never)]\n    fn get_" <> sf <> "_slow(&self) -> UnknownType {\n" <> slowBody <> "    }\n"
+           "    #[cold] #[inline(never)]\n    fn get_" <> sf <> "_slow(&self) -> UnknownType {\n" <> slowBody <> "    }\n"
          else
            "    pub fn get_" <> sf <> "(&self) -> UnknownType {\n" <> slowBody <> "    }\n"
     ) getFields
 
     dynamicGetMethod =
+      "    #[inline]\n" <>
       "    pub fn __purust_get_field(&self, name: &str) -> Option<Value> {\n" <>
-      "        match self.resolve() {\n" <>
-      Array.foldMap (\entry ->
-        "            Value::" <> entry.structName <> "(r) => r.__purust_get(name),\n"
-      ) allEntries <>
-      "            Value::Record_a(r) => r.get_field(name).cloned(),\n" <>
-       "            Value::DynamicRecord(r) => r.get(name).cloned(),\n" <>
-       "            Value::NativeRecord(r) => r.get(name).map(|value| value.into_owned()),\n" <>
-       "            Value::NativeElement(r, index) => r.field(*index, name).map(|value| value.into_owned()),\n" <>
-      "            _ => panic!(\"Expected record\"),\n" <>
-      "        }\n    }\n"
+      "        self.__purust_borrow_field(name).map(|value| value.into_owned())\n" <>
+      "    }\n" <>
+      "    #[cold] #[inline(never)]\n" <>
+      "    pub fn __purust_dyn_get_slow(&self, name: &str) -> UnknownType {\n" <>
+      "        self.__purust_get_field(name).unwrap_or_else(|| panic!(\"Expected record with field {}\", name))\n" <>
+      "    }\n" <>
+      "    #[cold] #[inline(never)]\n" <>
+      "    pub fn __purust_dyn_borrow_slow(&self, name: &str) -> std::borrow::Cow<'_, UnknownType> {\n" <>
+      "        self.__purust_borrow_field(name).unwrap_or_else(|| panic!(\"Expected record with field {}\", name))\n" <>
+      "    }\n" <>
+      "    #[cold] #[inline(never)]\n" <>
+      "    pub fn __purust_dyn_set_slow(&mut self, name: &str, val: UnknownType) {\n" <>
+      "        let cur = std::mem::replace(self, Value::Unit);\n" <>
+      "        *self = cur.__purust_set_field(name, val);\n" <>
+      "    }\n"
 
     -- Foreign insertion can extend a closed shape or use a runtime-only key.
     -- Keep existing native shapes for replacements; only widen when necessary.
     -- All updates use COW and retain the other values without evaluating them.
-    setSparseFields names = "match name {\n" <>
-      Array.foldMap (\f -> "                " <> show f <> " => { perceus_ptr::PerceusPtr::make_mut(r).set_field(" <>
-        show f <> ", value); return self; },\n") names <>
-      "                _ => { let mut fields = RecordFields::new(); for (key, value) in &r.fields { fields.insert(key.clone(), value.clone()); } fields.insert(name.to_owned(), value); return Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields)); },\n            }"
+    isAsciiStr s = Array.all (\c -> Char.toCharCode c < 128) (SCU.toCharArray s)
+    setSparseFields names =
+      let sortedNames = Array.sort names
+          arrLit = String.joinWith ", " (map show sortedNames)
+          lookupExpr =
+            if Array.all isAsciiStr sortedNames then "__PURUST_GENERIC_FIELDS.binary_search(&name).is_ok()"
+            else "__PURUST_GENERIC_FIELDS.iter().any(|&k| k == name)"
+      in "{ const __PURUST_GENERIC_FIELDS: &[&str] = &[" <> arrLit <> "]; if " <> lookupExpr <> " { perceus_ptr::PerceusPtr::make_mut(r).set_field(name, value); return self; } let mut fields = RecordFields::new(); for (key, value) in &r.fields { fields.insert(key.clone(), value.clone()); } fields.insert(name.to_owned(), value); return Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields)); }"
     dynamicBorrowMethod =
       "    pub fn __purust_borrow_field(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
       "        match self.resolve() {\n" <>
@@ -336,6 +347,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
     borrowMethods = Array.foldMap (\f ->
       let sf = recordNames.method f
           field = recordNames.field f
+          isReserved = not (Array.elem f genericFields)
           matchingEntries = Array.filter (\entry -> Array.elem f entry.fields) allEntries
           matchArms = Array.foldMap (\entry -> case fieldKindOfStruct entry.structName f of
             Just fk -> "            Value::" <> entry.structName <> "(r) => return std::borrow::Cow::Owned(" <> fieldKindCoreBoxExpr fk ("r." <> field) <> "),\n"
@@ -353,15 +365,24 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
             "            Value::NativeElement(r, index) => return r.field(*index, " <> show f <> ").expect(\"Missing record field\"),\n" <>
             "            _ => panic!(\"Expected record with field " <> sf <> "\"),\n" <>
             "        })\n"
-      in if Array.length matchingEntries > 0 && Array.length matchingEntries <= 8 then
+      in if not isReserved && Array.null matchingEntries then
+           "    #[inline]\n    pub fn __purust_borrow_" <> sf <> "(&self) -> std::borrow::Cow<'_, UnknownType> { self.__purust_dyn_borrow_slow(" <> show f <> ") }\n" <>
+           "    #[cold] #[inline(never)]\n    pub fn __purust_borrow_" <> sf <> "_slow(&self) -> std::borrow::Cow<'_, UnknownType> { self.__purust_dyn_borrow_slow(" <> show f <> ") }\n"
+         else if not isReserved && Array.length matchingEntries <= 8 then
+           "    #[inline]\n    pub fn __purust_borrow_" <> sf <> "(&self) -> std::borrow::Cow<'_, UnknownType> {\n" <>
+           "        match self {\n" <> fastArms <>
+           "            _ => self.__purust_dyn_borrow_slow(" <> show f <> "),\n" <>
+           "        }\n    }\n" <>
+           "    #[cold] #[inline(never)]\n    pub fn __purust_borrow_" <> sf <> "_slow(&self) -> std::borrow::Cow<'_, UnknownType> { self.__purust_dyn_borrow_slow(" <> show f <> ") }\n"
+         else if Array.length matchingEntries > 0 && Array.length matchingEntries <= 8 then
            "    #[inline]\n    pub fn __purust_borrow_" <> sf <> "(&self) -> std::borrow::Cow<'_, UnknownType> {\n" <>
            "        match self {\n" <> fastArms <>
            "            _ => self.__purust_borrow_" <> sf <> "_slow(),\n" <>
            "        }\n    }\n" <>
-           "    #[cold]\n    #[inline(never)]\n    pub fn __purust_borrow_" <> sf <> "_slow(&self) -> std::borrow::Cow<'_, UnknownType> {\n" <> slowBody <> "    }\n"
+           "    #[cold] #[inline(never)]\n    pub fn __purust_borrow_" <> sf <> "_slow(&self) -> std::borrow::Cow<'_, UnknownType> {\n" <> slowBody <> "    }\n"
          else
            "    pub fn __purust_borrow_" <> sf <> "(&self) -> std::borrow::Cow<'_, UnknownType> {\n" <> slowBody <> "    }\n" <>
-           "    #[cold]\n    #[inline(never)]\n    pub fn __purust_borrow_" <> sf <> "_slow(&self) -> std::borrow::Cow<'_, UnknownType> {\n        self.__purust_borrow_" <> sf <> "()\n    }\n"
+           "    #[cold] #[inline(never)]\n    pub fn __purust_borrow_" <> sf <> "_slow(&self) -> std::borrow::Cow<'_, UnknownType> { self.__purust_borrow_" <> sf <> "() }\n"
     ) borrowFields
 
     materializeMethods = Array.foldMap (\entry ->
@@ -388,6 +409,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
     setMethods = Array.foldMap (\f ->
       let sf = recordNames.method f
           field = recordNames.field f
+          isReserved = not (Array.elem f genericFields)
           matchingEntries = Array.filter (\entry -> Array.elem f entry.fields) allEntries
           matchArms = Array.foldMap (\entry -> case fieldKindOfStruct entry.structName f of
             Just fk ->
@@ -413,12 +435,19 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
             "            Value::NativeRecord(_) | Value::NativeElement(_, _) => { *self = self.clone().__purust_set_field(" <> show f <> ", val); },\n" <>
             "            _ => panic!(\"Expected record with field " <> sf <> "\"),\n" <>
             "        }\n"
-      in if Array.length matchingEntries > 0 && Array.length matchingEntries <= 8 then
+      in if not isReserved && Array.null matchingEntries then
+           "    #[inline]\n    pub fn set_" <> sf <> "(&mut self, val: UnknownType) { self.__purust_dyn_set_slow(" <> show f <> ", val); }\n"
+         else if not isReserved && Array.length matchingEntries <= 8 then
+           "    #[inline]\n    pub fn set_" <> sf <> "(&mut self, val: UnknownType) {\n" <>
+           "        match self {\n" <> matchArms <>
+           "            _ => self.__purust_dyn_set_slow(" <> show f <> ", val),\n" <>
+           "        }\n    }\n"
+         else if Array.length matchingEntries > 0 && Array.length matchingEntries <= 8 then
            "    #[inline]\n    pub fn set_" <> sf <> "(&mut self, val: UnknownType) {\n" <>
            "        match self {\n" <> matchArms <>
            "            _ => self.set_" <> sf <> "_slow(val),\n" <>
            "        }\n    }\n" <>
-           "    #[cold]\n    #[inline(never)]\n    fn set_" <> sf <> "_slow(&mut self, val: UnknownType) {\n" <> slowBody <> "    }\n"
+           "    #[cold] #[inline(never)]\n    fn set_" <> sf <> "_slow(&mut self, val: UnknownType) {\n" <> slowBody <> "    }\n"
          else
            "    pub fn set_" <> sf <> "(&mut self, val: UnknownType) {\n" <> slowBody <> "    }\n"
     ) setFields

@@ -31,9 +31,10 @@ import Purust.CodeGen.Loop.InvariantRecHoist (hoistInvariantRecordFields)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (firstLazy, firstLazyOr)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, leadingAbsArity, sanitizeIdent, uncurriedFnSignature)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, leadingAbsArity, sanitizeIdent, stripCodegenWrappers, uncurriedFnSignature)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
+import Purust.ModuleValues as ModuleValues
 import Purust.Opt.ArenaRegion.Emit (tryEmitArenaRegion)
 
 type FnBodyInput =
@@ -52,6 +53,8 @@ type FnBodyInput =
   , inferredType :: ExprType
   , expr :: NeutralExpr
   , isSelfRecursive :: Boolean
+  , isGroupRecursive :: Boolean
+  , threaded :: Boolean
   , mbLoop :: Maybe LoopContext
   , deduped :: Array String
   , argTypes :: Array ExprType
@@ -359,7 +362,7 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
     in Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice emitBoth)) true
 
 emitUnextractedFnBody :: FnBodyInput -> Tuple String Boolean
-emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound, identName, inferredType, expr, isSelfRecursive, deduped, argTypes, retType, mbStrBorrow, mbUnboxedRet, mbFnAscii } =
+emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound, identName, inferredType, expr, isSelfRecursive, isGroupRecursive, threaded, deduped, argTypes, retType, mbStrBorrow, mbUnboxedRet, mbFnAscii } =
   let
     prefixArity = leadingAbsArity expr
     remainingTypes = Array.drop prefixArity argTypes
@@ -502,12 +505,35 @@ emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity,
                 retTy = extractFinalRetType currentTy
                 bodyExpectedTy = if Array.length restArgs > 0 then Func restArgs retTy else retTy
             in Func paramTys (shapeTypeToAST bodyExpectedTy body)
+          shapeTypeToAST currentTy (NeutralExpr (Let _ _ _ body)) = shapeTypeToAST currentTy body
           shapeTypeToAST currentTy _ = currentTy
-          fnCode = emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields bound Set.empty false expr
           fnTy = shapeTypeToAST inferredType expr
           exprFvs = freeVariables expr
+          fnRustTy = codegenExprTypeWithValueEnums valueEnums modNameStr true fnTy
+          isCafFnExpr =
+            not isGroupRecursive
+              && not (isEffectNode expr)
+              && Set.isEmpty exprFvs
+              && fnRustTy /= ""
+              && fnRustTy /= "()"
+              && case stripCodegenWrappers expr of
+                   NeutralExpr (Let _ _ _ _) -> true
+                   NeutralExpr (LetRec _ _ _) -> true
+                   NeutralExpr (App _ _) -> true
+                   NeutralExpr (UncurriedApp _ _) -> true
+                   NeutralExpr (Branch _ _) -> true
+                   _ -> false
+          fnCode = emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing mergedArities globalClassFields (if isCafFnExpr then Map.empty else bound) Set.empty false expr
           argsCodeAndType = Array.mapWithIndex (\i p -> let ty = fromMaybe Any (Array.index argTypes i) in Tuple ty
             (sanitizeIdent p <> if not isSelfRecursive && not (Set.member (sanitizeIdent p) exprFvs) then "" else if ownsEtaArgs expr then "" else ".clone()")) deduped
-          Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr argsCodeAndType fnTy fnCode 0
-      in Tuple (boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode) false
+      in if isCafFnExpr then
+           let actualFnTy = inferTypeExpr modNameStr mergedArities globalClassFields Map.empty expr
+               fnCodeForCell = boxUnbox renames valueEnums globalClassFields modNameStr fnTy actualFnTy fnCode
+               memoCell = ModuleValues.memoizedBody threaded identName fnRustTy fnCodeForCell
+               Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr argsCodeAndType fnTy "__purust_caf_fn" 0
+               finalCall = boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode
+           in Tuple ("{\n    let __purust_caf_fn: " <> fnRustTy <> " = {\n" <> memoCell <> "\n    };\n    " <> finalCall <> "\n}") false
+         else
+           let Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr argsCodeAndType fnTy fnCode 0
+           in Tuple (boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode) false
   in firstLazyOr [ trySelfRecPrefix, tryPartialEta, tryZeroPrefixLetRec, tryEqAlias ] emitGeneralEta

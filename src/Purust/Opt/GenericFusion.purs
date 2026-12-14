@@ -9,6 +9,7 @@ import Prelude
 import Data.Array as Array
 import Data.Array.NonEmpty as NEA
 import Data.Foldable (foldM, foldl)
+import Data.List (List(..))
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Newtype (unwrap)
@@ -30,6 +31,8 @@ optimizeGenericInstances
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Array (BackendBindingGroup Ident NeutralExpr)
 optimizeGenericInstances modName bindingsGroups =
+  if not (groupsHaveGenericTarget bindingsGroups) then bindingsGroups
+  else
   let
     modBindings = foldl
       (\acc group -> foldl (\m (Tuple ident expr) -> Map.insert (unwrap ident) expr m) acc group.bindings)
@@ -148,15 +151,58 @@ type PeeledLet =
   , level :: Level
   , value :: NeutralExpr
   , envBefore :: Map.Map Level NeutralExpr
+  , wrapTypes :: Array ExprType
   }
 
+peelTypes :: Array ExprType -> NeutralExpr -> Tuple (Array ExprType) NeutralExpr
+peelTypes acc = case _ of
+  NeutralExpr (Typed ty inner) -> peelTypes (Array.snoc acc ty) inner
+  other -> Tuple acc other
+
+rewrapTypes :: Array ExprType -> NeutralExpr -> NeutralExpr
+rewrapTypes tys inner = Array.foldr (\ty e -> NeutralExpr (Typed ty e)) inner tys
+
 peelLetsCollected :: Map.Map Level NeutralExpr -> NeutralExpr -> { env :: Map.Map Level NeutralExpr, lets :: Array PeeledLet, body :: NeutralExpr }
-peelLetsCollected = go []
+peelLetsCollected initEnv initExpr =
+  let res = go Nil initEnv initExpr
+  in { env: res.env, lets: Array.reverse (Array.fromFoldable res.lets), body: res.body }
   where
-  go lets env expr = case strip expr of
-    NeutralExpr (Let ident lvl val body) ->
-      go (Array.snoc lets { ident, level: lvl, value: val, envBefore: env }) (Map.insert lvl val env) body
-    _ -> { env, lets, body: expr }
+  go lets env expr =
+    let Tuple tys inner = peelTypes [] expr
+    in case inner of
+      NeutralExpr (Let ident lvl val body) ->
+        go (Cons { ident, level: lvl, value: val, envBefore: env, wrapTypes: tys } lets) (Map.insert lvl val env) body
+      _ -> { env, lets, body: expr }
+
+groupsHaveGenericTarget :: Array (BackendBindingGroup Ident NeutralExpr) -> Boolean
+groupsHaveGenericTarget =
+  Array.any (\g -> Array.any (\(Tuple _ e) -> exprHasTarget e) g.bindings)
+  where
+  isTargetMod (ModuleName m) = m == "Data.Eq.Generic" || m == "Data.Ord.Generic" || m == "Data.Show.Generic"
+  exprHasTarget (NeutralExpr syn) = case syn of
+    Var (Qualified (Just m) _) -> isTargetMod m
+    Typed _ inner -> exprHasTarget inner
+    TypeApp inner _ -> exprHasTarget inner
+    App fn args -> exprHasTarget fn || Array.any exprHasTarget (NEA.toArray args)
+    UncurriedApp fn args -> exprHasTarget fn || Array.any exprHasTarget args
+    UncurriedEffectApp fn args -> exprHasTarget fn || Array.any exprHasTarget args
+    Let _ _ val body -> exprHasTarget val || exprHasTarget body
+    LetRec _ bs body -> Array.any (\(Tuple _ v) -> exprHasTarget v) (NEA.toArray bs) || exprHasTarget body
+    Abs _ body -> exprHasTarget body
+    UncurriedAbs _ body -> exprHasTarget body
+    UncurriedEffectAbs _ body -> exprHasTarget body
+    EffectBind _ _ val body -> exprHasTarget val || exprHasTarget body
+    EffectPure inner -> exprHasTarget inner
+    EffectDefer inner -> exprHasTarget inner
+    Branch brs def -> Array.any (\(Pair c b) -> exprHasTarget c || exprHasTarget b) (NEA.toArray brs) || exprHasTarget def
+    Accessor base _ -> exprHasTarget base
+    Update base ps -> exprHasTarget base || Array.any (\(Prop _ v) -> exprHasTarget v) ps
+    PrimOp (Op1 _ a) -> exprHasTarget a
+    PrimOp (Op2 _ a b) -> exprHasTarget a || exprHasTarget b
+    Lit (LitArray xs) -> Array.any exprHasTarget xs
+    Lit (LitRecord ps) -> Array.any (\(Prop _ v) -> exprHasTarget v) ps
+    CtorSaturated _ _ _ _ fs -> Array.any (\(Tuple _ v) -> exprHasTarget v) fs
+    _ -> false
 
 peelLets :: Map.Map Level NeutralExpr -> NeutralExpr -> Tuple (Map.Map Level NeutralExpr) NeutralExpr
 peelLets env expr =
@@ -650,27 +696,24 @@ rewriteExpr modName modBindings localEnv expr@(NeutralExpr syn) = case syn of
             (\l -> { ident: l.ident, level: l.level, value: rewriteExpr modName modBindings l.envBefore l.value })
             peeled.lets
         in rewrapNeededLets rewrittenLets fused
-      Nothing -> case syn of
-        Let ident lvl val body ->
-          let
-            val' = rewriteExpr modName modBindings localEnv val
-            body' = rewriteExpr modName modBindings (Map.insert lvl val' localEnv) body
-          in NeutralExpr (Let ident lvl val' body')
-        _ ->
+      Nothing ->
+        if Array.null peeled.lets then
           NeutralExpr (map (rewriteExpr modName modBindings localEnv) syn)
+        else
+          let
+            rewritten = foldl (\acc l ->
+              let val' = rewriteExpr modName modBindings acc.env l.value
+              in { env: Map.insert l.level val' acc.env
+                 , lets: Cons { ident: l.ident, level: l.level, value: val', wrapTypes: l.wrapTypes } acc.lets
+                 }
+            ) { env: localEnv, lets: Nil } peeled.lets
+            Tuple bodyTys (NeutralExpr bodySyn) = peelTypes [] peeled.body
+            body' = rewrapTypes bodyTys (NeutralExpr (map (rewriteExpr modName modBindings rewritten.env) bodySyn))
+          in foldl (\b l -> rewrapTypes l.wrapTypes (NeutralExpr (Let l.ident l.level l.value b))) body' rewritten.lets
 
 extractDirectWorker
-  :: ModuleName
-  -> String
-  -> NeutralExpr
-  -> Maybe
-       { workerName :: String
-       , prop :: String
-       , arity :: Int
-       , workerType :: ExprType
-       , workerExpr :: NeutralExpr
-       , wrappedDict :: NeutralExpr
-       }
+  :: ModuleName -> String -> NeutralExpr
+  -> Maybe { workerName :: String, prop :: String, arity :: Int, workerType :: ExprType, workerExpr :: NeutralExpr, wrappedDict :: NeutralExpr }
 extractDirectWorker modName dictName expr =
   let
     outerTy = exprTypeOf expr
@@ -688,14 +731,7 @@ extractDirectWorker modName dictName expr =
             workerType = exprTypeOf method
             workerVar = typed workerType (NeutralExpr (Var (Qualified (Just modName) (Ident workerName))))
             newProps = map (\(Prop k v) -> if k == prop then Prop k workerVar else Prop k v) props
-          in Just
-            { workerName
-            , prop
-            , arity
-            , workerType
-            , workerExpr: method
-            , wrappedDict: wrapOuter (NeutralExpr (Lit (LitRecord newProps)))
-            }
+          in Just { workerName, prop, arity, workerType, workerExpr: method, wrappedDict: wrapOuter (NeutralExpr (Lit (LitRecord newProps))) }
         _ -> Nothing
     _ -> Nothing
   where

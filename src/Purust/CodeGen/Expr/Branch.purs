@@ -13,6 +13,7 @@ import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import Data.String as String
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
+import Data.List (List(..))
 import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
@@ -21,13 +22,13 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, exprMentionsVar, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, exprSizeWithin, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, canHitFailCtor, continuesLoop, copyScalarType, evalEffectCode)
 import Purust.CodeGen.Ir.Simplify (detectBoxedAdtSwitch, hoistBranchCtorFields)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, onlyBorrowedRefValUses)
 import Purust.CodeGen.Loop.Analysis (reuseTestedNullaries)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
-import Purust.CodeGen.ReuseContextOps (isArenaRcInVar)
+import Purust.CodeGen.ReuseContextOps (hasOutlineBlockingContext, isArenaRcInVar, isSpecialLocalVar)
 import Purust.DataLayout (isValueEnum)
 import Purust.Opt.MapCowHelpers (InlinedMapSizeMatch(..), hasStandardMapIn, isStandardMapAdtIn, matchInlinedMapSizeOrEmptyExpr)
 
@@ -259,9 +260,8 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           armAliveFor body = case effReuse.altFailJoin of
             Just aj | canHitFailCtor aj.failCtor body -> Set.union alive aj.fbAlive
             _ -> alive
-          armDeadCellsFor condsSoFar body =
+          armDeadCellsFor condsSoFar bodyFvs body =
             let tested = Array.nub (Array.concatMap testedRcAdtLocals condsSoFar)
-                bodyFvs = freeVariables body
                 effAlive = armAliveFor body
                 addCand acc nm =
                   if Set.member nm effAlive
@@ -284,27 +284,72 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                     Nothing -> acc
                 baseFiltered = Map.filter (\nm -> Array.all (onlyBorrowedInCond nm) condsSoFar) effReuse.deadCellCandidates
             in Array.foldl addCand baseFiltered tested
-          genBranchBodyWith armReuse armBound body =
+          isBinaryBranch e = case stripCodegenWrappers e of
+            NeutralExpr (Branch bs _) -> NonEmptyArray.length bs <= 2
+            _ -> false
+          emitBranchBodyRaw armReuse armBound armAlive body =
             if continuesLoop currentMod mbLoop body || alwaysDiverges body || isJust armReuse.targetUnboxedRet || isJust armReuse.targetUnboxedEffScalar || isJust armReuse.targetArrayPush || isJust armReuse.altFailJoin then
-              emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields armBound alive inEffectBlock body
+              emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields armBound armAlive inEffectBlock body
             else if inEffectBlock then
               if executesInEffectBlockWith armReuse currentMod body then
-                emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields armBound alive true body
+                emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields armBound armAlive true body
               else
-                let raw = emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields armBound alive false body
+                let raw = emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields armBound armAlive false body
                     boxed = boxUnbox renames valueEnums globalClassFields currentMod Any
                       (inferTypeExpr currentMod aritiesMap globalClassFields armBound body) raw
                 in evalEffectCode boxed
             else
-              let raw = emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields armBound alive false body
+              let raw = emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields armBound armAlive false body
               in boxUnbox renames valueEnums globalClassFields currentMod branchTy
                 (inferTypeExpr currentMod aritiesMap globalClassFields armBound body) raw
+          genBranchBodyWith armReuse armBound body =
+            let
+              cleanReuse = armReuse { deadCellCandidates = Map.empty, provenIntCtorVars = Map.empty }
+              shouldTryOutline =
+                isNothing mbLoop
+                  && not (alwaysDiverges body)
+                  && not (hasOutlineBlockingContext cleanReuse)
+                  && not (exprSizeWithin 50 body)
+                  && (Array.length branchesArr >= 4 || not (isBinaryBranch body))
+            in
+              if not shouldTryOutline then
+                emitBranchBodyRaw armReuse armBound alive body
+              else
+                let
+                  inArr = Array.filter (_ /= "_") (Array.fromFoldable (freeVariables body))
+                  allCapturable = Array.all (\v -> Map.member v armBound && not (isSpecialLocalVar cleanReuse v)) inArr
+                in
+                  if not allCapturable then
+                    emitBranchBodyRaw armReuse armBound alive body
+                  else
+                    let
+                      clones = Array.filter (\v -> Set.member v alive) inArr
+                      innerCode = emitBranchBodyRaw cleanReuse armBound Set.empty body
+                    in
+                      if Array.null clones then
+                        "purust_core::__purust_outline(move || {\n        " <> innerCode <> "\n    })"
+                      else
+                        "{\n        " <> String.joinWith "" (map (\v -> "let mut " <> v <> " = " <> v <> ".clone();\n        ") clones) <> "purust_core::__purust_outline(move || {\n        " <> innerCode <> "\n    })\n    }"
+          -- Single-pass O(N) suffix free-variable table so large multi-arm
+          -- branches avoid O(N^2) AST traversals.
+          condFvsArr = map (\(Pair c _) -> freeVariables c) branchesArr
+          bodyFvsArr = map (\(Pair _ b) -> freeVariables b) branchesArr
+          defFv = freeVariables effDef
+          nBranches = Array.length branchesArr
+          varsSubsequentArr = buildSuffix (nBranches - 1) defFv Nil
+            where
+            buildSuffix idx cur acc
+              | idx < 0 = Array.fromFoldable acc
+              | otherwise =
+                  let cFv = fromMaybe Set.empty (Array.index condFvsArr idx)
+                      bFv = fromMaybe Set.empty (Array.index bodyFvsArr idx)
+                  in buildSuffix (idx - 1) (Set.union cFv (Set.union bFv cur)) (Cons cur acc)
           branchCode = Array.mapWithIndex (\i (Pair cond body) -> 
             let 
                 condsSoFar = map (\(Pair c _) -> c) (Array.take (i + 1) branchesArr)
-                subsequentBranches = Array.drop (i + 1) branchesArr
-                varsSubsequent = Array.foldl (\acc (Pair c b) -> Set.union acc (Set.union (freeVariables c) (freeVariables b))) (freeVariables effDef) subsequentBranches
-                deadCands = armDeadCellsFor condsSoFar body
+                bodyFv = fromMaybe Set.empty (Array.index bodyFvsArr i)
+                varsSubsequent = fromMaybe defFv (Array.index varsSubsequentArr i)
+                deadCands = armDeadCellsFor condsSoFar bodyFv body
                 armReuse0 = effReuse { deadCellCandidates = deadCands }
                 hoisted = hoistBranchCtorFields valueEnums currentMod armReuse0 aritiesMap globalClassFields effBound inEffectBlock cond body
                 unpackedRightMb = case stripCodegenWrappers cond of
@@ -568,12 +613,12 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                   Just aj -> aj.fbAlive
                   Nothing -> Set.empty
                 deadCandSet = Set.fromFoldable (Map.values deadCands)
-                aliveForCond = Set.unions [ alive, freeVariables body, varsSubsequent, deadCandSet, provenIntVars, ajCondAlive ]
+                aliveForCond = Set.unions [ alive, bodyFv, varsSubsequent, deadCandSet, provenIntVars, ajCondAlive ]
                 condTy = inferTypeExpr currentMod aritiesMap globalClassFields effBound cond
                 condFinal = effScalarOperand Boolean cond condTy (\_ -> emitExpr renames valueEnums currentMod allZeroArity effBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields effBound aliveForCond false cond)
             in "if " <> condFinal <> " {\n        " <> armDecls <> genBranchBodyWith armReuse armBound armBody <> "\n    }") branchesArr
           allConds = map (\(Pair c _) -> c) branchesArr
-          defDeadCands = armDeadCellsFor allConds effDef
+          defDeadCands = armDeadCellsFor allConds defFv effDef
           defReuse = effReuse { deadCellCandidates = defDeadCands }
           defCode = "{\n        " <> genBranchBodyWith defReuse effBound effDef <> "\n    }"
           chainCode = String.joinWith " else " branchCode <> " else " <> defCode

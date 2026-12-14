@@ -19,7 +19,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Binding(..), CaseAlternative(..), CaseGuard(..), DataConstructor, DataDecl, Expr(..), ExprType(..), Guard(..), Ident(..), Import(..), Meta(..), Module(..), Prop(..), ProperName(..), Qualified(..), emptySpan)
 import PureScript.Backend.Optimizer.CoreFn.Usage (invalidateSourceUsageModule)
 import PureScript.Backend.Optimizer.FfiSupport (hashString)
-import Purust.Opt.AdtMonomorph.Collect (ExternalRefs, InstKey, MonoInfo, PolyAdtInfo, ScanState, adtKeyOf, binderNames, bindingDeclType, bindingHasNonGroundPolyAdt, emptyScan, finalReturnType, hasNonGroundPolyAdt, hasTypeVars, isGroundType, isIntrinsicStdlibModule, peelTypeApps, showTypeKey, substituteTypeVars, typeModules)
+import Purust.Opt.AdtMonomorph.Collect (ExternalRefs, InstKey, MonoInfo, PolyAdtInfo, ScanState, adtKeyOf, binderNames, bindingDeclType, bindingHasNonGroundPolyAdt, emptyScan, finalReturnType, hasNonGroundPolyAdt, hasTypeVars, instKeyOf, isGroundType, isIntrinsicStdlibModule, peelTypeApps, showTypeKey, substituteTypeVars, typeModules)
 
 monomorphizeModule
   :: Map String PolyAdtInfo
@@ -82,7 +82,7 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
               st1 = case Map.lookup k polyDecls of
                 Just info ->
                   if Array.length args == Array.length info.decl.vars && Array.all isGroundType args
-                    then st { escapedInsts = Set.insert (Tuple k args) st.escapedInsts }
+                    then st { escapedInsts = Set.insert (instKeyOf k args) st.escapedInsts }
                     else st { escapedKeys = Set.insert k st.escapedKeys }
                 Nothing -> st
             in
@@ -118,8 +118,8 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
                 subFields = Array.concatMap (\c -> map (substituteTypeVars varSubst) c.fields) info.decl.constructors
                 modsOk = Array.all (\fTy -> Set.subset (typeModules fTy) allowedMods) subFields
               in
-                if modsOk then st { candidates = Set.insert (Tuple k args) st.candidates }
-                else st { escapedInsts = Set.insert (Tuple k args) st.escapedInsts }
+                if modsOk then st { candidates = Set.insert (instKeyOf k args) st.candidates }
+                else st { escapedInsts = Set.insert (instKeyOf k args) st.escapedInsts }
             else
               st { escapedKeys = Set.insert k st.escapedKeys }
 
@@ -376,7 +376,7 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
                   Nothing -> true
                   Just _ ->
                     not (Set.member k stScanned.escapedKeys)
-                      && not (Set.member (Tuple k args) stScanned.escapedInsts)
+                      && not (Set.member (instKeyOf k args) stScanned.escapedInsts)
               in
                 okHere && Array.all go args
             Array t -> go t
@@ -414,7 +414,7 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
             rewriteType = case _ of
               ADT nm fqn args ->
                 let k = adtKeyOf nm fqn
-                in case Map.lookup (Tuple k args) keptMap of
+                in case Map.lookup (instKeyOf k args) keptMap of
                   Just mi -> mi.monoTy
                   Nothing -> ADT nm fqn (map rewriteType args)
               Array t -> Array (rewriteType t)
@@ -488,7 +488,7 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
                   k = tyMod <> "." <> tyNm
                   sub' = map rewriteBinder sub
                 in case bAnn.type of
-                  Just (ADT _ _ args) | Just mi <- Map.lookup (Tuple k args) keptMap ->
+                  Just (ADT _ _ args) | Just mi <- Map.lookup (instKeyOf k args) keptMap ->
                     let monoCtor = fromMaybe (mi.monoName <> "_" <> cNm) (Map.lookup cNm mi.ctorNames)
                     in BinderConstructor (rewriteAnn ann) (Qualified (Just m.name) (ProperName mi.monoName)) (Qualified (Just m.name) (Ident monoCtor)) sub'
                   _ -> BinderConstructor (rewriteAnn ann) qTy qCtor sub'
@@ -500,7 +500,7 @@ monomorphizeModule polyDecls ctorToAdt globalTypes ext mod@(Module m) =
               fullTy <- outerAnn.type
               case finalReturnType fullTy of
                 ADT _ _ args -> do
-                  mi <- Map.lookup (Tuple adtKey args) keptMap
+                  mi <- Map.lookup (instKeyOf adtKey args) keptMap
                   let monoCtor = fromMaybe (mi.monoName <> "_" <> cNm) (Map.lookup cNm mi.ctorNames)
                       newAnn = Ann
                         { span: outerAnn.span

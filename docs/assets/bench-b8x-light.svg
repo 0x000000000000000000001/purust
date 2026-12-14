@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="262" viewBox="0 0 860 262" role="img" aria-label="End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)">
+  <defs>
+    <linearGradient id="grad-green" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#15803d"/>
+    </linearGradient>
+    <linearGradient id="grad-yellow" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#eab308"/>
+      <stop offset="100%" stop-color="#a16207"/>
+    </linearGradient>
+    <linearGradient id="grad-orange" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#c2410c"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="859" height="261" rx="12" fill="#ffffff" stroke="#d0d7de"/>
+  <line x1="200.0" y1="20" x2="200.0" y2="228" stroke="#e5e9ef" stroke-width="1"/>
+  <text x="200.0" y="246" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#656d76">0</text>
+  <line x1="358.0" y1="20" x2="358.0" y2="228" stroke="#e5e9ef" stroke-width="1" stroke-dasharray="3 4"/>
+  <text x="358.0" y="246" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#656d76">50</text>
+  <line x1="516.0" y1="20" x2="516.0" y2="228" stroke="#e5e9ef" stroke-width="1" stroke-dasharray="3 4"/>
+  <text x="516.0" y="246" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#656d76">100</text>
+  <line x1="674.0" y1="20" x2="674.0" y2="228" stroke="#e5e9ef" stroke-width="1" stroke-dasharray="3 4"/>
+  <text x="674.0" y="246" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#656d76">150</text>
+  <line x1="832.0" y1="20" x2="832.0" y2="228" stroke="#e5e9ef" stroke-width="1" stroke-dasharray="3 4"/>
+  <text x="832.0" y="246" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#656d76">200 s</text>
+  <text x="186" y="246" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#656d76">2,711 modules</text>
+  <text x="186" y="48.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#424a53">PS → IR, mu</text>
+  <rect x="200" y="32.0" width="632" height="24" rx="6" fill="#f3f4f6"/>
+  <rect x="200" y="32.0" width="13.1" height="24" rx="6" fill="url(#grad-green)"/>
+  <text x="223.1" y="48.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#424a53">4.16 s</text>
+  <text x="186" y="88.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#424a53">PS → JS, iris</text>
+  <rect x="200" y="72.0" width="632" height="24" rx="6" fill="#f3f4f6"/>
+  <rect x="200" y="72.0" width="31.0" height="24" rx="6" fill="url(#grad-green)"/>
+  <text x="241.0" y="88.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#424a53">9.80 s</text>
+  <text x="186" y="128.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328">PS → Rust, purust --dev</text>
+  <rect x="200" y="112.0" width="632" height="24" rx="6" fill="#f3f4f6"/>
+  <rect x="200" y="112.0" width="96.3" height="24" rx="6" fill="url(#grad-green)"/>
+  <text x="306.3" y="128.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#1f2328">30.49 s</text>
+  <text x="186" y="168.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#424a53">PS → JS, purs</text>
+  <rect x="200" y="152.0" width="632" height="24" rx="6" fill="#f3f4f6"/>
+  <rect x="200" y="152.0" width="152.3" height="24" rx="6" fill="url(#grad-yellow)"/>
+  <text x="362.3" y="168.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#424a53">48.21 s</text>
+  <text x="186" y="208.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328">PS → Rust, purust</text>
+  <rect x="200" y="192.0" width="632" height="24" rx="6" fill="#f3f4f6"/>
+  <rect x="200" y="192.0" width="478.8" height="24" rx="6" fill="url(#grad-orange)"/>
+  <text x="688.8" y="208.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#1f2328">151.53 s</text>
+</svg>

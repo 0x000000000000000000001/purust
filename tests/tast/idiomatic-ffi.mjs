@@ -101,8 +101,20 @@ try {
     const idiomaticLib = readFileSync(join(out, 'Purs_IdiomaticSync/src/lib.rs'), 'utf8');
     assert.ok(idiomaticLib.includes('mod __purust_ffi'), `${mode}: IdiomaticSync must wrap in mod __purust_ffi`);
     assert.ok(!idiomaticLib.includes('#[purust_export'), `${mode}: #[purust_export] attribute must be stripped`);
-    assert.ok(idiomaticLib.includes('pub use __purust_ffi::CounterHandle;'), `${mode}: handle re-export`);
-    assert.ok(idiomaticLib.includes('pub use __purust_ffi::BoxHandle;'), `${mode}: parameterized handle re-export`);
+    assert.ok(idiomaticLib.includes('pub use __purust_ffi::CounterHandle;'), `${mode}: Case A handle stays raw pub use`);
+    assert.ok(idiomaticLib.includes('pub use __purust_ffi::BoxHandle;'), `${mode}: parameterized handle stays raw pub use`);
+    assert.ok(idiomaticLib.includes('pub use __purust_ffi::CopyId;'), `${mode}: Case C CopyId negative control stays raw pub use`);
+    if (threaded) {
+      assert.ok(idiomaticLib.includes('pub struct MutCounter(pub(crate) std::sync::Mutex<__purust_ffi::MutCounter>);'), `${mode}: MutCounter must use std::sync::Mutex`);
+      assert.ok(idiomaticLib.includes('pub struct Hasher(pub(crate) std::sync::Mutex<std::option::Option<__purust_ffi::Hasher>>);'), `${mode}: Hasher must use std::sync::Mutex<Option>`);
+      assert.ok(idiomaticLib.includes('pub struct CloneCounter(pub(crate) std::sync::Mutex<__purust_ffi::CloneCounter>);'), `${mode}: CloneCounter must NOT use Option`);
+      assert.ok(idiomaticLib.includes('pub struct OneShotToken(pub(crate) std::sync::Mutex<std::option::Option<__purust_ffi::OneShotToken>>);'), `${mode}: OneShotToken must use std::sync::Mutex<Option>`);
+    } else {
+      assert.ok(idiomaticLib.includes('pub struct MutCounter(pub(crate) std::cell::RefCell<__purust_ffi::MutCounter>);'), `${mode}: MutCounter must use RefCell`);
+      assert.ok(idiomaticLib.includes('pub struct Hasher(pub(crate) std::cell::RefCell<std::option::Option<__purust_ffi::Hasher>>);'), `${mode}: Hasher must use RefCell<Option>`);
+      assert.ok(idiomaticLib.includes('pub struct CloneCounter(pub(crate) std::cell::RefCell<__purust_ffi::CloneCounter>);'), `${mode}: CloneCounter must NOT use Option`);
+      assert.ok(idiomaticLib.includes('pub struct OneShotToken(pub(crate) std::cell::RefCell<std::option::Option<__purust_ffi::OneShotToken>>);'), `${mode}: OneShotToken must use RefCell<Option>`);
+    }
     const legacyLib = readFileSync(join(out, 'Purs_LegacyMod/src/lib.rs'), 'utf8');
     assert.ok(!legacyLib.includes('mod __purust_ffi'), `${mode}: LegacyMod must stay verbatim legacy`);
 
@@ -123,9 +135,14 @@ try {
     '--source', tast, '--out', asyncOut, '--main', 'AsyncMain',
   ]);
   assert.match(asyncCompile.stderr, /auto-enabled --threaded/, 'AsyncMain must auto-enable --threaded without explicit flag');
+  const asyncLib = readFileSync(join(asyncOut, 'Purs_IdiomaticAsync/src/lib.rs'), 'utf8');
+  assert.ok(asyncLib.includes('pub struct AsyncClient(pub(crate) tokio::sync::Mutex<__purust_ffi::AsyncClient>);'), 'AsyncClient must use tokio::sync::Mutex');
+  assert.ok(asyncLib.includes('pub struct Tx(pub(crate) tokio::sync::Mutex<std::option::Option<__purust_ffi::Tx>>);'), 'Tx must use tokio::sync::Mutex<Option>');
+  assert.ok(asyncLib.includes('pub struct CommitOnlyTx(pub(crate) std::sync::Mutex<std::option::Option<__purust_ffi::CommitOnlyTx>>);'), 'CommitOnlyTx (async consume only) must use std::sync::Mutex<Option>');
+  assert.ok(!asyncLib.includes('blocking_lock'), 'Generated sync bridges must never call blocking_lock()');
   const asyncRes = run('cargo', ['run', '--offline', '--quiet'], asyncOut);
   assert.equal(asyncRes.stdout, 'IDIOMATIC_ASYNC_OK\n', `async output mismatch:\n${asyncRes.stdout}`);
-  console.log('idiomatic async (auto-detected threaded Aff + CancelToken + abort + microtask stream): passed');
+  console.log('idiomatic async (auto-detected threaded Aff + CancelToken + abort + microtask stream + tokio::Mutex handles + killFiber rollback): passed');
 } finally {
   if (process.env.PURUST_IDIOMATIC_FFI_KEEP) console.log(`Retained: ${directory}`);
   else rmSync(directory, { recursive: true, force: true });

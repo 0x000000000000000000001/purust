@@ -149,19 +149,31 @@ emitUpdateArm ctx base props =
         Just uk -> unboxRet ctx.renames ctx.valueEnums ctx.globalClassFields ctx.currentMod uk normalCode
         Nothing -> normalCode
 
+freshBaseVar :: Set.Set String -> String
+freshBaseVar used =
+  if not (Set.member "_base" used) then "_base"
+  else go 1
+  where
+  go n =
+    let cand = "_base_" <> show n
+    in if Set.member cand used then go (n + 1) else cand
+
 emitDevUpdateArm :: ExprCtx -> NeutralExpr -> Array (Prop NeutralExpr) -> String
 emitDevUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } base props =
   let
+    baseVars = freeVariables base
     propVars = Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) Set.empty props
+    usedInUpdate = Set.union baseVars (Set.union propVars (Array.foldl (\acc (Prop _ v) -> Set.union acc (boundNames v)) Set.empty props))
+    baseVarName = freshBaseVar usedInUpdate
     baseStr = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.union alive propVars) false base
     staged = Array.mapWithIndex (\i (Prop k v) ->
-      let laterVars = Array.foldl (\acc (Prop _ sv) -> Set.union acc (freeVariables sv)) (Set.insert "_base" alive) (Array.drop (i + 1) props)
+      let laterVars = Array.foldl (\acc (Prop _ sv) -> Set.union acc (freeVariables sv)) (Set.insert baseVarName alive) (Array.drop (i + 1) props)
           vCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound laterVars false v
           vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
           boxed = boxUnbox renames valueEnums globalClassFields currentMod Any vTy vCode
-      in { bind: "let __du_" <> show i <> " = " <> boxed <> ";", set: "_base = _base.__purust_set_field(" <> show k <> ", __du_" <> show i <> ");" }
+      in { bind: "let __du_" <> show i <> " = " <> boxed <> ";", set: baseVarName <> " = " <> baseVarName <> ".__purust_set_field(" <> show k <> ", __du_" <> show i <> ");" }
     ) props
-  in "{\n    let mut _base = " <> baseStr <> ";\n    " <> String.joinWith "\n    " (map _.bind staged <> map _.set staged) <> "\n    _base\n}"
+  in "{\n    let mut " <> baseVarName <> " = " <> baseStr <> ";\n    " <> String.joinWith "\n    " (map _.bind staged <> map _.set staged) <> "\n    " <> baseVarName <> "\n}"
 
 tryEmitUrecUpdateArm :: ExprCtx -> NeutralExpr -> Array (Prop NeutralExpr) -> Maybe String
 tryEmitUrecUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive } base props =
@@ -215,6 +227,8 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
       propsArr = props
       baseVars = freeVariables base
       propVars = Array.foldl (\acc (Prop _ v) -> Set.union acc (freeVariables v)) Set.empty propsArr
+      usedInUpdate = Set.union baseVars (Set.union propVars (Array.foldl (\acc (Prop _ v) -> Set.union acc (boundNames v)) Set.empty propsArr))
+      baseVarName = freshBaseVar usedInUpdate
       operandType operand = codegenExprTypeWithValueEnums valueEnums currentMod false
         (inferTypeExpr currentMod aritiesMap globalClassFields bound operand)
       baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
@@ -353,9 +367,9 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
             let restExprs = map (\(Prop _ sv) -> sv) (Array.drop (i + 1) propsArr)
                 laterVars = Array.foldl (\acc sv -> Set.union acc (freeVariables sv)) alive restExprs
                 disjointTup = disjointTupleMoveVars valueEnums currentMod reuseContext.unboxedVars alive v restExprs
-            in "_base.set_" <> fieldBase renames k <> "(" <> boxedValue (Set.difference laterVars disjointTup) v <> ");") propsArr
+            in baseVarName <> ".set_" <> fieldBase renames k <> "(" <> boxedValue (Set.difference laterVars disjointTup) v <> ");") propsArr
       aliveForBase = if moveAfterProps then alive else Set.union alive propVars
-      baseCode = "    let mut _base = " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForBase false base <> ";\n"
+      baseCode = "    let mut " <> baseVarName <> " = " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForBase false base <> ";\n"
       detachCode = case detachPlan of
         Just dp ->
           let directDetach = case mbClosedRec of
@@ -413,13 +427,13 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                      emitRecordFieldMut mFk "__rm" (recordFieldIdent renames k) tTy (valueName 0 i)) reps
               slowAssigns = Array.mapWithIndex (\i (Prop k _) ->
                 let tTy = fromMaybe Any (Array.index stagedTargetTys i)
-                in "_base.set_" <> fieldBase renames k <> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any tTy (valueName 0 i) <> ");") reps
-          in "if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base {\n        let __rm = purust_core::RecordSlot::rec_make_mut(__rr);\n        " <>
+                in baseVarName <> ".set_" <> fieldBase renames k <> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any tTy (valueName 0 i) <> ");") reps
+          in "if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = " <> baseVarName <> " {\n        let __rm = purust_core::RecordSlot::rec_make_mut(__rr);\n        " <>
              String.joinWith "\n        " fastAssigns <>
              "\n    } else {\n        " <>
              String.joinWith "\n        " slowAssigns <>
              "\n    }"
-        _, _ -> setters 0 "_base" plan
+        _, _ -> setters 0 baseVarName plan
       normalResult =
         "{\n" <>
         (case detachPlan of
@@ -428,7 +442,7 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
             if moveAfterProps then valuesCode <> baseCode <> "    " <> topSettersCode <> "\n"
             else if isFlatDirectClosed then baseCode <> valuesCode <> "    " <> topSettersCode <> "\n"
             else baseCode <> valuesCode) <>
-        "    _base\n" <>
+        "    " <> baseVarName <> "\n" <>
         "}"
       -- Direct in-place single-pass mutation for dead closed-record updates
       -- (depth 1 or nested single-field chains like `r { a = r.a { b = ... } }`)
@@ -485,7 +499,7 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                   in if allInRec && allUnique && allSafeFields && allDirectReads && noOuterCapture then
                        Just { steps, leafVar: curVar, leafTy: curTy, leafRec: curRec, leafProps: curProps }
                      else Nothing
-          in peelChain [] (Set.fromFoldable [ "_base", baseNm ]) baseNm baseTy rec0 propsArr
+          in peelChain [] (Set.fromFoldable [ baseVarName, baseNm ]) baseNm baseTy rec0 propsArr
         _, _, _ -> Nothing
     in case nestedInPlaceMb of
       Just np ->
@@ -497,7 +511,7 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
           -- Keep all outer free variables alive in the fast path so the cold
           -- fallback closure can also reference them without move conflicts.
           outerKeepAlive = Set.delete np.leafVar (Set.union alive (Set.union propVars leafFree))
-          leafReuse = (shadowReuseVars [ "_base", np.leafVar ] reuseContext)
+          leafReuse = (shadowReuseVars [ baseVarName, np.leafVar ] reuseContext)
             { directRecPtrVars = Map.insert np.leafVar { structName: np.leafRec.structName, ptrVar: leafRm, fieldSet: np.leafRec.fieldSet, isMut: true, stSlot: Nothing } reuseContext.directRecPtrVars }
           leafStaged = Array.mapWithIndex (\i (Prop k v) ->
             let mbFk = lookupRecordFieldKind reuseContext.typedRecordLayouts np.leafRec.structName k
@@ -519,21 +533,21 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
             let rr = "__rr" <> show idx
                 rm = "__rm" <> show idx
             in if idx == depth then
-                 let matExpr = if idx == 0 then "_base" else "__rm" <> show (idx - 1) <> "." <> recordFieldIdent renames (fromMaybe "" (map _.key (Array.index np.steps (idx - 1))))
+                 let matExpr = if idx == 0 then baseVarName else "__rm" <> show (idx - 1) <> "." <> recordFieldIdent renames (fromMaybe "" (map _.key (Array.index np.steps (idx - 1))))
                      pat = if idx == 0 then "purust_core::Value::" <> np.leafRec.structName <> "(ref mut " <> rr <> ")"
                            else "std::option::Option::Some(purust_core::Value::" <> np.leafRec.structName <> "(ref mut " <> rr <> "))"
                  in "if let " <> pat <> " = " <> matExpr <> " {\n    let " <> rm <> " = purust_core::RecordSlot::rec_make_mut(" <> rr <> ");\n" <> leafBody <> "\n}"
                else case Array.index np.steps idx of
                  Just st ->
-                   let matExpr = if idx == 0 then "_base" else "__rm" <> show (idx - 1) <> "." <> recordFieldIdent renames (fromMaybe "" (map _.key (Array.index np.steps (idx - 1))))
+                   let matExpr = if idx == 0 then baseVarName else "__rm" <> show (idx - 1) <> "." <> recordFieldIdent renames (fromMaybe "" (map _.key (Array.index np.steps (idx - 1))))
                        pat = if idx == 0 then "purust_core::Value::" <> st.rec.structName <> "(ref mut " <> rr <> ")"
                              else "std::option::Option::Some(purust_core::Value::" <> st.rec.structName <> "(ref mut " <> rr <> "))"
                    in "if let " <> pat <> " = " <> matExpr <> " {\n    let " <> rm <> " = purust_core::RecordSlot::rec_make_mut(" <> rr <> ");\n" <> wrapLevel (idx + 1) <> "\n}"
                  Nothing -> ""
-          -- Re-bind `baseNm` to `_base` inside the cold fallback so `_base` is
+          -- Re-bind `baseNm` to `baseVarName` inside the cold fallback so it is
           -- moved into `cold_call` only when the dynamic tag fails to match.
           fallbackExpr = case localVarName base of
-            Just baseNm -> "let mut " <> baseNm <> " = _base; " <> normalResult
+            Just baseNm -> "let mut " <> baseNm <> " = " <> baseVarName <> "; " <> normalResult
             Nothing -> normalResult
-        in "{\n    let mut _base = " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false base <> ";\n    let mut __nu_ok = false;\n    " <> wrapLevel 0 <> "\n    if !__nu_ok {\n        _base = purust_core::cold_call(|| { " <> fallbackExpr <> " });\n    }\n    _base\n}"
+        in "{\n    let mut " <> baseVarName <> " = " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false base <> ";\n    let mut __nu_ok = false;\n    " <> wrapLevel 0 <> "\n    if !__nu_ok {\n        " <> baseVarName <> " = purust_core::cold_call(|| { " <> fallbackExpr <> " });\n    }\n    " <> baseVarName <> "\n}"
       Nothing -> normalResult

@@ -126,22 +126,24 @@ exprMentionsVar target = go
           Nothing -> false
 
 extractAbsParams :: Int -> NeutralExpr -> Maybe (Tuple (Array String) NeutralExpr)
-extractAbsParams 0 expr = Just (Tuple [] expr)
-extractAbsParams n (NeutralExpr (Typed _ expr)) = extractAbsParams n expr
-extractAbsParams n (NeutralExpr (Syn.TypeApp expr _)) = extractAbsParams n expr
-extractAbsParams n (NeutralExpr (Abs params body)) = 
-  let pNames = map (\(Tuple mbId lvl) -> localIdentOfPure mbId lvl) (NonEmptyArray.toArray params)
-      len = Array.length pNames
-  in if n >= len then
-       case extractAbsParams (n - len) body of
-         Just (Tuple rest inner) -> Just (Tuple (pNames <> rest) inner)
-         Nothing -> Nothing
-     else Nothing
-extractAbsParams n (NeutralExpr (Let ident ty val body)) =
-  case extractAbsParams n body of
-    Just (Tuple rest inner) -> Just (Tuple rest (NeutralExpr (Let ident ty val inner)))
-    Nothing -> Nothing
-extractAbsParams _ _ = Nothing
+extractAbsParams total expr = go false total expr
+  where
+  go _ 0 e = Just (Tuple [] e)
+  go seen n (NeutralExpr (Typed _ e)) = go seen n e
+  go seen n (NeutralExpr (Syn.TypeApp e _)) = go seen n e
+  go _ n (NeutralExpr (Abs params body)) =
+    let pNames = map (\(Tuple mbId lvl) -> localIdentOfPure mbId lvl) (NonEmptyArray.toArray params)
+        len = Array.length pNames
+    in if n >= len then
+         case go true (n - len) body of
+           Just (Tuple rest inner) -> Just (Tuple (pNames <> rest) inner)
+           Nothing -> Nothing
+       else Nothing
+  go true n (NeutralExpr (Let ident ty val body)) =
+    case go true n body of
+      Just (Tuple rest inner) -> Just (Tuple rest (NeutralExpr (Let ident ty val inner)))
+      Nothing -> Nothing
+  go _ _ _ = Nothing
 
 -- Count consecutive lambda binders. Stop before a let or branch that
 -- computes a function-valued result.

@@ -399,6 +399,7 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
           guard (not (Set.member srcNm reuseContext.borrowedAdtVars))
           guard (not (Set.member srcNm reuseContext.borrowedRcAdtVars))
           guard (not (Map.member srcNm reuseContext.unboxedVars))
+          guard (not (Map.member srcNm reuseContext.unboxedRecStateVars))
           guard (not (Map.member srcNm reuseContext.scalarizedRecExitVars))
           guard (not (Map.member srcNm reuseContext.directRecPtrVars))
           srcTy <- Map.lookup srcNm bound

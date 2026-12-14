@@ -109,54 +109,52 @@ func AwaitFutureImpl[A any](fut *AnyFuture) func() A {
 	}
 }
 
-func ParMapEffectImpl[A, B any](jobs int64, fn func(A) func() B, xs []A) func() []B {
-	return func() []B {
-		n := len(xs)
-		if n == 0 {
-			return nil
-		}
-		if n == 1 || jobs <= 1 {
-			out := make([]B, n)
-			for i := 0; i < n; i++ {
-				out[i] = fn(xs[i])()
-			}
-			return out
-		}
-		workers := int(jobs)
-		if workers > n {
-			workers = n
-		}
+func ParMapEffectImpl[A, B any](jobs int64, fn func(A) func() B, xs []A) []B {
+	n := len(xs)
+	if n == 0 {
+		return nil
+	}
+	if n == 1 || jobs <= 1 {
 		out := make([]B, n)
-		var next atomic.Int64
-		var panicMu sync.Mutex
-		var firstPanic any
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		for w := 0; w < workers; w++ {
-			go func() {
-				defer wg.Done()
-				defer func() {
-					if r := recover(); r != nil {
-						panicMu.Lock()
-						if firstPanic == nil {
-							firstPanic = r
-						}
-						panicMu.Unlock()
-					}
-				}()
-				for {
-					i := int(next.Add(1) - 1)
-					if i >= n {
-						return
-					}
-					out[i] = fn(xs[i])()
-				}
-			}()
-		}
-		wg.Wait()
-		if firstPanic != nil {
-			panic(firstPanic)
+		for i := 0; i < n; i++ {
+			out[i] = fn(xs[i])()
 		}
 		return out
 	}
+	workers := int(jobs)
+	if workers > n {
+		workers = n
+	}
+	out := make([]B, n)
+	var next atomic.Int64
+	var panicMu sync.Mutex
+	var firstPanic any
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					panicMu.Lock()
+					if firstPanic == nil {
+						firstPanic = r
+					}
+					panicMu.Unlock()
+				}
+			}()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= n {
+					return
+				}
+				out[i] = fn(xs[i])()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstPanic != nil {
+		panic(firstPanic)
+	}
+	return out
 }

@@ -14,10 +14,12 @@ import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Either (Either(..))
+import Data.List (List(..))
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Newtype (unwrap)
 import Data.Set as Set
+import Data.String as String
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
@@ -33,10 +35,11 @@ import Purust.CodeGen.Ir.Core (alwaysDiverges, annotateScopedResult, checkAltJoi
 import Purust.CodeGen.Ir.Simplify (inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.List.Analysis (matchTwoListPopLet)
 import Purust.CodeGen.List.Emit (emitListCallWithTransforms)
-import Purust.CodeGen.Loop.Analysis (detectUnboxedLetKind, extractFusedRegexMatchFirstLenBranch)
+import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, extractFusedRegexMatchFirstLenBranch)
 import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall)
 import Purust.CodeGen.Map.Analysis (matchFlatMapLet)
 import Purust.CodeGen.Map.Emit (emitFlatMapProducer, emitScalarizedFoldRecordLet)
+import Purust.CodeGen.ReuseContextOps (hasOutlineBlockingContext, isSpecialLocalVar)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, directCallName, exprChildren, exprMentionsVar, extractFusedUnconsBranch, freeVariables, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ExprCtx, LoopContext, QueueElemKind(..), UnboxedRetKind(..))
 import Purust.ListIntrinsics (ListCall(..))
@@ -109,8 +112,30 @@ matchScalarRecFoldLet currentMod cName cVal cBody =
       _ -> Nothing
     Nothing -> Nothing
 
+-- | Single-pass O(N) backward liveness over a straight-line let chain.
+-- | `afterVars[i]` holds the exact set of variables free after binding `i`.
+computeChainLiveness
+  :: Array { ident :: Maybe Ident, level :: Level, value :: NeutralExpr, body :: NeutralExpr }
+  -> Set.Set String
+  -> { valFvs :: Array (Set.Set String), afterVars :: Array (Set.Set String) }
+computeChainLiveness entries tailFv =
+  let
+    valFvs = map (\cl -> freeVariables cl.value) entries
+    n = Array.length entries
+    go i curAfter acc
+      | i < 0 = Array.fromFoldable acc
+      | otherwise = case Array.index entries i, Array.index valFvs i of
+          Just cl, Just vfv ->
+            let nm = localIdentOf cl.ident cl.level
+                prevAfter = Set.union vfv (Set.delete nm curAfter)
+            in go (i - 1) prevAfter (Cons curAfter acc)
+          _, _ -> Array.fromFoldable acc
+  in { valFvs, afterVars: go (n - 1) tailFv Nil }
+
 -- | Emit consecutive plain lets as a single Rust block so rustc does not overflow
--- | its parser stack on deep effect sequences and dictionary cascades.
+-- | its parser stack on deep effect sequences and dictionary cascades. Large
+-- | straight-line chains are outlined in fixed-size chunks via `__purust_outline`
+-- | to prevent quadratic LLVM unwind/drop-flag/GVN compile times.
 tryEmitFlatLetChain :: ExprCtx -> Map.Map String ExprType -> Maybe String
 tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } newBound =
   let
@@ -133,7 +158,7 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
     outerScopedTy (NeutralExpr (Typed ty _)) =
       if unwrapType ty /= Any then Just ty else Nothing
     outerScopedTy _ = Nothing
-    collectLetChain mbTy acc e =
+    collectLetChain mbTy curBound accLen acc e =
       if isJust reuseContext.targetUnboxedRet || isJust reuseContext.altFailJoin || isJust reuseContext.activeArena then Nothing
       else
         let effTy = case mbTy of
@@ -141,7 +166,7 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
               Nothing -> outerScopedTy e
         in case stripCodegenWrappers e of
           NeutralExpr (Let chainIdent chainLevel chainValue chainBody)
-            | Array.null (projectionChain chainValue)
+            | (isNothing mbLoop && Map.isEmpty reuseContext.constructors) || Array.null (projectionChain chainValue)
             , cName <- localIdentOf chainIdent chainLevel
             , not (inEffectBlock && isJust (inlineEffectLetWith reuseContext currentMod cName chainValue chainBody))
             , not (inEffectBlock && isJust (inlineReplicateIntoThawLet currentMod cName chainValue chainBody))
@@ -164,24 +189,33 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
             , isNothing (matchScalarRecFoldLet currentMod cName chainValue chainBody)
             , isNothing (matchFlatMapLet currentMod reuseContext aritiesMap cName chainValue chainBody)
             , isNothing (matchTcoRecValCall currentMod reuseContext.tcoRecValFns chainValue)
-            , isNothing (detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFields bound chainValue)
+            , isNothing (detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFields curBound chainValue)
+            , isNothing (detectCompoundUnboxedLetKind renames valueEnums currentMod reuseContext aritiesMap globalClassFields curBound chainValue)
             , isNothing (matchUnboxedVarAccess currentMod reuseContext.unboxedVars chainValue >>= unboxedAccessFieldTy >>= \t -> if unwrapType t /= Any then Just t else Nothing)
             , not (Map.member cName reuseContext.unboxedVars)
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveCountedOffset clb chainValue)
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveBoundedRoIdx clb chainValue)
             , not (maybe false (\clb -> Set.member cName clb.boundedRoVars) reuseContext.countedLoopBounds)
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveAffineOffset currentMod clb chainValue)
-            , not (not (Set.member cName (freeVariables chainBody)) && isDeadPureNullary chainValue)
+            , not (isDeadPureNullary chainValue && not (Set.member cName (freeVariables chainBody)))
             , not (maybe false (\v -> Set.member v reuseContext.borrowedStrVars || Set.member v reuseContext.borrowedAdtVars || Set.member v reuseContext.borrowedRefValVars || Map.member v reuseContext.intSTArrVars) (localVarName chainValue)) ->
                 let entry = { ident: chainIdent, level: chainLevel, value: chainValue, body: chainBody }
+                    acc' = Cons entry acc
+                    nextBound = Map.insert cName (inferTypeExpr currentMod aritiesMap globalClassFields curBound chainValue) curBound
                 in case stripCodegenWrappers chainBody of
-                  NeutralExpr (Let _ _ _ _) -> collectLetChain effTy (Array.snoc acc entry) chainBody
+                  NeutralExpr (Let _ _ _ _) -> collectLetChain effTy nextBound (accLen + 1) acc' chainBody
                   _ ->
                     let finalBody = case effTy of
                           Just ty -> annotateScopedResult ty chainBody
                           Nothing -> chainBody
-                    in Just { lets: Array.snoc acc entry, body: finalBody, scopedTy: effTy }
-          _ -> Nothing
+                    in Just { lets: Array.reverse (Array.fromFoldable acc'), body: finalBody, scopedTy: effTy }
+          _ ->
+            if isNothing mbLoop && accLen >= 8 then
+              let finalBody = case effTy of
+                    Just ty -> annotateScopedResult ty e
+                    Nothing -> e
+              in Just { lets: Array.reverse (Array.fromFoldable acc), body: finalBody, scopedTy: effTy }
+            else Nothing
     genFlatChain chain =
       let lastInlined = Array.last chain.lets >>= \lastLet ->
             let lastName = localIdentOf lastLet.ident lastLet.level
@@ -199,19 +233,129 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                   map (\inlined -> Right { prefix: Array.dropEnd 1 chain.lets, expr: inlined })
                     (inlineEffectLetWith reuseContext currentMod lastName lastLet.value chain.body)
                 else Nothing
-          step st chainLet =
+          emitOneBinding indent aliveBase chainBodyVars st chainLet =
             let chainName = localIdentOf chainLet.ident chainLet.level
-                chainBodyVars = freeVariables chainLet.body
-                chainValCode = emitExpr renames valueEnums currentMod allZeroArity st.boxReuse (argLoopContext st.mbLoop) aritiesMap globalClassFields st.bound (Set.union alive chainBodyVars) false chainLet.value
+                chainValCode = emitExpr renames valueEnums currentMod allZeroArity st.boxReuse (argLoopContext st.mbLoop) aritiesMap globalClassFields st.bound (Set.union aliveBase chainBodyVars) false chainLet.value
                 chainValTy = inferTypeExpr currentMod aritiesMap globalClassFields st.bound chainLet.value
-                chainDead = if Set.member chainName chainBodyVars then "" else "    drop(" <> chainName <> ");\n"
+                chainDead = if Set.member chainName chainBodyVars then "" else indent <> "drop(" <> chainName <> ");\n"
                 chainMbLoop = case st.mbLoop of
                   Just l | l.name == chainName -> Nothing
                   _ -> st.mbLoop
                 nextReuse = shadowReuseVars [ chainName ] st.reuse
                 nextBoxReuse = shadowReuseVars [ chainName ] st.boxReuse
-            in { code: st.code <> "    let mut " <> chainName <> " = " <> chainValCode <> ";\n" <> chainDead, bound: Map.insert chainName chainValTy st.bound, mbLoop: chainMbLoop, reuse: nextReuse, boxReuse: nextBoxReuse }
-          initStep = { code: "", bound, mbLoop, reuse: reuseContext, boxReuse: boxCtx }
+                line = indent <> "let mut " <> chainName <> " = " <> chainValCode <> ";\n" <> chainDead
+            in { lines: Cons line st.lines, bound: Map.insert chainName chainValTy st.bound, mbLoop: chainMbLoop, reuse: nextReuse, boxReuse: nextBoxReuse }
+          initStep = { lines: Nil, bound, mbLoop, reuse: reuseContext, boxReuse: boxCtx }
+          emitInlineRange indent aliveBase entries afterArr startIdx endIdx st0 =
+            go startIdx st0
+            where
+            go i st
+              | i >= endIdx = st
+              | otherwise = case Array.index entries i, Array.index afterArr i of
+                  Just cl, Just af -> go (i + 1) (emitOneBinding indent aliveBase af st cl)
+                  _, _ -> st
+          emitLetsSeq entries tailFv =
+            let
+              liveness = computeChainLiveness entries tailFv
+              n = Array.length entries
+              canOutline = n >= 32
+                && isNothing mbLoop
+                && not (hasOutlineBlockingContext reuseContext)
+                && not (hasOutlineBlockingContext boxCtx)
+              chunkSize = 16
+              emitChunked startIdx st
+                | startIdx >= n = st
+                | otherwise =
+                    let
+                      endIdx = min n (startIdx + chunkSize)
+                      len = endIdx - startIdx
+                    in
+                      if len < 4 then
+                        emitInlineRange "    " alive entries liveness.afterVars startIdx endIdx st
+                      else
+                        let
+                          scanChunk j defSet inSet
+                            | j >= endIdx = { defSet, inSet }
+                            | otherwise = case Array.index entries j, Array.index liveness.valFvs j of
+                                Just cl, Just vfv ->
+                                  let nm = localIdentOf cl.ident cl.level
+                                      newIns = Set.difference vfv defSet
+                                  in scanChunk (j + 1) (Set.insert nm defSet) (Set.union inSet newIns)
+                                _, _ -> { defSet, inSet }
+                          info = scanChunk startIdx Set.empty Set.empty
+                          inArr = Array.filter (_ /= "_") (Array.fromFoldable info.inSet)
+                          allBound = Array.all (\v -> Map.member v st.bound && not (isSpecialLocalVar st.reuse v) && not (isSpecialLocalVar st.boxReuse v)) inArr
+                        in
+                          if not allBound then
+                            emitChunked endIdx (emitInlineRange "    " alive entries liveness.afterVars startIdx endIdx st)
+                          else
+                            let
+                              afterChunk = Set.union alive (fromMaybe tailFv (Array.index liveness.afterVars (endIdx - 1)))
+                              clones = Array.filter (\v -> Set.member v afterChunk && not (Set.member v info.defSet)) inArr
+                              outs = Array.filter (\v -> v /= "_" && Set.member v afterChunk) (Array.fromFoldable info.defSet)
+                              outsSet = Set.fromFoldable outs
+                              localAfter = buildLocalAfter (endIdx - 1) outsSet Nil
+                              buildLocalAfter j cur acc
+                                | j < startIdx = Array.fromFoldable acc
+                                | otherwise = case Array.index entries j, Array.index liveness.valFvs j of
+                                    Just cl, Just vfv ->
+                                      let nm = localIdentOf cl.ident cl.level
+                                          prev = Set.union vfv (Set.delete nm cur)
+                                      in buildLocalAfter (j - 1) prev (Cons cur acc)
+                                    _, _ -> Array.fromFoldable acc
+                              emitLocal j lst
+                                | j >= endIdx = lst
+                                | otherwise = case Array.index entries j, Array.index localAfter (j - startIdx) of
+                                    Just cl, Just la ->
+                                      let nm = localIdentOf cl.ident cl.level
+                                          valAlive = Set.delete nm la
+                                          valCode = emitExpr renames valueEnums currentMod allZeroArity lst.boxReuse Nothing aritiesMap globalClassFields lst.bound valAlive false cl.value
+                                          valTy = inferTypeExpr currentMod aritiesMap globalClassFields lst.bound cl.value
+                                          deadStr = if Set.member nm la then "" else "        drop(" <> nm <> ");\n"
+                                          line = "        let mut " <> nm <> " = " <> valCode <> ";\n" <> deadStr
+                                      in emitLocal (j + 1)
+                                          { lines: Cons line lst.lines
+                                          , bound: Map.insert nm valTy lst.bound
+                                          , mbLoop: Nothing
+                                          , reuse: shadowReuseVars [ nm ] lst.reuse
+                                          , boxReuse: shadowReuseVars [ nm ] lst.boxReuse
+                                          }
+                                    _, _ -> lst
+                              chunkRes = emitLocal startIdx { lines: Nil, bound: st.bound, mbLoop: Nothing, reuse: st.reuse, boxReuse: st.boxReuse }
+                              bodyLines = String.joinWith "" (Array.reverse (Array.fromFoldable chunkRes.lines))
+                              cloneLines = String.joinWith "" (map (\v -> "        let mut " <> v <> " = " <> v <> ".clone();\n") clones)
+                              retExpr = case outs of
+                                [] -> ""
+                                [ single ] -> "        " <> single <> "\n"
+                                many -> "        (" <> String.joinWith ", " many <> ")\n"
+                              callExpr =
+                                (if Array.null clones then "" else "{\n" <> cloneLines <> "        ")
+                                  <> "purust_core::__purust_outline(move || {\n"
+                                  <> bodyLines
+                                  <> retExpr
+                                  <> "    })"
+                                  <> (if Array.null clones then "" else "\n    }")
+                              stmtLine = case outs of
+                                [] -> "    " <> callExpr <> ";\n"
+                                [ single ] -> "    let mut " <> single <> " = " <> callExpr <> ";\n"
+                                many -> "    let (" <> String.joinWith ", " (map (\v -> "mut " <> v) many) <> ") = " <> callExpr <> ";\n"
+                            in emitChunked endIdx
+                                { lines: Cons stmtLine st.lines
+                                , bound: chunkRes.bound
+                                , mbLoop: st.mbLoop
+                                , reuse: chunkRes.reuse
+                                , boxReuse: chunkRes.boxReuse
+                                }
+              finalSt =
+                if canOutline then emitChunked 0 initStep
+                else emitInlineRange "    " alive entries liveness.afterVars 0 n initStep
+            in
+              { code: String.joinWith "" (Array.reverse (Array.fromFoldable finalSt.lines))
+              , bound: finalSt.bound
+              , mbLoop: finalSt.mbLoop
+              , reuse: finalSt.reuse
+              , boxReuse: finalSt.boxReuse
+              }
           chainBodyReuse baseReuse letsToFilter =
             if Map.isEmpty baseReuse.deadCellCandidates then baseReuse
             else
@@ -219,20 +363,20 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
               in baseReuse { deadCellCandidates = Map.filter (\nm -> not (Set.member nm killed)) baseReuse.deadCellCandidates }
       in case lastInlined of
         Just (Left info) ->
-          let folded = Array.foldl step initStep info.prefix
+          let folded = emitLetsSeq info.prefix (Set.union (freeVariables info.callback) (freeVariables info.seed))
           in case extractTailRecCallback currentMod folded.reuse.directEffFns aritiesMap globalClassFields folded.bound info.callback of
             Just _ ->
               "{\n" <> folded.code <> "    " <> emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity (folded.reuse { deadCellCandidates = Map.empty }) aritiesMap globalClassFields folded.bound alive inEffectBlock info.callback info.seed <> "\n}"
             Nothing ->
-              let foldedAll = Array.foldl step initStep chain.lets
+              let foldedAll = emitLetsSeq chain.lets (freeVariables chain.body)
               in "{\n" <> foldedAll.code <> "    " <> emitExpr renames valueEnums currentMod allZeroArity (chainBodyReuse foldedAll.reuse chain.lets) foldedAll.mbLoop aritiesMap globalClassFields foldedAll.bound alive inEffectBlock chain.body <> "\n}"
         Just (Right info) ->
-          let folded = Array.foldl step initStep info.prefix
+          let folded = emitLetsSeq info.prefix (freeVariables info.expr)
           in "{\n" <> folded.code <> "    " <> emitExpr renames valueEnums currentMod allZeroArity (chainBodyReuse folded.reuse info.prefix) folded.mbLoop aritiesMap globalClassFields folded.bound alive true info.expr <> "\n}"
         Nothing ->
-          let folded = Array.foldl step initStep chain.lets
+          let folded = emitLetsSeq chain.lets (freeVariables chain.body)
           in "{\n" <> folded.code <> "    " <> emitExpr renames valueEnums currentMod allZeroArity (chainBodyReuse folded.reuse chain.lets) folded.mbLoop aritiesMap globalClassFields folded.bound alive inEffectBlock chain.body <> "\n}"
-  in case collectLetChain Nothing [] expr of
+  in case collectLetChain Nothing bound 0 Nil expr of
     Just chain | Array.length chain.lets >= 2 -> Just (genFlatChain chain)
     _ -> Nothing
 

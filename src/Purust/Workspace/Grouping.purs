@@ -10,6 +10,7 @@ module Purust.Workspace.Grouping
   , loadSavedGroupMap
   , saveGroupMap
   , partitionWorkspaceGroups
+  , partitionWorkspaceGroupsFor
   , computeOrReuseGroupPlan
   , parseCargoDepMap
   , mergeGroupCargoDeps
@@ -23,6 +24,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl)
+import Data.FunctorWithIndex (mapWithIndex)
 import Data.Int as Int
 import Data.List (List(..))
 import Data.List as List
@@ -38,6 +40,7 @@ import Effect (Effect)
 import Node.Encoding (Encoding(..))
 import Node.FS.Sync as FS
 import Node.Process as Process
+import Purust.Dependencies as Dependencies
 
 type GroupNode =
   { deps :: Array String
@@ -63,25 +66,39 @@ type BandBudgets =
   { bandBytes :: Int
   , shardBytes :: Int
   , maxCompBytes :: Int
+  , soloModBytes :: Int
   , soloLevelBytes :: Int
   }
 
--- Compute band-component star-splitting budgets, scaling smoothly above 22 MB
--- so large Release workspaces keep shallow DAG depth (~16-20) instead of
--- doubling their serial chain length.
-budgetsForTotalBytes :: Int -> BandBudgets
-budgetsForTotalBytes totalBytes =
+-- Compute tier-stratified star-splitting budgets:
+-- - In `--dev` (`opt-level = 0`), single-threaded rustc frontend dominates, so
+--   smaller crates maximize multi-core frontend parallelism.
+-- - In Release (`opt-level = 3`), LLVM codegen parallelizes across CGUs, so
+--   shallower foundation bands reduce serial rmeta hops while `soloModBytes`
+--   keeps heavy individual hub modules isolated.
+budgetsForTotalBytes :: Boolean -> Int -> BandBudgets
+budgetsForTotalBytes devMode totalBytes =
   let
     baseRef = 22 * 1024 * 1024
     rawPct = if totalBytes <= baseRef then 100 else (totalBytes / 1024) * 100 / (baseRef / 1024)
     pct = min 220 (max 100 rawPct)
     scale kb = (kb * pct / 100) * 1024
+    scaleCap capKb kb = min (capKb * 1024) (scale kb)
   in
-    { bandBytes: scale 1800
-    , shardBytes: scale 450
-    , maxCompBytes: scale 600
-    , soloLevelBytes: scale 900
-    }
+    if devMode then
+      { bandBytes: scaleCap 2200 1800
+      , shardBytes: scaleCap 360 320
+      , maxCompBytes: scaleCap 900 800
+      , soloModBytes: scaleCap 400 350
+      , soloLevelBytes: scaleCap 1200 1000
+      }
+    else
+      { bandBytes: scale 4200
+      , shardBytes: scaleCap 1100 600
+      , maxCompBytes: scaleCap 3400 1800
+      , soloModBytes: scaleCap 700 400
+      , soloLevelBytes: scaleCap 3400 1800
+      }
 
 readGroupThreshold :: Effect Int
 readGroupThreshold =
@@ -144,36 +161,53 @@ reachableModules roots nodes =
 -- | module set, acyclicity, and Cargo dependency compatibility; otherwise
 -- | compute and persist a fresh partition.
 computeOrReuseGroupPlan
-  :: String
+  :: Boolean
+  -> String
   -> String
   -> Map String GroupNode
   -> Effect GroupPlan
-computeOrReuseGroupPlan outDir mainKey nodes = do
+computeOrReuseGroupPlan devMode outDir mainKey nodes = do
   saved <- loadSavedGroupMap outDir
   if isValidSavedPlan mainKey nodes saved then do
     let plan = buildPlanFromMap mainKey saved false
     pure plan
   else do
-    let fresh = partitionWorkspaceGroups mainKey nodes
+    let fresh = partitionWorkspaceGroupsFor devMode mainKey nodes
     saveGroupMap outDir fresh.modToGroup
     pure fresh
 
--- | Pure Band-Component Star-Splitting DAG partitioner.
+-- | Pure Tier-Stratified Band-Component Star-Splitting DAG partitioner.
 -- | Keeps `mainKey` in its own solo leaf crate `Purs_<mainKey>` so edits to the
--- | entry module recompile only one crate, and partitions all other modules
--- | into acyclic parallel-friendly crates `purs_g000`, `purs_g001`, ...
+-- | entry module recompile only one crate, stratifies modules by reverse-reach
+-- | fanout tier (guaranteed acyclic because reverse reachability strictly
+-- | increases along every dependency edge), and partitions each tier into
+-- | shallow, parallel-friendly crates `purs_g000`, `purs_g001`, ...
 partitionWorkspaceGroups :: String -> Map String GroupNode -> GroupPlan
-partitionWorkspaceGroups mainKey nodes =
+partitionWorkspaceGroups = partitionWorkspaceGroupsFor false
+
+partitionWorkspaceGroupsFor :: Boolean -> String -> Map String GroupNode -> GroupPlan
+partitionWorkspaceGroupsFor devMode mainKey nodes =
   let
     otherKeys = Array.filter (_ /= mainKey) (Array.fromFoldable (Map.keys nodes))
-    budgets = budgetsForTotalBytes (sumSizes nodes otherKeys)
-    levels = computeLevels nodes otherKeys
-    byLevel = foldl (\acc m ->
-      let lvl = fromMaybe 1 (Map.lookup m levels)
-      in Map.alter (Just <<< maybe [ m ] (\xs -> Array.snoc xs m)) lvl acc
-    ) Map.empty otherKeys
-    initialBands = formInitialBands budgets nodes (Map.toUnfoldable byLevel :: Array (Tuple Int (Array String)))
-    rawGroups = Array.concatMap (processBand budgets nodes levels) initialBands
+    totalMods = max 1 (Map.size nodes)
+    budgets = budgetsForTotalBytes devMode (sumSizes nodes otherKeys)
+    rreach = computeReverseReach nodes
+    tierOf m = moduleFanoutTier totalMods (fromMaybe 0 (Map.lookup m rreach))
+    tierGroups t =
+      let
+        tKeys = Array.filter (\m -> tierOf m == t) otherKeys
+      in
+        if Array.null tKeys then []
+        else
+          let
+            levels = computeLevels nodes tKeys
+            byLevel = foldl (\acc m ->
+              let lvl = fromMaybe 1 (Map.lookup m levels)
+              in Map.alter (Just <<< maybe [ m ] (\xs -> Array.snoc xs m)) lvl acc
+            ) Map.empty tKeys
+            initialBands = formInitialBands budgets nodes (Map.toUnfoldable byLevel :: Array (Tuple Int (Array String)))
+          in Array.concatMap (processBand budgets nodes levels) initialBands
+    rawGroups = Array.concatMap tierGroups [ 2, 1, 0 ]
     groupPairs = Array.mapWithIndex (\i grp -> Tuple (formatGroupName i) (Array.sort grp)) rawGroups
     soloName = "Purs_" <> mainKey
     hasMain = Map.member mainKey nodes
@@ -280,13 +314,27 @@ computeLevels nodes keys =
             in { lvl: myLvl, memo: Map.insert k myLvl res.memo }
   in foldl step Map.empty keys
 
+computeReverseReach :: Map String GroupNode -> Map String Int
+computeReverseReach nodes =
+  let
+    emptyGraph = map (\_ -> Set.empty) nodes
+    rdeps = foldl (\acc (Tuple m node) ->
+      foldl (\a d ->
+        if d == m || not (Map.member d nodes) then a
+        else Map.alter (Just <<< maybe (Set.singleton m) (Set.insert m)) d a
+      ) acc node.deps
+    ) emptyGraph (Map.toUnfoldable nodes :: Array (Tuple String GroupNode))
+    closed = Dependencies.transitiveImports rdeps
+  in mapWithIndex (\k s -> Set.size (Set.delete k s)) closed
+
 formInitialBands :: BandBudgets -> Map String GroupNode -> Array (Tuple Int (Array String)) -> Array (Array String)
 formInitialBands budgets nodes levelEntries =
   let
+    hasHeavySolo ms = Array.any (\m -> maybe 0 _.codeSize (Map.lookup m nodes) >= budgets.soloModBytes) ms
     step acc (Tuple _ ms) =
       let sz = sumSizes nodes ms
       in
-        if sz >= budgets.soloLevelBytes then
+        if sz >= budgets.soloLevelBytes || hasHeavySolo ms then
           let bands' = if Array.null acc.cur then acc.bands else Array.snoc acc.bands acc.cur
           in { bands: Array.snoc bands' ms, cur: [], curSz: 0 }
         else if not (Array.null acc.cur) && acc.curSz + sz > budgets.bandBytes then
@@ -338,34 +386,42 @@ chooseBestLevelCut nodes levels band lvls =
       Nothing -> 1
       Just { head, tail } -> (foldl pick head tail).k
 
+moduleFanoutTier :: Int -> Int -> Int
+moduleFanoutTier totalMods reach =
+  if reach * 20 >= totalMods * 9 then 2
+  else if reach * 20 >= totalMods * 3 then 1
+  else 0
+
 packComponents :: BandBudgets -> Map String GroupNode -> Array (Array String) -> Array (Array String)
 packComponents budgets nodes comps =
   let
     sorted = Array.sortBy compareComp comps
-    step acc comp =
+    placeBin bins comp =
       let
         s = sumSizes nodes comp
         cDeps = combinedCargoMap nodes comp
+        isSolo = s >= budgets.soloModBytes
       in
-        if not (Array.null acc.cur) && (acc.curSz + s > budgets.shardBytes || not (cargoMapsCompatible acc.curCargo cDeps)) then
-          { groups: Array.snoc acc.groups acc.cur, cur: comp, curSz: s, curCargo: cDeps }
+        if isSolo then Array.snoc bins { mods: comp, sz: s, cargo: cDeps, solo: true }
         else
-          { groups: acc.groups, cur: acc.cur <> comp, curSz: acc.curSz + s, curCargo: Map.union acc.curCargo cDeps }
-    done = foldl step { groups: [], cur: [], curSz: 0, curCargo: Map.empty } sorted
-  in if Array.null done.cur then done.groups else Array.snoc done.groups done.cur
+          case Array.findIndex (\b -> not b.solo && b.sz + s <= budgets.shardBytes && cargoMapsCompatible b.cargo cDeps) bins of
+            Just idx ->
+              fromMaybe bins (Array.modifyAt idx (\b -> { mods: b.mods <> comp, sz: b.sz + s, cargo: Map.union b.cargo cDeps, solo: false }) bins)
+            Nothing ->
+              Array.snoc bins { mods: comp, sz: s, cargo: cDeps, solo: false }
+    packed = foldl placeBin [] sorted
+  -- Schedule largest crates first within each parallel band (LPT order) so Cargo
+  -- starts heavy compilation units immediately rather than trailing at the end.
+  in map _.mods (Array.sortBy (\a b -> compare (negate a.sz) (negate b.sz)) packed)
   where
   compKey c =
-    let
-      rep = fromMaybe "" (Array.head (Array.sort c))
-      ns = String.joinWith "_" (Array.take 3 (String.split (Pattern "_") rep))
-    in { ns, negSz: negate (sumSizes nodes c), rep }
+    let rep = fromMaybe "" (Array.head (Array.sort c))
+    in { negSz: negate (sumSizes nodes c), rep }
   compareComp a b =
     let ka = compKey a
         kb = compKey b
-    in case compare ka.ns kb.ns of
-      EQ -> case compare ka.negSz kb.negSz of
-        EQ -> compare ka.rep kb.rep
-        ord -> ord
+    in case compare ka.negSz kb.negSz of
+      EQ -> compare ka.rep kb.rep
       ord -> ord
 
 connectedComponents :: Map String GroupNode -> Array String -> Array (Array String)
