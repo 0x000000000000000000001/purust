@@ -21,9 +21,9 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
-import Purust.CodeGen.Types (ExprCtx, LoopContext, STWorkerSpec)
-import Purust.CodeGen.TypeRepr (closedRecordStruct, stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, exprChildren, stripCodegenWrappers, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
-import Purust.CodeGen.Ir.Core (containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars)
+import Purust.CodeGen.Types (ExprCtx, LoopContext, STWorkerSpec, UnboxedRetKind(..))
+import Purust.CodeGen.TypeRepr (closedRecordStruct, stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, boxUnboxedRet, exprChildren, stripCodegenWrappers, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
+import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, expandLocalFnCaptures, bodyMayThrowWith)
@@ -161,7 +161,16 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    fnName = sanitizeIdent n <> "_impl"
                    genBor = selectBorrowedCaps valueEnums currentMod reuseContext bound (Set.fromFoldable (Array.fromFoldable (map _.source viewCandidate) <> map _.paramName roDenseMaps)) capturedArr [ innerExpr ]
                    isGenBor c = Set.member c genBor.refCaps || Set.member c genBor.rcCaps
-                   capturedArgs = map (\c -> let t = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound)) in if isGenBor c then sanitizeIdent c <> ": &" <> t else "mut " <> sanitizeIdent c <> ": " <> t) capturedArr
+                   isBorrowedUnboxedCap = case _ of
+                     UnboxedMaybeRef -> true
+                     UnboxedMaybeStrRef -> true
+                     UnboxedMaybeAdtRef _ -> true
+                     UnboxedScalarDelta _ -> true
+                     _ -> false
+                   capTyOf c = case Map.lookup c reuseContext.unboxedVars of
+                     Just uk | not (isBorrowedUnboxedCap uk) -> unboxedRetRustType valueEnums currentMod uk
+                     _ -> codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))
+                   capturedArgs = map (\c -> let t = capTyOf c in if isGenBor c then sanitizeIdent c <> ": &" <> t else "mut " <> sanitizeIdent c <> ": " <> t) capturedArr
                    paramPairs = Array.zip dedupedParams allArgTypes
                    funcArgs = map (\(Tuple p ty) -> "mut " <> sanitizeIdent p <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false ty) paramPairs
                    allArgsCode = String.joinWith ", " (capturedArgs <> funcArgs)
@@ -189,9 +198,9 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    useLazySelf = rebuildSelf && not (isVarCapturedByClosure (sanitizeIdent n) innerExpr)
                    mkSelfFn = "__purust_mk_self_" <> sanitizeIdent n
                    capRefArgs = String.joinWith ", " (map (\c -> if isGenBor c then sanitizeIdent c else "&" <> sanitizeIdent c) capturedArr)
-                   capRefDecls = String.joinWith ", " (map (\c -> sanitizeIdent c <> ": &" <> codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))) capturedArr)
+                   capRefDecls = String.joinWith ", " (map (\c -> sanitizeIdent c <> ": &" <> capTyOf c) capturedArr)
                    genWorkerReuse =
-                     let baseGenCtx = boxCtx { borrowedStrVars = Set.empty, borrowedRefValVars = genBor.refCaps, borrowedRcAdtVars = genBor.rcCaps, linearLoopMaps = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, unwrappedUncurriedVars = Map.empty, lazySelfVars = if useLazySelf then Map.singleton (sanitizeIdent n) (mkSelfFn <> "(" <> capRefArgs <> ")") else Map.empty }
+                     let baseGenCtx = boxCtx { knownAsciiStrVars = Map.empty, unboxedVars = Map.filter (not <<< isBorrowedUnboxedCap) boxCtx.unboxedVars, borrowedStrVars = Set.empty, borrowedRefValVars = genBor.refCaps, borrowedRcAdtVars = genBor.rcCaps, linearLoopMaps = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, unwrappedUncurriedVars = Map.empty, lazySelfVars = if useLazySelf then Map.singleton (sanitizeIdent n) (mkSelfFn <> "(" <> capRefArgs <> ")") else Map.empty }
                          r1 = case linearMapParam of
                            Just lm -> baseGenCtx { linearLoopMaps = Map.insert lm.paramName { kind: lm.kind, varName: lm.varName } baseGenCtx.linearLoopMaps }
                            Nothing -> baseGenCtx
@@ -297,7 +306,9 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      in if Set.member c reuseContext.borrowedStrVars then "let mut " <> cs <> " = purust_core::PursString::from_str_slice(" <> cs <> ");"
                         else if Set.member c reuseContext.borrowedRefValVars then "let mut " <> cs <> " = (*" <> cs <> ").clone();"
                         else if Set.member c reuseContext.borrowedRcAdtVars then "let mut " <> cs <> " = std::rc::Rc::clone(" <> cs <> ");"
-                        else "let mut " <> cs <> " = " <> cs <> ".clone();") capturedArr)
+                        else case Map.lookup c reuseContext.unboxedVars of
+                          Just uk | isBorrowedUnboxedCap uk -> "let mut " <> cs <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cs) <> ";"
+                          _ -> "let mut " <> cs <> " = " <> cs <> ".clone();") capturedArr)
                in "let val_" <> sanitizeIdent n <> " = {\n        " <> clonesCode <> "\n        " <> capturedClones <> "\n        " <> fnCode <> "\n        " <> viewFnCode <> "\n        " <> finalBridgeCode <> "\n    };"
              else
                let valCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty }) Nothing aritiesMap globalClassFields bound aliveForVal false val

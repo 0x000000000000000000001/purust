@@ -131,21 +131,21 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 **Faster** than `purs` JS, hand-written C (`-O3`), and imperative Rust FFI.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg?v=eeb17333">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-light.svg?v=daac2ec1">
-  <img alt="Runtime comparison: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-light.svg?v=daac2ec1">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg?v=b132e0d3">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-light.svg?v=fa81b7f0">
+  <img alt="Runtime comparison: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-light.svg?v=fa81b7f0">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-c-dark.svg?v=12a00285">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-c-light.svg?v=e4df88dd">
-  <img alt="Runtime comparison ratio vs C (-O3): purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-c-light.svg?v=e4df88dd">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-c-dark.svg?v=47e13a56">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-c-light.svg?v=5dc0266d">
+  <img alt="Runtime comparison ratio vs C (-O3): purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-c-light.svg?v=5dc0266d">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-js-dark.svg?v=7f01a6c2">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-js-light.svg?v=6b31e75d">
-  <img alt="Runtime comparison ratio vs purs JS: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-js-light.svg?v=6b31e75d">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-js-dark.svg?v=850ccc2b">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-js-light.svg?v=b2c95632">
+  <img alt="Runtime comparison ratio vs purs JS: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-js-light.svg?v=b2c95632">
 </picture>
 
 <sub>Source table: [N benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust)<br>Related tables: [Full-suite comparison](https://github.com/0x000000000000000000001/altbak.pub#c-reference) · [Extended (I/O, mutability, async)](https://github.com/0x000000000000000000001/altbak.pub#extended-results)</sub>
@@ -155,15 +155,15 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 **Faster end-to-end than `purs → JS` in `--dev` (opt-in), including `cargo build` (even with its additional AOT compilation steps compared to JIT JS backends), with ~1.4 s single-file incremental rebuilds in full LLVM `-O3` release mode.**
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-dark.svg?v=c7540898">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-light.svg?v=675f0106">
-  <img alt="End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-light.svg?v=675f0106">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-dark.svg?v=3dab3ae4">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-light.svg?v=4ec95a97">
+  <img alt="End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-light.svg?v=4ec95a97">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-ratio-js-dark.svg?v=19fec80d">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-ratio-js-light.svg?v=9d807329">
-  <img alt="End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-ratio-js-light.svg?v=9d807329">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-ratio-js-dark.svg?v=e3e5c5ba">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-ratio-js-light.svg?v=a0390b3c">
+  <img alt="End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-ratio-js-light.svg?v=a0390b3c">
 </picture>
 
 <sub>Source table: [`b8x` JS vs Go vs PHP vs Rust](https://github.com/0x000000000000000000001/altbak.pub#focus-on-b8x-js-vs-go-vs-php-vs-rust-end-to-end-compilation-2711-modules-testmain)<br>Related table: [N projects cold (vs JS host)](https://github.com/0x000000000000000000001/altbak.pub#-to-rust)</sub>

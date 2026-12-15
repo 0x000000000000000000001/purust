@@ -73,6 +73,9 @@ shadowReuseVars names ctx =
           || Map.member s r.twoListQueues
           || Map.member s r.unboxedVars
           || Map.member s r.unboxedRecStateVars
+          || Map.member s r.snocVecParams
+          || Map.member s r.snocStrParams
+          || Set.member s r.stackStrAccParams
           || Map.member s r.intRefVars
           || Map.member s r.valRefVars
           || Map.member s r.intSTArrVars
@@ -129,6 +132,9 @@ shadowReuseVars names ctx =
             , twoListQueues = Map.delete s r.twoListQueues
             , unboxedVars = Map.delete s r.unboxedVars
             , unboxedRecStateVars = Map.delete s r.unboxedRecStateVars
+            , snocVecParams = Map.delete s r.snocVecParams
+            , snocStrParams = Map.delete s r.snocStrParams
+            , stackStrAccParams = Set.delete s r.stackStrAccParams
             , intRefVars = Map.delete s r.intRefVars
             , valRefVars = Map.delete s r.valRefVars
             , intSTArrVars = Map.delete s r.intSTArrVars

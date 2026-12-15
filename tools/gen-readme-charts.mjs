@@ -61,13 +61,13 @@ const CHARTS = [
     maxVal: 400,
     ticks: [0, 80, 160, 240, 320, 400],
     rows: [
-      { label: "purust", value: 16.27, color: "green", bold: true },
-      { label: "gopurs", value: 23.51, color: "green", bold: false },
-      { label: "C -O3", value: 24.69, color: "green", bold: false },
-      { label: "Rust FFI (imp.)", value: 50.78, color: "lime", bold: false },
-      { label: "Rust FFI (FP)", value: 101.04, color: "yellow", bold: false },
-      { label: "F#→Fable", value: 180.95, color: "orange", bold: false },
-      { label: "purs JS", value: 320.80, color: "red", bold: false },
+      { label: "purust", value: 16.27, bold: true },
+      { label: "gopurs", value: 23.51, bold: false },
+      { label: "C -O3", value: 24.69, bold: false },
+      { label: "Rust FFI (imp.)", value: 50.78, bold: false },
+      { label: "Rust FFI (FP)", value: 101.04, bold: false },
+      { label: "F#→Fable", value: 180.95, bold: false },
+      { label: "purs JS", value: 320.80, bold: false },
     ],
   },
   {
@@ -80,13 +80,13 @@ const CHARTS = [
     maxVal: 16,
     ticks: [0, 2, 4, 6, 8, 10, 12, 14, 16],
     rows: [
-      { label: "purust", value: 0.66, display: "0.66x", color: "green", bold: true },
-      { label: "gopurs", value: 0.95, display: "0.95x", color: "green", bold: false },
-      { label: "C -O3", value: 1.0, display: "1.00x", color: "green", bold: false },
-      { label: "Rust FFI (imp.)", value: 2.06, display: "2.06x", color: "lime", bold: false },
-      { label: "Rust FFI (FP)", value: 4.09, display: "4.09x", color: "yellow", bold: false },
-      { label: "F#→Fable", value: 7.33, display: "7.33x", color: "orange", bold: false },
-      { label: "purs JS", value: 12.99, display: "12.99x", color: "red", bold: false },
+      { label: "purust", value: 0.66, display: "0.66x", bold: true },
+      { label: "gopurs", value: 0.95, display: "0.95x", bold: false },
+      { label: "C -O3", value: 1.0, display: "1.00x", bold: false },
+      { label: "Rust FFI (imp.)", value: 2.06, display: "2.06x", bold: false },
+      { label: "Rust FFI (FP)", value: 4.09, display: "4.09x", bold: false },
+      { label: "F#→Fable", value: 7.33, display: "7.33x", bold: false },
+      { label: "purs JS", value: 12.99, display: "12.99x", bold: false },
     ],
   },
   {
@@ -99,13 +99,13 @@ const CHARTS = [
     maxVal: 1.2,
     ticks: [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2],
     rows: [
-      { label: "purust", value: 0.051, display: "0.051x", color: "green", bold: true },
-      { label: "gopurs", value: 0.073, display: "0.073x", color: "green", bold: false },
-      { label: "C -O3", value: 0.077, display: "0.077x", color: "green", bold: false },
-      { label: "Rust FFI (imp.)", value: 0.16, display: "0.16x", color: "lime", bold: false },
-      { label: "Rust FFI (FP)", value: 0.31, display: "0.31x", color: "yellow", bold: false },
-      { label: "F#→Fable", value: 0.56, display: "0.56x", color: "orange", bold: false },
-      { label: "purs JS", value: 1.0, display: "1.00x", color: "red", bold: false },
+      { label: "purust", value: 0.051, display: "0.051x", bold: true },
+      { label: "gopurs", value: 0.073, display: "0.073x", bold: false },
+      { label: "C -O3", value: 0.077, display: "0.077x", bold: false },
+      { label: "Rust FFI (imp.)", value: 0.16, display: "0.16x", bold: false },
+      { label: "Rust FFI (FP)", value: 0.31, display: "0.31x", bold: false },
+      { label: "F#→Fable", value: 0.56, display: "0.56x", bold: false },
+      { label: "purs JS", value: 1.0, display: "1.00x", bold: false },
     ],
   },
   {
@@ -117,11 +117,11 @@ const CHARTS = [
     caption: "2,711 modules",
     plotLeft: 200,
     rows: [
-      { label: "PS → IR, mu", value: 4.16, color: "green", bold: false },
-      { label: "PS → JS, iris", value: 9.80, color: "green", bold: false },
-      { label: "PS → Rust, purust --dev", value: 30.49, color: "green", bold: true },
-      { label: "PS → JS, purs", value: 48.21, color: "yellow", bold: false },
-      { label: "PS → Rust, purust", value: 151.53, color: "orange", bold: true },
+      { label: "PS → IR, mu", value: 4.16, bold: false },
+      { label: "PS → JS, iris", value: 9.80, bold: false },
+      { label: "PS → Rust, purust --dev", value: 30.49, bold: true },
+      { label: "PS → JS, purs", value: 48.21, bold: false },
+      { label: "PS → Rust, purust", value: 151.53, bold: true },
     ],
   },
   {
@@ -136,20 +136,39 @@ const CHARTS = [
     caption: "2,711 modules",
     plotLeft: 200,
     rows: [
-      { label: "PS → IR, mu", value: 0.09, display: "0.09x", color: "green", bold: false },
-      { label: "PS → JS, iris", value: 0.20, display: "0.20x", color: "green", bold: false },
-      { label: "PS → Rust, purust --dev", value: 0.63, display: "0.63x", color: "green", bold: true },
-      { label: "PS → JS, purs", value: 1.0, display: "1.00x", color: "yellow", bold: false },
-      { label: "PS → Rust, purust", value: 3.14, display: "3.14x", color: "orange", bold: true },
+      { label: "PS → IR, mu", value: 0.09, display: "0.09x", bold: false },
+      { label: "PS → JS, iris", value: 0.20, display: "0.20x", bold: false },
+      { label: "PS → Rust, purust --dev", value: 0.63, display: "0.63x", bold: true },
+      { label: "PS → JS, purs", value: 1.0, display: "1.00x", bold: false },
+      { label: "PS → Rust, purust", value: 3.14, display: "3.14x", bold: true },
     ],
   },
 ];
 
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+function assignColor(v, minVal, maxVal, isLog = false) {
+  if (maxVal <= minVal) return "green";
+  const t =
+    isLog && minVal > 0 && v > 0
+      ? (Math.log10(v) - Math.log10(minVal)) / (Math.log10(maxVal) - Math.log10(minVal))
+      : (v - minVal) / (maxVal - minVal);
+  if (t < 0.2) return "green";
+  if (t < 0.4) return "lime";
+  if (t < 0.6) return "yellow";
+  if (t < 0.8) return "orange";
+  return "red";
+}
+
 function renderSvg(chart, mode) {
   const th = THEMES[mode];
   const isRatio = chart.unit === "x";
+  const minVal = Math.min(...chart.rows.map((r) => r.value));
+  const maxVal = Math.max(...chart.rows.map((r) => r.value));
+  const coloredRows = chart.rows.map((r) => ({
+    ...r,
+    color: assignColor(r.value, minVal, maxVal, Boolean(chart.isLog)),
+  }));
   const width = 860;
   const padTop = chart.title ? 36 : 24;
   const padBottom = 38;
@@ -157,7 +176,7 @@ function renderSvg(chart, mode) {
   const barHeight = 24;
   const plotLeft = chart.plotLeft ?? 176;
   const plotWidth = width - plotLeft - 28;
-  const rowsHeight = chart.rows.length * rowPitch;
+  const rowsHeight = coloredRows.length * rowPitch;
   const height = padTop + rowsHeight + padBottom;
   const axisY = padTop + rowsHeight + 4;
 
@@ -165,7 +184,7 @@ function renderSvg(chart, mode) {
   const mono = `ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace`;
 
   const defs = [];
-  const usedColors = [...new Set(chart.rows.map((r) => r.color))];
+  const usedColors = [...new Set(coloredRows.map((r) => r.color))];
   for (const c of usedColors) {
     const [c0, c1] = PALETTE[c][mode];
     defs.push(
@@ -220,7 +239,7 @@ function renderSvg(chart, mode) {
 
   const bars = [];
   const rowTexts = [];
-  chart.rows.forEach((row, i) => {
+  coloredRows.forEach((row, i) => {
     const isBold = Boolean(row.bold);
     const rowTop = padTop + i * rowPitch;
     const barY = rowTop + (rowPitch - barHeight) / 2;

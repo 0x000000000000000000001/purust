@@ -31,7 +31,7 @@ import Purust.CodeGen.Loop.Analysis (convertUnboxedRet, extractLetRecAbs)
 import Purust.CodeGen.Map.Analysis (analyzeLinearLoopMap, emitLinearLoopMapInit, extractInOrderMapFoldLetRec)
 import Purust.CodeGen.Map.RoAnalysis (analyzeRoDenseIntMaps)
 import Purust.CodeGen.ReuseContextOps (firstLazyOr)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, freeVariables, inlineLeadingJoins, localIdentOf, localVarName, sanitizeIdent, selfStrArgsOutliveLoop, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, freeVariables, inlineLeadingJoins, localIdentOf, localVarName, sanitizeIdent, selfStrArgsOutliveLoop, strVarIsBorrowSafe, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, UnboxedRetKind(..))
 import Purust.Opt.FusedInlineStrLoop (analyzeFusedInlineStr)
 import Purust.Opt.LinearListFusion (matchRangeWorker, tryEmitFusedHeadPeelFold)
@@ -280,6 +280,12 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
                 <> maybe [] (Array.fromFoldable <<< _.arenaCapNames) arenaWorkerInfo)
         in selectBorrowedCaps valueEnums currentMod reuseContext bound excl capturedArr [ innerExpr ]
     isDirectBor c = Set.member c directBor.refCaps || Set.member c directBor.rcCaps
+    isBorrowedUnboxedCap = case _ of
+      UnboxedMaybeRef -> true
+      UnboxedMaybeStrRef -> true
+      UnboxedMaybeAdtRef _ -> true
+      UnboxedScalarDelta _ -> true
+      _ -> false
     workerReuseContext =
       let workerAsciiMap = case constAsciiName, workerAsciiParams of
             Just ca, [ i ] -> maybe Map.empty (\p -> Map.singleton (sanitizeIdent p) ca) (Array.index dedupedParams i)
@@ -287,8 +293,10 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
           capAsciiMap = case constAsciiName, capAsciiParams of
             Just ca, [ c ] -> Map.singleton c ca
             _, _ -> Map.fromFoldable (map (\c -> Tuple c ("__purust_cap_ascii_" <> sanitizeIdent c)) capAsciiParams)
+          workerUnboxedVars = Map.filter (not <<< isBorrowedUnboxedCap) boxCtx.unboxedVars
           fnBaseCtx = boxCtx
             { knownAsciiStrVars = capAsciiMap
+            , unboxedVars = workerUnboxedVars
             , localCapAsciiLoops = if Array.null capAsciiParams then boxCtx.localCapAsciiLoops else Map.insert nSan capAsciiParams boxCtx.localCapAsciiLoops
             , borrowedRefValVars = Set.union directBor.refCaps boxCtx.borrowedRefValVars
             , borrowedRcAdtVars = Set.union directBor.rcCaps boxCtx.borrowedRcAdtVars
@@ -340,7 +348,9 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
             Just aw | Set.member c aw.arenaCapNames -> aw.workerAr.arenaRefTy
             _ -> if Set.member c reuseContext.borrowedStrVars then strTyRef
                  else if isRoStrMapCap c then "&'__ro " <> (if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::") <> "__PurustRoStrHashMap<'__ro>"
-                 else codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))
+                 else case Map.lookup c reuseContext.unboxedVars of
+                   Just uk | not (isBorrowedUnboxedCap uk) -> unboxedRetRustType valueEnums currentMod uk
+                   _ -> codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))
       in if isDirectBor c then sanitizeIdent c <> ": &" <> tyStr else "mut " <> sanitizeIdent c <> ": " <> tyStr) capturedArr
     funcArgs = Array.mapWithIndex (\i (Tuple p ty) ->
       let pSan = sanitizeIdent p

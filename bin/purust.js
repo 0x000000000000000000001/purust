@@ -25144,7 +25144,7 @@ var genericInlineDirective_ = {
       return new InlineArity(x.value0.value0.value0);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3778, column 1 - line 3778, column 42): " + [x.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3773, column 1 - line 3773, column 42): " + [x.constructor.name]);
   },
   from: function(x) {
     if (x instanceof InlineDefault) {
@@ -25163,7 +25163,7 @@ var genericInlineDirective_ = {
       return new Inr(new Inr(new Inr(x.value0)));
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3778, column 1 - line 3778, column 42): " + [x.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3773, column 1 - line 3773, column 42): " + [x.constructor.name]);
   }
 };
 var genericInlineAccessor_ = {
@@ -25180,7 +25180,7 @@ var genericInlineAccessor_ = {
       return InlineRef.value;
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3777, column 1 - line 3777, column 41): " + [x.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3772, column 1 - line 3772, column 41): " + [x.constructor.name]);
   },
   from: function(x) {
     if (x instanceof InlineProp) {
@@ -25195,7 +25195,7 @@ var genericInlineAccessor_ = {
       return new Inr(new Inr(NoArguments.value));
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3777, column 1 - line 3777, column 41): " + [x.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3772, column 1 - line 3772, column 41): " + [x.constructor.name]);
   }
 };
 var genericExternImpl_ = {
@@ -25212,7 +25212,7 @@ var genericExternImpl_ = {
       return new ExternCtor(x.value0.value0.value0, x.value0.value0.value1.value0, x.value0.value0.value1.value1.value0, x.value0.value0.value1.value1.value1.value0, x.value0.value0.value1.value1.value1.value1);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3775, column 1 - line 3775, column 37): " + [x.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3770, column 1 - line 3770, column 37): " + [x.constructor.name]);
   },
   from: function(x) {
     if (x instanceof ExternExpr) {
@@ -25227,7 +25227,7 @@ var genericExternImpl_ = {
       return new Inr(new Inr(new Product(x.value0, new Product(x.value1, new Product(x.value2, new Product(x.value3, x.value4))))));
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3775, column 1 - line 3775, column 37): " + [x.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3770, column 1 - line 3770, column 37): " + [x.constructor.name]);
   }
 };
 var genericEvalRef_ = {
@@ -25240,7 +25240,7 @@ var genericEvalRef_ = {
       return new EvalLocal(x.value0.value0, x.value0.value1);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3776, column 1 - line 3776, column 34): " + [x.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3771, column 1 - line 3771, column 34): " + [x.constructor.name]);
   },
   from: function(x) {
     if (x instanceof EvalExtern) {
@@ -25251,7 +25251,7 @@ var genericEvalRef_ = {
       return new Inr(new Product(x.value0, x.value1));
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3776, column 1 - line 3776, column 34): " + [x.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3771, column 1 - line 3771, column 34): " + [x.constructor.name]);
   }
 };
 var eqUnpackOp = function(dictEq) {
@@ -25573,7 +25573,7 @@ var unifyType = function(pat) {
           return s;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1205, column 19 - line 1207, column 16): " + [v1.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1188, column 19 - line 1190, column 16): " + [v1.constructor.name]);
       }
       ;
       if (pat instanceof ADT && (act instanceof ADT && pat.value0 === act.value0)) {
@@ -25652,8 +25652,8 @@ var unifyType = function(pat) {
       if (pat instanceof Row && act instanceof Row) {
         var s1 = foldl18(function(acc) {
           return function(v2) {
-            var $1794 = v2.value0.value0 === v2.value1.value0;
-            if ($1794) {
+            var $1796 = v2.value0.value0 === v2.value1.value0;
+            if ($1796) {
               return unifyType(v2.value0.value1)(v2.value1.value1)(acc);
             }
             ;
@@ -25672,8 +25672,8 @@ var unifyType = function(pat) {
         var bound2 = fromFoldable7(act.value0);
         return foldl25(function(acc) {
           return function(v2) {
-            var $1809 = member5(v2)(s);
-            if ($1809) {
+            var $1811 = member5(v2)(s);
+            if ($1811) {
               return acc;
             }
             ;
@@ -25688,8 +25688,8 @@ var unifyType = function(pat) {
         var inner = unifyType(pat.value1)(act)(s);
         return foldl25(function(acc) {
           return function(v2) {
-            var $1814 = member5(v2)(s);
-            if ($1814) {
+            var $1816 = member5(v2)(s);
+            if ($1816) {
               return acc;
             }
             ;
@@ -25758,10 +25758,10 @@ var substituteNeutralTypesMaybe = function(subst) {
                   return;
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1372, column 21 - line 1374, column 78): " + [v.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1355, column 21 - line 1357, column 78): " + [v.constructor.name]);
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1370, column 5 - line 1374, column 78): " + [acc.constructor.name, i.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1353, column 5 - line 1357, column 78): " + [acc.constructor.name, i.constructor.name]);
             }
             ;
             while (!$tco_done) {
@@ -25799,13 +25799,13 @@ var substituteNeutralTypesMaybe = function(subst) {
                   return new Just(buildChanged(snoc(slice(0)(i)(xs))(v1.value0))(i + 1 | 0));
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1367, column 21 - line 1369, column 88): " + [v1.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1350, column 21 - line 1352, column 88): " + [v1.constructor.name]);
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1365, column 21 - line 1369, column 88): " + [v.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1348, column 21 - line 1352, column 88): " + [v.constructor.name]);
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1363, column 5 - line 1369, column 88): " + [i.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1346, column 5 - line 1352, column 88): " + [i.constructor.name]);
           }
           ;
           while (!$tco_done1) {
@@ -25854,14 +25854,14 @@ var substituteNeutralTypesMaybe = function(subst) {
       ;
       if (v instanceof Lit) {
         if (v.value0 instanceof LitArray) {
-          return map39(function($5397) {
-            return NeutralExpr(Lit.create(LitArray.create($5397)));
+          return map39(function($5393) {
+            return NeutralExpr(Lit.create(LitArray.create($5393)));
           })(mapChanged(go)(v.value0.value0));
         }
         ;
         if (v.value0 instanceof LitRecord) {
-          return map121(function($5398) {
-            return NeutralExpr(Lit.create(LitRecord.create($5398)));
+          return map121(function($5394) {
+            return NeutralExpr(Lit.create(LitRecord.create($5394)));
           })(mapChanged(function(v12) {
             return map213(Prop.create(v12.value0))(go(v12.value1));
           })(v.value0.value0));
@@ -25874,15 +25874,15 @@ var substituteNeutralTypesMaybe = function(subst) {
         var scope = underForAllAvoidLazy(function(v12) {
           return typeNames(v);
         })(subst)(v.value0.value0)(v.value0.value1);
-        var $1857 = isEmpty(scope.substitution) && eq133(scope.vars)(v.value0.value0);
-        if ($1857) {
+        var $1859 = isEmpty(scope.substitution) && eq133(scope.vars)(v.value0.value0);
+        if ($1859) {
           return Nothing.value;
         }
         ;
         var ty$prime = substituteMaybe(scope.substitution)(scope.body);
         var body$prime = substituteNeutralTypesMaybe(scope.substitution)(v.value1);
-        var $1858 = eq133(scope.vars)(v.value0.value0);
-        if ($1858) {
+        var $1860 = eq133(scope.vars)(v.value0.value0);
+        if ($1860) {
           if (ty$prime instanceof Nothing && body$prime instanceof Nothing) {
             return Nothing.value;
           }
@@ -25925,9 +25925,9 @@ var substituteNeutralTypesMaybe = function(subst) {
       ;
       if (v instanceof Abs) {
         return map310((function() {
-          var $5399 = Abs.create(v.value0);
-          return function($5400) {
-            return NeutralExpr($5399($5400));
+          var $5395 = Abs.create(v.value0);
+          return function($5396) {
+            return NeutralExpr($5395($5396));
           };
         })())(go(v.value1));
       }
@@ -25944,9 +25944,9 @@ var substituteNeutralTypesMaybe = function(subst) {
       ;
       if (v instanceof UncurriedAbs) {
         return map310((function() {
-          var $5401 = UncurriedAbs.create(v.value0);
-          return function($5402) {
-            return NeutralExpr($5401($5402));
+          var $5397 = UncurriedAbs.create(v.value0);
+          return function($5398) {
+            return NeutralExpr($5397($5398));
           };
         })())(go(v.value1));
       }
@@ -25963,9 +25963,9 @@ var substituteNeutralTypesMaybe = function(subst) {
       ;
       if (v instanceof UncurriedEffectAbs) {
         return map310((function() {
-          var $5403 = UncurriedEffectAbs.create(v.value0);
-          return function($5404) {
-            return NeutralExpr($5403($5404));
+          var $5399 = UncurriedEffectAbs.create(v.value0);
+          return function($5400) {
+            return NeutralExpr($5399($5400));
           };
         })())(go(v.value1));
       }
@@ -25990,9 +25990,9 @@ var substituteNeutralTypesMaybe = function(subst) {
       ;
       if (v instanceof CtorSaturated) {
         return map47((function() {
-          var $5405 = CtorSaturated.create(v.value0)(v.value1)(v.value2)(v.value3);
-          return function($5406) {
-            return NeutralExpr($5405($5406));
+          var $5401 = CtorSaturated.create(v.value0)(v.value1)(v.value2)(v.value3);
+          return function($5402) {
+            return NeutralExpr($5401($5402));
           };
         })())(mapChanged(function(v12) {
           return map56(Tuple.create(v12.value0))(go(v12.value1));
@@ -26032,14 +26032,14 @@ var substituteNeutralTypesMaybe = function(subst) {
       }
       ;
       if (v instanceof EffectPure) {
-        return map310(function($5407) {
-          return NeutralExpr(EffectPure.create($5407));
+        return map310(function($5403) {
+          return NeutralExpr(EffectPure.create($5403));
         })(go(v.value0));
       }
       ;
       if (v instanceof EffectDefer) {
-        return map310(function($5408) {
-          return NeutralExpr(EffectDefer.create($5408));
+        return map310(function($5404) {
+          return NeutralExpr(EffectDefer.create($5404));
         })(go(v.value0));
       }
       ;
@@ -26056,9 +26056,9 @@ var substituteNeutralTypesMaybe = function(subst) {
       if (v instanceof PrimOp) {
         if (v.value0 instanceof Op1) {
           return map310((function() {
-            var $5409 = Op1.create(v.value0.value0);
-            return function($5410) {
-              return NeutralExpr(PrimOp.create($5409($5410)));
+            var $5405 = Op1.create(v.value0.value0);
+            return function($5406) {
+              return NeutralExpr(PrimOp.create($5405($5406)));
             };
           })())(go(v.value0.value1));
         }
@@ -26073,19 +26073,19 @@ var substituteNeutralTypesMaybe = function(subst) {
           return new Just(new PrimOp(new Op2(v.value0.value0, fromMaybe(v.value0.value1)(v2), fromMaybe(v.value0.value2)(v1))));
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1343, column 18 - line 1347, column 90): " + [v.value0.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1326, column 18 - line 1330, column 90): " + [v.value0.constructor.name]);
       }
       ;
       if (v instanceof PrimEffect) {
         if (v.value0 instanceof EffectRefNew) {
-          return map310(function($5411) {
-            return NeutralExpr(PrimEffect.create(EffectRefNew.create($5411)));
+          return map310(function($5407) {
+            return NeutralExpr(PrimEffect.create(EffectRefNew.create($5407)));
           })(go(v.value0.value0));
         }
         ;
         if (v.value0 instanceof EffectRefRead) {
-          return map310(function($5412) {
-            return NeutralExpr(PrimEffect.create(EffectRefRead.create($5412)));
+          return map310(function($5408) {
+            return NeutralExpr(PrimEffect.create(EffectRefRead.create($5408)));
           })(go(v.value0.value0));
         }
         ;
@@ -26099,15 +26099,15 @@ var substituteNeutralTypesMaybe = function(subst) {
           return new Just(new PrimEffect(new EffectRefWrite(fromMaybe(v.value0.value0)(v2), fromMaybe(v.value0.value1)(v1))));
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1348, column 23 - line 1353, column 101): " + [v.value0.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1331, column 23 - line 1336, column 101): " + [v.value0.constructor.name]);
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1280, column 40 - line 1353, column 101): " + [v.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1263, column 40 - line 1336, column 101): " + [v.constructor.name]);
     };
     return go;
   }
   ;
-  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1275, column 1 - line 1275, column 87): " + [subst.constructor.name]);
+  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1258, column 1 - line 1258, column 87): " + [subst.constructor.name]);
 };
 var substituteNeutralTypes = function(subst) {
   return function(expression3) {
@@ -26119,7 +26119,7 @@ var substituteNeutralTypes = function(subst) {
       return fromMaybe(expression3)(substituteNeutralTypesMaybe(subst)(expression3));
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1270, column 1 - line 1270, column 76): " + [subst.constructor.name, expression3.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1253, column 1 - line 1253, column 76): " + [subst.constructor.name, expression3.constructor.name]);
   };
 };
 var spineLeadingAppArity = /* @__PURE__ */ (function() {
@@ -26227,16 +26227,16 @@ var simplifyCondIsTag = function(v) {
           return Nothing.value;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3080, column 1 - line 3080, column 81): " + [v.constructor.name, v1.constructor.name, def.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3062, column 1 - line 3062, column 81): " + [v.constructor.name, v1.constructor.name, def.constructor.name]);
       };
-      var $1992 = untypedExpr(v1.value0);
-      if ($1992 instanceof ExprSyntax && ($1992.value1 instanceof PrimOp && ($1992.value1.value0 instanceof Op1 && $1992.value1.value0.value0 instanceof OpIsTag))) {
-        var $1993 = untypedExpr(v1.value1);
-        if ($1993 instanceof ExprSyntax && ($1993.value1 instanceof Lit && ($1993.value1.value0 instanceof LitBoolean && !$1993.value1.value0.value0))) {
-          var $1994 = untypedExpr(def);
-          if ($1994 instanceof ExprSyntax && ($1994.value1 instanceof PrimOp && ($1994.value1.value0 instanceof Op1 && $1994.value1.value0.value0 instanceof OpIsTag))) {
-            var $1995 = eq222($1992.value1.value0.value1)($1994.value1.value0.value1);
-            if ($1995) {
+      var $1994 = untypedExpr(v1.value0);
+      if ($1994 instanceof ExprSyntax && ($1994.value1 instanceof PrimOp && ($1994.value1.value0 instanceof Op1 && $1994.value1.value0.value0 instanceof OpIsTag))) {
+        var $1995 = untypedExpr(v1.value1);
+        if ($1995 instanceof ExprSyntax && ($1995.value1 instanceof Lit && ($1995.value1.value0 instanceof LitBoolean && !$1995.value1.value0.value0))) {
+          var $1996 = untypedExpr(def);
+          if ($1996 instanceof ExprSyntax && ($1996.value1 instanceof PrimOp && ($1996.value1.value0 instanceof Op1 && $1996.value1.value0.value0 instanceof OpIsTag))) {
+            var $1997 = eq222($1994.value1.value0.value1)($1996.value1.value0.value1);
+            if ($1997) {
               return new Just(def);
             }
             ;
@@ -26263,12 +26263,12 @@ var shouldUnpackUpdate = function(ident) {
           return Nothing.value;
         };
         if (v1 instanceof ExprSyntax && v1.value1 instanceof Update) {
-          var $2016 = lookup1(level)(v.usages);
-          if ($2016 instanceof Just) {
-            var $2017 = $2016.value0.total === ($2016.value0.access + $2016.value0.update | 0);
-            if ($2017) {
-              var analysis = updated(level)(append34(analysisOf2(v1.value1.value0))(foldr18(function($5413) {
-                return append44(analysisOf1(propValue($5413)));
+          var $2018 = lookup1(level)(v.usages);
+          if ($2018 instanceof Just) {
+            var $2019 = $2018.value0.total === ($2018.value0.access + $2018.value0.update | 0);
+            if ($2019) {
+              var analysis = updated(level)(append34(analysisOf2(v1.value1.value0))(foldr18(function($5409) {
+                return append44(analysisOf1(propValue($5409)));
               })(complex(NonTrivial.value)(bound(level)(v)))(v1.value1.value1)));
               return new Just(new ExprRewrite(withRewrite(analysis), new RewriteUnpackOp(ident, level, new UnpackUpdate(v1.value1.value0, v1.value1.value1), body)));
             }
@@ -26294,12 +26294,12 @@ var shouldUnpackRecord = function(ident) {
           return Nothing.value;
         };
         if (v1 instanceof ExprSyntax && (v1.value1 instanceof Lit && v1.value1.value0 instanceof LitRecord)) {
-          var $2025 = lookup1(level)(v.usages);
-          if ($2025 instanceof Just) {
-            var $2026 = $2025.value0.total === ($2025.value0.access + $2025.value0.update | 0);
-            if ($2026) {
-              var analysis = foldr18(function($5414) {
-                return append44(analysisOf1(propValue($5414)));
+          var $2027 = lookup1(level)(v.usages);
+          if ($2027 instanceof Just) {
+            var $2028 = $2027.value0.total === ($2027.value0.access + $2027.value0.update | 0);
+            if ($2028) {
+              var analysis = foldr18(function($5410) {
+                return append44(analysisOf1(propValue($5410)));
               })(complex(NonTrivial.value)(bound(level)(v)))(v1.value1.value0.value0);
               return new Just(new ExprRewrite(withRewrite(analysis), new RewriteUnpackOp(ident, level, new UnpackRecord(v1.value1.value0.value0), body)));
             }
@@ -26325,12 +26325,12 @@ var shouldUnpackCtor = function(ident) {
           return Nothing.value;
         };
         if (v1 instanceof ExprSyntax && v1.value1 instanceof CtorSaturated) {
-          var $2034 = lookup1(level)(v.usages);
-          if ($2034 instanceof Just) {
-            var $2035 = $2034.value0.total === ($2034.value0.access + $2034["value0"]["case"] | 0);
-            if ($2035) {
-              var v3 = foldr19(function($5415) {
-                return append44(analysisOf1(snd($5415)));
+          var $2036 = lookup1(level)(v.usages);
+          if ($2036 instanceof Just) {
+            var $2037 = $2036.value0.total === ($2036.value0.access + $2036["value0"]["case"] | 0);
+            if ($2037) {
+              var v3 = foldr19(function($5411) {
+                return append44(analysisOf1(snd($5411)));
               })(complex(NonTrivial.value)(bound(level)(v)))(v1.value1.value4);
               var analysis = {
                 usages: v3.usages,
@@ -26366,12 +26366,12 @@ var shouldUnpackArray = function(ident) {
           return Nothing.value;
         };
         if (v1 instanceof ExprSyntax && (v1.value1 instanceof Lit && v1.value1.value0 instanceof LitArray)) {
-          var $2047 = lookup1(level)(v.usages);
-          if ($2047 instanceof Just) {
-            var $2048 = $2047.value0.total === $2047.value0.access;
-            if ($2048) {
-              var analysis = foldr24(function($5416) {
-                return append44(analysisOf1($5416));
+          var $2049 = lookup1(level)(v.usages);
+          if ($2049 instanceof Just) {
+            var $2050 = $2049.value0.total === $2049.value0.access;
+            if ($2050) {
+              var analysis = foldr24(function($5412) {
+                return append44(analysisOf1($5412));
               })(complex(NonTrivial.value)(bound(level)(v)))(v1.value1.value0.value0);
               return new Just(new ExprRewrite(withRewrite(analysis), new RewriteUnpackOp(ident, level, new UnpackArray(v1.value1.value0.value0), body)));
             }
@@ -26432,7 +26432,7 @@ var shouldInlineExternLiteral = function(v) {
     return $$null(v.value0);
   }
   ;
-  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3743, column 29 - line 3750, column 30): " + [v.constructor.name]);
+  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3726, column 29 - line 3733, column 30): " + [v.constructor.name]);
 };
 var shouldInlineExternAccessor = function(v) {
   return function(v1) {
@@ -26461,16 +26461,16 @@ var shouldEtaReduce = function(level1) {
         return Nothing.value;
       };
       if (v instanceof ExprSyntax && v.value1 instanceof Abs) {
-        var $2079 = untypedExpr(v.value1.value1);
-        if ($2079 instanceof ExprSyntax && $2079.value1 instanceof App2) {
-          var $2080 = untypedExpr($2079.value1.value0);
-          if ($2080 instanceof ExprSyntax && $2080.value1 instanceof Local) {
-            var $2081 = eq103(level1)($2080.value1.value1);
-            if ($2081) {
-              var $2082 = length5(v.value1.value0) === length5($2079.value1.value1);
-              if ($2082) {
-                var $2083 = and2(zipWith3(isSameArg)(v.value1.value0)($2079.value1.value1));
-                if ($2083) {
+        var $2081 = untypedExpr(v.value1.value1);
+        if ($2081 instanceof ExprSyntax && $2081.value1 instanceof App2) {
+          var $2082 = untypedExpr($2081.value1.value0);
+          if ($2082 instanceof ExprSyntax && $2082.value1 instanceof Local) {
+            var $2083 = eq103(level1)($2082.value1.value1);
+            if ($2083) {
+              var $2084 = length5(v.value1.value0) === length5($2081.value1.value1);
+              if ($2084) {
+                var $2085 = and2(zipWith3(isSameArg)(v.value1.value0)($2081.value1.value1));
+                if ($2085) {
                   return new Just(binding);
                 }
                 ;
@@ -26550,20 +26550,20 @@ var shouldDistributeBranches = function(ident) {
                 return Nothing.value;
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3248, column 1 - line 3248, column 100): " + [v3.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3230, column 1 - line 3230, column 100): " + [v3.constructor.name]);
             };
             if (v3 instanceof Just) {
-              var $2112 = notEq4(level)(v3.value0.level2);
-              if ($2112) {
-                var $2113 = !member1(level)(unwrap5(analysisOf2(v3.value0.rest)).usages);
-                if ($2113) {
-                  var $2114 = analysisOf2(v3.value0.binding2);
-                  var $2115 = $2114.size <= 128;
-                  if ($2115) {
-                    var $2116 = lookup1(level)($2114.usages);
-                    if ($2116 instanceof Just) {
-                      var $2117 = $2116.value0.total === ($2116.value0.access + $2116["value0"]["case"] | 0);
-                      if ($2117) {
+              var $2114 = notEq4(level)(v3.value0.level2);
+              if ($2114) {
+                var $2115 = !member1(level)(unwrap5(analysisOf2(v3.value0.rest)).usages);
+                if ($2115) {
+                  var $2116 = analysisOf2(v3.value0.binding2);
+                  var $2117 = $2116.size <= 128;
+                  if ($2117) {
+                    var $2118 = lookup1(level)($2116.usages);
+                    if ($2118 instanceof Just) {
+                      var $2119 = $2118.value0.total === ($2118.value0.access + $2118["value0"]["case"] | 0);
+                      if ($2119) {
                         return new Just(new ExprRewrite(withRewrite(analysis), new RewriteDistBranchesLetBinding(ident, level, v.value1.value0, v.value1.value1, v3.value0.tys, v3.value0.ident2, v3.value0.level2, v3.value0.binding2, v3.value0.rest)));
                       }
                       ;
@@ -26597,14 +26597,14 @@ var shouldDistributeBranchUncurriedApps = function(analysis1) {
   return function(branches) {
     return function(def) {
       return function(spine4) {
-        var $2130 = all2(function($5417) {
+        var $2132 = all2(function($5413) {
           return (function(v) {
             return lessThanOrEq2(v)(Deref.value);
           })((function(v) {
             return v.complexity;
-          })(unwrap12(analysisOf1($5417))));
+          })(unwrap12(analysisOf1($5413))));
         })(spine4);
-        if ($2130) {
+        if ($2132) {
           var analysis = append34(analysis1)(capture(CaptureBranch.value)(foldMap17(analysisOf1)(spine4)));
           return new Just(new ExprRewrite(withRewrite(analysis), new RewriteDistBranchesOp(branches, def, new DistUncurriedApp(spine4))));
         }
@@ -26619,8 +26619,8 @@ var shouldDistributeBranchPrimOp2R = function(analysis1) {
     return function(def) {
       return function(lhs) {
         return function(op2) {
-          var $2131 = lessThanOrEq2(unwrap23(analysisOf2(lhs)).complexity)(Deref.value);
-          if ($2131) {
+          var $2133 = lessThanOrEq2(unwrap23(analysisOf2(lhs)).complexity)(Deref.value);
+          if ($2133) {
             var analysis = bump(append34(analysis1)(capture(CaptureBranch.value)(analysisOf2(lhs))));
             return new Just(new ExprRewrite(withRewrite(analysis), new RewriteDistBranchesOp(branches, def, new DistPrimOp2R(lhs, op2))));
           }
@@ -26636,8 +26636,8 @@ var shouldDistributeBranchPrimOp2L = function(analysis1) {
     return function(def) {
       return function(op2) {
         return function(rhs) {
-          var $2132 = lessThanOrEq2(unwrap23(analysisOf2(rhs)).complexity)(Deref.value);
-          if ($2132) {
+          var $2134 = lessThanOrEq2(unwrap23(analysisOf2(rhs)).complexity)(Deref.value);
+          if ($2134) {
             var analysis = bump(append34(analysis1)(capture(CaptureBranch.value)(analysisOf2(rhs))));
             return new Just(new ExprRewrite(withRewrite(analysis), new RewriteDistBranchesOp(branches, def, new DistPrimOp2L(op2, rhs))));
           }
@@ -26662,14 +26662,14 @@ var shouldDistributeBranchApps = function(analysis1) {
   return function(branches) {
     return function(def) {
       return function(spine4) {
-        var $2133 = all5(function($5418) {
+        var $2135 = all5(function($5414) {
           return (function(v) {
             return lessThanOrEq2(v)(Deref.value);
           })((function(v) {
             return v.complexity;
-          })(unwrap12(analysisOf1($5418))));
+          })(unwrap12(analysisOf1($5414))));
         })(spine4);
-        if ($2133) {
+        if ($2135) {
           var analysis = append34(analysis1)(capture(CaptureBranch.value)(foldMap25(analysisOf1)(spine4)));
           return new Just(new ExprRewrite(withRewrite(analysis), new RewriteDistBranchesOp(branches, def, new DistApp(spine4))));
         }
@@ -26753,7 +26753,7 @@ var unifyArgs = function($copy_v) {
                 return acc;
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1165, column 48 - line 1167, column 25): " + [v4.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1148, column 48 - line 1150, column 25): " + [v4.constructor.name]);
             };
           })(v2)(zip(v.value0)(take(n)(v1)));
           $tco_var_v = v.value1;
@@ -26775,7 +26775,7 @@ var unifyArgs = function($copy_v) {
                 return acc;
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1177, column 37 - line 1179, column 25): " + [v4.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1160, column 37 - line 1162, column 25): " + [v4.constructor.name]);
             };
           })(v2)(zip(v.value0)(take(n)(v1)));
           $tco_var_v = v.value1;
@@ -26898,7 +26898,7 @@ var purely = function(v) {
     return v;
   }
   ;
-  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2856, column 1 - line 2856, column 21): " + [v.constructor.name]);
+  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2838, column 1 - line 2838, column 21): " + [v.constructor.name]);
 };
 var primOpOrdNot = function(v) {
   if (v instanceof OpEq) {
@@ -26925,7 +26925,7 @@ var primOpOrdNot = function(v) {
     return OpLt.value;
   }
   ;
-  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1851, column 16 - line 1857, column 16): " + [v.constructor.name]);
+  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1834, column 16 - line 1840, column 16): " + [v.constructor.name]);
 };
 var pendingRewriteDeps = /* @__PURE__ */ (function() {
   var goUnpack = function(v) {
@@ -26946,12 +26946,12 @@ var pendingRewriteDeps = /* @__PURE__ */ (function() {
     }
     ;
     if (v instanceof UnpackData) {
-      return insert15(v.value0)(foldMap54(function($5419) {
-        return go(snd($5419));
+      return insert15(v.value0)(foldMap54(function($5415) {
+        return go(snd($5415));
       })(v.value4));
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3951, column 14 - line 3955, column 91): " + [v.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3946, column 14 - line 3950, column 91): " + [v.constructor.name]);
   };
   var goDist = function(v) {
     if (v instanceof DistApp) {
@@ -26978,7 +26978,7 @@ var pendingRewriteDeps = /* @__PURE__ */ (function() {
       return go(v.value0);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3957, column 12 - line 3963, column 33): " + [v.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3952, column 12 - line 3958, column 33): " + [v.constructor.name]);
   };
   var go = function(v) {
     if (v instanceof ExprSyntax) {
@@ -27027,10 +27027,10 @@ var pendingRewriteDeps = /* @__PURE__ */ (function() {
         })(v.value1.value0))(union5(go(v.value1.value1))(goDist(v.value1.value2)));
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3929, column 25 - line 3949, column 43): " + [v.value1.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3924, column 25 - line 3944, column 43): " + [v.value1.constructor.name]);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3925, column 8 - line 3949, column 43): " + [v.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3920, column 8 - line 3944, column 43): " + [v.constructor.name]);
   };
   return go;
 })();
@@ -27081,7 +27081,7 @@ var neutralSpine = /* @__PURE__ */ (function() {
         return hd;
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1388, column 11 - line 1400, column 9): " + [v.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1371, column 11 - line 1383, column 9): " + [v.constructor.name]);
     };
   };
   return foldl63(go);
@@ -27134,12 +27134,12 @@ var mentionsLevel = function(target) {
     }
     ;
     if (v instanceof UnpackData) {
-      return any22(function($5420) {
-        return go(snd($5420));
+      return any22(function($5416) {
+        return go(snd($5416));
       })(v.value4);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4109, column 14 - line 4113, column 66): " + [v.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4104, column 14 - line 4108, column 66): " + [v.constructor.name]);
   };
   var goDist = function(v) {
     if (v instanceof DistApp) {
@@ -27166,7 +27166,7 @@ var mentionsLevel = function(target) {
       return go(v.value0);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4115, column 12 - line 4121, column 33): " + [v.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4110, column 12 - line 4116, column 33): " + [v.constructor.name]);
   };
   var go = function(v) {
     if (v instanceof ExprSyntax) {
@@ -27184,34 +27184,34 @@ var mentionsLevel = function(target) {
         }
         ;
         if (v.value1 instanceof LetRec) {
-          return notEq4(v.value1.value0)(target) && (any42(function($5421) {
-            return go(snd($5421));
+          return notEq4(v.value1.value0)(target) && (any42(function($5417) {
+            return go(snd($5417));
           })(v.value1.value1) || go(v.value1.value2));
         }
         ;
         if (v.value1 instanceof Abs) {
           return !any52((function() {
-            var $5422 = eq103(target);
-            return function($5423) {
-              return $5422(snd($5423));
+            var $5418 = eq103(target);
+            return function($5419) {
+              return $5418(snd($5419));
             };
           })())(v.value1.value0) && go(v.value1.value1);
         }
         ;
         if (v.value1 instanceof UncurriedAbs) {
           return !any6((function() {
-            var $5424 = eq103(target);
-            return function($5425) {
-              return $5424(snd($5425));
+            var $5420 = eq103(target);
+            return function($5421) {
+              return $5420(snd($5421));
             };
           })())(v.value1.value0) && go(v.value1.value1);
         }
         ;
         if (v.value1 instanceof UncurriedEffectAbs) {
           return !any6((function() {
-            var $5426 = eq103(target);
-            return function($5427) {
-              return $5426(snd($5427));
+            var $5422 = eq103(target);
+            return function($5423) {
+              return $5422(snd($5423));
             };
           })())(v.value1.value0) && go(v.value1.value1);
         }
@@ -27232,9 +27232,9 @@ var mentionsLevel = function(target) {
       ;
       if (v.value1 instanceof RewriteUncurry) {
         return !any52((function() {
-          var $5428 = eq103(target);
-          return function($5429) {
-            return $5428(snd($5429));
+          var $5424 = eq103(target);
+          return function($5425) {
+            return $5424(snd($5425));
           };
         })())(v.value1.value2) && go(v.value1.value3) || notEq4(v.value1.value1)(target) && go(v.value1.value4);
       }
@@ -27265,10 +27265,10 @@ var mentionsLevel = function(target) {
         })(v.value1.value0) || (go(v.value1.value1) || goDist(v.value1.value2));
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4095, column 25 - line 4107, column 85): " + [v.value1.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4090, column 25 - line 4102, column 85): " + [v.value1.constructor.name]);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4083, column 8 - line 4107, column 85): " + [v.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4078, column 8 - line 4102, column 85): " + [v.constructor.name]);
   };
   return go;
 };
@@ -27346,8 +27346,8 @@ var lookupLocal = function(v) {
     return lookup22(v1)(v.locals);
   };
 };
-var liftString = function($5430) {
-  return NeutLit.create(LitString.create($5430));
+var liftString = function($5426) {
+  return NeutLit.create(LitString.create($5426));
 };
 var liftOp2 = function(op) {
   return function(a) {
@@ -27361,14 +27361,14 @@ var liftOp1 = function(op) {
     return new NeutPrimOp(new Op1(op, a));
   };
 };
-var liftNumber = function($5431) {
-  return NeutLit.create(LitNumber.create($5431));
+var liftNumber = function($5427) {
+  return NeutLit.create(LitNumber.create($5427));
 };
-var liftInt = function($5432) {
-  return NeutLit.create(LitInt.create($5432));
+var liftInt = function($5428) {
+  return NeutLit.create(LitInt.create($5428));
 };
-var liftBoolean = function($5433) {
-  return NeutLit.create(LitBoolean.create($5433));
+var liftBoolean = function($5429) {
+  return NeutLit.create(LitBoolean.create($5429));
 };
 var isUnsafeEffectQual = function(v) {
   if (v.value0 instanceof Just && (v.value0.value0 === "Effect.Unsafe" && v.value1 === "unsafePerformEffect")) {
@@ -27426,8 +27426,8 @@ var qualReachesUnsafeEffect = function(lookupExtern) {
                   if (otherwise) {
                     var queue$prime = foldr33(function(q) {
                       return function(acc) {
-                        var $2434 = member32(q)(visited$prime);
-                        if ($2434) {
+                        var $2436 = member32(q)(visited$prime);
+                        if ($2436) {
                           return acc;
                         }
                         ;
@@ -27449,12 +27449,12 @@ var qualReachesUnsafeEffect = function(lookupExtern) {
                   return;
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3370, column 13 - line 3381, column 54): " + [v1.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3352, column 13 - line 3363, column 54): " + [v1.constructor.name]);
               }
               ;
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3360, column 22 - line 3381, column 54): " + [v.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3342, column 22 - line 3363, column 54): " + [v.constructor.name]);
           }
           ;
           while (!$tco_done) {
@@ -27465,8 +27465,8 @@ var qualReachesUnsafeEffect = function(lookupExtern) {
         };
       };
     };
-    var $2438 = isUnsafeEffectQual(root);
-    if ($2438) {
+    var $2440 = isUnsafeEffectQual(root);
+    if ($2440) {
       return true;
     }
     ;
@@ -27631,6 +27631,19 @@ var isRealTypeApp = function(v) {
   ;
   return false;
 };
+var isPureAbs = function($5430) {
+  return (function(v) {
+    if (v instanceof Just && v.value0 instanceof Abs) {
+      return true;
+    }
+    ;
+    if (v instanceof Just && v.value0 instanceof UncurriedAbs) {
+      return true;
+    }
+    ;
+    return false;
+  })(syntaxOf2(untypedExpr($5430)));
+};
 var isNotTypeApp = function(v) {
   if (v instanceof ExternTypeApp) {
     return false;
@@ -27677,10 +27690,10 @@ var semInlineWeight = function(limit) {
                   return;
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3572, column 21 - line 3575, column 37): " + [v.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3555, column 21 - line 3558, column 37): " + [v.constructor.name]);
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3570, column 5 - line 3575, column 37): " + [i.constructor.name, acc.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3553, column 5 - line 3558, column 37): " + [i.constructor.name, acc.constructor.name]);
             }
             ;
             while (!$tco_done) {
@@ -27722,10 +27735,10 @@ var semInlineWeight = function(limit) {
                   return;
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3554, column 21 - line 3556, column 59): " + [v.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3537, column 21 - line 3539, column 59): " + [v.constructor.name]);
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3552, column 5 - line 3556, column 59): " + [i.constructor.name, acc.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3535, column 5 - line 3539, column 59): " + [i.constructor.name, acc.constructor.name]);
             }
             ;
             while (!$tco_done1) {
@@ -27767,10 +27780,10 @@ var semInlineWeight = function(limit) {
                   return;
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3563, column 21 - line 3565, column 60): " + [v.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3546, column 21 - line 3548, column 60): " + [v.constructor.name]);
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3561, column 5 - line 3565, column 60): " + [i.constructor.name, acc.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3544, column 5 - line 3548, column 60): " + [i.constructor.name, acc.constructor.name]);
             }
             ;
             while (!$tco_done2) {
@@ -27812,10 +27825,10 @@ var semInlineWeight = function(limit) {
                   return;
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3545, column 21 - line 3547, column 50): " + [v.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3528, column 21 - line 3530, column 50): " + [v.constructor.name]);
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3543, column 5 - line 3547, column 50): " + [i.constructor.name, acc.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3526, column 5 - line 3530, column 50): " + [i.constructor.name, acc.constructor.name]);
             }
             ;
             while (!$tco_done3) {
@@ -27851,8 +27864,8 @@ var semInlineWeight = function(limit) {
           ;
           if (sem instanceof SemLet) {
             var acc$prime = acc + sem.value1 | 0;
-            var $2536 = acc$prime > limit;
-            if ($2536) {
+            var $2545 = acc$prime > limit;
+            if ($2545) {
               return acc$prime;
             }
             ;
@@ -27872,8 +27885,8 @@ var semInlineWeight = function(limit) {
           }
           ;
           if (sem instanceof SemRef) {
-            if (all2(function($5434) {
-              return !isNotTypeApp($5434);
+            if (all2(function($5431) {
+              return !isNotTypeApp($5431);
             })(sem.value1)) {
               if (sem.value0 instanceof EvalLocal) {
                 return go(depth + 1 | 0)(acc)(force(sem.value2));
@@ -27883,7 +27896,7 @@ var semInlineWeight = function(limit) {
                 return acc;
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3534, column 52 - line 3536, column 34): " + [sem.value0.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3517, column 52 - line 3519, column 34): " + [sem.value0.constructor.name]);
             }
             ;
             if (otherwise) {
@@ -27895,7 +27908,7 @@ var semInlineWeight = function(limit) {
           return acc;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3521, column 3 - line 3538, column 17): " + [depth.constructor.name, acc.constructor.name, sem.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3504, column 3 - line 3521, column 17): " + [depth.constructor.name, acc.constructor.name, sem.constructor.name]);
       };
     };
   };
@@ -27931,7 +27944,7 @@ var withListArgsWeight = function(v) {
               ;
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 742, column 22 - line 746, column 67): " + [v1.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 734, column 22 - line 738, column 67): " + [v1.constructor.name]);
           }
           ;
           while (!$tco_done) {
@@ -27948,8 +27961,8 @@ var withListArgsWeight = function(v) {
     ;
     var limit = maxHeuristicInlineWeight + 1 | 0;
     var extra = goList(limit)(0)(args);
-    var $2563 = extra <= v.inlineWeight;
-    if ($2563) {
+    var $2572 = extra <= v.inlineWeight;
+    if ($2572) {
       return v;
     }
     ;
@@ -27981,7 +27994,7 @@ var isNotAccessor = function(v) {
   ;
   return true;
 };
-var isKnownEffect = function($5435) {
+var isKnownEffect = function($5432) {
   return (function(v) {
     if (v instanceof Just && v.value0 instanceof PrimEffect) {
       return true;
@@ -28000,7 +28013,7 @@ var isKnownEffect = function($5435) {
     }
     ;
     return false;
-  })(syntaxOf2(untypedExpr($5435)));
+  })(syntaxOf2(untypedExpr($5432)));
 };
 var isIdentityImplementation = function(expr) {
   var stripTyped = function($copy_v) {
@@ -28035,6 +28048,19 @@ var isIdentityImplementation = function(expr) {
   ;
   return false;
 };
+var isEffectAbs = function($5433) {
+  return (function(v) {
+    if (v instanceof Just && v.value0 instanceof UncurriedEffectAbs) {
+      return true;
+    }
+    ;
+    if (v instanceof Just && v.value0 instanceof EffectDefer) {
+      return true;
+    }
+    ;
+    return false;
+  })(syntaxOf2(untypedExpr($5433)));
+};
 var isDictProjectionSpine = function(rawBody) {
   return function(spine4) {
     var isCheapDictLet = function(v) {
@@ -28063,8 +28089,8 @@ var isDictProjectionSpine = function(rawBody) {
       }
       ;
       if (v instanceof Lit && v.value0 instanceof LitRecord) {
-        return all2(function($5436) {
-          return isCheapDictLet(propValue($5436));
+        return all2(function($5434) {
+          return isCheapDictLet(propValue($5434));
         })(v.value0.value0);
       }
       ;
@@ -28077,8 +28103,8 @@ var isDictProjectionSpine = function(rawBody) {
       }
       ;
       if (v instanceof CtorSaturated) {
-        return all2(function($5437) {
-          return isCheapDictLet(snd($5437));
+        return all2(function($5435) {
+          return isCheapDictLet(snd($5435));
         })(v.value4);
       }
       ;
@@ -28120,21 +28146,21 @@ var isDictProjectionSpine = function(rawBody) {
                     return projected;
                   };
                   if (v instanceof Lit && v.value0 instanceof LitRecord) {
-                    var $2632 = uncons(rest);
-                    if ($2632 instanceof Just && ($2632.value0.head instanceof ExternAccessor && $2632.value0.head.value0 instanceof GetProp)) {
-                      var $2637 = findMap2(function(v6) {
-                        var $2634 = v6.value0 === $2632.value0.head.value0.value0;
-                        if ($2634) {
+                    var $2647 = uncons(rest);
+                    if ($2647 instanceof Just && ($2647.value0.head instanceof ExternAccessor && $2647.value0.head.value0 instanceof GetProp)) {
+                      var $2652 = findMap2(function(v6) {
+                        var $2649 = v6.value0 === $2647.value0.head.value0.value0;
+                        if ($2649) {
                           return new Just(v6.value1);
                         }
                         ;
                         return Nothing.value;
                       })(v.value0.value0);
-                      if ($2637 instanceof Just) {
+                      if ($2652 instanceof Just) {
                         $tco_var_projected = true;
                         $tco_var_lets = lets;
-                        $tco_var_rest = $2632.value0.tail;
-                        $copy_v = $2637.value0;
+                        $tco_var_rest = $2647.value0.tail;
+                        $copy_v = $2652.value0;
                         return;
                       }
                       ;
@@ -28150,18 +28176,18 @@ var isDictProjectionSpine = function(rawBody) {
                   return v5(true);
                 };
                 if (v instanceof Abs) {
-                  var $2647 = uncons(rest);
-                  if ($2647 instanceof Just && $2647.value0.head instanceof ExternApp) {
-                    var $2648 = length($2647.value0.head.value0) >= length5(v.value0);
-                    if ($2648) {
-                      var remArgs = drop(length5(v.value0))($2647.value0.head.value0);
+                  var $2662 = uncons(rest);
+                  if ($2662 instanceof Just && $2662.value0.head instanceof ExternApp) {
+                    var $2663 = length($2662.value0.head.value0) >= length5(v.value0);
+                    if ($2663) {
+                      var remArgs = drop(length5(v.value0))($2662.value0.head.value0);
                       var nextRest = (function() {
-                        var $2649 = $$null(remArgs);
-                        if ($2649) {
-                          return $2647.value0.tail;
+                        var $2664 = $$null(remArgs);
+                        if ($2664) {
+                          return $2662.value0.tail;
                         }
                         ;
-                        return cons(new ExternApp(remArgs))($2647.value0.tail);
+                        return cons(new ExternApp(remArgs))($2662.value0.tail);
                       })();
                       $tco_var_projected = projected;
                       $tco_var_lets = lets;
@@ -28179,12 +28205,12 @@ var isDictProjectionSpine = function(rawBody) {
                 return v3(true);
               };
               if (v instanceof Local) {
-                var $2657 = lookup32(v.value1)(lets);
-                if ($2657 instanceof Just) {
+                var $2672 = lookup32(v.value1)(lets);
+                if ($2672 instanceof Just) {
                   $tco_var_projected = projected;
                   $tco_var_lets = lets;
                   $tco_var_rest = rest;
-                  $copy_v = $2657.value0;
+                  $copy_v = $2672.value0;
                   return;
                 }
                 ;
@@ -28250,7 +28276,7 @@ var isAliasNeutral = function($copy_v) {
   ;
   return $tco_result;
 };
-var isAbs = function($5438) {
+var isAbs = function($5436) {
   return (function(v) {
     if (v instanceof Just && v.value0 instanceof Abs) {
       return true;
@@ -28269,7 +28295,7 @@ var isAbs = function($5438) {
     }
     ;
     return false;
-  })(syntaxOf2(untypedExpr($5438)));
+  })(syntaxOf2(untypedExpr($5436)));
 };
 var isCheapPartialApp = function(expr) {
   var isCheapOperand = function(e) {
@@ -28295,7 +28321,7 @@ var hasLocalRec = function(v) {
         return hasLocalRec(v1.value0.value1) || loop(i + 1 | 0);
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3656, column 14 - line 3658, column 56): " + [v1.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3639, column 14 - line 3641, column 56): " + [v1.constructor.name]);
     };
     return loop(0);
   };
@@ -28310,7 +28336,7 @@ var hasLocalRec = function(v) {
         return hasLocalRec(v1.value0.value1) || loop(i + 1 | 0);
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3651, column 14 - line 3653, column 55): " + [v1.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3634, column 14 - line 3636, column 55): " + [v1.constructor.name]);
     };
     return loop(0);
   };
@@ -28326,7 +28352,7 @@ var hasLocalRec = function(v) {
           return hasLocalRec(v1.value0.value0) || (hasLocalRec(v1.value0.value1) || loop(i + 1 | 0)(arr));
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3661, column 18 - line 3663, column 76): " + [v1.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3644, column 18 - line 3646, column 76): " + [v1.constructor.name]);
       };
     };
     return loop(0)(toArray3(ps));
@@ -28342,7 +28368,7 @@ var hasLocalRec = function(v) {
         return hasLocalRec(v1.value0) || loop(i + 1 | 0);
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3645, column 14 - line 3647, column 46): " + [v1.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3628, column 14 - line 3630, column 46): " + [v1.constructor.name]);
     };
     return loop(0);
   };
@@ -28458,7 +28484,7 @@ var hasLocalRec = function(v) {
       return hasLocalRec(v.value0.value1) || hasLocalRec(v.value0.value2);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3635, column 16 - line 3637, column 48): " + [v.value0.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3618, column 16 - line 3620, column 48): " + [v.value0.constructor.name]);
   }
   ;
   if (v instanceof PrimEffect) {
@@ -28474,39 +28500,15 @@ var hasLocalRec = function(v) {
       return hasLocalRec(v.value0.value0) || hasLocalRec(v.value0.value1);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3638, column 21 - line 3641, column 57): " + [v.value0.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3621, column 21 - line 3624, column 57): " + [v.value0.constructor.name]);
   }
   ;
-  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3608, column 33 - line 3641, column 57): " + [v.constructor.name]);
+  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3591, column 33 - line 3624, column 57): " + [v.constructor.name]);
 };
 var hasLocalRecFast = function(v) {
   return function(expr) {
     return eq152(v.complexity)(NonTrivial.value) && hasLocalRec(expr);
   };
-};
-var hasLeadingSemLet = function($copy_v) {
-  var $tco_done = false;
-  var $tco_result;
-  function $tco_loop(v) {
-    if (v instanceof SemLet) {
-      $tco_done = true;
-      return true;
-    }
-    ;
-    if (v instanceof SemTyped) {
-      $copy_v = v.value1;
-      return;
-    }
-    ;
-    $tco_done = true;
-    return false;
-  }
-  ;
-  while (!$tco_done) {
-    $tco_result = $tco_loop($copy_v);
-  }
-  ;
-  return $tco_result;
 };
 var hasFreeTypeVars2 = function(dict) {
   return dict.hasFreeTypeVars;
@@ -28583,10 +28585,10 @@ var hasExplicitInlineForApp = function(v) {
               return refAllowed;
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1084, column 3 - line 1091, column 26): " + [v5.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1067, column 3 - line 1074, column 26): " + [v5.constructor.name]);
           }
           ;
-          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1081, column 1 - line 1081, column 146): " + [v.constructor.name, v1.constructor.name, v2.constructor.name, v3.constructor.name, v4.constructor.name]);
+          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1064, column 1 - line 1064, column 146): " + [v.constructor.name, v1.constructor.name, v2.constructor.name, v3.constructor.name, v4.constructor.name]);
         };
       };
     };
@@ -28639,7 +28641,7 @@ var hasEagerUnsafeEffect = function(lookupExtern) {
           return false;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3397, column 34 - line 3401, column 25): " + [v2.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3379, column 34 - line 3383, column 25): " + [v2.constructor.name]);
       }
       ;
       return false;
@@ -28665,8 +28667,8 @@ var hasEagerUnsafeEffect = function(lookupExtern) {
     }
     ;
     if (v instanceof LetRec) {
-      return any42(function($5439) {
-        return go(snd($5439));
+      return any42(function($5437) {
+        return go(snd($5437));
       })(v.value1) || go(v.value2);
     }
     ;
@@ -28699,8 +28701,8 @@ var hasEagerUnsafeEffect = function(lookupExtern) {
     }
     ;
     if (v instanceof CtorSaturated) {
-      return any22(function($5440) {
-        return go(snd($5440));
+      return any22(function($5438) {
+        return go(snd($5438));
       })(v.value4);
     }
     ;
@@ -28778,10 +28780,10 @@ var hasEagerUnsafeEffect = function(lookupExtern) {
         })(v.value1.value0) || go(v.value1.value1);
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3407, column 25 - line 3417, column 78): " + [v.value1.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3389, column 25 - line 3399, column 78): " + [v.value1.constructor.name]);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3405, column 8 - line 3417, column 78): " + [v.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3387, column 8 - line 3399, column 78): " + [v.constructor.name]);
   };
   return go;
 };
@@ -28797,10 +28799,10 @@ var shouldInlineLet = function(v) {
         }
         ;
         if (v3 instanceof Just) {
-          return eq152(v1.complexity)(Trivial.value) || (eq162(v3.value0.captured)(CaptureNone.value) && v3.value0.total === 1 || (lessThanOrEq22(v3.value0.captured)(CaptureBranch.value) && (lessThanOrEq2(v1.complexity)(Deref.value) && v1.size < 5) || (eq152(v1.complexity)(Deref.value) && v3.value0.call === v3.value0.total || (eq152(v1.complexity)(KnownSize.value) && v3.value0.total === 1 || (isAbs(a) && (v3.value0.total === 1 || (isEmpty(v1.usages) || v1.size < 16)) || (isCheapPartialApp(a) && v3.value0.total === 1 || isKnownEffect(a) && v3.value0.total === 1))))));
+          return eq152(v1.complexity)(Trivial.value) || (eq162(v3.value0.captured)(CaptureNone.value) && v3.value0.total === 1 || (lessThanOrEq22(v3.value0.captured)(CaptureBranch.value) && (lessThanOrEq2(v1.complexity)(Deref.value) && v1.size < 5) || (eq152(v1.complexity)(Deref.value) && v3.value0.call === v3.value0.total || (eq152(v1.complexity)(KnownSize.value) && v3.value0.total === 1 || (isPureAbs(a) && (v3.value0.total === 1 || (isEmpty(v1.usages) || v1.size < 16)) || (isEffectAbs(a) && (v3.value0.total === 1 || v3.value0.call === v3.value0.total && (isEmpty(v1.usages) || v1.size < 16)) || (isCheapPartialApp(a) && v3.value0.total === 1 || isKnownEffect(a) && v3.value0.total === 1)))))));
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3448, column 3 - line 3459, column 43): " + [v3.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3430, column 3 - line 3442, column 43): " + [v3.constructor.name]);
       };
     };
   };
@@ -28852,7 +28854,7 @@ var hasAnyTypeVar = function(v) {
         return hasAnyTypeVar(v.value1.value0);
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1197, column 68 - line 1199, column 30): " + [v.value1.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1180, column 68 - line 1182, column 30): " + [v.value1.constructor.name]);
     })();
   }
   ;
@@ -28894,8 +28896,8 @@ var inferDictVarsFromCall = function(dictVars) {
       var inferred = unifyArgs(v.value1)(args)(empty2);
       return foldl25(function(acc) {
         return function(varName) {
-          var $2976 = member42(varName)(v.value0);
-          if ($2976) {
+          var $2984 = member42(varName)(v.value0);
+          if ($2984) {
             return insert10(varName)(Any.value)(acc);
           }
           ;
@@ -28966,8 +28968,8 @@ var guardFailOver = function(dictFoldable) {
           ;
           return Nothing.value;
         };
-        var v = findMap4(function($5441) {
-          return toFail(f($5441));
+        var v = findMap4(function($5439) {
+          return toFail(f($5439));
         })(as);
         if (v instanceof Just) {
           return v.value0;
@@ -28977,7 +28979,7 @@ var guardFailOver = function(dictFoldable) {
           return k(as);
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4054, column 3 - line 4056, column 20): " + [v.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4049, column 3 - line 4051, column 20): " + [v.constructor.name]);
       };
     };
   };
@@ -29002,8 +29004,8 @@ var freshNeutralTypeVar = function(avoid) {
       var $tco_result;
       function $tco_loop(n) {
         var candidate = base + ("$t" + show6(n));
-        var $3002 = member42(candidate)(avoid);
-        if ($3002) {
+        var $3010 = member42(candidate)(avoid);
+        if ($3010) {
           $copy_n = n + 1 | 0;
           return;
         }
@@ -29033,8 +29035,8 @@ var instantiateNeutralTypes = function(v) {
         };
       })(empty3)(v);
       var renamed = (function() {
-        var $3005 = $$null(remaining);
-        if ($3005) {
+        var $3013 = $$null(remaining);
+        if ($3013) {
           return {
             remVars: [],
             renameSub: empty2
@@ -29043,8 +29045,8 @@ var instantiateNeutralTypes = function(v) {
         ;
         var step2 = function(acc) {
           return function(v2) {
-            var $3006 = member42(v2)(argFreeVars);
-            if ($3006) {
+            var $3014 = member42(v2)(argFreeVars);
+            if ($3014) {
               var v$prime = freshNeutralTypeVar(acc.avoid)(v2);
               return {
                 avoid: insert32(v$prime)(acc.avoid),
@@ -29076,8 +29078,8 @@ var instantiateNeutralTypes = function(v) {
       var body$prime = substituteNeutralTypes(sub2)(v1.value1);
       var bodyTy$prime = substitute(sub2)(v1.value0.value1);
       var restTy = (function() {
-        var $3007 = $$null(renamed.remVars);
-        if ($3007) {
+        var $3015 = $$null(renamed.remVars);
+        if ($3015) {
           return bodyTy$prime;
         }
         ;
@@ -29132,7 +29134,7 @@ var foldBackendExpr = function(foldSyntax) {
               return foldSyntax(new Let(v.value1.value0, v.value1.value1, foldSyntax(new CtorSaturated(v.value1.value2.value0, v.value1.value2.value1, v.value1.value2.value2, v.value1.value2.value3, map153(map163(go))(v.value1.value2.value4))), go(v.value1.value3)));
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3981, column 11 - line 3989, column 117): " + [v.value1.value2.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3976, column 11 - line 3984, column 117): " + [v.value1.value2.constructor.name]);
           }
           ;
           if (v.value1 instanceof RewriteDistBranchesLet) {
@@ -29173,14 +29175,14 @@ var foldBackendExpr = function(foldSyntax) {
               return foldSyntax(new PrimOp(new Op2(v.value1.value2.value1, go(v.value1.value2.value0), branches$prime)));
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3997, column 11 - line 4009, column 63): " + [v.value1.value2.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3992, column 11 - line 4004, column 63): " + [v.value1.value2.constructor.name]);
           }
           ;
-          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3973, column 7 - line 4009, column 63): " + [v.value1.constructor.name]);
+          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3968, column 7 - line 4004, column 63): " + [v.value1.constructor.name]);
         })());
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3969, column 8 - line 4009, column 63): " + [v.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3964, column 8 - line 4004, column 63): " + [v.constructor.name]);
     };
     return go;
   };
@@ -29199,8 +29201,8 @@ var freeze2 = function(init4) {
     ;
     if (otherwise) {
       var extraDeps = pendingRewriteDeps(init4);
-      var $3069 = isEmpty2(extraDeps);
-      if ($3069) {
+      var $3077 = isEmpty2(extraDeps);
+      if ($3077) {
         return v;
       }
       ;
@@ -29216,7 +29218,7 @@ var freeze2 = function(init4) {
       };
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3905, column 16 - line 3913, column 75): " + [v.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3900, column 16 - line 3908, column 75): " + [v.constructor.name]);
   })();
   return new Tuple(analysis, neut);
 };
@@ -29250,8 +29252,8 @@ var makeLetWithWeight = function(weight2) {
           }
           ;
           if (v instanceof NeutData) {
-            return all2(function($5442) {
-              return isTrivialSem(snd($5442));
+            return all2(function($5440) {
+              return isTrivialSem(snd($5440));
             })(v.value4);
           }
           ;
@@ -29263,8 +29265,8 @@ var makeLetWithWeight = function(weight2) {
           }
           ;
           if (v instanceof LitRecord) {
-            return all2(function($5443) {
-              return isTrivialSem(propValue($5443));
+            return all2(function($5441) {
+              return isTrivialSem(propValue($5441));
             })(v.value0);
           }
           ;
@@ -29293,8 +29295,8 @@ var makeLetWithWeight = function(weight2) {
                 return k(binding);
               }
               ;
-              if (binding instanceof NeutData && all2(function($5444) {
-                return isTrivialSem(snd($5444));
+              if (binding instanceof NeutData && all2(function($5442) {
+                return isTrivialSem(snd($5442));
               })(binding.value4)) {
                 return k(binding);
               }
@@ -29386,7 +29388,7 @@ var $lazy_makeEffectBind = /* @__PURE__ */ $runtime_lazy6("makeEffectBind", "Pur
           if (binding1 instanceof SemLet) {
             $tco_done = true;
             return makeLetWithWeight(binding1.value1)(binding1.value0)(binding1.value2)(function(nextBinding2) {
-              return $lazy_makeEffectBind(1509)(ident1)(binding1.value3(nextBinding2))(k1);
+              return $lazy_makeEffectBind(1492)(ident1)(binding1.value3(nextBinding2))(k1);
             });
           }
           ;
@@ -29394,7 +29396,7 @@ var $lazy_makeEffectBind = /* @__PURE__ */ $runtime_lazy6("makeEffectBind", "Pur
             $tco_var_ident1 = binding1.value0;
             $tco_var_binding1 = binding1.value1;
             $copy_k1 = function(nextBinding2) {
-              return $lazy_makeEffectBind(1512)(ident1)(binding1.value2(nextBinding2))(k1);
+              return $lazy_makeEffectBind(1495)(ident1)(binding1.value2(nextBinding2))(k1);
             };
             return;
           }
@@ -29402,7 +29404,7 @@ var $lazy_makeEffectBind = /* @__PURE__ */ $runtime_lazy6("makeEffectBind", "Pur
           if (binding1 instanceof SemEffectDefer) {
             $tco_done = true;
             return new SemEffectDefer(floatLet(binding1.value0)(function(nextBinding2) {
-              return $lazy_makeEffectBind(1515)(ident1)(nextBinding2)(k1);
+              return $lazy_makeEffectBind(1498)(ident1)(nextBinding2)(k1);
             }));
           }
           ;
@@ -29422,7 +29424,7 @@ var $lazy_makeEffectBind = /* @__PURE__ */ $runtime_lazy6("makeEffectBind", "Pur
   };
   return go;
 });
-var makeEffectBind = /* @__PURE__ */ $lazy_makeEffectBind(1503);
+var makeEffectBind = /* @__PURE__ */ $lazy_makeEffectBind(1486);
 var extractExternTypeApp = function(v) {
   if (v instanceof ExternTypeApp) {
     return new Just(v.value0);
@@ -29458,8 +29460,8 @@ var knownInstanceDictionary = /* @__PURE__ */ (function() {
         }
         ;
         if (v instanceof SemRef && v.value0 instanceof EvalExtern) {
-          if (all2(function($5445) {
-            return !isNotTypeApp($5445);
+          if (all2(function($5443) {
+            return !isNotTypeApp($5443);
           })(v.value1)) {
             var refTys = mapMaybe(extractExternTypeApp)(v.value1);
             $tco_done = true;
@@ -29544,7 +29546,7 @@ var extractClassMethodInfo = function(v) {
           return empty3;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2714, column 13 - line 2716, column 27): " + [v3.value0.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2696, column 13 - line 2698, column 27): " + [v3.value0.constructor.name]);
       })();
       var allVars = append52(v2.value0)(v3.value1);
       var stripKindArgs = function($copy_tys) {
@@ -29556,13 +29558,13 @@ var extractClassMethodInfo = function(v) {
               return tys;
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2702, column 1 - line 2702, column 121): " + [tys.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2684, column 1 - line 2684, column 121): " + [tys.constructor.name]);
           };
-          var $3162 = length(tys) > length(allVars);
-          if ($3162) {
-            var $3163 = uncons(tys);
-            if ($3163 instanceof Just && ($3163.value0.head instanceof ADT && $3163.value0.head.value0 === "Prim.Type")) {
-              $copy_tys = $3163.value0.tail;
+          var $3170 = length(tys) > length(allVars);
+          if ($3170) {
+            var $3171 = uncons(tys);
+            if ($3171 instanceof Just && ($3171.value0.head instanceof ADT && $3171.value0.head.value0 === "Prim.Type")) {
+              $copy_tys = $3171.value0.tail;
               return;
             }
             ;
@@ -29581,8 +29583,8 @@ var extractClassMethodInfo = function(v) {
         return $tco_result;
       };
       var alignedTys = stripKindArgs(v1);
-      var $3170 = length(allVars) === 0 || length(alignedTys) < length(allVars);
-      if ($3170) {
+      var $3178 = length(allVars) === 0 || length(alignedTys) < length(allVars);
+      if ($3178) {
         return {
           dictInstTy: Nothing.value,
           methodTys: []
@@ -29591,8 +29593,8 @@ var extractClassMethodInfo = function(v) {
       ;
       var pairs = zip(allVars)(alignedTys);
       var methodTys = mapMaybe(function(v4) {
-        var $3172 = member42(v4.value0)(cVars);
-        if ($3172) {
+        var $3180 = member42(v4.value0)(cVars);
+        if ($3180) {
           return Nothing.value;
         }
         ;
@@ -29610,7 +29612,7 @@ var extractClassMethodInfo = function(v) {
           return Nothing.value;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2730, column 22 - line 2733, column 29): " + [v3.value0.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2712, column 22 - line 2715, column 29): " + [v3.value0.constructor.name]);
       })();
       return {
         dictInstTy,
@@ -29651,7 +29653,7 @@ var evalUncurriedBeta = function(fn) {
             return fn(v.value0)(toUnfoldable6(v1));
           }
           ;
-          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 931, column 8 - line 942, column 36): " + [v.constructor.name, v1.constructor.name]);
+          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 914, column 8 - line 925, column 36): " + [v.constructor.name, v1.constructor.name]);
         };
       };
       return go(mk)(fromFoldable22(spine4));
@@ -29685,7 +29687,7 @@ var evalPrimOpOrdNumber = function(op) {
         return x <= y;
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1778, column 30 - line 1784, column 18): " + [op.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1761, column 30 - line 1767, column 18): " + [op.constructor.name]);
     };
   };
 };
@@ -29724,7 +29726,7 @@ var evalPrimOpOrd = function(dictOrd) {
           return lessThanOrEq5(x)(y);
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1766, column 24 - line 1772, column 18): " + [op.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1749, column 24 - line 1755, column 18): " + [op.constructor.name]);
       };
     };
   };
@@ -29766,7 +29768,7 @@ var evalPrimOpNot = function(v) {
     return liftOp1(OpBooleanNot.value)(liftOp2(v.value0)(v.value1)(v.value2));
   }
   ;
-  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1827, column 17 - line 1847, column 46): " + [v.constructor.name]);
+  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1810, column 17 - line 1830, column 46): " + [v.constructor.name]);
 };
 var evalEvalRef = function(v) {
   if (v instanceof EvalExtern) {
@@ -29777,7 +29779,7 @@ var evalEvalRef = function(v) {
     return new NeutLocal(v.value0, v.value1);
   }
   ;
-  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2008, column 15 - line 2012, column 24): " + [v.constructor.name]);
+  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1991, column 15 - line 1995, column 24): " + [v.constructor.name]);
 };
 var $$eval = function(dict) {
   return dict["eval"];
@@ -29889,7 +29891,7 @@ var unwrapSemTyped = function($copy_v) {
   ;
   return $tco_result;
 };
-var isDeadEliminableSem = function($5446) {
+var isDeadEliminableSem = function($5444) {
   return (function(v) {
     if (v instanceof SemLam) {
       return true;
@@ -29916,26 +29918,26 @@ var isDeadEliminableSem = function($5446) {
     }
     ;
     return false;
-  })(unwrapSemTyped($5446));
+  })(unwrapSemTyped($5444));
 };
 var shouldInlineExternAppArg = function(v) {
-  return function($5447) {
+  return function($5445) {
     return (function(v1) {
       if (v1 instanceof SemLam) {
         return lessThanOrEq22(v.captured)(CaptureBranch.value) && (v.total > 0 && v.call === v.total);
       }
       ;
       return false;
-    })(unwrapSemTyped($5447));
+    })(unwrapSemTyped($5445));
   };
 };
 var shouldInlineExternDictArg = function(v) {
   return function(arg) {
     var $lazy_isKnownStructArg = $runtime_lazy6("isKnownStructArg", "PureScript.Backend.Optimizer.Semantics", function() {
-      return function($5448) {
+      return function($5446) {
         return (function(v1) {
           if (v1 instanceof SemTypeApp) {
-            return $lazy_isKnownStructArg(3686)(v1.value1);
+            return $lazy_isKnownStructArg(3669)(v1.value1);
           }
           ;
           if (v1 instanceof NeutLit && v1.value0 instanceof LitRecord) {
@@ -29946,8 +29948,8 @@ var shouldInlineExternDictArg = function(v) {
             return true;
           }
           ;
-          if (v1 instanceof SemRef && all2(function($5449) {
-            return !isNotTypeApp($5449);
+          if (v1 instanceof SemRef && all2(function($5447) {
+            return !isNotTypeApp($5447);
           })(v1.value1)) {
             var v2 = unwrapSemTyped(force(v1.value2));
             if (v2 instanceof NeutLit && v2.value0 instanceof LitRecord) {
@@ -29962,23 +29964,23 @@ var shouldInlineExternDictArg = function(v) {
           }
           ;
           return false;
-        })(unwrapSemTyped($5448));
+        })(unwrapSemTyped($5446));
       };
     });
-    var isKnownStructArg = $lazy_isKnownStructArg(3685);
+    var isKnownStructArg = $lazy_isKnownStructArg(3668);
     var $lazy_isKnownRecordArg = $runtime_lazy6("isKnownRecordArg", "PureScript.Backend.Optimizer.Semantics", function() {
-      return function($5450) {
+      return function($5448) {
         return (function(v1) {
           if (v1 instanceof SemTypeApp) {
-            return $lazy_isKnownRecordArg(3697)(v1.value1);
+            return $lazy_isKnownRecordArg(3680)(v1.value1);
           }
           ;
           if (v1 instanceof NeutLit && v1.value0 instanceof LitRecord) {
             return true;
           }
           ;
-          if (v1 instanceof SemRef && all2(function($5451) {
-            return !isNotTypeApp($5451);
+          if (v1 instanceof SemRef && all2(function($5449) {
+            return !isNotTypeApp($5449);
           })(v1.value1)) {
             var v2 = unwrapSemTyped(force(v1.value2));
             if (v2 instanceof NeutLit && v2.value0 instanceof LitRecord) {
@@ -29989,15 +29991,15 @@ var shouldInlineExternDictArg = function(v) {
           }
           ;
           return false;
-        })(unwrapSemTyped($5450));
+        })(unwrapSemTyped($5448));
       };
     });
-    var isKnownRecordArg = $lazy_isKnownRecordArg(3696);
+    var isKnownRecordArg = $lazy_isKnownRecordArg(3679);
     return v.total > 0 && (v.access === v.total && isKnownStructArg(arg) || isKnownRecordArg(arg));
   };
 };
 var shouldInlineExternSingleLambdaArg = function(v) {
-  return function($5452) {
+  return function($5450) {
     return (function(v1) {
       if (v1 instanceof SemTypeApp) {
         return shouldInlineExternSingleLambdaArg(v)(v1.value1);
@@ -30008,7 +30010,7 @@ var shouldInlineExternSingleLambdaArg = function(v) {
       }
       ;
       return false;
-    })(unwrapSemTyped($5452));
+    })(unwrapSemTyped($5450));
   };
 };
 var eraseForAllToAny = function(v) {
@@ -30103,7 +30105,7 @@ var effectfully = function(v) {
     };
   }
   ;
-  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2850, column 1 - line 2850, column 26): " + [v.constructor.name]);
+  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2832, column 1 - line 2832, column 26): " + [v.constructor.name]);
 };
 var deref = function($copy_v) {
   var $tco_done = false;
@@ -30192,10 +30194,10 @@ var evalBranches = function(v) {
                   return force(def);
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1478, column 7 - line 1482, column 20): " + [v2.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1461, column 7 - line 1465, column 20): " + [v2.constructor.name]);
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1466, column 22 - line 1482, column 20): " + [v1.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1449, column 22 - line 1465, column 20): " + [v1.constructor.name]);
             }
             ;
             while (!$tco_done) {
@@ -30218,16 +30220,16 @@ var evalPrimOpNumInt = function(op) {
           return Nothing.value;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1801, column 1 - line 1801, column 105): " + [op.constructor.name, x.constructor.name, y.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1784, column 1 - line 1784, column 105): " + [op.constructor.name, x.constructor.name, y.constructor.name]);
       };
-      var $3391 = deref(x);
-      if ($3391 instanceof NeutLit && $3391.value0 instanceof LitInt) {
-        var $3392 = deref(y);
-        if ($3392 instanceof NeutLit && $3392.value0 instanceof LitInt) {
+      var $3399 = deref(x);
+      if ($3399 instanceof NeutLit && $3399.value0 instanceof LitInt) {
+        var $3400 = deref(y);
+        if ($3400 instanceof NeutLit && $3400.value0 instanceof LitInt) {
           if (op instanceof OpAdd) {
-            var res = $3391.value0.value0 + $3392.value0.value0 | 0;
-            var $3394 = $3392.value0.value0 > 0 && res < $3391.value0.value0 || $3392.value0.value0 < 0 && res > $3391.value0.value0;
-            if ($3394) {
+            var res = $3399.value0.value0 + $3400.value0.value0 | 0;
+            var $3402 = $3400.value0.value0 > 0 && res < $3399.value0.value0 || $3400.value0.value0 < 0 && res > $3399.value0.value0;
+            if ($3402) {
               return Nothing.value;
             }
             ;
@@ -30235,9 +30237,9 @@ var evalPrimOpNumInt = function(op) {
           }
           ;
           if (op instanceof OpMultiply) {
-            var res = $3391.value0.value0 * $3392.value0.value0 | 0;
-            var $3395 = $3391.value0.value0 !== div4(res)($3392.value0.value0);
-            if ($3395) {
+            var res = $3399.value0.value0 * $3400.value0.value0 | 0;
+            var $3403 = $3399.value0.value0 !== div4(res)($3400.value0.value0);
+            if ($3403) {
               return Nothing.value;
             }
             ;
@@ -30245,9 +30247,9 @@ var evalPrimOpNumInt = function(op) {
           }
           ;
           if (op instanceof OpSubtract) {
-            var res = $3391.value0.value0 - $3392.value0.value0 | 0;
-            var $3396 = $3392.value0.value0 > 0 && res > $3391.value0.value0 || $3392.value0.value0 < 0 && res < $3391.value0.value0;
-            if ($3396) {
+            var res = $3399.value0.value0 - $3400.value0.value0 | 0;
+            var $3404 = $3400.value0.value0 > 0 && res > $3399.value0.value0 || $3400.value0.value0 < 0 && res < $3399.value0.value0;
+            if ($3404) {
               return Nothing.value;
             }
             ;
@@ -30255,14 +30257,14 @@ var evalPrimOpNumInt = function(op) {
           }
           ;
           if (op instanceof OpDivide) {
-            return new Just(liftInt(div4($3391.value0.value0)($3392.value0.value0)));
+            return new Just(liftInt(div4($3399.value0.value0)($3400.value0.value0)));
           }
           ;
           if (op instanceof OpMod) {
-            return new Just(liftInt(mod4($3391.value0.value0)($3392.value0.value0)));
+            return new Just(liftInt(mod4($3399.value0.value0)($3400.value0.value0)));
           }
           ;
-          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1805, column 7 - line 1821, column 37): " + [op.constructor.name]);
+          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1788, column 7 - line 1804, column 37): " + [op.constructor.name]);
         }
         ;
         return v(true);
@@ -30280,34 +30282,34 @@ var evalPrimOpNumNumber = function(op) {
           return Nothing.value;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1787, column 1 - line 1787, column 108): " + [op.constructor.name, x.constructor.name, y.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1770, column 1 - line 1770, column 108): " + [op.constructor.name, x.constructor.name, y.constructor.name]);
       };
-      var $3407 = deref(x);
-      if ($3407 instanceof NeutLit && $3407.value0 instanceof LitNumber) {
-        var $3408 = deref(y);
-        if ($3408 instanceof NeutLit && $3408.value0 instanceof LitNumber) {
+      var $3415 = deref(x);
+      if ($3415 instanceof NeutLit && $3415.value0 instanceof LitNumber) {
+        var $3416 = deref(y);
+        if ($3416 instanceof NeutLit && $3416.value0 instanceof LitNumber) {
           return new Just(liftNumber((function() {
             if (op instanceof OpAdd) {
-              return $3407.value0.value0 + $3408.value0.value0;
+              return $3415.value0.value0 + $3416.value0.value0;
             }
             ;
             if (op instanceof OpMultiply) {
-              return $3407.value0.value0 * $3408.value0.value0;
+              return $3415.value0.value0 * $3416.value0.value0;
             }
             ;
             if (op instanceof OpSubtract) {
-              return $3407.value0.value0 - $3408.value0.value0;
+              return $3415.value0.value0 - $3416.value0.value0;
             }
             ;
             if (op instanceof OpDivide) {
-              return $3407.value0.value0 / $3408.value0.value0;
+              return $3415.value0.value0 / $3416.value0.value0;
             }
             ;
             if (op instanceof OpMod) {
               return 0;
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1791, column 25 - line 1796, column 21): " + [op.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1774, column 25 - line 1779, column 21): " + [op.constructor.name]);
           })()));
         }
         ;
@@ -30347,7 +30349,7 @@ var evalRefSpine = function(env) {
             return force(sem);
           }
           ;
-          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1992, column 34 - line 2004, column 14): " + [v.constructor.name]);
+          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1975, column 34 - line 1987, column 14): " + [v.constructor.name]);
         };
       };
     };
@@ -30366,11 +30368,11 @@ var evalRef = function(v) {
               }));
             };
             if (ref instanceof EvalLocal) {
-              var $3427 = neutAppToExternRef(force(sem));
-              if ($3427 instanceof Just) {
-                var $3428 = isTrivialExternSpine(take(length($3427.value0.value1) - length(spine4) | 0)($3427.value0.value1));
-                if ($3428) {
-                  var combinedSpine = snocSpine($3427.value0.value1)(last4);
+              var $3435 = neutAppToExternRef(force(sem));
+              if ($3435 instanceof Just) {
+                var $3436 = isTrivialExternSpine(take(length($3435.value0.value1) - length(spine4) | 0)($3435.value0.value1));
+                if ($3436) {
+                  var combinedSpine = snocSpine($3435.value0.value1)(last4);
                   var allowExternCombine = (function() {
                     if (last4 instanceof ExternApp) {
                       return true;
@@ -30391,22 +30393,22 @@ var evalRef = function(v) {
                     return false;
                   })();
                   if (allowExternCombine) {
-                    var v4 = v.evalExternSpine(v)($3427.value0.value0)(combinedSpine);
+                    var v4 = v.evalExternSpine(v)($3435.value0.value0)(combinedSpine);
                     if (v4 instanceof Just) {
                       return v4.value0;
                     }
                     ;
                     if (v4 instanceof Nothing) {
                       return new SemRef(ref, spine$prime, defer2(function(v5) {
-                        return neutralSpine(new NeutVar($3427.value0.value0))(combinedSpine);
+                        return neutralSpine(new NeutVar($3435.value0.value0))(combinedSpine);
                       }));
                     }
                     ;
-                    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1943, column 13 - line 1947, column 60): " + [v4.constructor.name]);
+                    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1926, column 13 - line 1930, column 60): " + [v4.constructor.name]);
                   }
                   ;
                   return new SemRef(ref, spine$prime, defer2(function(v42) {
-                    return neutralSpine(new NeutVar($3427.value0.value0))(combinedSpine);
+                    return neutralSpine(new NeutVar($3435.value0.value0))(combinedSpine);
                   }));
                 }
                 ;
@@ -30419,9 +30421,9 @@ var evalRef = function(v) {
             return v3(true);
           };
           if (ref instanceof EvalExtern) {
-            var $3444 = v.evalExternSpine(v)(ref.value0)(spine$prime);
-            if ($3444 instanceof Just) {
-              return $3444.value0;
+            var $3452 = v.evalExternSpine(v)(ref.value0)(spine$prime);
+            if ($3452 instanceof Just) {
+              return $3452.value0;
             }
             ;
             return v1(true);
@@ -30454,16 +30456,16 @@ var evalPrimOp = function(env) {
                     }
                     ;
                     return floatLet(v.value1)((function() {
-                      var $5453 = Op1.create(v.value0);
-                      return function($5454) {
-                        return NeutPrimOp.create($5453($5454));
+                      var $5451 = Op1.create(v.value0);
+                      return function($5452) {
+                        return NeutPrimOp.create($5451($5452));
                       };
                     })());
                   };
                   if (v.value0 instanceof OpNumberNegate) {
-                    var $3456 = deref(v.value1);
-                    if ($3456 instanceof NeutLit && $3456.value0 instanceof LitNumber) {
-                      return liftNumber(negateNumber($3456.value0.value0));
+                    var $3464 = deref(v.value1);
+                    if ($3464 instanceof NeutLit && $3464.value0 instanceof LitNumber) {
+                      return liftNumber(negateNumber($3464.value0.value0));
                     }
                     ;
                     return v13(true);
@@ -30472,9 +30474,9 @@ var evalPrimOp = function(env) {
                   return v13(true);
                 };
                 if (v.value0 instanceof OpIntNegate) {
-                  var $3461 = deref(v.value1);
-                  if ($3461 instanceof NeutLit && $3461.value0 instanceof LitInt) {
-                    return liftInt(-$3461.value0.value0 | 0);
+                  var $3469 = deref(v.value1);
+                  if ($3469 instanceof NeutLit && $3469.value0 instanceof LitInt) {
+                    return liftInt(-$3469.value0.value0 | 0);
                   }
                   ;
                   return v11(true);
@@ -30483,9 +30485,9 @@ var evalPrimOp = function(env) {
                 return v11(true);
               };
               if (v.value0 instanceof OpArrayLength) {
-                var $3466 = deref(v.value1);
-                if ($3466 instanceof NeutLit && $3466.value0 instanceof LitArray) {
-                  return liftInt(length($3466.value0.value0));
+                var $3474 = deref(v.value1);
+                if ($3474 instanceof NeutLit && $3474.value0 instanceof LitArray) {
+                  return liftInt(length($3474.value0.value0));
                 }
                 ;
                 return v9(true);
@@ -30494,9 +30496,9 @@ var evalPrimOp = function(env) {
               return v9(true);
             };
             if (v.value0 instanceof OpIsTag) {
-              var $3471 = deref(v.value1);
-              if ($3471 instanceof NeutData) {
-                return liftBoolean(eq17(v.value0.value0)($3471.value0));
+              var $3479 = deref(v.value1);
+              if ($3479 instanceof NeutData) {
+                return liftBoolean(eq17(v.value0.value0)($3479.value0));
               }
               ;
               return v7(true);
@@ -30505,9 +30507,9 @@ var evalPrimOp = function(env) {
             return v7(true);
           };
           if (v.value0 instanceof OpIntBitNot) {
-            var $3480 = deref(v.value1);
-            if ($3480 instanceof NeutLit && $3480.value0 instanceof LitInt) {
-              return liftInt(~$3480.value0.value0);
+            var $3488 = deref(v.value1);
+            if ($3488 instanceof NeutLit && $3488.value0 instanceof LitInt) {
+              return liftInt(~$3488.value0.value0);
             }
             ;
             return v5(true);
@@ -30526,9 +30528,9 @@ var evalPrimOp = function(env) {
         return v3(true);
       };
       if (v.value0 instanceof OpBooleanNot) {
-        var $3489 = deref(v.value1);
-        if ($3489 instanceof NeutLit && $3489.value0 instanceof LitBoolean) {
-          return liftBoolean(!$3489.value0.value0);
+        var $3497 = deref(v.value1);
+        if ($3497 instanceof NeutLit && $3497.value0 instanceof LitBoolean) {
+          return liftBoolean(!$3497.value0.value0);
         }
         ;
         return v1(true);
@@ -30599,8 +30601,8 @@ var evalPrimOp = function(env) {
                                                             ;
                                                             return floatLet(v.value1)(function(x$prime) {
                                                               return floatLet(v.value2)(function(y$prime) {
-                                                                var $3507 = isAssocPrimOp(v.value0);
-                                                                if ($3507) {
+                                                                var $3515 = isAssocPrimOp(v.value0);
+                                                                if ($3515) {
                                                                   return evalAssocOp(env)(new Right(v.value0))(x$prime)(y$prime);
                                                                 }
                                                                 ;
@@ -30633,11 +30635,11 @@ var evalPrimOp = function(env) {
                                                         return v51(true);
                                                       };
                                                       if (v.value0 instanceof OpStringOrd) {
-                                                        var $3520 = deref(v.value1);
-                                                        if ($3520 instanceof NeutLit && $3520.value0 instanceof LitString) {
-                                                          var $3521 = deref(v.value2);
-                                                          if ($3521 instanceof NeutLit && $3521.value0 instanceof LitString) {
-                                                            return liftBoolean(evalPrimOpOrd1(v.value0.value0)($3520.value0.value0)($3521.value0.value0));
+                                                        var $3528 = deref(v.value1);
+                                                        if ($3528 instanceof NeutLit && $3528.value0 instanceof LitString) {
+                                                          var $3529 = deref(v.value2);
+                                                          if ($3529 instanceof NeutLit && $3529.value0 instanceof LitString) {
+                                                            return liftBoolean(evalPrimOpOrd1(v.value0.value0)($3528.value0.value0)($3529.value0.value0));
                                                           }
                                                           ;
                                                           return v49(true);
@@ -30649,11 +30651,11 @@ var evalPrimOp = function(env) {
                                                       return v49(true);
                                                     };
                                                     if (v.value0 instanceof OpNumberOrd) {
-                                                      var $3528 = deref(v.value1);
-                                                      if ($3528 instanceof NeutLit && $3528.value0 instanceof LitNumber) {
-                                                        var $3529 = deref(v.value2);
-                                                        if ($3529 instanceof NeutLit && $3529.value0 instanceof LitNumber) {
-                                                          return liftBoolean(evalPrimOpOrdNumber(v.value0.value0)($3528.value0.value0)($3529.value0.value0));
+                                                      var $3536 = deref(v.value1);
+                                                      if ($3536 instanceof NeutLit && $3536.value0 instanceof LitNumber) {
+                                                        var $3537 = deref(v.value2);
+                                                        if ($3537 instanceof NeutLit && $3537.value0 instanceof LitNumber) {
+                                                          return liftBoolean(evalPrimOpOrdNumber(v.value0.value0)($3536.value0.value0)($3537.value0.value0));
                                                         }
                                                         ;
                                                         return v47(true);
@@ -30665,9 +30667,9 @@ var evalPrimOp = function(env) {
                                                     return v47(true);
                                                   };
                                                   if (v.value0 instanceof OpNumberNum) {
-                                                    var $3536 = evalPrimOpNumNumber(v.value0.value0)(v.value1)(v.value2);
-                                                    if ($3536 instanceof Just) {
-                                                      return $3536.value0;
+                                                    var $3544 = evalPrimOpNumNumber(v.value0.value0)(v.value1)(v.value2);
+                                                    if ($3544 instanceof Just) {
+                                                      return $3544.value0;
                                                     }
                                                     ;
                                                     return v45(true);
@@ -30676,8 +30678,8 @@ var evalPrimOp = function(env) {
                                                   return v45(true);
                                                 };
                                                 if (v.value0 instanceof OpNumberNum && v.value0.value0 instanceof OpSubtract) {
-                                                  var $3540 = deref(v.value1);
-                                                  if ($3540 instanceof NeutLit && ($3540.value0 instanceof LitNumber && $3540.value0.value0 === 0)) {
+                                                  var $3548 = deref(v.value1);
+                                                  if ($3548 instanceof NeutLit && ($3548.value0 instanceof LitNumber && $3548.value0.value0 === 0)) {
                                                     return evalPrimOp(env)(new Op1(OpNumberNegate.value, v.value2));
                                                   }
                                                   ;
@@ -30687,11 +30689,11 @@ var evalPrimOp = function(env) {
                                                 return v43(true);
                                               };
                                               if (v.value0 instanceof OpIntOrd) {
-                                                var $3545 = deref(v.value1);
-                                                if ($3545 instanceof NeutLit && $3545.value0 instanceof LitInt) {
-                                                  var $3546 = deref(v.value2);
-                                                  if ($3546 instanceof NeutLit && $3546.value0 instanceof LitInt) {
-                                                    return liftBoolean(evalPrimOpOrd2(v.value0.value0)($3545.value0.value0)($3546.value0.value0));
+                                                var $3553 = deref(v.value1);
+                                                if ($3553 instanceof NeutLit && $3553.value0 instanceof LitInt) {
+                                                  var $3554 = deref(v.value2);
+                                                  if ($3554 instanceof NeutLit && $3554.value0 instanceof LitInt) {
+                                                    return liftBoolean(evalPrimOpOrd2(v.value0.value0)($3553.value0.value0)($3554.value0.value0));
                                                   }
                                                   ;
                                                   return v41(true);
@@ -30703,9 +30705,9 @@ var evalPrimOp = function(env) {
                                               return v41(true);
                                             };
                                             if (v.value0 instanceof OpIntNum) {
-                                              var $3553 = evalPrimOpNumInt(v.value0.value0)(v.value1)(v.value2);
-                                              if ($3553 instanceof Just) {
-                                                return $3553.value0;
+                                              var $3561 = evalPrimOpNumInt(v.value0.value0)(v.value1)(v.value2);
+                                              if ($3561 instanceof Just) {
+                                                return $3561.value0;
                                               }
                                               ;
                                               return v39(true);
@@ -30714,8 +30716,8 @@ var evalPrimOp = function(env) {
                                             return v39(true);
                                           };
                                           if (v.value0 instanceof OpIntNum && v.value0.value0 instanceof OpSubtract) {
-                                            var $3557 = deref(v.value1);
-                                            if ($3557 instanceof NeutLit && ($3557.value0 instanceof LitInt && $3557.value0.value0 === 0)) {
+                                            var $3565 = deref(v.value1);
+                                            if ($3565 instanceof NeutLit && ($3565.value0 instanceof LitInt && $3565.value0.value0 === 0)) {
                                               return evalPrimOp(env)(new Op1(OpIntNegate.value, v.value2));
                                             }
                                             ;
@@ -30725,11 +30727,11 @@ var evalPrimOp = function(env) {
                                           return v37(true);
                                         };
                                         if (v.value0 instanceof OpIntBitZeroFillShiftRight) {
-                                          var $3562 = deref(v.value1);
-                                          if ($3562 instanceof NeutLit && $3562.value0 instanceof LitInt) {
-                                            var $3563 = deref(v.value2);
-                                            if ($3563 instanceof NeutLit && $3563.value0 instanceof LitInt) {
-                                              return liftInt($3562.value0.value0 >>> $3563.value0.value0 | 0 | 0);
+                                          var $3570 = deref(v.value1);
+                                          if ($3570 instanceof NeutLit && $3570.value0 instanceof LitInt) {
+                                            var $3571 = deref(v.value2);
+                                            if ($3571 instanceof NeutLit && $3571.value0 instanceof LitInt) {
+                                              return liftInt($3570.value0.value0 >>> $3571.value0.value0 | 0 | 0);
                                             }
                                             ;
                                             return v35(true);
@@ -30741,11 +30743,11 @@ var evalPrimOp = function(env) {
                                         return v35(true);
                                       };
                                       if (v.value0 instanceof OpIntBitXor) {
-                                        var $3569 = deref(v.value1);
-                                        if ($3569 instanceof NeutLit && $3569.value0 instanceof LitInt) {
-                                          var $3570 = deref(v.value2);
-                                          if ($3570 instanceof NeutLit && $3570.value0 instanceof LitInt) {
-                                            return liftInt($3569.value0.value0 ^ $3570.value0.value0);
+                                        var $3577 = deref(v.value1);
+                                        if ($3577 instanceof NeutLit && $3577.value0 instanceof LitInt) {
+                                          var $3578 = deref(v.value2);
+                                          if ($3578 instanceof NeutLit && $3578.value0 instanceof LitInt) {
+                                            return liftInt($3577.value0.value0 ^ $3578.value0.value0);
                                           }
                                           ;
                                           return v33(true);
@@ -30757,11 +30759,11 @@ var evalPrimOp = function(env) {
                                       return v33(true);
                                     };
                                     if (v.value0 instanceof OpIntBitShiftRight) {
-                                      var $3576 = deref(v.value1);
-                                      if ($3576 instanceof NeutLit && $3576.value0 instanceof LitInt) {
-                                        var $3577 = deref(v.value2);
-                                        if ($3577 instanceof NeutLit && $3577.value0 instanceof LitInt) {
-                                          return liftInt($3576.value0.value0 >> $3577.value0.value0);
+                                      var $3584 = deref(v.value1);
+                                      if ($3584 instanceof NeutLit && $3584.value0 instanceof LitInt) {
+                                        var $3585 = deref(v.value2);
+                                        if ($3585 instanceof NeutLit && $3585.value0 instanceof LitInt) {
+                                          return liftInt($3584.value0.value0 >> $3585.value0.value0);
                                         }
                                         ;
                                         return v31(true);
@@ -30773,11 +30775,11 @@ var evalPrimOp = function(env) {
                                     return v31(true);
                                   };
                                   if (v.value0 instanceof OpIntBitShiftLeft) {
-                                    var $3583 = deref(v.value1);
-                                    if ($3583 instanceof NeutLit && $3583.value0 instanceof LitInt) {
-                                      var $3584 = deref(v.value2);
-                                      if ($3584 instanceof NeutLit && $3584.value0 instanceof LitInt) {
-                                        return liftInt($3583.value0.value0 << $3584.value0.value0);
+                                    var $3591 = deref(v.value1);
+                                    if ($3591 instanceof NeutLit && $3591.value0 instanceof LitInt) {
+                                      var $3592 = deref(v.value2);
+                                      if ($3592 instanceof NeutLit && $3592.value0 instanceof LitInt) {
+                                        return liftInt($3591.value0.value0 << $3592.value0.value0);
                                       }
                                       ;
                                       return v29(true);
@@ -30789,11 +30791,11 @@ var evalPrimOp = function(env) {
                                   return v29(true);
                                 };
                                 if (v.value0 instanceof OpIntBitOr) {
-                                  var $3590 = deref(v.value1);
-                                  if ($3590 instanceof NeutLit && $3590.value0 instanceof LitInt) {
-                                    var $3591 = deref(v.value2);
-                                    if ($3591 instanceof NeutLit && $3591.value0 instanceof LitInt) {
-                                      return liftInt($3590.value0.value0 | $3591.value0.value0);
+                                  var $3598 = deref(v.value1);
+                                  if ($3598 instanceof NeutLit && $3598.value0 instanceof LitInt) {
+                                    var $3599 = deref(v.value2);
+                                    if ($3599 instanceof NeutLit && $3599.value0 instanceof LitInt) {
+                                      return liftInt($3598.value0.value0 | $3599.value0.value0);
                                     }
                                     ;
                                     return v27(true);
@@ -30805,11 +30807,11 @@ var evalPrimOp = function(env) {
                                 return v27(true);
                               };
                               if (v.value0 instanceof OpIntBitAnd) {
-                                var $3597 = deref(v.value1);
-                                if ($3597 instanceof NeutLit && $3597.value0 instanceof LitInt) {
-                                  var $3598 = deref(v.value2);
-                                  if ($3598 instanceof NeutLit && $3598.value0 instanceof LitInt) {
-                                    return liftInt($3597.value0.value0 & $3598.value0.value0);
+                                var $3605 = deref(v.value1);
+                                if ($3605 instanceof NeutLit && $3605.value0 instanceof LitInt) {
+                                  var $3606 = deref(v.value2);
+                                  if ($3606 instanceof NeutLit && $3606.value0 instanceof LitInt) {
+                                    return liftInt($3605.value0.value0 & $3606.value0.value0);
                                   }
                                   ;
                                   return v25(true);
@@ -30821,11 +30823,11 @@ var evalPrimOp = function(env) {
                               return v25(true);
                             };
                             if (v.value0 instanceof OpCharOrd) {
-                              var $3604 = deref(v.value1);
-                              if ($3604 instanceof NeutLit && $3604.value0 instanceof LitChar) {
-                                var $3605 = deref(v.value2);
-                                if ($3605 instanceof NeutLit && $3605.value0 instanceof LitChar) {
-                                  return liftBoolean(evalPrimOpOrd3(v.value0.value0)($3604.value0.value0)($3605.value0.value0));
+                              var $3612 = deref(v.value1);
+                              if ($3612 instanceof NeutLit && $3612.value0 instanceof LitChar) {
+                                var $3613 = deref(v.value2);
+                                if ($3613 instanceof NeutLit && $3613.value0 instanceof LitChar) {
+                                  return liftBoolean(evalPrimOpOrd3(v.value0.value0)($3612.value0.value0)($3613.value0.value0));
                                 }
                                 ;
                                 return v23(true);
@@ -30837,11 +30839,11 @@ var evalPrimOp = function(env) {
                             return v23(true);
                           };
                           if (v.value0 instanceof OpBooleanOrd) {
-                            var $3612 = deref(v.value1);
-                            if ($3612 instanceof NeutLit && $3612.value0 instanceof LitBoolean) {
-                              var $3613 = deref(v.value2);
-                              if ($3613 instanceof NeutLit && $3613.value0 instanceof LitBoolean) {
-                                return liftBoolean(evalPrimOpOrd4(v.value0.value0)($3612.value0.value0)($3613.value0.value0));
+                            var $3620 = deref(v.value1);
+                            if ($3620 instanceof NeutLit && $3620.value0 instanceof LitBoolean) {
+                              var $3621 = deref(v.value2);
+                              if ($3621 instanceof NeutLit && $3621.value0 instanceof LitBoolean) {
+                                return liftBoolean(evalPrimOpOrd4(v.value0.value0)($3620.value0.value0)($3621.value0.value0));
                               }
                               ;
                               return v21(true);
@@ -30853,9 +30855,9 @@ var evalPrimOp = function(env) {
                           return v21(true);
                         };
                         if (v.value0 instanceof OpBooleanOrd && v.value0.value0 instanceof OpEq) {
-                          var $3620 = deref(v.value2);
-                          if ($3620 instanceof NeutLit && $3620.value0 instanceof LitBoolean) {
-                            if ($3620.value0.value0) {
+                          var $3628 = deref(v.value2);
+                          if ($3628 instanceof NeutLit && $3628.value0 instanceof LitBoolean) {
+                            if ($3628.value0.value0) {
                               return v.value1;
                             }
                             ;
@@ -30868,9 +30870,9 @@ var evalPrimOp = function(env) {
                         return v19(true);
                       };
                       if (v.value0 instanceof OpBooleanOrd && v.value0.value0 instanceof OpEq) {
-                        var $3626 = deref(v.value1);
-                        if ($3626 instanceof NeutLit && $3626.value0 instanceof LitBoolean) {
-                          if ($3626.value0.value0) {
+                        var $3634 = deref(v.value1);
+                        if ($3634 instanceof NeutLit && $3634.value0 instanceof LitBoolean) {
+                          if ($3634.value0.value0) {
                             return v.value2;
                           }
                           ;
@@ -30883,8 +30885,8 @@ var evalPrimOp = function(env) {
                       return v17(true);
                     };
                     if (v.value0 instanceof OpBooleanOr) {
-                      var $3632 = deref(v.value2);
-                      if ($3632 instanceof NeutLit && ($3632.value0 instanceof LitBoolean && $3632.value0.value0)) {
+                      var $3640 = deref(v.value2);
+                      if ($3640 instanceof NeutLit && ($3640.value0 instanceof LitBoolean && $3640.value0.value0)) {
                         return v.value2;
                       }
                       ;
@@ -30894,8 +30896,8 @@ var evalPrimOp = function(env) {
                     return v15(true);
                   };
                   if (v.value0 instanceof OpBooleanOr) {
-                    var $3636 = deref(v.value1);
-                    if ($3636 instanceof NeutLit && ($3636.value0 instanceof LitBoolean && $3636.value0.value0)) {
+                    var $3644 = deref(v.value1);
+                    if ($3644 instanceof NeutLit && ($3644.value0 instanceof LitBoolean && $3644.value0.value0)) {
                       return v.value1;
                     }
                     ;
@@ -30905,8 +30907,8 @@ var evalPrimOp = function(env) {
                   return v13(true);
                 };
                 if (v.value0 instanceof OpBooleanOr) {
-                  var $3640 = deref(v.value2);
-                  if ($3640 instanceof NeutLit && ($3640.value0 instanceof LitBoolean && !$3640.value0.value0)) {
+                  var $3648 = deref(v.value2);
+                  if ($3648 instanceof NeutLit && ($3648.value0 instanceof LitBoolean && !$3648.value0.value0)) {
                     return v.value1;
                   }
                   ;
@@ -30916,8 +30918,8 @@ var evalPrimOp = function(env) {
                 return v11(true);
               };
               if (v.value0 instanceof OpBooleanOr) {
-                var $3644 = deref(v.value1);
-                if ($3644 instanceof NeutLit && ($3644.value0 instanceof LitBoolean && !$3644.value0.value0)) {
+                var $3652 = deref(v.value1);
+                if ($3652 instanceof NeutLit && ($3652.value0 instanceof LitBoolean && !$3652.value0.value0)) {
                   return v.value2;
                 }
                 ;
@@ -30927,8 +30929,8 @@ var evalPrimOp = function(env) {
               return v9(true);
             };
             if (v.value0 instanceof OpBooleanAnd) {
-              var $3648 = deref(v.value2);
-              if ($3648 instanceof NeutLit && ($3648.value0 instanceof LitBoolean && $3648.value0.value0)) {
+              var $3656 = deref(v.value2);
+              if ($3656 instanceof NeutLit && ($3656.value0 instanceof LitBoolean && $3656.value0.value0)) {
                 return v.value1;
               }
               ;
@@ -30938,8 +30940,8 @@ var evalPrimOp = function(env) {
             return v7(true);
           };
           if (v.value0 instanceof OpBooleanAnd) {
-            var $3652 = deref(v.value1);
-            if ($3652 instanceof NeutLit && ($3652.value0 instanceof LitBoolean && $3652.value0.value0)) {
+            var $3660 = deref(v.value1);
+            if ($3660 instanceof NeutLit && ($3660.value0 instanceof LitBoolean && $3660.value0.value0)) {
               return v.value2;
             }
             ;
@@ -30949,8 +30951,8 @@ var evalPrimOp = function(env) {
           return v5(true);
         };
         if (v.value0 instanceof OpBooleanAnd) {
-          var $3656 = deref(v.value2);
-          if ($3656 instanceof NeutLit && ($3656.value0 instanceof LitBoolean && !$3656.value0.value0)) {
+          var $3664 = deref(v.value2);
+          if ($3664 instanceof NeutLit && ($3664.value0 instanceof LitBoolean && !$3664.value0.value0)) {
             return v.value2;
           }
           ;
@@ -30960,8 +30962,8 @@ var evalPrimOp = function(env) {
         return v3(true);
       };
       if (v.value0 instanceof OpBooleanAnd) {
-        var $3660 = deref(v.value1);
-        if ($3660 instanceof NeutLit && ($3660.value0 instanceof LitBoolean && !$3660.value0.value0)) {
+        var $3668 = deref(v.value1);
+        if ($3668 instanceof NeutLit && ($3668.value0 instanceof LitBoolean && !$3668.value0.value0)) {
           return v.value1;
         }
         ;
@@ -30971,7 +30973,7 @@ var evalPrimOp = function(env) {
       return v1(true);
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1620, column 18 - line 1762, column 45): " + [v.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1603, column 18 - line 1745, column 45): " + [v.constructor.name]);
   };
 };
 var evalAssocOp$prime = function(v) {
@@ -30988,14 +30990,14 @@ var evalAssocOp$prime = function(v) {
             return new SemAssocOp(op, cons$prime(a)([b]));
           }
           ;
-          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1911, column 5 - line 1915, column 52): " + [v1.constructor.name]);
+          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1894, column 5 - line 1898, column 52): " + [v1.constructor.name]);
         }
         ;
         if (op instanceof Right) {
           return evalPrimOp(v)(new Op2(op.value0, a, b));
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1909, column 35 - line 1917, column 36): " + [op.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1892, column 35 - line 1900, column 36): " + [op.constructor.name]);
       };
     };
   };
@@ -31064,10 +31066,10 @@ var evalAssocOp = function($copy_env) {
             return new SemAssocOp(op1, cons$prime(v)([v1]));
           };
           if (v instanceof SemAssocOp && v1 instanceof SemAssocOp) {
-            var $3701 = eq182(op1)(v.value0);
-            if ($3701) {
-              var $3702 = eq182(v.value0)(v1.value0);
-              if ($3702) {
+            var $3709 = eq182(op1)(v.value0);
+            if ($3709) {
+              var $3710 = eq182(v.value0)(v1.value0);
+              if ($3710) {
                 var v3 = evalAssocOp$prime(env)(op1)(last3(v.value1))(head2(v1.value1));
                 if (v3 instanceof SemAssocOp && eq182(v1.value0)(v3.value0)) {
                   $tco_done = true;
@@ -31154,9 +31156,9 @@ var evalAccessor = function(env) {
                 };
                 if (v instanceof NeutData) {
                   if (accessor instanceof GetCtorField) {
-                    var $3747 = index(v.value4)(accessor.value5);
-                    if ($3747 instanceof Just) {
-                      return $3747.value0.value1;
+                    var $3755 = index(v.value4)(accessor.value5);
+                    if ($3755 instanceof Just) {
+                      return $3755.value0.value1;
                     }
                     ;
                     return v9(true);
@@ -31169,9 +31171,9 @@ var evalAccessor = function(env) {
               };
               if (v instanceof NeutLit && v.value0 instanceof LitArray) {
                 if (accessor instanceof GetIndex) {
-                  var $3764 = index(v.value0.value0)(accessor.value0);
-                  if ($3764 instanceof Just) {
-                    return $3764.value0;
+                  var $3772 = index(v.value0.value0)(accessor.value0);
+                  if ($3772 instanceof Just) {
+                    return $3772.value0;
                   }
                   ;
                   return v7(true);
@@ -31195,7 +31197,7 @@ var evalAccessor = function(env) {
                   return evalAccessor(env)(v.value0)(accessor);
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1423, column 9 - line 1427, column 42): " + [v6.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 1406, column 9 - line 1410, column 42): " + [v6.constructor.name]);
               }
               ;
               return v5(true);
@@ -31205,11 +31207,11 @@ var evalAccessor = function(env) {
           };
           if (v instanceof NeutLit && v.value0 instanceof LitRecord) {
             if (accessor instanceof GetProp) {
-              var $3784 = findMap2(function(v4) {
+              var $3792 = findMap2(function(v4) {
                 return voidLeft4(guard4(v4.value0 === accessor.value0))(v4.value1);
               })(v.value0.value0);
-              if ($3784 instanceof Just) {
-                return $3784.value0;
+              if ($3792 instanceof Just) {
+                return $3792.value0;
               }
               ;
               return v3(true);
@@ -31222,10 +31224,10 @@ var evalAccessor = function(env) {
         };
         if (v instanceof SemTyped && (v.value1 instanceof SemRef && v.value1.value0 instanceof EvalExtern)) {
           if (accessor instanceof GetProp) {
-            var $3791 = all2(function($5455) {
-              return !isNotTypeApp($5455);
+            var $3799 = all2(function($5453) {
+              return !isNotTypeApp($5453);
             })(v.value1.value1);
-            if ($3791) {
+            if ($3799) {
               return evalRef(env)(v.value1.value0)(snoc(v.value1.value1)(new ExternDictType(v.value0)))(new ExternAccessor(accessor))(v.value1.value2);
             }
             ;
@@ -31241,12 +31243,12 @@ var evalAccessor = function(env) {
   };
 };
 var countLeadingTypeApps = /* @__PURE__ */ (function() {
-  var $5456 = mapMaybe(extractExternTypeApp);
-  var $5457 = takeWhile(function($5459) {
-    return !isNotTypeApp($5459);
+  var $5454 = mapMaybe(extractExternTypeApp);
+  var $5455 = takeWhile(function($5457) {
+    return !isNotTypeApp($5457);
   });
-  return function($5458) {
-    return length($5456($5457($5458)));
+  return function($5456) {
+    return length($5454($5455($5456)));
   };
 })();
 var countForAllVars = function(v) {
@@ -31347,8 +31349,8 @@ var lookupDirective = function(ref) {
     var stripMonoSuffix = function(s) {
       return bind18(lastIndexOf2("__")(s))(function(idx) {
         var suffix = drop2(idx + 2 | 0)(s);
-        var $3830 = !$$null2(suffix) && all2(isAsciiDigit)(toCharArray(suffix));
-        if ($3830) {
+        var $3838 = !$$null2(suffix) && all2(isAsciiDigit)(toCharArray(suffix));
+        if ($3838) {
           return new Just(take2(idx)(s));
         }
         ;
@@ -31365,9 +31367,9 @@ var lookupDirective = function(ref) {
         return Nothing.value;
       };
       if (ref instanceof EvalExtern) {
-        var $3834 = stripMonoSuffix(ref.value0.value1);
-        if ($3834 instanceof Just) {
-          var v2 = lookupEvalRefImpl(evalRefCompare)(compare15)(new EvalExtern(new Qualified(ref.value0.value0, $3834.value0)))(dirs);
+        var $3842 = stripMonoSuffix(ref.value0.value1);
+        if ($3842 instanceof Just) {
+          var v2 = lookupEvalRefImpl(evalRefCompare)(compare15)(new EvalExtern(new Qualified(ref.value0.value0, $3842.value0)))(dirs);
           if (v2 instanceof Just && eq21(lookup52(InlineRef.value)(v2.value0))(new Just(InlineNever.value))) {
             return new Just(singleton5(InlineRef.value)(InlineNever.value));
           }
@@ -31474,7 +31476,7 @@ var isDevOpaqueImpl = /* @__PURE__ */ (function() {
       return false;
     }
     ;
-    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2789, column 19 - line 2795, column 32): " + [v.constructor.name]);
+    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2771, column 19 - line 2777, column 32): " + [v.constructor.name]);
   };
 })();
 var buildStop = function(v) {
@@ -31526,8 +31528,8 @@ var build = function(ctx) {
                                         return buildDefault(ctx)(v);
                                       };
                                       if (v instanceof EffectDefer) {
-                                        var $3904 = unwrapBackendExpr(v.value0);
-                                        if ($3904 instanceof ExprSyntax && $3904.value1 instanceof EffectDefer) {
+                                        var $3912 = unwrapBackendExpr(v.value0);
+                                        if ($3912 instanceof ExprSyntax && $3912.value1 instanceof EffectDefer) {
                                           return v.value0;
                                         }
                                         ;
@@ -31537,12 +31539,12 @@ var build = function(ctx) {
                                       return v35(true);
                                     };
                                     if (v instanceof EffectBind) {
-                                      var $3910 = unwrapBackendExpr(v.value3);
-                                      if ($3910 instanceof ExprSyntax && $3910.value1 instanceof EffectPure) {
-                                        var $3911 = unwrapBackendExpr($3910.value1.value0);
-                                        if ($3911 instanceof ExprSyntax && $3911.value1 instanceof Local) {
-                                          var $3912 = eq103(v.value1)($3911.value1.value1);
-                                          if ($3912) {
+                                      var $3918 = unwrapBackendExpr(v.value3);
+                                      if ($3918 instanceof ExprSyntax && $3918.value1 instanceof EffectPure) {
+                                        var $3919 = unwrapBackendExpr($3918.value1.value0);
+                                        if ($3919 instanceof ExprSyntax && $3919.value1 instanceof Local) {
+                                          var $3920 = eq103(v.value1)($3919.value1.value1);
+                                          if ($3920) {
                                             return v.value2;
                                           }
                                           ;
@@ -31558,9 +31560,9 @@ var build = function(ctx) {
                                     return v33(true);
                                   };
                                   if (v instanceof EffectBind) {
-                                    var $3925 = unwrapBackendExpr(v.value3);
-                                    if ($3925 instanceof ExprSyntax && $3925.value1 instanceof EffectDefer) {
-                                      return build(ctx)(new EffectBind(v.value0, v.value1, v.value2, $3925.value1.value0));
+                                    var $3933 = unwrapBackendExpr(v.value3);
+                                    if ($3933 instanceof ExprSyntax && $3933.value1 instanceof EffectDefer) {
+                                      return build(ctx)(new EffectBind(v.value0, v.value1, v.value2, $3933.value1.value0));
                                     }
                                     ;
                                     return v31(true);
@@ -31569,9 +31571,9 @@ var build = function(ctx) {
                                   return v31(true);
                                 };
                                 if (v instanceof EffectBind) {
-                                  var $3934 = unwrapBackendExpr(v.value2);
-                                  if ($3934 instanceof ExprSyntax && $3934.value1 instanceof EffectDefer) {
-                                    return build(ctx)(new EffectBind(v.value0, v.value1, $3934.value1.value0, v.value3));
+                                  var $3942 = unwrapBackendExpr(v.value2);
+                                  if ($3942 instanceof ExprSyntax && $3942.value1 instanceof EffectDefer) {
+                                    return build(ctx)(new EffectBind(v.value0, v.value1, $3942.value1.value0, v.value3));
                                   }
                                   ;
                                   return v29(true);
@@ -31580,9 +31582,9 @@ var build = function(ctx) {
                                 return v29(true);
                               };
                               if (v instanceof EffectBind) {
-                                var $3943 = unwrapBackendExpr(v.value2);
-                                if ($3943 instanceof ExprSyntax && $3943.value1 instanceof EffectPure) {
-                                  return build(ctx)(new EffectDefer(build(ctx)(new Let(v.value0, v.value1, $3943.value1.value0, v.value3))));
+                                var $3951 = unwrapBackendExpr(v.value2);
+                                if ($3951 instanceof ExprSyntax && $3951.value1 instanceof EffectPure) {
+                                  return build(ctx)(new EffectDefer(build(ctx)(new Let(v.value0, v.value1, $3951.value1.value0, v.value3))));
                                 }
                                 ;
                                 return v27(true);
@@ -31591,11 +31593,11 @@ var build = function(ctx) {
                               return v27(true);
                             };
                             if (v instanceof PrimOp && v.value0 instanceof Op2) {
-                              var $3952 = untypedExpr(v.value0.value2);
-                              if ($3952 instanceof ExprSyntax && $3952.value1 instanceof Branch) {
-                                var $3953 = shouldDistributeBranchPrimOp2R(analysisOf2(v.value0.value2))($3952.value1.value0)($3952.value1.value1)(v.value0.value1)(v.value0.value0);
-                                if ($3953 instanceof Just) {
-                                  return $3953.value0;
+                              var $3960 = untypedExpr(v.value0.value2);
+                              if ($3960 instanceof ExprSyntax && $3960.value1 instanceof Branch) {
+                                var $3961 = shouldDistributeBranchPrimOp2R(analysisOf2(v.value0.value2))($3960.value1.value0)($3960.value1.value1)(v.value0.value1)(v.value0.value0);
+                                if ($3961 instanceof Just) {
+                                  return $3961.value0;
                                 }
                                 ;
                                 return v25(true);
@@ -31607,11 +31609,11 @@ var build = function(ctx) {
                             return v25(true);
                           };
                           if (v instanceof PrimOp && v.value0 instanceof Op2) {
-                            var $3964 = untypedExpr(v.value0.value1);
-                            if ($3964 instanceof ExprSyntax && $3964.value1 instanceof Branch) {
-                              var $3965 = shouldDistributeBranchPrimOp2L(analysisOf2(v.value0.value1))($3964.value1.value0)($3964.value1.value1)(v.value0.value0)(v.value0.value2);
-                              if ($3965 instanceof Just) {
-                                return $3965.value0;
+                            var $3972 = untypedExpr(v.value0.value1);
+                            if ($3972 instanceof ExprSyntax && $3972.value1 instanceof Branch) {
+                              var $3973 = shouldDistributeBranchPrimOp2L(analysisOf2(v.value0.value1))($3972.value1.value0)($3972.value1.value1)(v.value0.value0)(v.value0.value2);
+                              if ($3973 instanceof Just) {
+                                return $3973.value0;
                               }
                               ;
                               return v23(true);
@@ -31623,11 +31625,11 @@ var build = function(ctx) {
                           return v23(true);
                         };
                         if (v instanceof PrimOp && v.value0 instanceof Op1) {
-                          var $3976 = untypedExpr(v.value0.value1);
-                          if ($3976 instanceof ExprSyntax && $3976.value1 instanceof Branch) {
-                            var $3977 = shouldDistributeBranchPrimOp1(analysisOf2(v.value0.value1))($3976.value1.value0)($3976.value1.value1)(v.value0.value0);
-                            if ($3977 instanceof Just) {
-                              return $3977.value0;
+                          var $3984 = untypedExpr(v.value0.value1);
+                          if ($3984 instanceof ExprSyntax && $3984.value1 instanceof Branch) {
+                            var $3985 = shouldDistributeBranchPrimOp1(analysisOf2(v.value0.value1))($3984.value1.value0)($3984.value1.value1)(v.value0.value0);
+                            if ($3985 instanceof Just) {
+                              return $3985.value0;
                             }
                             ;
                             return v21(true);
@@ -31639,11 +31641,11 @@ var build = function(ctx) {
                         return v21(true);
                       };
                       if (v instanceof Accessor) {
-                        var $3987 = untypedExpr(v.value0);
-                        if ($3987 instanceof ExprSyntax && $3987.value1 instanceof Branch) {
-                          var $3988 = shouldDistributeBranchAccessor(analysisOf2(v.value0))($3987.value1.value0)($3987.value1.value1)(v.value1);
-                          if ($3988 instanceof Just) {
-                            return $3988.value0;
+                        var $3995 = untypedExpr(v.value0);
+                        if ($3995 instanceof ExprSyntax && $3995.value1 instanceof Branch) {
+                          var $3996 = shouldDistributeBranchAccessor(analysisOf2(v.value0))($3995.value1.value0)($3995.value1.value1)(v.value1);
+                          if ($3996 instanceof Just) {
+                            return $3996.value0;
                           }
                           ;
                           return v19(true);
@@ -31655,11 +31657,11 @@ var build = function(ctx) {
                       return v19(true);
                     };
                     if (v instanceof UncurriedApp) {
-                      var $3997 = untypedExpr(v.value0);
-                      if ($3997 instanceof ExprSyntax && $3997.value1 instanceof Branch) {
-                        var $3998 = shouldDistributeBranchUncurriedApps(analysisOf2(v.value0))($3997.value1.value0)($3997.value1.value1)(v.value1);
-                        if ($3998 instanceof Just) {
-                          return $3998.value0;
+                      var $4005 = untypedExpr(v.value0);
+                      if ($4005 instanceof ExprSyntax && $4005.value1 instanceof Branch) {
+                        var $4006 = shouldDistributeBranchUncurriedApps(analysisOf2(v.value0))($4005.value1.value0)($4005.value1.value1)(v.value1);
+                        if ($4006 instanceof Just) {
+                          return $4006.value0;
                         }
                         ;
                         return v17(true);
@@ -31671,11 +31673,11 @@ var build = function(ctx) {
                     return v17(true);
                   };
                   if (v instanceof App2) {
-                    var $4007 = untypedExpr(v.value0);
-                    if ($4007 instanceof ExprSyntax && $4007.value1 instanceof Branch) {
-                      var $4008 = shouldDistributeBranchApps(analysisOf2(v.value0))($4007.value1.value0)($4007.value1.value1)(v.value1);
-                      if ($4008 instanceof Just) {
-                        return $4008.value0;
+                    var $4015 = untypedExpr(v.value0);
+                    if ($4015 instanceof ExprSyntax && $4015.value1 instanceof Branch) {
+                      var $4016 = shouldDistributeBranchApps(analysisOf2(v.value0))($4015.value1.value0)($4015.value1.value1)(v.value1);
+                      if ($4016 instanceof Just) {
+                        return $4016.value0;
                       }
                       ;
                       return v15(true);
@@ -31687,9 +31689,9 @@ var build = function(ctx) {
                   return v15(true);
                 };
                 if (v instanceof Let) {
-                  var $4017 = shouldEtaReduce(v.value1)(v.value2)(v.value3);
-                  if ($4017 instanceof Just) {
-                    return $4017.value0;
+                  var $4025 = shouldEtaReduce(v.value1)(v.value2)(v.value3);
+                  if ($4025 instanceof Just) {
+                    return $4025.value0;
                   }
                   ;
                   return v13(true);
@@ -31698,9 +31700,9 @@ var build = function(ctx) {
                 return v13(true);
               };
               if (v instanceof Let) {
-                var $4024 = shouldDistributeBranches(v.value0)(v.value1)(v.value2)(v.value3);
-                if ($4024 instanceof Just) {
-                  return $4024.value0;
+                var $4032 = shouldDistributeBranches(v.value0)(v.value1)(v.value2)(v.value3);
+                if ($4032 instanceof Just) {
+                  return $4032.value0;
                 }
                 ;
                 return v11(true);
@@ -31709,9 +31711,9 @@ var build = function(ctx) {
               return v11(true);
             };
             if (v instanceof Let) {
-              var $4031 = shouldUnpackArray(v.value0)(v.value1)(v.value2)(v.value3);
-              if ($4031 instanceof Just) {
-                return $4031.value0;
+              var $4039 = shouldUnpackArray(v.value0)(v.value1)(v.value2)(v.value3);
+              if ($4039 instanceof Just) {
+                return $4039.value0;
               }
               ;
               return v9(true);
@@ -31720,9 +31722,9 @@ var build = function(ctx) {
             return v9(true);
           };
           if (v instanceof Let) {
-            var $4038 = shouldUnpackCtor(v.value0)(v.value1)(v.value2)(v.value3);
-            if ($4038 instanceof Just) {
-              return $4038.value0;
+            var $4046 = shouldUnpackCtor(v.value0)(v.value1)(v.value2)(v.value3);
+            if ($4046 instanceof Just) {
+              return $4046.value0;
             }
             ;
             return v7(true);
@@ -31731,9 +31733,9 @@ var build = function(ctx) {
           return v7(true);
         };
         if (v instanceof Let) {
-          var $4045 = shouldUnpackUpdate(v.value0)(v.value1)(v.value2)(v.value3);
-          if ($4045 instanceof Just) {
-            return $4045.value0;
+          var $4053 = shouldUnpackUpdate(v.value0)(v.value1)(v.value2)(v.value3);
+          if ($4053 instanceof Just) {
+            return $4053.value0;
           }
           ;
           return v5(true);
@@ -31742,9 +31744,9 @@ var build = function(ctx) {
         return v5(true);
       };
       if (v instanceof Let) {
-        var $4052 = shouldUnpackRecord(v.value0)(v.value1)(v.value2)(v.value3);
-        if ($4052 instanceof Just) {
-          return $4052.value0;
+        var $4060 = shouldUnpackRecord(v.value0)(v.value1)(v.value2)(v.value3);
+        if ($4060 instanceof Just) {
+          return $4060.value0;
         }
         ;
         return v3(true);
@@ -31753,9 +31755,9 @@ var build = function(ctx) {
       return v3(true);
     };
     if (v instanceof Let) {
-      var $4059 = shouldUncurryAbs(v.value0)(v.value1)(v.value2)(v.value3);
-      if ($4059 instanceof Just) {
-        return $4059.value0;
+      var $4067 = shouldUncurryAbs(v.value0)(v.value1)(v.value2)(v.value3);
+      if ($4067 instanceof Just) {
+        return $4067.value0;
       }
       ;
       return v1(true);
@@ -31804,16 +31806,16 @@ var simplifyCondRedundantElse = function(ctx) {
           return Nothing.value;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3121, column 1 - line 3121, column 89): " + [ctx.constructor.name, v.constructor.name, def.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3103, column 1 - line 3103, column 89): " + [ctx.constructor.name, v.constructor.name, def.constructor.name]);
       };
-      var $4096 = untypedExpr(def);
-      if ($4096 instanceof ExprSyntax && $4096.value1 instanceof Branch) {
-        var $4097 = head2($4096.value1.value0);
-        var $4098 = untypedExpr($4097.value0);
-        if ($4098 instanceof ExprSyntax && ($4098.value1 instanceof PrimOp && ($4098.value1.value0 instanceof Op1 && $4098.value1.value0.value0 instanceof OpBooleanNot))) {
-          var $4099 = eq222(v.value0)($4098.value1.value0.value1);
-          if ($4099) {
-            return new Just(buildBranchCond(ctx)(new Pair(v.value0, v.value1))($4097.value1));
+      var $4104 = untypedExpr(def);
+      if ($4104 instanceof ExprSyntax && $4104.value1 instanceof Branch) {
+        var $4105 = head2($4104.value1.value0);
+        var $4106 = untypedExpr($4105.value0);
+        if ($4106 instanceof ExprSyntax && ($4106.value1 instanceof PrimOp && ($4106.value1.value0 instanceof Op1 && $4106.value1.value0.value0 instanceof OpBooleanNot))) {
+          var $4107 = eq222(v.value0)($4106.value1.value0.value1);
+          if ($4107) {
+            return new Just(buildBranchCond(ctx)(new Pair(v.value0, v.value1))($4105.value1));
           }
           ;
           return v1(true);
@@ -31834,15 +31836,15 @@ var simplifyCondLiftAnd = function(ctx) {
           return Nothing.value;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3121, column 1 - line 3121, column 89): " + [ctx.constructor.name, v.constructor.name, def1.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3103, column 1 - line 3103, column 89): " + [ctx.constructor.name, v.constructor.name, def1.constructor.name]);
       };
-      var $4121 = untypedExpr(v.value1);
-      if ($4121 instanceof ExprSyntax && $4121.value1 instanceof Branch) {
-        var $4122 = toArray3($4121.value1.value0);
-        if ($4122.length === 1) {
-          var $4123 = eq222(def1)($4121.value1.value1);
-          if ($4123) {
-            return new Just(buildBranchCond(ctx)(new Pair(build(ctx)(new PrimOp(new Op2(OpBooleanAnd.value, v.value0, $4122[0].value0))), $4122[0].value1))(def1));
+      var $4129 = untypedExpr(v.value1);
+      if ($4129 instanceof ExprSyntax && $4129.value1 instanceof Branch) {
+        var $4130 = toArray3($4129.value1.value0);
+        if ($4130.length === 1) {
+          var $4131 = eq222(def1)($4129.value1.value1);
+          if ($4131) {
+            return new Just(buildBranchCond(ctx)(new Pair(build(ctx)(new PrimOp(new Op2(OpBooleanAnd.value, v.value0, $4130[0].value0))), $4130[0].value1))(def1));
           }
           ;
           return v1(true);
@@ -31867,7 +31869,7 @@ var buildBranchCond = function(ctx) {
                   return build(ctx)(new Branch(singleton11(pair), def));
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3121, column 1 - line 3121, column 89): " + [ctx.constructor.name, pair.constructor.name, def.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3103, column 1 - line 3103, column 89): " + [ctx.constructor.name, pair.constructor.name, def.constructor.name]);
               };
               if (def instanceof ExprSyntax && def.value1 instanceof Branch) {
                 return build(ctx)(new Branch(cons2(pair)(def.value1.value0), def.value1.value1));
@@ -31875,30 +31877,30 @@ var buildBranchCond = function(ctx) {
               ;
               return v82(true);
             };
-            var $4147 = simplifyCondRedundantElse(ctx)(pair)(def);
-            if ($4147 instanceof Just) {
-              return $4147.value0;
+            var $4155 = simplifyCondRedundantElse(ctx)(pair)(def);
+            if ($4155 instanceof Just) {
+              return $4155.value0;
             }
             ;
             return v6(true);
           };
-          var $4152 = simplifyCondLiftAnd(ctx)(pair)(def);
-          if ($4152 instanceof Just) {
-            return $4152.value0;
+          var $4160 = simplifyCondLiftAnd(ctx)(pair)(def);
+          if ($4160 instanceof Just) {
+            return $4160.value0;
           }
           ;
           return v4(true);
         };
-        var $4157 = simplifyCondBoolean(ctx)(pair)(def);
-        if ($4157 instanceof Just) {
-          return $4157.value0;
+        var $4165 = simplifyCondBoolean(ctx)(pair)(def);
+        if ($4165 instanceof Just) {
+          return $4165.value0;
         }
         ;
         return v2(true);
       };
-      var $4162 = simplifyCondIsTag(ctx)(pair)(def);
-      if ($4162 instanceof Just) {
-        return $4162.value0;
+      var $4170 = simplifyCondIsTag(ctx)(pair)(def);
+      if ($4170 instanceof Just) {
+        return $4170.value0;
       }
       ;
       return v(true);
@@ -31922,7 +31924,7 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
       ;
       if (v1 instanceof SemLet) {
         var v2 = nextLevel(v);
-        var body = $lazy_quote(2875)(v2.value1)(v1.value3(new SemRef(new EvalLocal(v1.value0, v2.value0), [], defer2(function(v32) {
+        var body = $lazy_quote(2857)(v2.value1)(v1.value3(new SemRef(new EvalLocal(v1.value0, v2.value0), [], defer2(function(v32) {
           return deref(v1.value2);
         }))));
         var v3 = analysisOf2(body);
@@ -31931,7 +31933,7 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
           return build(v)(new Let(v1.value0, v2.value0, build(v)(PrimUndefined.value), body));
         }
         ;
-        return build(v)(new Let(v1.value0, v2.value0, $lazy_quote(2886)(purely(v))(v1.value2), body));
+        return build(v)(new Let(v1.value0, v2.value0, $lazy_quote(2868)(purely(v))(v1.value2), body));
       }
       ;
       if (v1 instanceof SemLetRec) {
@@ -31942,31 +31944,31 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
           }));
         })(v1.value0);
         return build(v)(new LetRec(v2.value0, map232(map242(function(b) {
-          return $lazy_quote(2895)(purely(v2.value1))(b(neutBindings));
-        }))(v1.value0), $lazy_quote(2896)(v2.value1)(v1.value1(neutBindings))));
+          return $lazy_quote(2877)(purely(v2.value1))(b(neutBindings));
+        }))(v1.value0), $lazy_quote(2878)(v2.value1)(v1.value1(neutBindings))));
       }
       ;
       if (v1 instanceof SemEffectBind) {
         var ctx$prime = effectfully(v);
         var v2 = nextLevel(ctx$prime);
-        return build(v)(new EffectBind(v1.value0, v2.value0, $lazy_quote(2900)(ctx$prime)(v1.value1), $lazy_quote(2900)(v2.value1)(v1.value2(new NeutLocal(v1.value0, v2.value0)))));
+        return build(v)(new EffectBind(v1.value0, v2.value0, $lazy_quote(2882)(ctx$prime)(v1.value1), $lazy_quote(2882)(v2.value1)(v1.value2(new NeutLocal(v1.value0, v2.value0)))));
       }
       ;
       if (v1 instanceof SemEffectPure) {
-        return build(v)(new EffectPure($lazy_quote(2902)(purely(v))(v1.value0)));
+        return build(v)(new EffectPure($lazy_quote(2884)(purely(v))(v1.value0)));
       }
       ;
       if (v1 instanceof SemEffectDefer) {
-        return build(v)(new EffectDefer($lazy_quote(2904)(effectfully(v))(v1.value0)));
+        return build(v)(new EffectDefer($lazy_quote(2886)(effectfully(v))(v1.value0)));
       }
       ;
       if (v1 instanceof SemBranch) {
         var ctx$prime = purely(v);
         var quoteCond = function(v22) {
-          return new Pair($lazy_quote(2907)(ctx$prime)(force(v22.value0)), $lazy_quote(2907)(v)(force(v22.value1)));
+          return new Pair($lazy_quote(2889)(ctx$prime)(force(v22.value0)), $lazy_quote(2889)(v)(force(v22.value1)));
         };
         var branches$prime = map252(quoteCond)(v1.value0);
-        return foldr53(buildBranchCond(v))($lazy_quote(2909)(v)(force(v1.value1)))(branches$prime);
+        return foldr53(buildBranchCond(v))($lazy_quote(2891)(v)(force(v1.value1)))(branches$prime);
       }
       ;
       if (v1 instanceof SemRef) {
@@ -31978,12 +31980,12 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
           return go(v)(neutralSpine(new NeutLocal(v1.value0.value0, v1.value0.value1))(v1.value1));
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2913, column 7 - line 2917, column 57): " + [v1.value0.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2895, column 7 - line 2899, column 57): " + [v1.value0.constructor.name]);
       }
       ;
       if (v1 instanceof SemLam) {
         var v2 = nextLevel(v);
-        return build(v)(new Abs(singleton11(new Tuple(v1.value0, v2.value0)), $lazy_quote(2920)(purely(v2.value1))(v1.value2(new NeutLocal(v1.value0, v2.value0)))));
+        return build(v)(new Abs(singleton11(new Tuple(v1.value0, v2.value0)), $lazy_quote(2902)(purely(v2.value1))(v1.value2(new NeutLocal(v1.value0, v2.value0)))));
       }
       ;
       if (v1 instanceof SemMkFn) {
@@ -32005,10 +32007,10 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
                 ;
                 if (v22 instanceof MkFnApplied) {
                   $tco_done = true;
-                  return build(ctx$prime2)(new UncurriedAbs(idents, $lazy_quote(2928)(purely(ctx$prime2))(v22.value0)));
+                  return build(ctx$prime2)(new UncurriedAbs(idents, $lazy_quote(2910)(purely(ctx$prime2))(v22.value0)));
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2923, column 28 - line 2928, column 72): " + [v22.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2905, column 28 - line 2910, column 72): " + [v22.constructor.name]);
               }
               ;
               while (!$tco_done) {
@@ -32041,10 +32043,10 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
                 ;
                 if (v22 instanceof MkFnApplied) {
                   $tco_done1 = true;
-                  return build(ctx$prime2)(new UncurriedEffectAbs(idents, $lazy_quote(2937)(purely(ctx$prime2))(v22.value0)));
+                  return build(ctx$prime2)(new UncurriedEffectAbs(idents, $lazy_quote(2919)(purely(ctx$prime2))(v22.value0)));
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2932, column 28 - line 2937, column 78): " + [v22.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2914, column 28 - line 2919, column 78): " + [v22.constructor.name]);
               }
               ;
               while (!$tco_done1) {
@@ -32062,16 +32064,16 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
         return foldl1Array(function(a) {
           return function(b) {
             if (v1.value0 instanceof Left) {
-              return build(v)(new App2(build(v)(new Var(v1.value0.value0)), cons$prime(a)([$lazy_quote(2943)(v)(b)])));
+              return build(v)(new App2(build(v)(new Var(v1.value0.value0)), cons$prime(a)([$lazy_quote(2925)(v)(b)])));
             }
             ;
             if (v1.value0 instanceof Right) {
-              return build(v)(new PrimOp(new Op2(v1.value0.value0, a, $lazy_quote(2945)(v)(b))));
+              return build(v)(new PrimOp(new Op2(v1.value0.value0, a, $lazy_quote(2927)(v)(b))));
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2941, column 19 - line 2945, column 62): " + [v1.value0.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2923, column 19 - line 2927, column 62): " + [v1.value0.constructor.name]);
           };
-        })($lazy_quote(2947)(v))(v1.value1);
+        })($lazy_quote(2929)(v))(v1.value1);
       }
       ;
       if (v1 instanceof NeutLocal) {
@@ -32087,7 +32089,7 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
       }
       ;
       if (v1 instanceof NeutData) {
-        return build(v)(new CtorSaturated(v1.value0, v1.value1, v1.value2, v1.value3, map262(map272($lazy_quote(2956)(v)))(v1.value4)));
+        return build(v)(new CtorSaturated(v1.value0, v1.value1, v1.value2, v1.value3, map262(map272($lazy_quote(2938)(v)))(v1.value4)));
       }
       ;
       if (v1 instanceof NeutCtorDef) {
@@ -32103,20 +32105,20 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
       ;
       if (v1 instanceof NeutUncurriedApp) {
         var ctx$prime = purely(v);
-        var hd$prime = $lazy_quote(2966)(ctx$prime)(v1.value0);
-        return build(v)(new UncurriedApp(hd$prime, map282($lazy_quote(2967)(ctx$prime))(v1.value1)));
+        var hd$prime = $lazy_quote(2948)(ctx$prime)(v1.value0);
+        return build(v)(new UncurriedApp(hd$prime, map282($lazy_quote(2949)(ctx$prime))(v1.value1)));
       }
       ;
       if (v1 instanceof NeutUncurriedEffectApp) {
         var ctx$prime = purely(v);
-        var hd$prime = $lazy_quote(2970)(ctx$prime)(v1.value0);
-        return build(v)(new UncurriedEffectApp(hd$prime, map282($lazy_quote(2971)(ctx$prime))(v1.value1)));
+        var hd$prime = $lazy_quote(2952)(ctx$prime)(v1.value0);
+        return build(v)(new UncurriedEffectApp(hd$prime, map282($lazy_quote(2953)(ctx$prime))(v1.value1)));
       }
       ;
       if (v1 instanceof NeutApp) {
         var ctx$prime = purely(v);
-        var hd$prime = $lazy_quote(2974)(ctx$prime)(v1.value0);
-        var v2 = fromArray2(map282($lazy_quote(2975)(ctx$prime))(v1.value1));
+        var hd$prime = $lazy_quote(2956)(ctx$prime)(v1.value0);
+        var v2 = fromArray2(map282($lazy_quote(2957)(ctx$prime))(v1.value1));
         if (v2 instanceof Nothing) {
           return hd$prime;
         }
@@ -32125,27 +32127,27 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
           return build(v)(new App2(hd$prime, v2.value0));
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2975, column 7 - line 2979, column 35): " + [v2.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2957, column 7 - line 2961, column 35): " + [v2.constructor.name]);
       }
       ;
       if (v1 instanceof NeutAccessor) {
-        return build(v)(new Accessor($lazy_quote(2981)(v)(v1.value0), v1.value1));
+        return build(v)(new Accessor($lazy_quote(2963)(v)(v1.value0), v1.value1));
       }
       ;
       if (v1 instanceof NeutUpdate) {
-        return build(v)(new Update($lazy_quote(2983)(v)(v1.value0), map292(map302($lazy_quote(2983)(v)))(v1.value1)));
+        return build(v)(new Update($lazy_quote(2965)(v)(v1.value0), map292(map302($lazy_quote(2965)(v)))(v1.value1)));
       }
       ;
       if (v1 instanceof NeutLit) {
-        return build(v)(new Lit(map312($lazy_quote(2985)(v))(v1.value0)));
+        return build(v)(new Lit(map312($lazy_quote(2967)(v))(v1.value0)));
       }
       ;
       if (v1 instanceof NeutPrimOp) {
-        return build(v)(new PrimOp(map322($lazy_quote(2987)(v))(v1.value0)));
+        return build(v)(new PrimOp(map322($lazy_quote(2969)(v))(v1.value0)));
       }
       ;
       if (v1 instanceof NeutPrimEffect) {
-        return build(v)(new PrimEffect(map332($lazy_quote(2989)(purely(v)))(v1.value0)));
+        return build(v)(new PrimEffect(map332($lazy_quote(2971)(purely(v)))(v1.value0)));
       }
       ;
       if (v1 instanceof NeutPrimUndefined) {
@@ -32156,24 +32158,24 @@ var $lazy_quote = /* @__PURE__ */ $runtime_lazy6("quote", "PureScript.Backend.Op
         return build(v)(new Fail(v1.value0));
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2865, column 36 - line 2993, column 27): " + [v1.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2847, column 36 - line 2975, column 27): " + [v1.constructor.name]);
     };
   };
   return go;
 });
-var quote = /* @__PURE__ */ $lazy_quote(2862);
+var quote = /* @__PURE__ */ $lazy_quote(2844);
 var bindLocal = function(v) {
   return function(sem) {
     var nextW = (function() {
-      var $4272 = v.inlineWeight === 0;
-      if ($4272) {
+      var $4280 = v.inlineWeight === 0;
+      if ($4280) {
         return 0;
       }
       ;
       if (sem instanceof One) {
         var added = semInlineWeight(maxHeuristicInlineWeight + 1 | 0)(0)(sem.value0);
-        var $4274 = added === 0;
-        if ($4274) {
+        var $4282 = added === 0;
+        if ($4282) {
           return v.inlineWeight;
         }
         ;
@@ -32241,8 +32243,8 @@ var evalApp = function(env) {
           if (v1 instanceof ForAll) {
             return bind25(consumeApplicationType(v)(v1.value1))(function(res) {
               var varSet = fromFoldable7(v1.value0);
-              var $4289 = isEmpty2(intersection3(varSet)(typeVariables(res)));
-              if ($4289) {
+              var $4297 = isEmpty2(intersection3(varSet)(typeVariables(res)));
+              if ($4297) {
                 return new Just(res);
               }
               ;
@@ -32251,8 +32253,8 @@ var evalApp = function(env) {
           }
           ;
           if (v1 instanceof ConstrainedType) {
-            var $4292 = v < length(v1.value0);
-            if ($4292) {
+            var $4300 = v < length(v1.value0);
+            if ($4300) {
               return new Just(new ConstrainedType(drop(v)(v1.value0), v1.value1));
             }
             ;
@@ -32260,8 +32262,8 @@ var evalApp = function(env) {
           }
           ;
           if (v1 instanceof Func) {
-            var $4295 = v < length(v1.value0);
-            if ($4295) {
+            var $4303 = v < length(v1.value0);
+            if ($4303) {
               return new Just(new Func(drop(v)(v1.value0), v1.value1));
             }
             ;
@@ -32287,7 +32289,7 @@ var evalApp = function(env) {
               return value;
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 827, column 7 - line 831, column 25): " + [finalTy.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 810, column 7 - line 814, column 25): " + [finalTy.constructor.name]);
           };
         };
       };
@@ -32311,7 +32313,7 @@ var evalApp = function(env) {
                     return new Just(erasedTy);
                   }
                   ;
-                  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 758, column 20 - line 760, column 35): " + [mbTy.constructor.name]);
+                  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 750, column 20 - line 752, column 35): " + [mbTy.constructor.name]);
                 })();
                 return go(nextMbTy)(env$prime)(v.value2(eraseSub))(v1);
               }
@@ -32326,97 +32328,74 @@ var evalApp = function(env) {
               ;
               if (v instanceof SemLam && v1 instanceof Cons) {
                 return makeLetWithWeight(v.value1)(Nothing.value)(v1.value0)(function(nextArg) {
-                  var nextTy = bind25(mbTy)(consumeApplicationType(1));
-                  return go(nextTy)(env$prime)(v.value2(nextArg))(v1.value1);
+                  var nextTy2 = bind25(mbTy)(consumeApplicationType(1));
+                  return go(nextTy2)(env$prime)(v.value2(nextArg))(v1.value1);
                 });
               }
               ;
-              var v2 = function(v3) {
-                if (v instanceof SemRef && v1 instanceof Cons) {
-                  var nextTy = bind25(mbTy)(consumeApplicationType(1));
-                  var callEnv = withListArgsWeight(env$prime)(v1.value1);
-                  return go(nextTy)(env$prime)(evalRef(callEnv)(v.value0)(v.value1)(new ExternApp([v1.value0]))(v.value2))(v1.value1);
-                }
-                ;
-                if (v instanceof SemLet) {
-                  return new SemLet(v.value0, v.value1, v.value2, function(nextVal) {
-                    return makeLetWithWeight(v.value1)(Nothing.value)(v.value3(nextVal))(function(nextFn) {
-                      return go(mbTy)(bindLocal(bindLocal(env$prime)(new One(nextVal)))(new One(nextFn)))(nextFn)(v1);
-                    });
-                  });
-                }
-                ;
-                if (v instanceof SemLetRec) {
-                  return new SemLetRec(v.value0, function(nextVals) {
-                    return makeLet(Nothing.value)(v.value1(nextVals))(function(nextFn) {
-                      return go(mbTy)(bindLocal(bindLocal(env$prime)(new Group(nextVals)))(new One(nextFn)))(nextFn)(v1);
-                    });
-                  });
-                }
-                ;
-                if (v instanceof NeutApp) {
-                  return withApplicationType(mbTy)(length2(v1))(go(Nothing.value)(env$prime)(v.value0)(append102(fromFoldable22(v.value1))(v1)));
-                }
-                ;
-                if (v instanceof NeutCtorDef && length(v.value4) === length2(v1)) {
-                  return withApplicationType(mbTy)(length2(v1))(new NeutData(v.value0, v.value1, v.value2, v.value3, zip(v.value4)(fromFoldable32(v1))));
-                }
-                ;
-                var v4 = function(v5) {
-                  if (v1 instanceof Nil) {
-                    if (mbTy instanceof Just) {
-                      return new SemTyped(mbTy.value0, v);
-                    }
-                    ;
-                    if (mbTy instanceof Nothing) {
-                      return v;
-                    }
-                    ;
-                    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 809, column 7 - line 811, column 22): " + [mbTy.constructor.name]);
-                  }
-                  ;
-                  var typedFn = (function() {
-                    if (mbTy instanceof Just) {
-                      return new SemTyped(mbTy.value0, v);
-                    }
-                    ;
-                    if (mbTy instanceof Nothing) {
-                      return v;
-                    }
-                    ;
-                    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 816, column 19 - line 818, column 24): " + [mbTy.constructor.name]);
-                  })();
-                  var app = new NeutApp(typedFn, toUnfoldable6(v1));
-                  return withApplicationType(mbTy)(length2(v1))(app);
-                };
-                if (v instanceof SemTypeApp) {
-                  var $4351 = unwrapCtorDef(v.value1);
-                  if ($4351 instanceof Just) {
-                    var $4352 = length($4351.value0.value1.value1.value1.value1) === length2(v1);
-                    if ($4352) {
-                      return withApplicationType(mbTy)(length2(v1))(new NeutData($4351.value0.value0, $4351.value0.value1.value0, $4351.value0.value1.value1.value0, $4351.value0.value1.value1.value1.value0, zip($4351.value0.value1.value1.value1.value1)(fromFoldable32(v1))));
-                    }
-                    ;
-                    return v4(true);
-                  }
-                  ;
-                  return v4(true);
-                }
-                ;
-                return v4(true);
-              };
               if (v instanceof SemRef && v1 instanceof Cons) {
-                var $4366 = all2(function($5460) {
-                  return !isNotTypeApp($5460);
-                })(v.value1);
-                if ($4366) {
-                  var $4367 = hasLeadingSemLet(v1.value0);
-                  if ($4367) {
-                    return floatLet(v1.value0)(function(arg$prime) {
-                      var nextTy = bind25(mbTy)(consumeApplicationType(1));
-                      var callEnv = withListArgsWeight(env$prime)(v1.value1);
-                      return go(nextTy)(env$prime)(evalRef(callEnv)(v.value0)(v.value1)(new ExternApp([arg$prime]))(v.value2))(v1.value1);
-                    });
+                var nextTy = bind25(mbTy)(consumeApplicationType(1));
+                var callEnv = withListArgsWeight(env$prime)(v1.value1);
+                return go(nextTy)(env$prime)(evalRef(callEnv)(v.value0)(v.value1)(new ExternApp([v1.value0]))(v.value2))(v1.value1);
+              }
+              ;
+              if (v instanceof SemLet) {
+                return new SemLet(v.value0, v.value1, v.value2, function(nextVal) {
+                  return makeLetWithWeight(v.value1)(Nothing.value)(v.value3(nextVal))(function(nextFn) {
+                    return go(mbTy)(bindLocal(bindLocal(env$prime)(new One(nextVal)))(new One(nextFn)))(nextFn)(v1);
+                  });
+                });
+              }
+              ;
+              if (v instanceof SemLetRec) {
+                return new SemLetRec(v.value0, function(nextVals) {
+                  return makeLet(Nothing.value)(v.value1(nextVals))(function(nextFn) {
+                    return go(mbTy)(bindLocal(bindLocal(env$prime)(new Group(nextVals)))(new One(nextFn)))(nextFn)(v1);
+                  });
+                });
+              }
+              ;
+              if (v instanceof NeutApp) {
+                return withApplicationType(mbTy)(length2(v1))(go(Nothing.value)(env$prime)(v.value0)(append102(fromFoldable22(v.value1))(v1)));
+              }
+              ;
+              if (v instanceof NeutCtorDef && length(v.value4) === length2(v1)) {
+                return withApplicationType(mbTy)(length2(v1))(new NeutData(v.value0, v.value1, v.value2, v.value3, zip(v.value4)(fromFoldable32(v1))));
+              }
+              ;
+              var v2 = function(v3) {
+                if (v1 instanceof Nil) {
+                  if (mbTy instanceof Just) {
+                    return new SemTyped(mbTy.value0, v);
+                  }
+                  ;
+                  if (mbTy instanceof Nothing) {
+                    return v;
+                  }
+                  ;
+                  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 792, column 7 - line 794, column 22): " + [mbTy.constructor.name]);
+                }
+                ;
+                var typedFn = (function() {
+                  if (mbTy instanceof Just) {
+                    return new SemTyped(mbTy.value0, v);
+                  }
+                  ;
+                  if (mbTy instanceof Nothing) {
+                    return v;
+                  }
+                  ;
+                  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 799, column 19 - line 801, column 24): " + [mbTy.constructor.name]);
+                })();
+                var app = new NeutApp(typedFn, toUnfoldable6(v1));
+                return withApplicationType(mbTy)(length2(v1))(app);
+              };
+              if (v instanceof SemTypeApp) {
+                var $4357 = unwrapCtorDef(v.value1);
+                if ($4357 instanceof Just) {
+                  var $4358 = length($4357.value0.value1.value1.value1.value1) === length2(v1);
+                  if ($4358) {
+                    return withApplicationType(mbTy)(length2(v1))(new NeutData($4357.value0.value0, $4357.value0.value1.value0, $4357.value0.value1.value1.value0, $4357.value0.value1.value1.value1.value0, zip($4357.value0.value1.value1.value1.value1)(fromFoldable32(v1))));
                   }
                   ;
                   return v2(true);
@@ -32445,9 +32424,9 @@ var evalMkFn = function(env) {
         var v = unwrapSemTyped(sem);
         if (v instanceof SemLam) {
           return new MkFnNext(v.value0, (function() {
-            var $5461 = evalMkFn(env)(n - 1 | 0);
-            return function($5462) {
-              return $5461(v.value2($5462));
+            var $5458 = evalMkFn(env)(n - 1 | 0);
+            return function($5459) {
+              return $5458(v.value2($5459));
             };
           })());
         }
@@ -32458,7 +32437,7 @@ var evalMkFn = function(env) {
         });
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4012, column 1 - line 4012, column 68): " + [env.constructor.name, n.constructor.name, sem.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4007, column 1 - line 4007, column 68): " + [env.constructor.name, n.constructor.name, sem.constructor.name]);
     };
   };
 };
@@ -32489,7 +32468,7 @@ var evalUncurriedApp = function(env) {
                   return new Just(erasedTy);
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 871, column 20 - line 873, column 35): " + [mbTy.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 854, column 20 - line 856, column 35): " + [mbTy.constructor.name]);
               })();
               $tco_var_mbTy = nextMbTy;
               $copy_v = v.value2(eraseSub);
@@ -32535,7 +32514,7 @@ var evalUncurriedApp = function(env) {
                 return app(spine$prime);
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 891, column 49 - line 893, column 32): " + [mbTy.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 874, column 49 - line 876, column 32): " + [mbTy.constructor.name]);
             });
           }
           ;
@@ -32564,7 +32543,7 @@ var mkUncurriedAppRewrite = function(env) {
           });
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4028, column 3 - line 4032, column 42): " + [acc.constructor.name, n.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 4023, column 3 - line 4027, column 42): " + [acc.constructor.name, n.constructor.name]);
       };
     };
     return go([]);
@@ -32597,7 +32576,7 @@ var evalUncurriedEffectApp = function(env) {
                   return new Just(erasedTy);
                 }
                 ;
-                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 906, column 20 - line 908, column 35): " + [mbTy.constructor.name]);
+                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 889, column 20 - line 891, column 35): " + [mbTy.constructor.name]);
               })();
               $tco_var_mbTy = nextMbTy;
               $copy_v = v.value2(eraseSub);
@@ -32636,7 +32615,7 @@ var evalUncurriedEffectApp = function(env) {
                 return app(spine$prime);
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 923, column 49 - line 925, column 32): " + [mbTy.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 906, column 49 - line 908, column 32): " + [mbTy.constructor.name]);
             });
           }
           ;
@@ -32660,17 +32639,17 @@ var mkFnFromArgs = function(dictEval) {
           return function(next2) {
             return function(env$prime) {
               return new MkFnNext(v.value0, (function() {
-                var $5463 = bindLocal(env$prime);
-                return function($5464) {
-                  return next2($5463(One.create($5464)));
+                var $5460 = bindLocal(env$prime);
+                return function($5461) {
+                  return next2($5460(One.create($5461)));
                 };
               })());
             };
           };
         })((function() {
-          var $5465 = flip(eval4)(body);
-          return function($5466) {
-            return MkFnApplied.create($5465($5466));
+          var $5462 = flip(eval4)(body);
+          return function($5463) {
+            return MkFnApplied.create($5462($5463));
           };
         })())(args)(env));
       };
@@ -32704,10 +32683,10 @@ var argsInlineWeight = function(limit) {
               return;
             }
             ;
-            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3514, column 19 - line 3516, column 65): " + [v.constructor.name]);
+            throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3497, column 19 - line 3499, column 65): " + [v.constructor.name]);
           }
           ;
-          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3512, column 3 - line 3516, column 65): " + [i.constructor.name, acc.constructor.name]);
+          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3495, column 3 - line 3499, column 65): " + [i.constructor.name, acc.constructor.name]);
         }
         ;
         while (!$tco_done) {
@@ -32747,8 +32726,8 @@ var withArrayArgsWeight = function(v) {
   return function(args) {
     var limit = maxHeuristicInlineWeight + 1 | 0;
     var extra = argsInlineWeight(limit)(args);
-    var $4435 = extra <= v.inlineWeight;
-    if ($4435) {
+    var $4432 = extra <= v.inlineWeight;
+    if ($4432) {
       return v;
     }
     ;
@@ -32829,7 +32808,7 @@ var evalTypeApp = function(env) {
           return evalTypeApp(env)(new SemTyped(v.value1, v.value2(empty2)))(v1);
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 967, column 5 - line 983, column 61): " + [v2.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 950, column 5 - line 966, column 61): " + [v2.constructor.name]);
       }
       ;
       var v2 = function(v3) {
@@ -32880,17 +32859,17 @@ var evalTypeApp = function(env) {
         return new SemTypeApp(v1, v);
       };
       if (v instanceof SemTyped && v.value0 instanceof ForAll) {
-        var $4479 = uncons(v.value0.value0);
-        if ($4479 instanceof Just) {
+        var $4476 = uncons(v.value0.value0);
+        if ($4476 instanceof Just) {
           var rest = (function() {
-            var $4480 = $$null($4479.value0.tail);
-            if ($4480) {
+            var $4477 = $$null($4476.value0.tail);
+            if ($4477) {
               return v.value0.value1;
             }
             ;
-            return new ForAll($4479.value0.tail, v.value0.value1);
+            return new ForAll($4476.value0.tail, v.value0.value1);
           })();
-          var instantiated = substitute(singleton5($4479.value0.head)(v1))(rest);
+          var instantiated = substitute(singleton5($4476.value0.head)(v1))(rest);
           return new SemTyped(instantiated, evalTypeApp(env)(v.value1)(v1));
         }
         ;
@@ -32928,7 +32907,7 @@ var evalSpine = function(env) {
         return hd;
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 948, column 11 - line 960, column 9): " + [v.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 931, column 11 - line 943, column 9): " + [v.constructor.name]);
     };
   };
   return foldl63(go);
@@ -33023,9 +33002,9 @@ var evalBackendSyntax = function(dictEval) {
             return unsafeCrashWith("Unbound local at level " + show12(unwrap52(v1.value1)));
           };
           if (v2 instanceof Just && v2.value0 instanceof Group) {
-            var $4524 = bindFlipped3(flip(lookup42)(v2.value0.value0))(v1.value0);
-            if ($4524 instanceof Just) {
-              return force($4524.value0);
+            var $4521 = bindFlipped3(flip(lookup42)(v2.value0.value0))(v1.value0);
+            if ($4521 instanceof Just) {
+              return force($4521.value0);
             }
             ;
             return v3(true);
@@ -33042,8 +33021,8 @@ var evalBackendSyntax = function(dictEval) {
         ;
         if (v1 instanceof TypeApp2) {
           var ty$prime = (function() {
-            var $4532 = isEmpty(v.typeSubst);
-            if ($4532) {
+            var $4529 = isEmpty(v.typeSubst);
+            if ($4529) {
               return v1.value1;
             }
             ;
@@ -33105,9 +33084,9 @@ var evalBackendSyntax = function(dictEval) {
             return function(next2) {
               return function(env$prime) {
                 return new SemLam(v22.value0, unwrap6(env$prime).inlineWeight, (function() {
-                  var $5467 = bindLocal(env$prime);
-                  return function($5468) {
-                    return next2($5467(One.create($5468)));
+                  var $5464 = bindLocal(env$prime);
+                  return function($5465) {
+                    return next2($5464(One.create($5465)));
                   };
                 })());
               };
@@ -33115,10 +33094,10 @@ var evalBackendSyntax = function(dictEval) {
           })(function(v22) {
             return function(env$prime) {
               return new SemLam(v22.value0, unwrap6(env$prime).inlineWeight, (function() {
-                var $5469 = flip(eval5)(v1.value1);
-                var $5470 = bindLocal(env$prime);
-                return function($5471) {
-                  return $5469($5470(One.create($5471)));
+                var $5466 = flip(eval5)(v1.value1);
+                var $5467 = bindLocal(env$prime);
+                return function($5468) {
+                  return $5466($5467(One.create($5468)));
                 };
               })());
             };
@@ -33129,20 +33108,20 @@ var evalBackendSyntax = function(dictEval) {
           var evaled = eval4(v)(v1.value2);
           var w = max3(unwrap6(v).inlineWeight)(semInlineWeight(maxHeuristicInlineWeight + 1 | 0)(0)(evaled));
           return makeLetWithWeight(w)(v1.value0)(evaled)((function() {
-            var $5472 = flip(eval5)(v1.value3);
-            var $5473 = bindLocal(v);
-            return function($5474) {
-              return $5472($5473(One.create($5474)));
+            var $5469 = flip(eval5)(v1.value3);
+            var $5470 = bindLocal(v);
+            return function($5471) {
+              return $5469($5470(One.create($5471)));
             };
           })());
         }
         ;
         if (v1 instanceof LetRec) {
           var bindGroup = function(sem) {
-            var $5475 = flip(eval5)(sem);
-            var $5476 = bindLocal(v);
-            return function($5477) {
-              return $5475($5476(Group.create($5477)));
+            var $5472 = flip(eval5)(sem);
+            var $5473 = bindLocal(v);
+            return function($5474) {
+              return $5472($5473(Group.create($5474)));
             };
           };
           return new SemLetRec(map372(map382(bindGroup))(v1.value1), bindGroup(v1.value2));
@@ -33150,10 +33129,10 @@ var evalBackendSyntax = function(dictEval) {
         ;
         if (v1 instanceof EffectBind) {
           return makeEffectBind(v1.value0)(eval4(v)(v1.value2))((function() {
-            var $5478 = flip(eval5)(v1.value3);
-            var $5479 = bindLocal(v);
-            return function($5480) {
-              return $5478($5479(One.create($5480)));
+            var $5475 = flip(eval5)(v1.value3);
+            var $5476 = bindLocal(v);
+            return function($5477) {
+              return $5475($5476(One.create($5477)));
             };
           })());
         }
@@ -33221,12 +33200,12 @@ var evalBackendSyntax = function(dictEval) {
                       return new Tuple(v32, v22);
                     };
                     if (v22 instanceof ForAll) {
-                      var $4594 = all2(function(v5) {
+                      var $4591 = all2(function(v5) {
                         return !elem6(v5)(v32);
                       })(v22.value0);
-                      if ($4594) {
-                        var $4595 = hasFreeTypeVars1(v22.value0)(v1.value1);
-                        if ($4595) {
+                      if ($4591) {
+                        var $4592 = hasFreeTypeVars1(v22.value0)(v1.value1);
+                        if ($4592) {
                           $tco_var_v2 = v22.value1;
                           $copy_v3 = append52(v32)(v22.value0);
                           return;
@@ -33252,12 +33231,12 @@ var evalBackendSyntax = function(dictEval) {
                 };
               };
               var v2 = peel(v1.value0.value1)(v1.value0.value0);
-              var $4599 = isEmpty(v.typeSubst);
-              if ($4599) {
+              var $4596 = isEmpty(v.typeSubst);
+              if ($4596) {
                 return new SemForAll(v2.value0, v2.value1, function(argSub) {
                   return eval4((function() {
-                    var $4600 = isEmpty(argSub);
-                    if ($4600) {
+                    var $4597 = isEmpty(argSub);
+                    if ($4597) {
                       return v;
                     }
                     ;
@@ -33297,8 +33276,8 @@ var evalBackendSyntax = function(dictEval) {
             }
             ;
             if (otherwise) {
-              var $4603 = isEmpty(v.typeSubst);
-              if ($4603) {
+              var $4600 = isEmpty(v.typeSubst);
+              if ($4600) {
                 return new SemTyped(v1.value0, eval4(v)(v1.value1));
               }
               ;
@@ -33321,8 +33300,8 @@ var evalBackendSyntax = function(dictEval) {
           }
           ;
           var t$prime = (function() {
-            var $4606 = isEmpty(v.typeSubst);
-            if ($4606) {
+            var $4603 = isEmpty(v.typeSubst);
+            if ($4603) {
               return v1.value0;
             }
             ;
@@ -33382,9 +33361,9 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
                 ;
                 if (v.value1.value2 instanceof UnpackData) {
                   return any2((function() {
-                    var $5481 = hasFreeTypeVars2($lazy_evalBackendExpr(0))(targets);
-                    return function($5482) {
-                      return $5481(snd($5482));
+                    var $5478 = hasFreeTypeVars2($lazy_evalBackendExpr(0))(targets);
+                    return function($5479) {
+                      return $5478(snd($5479));
                     };
                   })())(v.value1.value2.value4);
                 }
@@ -33484,10 +33463,10 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
                       };
                     };
                   })((function() {
-                    var $5483 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value3);
-                    var $5484 = bindLocal(env);
-                    return function($5485) {
-                      return $5483($5484(One.create(NeutLit.create(LitRecord.create($5485)))));
+                    var $5480 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value3);
+                    var $5481 = bindLocal(env);
+                    return function($5482) {
+                      return $5480($5481(One.create(NeutLit.create(LitRecord.create($5482)))));
                     };
                   })())(v.value1.value2.value0)([]);
                 }
@@ -33504,11 +33483,11 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
                         };
                       };
                     })((function() {
-                      var $5486 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value3);
-                      var $5487 = bindLocal(env);
-                      var $5488 = NeutUpdate.create(hd$prime);
-                      return function($5489) {
-                        return $5486($5487(One.create($5488($5489))));
+                      var $5483 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value3);
+                      var $5484 = bindLocal(env);
+                      var $5485 = NeutUpdate.create(hd$prime);
+                      return function($5486) {
+                        return $5483($5484(One.create($5485($5486))));
                       };
                     })())(v.value1.value2.value1)([]);
                   });
@@ -33525,10 +33504,10 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
                       };
                     };
                   })((function() {
-                    var $5490 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value3);
-                    var $5491 = bindLocal(env);
-                    return function($5492) {
-                      return $5490($5491(One.create(NeutLit.create(LitArray.create($5492)))));
+                    var $5487 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value3);
+                    var $5488 = bindLocal(env);
+                    return function($5489) {
+                      return $5487($5488(One.create(NeutLit.create(LitArray.create($5489)))));
                     };
                   })())(v.value1.value2.value0)([]);
                 }
@@ -33544,11 +33523,11 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
                       };
                     };
                   })((function() {
-                    var $5493 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value3);
-                    var $5494 = bindLocal(env);
-                    var $5495 = NeutData.create(v.value1.value2.value0)(v.value1.value2.value1)(v.value1.value2.value2)(v.value1.value2.value3);
-                    return function($5496) {
-                      return $5493($5494(One.create($5495($5496))));
+                    var $5490 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value3);
+                    var $5491 = bindLocal(env);
+                    var $5492 = NeutData.create(v.value1.value2.value0)(v.value1.value2.value1)(v.value1.value2.value2)(v.value1.value2.value3);
+                    return function($5493) {
+                      return $5490($5491(One.create($5492($5493))));
                     };
                   })())(v.value1.value2.value4)([]);
                 }
@@ -33560,10 +33539,10 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
                 $tco_done = true;
                 return rewriteBranches(function(val) {
                   return makeLet(v.value1.value0)(val)((function() {
-                    var $5497 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value4);
-                    var $5498 = bindLocal(env);
-                    return function($5499) {
-                      return $5497($5498(One.create($5499)));
+                    var $5494 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value4);
+                    var $5495 = bindLocal(env);
+                    return function($5496) {
+                      return $5494($5495(One.create($5496)));
                     };
                   })());
                 })(evalBranches(env)(map472(evalPair($lazy_evalBackendExpr(0))(env))(v.value1.value2))(defer2(function(v1) {
@@ -33574,8 +33553,8 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
               if (v.value1 instanceof RewriteDistBranchesLetBinding) {
                 var e = unwrap8(env);
                 var tys$prime = (function() {
-                  var $4721 = isEmpty(e.typeSubst);
-                  if ($4721) {
+                  var $4718 = isEmpty(e.typeSubst);
+                  if ($4718) {
                     return v.value1.value4;
                   }
                   ;
@@ -33584,10 +33563,10 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
                 $tco_done = true;
                 return foldr102(SemTyped.create)(makeLet(v.value1.value5)(rewriteBranches(function(val) {
                   return makeLet(v.value1.value0)(val)((function() {
-                    var $5500 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value7);
-                    var $5501 = bindLocal(env);
-                    return function($5502) {
-                      return $5500($5501(One.create($5502)));
+                    var $5497 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value7);
+                    var $5498 = bindLocal(env);
+                    return function($5499) {
+                      return $5497($5498(One.create($5499)));
                     };
                   })());
                 })(evalBranches(env)(map472(evalPair($lazy_evalBackendExpr(0))(env))(v.value1.value2))(defer2(function(v1) {
@@ -33612,26 +33591,26 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
                   }
                   ;
                   if (v.value1.value2 instanceof DistPrimOp1) {
+                    var $5500 = evalPrimOp(env);
+                    var $5501 = Op1.create(v.value1.value2.value0);
+                    return function($5502) {
+                      return $5500($5501($5502));
+                    };
+                  }
+                  ;
+                  if (v.value1.value2 instanceof DistPrimOp2L) {
                     var $5503 = evalPrimOp(env);
-                    var $5504 = Op1.create(v.value1.value2.value0);
+                    var $5504 = flip(Op2.create(v.value1.value2.value0))($$eval($lazy_evalBackendExpr(0))(env)(v.value1.value2.value1));
                     return function($5505) {
                       return $5503($5504($5505));
                     };
                   }
                   ;
-                  if (v.value1.value2 instanceof DistPrimOp2L) {
+                  if (v.value1.value2 instanceof DistPrimOp2R) {
                     var $5506 = evalPrimOp(env);
-                    var $5507 = flip(Op2.create(v.value1.value2.value0))($$eval($lazy_evalBackendExpr(0))(env)(v.value1.value2.value1));
+                    var $5507 = Op2.create(v.value1.value2.value1)($$eval($lazy_evalBackendExpr(0))(env)(v.value1.value2.value0));
                     return function($5508) {
                       return $5506($5507($5508));
-                    };
-                  }
-                  ;
-                  if (v.value1.value2 instanceof DistPrimOp2R) {
-                    var $5509 = evalPrimOp(env);
-                    var $5510 = Op2.create(v.value1.value2.value1)($$eval($lazy_evalBackendExpr(0))(env)(v.value1.value2.value0));
-                    return function($5511) {
-                      return $5509($5510($5511));
                     };
                   }
                   ;
@@ -33654,9 +33633,9 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
                   return function(next2) {
                     return function(env$prime) {
                       return new SemLam(v1.value0, w, (function() {
-                        var $5512 = bindLocal(env$prime);
-                        return function($5513) {
-                          return next2($5512(One.create($5513)));
+                        var $5509 = bindLocal(env$prime);
+                        return function($5510) {
+                          return next2($5509(One.create($5510)));
                         };
                       })());
                     };
@@ -33664,10 +33643,10 @@ var $lazy_evalBackendExpr = /* @__PURE__ */ $runtime_lazy6("evalBackendExpr", "P
                 })(function(v1) {
                   return function(env$prime) {
                     return new SemLam(v1.value0, w, (function() {
-                      var $5514 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value1);
-                      var $5515 = bindLocal(env$prime);
-                      return function($5516) {
-                        return $5514($5515(One.create($5516)));
+                      var $5511 = flip($$eval($lazy_evalBackendExpr(0)))(v.value1.value1);
+                      var $5512 = bindLocal(env$prime);
+                      return function($5513) {
+                        return $5511($5512(One.create($5513)));
                       };
                     })());
                   };
@@ -33715,8 +33694,8 @@ var optimize = function(traceSteps) {
               return function(e) {
                 return function(expr) {
                   var v1 = analysisOf2(expr);
-                  var $4765 = v1.size <= 2e3;
-                  if ($4765) {
+                  var $4762 = v1.size <= 2e3;
+                  if ($4762) {
                     return quote(c)(eval1(e)(expr));
                   }
                   ;
@@ -33825,7 +33804,7 @@ var optimize = function(traceSteps) {
                     return quote(c)(eval1(e)(expr));
                   }
                   ;
-                  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3822, column 9 - line 3898, column 34): " + [expr.constructor.name]);
+                  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3817, column 9 - line 3893, column 34): " + [expr.constructor.name]);
                 };
               };
             };
@@ -33833,10 +33812,10 @@ var optimize = function(traceSteps) {
               return function(prevSize) {
                 return function(expr1) {
                   if (n === 0) {
-                    var name2 = foldMap92(function($5517) {
+                    var name2 = foldMap92(function($5514) {
                       return (function(v12) {
                         return v12 + ".";
-                      })(unwrap9($5517));
+                      })(unwrap9($5514));
                     })(v.value0) + v.value1;
                     return unsafeCrashWith(name2 + ": Possible infinite optimization loop.");
                   }
@@ -33848,11 +33827,11 @@ var optimize = function(traceSteps) {
                       return new Tuple(v3.rewrite, expr22);
                     }
                     ;
-                    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3782, column 1 - line 3782, column 116): " + [n.constructor.name, prevSize.constructor.name, expr1.constructor.name]);
+                    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 3777, column 1 - line 3777, column 116): " + [n.constructor.name, prevSize.constructor.name, expr1.constructor.name]);
                   };
-                  var $4836 = analysisOf2(expr1);
-                  var $4837 = $4836.size > 2e3 && (!$4836.rewrite || ($4836.size > 4e3 || prevSize > 2e3 && $4836.size >= prevSize));
-                  if ($4837) {
+                  var $4833 = analysisOf2(expr1);
+                  var $4834 = $4833.size > 2e3 && (!$4833.rewrite || ($4833.size > 4e3 || prevSize > 2e3 && $4833.size >= prevSize));
+                  if ($4834) {
                     var expr2 = optimizeChunk(ctx)(env)(expr1);
                     return new Tuple(false, expr2);
                   }
@@ -33944,10 +33923,10 @@ var allowHeuristicInlining = function(v) {
           return true;
         }
         ;
-        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2600, column 3 - line 2602, column 20): " + [v2.value0.constructor.name]);
+        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2582, column 3 - line 2584, column 20): " + [v2.value0.constructor.name]);
       }
       ;
-      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2597, column 1 - line 2597, column 83): " + [v.constructor.name, v1.constructor.name, v2.constructor.name]);
+      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2579, column 1 - line 2579, column 83): " + [v.constructor.name, v1.constructor.name, v2.constructor.name]);
     };
   };
 };
@@ -33990,20 +33969,20 @@ var shouldInstantiateForSpine = function(isNonRec) {
                 var v2 = function(v3) {
                   return false;
                 };
-                var $4875 = uncons(v12);
-                if ($4875 instanceof Just && $4875.value0.head instanceof ExternApp) {
+                var $4872 = uncons(v12);
+                if ($4872 instanceof Just && $4872.value0.head instanceof ExternApp) {
                   return allowHeuristicInlining(profile)(v)(qual) && shouldInlineExternApp(v)(isNonRec)(qual)(analysis)(expr)(spineLeadingAppArgs(v12));
                 }
                 ;
                 return v2(true);
               };
-              var valSpine = dropWhile(function($5518) {
-                return !isNotTypeApp($5518);
+              var valSpine = dropWhile(function($5515) {
+                return !isNotTypeApp($5515);
               })(tail3);
-              var $4879 = any2(function($5519) {
-                return !isNotTypeApp($5519);
+              var $4876 = any2(function($5516) {
+                return !isNotTypeApp($5516);
               })(valSpine);
-              if ($4879) {
+              if ($4876) {
                 return false;
               }
               ;
@@ -34023,7 +34002,7 @@ var shouldInstantiateForSpine = function(isNonRec) {
                 return heuristicCanReduce(valSpine);
               }
               ;
-              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2613, column 10 - line 2620, column 36): " + [v1.constructor.name]);
+              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2595, column 10 - line 2602, column 36): " + [v1.constructor.name]);
             };
           };
         };
@@ -34044,7 +34023,7 @@ var addStop = function(v) {
         evalExternRef: v.evalExternRef,
         evalExternSpine: v.evalExternSpine,
         lookupDirective: v.lookupDirective,
-        directives: alter2(function($5520) {
+        directives: alter2(function($5517) {
           return Just.create((function(v2) {
             if (v2 instanceof Just) {
               return insert52(acc)(InlineNever.value)(v2.value0);
@@ -34055,7 +34034,7 @@ var addStop = function(v) {
             }
             ;
             throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 383, column 17 - line 385, column 49): " + [v2.constructor.name]);
-          })($5520));
+          })($5517));
         })(ref)(v.directives)
       };
     };
@@ -34083,8 +34062,8 @@ var envForGroup = function(v) {
           ;
           return v;
         })();
-        var $4896 = $$null(group4);
-        if ($4896) {
+        var $4893 = $$null(group4);
+        if ($4893) {
           return scopedEnv;
         }
         ;
@@ -34401,12 +34380,12 @@ var evalExternFromImplWithProfile = function($copy_v) {
                               var v24 = function(v252) {
                                 return Nothing.value;
                               };
-                              var $5070 = filter(isNotTypeApp)(v4);
-                              var $5071 = uncons($5070);
-                              if ($5071 instanceof Just && $5071.value0.head instanceof ExternApp) {
+                              var $5067 = filter(isNotTypeApp)(v4);
+                              var $5068 = uncons($5067);
+                              if ($5068 instanceof Just && $5068.value0.head instanceof ExternApp) {
                                 if (v3.value1 instanceof ExternExpr) {
                                   var ref4 = new EvalExtern(v2);
-                                  var leading3 = spineLeadingAppArgs($5070);
+                                  var leading3 = spineLeadingAppArgs($5067);
                                   var v25 = bind33(v1.lookupDirective(ref4)(v1.directives))(lookup52(InlineRef.value));
                                   if (v25 instanceof Just && v25.value0 instanceof InlineNever) {
                                     return new Just(neutralSpine(new NeutStop(v2))(v4));
@@ -34421,7 +34400,7 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                     return Nothing.value;
                                   }
                                   ;
-                                  if (v25 instanceof Just && (v25.value0 instanceof InlineArity && (spineLeadingAppArity($5070) >= v25.value0.value0 && withinDirectedBudget(v1)(v3.value0)(leading3)))) {
+                                  if (v25 instanceof Just && (v25.value0 instanceof InlineArity && (spineLeadingAppArity($5067) >= v25.value0.value0 && withinDirectedBudget(v1)(v3.value0)(leading3)))) {
                                     var w4 = nextInlineWeight(v1)(v3.value0)(leading3);
                                     return new Just(evalSpine(v1)(eval3(withInlineWeight(w4)(envForGroup(v1)(ref4)(InlineRef.value)(v3.value1.value0)))(v3.value1.value1))(v4));
                                   }
@@ -34433,21 +34412,16 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                   var v26 = function(v27) {
                                     return Nothing.value;
                                   };
-                                  var $5082 = all2(function($5521) {
-                                    return !isRealTypeApp($5521);
+                                  var $5079 = all2(function($5518) {
+                                    return !isRealTypeApp($5518);
                                   })(v4);
-                                  if ($5082) {
-                                    var $5083 = allowHeuristicInlining(v)(v1)(v2);
-                                    if ($5083) {
-                                      var $5084 = shouldInlineExternApp(v1)($$null(v3.value1.value0))(v2)(v3.value0)(v3.value1.value1)(leading3);
-                                      if ($5084) {
-                                        var $5085 = !hasLocalRecFast(v3.value0)(v3.value1.value1);
-                                        if ($5085) {
-                                          var w4 = nextInlineWeight(v1)(v3.value0)(leading3);
-                                          return new Just(evalSpine(v1)(eval3(withInlineWeight(w4)(envForGroup(v1)(ref4)(InlineRef.value)(v3.value1.value0)))(v3.value1.value1))(v4));
-                                        }
-                                        ;
-                                        return v26(true);
+                                  if ($5079) {
+                                    var $5080 = allowHeuristicInlining(v)(v1)(v2);
+                                    if ($5080) {
+                                      var $5081 = shouldInlineExternApp(v1)($$null(v3.value1.value0))(v2)(v3.value0)(v3.value1.value1)(leading3);
+                                      if ($5081) {
+                                        var w4 = nextInlineWeight(v1)(v3.value0)(leading3);
+                                        return new Just(evalSpine(v1)(eval3(withInlineWeight(w4)(envForGroup(v1)(ref4)(InlineRef.value)(v3.value1.value0)))(v3.value1.value1))(v4));
                                       }
                                       ;
                                       return v26(true);
@@ -34464,25 +34438,25 @@ var evalExternFromImplWithProfile = function($copy_v) {
                               ;
                               return v24(true);
                             };
-                            var $5092 = filter(isNotTypeApp)(v4);
-                            var $5093 = matchAppliedProp($5092);
-                            if ($5093 instanceof Just) {
+                            var $5088 = filter(isNotTypeApp)(v4);
+                            var $5089 = matchAppliedProp($5088);
+                            if ($5089 instanceof Just) {
                               if (v3.value1 instanceof ExternExpr) {
                                 var ref3 = new EvalExtern(v2);
-                                var leading2 = spineLeadingAppArgs($5092);
-                                var v23 = bind33(v1.lookupDirective(ref3)(v1.directives))(lookup52(new InlineSpineProp($5093.value0.prop)));
+                                var leading2 = spineLeadingAppArgs($5088);
+                                var v23 = bind33(v1.lookupDirective(ref3)(v1.directives))(lookup52(new InlineSpineProp($5089.value0.prop)));
                                 if (v23 instanceof Just && v23.value0 instanceof InlineNever) {
                                   return new Just(neutralSpine(new NeutStop(v2))(v4));
                                 }
                                 ;
                                 if (v23 instanceof Just && (v23.value0 instanceof InlineAlways && withinDirectedBudget(v1)(v3.value0)(leading2))) {
                                   var w3 = nextInlineWeight(v1)(v3.value0)(leading2);
-                                  return new Just(evalSpine(v1)(eval3(withInlineWeight(w3)(envForGroup(v1)(ref3)(new InlineSpineProp($5093.value0.prop))(v3.value1.value0)))(v3.value1.value1))(v4));
+                                  return new Just(evalSpine(v1)(eval3(withInlineWeight(w3)(envForGroup(v1)(ref3)(new InlineSpineProp($5089.value0.prop))(v3.value1.value0)))(v3.value1.value1))(v4));
                                 }
                                 ;
-                                if (v23 instanceof Just && (v23.value0 instanceof InlineArity && (spineLeadingAppArity($5093.value0.tail) >= v23.value0.value0 && withinDirectedBudget(v1)(v3.value0)(leading2)))) {
+                                if (v23 instanceof Just && (v23.value0 instanceof InlineArity && (spineLeadingAppArity($5089.value0.tail) >= v23.value0.value0 && withinDirectedBudget(v1)(v3.value0)(leading2)))) {
                                   var w3 = nextInlineWeight(v1)(v3.value0)(leading2);
-                                  return new Just(evalSpine(v1)(eval3(withInlineWeight(w3)(envForGroup(v1)(ref3)(new InlineSpineProp($5093.value0.prop))(v3.value1.value0)))(v3.value1.value1))(v4));
+                                  return new Just(evalSpine(v1)(eval3(withInlineWeight(w3)(envForGroup(v1)(ref3)(new InlineSpineProp($5089.value0.prop))(v3.value1.value0)))(v3.value1.value1))(v4));
                                 }
                                 ;
                                 return Nothing.value;
@@ -34493,29 +34467,29 @@ var evalExternFromImplWithProfile = function($copy_v) {
                             ;
                             return v222(true);
                           };
-                          var $5106 = uncons(filter(isNotTypeApp)(v4));
-                          if ($5106 instanceof Just && ($5106.value0.head instanceof ExternAccessor && $5106.value0.head.value0 instanceof GetProp)) {
+                          var $5102 = uncons(filter(isNotTypeApp)(v4));
+                          if ($5102 instanceof Just && ($5102.value0.head instanceof ExternAccessor && $5102.value0.head.value0 instanceof GetProp)) {
                             if (v3.value1 instanceof ExternExpr) {
                               var ref2 = new EvalExtern(v2);
                               var dirs = v1.lookupDirective(ref2)(v1.directives);
-                              var leading = spineLeadingAppArgs($5106.value0.tail);
-                              var v21 = bind33(dirs)(lookup52(new InlineProp($5106.value0.head.value0.value0)));
+                              var leading = spineLeadingAppArgs($5102.value0.tail);
+                              var v21 = bind33(dirs)(lookup52(new InlineProp($5102.value0.head.value0.value0)));
                               if (v21 instanceof Just && v21.value0 instanceof InlineNever) {
                                 return new Just(neutralSpine(new NeutStop(v2))(v4));
                               }
                               ;
                               if (v21 instanceof Just && (v21.value0 instanceof InlineAlways && withinDirectedBudget(v1)(v3.value0)(leading))) {
                                 var w2 = nextInlineWeight(v1)(v3.value0)(leading);
-                                return new Just(evalSpine(v1)(eval3(withInlineWeight(w2)(envForGroup(v1)(ref2)(new InlineProp($5106.value0.head.value0.value0))(v3.value1.value0)))(v3.value1.value1))(v4));
+                                return new Just(evalSpine(v1)(eval3(withInlineWeight(w2)(envForGroup(v1)(ref2)(new InlineProp($5102.value0.head.value0.value0))(v3.value1.value0)))(v3.value1.value1))(v4));
                               }
                               ;
                               if (v21 instanceof Just && v21.value0 instanceof InlineAlways) {
                                 return Nothing.value;
                               }
                               ;
-                              if (v21 instanceof Just && (v21.value0 instanceof InlineArity && (spineLeadingAppArity($5106.value0.tail) >= v21.value0.value0 && withinDirectedBudget(v1)(v3.value0)(leading)))) {
+                              if (v21 instanceof Just && (v21.value0 instanceof InlineArity && (spineLeadingAppArity($5102.value0.tail) >= v21.value0.value0 && withinDirectedBudget(v1)(v3.value0)(leading)))) {
                                 var w2 = nextInlineWeight(v1)(v3.value0)(leading);
-                                return new Just(evalSpine(v1)(eval3(withInlineWeight(w2)(envForGroup(v1)(ref2)(new InlineProp($5106.value0.head.value0.value0))(v3.value1.value0)))(v3.value1.value1))(v4));
+                                return new Just(evalSpine(v1)(eval3(withInlineWeight(w2)(envForGroup(v1)(ref2)(new InlineProp($5102.value0.head.value0.value0))(v3.value1.value0)))(v3.value1.value1))(v4));
                               }
                               ;
                               if (v21 instanceof Just && v21.value0 instanceof InlineArity) {
@@ -34536,15 +34510,15 @@ var evalExternFromImplWithProfile = function($copy_v) {
                           return v20(true);
                         };
                         if (v3.value1 instanceof ExternDict) {
-                          var $5132 = takeWhile(function($5522) {
-                            return !isNotTypeApp($5522);
+                          var $5128 = takeWhile(function($5519) {
+                            return !isNotTypeApp($5519);
                           })(v4);
-                          var $5133 = uncons(dropWhile(function($5523) {
-                            return !isNotTypeApp($5523);
+                          var $5129 = uncons(dropWhile(function($5520) {
+                            return !isNotTypeApp($5520);
                           })(v4));
-                          if ($5133 instanceof Just && ($5133.value0.head instanceof ExternAccessor && $5133.value0.head.value0 instanceof GetProp)) {
-                            var $5134 = findProp($5133.value0.head.value0.value0)(v3.value1.value2);
-                            if ($5134 instanceof Just) {
+                          if ($5129 instanceof Just && ($5129.value0.head instanceof ExternAccessor && $5129.value0.head.value0 instanceof GetProp)) {
+                            var $5130 = findProp($5129.value0.head.value0.value0)(v3.value1.value2);
+                            if ($5130 instanceof Just) {
                               var stripExtraKindTysCount = function($copy_n) {
                                 return function($copy_tys) {
                                   var $tco_var_n = $copy_n;
@@ -34556,14 +34530,14 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                         return tys;
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2087, column 1 - line 2087, column 162): " + [n.constructor.name, tys.constructor.name]);
+                                      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2070, column 1 - line 2070, column 162): " + [n.constructor.name, tys.constructor.name]);
                                     };
-                                    var $5139 = length(tys) > n;
-                                    if ($5139) {
-                                      var $5140 = uncons(tys);
-                                      if ($5140 instanceof Just && ($5140.value0.head instanceof ADT && $5140.value0.head.value0 === "Prim.Type")) {
+                                    var $5135 = length(tys) > n;
+                                    if ($5135) {
+                                      var $5136 = uncons(tys);
+                                      if ($5136 instanceof Just && ($5136.value0.head instanceof ADT && $5136.value0.head.value0 === "Prim.Type")) {
                                         $tco_var_n = n;
-                                        $copy_tys = $5140.value0.tail;
+                                        $copy_tys = $5136.value0.tail;
                                         return;
                                       }
                                       ;
@@ -34582,13 +34556,13 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                   return $tco_result2;
                                 };
                               };
-                              var restSpine = dropWhile(function($5524) {
-                                return !isNotTypeApp($5524);
-                              })($5133.value0.tail);
+                              var restSpine = dropWhile(function($5521) {
+                                return !isNotTypeApp($5521);
+                              })($5129.value0.tail);
                               var ref = new EvalExtern(v2);
-                              var rawMemberTys = mapMaybe(extractExternTypeApp)(takeWhile(function($5525) {
-                                return !isNotTypeApp($5525);
-                              })($5133.value0.tail));
+                              var rawMemberTys = mapMaybe(extractExternTypeApp)(takeWhile(function($5522) {
+                                return !isNotTypeApp($5522);
+                              })($5129.value0.tail));
                               var instantiateDictBody = function($copy_body) {
                                 return function($copy_tys) {
                                   return function($copy_mbArgs) {
@@ -34600,8 +34574,8 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                       if (body instanceof Typed && body.value0 instanceof ForAll) {
                                         var aligned = stripExtraKindTysCount(countForAllVars(body))(tys);
                                         var k = min3(length(body.value0.value0))(length(aligned));
-                                        var $5148 = k > 0;
-                                        if ($5148) {
+                                        var $5144 = k > 0;
+                                        if ($5144) {
                                           var v182 = instantiateNeutralTypes(take(k)(aligned))(body);
                                           if (v182 instanceof Just) {
                                             var remTys = drop(k)(aligned);
@@ -34621,7 +34595,7 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                             return Nothing.value;
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2238, column 17 - line 2246, column 37): " + [v182.constructor.name]);
+                                          throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2221, column 17 - line 2229, column 37): " + [v182.constructor.name]);
                                         }
                                         ;
                                         if (mbArgs2 instanceof Just) {
@@ -34636,7 +34610,7 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                           return new Just(new Tuple(eraseForAllToAny(body), []));
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2247, column 20 - line 2249, column 67): " + [mbArgs2.constructor.name]);
+                                        throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2230, column 20 - line 2232, column 67): " + [mbArgs2.constructor.name]);
                                       }
                                       ;
                                       $tco_done2 = true;
@@ -34654,21 +34628,21 @@ var evalExternFromImplWithProfile = function($copy_v) {
                               var evalInstantiatedWeighted = function(w2) {
                                 return function(body) {
                                   return function(remTys) {
-                                    var base = eval3(withInlineWeight(w2)(envForGroup(v1)(ref)(new InlineProp($5133.value0.head.value0.value0))(v3.value1.value0)))(body);
+                                    var base = eval3(withInlineWeight(w2)(envForGroup(v1)(ref)(new InlineProp($5129.value0.head.value0.value0))(v3.value1.value0)))(body);
                                     return foldl152(evalTypeApp(v1))(base)(remTys);
                                   };
                                 };
                               };
                               var evalInstantiated = function(body) {
                                 return function(remTys) {
-                                  var base = eval3(envForGroup(v1)(ref)(new InlineProp($5133.value0.head.value0.value0))(v3.value1.value0))(body);
+                                  var base = eval3(envForGroup(v1)(ref)(new InlineProp($5129.value0.head.value0.value0))(v3.value1.value0))(body);
                                   return foldl152(evalTypeApp(v1))(base)(remTys);
                                 };
                               };
                               var dir = (function() {
                                 var v182 = v1.lookupDirective(ref)(v1.directives);
                                 if (v182 instanceof Just) {
-                                  var v192 = lookup52(new InlineProp($5133.value0.head.value0.value0))(v182.value0);
+                                  var v192 = lookup52(new InlineProp($5129.value0.head.value0.value0))(v182.value0);
                                   if (v192 instanceof Just) {
                                     return new Just(v192.value0);
                                   }
@@ -34682,23 +34656,23 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                     return Nothing.value;
                                   }
                                   ;
-                                  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2261, column 24 - line 2265, column 27): " + [v192.constructor.name]);
+                                  throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2244, column 24 - line 2248, column 27): " + [v192.constructor.name]);
                                 }
                                 ;
                                 if (v182 instanceof Nothing) {
                                   return Nothing.value;
                                 }
                                 ;
-                                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2260, column 15 - line 2266, column 29): " + [v182.constructor.name]);
+                                throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2243, column 15 - line 2249, column 29): " + [v182.constructor.name]);
                               })();
-                              var dictTys = mapMaybe(extractExternTypeApp)($5132);
-                              var dictInstTy = findMap2(extractExternDictType)($5132);
+                              var dictTys = mapMaybe(extractExternTypeApp)($5128);
+                              var dictInstTy = findMap2(extractExternDictType)($5128);
                               var instantiateDictOwner = function(body) {
                                 return function(mbArgs2) {
                                   if (v3.value1.value1 instanceof Just && v3.value1.value1.value0 instanceof ForAll) {
                                     var alignedDictTys = stripExtraKindTysCount(length(v3.value1.value1.value0.value0))(dictTys);
-                                    var $5169 = length(alignedDictTys) >= length(v3.value1.value1.value0.value0);
-                                    if ($5169) {
+                                    var $5165 = length(alignedDictTys) >= length(v3.value1.value1.value0.value0);
+                                    if ($5165) {
                                       var sub2 = fromFoldable1(zip(v3.value1.value1.value0.value0)(take(length(v3.value1.value1.value0.value0))(alignedDictTys)));
                                       return new Just(substituteNeutralTypes(sub2)(body));
                                     }
@@ -34728,17 +34702,17 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                         return new Just(substituteNeutralTypes(sub2)(body));
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2223, column 19 - line 2229, column 64): " + [mbArgs2.constructor.name]);
+                                      throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2206, column 19 - line 2212, column 64): " + [mbArgs2.constructor.name]);
                                     }
                                     ;
-                                    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2213, column 20 - line 2229, column 64): " + [dictInstTy.constructor.name]);
+                                    throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2196, column 20 - line 2212, column 64): " + [dictInstTy.constructor.name]);
                                   }
                                   ;
                                   return new Just(body);
                                 };
                               };
                               var instantiateFull = function(mbArgs2) {
-                                return bind43(instantiateDictOwner($5134.value0.value1)(mbArgs2))(function(bodyAfterDict) {
+                                return bind43(instantiateDictOwner($5130.value0.value1)(mbArgs2))(function(bodyAfterDict) {
                                   return instantiateDictBody(bodyAfterDict)(rawMemberTys)(mbArgs2);
                                 });
                               };
@@ -34747,8 +34721,8 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                   return new Just(neutralSpine(new NeutStop(v2))(v4));
                                 }
                                 ;
-                                if (dir instanceof Just && (dir.value0 instanceof InlineAlways && withinDirectedBudget(v1)($5134.value0.value0)([]))) {
-                                  var w = nextInlineWeight(v1)($5134.value0.value0)([]);
+                                if (dir instanceof Just && (dir.value0 instanceof InlineAlways && withinDirectedBudget(v1)($5130.value0.value0)([]))) {
+                                  var w = nextInlineWeight(v1)($5130.value0.value0)([]);
                                   return map562(function(v182) {
                                     return evalInstantiatedWeighted(w)(v182.value0)(v182.value1);
                                   })(instantiateFull(Nothing.value));
@@ -34762,7 +34736,7 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                   return Nothing.value;
                                 }
                                 ;
-                                if (shouldInlineExternAccessor(v2)($5134.value0.value0)($5134.value0.value1)($5133.value0.head.value0)) {
+                                if (shouldInlineExternAccessor(v2)($5130.value0.value0)($5130.value0.value1)($5129.value0.head.value0)) {
                                   return map562(function(v182) {
                                     return evalInstantiated(v182.value0)(v182.value1);
                                   })(instantiateFull(Nothing.value));
@@ -34776,8 +34750,8 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                   return new Just(neutralSpine(new NeutStop(v2))(v4));
                                 }
                                 ;
-                                if (dir instanceof Just && (dir.value0 instanceof InlineAlways && withinDirectedBudget(v1)($5134.value0.value0)(restSpine[0].value0))) {
-                                  var w = nextInlineWeight(v1)($5134.value0.value0)(restSpine[0].value0);
+                                if (dir instanceof Just && (dir.value0 instanceof InlineAlways && withinDirectedBudget(v1)($5130.value0.value0)(restSpine[0].value0))) {
+                                  var w = nextInlineWeight(v1)($5130.value0.value0)(restSpine[0].value0);
                                   return map562(function(v182) {
                                     return evalApp(v1)(evalInstantiatedWeighted(w)(v182.value0)(v182.value1))(restSpine[0].value0);
                                   })(instantiateFull(new Just(restSpine[0].value0)));
@@ -34787,8 +34761,8 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                   return Nothing.value;
                                 }
                                 ;
-                                if (dir instanceof Just && (dir.value0 instanceof InlineArity && (length(restSpine[0].value0) >= dir.value0.value0 && withinDirectedBudget(v1)($5134.value0.value0)(restSpine[0].value0)))) {
-                                  var w = nextInlineWeight(v1)($5134.value0.value0)(restSpine[0].value0);
+                                if (dir instanceof Just && (dir.value0 instanceof InlineArity && (length(restSpine[0].value0) >= dir.value0.value0 && withinDirectedBudget(v1)($5130.value0.value0)(restSpine[0].value0)))) {
+                                  var w = nextInlineWeight(v1)($5130.value0.value0)(restSpine[0].value0);
                                   return map562(function(v182) {
                                     return evalApp(v1)(evalInstantiatedWeighted(w)(v182.value0)(v182.value1))(restSpine[0].value0);
                                   })(instantiateFull(new Just(restSpine[0].value0)));
@@ -34798,8 +34772,8 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                   return Nothing.value;
                                 }
                                 ;
-                                if (shouldInlineExternApp(v1)($$null(v3.value1.value0))(v2)($5134.value0.value0)($5134.value0.value1)(restSpine[0].value0)) {
-                                  var w = nextInlineWeight(v1)($5134.value0.value0)(restSpine[0].value0);
+                                if (shouldInlineExternApp(v1)($$null(v3.value1.value0))(v2)($5130.value0.value0)($5130.value0.value1)(restSpine[0].value0)) {
+                                  var w = nextInlineWeight(v1)($5130.value0.value0)(restSpine[0].value0);
                                   return map562(function(v182) {
                                     return evalApp(v1)(evalInstantiatedWeighted(w)(v182.value0)(v182.value1))(restSpine[0].value0);
                                   })(instantiateFull(new Just(restSpine[0].value0)));
@@ -34821,8 +34795,8 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                 return new Just(neutralSpine(new NeutStop(v2))(v4));
                               }
                               ;
-                              if (dir instanceof Just && (dir.value0 instanceof InlineAlways && withinDirectedBudget(v1)($5134.value0.value0)(leadingArgs))) {
-                                var w = nextInlineWeight(v1)($5134.value0.value0)(leadingArgs);
+                              if (dir instanceof Just && (dir.value0 instanceof InlineAlways && withinDirectedBudget(v1)($5130.value0.value0)(leadingArgs))) {
+                                var w = nextInlineWeight(v1)($5130.value0.value0)(leadingArgs);
                                 return map562(function(v182) {
                                   return evalSpine(v1)(evalInstantiatedWeighted(w)(v182.value0)(v182.value1))(restSpine);
                                 })(instantiateFull(mbArgs));
@@ -34832,8 +34806,8 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                 return Nothing.value;
                               }
                               ;
-                              if (dir instanceof Just && (dir.value0 instanceof InlineArity && (spineLeadingAppArity(restSpine) >= dir.value0.value0 && withinDirectedBudget(v1)($5134.value0.value0)(leadingArgs)))) {
-                                var w = nextInlineWeight(v1)($5134.value0.value0)(leadingArgs);
+                              if (dir instanceof Just && (dir.value0 instanceof InlineArity && (spineLeadingAppArity(restSpine) >= dir.value0.value0 && withinDirectedBudget(v1)($5130.value0.value0)(leadingArgs)))) {
+                                var w = nextInlineWeight(v1)($5130.value0.value0)(leadingArgs);
                                 return map562(function(v182) {
                                   return evalSpine(v1)(evalInstantiatedWeighted(w)(v182.value0)(v182.value1))(restSpine);
                                 })(instantiateFull(mbArgs));
@@ -34846,7 +34820,7 @@ var evalExternFromImplWithProfile = function($copy_v) {
                               if (allowHeuristicInlining(v)(v1)(v2)) {
                                 var v18 = head(filter(isNotTypeApp)(restSpine));
                                 var v19 = function(v20) {
-                                  if (v18 instanceof Just && (v18.value0 instanceof ExternAccessor && shouldInlineExternAccessor(v2)($5134.value0.value0)($5134.value0.value1)($5133.value0.head.value0))) {
+                                  if (v18 instanceof Just && (v18.value0 instanceof ExternAccessor && shouldInlineExternAccessor(v2)($5130.value0.value0)($5130.value0.value1)($5129.value0.head.value0))) {
                                     return map562(function(v21) {
                                       return evalSpine(v1)(evalInstantiated(v21.value0)(v21.value1))(restSpine);
                                     })(instantiateFull(Nothing.value));
@@ -34855,17 +34829,17 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                   return Nothing.value;
                                 };
                                 if (v18 instanceof Just && v18.value0 instanceof ExternApp) {
-                                  var $5234 = (function() {
-                                    var $5233 = all2(isNotTypeApp)(restSpine);
-                                    if ($5233) {
+                                  var $5230 = (function() {
+                                    var $5229 = all2(isNotTypeApp)(restSpine);
+                                    if ($5229) {
                                       return leadingArgs;
                                     }
                                     ;
                                     return v18.value0.value0;
                                   })();
-                                  var $5235 = isDictProjectionSpine($5134.value0.value1)(restSpine) || shouldInlineExternApp(v1)($$null(v3.value1.value0))(v2)($5134.value0.value0)($5134.value0.value1)($5234) && !hasLocalRecFast($5134.value0.value0)($5134.value0.value1);
-                                  if ($5235) {
-                                    var w = nextInlineWeight(v1)($5134.value0.value0)($5234);
+                                  var $5231 = isDictProjectionSpine($5130.value0.value1)(restSpine) || shouldInlineExternApp(v1)($$null(v3.value1.value0))(v2)($5130.value0.value0)($5130.value0.value1)($5230);
+                                  if ($5231) {
+                                    var w = nextInlineWeight(v1)($5130.value0.value0)($5230);
                                     return map562(function(v20) {
                                       return evalSpine(v1)(evalInstantiatedWeighted(w)(v20.value0)(v20.value1))(restSpine);
                                     })(instantiateFull(new Just(v18.value0.value0)));
@@ -34889,15 +34863,15 @@ var evalExternFromImplWithProfile = function($copy_v) {
                         return v17(true);
                       };
                       if (v instanceof Release && (v3.value1 instanceof ExternExpr && (v3.value1.value1 instanceof Typed && v3.value1.value1.value0 instanceof ForAll))) {
-                        var $5259 = all2(function($5526) {
-                          return !isRealTypeApp($5526);
+                        var $5255 = all2(function($5523) {
+                          return !isRealTypeApp($5523);
                         })(takeWhile(isNotAccessor)(v4));
-                        if ($5259) {
-                          var $5260 = uncons(filter(isNotDictType)(v4));
-                          if ($5260 instanceof Just && $5260.value0.head instanceof ExternApp) {
-                            var $5261 = v1.lookupDirective(new EvalExtern(v2))(v1.directives);
-                            var $5267 = hasExplicitInlineForApp($$null(v3.value1.value0))(unwrap10(v3.value0).size)($5261)($5260.value0.head.value0)($5260.value0.tail) || (function() {
-                              var v16 = bind33($5261)(lookup52(InlineRef.value));
+                        if ($5255) {
+                          var $5256 = uncons(filter(isNotDictType)(v4));
+                          if ($5256 instanceof Just && $5256.value0.head instanceof ExternApp) {
+                            var $5257 = v1.lookupDirective(new EvalExtern(v2))(v1.directives);
+                            var $5263 = hasExplicitInlineForApp($$null(v3.value1.value0))(unwrap10(v3.value0).size)($5257)($5256.value0.head.value0)($5256.value0.tail) || (function() {
+                              var v16 = bind33($5257)(lookup52(InlineRef.value));
                               if (v16 instanceof Just && v16.value0 instanceof InlineNever) {
                                 return false;
                               }
@@ -34907,18 +34881,18 @@ var evalExternFromImplWithProfile = function($copy_v) {
                               }
                               ;
                               if (v16 instanceof Just && v16.value0 instanceof InlineAlways) {
-                                return allowHeuristicInlining(Release.value)(v1)(v2) && (($$null($5260.value0.tail) && any2(isSemLambdaArg)($5260.value0.head.value0) || $$null(v3.value1.value0) && returnsRecord(v3.value1.value1)) && shouldInlineExternApp(v1)($$null(v3.value1.value0))(v2)(v3.value0)(v3.value1.value1)($5260.value0.head.value0));
+                                return allowHeuristicInlining(Release.value)(v1)(v2) && (($$null($5256.value0.tail) && any2(isSemLambdaArg)($5256.value0.head.value0) || $$null(v3.value1.value0) && returnsRecord(v3.value1.value1)) && shouldInlineExternApp(v1)($$null(v3.value1.value0))(v2)(v3.value0)(v3.value1.value1)($5256.value0.head.value0));
                               }
                               ;
-                              return allowHeuristicInlining(Release.value)(v1)(v2) && shouldInlineExternApp(v1)($$null(v3.value1.value0))(v2)(v3.value0)(v3.value1.value1)($5260.value0.head.value0);
+                              return allowHeuristicInlining(Release.value)(v1)(v2) && shouldInlineExternApp(v1)($$null(v3.value1.value0))(v2)(v3.value0)(v3.value1.value1)($5256.value0.head.value0);
                             })();
-                            if ($5267) {
-                              var $5268 = instantiateForValueCall(v3.value1.value1)($5260.value0.head.value0);
-                              if ($5268 instanceof Just) {
+                            if ($5263) {
+                              var $5264 = instantiateForValueCall(v3.value1.value1)($5256.value0.head.value0);
+                              if ($5264 instanceof Just) {
                                 $tco_var_v = Release.value;
                                 $tco_var_v1 = v1;
                                 $tco_var_v2 = v2;
-                                $tco_var_v3 = new Tuple(v3.value0, new ExternExpr(v3.value1.value0, $5268.value0));
+                                $tco_var_v3 = new Tuple(v3.value0, new ExternExpr(v3.value1.value0, $5264.value0));
                                 $copy_v4 = v4;
                                 return;
                               }
@@ -34943,19 +34917,19 @@ var evalExternFromImplWithProfile = function($copy_v) {
                       return v15(true);
                     };
                     if (v3.value1 instanceof ExternExpr && (v3.value1.value1 instanceof Typed && v3.value1.value1.value0 instanceof ForAll)) {
-                      var $5287 = mapMaybe(extractExternTypeApp)(takeWhile(function($5527) {
-                        return !isNotTypeApp($5527);
+                      var $5283 = mapMaybe(extractExternTypeApp)(takeWhile(function($5524) {
+                        return !isNotTypeApp($5524);
                       })(v4));
-                      var $5288 = !$$null($5287);
-                      if ($5288) {
-                        var $5289 = min3(length(v3.value1.value1.value0.value0))(length($5287));
-                        var $5290 = drop($5289)(v4);
-                        var $5291 = shouldInstantiateForSpine($$null(v3.value1.value0))(v)(v1)(v2)(v3.value0)(v3.value1.value1)($5290);
-                        if ($5291) {
-                          var $5295 = (function() {
-                            var $5292 = $5289 === 1;
-                            if ($5292) {
-                              var v14 = head($5287);
+                      var $5284 = !$$null($5283);
+                      if ($5284) {
+                        var $5285 = min3(length(v3.value1.value1.value0.value0))(length($5283));
+                        var $5286 = drop($5285)(v4);
+                        var $5287 = shouldInstantiateForSpine($$null(v3.value1.value0))(v)(v1)(v2)(v3.value0)(v3.value1.value1)($5286);
+                        if ($5287) {
+                          var $5291 = (function() {
+                            var $5288 = $5285 === 1;
+                            if ($5288) {
+                              var v14 = head($5283);
                               if (v14 instanceof Just) {
                                 return v1.instantiateNeutral(v14.value0)(v3.value1.value1);
                               }
@@ -34964,17 +34938,17 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                 return Nothing.value;
                               }
                               ;
-                              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2148, column 9 - line 2150, column 29): " + [v14.constructor.name]);
+                              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2131, column 9 - line 2133, column 29): " + [v14.constructor.name]);
                             }
                             ;
-                            return instantiateNeutralTypes(take($5289)($5287))(v3.value1.value1);
+                            return instantiateNeutralTypes(take($5285)($5283))(v3.value1.value1);
                           })();
-                          if ($5295 instanceof Just) {
+                          if ($5291 instanceof Just) {
                             $tco_var_v = v;
                             $tco_var_v1 = v1;
                             $tco_var_v2 = v2;
-                            $tco_var_v3 = new Tuple(v3.value0, new ExternExpr(v3.value1.value0, $5295.value0));
-                            $copy_v4 = $5290;
+                            $tco_var_v3 = new Tuple(v3.value0, new ExternExpr(v3.value1.value0, $5291.value0));
+                            $copy_v4 = $5286;
                             return;
                           }
                           ;
@@ -34990,15 +34964,15 @@ var evalExternFromImplWithProfile = function($copy_v) {
                     return v13(true);
                   };
                   if (v3.value1 instanceof ExternExpr && (v3.value1.value1 instanceof Typed && v3.value1.value1.value0 instanceof ForAll)) {
-                    var $5310 = uncons(v4);
-                    if ($5310 instanceof Just && ($5310.value0.head instanceof ExternTypeApp && ($5310.value0.head.value0 instanceof ADT && $5310.value0.head.value0.value0 === "Prim.Type"))) {
-                      var $5311 = countLeadingTypeApps(v4) > countForAllVars(v3.value1.value1);
-                      if ($5311) {
+                    var $5306 = uncons(v4);
+                    if ($5306 instanceof Just && ($5306.value0.head instanceof ExternTypeApp && ($5306.value0.head.value0 instanceof ADT && $5306.value0.head.value0.value0 === "Prim.Type"))) {
+                      var $5307 = countLeadingTypeApps(v4) > countForAllVars(v3.value1.value1);
+                      if ($5307) {
                         $tco_var_v = v;
                         $tco_var_v1 = v1;
                         $tco_var_v2 = v2;
                         $tco_var_v3 = new Tuple(v3.value0, new ExternExpr(v3.value1.value0, v3.value1.value1));
-                        $copy_v4 = $5310.value0.tail;
+                        $copy_v4 = $5306.value0.tail;
                         return;
                       }
                       ;
@@ -35011,23 +34985,23 @@ var evalExternFromImplWithProfile = function($copy_v) {
                   return v11(true);
                 };
                 if (v3.value1 instanceof ExternExpr) {
-                  var $5332 = classAccessorField(v3.value1.value1);
-                  if ($5332 instanceof Just) {
-                    var $5333 = mapMaybe(extractExternTypeApp)(takeWhile(function($5528) {
-                      return !isNotTypeApp($5528);
+                  var $5328 = classAccessorField(v3.value1.value1);
+                  if ($5328 instanceof Just) {
+                    var $5329 = mapMaybe(extractExternTypeApp)(takeWhile(function($5525) {
+                      return !isNotTypeApp($5525);
                     })(v4));
-                    var $5334 = uncons(dropWhile(function($5529) {
-                      return !isNotTypeApp($5529);
+                    var $5330 = uncons(dropWhile(function($5526) {
+                      return !isNotTypeApp($5526);
                     })(v4));
-                    if ($5334 instanceof Just && $5334.value0.head instanceof ExternApp) {
-                      var $5335 = uncons($5334.value0.head.value0);
-                      if ($5335 instanceof Just) {
-                        var $5336 = knownInstanceDictionary($5335.value0.head);
-                        if ($5336 instanceof Just) {
-                          var $5337 = notEq5(bind33(v1.lookupDirective(new EvalExtern(v2))(v1.directives))(lookup52(InlineRef.value)))(new Just(InlineNever.value));
-                          if ($5337) {
-                            var info2 = extractClassMethodInfo(v3.value1.value1)($5333);
-                            var dictPrefix = append11(map57(ExternTypeApp.create)($5336.value0.dictTys))((function() {
+                    if ($5330 instanceof Just && $5330.value0.head instanceof ExternApp) {
+                      var $5331 = uncons($5330.value0.head.value0);
+                      if ($5331 instanceof Just) {
+                        var $5332 = knownInstanceDictionary($5331.value0.head);
+                        if ($5332 instanceof Just) {
+                          var $5333 = notEq5(bind33(v1.lookupDirective(new EvalExtern(v2))(v1.directives))(lookup52(InlineRef.value)))(new Just(InlineNever.value));
+                          if ($5333) {
+                            var info2 = extractClassMethodInfo(v3.value1.value1)($5329);
+                            var dictPrefix = append11(map57(ExternTypeApp.create)($5332.value0.dictTys))((function() {
                               if (info2.dictInstTy instanceof Just) {
                                 return [new ExternDictType(info2.dictInstTy.value0)];
                               }
@@ -35036,26 +35010,26 @@ var evalExternFromImplWithProfile = function($copy_v) {
                                 return [];
                               }
                               ;
-                              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2122, column 16 - line 2124, column 28): " + [info2.dictInstTy.constructor.name]);
+                              throw new Error("Failed pattern match at PureScript.Backend.Optimizer.Semantics (line 2105, column 16 - line 2107, column 28): " + [info2.dictInstTy.constructor.name]);
                             })());
                             var dictEnv = (function() {
-                              var $5340 = $$null(v3.value1.value0);
-                              if ($5340) {
+                              var $5336 = $$null(v3.value1.value0);
+                              if ($5336) {
                                 return v1;
                               }
                               ;
                               return addStop(v1)(new EvalExtern(v2))(InlineRef.value);
                             })();
-                            var baseMemberSpine = append11(dictPrefix)(append11([new ExternAccessor(new GetProp($5332.value0))])(append11(map57(ExternTypeApp.create)(info2.methodTys))((function() {
-                              var $5341 = $$null($5335.value0.tail);
-                              if ($5341) {
+                            var baseMemberSpine = append11(dictPrefix)(append11([new ExternAccessor(new GetProp($5328.value0))])(append11(map57(ExternTypeApp.create)(info2.methodTys))((function() {
+                              var $5337 = $$null($5331.value0.tail);
+                              if ($5337) {
                                 return [];
                               }
                               ;
-                              return [new ExternApp($5335.value0.tail)];
+                              return [new ExternApp($5331.value0.tail)];
                             })())));
-                            var memberSpine = foldl162(snocSpine)(baseMemberSpine)($5334.value0.tail);
-                            var v10 = v1.evalExternSpine(dictEnv)($5336.value0.qual)(memberSpine);
+                            var memberSpine = foldl162(snocSpine)(baseMemberSpine)($5330.value0.tail);
+                            var v10 = v1.evalExternSpine(dictEnv)($5332.value0.qual)(memberSpine);
                             if (v10 instanceof Just && memberResolved(v10.value0)) {
                               $tco_done = true;
                               return new Just(v10.value0);
@@ -35083,16 +35057,16 @@ var evalExternFromImplWithProfile = function($copy_v) {
                 return v9(true);
               };
               if (v3.value1 instanceof ExternExpr) {
-                var $5362 = isIdentityImplementation(v3.value1.value1);
-                if ($5362) {
-                  var $5363 = uncons(dropWhile(function($5530) {
-                    return !isNotTypeApp($5530);
+                var $5358 = isIdentityImplementation(v3.value1.value1);
+                if ($5358) {
+                  var $5359 = uncons(dropWhile(function($5527) {
+                    return !isNotTypeApp($5527);
                   })(v4));
-                  if ($5363 instanceof Just && $5363.value0.head instanceof ExternApp) {
-                    var $5364 = all2(isNotTypeApp)($5363.value0.tail);
-                    if ($5364) {
-                      var $5365 = uncons($5363.value0.head.value0);
-                      if ($5365 instanceof Just) {
+                  if ($5359 instanceof Just && $5359.value0.head instanceof ExternApp) {
+                    var $5360 = all2(isNotTypeApp)($5359.value0.tail);
+                    if ($5360) {
+                      var $5361 = uncons($5359.value0.head.value0);
+                      if ($5361 instanceof Just) {
                         var v82 = bind33(v1.lookupDirective(new EvalExtern(v2))(v1.directives))(lookup52(InlineRef.value));
                         if (v82 instanceof Just && v82.value0 instanceof InlineNever) {
                           $tco_done = true;
@@ -35105,15 +35079,15 @@ var evalExternFromImplWithProfile = function($copy_v) {
                         }
                         ;
                         var applied = (function() {
-                          var $5370 = $$null($5365.value0.tail);
-                          if ($5370) {
-                            return $5365.value0.head;
+                          var $5366 = $$null($5361.value0.tail);
+                          if ($5366) {
+                            return $5361.value0.head;
                           }
                           ;
-                          return evalApp(v1)($5365.value0.head)($5365.value0.tail);
+                          return evalApp(v1)($5361.value0.head)($5361.value0.tail);
                         })();
                         $tco_done = true;
-                        return new Just(evalSpine(v1)(applied)($5363.value0.tail));
+                        return new Just(evalSpine(v1)(applied)($5359.value0.tail));
                       }
                       ;
                       return v7(true);
@@ -35131,10 +35105,10 @@ var evalExternFromImplWithProfile = function($copy_v) {
               return v7(true);
             };
             if (v3.value1 instanceof ExternExpr) {
-              var $5387 = uncons(v4);
-              if ($5387 instanceof Just && $5387.value0.head instanceof ExternTypeApp) {
-                var $5388 = bind33(v1.lookupDirective(new EvalExtern(v2))(v1.directives))(lookup52(InlineRef.value));
-                if ($5388 instanceof Just && $5388.value0 instanceof InlineNever) {
+              var $5383 = uncons(v4);
+              if ($5383 instanceof Just && $5383.value0.head instanceof ExternTypeApp) {
+                var $5384 = bind33(v1.lookupDirective(new EvalExtern(v2))(v1.directives))(lookup52(InlineRef.value));
+                if ($5384 instanceof Just && $5384.value0 instanceof InlineNever) {
                   $tco_done = true;
                   return new Just(neutralSpine(new NeutStop(v2))(v4));
                 }
@@ -84989,13 +84963,13 @@ var shadowReuseVars = function(names) {
         }
         ;
         var s = sanitizeIdent(p);
-        var $151 = member45(s)(r.borrowedStrVars) || (member45(s)(r.stackStrVars) || (member119(s)(r.packedStr7Vars) || (member119(s)(r.knownAsciiStrVars) || (member45(s)(r.knownAsciiCharVars) || (member45(s)(r.borrowedAdtVars) || (member45(s)(r.borrowedRcAdtVars) || (member45(s)(r.borrowedRefValVars) || (member212(s)(r.directRecPtrVars) || (member310(s)(r.borrowedTupleVars) || (member46(s)(r.unboxedTupleElemVars) || (member52(s)(r.worklistTupleParams) || (member119(s)(r.worklistNextVars) || (member62(s)(r.flatMapVars) || (member119(s)(r.hoistedForeignObjVars) || (member72(s)(r.linearLoopMaps) || (member82(s)(r.linearMapScalarRec) || (member92(s)(r.stackListParams) || (member102(s)(r.twoListQueues) || (member1110(s)(r.unboxedVars) || (member122(s)(r.unboxedRecStateVars) || (member132(s)(r.intRefVars) || (member142(s)(r.valRefVars) || (member152(s)(r.intSTArrVars) || (member119(s)(r.intArraySliceVars) || (member45(s)(r.int32SliceVars) || (member45(s)(r.sliceOnlyIntVars) || (member119(s)(r.numArraySliceVars) || (member119(s)(r.boxedArraySliceVars) || (member162(s)(r.adtArraySliceVars) || (isJust(r.countedLoopBounds) || (member172(s)(r.downcastAdtVars) || (member172(s)(r.downcastMaybeAdtVars) || (!isEmpty(r.hoistedCtorFields) || (member182(s)(r.scalarizedRecExitVars) || (member192(s)(r.hoParamVars) || (member119(s)(r.lazySelfVars) || (member202(s)(r.knownValPayloadTys) || (member213(s)(r.deferredDirectEffVars) || (member222(s)(r.localDirectFns) || (any2(function(lf) {
+        var $151 = member45(s)(r.borrowedStrVars) || (member45(s)(r.stackStrVars) || (member119(s)(r.packedStr7Vars) || (member119(s)(r.knownAsciiStrVars) || (member45(s)(r.knownAsciiCharVars) || (member45(s)(r.borrowedAdtVars) || (member45(s)(r.borrowedRcAdtVars) || (member45(s)(r.borrowedRefValVars) || (member212(s)(r.directRecPtrVars) || (member310(s)(r.borrowedTupleVars) || (member46(s)(r.unboxedTupleElemVars) || (member52(s)(r.worklistTupleParams) || (member119(s)(r.worklistNextVars) || (member62(s)(r.flatMapVars) || (member119(s)(r.hoistedForeignObjVars) || (member72(s)(r.linearLoopMaps) || (member82(s)(r.linearMapScalarRec) || (member92(s)(r.stackListParams) || (member102(s)(r.twoListQueues) || (member1110(s)(r.unboxedVars) || (member122(s)(r.unboxedRecStateVars) || (member119(s)(r.snocVecParams) || (member119(s)(r.snocStrParams) || (member45(s)(r.stackStrAccParams) || (member132(s)(r.intRefVars) || (member142(s)(r.valRefVars) || (member152(s)(r.intSTArrVars) || (member119(s)(r.intArraySliceVars) || (member45(s)(r.int32SliceVars) || (member45(s)(r.sliceOnlyIntVars) || (member119(s)(r.numArraySliceVars) || (member119(s)(r.boxedArraySliceVars) || (member162(s)(r.adtArraySliceVars) || (isJust(r.countedLoopBounds) || (member172(s)(r.downcastAdtVars) || (member172(s)(r.downcastMaybeAdtVars) || (!isEmpty(r.hoistedCtorFields) || (member182(s)(r.scalarizedRecExitVars) || (member192(s)(r.hoParamVars) || (member119(s)(r.lazySelfVars) || (member202(s)(r.knownValPayloadTys) || (member213(s)(r.deferredDirectEffVars) || (member222(s)(r.localDirectFns) || (any2(function(lf) {
           return elem18(s)(lf.captures);
         })(fromFoldable69(values(r.localDirectFns))) || (member232(s)(r.stWorkerSpecs) || (any2(function(sw) {
           return elem18(s)(sw.captures);
         })(fromFoldable69(values(r.stWorkerSpecs))) || (!isEmpty(r.provenIntCtorVars) || (member119(s)(r.loopAlwaysOkCtor) || (isJust(r.inPlaceCompact) || (isJust(r.suffixCopySpec) || (isJust(r.fusedInlineStr) || (isJust(r.activeArena) || (member242(s)(r.localArenaRecLoops) || (member45(s)(r.localInt32Vars) || (member45(s)(r.smallMulIntVars) || (member45(s)(r.smallMulMaybeIntVars) || (!isEmpty(r.localRangeFns) || maybe(false)(function(ase) {
           return ase.envParam === s;
-        })(r.activeScopedEnv))))))))))))))))))))))))))))))))))))))))))))))))))))));
+        })(r.activeScopedEnv)))))))))))))))))))))))))))))))))))))))))))))))))))))))));
         if ($151) {
           return {
             adtBorrowFns: r.adtBorrowFns,
@@ -85050,12 +85024,9 @@ var shadowReuseVars = function(names) {
             roStrMapForeachStrFns: r.roStrMapForeachStrFns,
             sborrowAsciiFns: r.sborrowAsciiFns,
             scopedEnvFns: r.scopedEnvFns,
-            snocStrParams: r.snocStrParams,
-            snocVecParams: r.snocVecParams,
             spineConsumers: r.spineConsumers,
             spineInitVec: r.spineInitVec,
             spineProducers: r.spineProducers,
-            stackStrAccParams: r.stackStrAccParams,
             strBorrowFns: r.strBorrowFns,
             stringIntoFns: r.stringIntoFns,
             targetArrayPush: r.targetArrayPush,
@@ -85096,6 +85067,9 @@ var shadowReuseVars = function(names) {
             twoListQueues: delete10(s)(r.twoListQueues),
             unboxedVars: delete11(s)(r.unboxedVars),
             unboxedRecStateVars: delete122(s)(r.unboxedRecStateVars),
+            snocVecParams: delete14(s)(r.snocVecParams),
+            snocStrParams: delete14(s)(r.snocStrParams),
+            stackStrAccParams: $$delete14(s)(r.stackStrAccParams),
             intRefVars: delete132(s)(r.intRefVars),
             valRefVars: delete142(s)(r.valRefVars),
             intSTArrVars: delete15(s)(r.intSTArrVars),
@@ -85120,7 +85094,7 @@ var shadowReuseVars = function(names) {
                   return aff.value0.strideVar !== s && aff.value0.colVar !== s;
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.ReuseContextOps (line 144, column 54 - line 146, column 75): " + [aff.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.ReuseContextOps (line 150, column 54 - line 152, column 75): " + [aff.constructor.name]);
               })(delete17(s)(clb.affineAliases));
               return new Just({
                 idxVar: clb.idxVar,
@@ -85271,7 +85245,7 @@ var isArenaRcInVar = function(mbArena) {
       return false;
     }
     ;
-    throw new Error("Failed pattern match at Purust.CodeGen.ReuseContextOps (line 300, column 28 - line 302, column 19): " + [mbArena.constructor.name]);
+    throw new Error("Failed pattern match at Purust.CodeGen.ReuseContextOps (line 306, column 28 - line 308, column 19): " + [mbArena.constructor.name]);
   };
 };
 var isArenaLocalVar = function(mbArena) {
@@ -85284,7 +85258,7 @@ var isArenaLocalVar = function(mbArena) {
       return false;
     }
     ;
-    throw new Error("Failed pattern match at Purust.CodeGen.ReuseContextOps (line 295, column 29 - line 297, column 19): " + [mbArena.constructor.name]);
+    throw new Error("Failed pattern match at Purust.CodeGen.ReuseContextOps (line 301, column 29 - line 303, column 19): " + [mbArena.constructor.name]);
   };
 };
 var hasOutlineBlockingContext = function(r) {
@@ -181589,15 +181563,15 @@ var tryEmitFoldStrStream = function(fc) {
         ;
         if (v12 instanceof Nothing) {
           var ty = inferTypeExpr(fc.currentMod)(fc.aritiesMap)(fc.globalClassFields)(fc.bound)(e);
-          var $191 = eq167(unwrapType(ty))($$String.value);
-          if ($191) {
+          var $192 = eq167(unwrapType(ty))($$String.value);
+          if ($192) {
             return new Tuple("    let " + (tag + (" = " + (fc.boxToWithAlive($$String.value)(fc.bound)(argAlive)(e) + ";\n"))), tag + ".as_str()");
           }
           ;
           return new Tuple("    let " + (tag + (" = " + (fc.boxToWithAlive(Any.value)(fc.bound)(argAlive)(e) + ";\n"))), tag + ".unwrap_string_ref()");
         }
         ;
-        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 364, column 18 - line 375, column 136): " + [v12.constructor.name]);
+        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 365, column 18 - line 376, column 136): " + [v12.constructor.name]);
       };
     };
   };
@@ -181658,15 +181632,15 @@ var tryEmitFoldStrStream = function(fc) {
   if (cpArg instanceof Just && (eq167(unwrapType(fc.elTy))(Int.value) || eq167(unwrapType(fc.elTy))(Any.value))) {
     var v = emitFoldStrRef("__cp_s_owned")(union67(fc.alive)(freeVariables(fc.fExpr)))(cpArg.value0);
     var i32CpVars = (function() {
-      var $228 = eq167(unwrapType(fc.accTy))(Int.value) && (eq167(unwrapType(fc.elTy))(Int.value) && (fc.accParam !== "_" && (!bodyTooLargeOrNestedForInt32(fc.body) && bodyUsesInt32Ops(fc.currentMod)(fc.body))));
-      if ($228) {
+      var $229 = eq167(unwrapType(fc.accTy))(Int.value) && (eq167(unwrapType(fc.elTy))(Int.value) && (fc.accParam !== "_" && (!bodyTooLargeOrNestedForInt32(fc.body) && bodyUsesInt32Ops(fc.currentMod)(fc.body))));
+      if ($229) {
         var unsafe = unsafeInt32Vars(fc.currentMod)("")(fc.body);
         var shadowed = boundNames(fc.body);
-        var $229 = !member180(fc.accParam)(shadowed) && !member180(fc.accParam)(unsafe);
-        if ($229) {
+        var $230 = !member180(fc.accParam)(shadowed) && !member180(fc.accParam)(unsafe);
+        if ($230) {
           var s0 = singleton6(fc.accParam);
-          var $230 = isNativeInt32Expr(s0)(fc.body);
-          if ($230) {
+          var $231 = isNativeInt32Expr(s0)(fc.body);
+          if ($231) {
             return s0;
           }
           ;
@@ -181679,11 +181653,11 @@ var tryEmitFoldStrStream = function(fc) {
       return empty3;
     })();
     var bindUni = (function() {
-      var $231 = fc.elParam !== "_";
-      if ($231) {
+      var $232 = fc.elParam !== "_";
+      if ($232) {
         return "            let mut " + (fc.elParam + (" = " + ((function() {
-          var $232 = eq167(unwrapType(fc.elTy))(Int.value);
-          if ($232) {
+          var $233 = eq167(unwrapType(fc.elTy))(Int.value);
+          if ($233) {
             return "__cp_v";
           }
           ;
@@ -181695,11 +181669,11 @@ var tryEmitFoldStrStream = function(fc) {
     })();
     var uniLoop64 = "        let __cp_bytes = __cp_s.as_bytes();\n" + ("        let mut __cp_pos = 0usize;\n" + ("        while let std::option::Option::Some(__cp_v) = purust_core::purust_decode_code_point_bytes(__cp_bytes, &mut __cp_pos) {\n" + (fc.bindAcc + (bindUni + ("            __fl_acc = " + (fc.mkStepBody(unit) + ";\n        }\n"))))));
     var bindAscii = (function() {
-      var $233 = fc.elParam !== "_";
-      if ($233) {
+      var $234 = fc.elParam !== "_";
+      if ($234) {
         return "            let mut " + (fc.elParam + (" = " + ((function() {
-          var $234 = eq167(unwrapType(fc.elTy))(Int.value);
-          if ($234) {
+          var $235 = eq167(unwrapType(fc.elTy))(Int.value);
+          if ($235) {
             return "__cp_b as i64";
           }
           ;
@@ -181714,8 +181688,8 @@ var tryEmitFoldStrStream = function(fc) {
       return lookup184(nm)(fc.reuseContext.knownAsciiStrVars);
     }));
     var v1 = (function() {
-      var $235 = isEmpty2(i32CpVars);
-      if ($235) {
+      var $236 = isEmpty2(i32CpVars);
+      if ($236) {
         return new Tuple(asciiLoop64, uniLoop64);
       }
       ;
@@ -181740,11 +181714,11 @@ var tryEmitFoldStrStream = function(fc) {
   if (chArg instanceof Just && (eq167(unwrapType(fc.elTy))(Char.value) || eq167(unwrapType(fc.elTy))(Any.value))) {
     var v = emitFoldStrRef("__ch_s_owned")(union67(fc.alive)(freeVariables(fc.fExpr)))(chArg.value0);
     var bindCh = (function() {
-      var $244 = fc.elParam !== "_";
-      if ($244) {
+      var $245 = fc.elParam !== "_";
+      if ($245) {
         return "        let mut " + (fc.elParam + (" = " + ((function() {
-          var $245 = eq167(unwrapType(fc.elTy))(Char.value);
-          if ($245) {
+          var $246 = eq167(unwrapType(fc.elTy))(Char.value);
+          if ($246) {
             return "__ch_el";
           }
           ;
@@ -181760,8 +181734,8 @@ var tryEmitFoldStrStream = function(fc) {
   return Nothing.value;
 };
 var tryEmitFoldStrConcat = function(fc) {
-  var $276 = fc.isRight || (notEq126(unwrapType(fc.accTy))($$String.value) || fc.accParam === "_");
-  if ($276) {
+  var $277 = fc.isRight || (notEq126(unwrapType(fc.accTy))($$String.value) || fc.accParam === "_");
+  if ($277) {
     return Nothing.value;
   }
   ;
@@ -181776,11 +181750,11 @@ var tryEmitFoldStrConcat = function(fc) {
         return Nothing.value;
       };
       if (v2 instanceof UncurriedApp) {
-        var $283 = eq247(directCallName(fc.currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
-        if ($283) {
+        var $284 = eq247(directCallName(fc.currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
+        if ($284) {
           if (v2.value1.length === 2) {
-            var $285 = eq247(localVarName(v2["value1"][0]))(new Just(fc.accParam)) && !member180(fc.accParam)(freeVariables(v2["value1"][1]));
-            if ($285) {
+            var $286 = eq247(localVarName(v2["value1"][0]))(new Just(fc.accParam)) && !member180(fc.accParam)(freeVariables(v2["value1"][1]));
+            if ($286) {
               return new Just(v2["value1"][1]);
             }
             ;
@@ -181796,13 +181770,13 @@ var tryEmitFoldStrConcat = function(fc) {
       return v3(true);
     };
     if (v2 instanceof App2) {
-      var $291 = eq247(directCallName(fc.currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
-      if ($291) {
-        var $292 = toArray3(v2.value1);
-        if ($292.length === 2) {
-          var $293 = eq247(localVarName($292[0]))(new Just(fc.accParam)) && !member180(fc.accParam)(freeVariables($292[1]));
-          if ($293) {
-            return new Just($292[1]);
+      var $292 = eq247(directCallName(fc.currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
+      if ($292) {
+        var $293 = toArray3(v2.value1);
+        if ($293.length === 2) {
+          var $294 = eq247(localVarName($293[0]))(new Just(fc.accParam)) && !member180(fc.accParam)(freeVariables($293[1]));
+          if ($294) {
+            return new Just($293[1]);
           }
           ;
           return v1(true);
@@ -181824,8 +181798,8 @@ var tryEmitFoldStrConcat = function(fc) {
   return Nothing.value;
 };
 var tryEmitFoldScalarRecAcc = function(fc) {
-  var $309 = fc.isRight || fc.accParam === "_";
-  if ($309) {
+  var $310 = fc.isRight || fc.accParam === "_";
+  if ($310) {
     return Nothing.value;
   }
   ;
@@ -181856,11 +181830,11 @@ var tryEmitFoldScalarRecAcc = function(fc) {
           })(rewriteAccReads(v12.value1));
         };
         if (v2 instanceof Accessor && v2.value1 instanceof GetProp) {
-          var $317 = eq247(localVarName(v2.value0))(new Just(fc.accParam));
-          if ($317) {
-            var $318 = lookup249(v2.value1.value0)(fieldMap);
-            if ($318 instanceof Just) {
-              return new Just(new Typed(v12.value0, new Local(new Just($318.value0.varName), $318.value0.lvl)));
+          var $318 = eq247(localVarName(v2.value0))(new Just(fc.accParam));
+          if ($318) {
+            var $319 = lookup249(v2.value1.value0)(fieldMap);
+            if ($319 instanceof Just) {
+              return new Just(new Typed(v12.value0, new Local(new Just($319.value0.varName), $319.value0.lvl)));
             }
             ;
             return v3(true);
@@ -181896,8 +181870,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
           ;
           throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 72, column 28 - line 74, column 63): " + [v12.value0.constructor.name]);
         })();
-        var $332 = nm === fc.accParam;
-        if ($332) {
+        var $333 = nm === fc.accParam;
+        if ($333) {
           return Nothing.value;
         }
         ;
@@ -182014,8 +181988,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
           ;
           throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 92, column 31 - line 94, column 64): " + [v12.value0.constructor.name]);
         })();
-        var $382 = lName === fc.accParam;
-        if ($382) {
+        var $383 = lName === fc.accParam;
+        if ($383) {
           return Nothing.value;
         }
         ;
@@ -182026,8 +182000,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
         })(rewriteAccReads(v12.value2)))(rewriteAccReads(v12.value3));
       }
       ;
-      var $387 = !member180(fc.accParam)(freeVariables(v12));
-      if ($387) {
+      var $388 = !member180(fc.accParam)(freeVariables(v12));
+      if ($388) {
         return new Just(v12);
       }
       ;
@@ -182080,8 +182054,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                   ;
                   throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 126, column 31 - line 128, column 64): " + [v12.value0.constructor.name]);
                 })();
-                var $404 = lName === fc.accParam;
-                if ($404) {
+                var $405 = lName === fc.accParam;
+                if ($405) {
                   return Nothing.value;
                 }
                 ;
@@ -182092,20 +182066,20 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                 })(rewriteAccReads(v12.value2)))(rewriteBodyLeavesDepth(depth)(tag + "l")(v12.value3));
               }
               ;
-              var $409 = depth < 2;
-              if ($409) {
+              var $410 = depth < 2;
+              if ($410) {
                 return bind1147(inlineRecHelperCall(fc.currentMod)(fc.reuseContext.localFoldStepFns)(fc.accParam)(tag)(e))(rewriteBodyLeavesDepth(depth + 1 | 0)(tag + "h"));
               }
               ;
               return Nothing.value;
             };
             if (v12 instanceof Update) {
-              var $411 = eq247(localVarName(v12.value0))(new Just(fc.accParam));
-              if ($411) {
-                var $415 = all2(function(v5) {
+              var $412 = eq247(localVarName(v12.value0))(new Just(fc.accParam));
+              if ($412) {
+                var $416 = all2(function(v5) {
                   return member181(v5.value0)(fieldMap);
                 })(v12.value1);
-                if ($415) {
+                if ($416) {
                   var updMap = fromFoldable184(map1426(function(v5) {
                     return new Tuple(v5.value0, v5.value1);
                   })(v12.value1));
@@ -182134,12 +182108,12 @@ var tryEmitFoldScalarRecAcc = function(fc) {
             return v4(true);
           };
           if (v12 instanceof Lit && v12.value0 instanceof LitRecord) {
-            var $424 = length(v12.value0.value0) === length(fieldEntries);
-            if ($424) {
-              var $428 = all2(function(v3) {
+            var $425 = length(v12.value0.value0) === length(fieldEntries);
+            if ($425) {
+              var $429 = all2(function(v3) {
                 return member181(v3.value0)(fieldMap);
               })(v12.value0.value0);
-              if ($428) {
+              if ($429) {
                 return map573(function(ps$prime) {
                   return new Lit(new LitRecord(ps$prime));
                 })(traverse130(function(v3) {
@@ -182170,11 +182144,11 @@ var tryEmitFoldScalarRecAcc = function(fc) {
       ;
       if (v1 instanceof Just) {
         var strMapFields = (function() {
-          var $436 = fc.hasMapAdt && member238("Data_Ord_ordString")(fc.aritiesMap);
-          if ($436) {
+          var $437 = fc.hasMapAdt && member238("Data_Ord_ordString")(fc.aritiesMap);
+          if ($437) {
             return fromFoldable337(mapMaybe(function(f) {
-              var $437 = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)(f.ty) === fc.mapRustRepr && isLinearStringMapRecField(fc.currentMod)(fc.reuseContext.localOrdKinds)(fc.accParam)(f.key)(f.varName)(v1.value0);
-              if ($437) {
+              var $438 = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)(f.ty) === fc.mapRustRepr && isLinearStringMapRecField(fc.currentMod)(fc.reuseContext.localOrdKinds)(fc.accParam)(f.key)(f.varName)(v1.value0);
+              if ($438) {
                 return new Just(new Tuple(f.varName, {
                   kind: LinearStringMap.value,
                   varName: "__fl_sm_" + f.varName
@@ -182198,7 +182172,7 @@ var tryEmitFoldScalarRecAcc = function(fc) {
             return f.varName;
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 269, column 47 - line 271, column 46): " + [v2.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 270, column 47 - line 272, column 46): " + [v2.constructor.name]);
         })(fieldEntries);
         var stateTuple = "(" + (joinWith(", ")(stateVars) + ",)");
         var statePat = "(" + (joinWith(", ")(map1621(function(v2) {
@@ -182344,8 +182318,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
           };
         })(fc.bound)(fieldEntries);
         var scalarLoopBound = (function() {
-          var $440 = fc.elParam !== "_";
-          if ($440) {
+          var $441 = fc.elParam !== "_";
+          if ($441) {
             return insert162(fc.elParam)(fc.elTy)(scalarBound0);
           }
           ;
@@ -182404,11 +182378,19 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                   var orderedExprs = map2015(function(f) {
                     return fromMaybe(f.expr)(lookup331(f.key)(propMap));
                   })(fieldEntries);
+                  var unchangedVars = fromFoldable246(mapMaybe(function(v32) {
+                    var $452 = eq247(localVarName(v32.value1))(new Just(v32.value0.varName));
+                    if ($452) {
+                      return new Just(v32.value0.varName);
+                    }
+                    ;
+                    return Nothing.value;
+                  })(zip(fieldEntries)(orderedExprs)));
                   var eFrees = map2142(freeVariables)(orderedExprs);
                   var strMapFvs = foldl2(function(acc) {
                     return function(v32) {
-                      var $451 = member328(v32.value1.varName)(strMapFields);
-                      if ($451) {
+                      var $456 = member328(v32.value1.varName)(strMapFields);
+                      if ($456) {
                         return union67(acc)(fromMaybe(empty3)(index(eFrees)(v32.value0)));
                       }
                       ;
@@ -182421,7 +182403,7 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                       var subF = drop(i + 1 | 0)(eFrees);
                       var exprI = fromMaybe(f.expr)(index(orderedExprs)(i));
                       var unchanged2 = eq247(localVarName(exprI))(new Just(f.varName));
-                      var aAlive = unions16([curAlive, strMapFvs, foldl2(union218)(empty3)(subF)]);
+                      var aAlive = unions16([curAlive, strMapFvs, unchangedVars, foldl2(union218)(empty3)(subF)]);
                       if (unchanged2) {
                         return {
                           prep: "",
@@ -182445,7 +182427,7 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                         };
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 193, column 42 - line 203, column 45): " + [v32.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 194, column 42 - line 204, column 45): " + [v32.constructor.name]);
                     };
                   })(fieldEntries);
                   return "{ " + (joinWith("")(map2214(function(v32) {
@@ -182476,7 +182458,7 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                       return "if " + (cCode + (" { " + (emitLeafUpdate(curCtx)(curBound)(curAlive)(v32.value0.value1) + (" } else { " + (emitBranches(idx + 1 | 0) + " }")))));
                     }
                     ;
-                    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 208, column 51 - line 216, column 159): " + [v32.constructor.name]);
+                    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 209, column 51 - line 217, column 159): " + [v32.constructor.name]);
                   };
                   return emitBranches(0);
                 }
@@ -182492,7 +182474,7 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                       return "lvl_" + show96(unwrap81(v2.value1));
                     }
                     ;
-                    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 219, column 40 - line 221, column 73): " + [v2.value0.constructor.name]);
+                    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 220, column 40 - line 222, column 73): " + [v2.value0.constructor.name]);
                   })();
                   var v3 = tryEmitScalarRecMapLeaf(fc.emitExpr)(fc.renames)(fc.valueEnums)(fc.currentMod)(fc.allZeroArity)(curCtx)(fc.aritiesMap)(fc.globalClassFields)(curBound)(curAlive)(fc.accParam)(fieldEntries)(strMapFieldSet)(lName)(v2.value2)(v2.value3)(function(nr) {
                     return function(nb) {
@@ -183068,10 +183050,10 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                       return "{ let mut " + (lName + (" = " + (vRaw + ("; " + (emitLeafUpdate(nextCtx)(nextBound)(curAlive)(v2.value3) + " }")))));
                     }
                     ;
-                    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 225, column 41 - line 264, column 144): " + [v4.constructor.name]);
+                    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 226, column 41 - line 265, column 144): " + [v4.constructor.name]);
                   }
                   ;
-                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 223, column 31 - line 264, column 144): " + [v3.constructor.name]);
+                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 224, column 31 - line 265, column 144): " + [v3.constructor.name]);
                 }
                 ;
                 return "";
@@ -183081,13 +183063,13 @@ var tryEmitFoldScalarRecAcc = function(fc) {
         };
         var updateCode = emitLeafUpdate(scalarStepReuse)(scalarLoopBound)(scalarLoopAlive)(v1.value0);
         var loopBodyCode = (function() {
-          var $482 = eq167(unwrapType(fc.elTy))(Int.value);
-          if ($482) {
+          var $487 = eq167(unwrapType(fc.elTy))(Int.value);
+          if ($487) {
             return "    let " + (statePat + (" = match purust_core::IntItemsRef::from(&__fl_arr) {\n" + ("        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" + ("            for &__fl_el32 in __fl_ints.iter() {\n                let __fl_el: i64 = __fl_el32 as i64;\n" + (fc.intBindEl + ("                " + (updateCode + ("\n            }\n            " + (stateTuple + ("\n        }\n" + ("        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" + ("            for &__fl_el in __fl_ints.iter() {\n" + (fc.intBindEl + ("                " + (updateCode + ("\n            }\n            " + (stateTuple + ("\n        }\n" + ("        _ => purust_core::cold_call(|| {\n" + ("            for __fl_el in __fl_arr.array_iter() {\n" + (fc.boxedBindEl + ("                " + (updateCode + ("\n            }\n            " + (stateTuple + "\n        }),\n    };\n")))))))))))))))))))))))));
           }
           ;
-          var $483 = eq167(unwrapType(fc.elTy))($$Number.value);
-          if ($483) {
+          var $488 = eq167(unwrapType(fc.elTy))($$Number.value);
+          if ($488) {
             return "    let " + (statePat + (" = match purust_core::IntItemsRef::from(&__fl_arr) {\n" + ("        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" + ("            for &__fl_el in __fl_nums.iter() {\n" + (fc.numBindEl + ("                " + (updateCode + ("\n            }\n            " + (stateTuple + ("\n        }\n" + ("        _ => purust_core::cold_call(|| {\n" + ("            for __fl_el in __fl_arr.array_iter() {\n" + (fc.boxedBindEl + ("                " + (updateCode + ("\n            }\n            " + (stateTuple + "\n        }),\n    };\n")))))))))))))))));
           }
           ;
@@ -183112,15 +183094,15 @@ var tryEmitFoldScalarRecAcc = function(fc) {
               return "    for __fl_el in __fl_arr.array_iter() {\n" + (fc.boxedBindEl + ("        " + (updateCode + "\n    }\n")));
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 313, column 39 - line 350, column 71): " + [fc.borrowScalarSliceMethod.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 314, column 39 - line 351, column 71): " + [fc.borrowScalarSliceMethod.constructor.name]);
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 300, column 31 - line 350, column 71): " + [fc.borrowAdtTy.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 301, column 31 - line 351, column 71): " + [fc.borrowAdtTy.constructor.name]);
         })();
         return new Just("{\n" + (initBinds + ("    let __fl_arr = " + (fc.arrCode + (";\n" + (loopBodyCode + (postLoopMat + ("    " + (finalRecCode + "\n}")))))))));
       }
       ;
-      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 137, column 18 - line 351, column 161): " + [v1.constructor.name]);
+      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 137, column 18 - line 352, column 161): " + [v1.constructor.name]);
     }
     ;
     return Nothing.value;
@@ -183129,8 +183111,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
   return Nothing.value;
 };
 var tryEmitFoldMapToArray = function(fc) {
-  var $530 = fc.isRight || !fc.hasMapAdt;
-  if ($530) {
+  var $535 = fc.isRight || !fc.hasMapAdt;
+  if ($535) {
     return Nothing.value;
   }
   ;
@@ -183149,7 +183131,7 @@ var tryEmitFoldMapToArray = function(fc) {
               return "lvl_" + show96(unwrap81(v2.value1));
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 528, column 26 - line 530, column 61): " + [v2.value0.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 529, column 26 - line 531, column 61): " + [v2.value0.constructor.name]);
           })();
           return nm !== targetVar;
         }
@@ -183157,9 +183139,9 @@ var tryEmitFoldMapToArray = function(fc) {
         return all2(go)(exprChildren(e));
       };
       if (v2 instanceof Accessor && v2.value1 instanceof GetCtorField) {
-        var $537 = eq247(localVarName(v2.value0))(new Just(targetVar));
-        if ($537) {
-          var $540 = (function() {
+        var $542 = eq247(localVarName(v2.value0))(new Just(targetVar));
+        if ($542) {
+          var $545 = (function() {
             if (v2.value1.value0.value0 instanceof Just) {
               return replaceAll(".")("_")(v2.value1.value0.value0.value0);
             }
@@ -183168,10 +183150,10 @@ var tryEmitFoldMapToArray = function(fc) {
               return fc.currentMod;
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 523, column 24 - line 525, column 42): " + [v2.value1.value0.value0.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 524, column 24 - line 526, column 42): " + [v2.value1.value0.value0.constructor.name]);
           })();
-          var $541 = $540 === "Data_Tuple" && (sanitizeIdent(v2.value1.value3) === "Tuple" && (v2.value1.value5 === 0 || v2.value1.value5 === 1));
-          if ($541) {
+          var $546 = $545 === "Data_Tuple" && (sanitizeIdent(v2.value1.value3) === "Tuple" && (v2.value1.value5 === 0 || v2.value1.value5 === 1));
+          if ($546) {
             return true;
           }
           ;
@@ -183216,8 +183198,8 @@ var tryEmitFoldMapToArray = function(fc) {
   if (matchedMap instanceof Just) {
     var srcAlive = union67(fc.alive)(freeVariables(fc.fExpr));
     var mapPrefix$prime = (function() {
-      var $566 = fc.currentMod === "Data_Map_Internal";
-      if ($566) {
+      var $571 = fc.currentMod === "Data_Map_Internal";
+      if ($571) {
         return "crate::";
       }
       ;
@@ -183229,13 +183211,13 @@ var tryEmitFoldMapToArray = function(fc) {
         var nSan = sanitizeIdent(v1.value0.value0);
         var lTy = fromMaybe(Any.value)(lookup183(nSan)(fc.bound));
         var lRepr = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)(lTy);
-        var $568 = lRepr === mapRepr$prime;
-        if ($568) {
+        var $573 = lRepr === mapRepr$prime;
+        if ($573) {
           return new Tuple("", nSan + ".as_ref()");
         }
         ;
-        var $569 = lRepr === "crate::UnknownType";
-        if ($569) {
+        var $574 = lRepr === "crate::UnknownType";
+        if ($574) {
           return new Tuple("", nSan + (".unwrap_class::<" + (mapPrefix$prime + "Map>()")));
         }
         ;
@@ -183247,31 +183229,31 @@ var tryEmitFoldMapToArray = function(fc) {
           return new Tuple("    let __mta_m = " + (fc.boxToWithAlive(mapTy$prime)(fc.bound)(srcAlive)(matchedMap.value0) + ";\n"), "__mta_m.as_ref()");
         };
         if (v1 instanceof Accessor && v1.value1 instanceof GetProp) {
-          var $574 = localVarName(v1.value0);
-          if ($574 instanceof Just) {
-            var $575 = !member423($574.value0)(fc.reuseContext.unboxedVars);
-            if ($575) {
-              var $576 = !member516($574.value0)(fc.reuseContext.unboxedRecStateVars);
-              if ($576) {
-                var $577 = !member611($574.value0)(fc.reuseContext.scalarizedRecExitVars);
-                if ($577) {
-                  var $578 = lookup183($574.value0)(fc.bound);
-                  if ($578 instanceof Just) {
-                    var $579 = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)($578.value0) === "crate::UnknownType";
-                    if ($579) {
-                      var $580 = closedRecordStruct(fc.reuseContext.typedRecordLayouts)(fc.renames)(fc.reuseContext.knownRecordShapes)($578.value0);
-                      if ($580 instanceof Just) {
-                        var $581 = member180(v1.value1.value0)($580.value0.fieldSet);
-                        if ($581) {
+          var $579 = localVarName(v1.value0);
+          if ($579 instanceof Just) {
+            var $580 = !member423($579.value0)(fc.reuseContext.unboxedVars);
+            if ($580) {
+              var $581 = !member516($579.value0)(fc.reuseContext.unboxedRecStateVars);
+              if ($581) {
+                var $582 = !member611($579.value0)(fc.reuseContext.scalarizedRecExitVars);
+                if ($582) {
+                  var $583 = lookup183($579.value0)(fc.bound);
+                  if ($583 instanceof Just) {
+                    var $584 = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)($583.value0) === "crate::UnknownType";
+                    if ($584) {
+                      var $585 = closedRecordStruct(fc.reuseContext.typedRecordLayouts)(fc.renames)(fc.reuseContext.knownRecordShapes)($583.value0);
+                      if ($585 instanceof Just) {
+                        var $586 = member180(v1.value1.value0)($585.value0.fieldSet);
+                        if ($586) {
                           var refE = (function() {
-                            var $582 = member180($574.value0)(fc.reuseContext.borrowedRefValVars);
-                            if ($582) {
-                              return $574.value0;
+                            var $587 = member180($579.value0)(fc.reuseContext.borrowedRefValVars);
+                            if ($587) {
+                              return $579.value0;
                             }
                             ;
-                            return "&(" + ($574.value0 + ")");
+                            return "&(" + ($579.value0 + ")");
                           })();
-                          return new Tuple("    let __mta_m_cow: std::borrow::Cow<'_, crate::UnknownType> = match " + (refE + (" { purust_core::Value::" + ($580.value0.structName + ("(ref __rr) => std::borrow::Cow::Borrowed(__rr." + (recordFieldIdent(fc.renames)(v1.value1.value0) + (".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" + (fieldBase(fc.renames)(v1.value1.value0) + "()) };\n"))))))), "__mta_m_cow.unwrap_class::<" + (mapPrefix$prime + "Map>()"));
+                          return new Tuple("    let __mta_m_cow: std::borrow::Cow<'_, crate::UnknownType> = match " + (refE + (" { purust_core::Value::" + ($585.value0.structName + ("(ref __rr) => std::borrow::Cow::Borrowed(__rr." + (recordFieldIdent(fc.renames)(v1.value1.value0) + (".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" + (fieldBase(fc.renames)(v1.value1.value0) + "()) };\n"))))))), "__mta_m_cow.unwrap_class::<" + (mapPrefix$prime + "Map>()"));
                         }
                         ;
                         return v4(true);
@@ -183301,15 +183283,15 @@ var tryEmitFoldMapToArray = function(fc) {
         return v4(true);
       };
       if (v1 instanceof Accessor && v1.value1 instanceof GetProp) {
-        var $590 = localVarName(v1.value0);
-        if ($590 instanceof Just) {
-          var $591 = lookup523($590.value0)(fc.reuseContext.directRecPtrVars);
-          if ($591 instanceof Just) {
-            var $592 = member180(v1.value1.value0)($591.value0.fieldSet);
-            if ($592) {
-              var $593 = isNothing(lookupRecordFieldKind(fc.reuseContext.typedRecordLayouts)($591.value0.structName)(v1.value1.value0));
-              if ($593) {
-                return new Tuple("", $591.value0.ptrVar + ("." + (recordFieldIdent(fc.renames)(v1.value1.value0) + (".as_ref().unwrap().unwrap_class::<" + (mapPrefix$prime + "Map>()")))));
+        var $595 = localVarName(v1.value0);
+        if ($595 instanceof Just) {
+          var $596 = lookup523($595.value0)(fc.reuseContext.directRecPtrVars);
+          if ($596 instanceof Just) {
+            var $597 = member180(v1.value1.value0)($596.value0.fieldSet);
+            if ($597) {
+              var $598 = isNothing(lookupRecordFieldKind(fc.reuseContext.typedRecordLayouts)($596.value0.structName)(v1.value1.value0));
+              if ($598) {
+                return new Tuple("", $596.value0.ptrVar + ("." + (recordFieldIdent(fc.renames)(v1.value1.value0) + (".as_ref().unwrap().unwrap_class::<" + (mapPrefix$prime + "Map>()")))));
               }
               ;
               return v2(true);
@@ -183509,29 +183491,29 @@ var tryEmitFoldMapToArray = function(fc) {
     var mtaStepRaw = fc.emitExpr(fc.renames)(fc.valueEnums)(fc.currentMod)(fc.allZeroArity)(mtaReuse)(Nothing.value)(fc.aritiesMap)(fc.globalClassFields)(fc.loopBound)(fc.loopAlive)(false)(fc.body);
     var mtaStepCode = boxUnbox(fc.renames)(fc.valueEnums)(fc.globalClassFields)(fc.currentMod)(fc.accTy)(mtaStepTy)(mtaStepRaw);
     var elBind = (function() {
-      var $625 = fc.elParam === "_" || useVirtualTuple;
-      if ($625) {
+      var $630 = fc.elParam === "_" || useVirtualTuple;
+      if ($630) {
         return "";
       }
       ;
-      var $626 = eq247(fc.borrowAdtTy)(new Just(fc.tupleRust));
-      if ($626) {
+      var $631 = eq247(fc.borrowAdtTy)(new Just(fc.tupleRust));
+      if ($631) {
         return "let __mta_tup = " + (fc.tupleRust + ("::Tuple(__mta_k.clone(), __mta_v.clone()); let " + (fc.elParam + (": &" + (fc.tupleRust + " = &__mta_tup; ")))));
       }
       ;
       return "let mut " + (fc.elParam + (" = " + (boxUnbox(fc.renames)(fc.valueEnums)(fc.globalClassFields)(fc.currentMod)(fc.elTy)(tupleTy$prime)("std::rc::Rc::new(" + (fc.tupleRust + "::Tuple(__mta_k.clone(), __mta_v.clone()))")) + "; ")));
     })();
     var accPat = (function() {
-      var $627 = fc.accParam === "_";
-      if ($627) {
+      var $632 = fc.accParam === "_";
+      if ($632) {
         return "__mta_acc";
       }
       ;
       return "mut " + fc.accParam;
     })();
     var fusedLsmFold = (function() {
-      var $628 = fc.elParam === "_" || useVirtualTuple && !contains("__mta_k")(mtaStepCode);
-      if ($628) {
+      var $633 = fc.elParam === "_" || useVirtualTuple && !contains("__mta_k")(mtaStepCode);
+      if ($633) {
         return map2412(function(b) {
           var valRefTy = (function() {
             if (b.mbScalarRec instanceof Just) {
@@ -183542,7 +183524,7 @@ var tryEmitFoldMapToArray = function(fc) {
               return "&crate::UnknownType";
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 615, column 36 - line 617, column 59): " + [b.mbScalarRec.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 616, column 36 - line 618, column 59): " + [b.mbScalarRec.constructor.name]);
           })();
           var fusedStepCode = (function() {
             if (b.mbScalarRec instanceof Just) {
@@ -183693,7 +183675,7 @@ var tryEmitFoldMapToArray = function(fc) {
               return mtaStepCode;
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 608, column 41 - line 614, column 49): " + [b.mbScalarRec.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 609, column 41 - line 615, column 49): " + [b.mbScalarRec.constructor.name]);
           })();
           return "{\n    let __mta_init: " + (fc.accTyStr + (" = " + (fc.initCode + (";\n" + (b.initCode + (b.loopCode + ("    " + (b.lsmVar + (".fold_values_sorted(__mta_init, |" + (accPat + (": " + (fc.accTyStr + (", __mta_v: " + (valRefTy + ("| -> " + (fc.accTyStr + (" { " + (fusedStepCode + " })\n}"))))))))))))))))));
         })(tryEmitLinearStrMapFoldBuild(fc.emitExpr)(fc.renames)(fc.valueEnums)(fc.currentMod)(fc.allZeroArity)(fc.reuseContext)(fc.aritiesMap)(fc.globalClassFields)(fc.bound)(srcAlive)(matchedMap.value0));
@@ -183702,8 +183684,8 @@ var tryEmitFoldMapToArray = function(fc) {
       return Nothing.value;
     })();
     var mtaFoldCall = (function() {
-      var $633 = fc.elParam === "_" || useVirtualTuple && !contains("__mta_k")(mtaStepCode);
-      if ($633) {
+      var $638 = fc.elParam === "_" || useVirtualTuple && !contains("__mta_k")(mtaStepCode);
+      if ($638) {
         return fc.mapPrefix + ("__purust_map_fold_values(" + (v.value1 + (", __mta_init, |" + (accPat + (": " + (fc.accTyStr + (", __mta_v: &crate::UnknownType| -> " + (fc.accTyStr + (" { " + (mtaStepCode + " })"))))))))));
       }
       ;
@@ -183716,7 +183698,7 @@ var tryEmitFoldMapToArray = function(fc) {
     return new Just(fromMaybe("{\n    let __mta_init: " + (fc.accTyStr + (" = " + (fc.initCode + (";\n" + (v.value0 + ("    " + (mtaFoldCall + "\n}"))))))))(fusedLsmFold));
   }
   ;
-  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 536, column 10 - line 621, column 156): " + [matchedMap.constructor.name]);
+  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 537, column 10 - line 622, column 156): " + [matchedMap.constructor.name]);
 };
 
 // output/Purust.CodeGen.Array.TraverseEmit/index.js
@@ -250840,10 +250822,10 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                 return Nothing.value;
                               };
                               if (stepPair instanceof Just && (v instanceof Lit && v.value0 instanceof LitRecord)) {
-                                var $227 = !fSpec.isRight;
-                                if ($227) {
-                                  var $228 = length(v.value0.value0) >= 1 && length(v.value0.value0) <= 8;
-                                  if ($228) {
+                                var $228 = !fSpec.isRight;
+                                if ($228) {
+                                  var $229 = length(v.value0.value0) >= 1 && length(v.value0.value0) <= 8;
+                                  if ($229) {
                                     var rewriteNestedFold = function(curAcc) {
                                       return function(e) {
                                         var v3 = stripCodegenWrappers(e);
@@ -250853,10 +250835,10 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                             return Nothing.value;
                                           };
                                           if (v4 instanceof Just && v4.value0 instanceof FoldArray) {
-                                            var $231 = !v4.value0.value0.isRight;
-                                            if ($231) {
-                                              var $232 = eq203(localVarName(v4.value0.value0.init))(new Just(curAcc));
-                                              if ($232) {
+                                            var $232 = !v4.value0.value0.isRight;
+                                            if ($232) {
+                                              var $233 = eq203(localVarName(v4.value0.value0.init))(new Just(curAcc));
+                                              if ($233) {
                                                 return new Just({
                                                   fFn: v3.value0,
                                                   isUncurried: false,
@@ -250879,10 +250861,10 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                             return Nothing.value;
                                           };
                                           if (v4 instanceof Just && v4.value0 instanceof FoldArray) {
-                                            var $238 = !v4.value0.value0.isRight;
-                                            if ($238) {
-                                              var $239 = eq203(localVarName(v4.value0.value0.init))(new Just(curAcc));
-                                              if ($239) {
+                                            var $239 = !v4.value0.value0.isRight;
+                                            if ($239) {
+                                              var $240 = eq203(localVarName(v4.value0.value0.init))(new Just(curAcc));
+                                              if ($240) {
                                                 return new Just({
                                                   fFn: v3.value0,
                                                   isUncurried: true,
@@ -250915,8 +250897,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                           ;
                                           if (fExpr instanceof Abs) {
                                             var k = length5(fExpr.value0);
-                                            var $249 = k >= rem2;
-                                            if ($249) {
+                                            var $250 = k >= rem2;
+                                            if ($250) {
                                               return new Abs(fExpr.value0, newBody);
                                             }
                                             ;
@@ -250925,8 +250907,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                           ;
                                           if (fExpr instanceof UncurriedAbs) {
                                             var k = length(fExpr.value0);
-                                            var $252 = k >= rem2;
-                                            if ($252) {
+                                            var $253 = k >= rem2;
+                                            if ($253) {
                                               return new UncurriedAbs(fExpr.value0, newBody);
                                             }
                                             ;
@@ -250993,15 +250975,15 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                           return all2(go)(exprChildren(e));
                                         };
                                         if (v3 instanceof App2) {
-                                          var $282 = directCallName(currentMod)(v3.value0);
-                                          if ($282 instanceof Just) {
-                                            var $283 = lookup295($282.value0)(reuseContext.adtBorrowFns);
-                                            if ($283 instanceof Just) {
-                                              var $284 = !$283.value0.rcBorrow;
-                                              if ($284) {
+                                          var $283 = directCallName(currentMod)(v3.value0);
+                                          if ($283 instanceof Just) {
+                                            var $284 = lookup295($283.value0)(reuseContext.adtBorrowFns);
+                                            if ($284 instanceof Just) {
+                                              var $285 = !$284.value0.rcBorrow;
+                                              if ($285) {
                                                 return all2(function(v5) {
-                                                  var $286 = v5.value0 === $283.value0.paramIdx && eq203(localVarName(v5.value1))(new Just(targetVar));
-                                                  if ($286) {
+                                                  var $287 = v5.value0 === $284.value0.paramIdx && eq203(localVarName(v5.value1))(new Just(targetVar));
+                                                  if ($287) {
                                                     return true;
                                                   }
                                                   ;
@@ -251023,8 +251005,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                       return go;
                                     };
                                     var mapPrefix = (function() {
-                                      var $293 = currentMod === "Data_Map_Internal";
-                                      if ($293) {
+                                      var $294 = currentMod === "Data_Map_Internal";
+                                      if ($294) {
                                         return "crate::";
                                       }
                                       ;
@@ -251059,11 +251041,11 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                             })(rewriteRecProps(targetVar)(v3.value1));
                                           };
                                           if (v4 instanceof Accessor && v4.value1 instanceof GetProp) {
-                                            var $301 = eq203(localVarName(v4.value0))(new Just(targetVar));
-                                            if ($301) {
-                                              var $302 = lookup1130(v4.value1.value0)(fieldMap);
-                                              if ($302 instanceof Just) {
-                                                return new Just(new Typed(v3.value0, new Local(new Just($302.value0.varName), $302.value0.lvl)));
+                                            var $302 = eq203(localVarName(v4.value0))(new Just(targetVar));
+                                            if ($302) {
+                                              var $303 = lookup1130(v4.value1.value0)(fieldMap);
+                                              if ($303 instanceof Just) {
+                                                return new Just(new Typed(v3.value0, new Local(new Just($303.value0.varName), $303.value0.lvl)));
                                               }
                                               ;
                                               return v5(true);
@@ -251099,8 +251081,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                             ;
                                             throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 98, column 26 - line 100, column 61): " + [v3.value0.constructor.name]);
                                           })();
-                                          var $316 = nm === targetVar;
-                                          if ($316) {
+                                          var $317 = nm === targetVar;
+                                          if ($317) {
                                             return Nothing.value;
                                           }
                                           ;
@@ -251217,8 +251199,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                             ;
                                             throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 118, column 29 - line 120, column 62): " + [v3.value0.constructor.name]);
                                           })();
-                                          var $366 = lName === targetVar;
-                                          if ($366) {
+                                          var $367 = lName === targetVar;
+                                          if ($367) {
                                             return map1259(function(v$prime) {
                                               return new Let(v3.value0, v3.value1, v$prime, v3.value3);
                                             })(rewriteRecProps(targetVar)(v3.value2));
@@ -251232,8 +251214,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                         }
                                         ;
                                         if (v3 instanceof EffectPure) {
-                                          return map1259(function($748) {
-                                            return NeutralExpr(EffectPure.create($748));
+                                          return map1259(function($753) {
+                                            return NeutralExpr(EffectPure.create($753));
                                           })(rewriteRecProps(targetVar)(v3.value0));
                                         }
                                         ;
@@ -251249,8 +251231,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                             ;
                                             throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 125, column 29 - line 127, column 62): " + [v3.value0.constructor.name]);
                                           })();
-                                          var $374 = lName === targetVar;
-                                          if ($374) {
+                                          var $375 = lName === targetVar;
+                                          if ($375) {
                                             return map1259(function(v$prime) {
                                               return new EffectBind(v3.value0, v3.value1, v$prime, v3.value3);
                                             })(rewriteRecProps(targetVar)(v3.value2));
@@ -251290,8 +251272,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                           })(bsArr)))(rewriteRecProps(targetVar)(v3.value2));
                                         }
                                         ;
-                                        var $391 = !member1129(targetVar)(freeVariables(v3));
-                                        if ($391) {
+                                        var $392 = !member1129(targetVar)(freeVariables(v3));
+                                        if ($392) {
                                           return new Just(v3);
                                         }
                                         ;
@@ -251320,18 +251302,18 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                 return Nothing.value;
                                               };
                                               if (v4 instanceof Just) {
-                                                var $394 = index(v4.value0.value0)(0);
-                                                if ($394 instanceof Just) {
-                                                  var $395 = index(v4.value0.value0)(1);
-                                                  if ($395 instanceof Just) {
-                                                    var $396 = $394.value0 !== "_";
-                                                    if ($396) {
-                                                      var $397 = !member1129($394.value0)(accVarSet);
-                                                      if ($397) {
-                                                        var $398 = !member1129($395.value0)(accVarSet);
-                                                        if ($398) {
+                                                var $395 = index(v4.value0.value0)(0);
+                                                if ($395 instanceof Just) {
+                                                  var $396 = index(v4.value0.value0)(1);
+                                                  if ($396 instanceof Just) {
+                                                    var $397 = $395.value0 !== "_";
+                                                    if ($397) {
+                                                      var $398 = !member1129($395.value0)(accVarSet);
+                                                      if ($398) {
+                                                        var $399 = !member1129($396.value0)(accVarSet);
+                                                        if ($399) {
                                                           return bind406(rewriteRecProps(curAcc)(v3.value0.r.arr))(function(rwInArr) {
-                                                            return bind406(rewriteBodyLeavesFor(depth)(tag + "n")($394.value0)(v4.value0.value1))(function(rwInBody) {
+                                                            return bind406(rewriteBodyLeavesFor(depth)(tag + "n")($395.value0)(v4.value0.value1))(function(rwInBody) {
                                                               var rwInFn = replaceFoldStep2Body(2)(v3.value0.r.fn)(rwInBody);
                                                               var initSentinel = new Local(new Just(accParam), -924 | 0);
                                                               return pure202((function() {
@@ -251408,8 +251390,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                       ;
                                                       throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 202, column 31 - line 204, column 64): " + [v4.value0.constructor.name]);
                                                     })();
-                                                    var $422 = lName === curAcc;
-                                                    if ($422) {
+                                                    var $423 = lName === curAcc;
+                                                    if ($423) {
                                                       return Nothing.value;
                                                     }
                                                     ;
@@ -251420,20 +251402,20 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                     })(rewriteRecProps(curAcc)(v4.value2)))(rewriteBodyLeavesFor(depth)(tag + "l")(curAcc)(v4.value3));
                                                   }
                                                   ;
-                                                  var $427 = depth < 2;
-                                                  if ($427) {
+                                                  var $428 = depth < 2;
+                                                  if ($428) {
                                                     return bind406(inlineRecHelperCall(currentMod)(reuseContext.localFoldStepFns)(curAcc)(tag)(e))(rewriteBodyLeavesFor(depth + 1 | 0)(tag + "h")(curAcc));
                                                   }
                                                   ;
                                                   return Nothing.value;
                                                 };
                                                 if (v4 instanceof Update) {
-                                                  var $429 = eq203(localVarName(v4.value0))(new Just(curAcc));
-                                                  if ($429) {
-                                                    var $433 = all2(function(v82) {
+                                                  var $430 = eq203(localVarName(v4.value0))(new Just(curAcc));
+                                                  if ($430) {
+                                                    var $434 = all2(function(v82) {
                                                       return member281(v82.value0)(fieldMap);
                                                     })(v4.value1);
-                                                    if ($433) {
+                                                    if ($434) {
                                                       var updMap = fromFoldable259(map1529(function(v82) {
                                                         return new Tuple(v82.value0, v82.value1);
                                                       })(v4.value1));
@@ -251462,12 +251444,12 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                 return v7(true);
                                               };
                                               if (v4 instanceof Lit && v4.value0 instanceof LitRecord) {
-                                                var $442 = length(v4.value0.value0) === length(fieldEntries);
-                                                if ($442) {
-                                                  var $446 = all2(function(v6) {
+                                                var $443 = length(v4.value0.value0) === length(fieldEntries);
+                                                if ($443) {
+                                                  var $447 = all2(function(v6) {
                                                     return member281(v6.value0)(fieldMap);
                                                   })(v4.value0.value0);
-                                                  if ($446) {
+                                                  if ($447) {
                                                     return map4121(function(ps$prime) {
                                                       return new Lit(new LitRecord(ps$prime));
                                                     })(traverse136(function(v6) {
@@ -251492,32 +251474,32 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                     var rewriteBodyLeaves = function(e) {
                                       return rewriteBodyLeavesFor(0)("0")(accParam)(e);
                                     };
-                                    var $452 = accParam === "_" || (!uniqueKeys || !noCollision);
-                                    if ($452) {
+                                    var $453 = accParam === "_" || (!uniqueKeys || !noCollision);
+                                    if ($453) {
                                       return Nothing.value;
                                     }
                                     ;
                                     return bind1186(rewriteBodyLeaves(stepPair.value0.value1))(function(rwStep) {
                                       return bind1186(rewriteRecProps(letName)(contBody))(function(rwCont) {
                                         var strSliceBindEl = (function() {
-                                          var $453 = elParam !== "_";
-                                          if ($453) {
+                                          var $454 = elParam !== "_";
+                                          if ($454) {
                                             return "            let mut " + (elParam + ": &str = (__fl_el).unwrap_string_ref();\n");
                                           }
                                           ;
                                           return "";
                                         })();
                                         var strOwnedBindEl = (function() {
-                                          var $454 = elParam !== "_";
-                                          if ($454) {
+                                          var $455 = elParam !== "_";
+                                          if ($455) {
                                             return "            let __fl_s_owned = (__fl_el).into_string();\n            let mut " + (elParam + ": &str = __fl_s_owned.as_str();\n");
                                           }
                                           ;
                                           return "";
                                         })();
                                         var sliceBindEl = (function() {
-                                          var $455 = elParam !== "_";
-                                          if ($455) {
+                                          var $456 = elParam !== "_";
+                                          if ($456) {
                                             return "            let " + (elParam + " = __fl_el;\n");
                                           }
                                           ;
@@ -251530,16 +251512,16 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                           };
                                         })(bound2)(fieldEntries);
                                         var scalarLoopBound = (function() {
-                                          var $456 = elParam !== "_";
-                                          if ($456) {
+                                          var $457 = elParam !== "_";
+                                          if ($457) {
                                             return insert256(elParam)(elTy)(scalarBound0);
                                           }
                                           ;
                                           return scalarBound0;
                                         })();
                                         var refOwnedBindEl = (function() {
-                                          var $457 = elParam !== "_";
-                                          if ($457) {
+                                          var $458 = elParam !== "_";
+                                          if ($458) {
                                             return "            let __fl_own = __fl_el;\n            let " + (elParam + " = &__fl_own;\n");
                                           }
                                           ;
@@ -251551,8 +251533,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                           });
                                         })(fieldEntries));
                                         var numBindEl = (function() {
-                                          var $458 = elParam !== "_";
-                                          if ($458) {
+                                          var $459 = elParam !== "_";
+                                          if ($459) {
                                             return "            let mut " + (elParam + ": f64 = __fl_el;\n");
                                           }
                                           ;
@@ -251573,7 +251555,7 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                 return "lvl_" + show180(unwrap105(v3.value1));
                                               }
                                               ;
-                                              throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 689, column 34 - line 691, column 68): " + [v3.value0.constructor.name]);
+                                              throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 690, column 34 - line 692, column 68): " + [v3.value0.constructor.name]);
                                             })();
                                             var hasMapAdt$prime = member280("Data_Map_Internal_Node")(aritiesMap) && (member280("Data_Tuple_Tuple")(aritiesMap) && (member280("Data_Maybe_Just")(aritiesMap) && member280("Data_Ord_ordInt")(aritiesMap)));
                                             var lCall = (function() {
@@ -251592,21 +251574,21 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                               return Nothing.value;
                                             };
                                             if (lCall instanceof Just && (lCall.value0 instanceof MapLookup && (lCall.value0.value0.keyKind instanceof Just && lCall.value0.value0.keyKind.value0 instanceof OrdInt))) {
-                                              var $468 = localVarName(lCall.value0.value0.map);
-                                              if ($468 instanceof Just) {
-                                                var $469 = lookup536($468.value0)(reuseContext.linearLoopMaps);
-                                                if ($469 instanceof Just) {
-                                                  var $470 = eq370($469.value0.kind)(LinearIntMap.value) || eq370($469.value0.kind)(LinearRoDenseIntMap.value);
-                                                  if ($470) {
-                                                    var $471 = extractFusedPeekBranch(lNm)("__fl_lk_v")(v3.value3);
-                                                    if ($471 instanceof Just) {
-                                                      var $472 = eq203(localVarName($471.value0.justArm))(new Just("__fl_lk_v"));
-                                                      if ($472) {
-                                                        var $473 = stripCodegenWrappers($471.value0.nothingArm);
-                                                        if ($473 instanceof Lit && ($473.value0 instanceof LitArray && $473.value0.value0.length === 0)) {
+                                              var $469 = localVarName(lCall.value0.value0.map);
+                                              if ($469 instanceof Just) {
+                                                var $470 = lookup536($469.value0)(reuseContext.linearLoopMaps);
+                                                if ($470 instanceof Just) {
+                                                  var $471 = eq370($470.value0.kind)(LinearIntMap.value) || eq370($470.value0.kind)(LinearRoDenseIntMap.value);
+                                                  if ($471) {
+                                                    var $472 = extractFusedPeekBranch(lNm)("__fl_lk_v")(v3.value3);
+                                                    if ($472 instanceof Just) {
+                                                      var $473 = eq203(localVarName($472.value0.justArm))(new Just("__fl_lk_v"));
+                                                      if ($473) {
+                                                        var $474 = stripCodegenWrappers($472.value0.nothingArm);
+                                                        if ($474 instanceof Lit && ($474.value0 instanceof LitArray && $474.value0.value0.length === 0)) {
                                                           return new Just({
                                                             lkExpr: lCall.value0.value0.key,
-                                                            lm: $469.value0
+                                                            lm: $470.value0
                                                           });
                                                         }
                                                         ;
@@ -251641,8 +251623,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                         var strMapFields = (function() {
                                           if (hasMapAdt) {
                                             return fromFoldable523(mapMaybe(function(f) {
-                                              var $490 = !member344(f.varName)(linearFieldMap) && (codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)(f.ty) === mapRustRepr && isLinearStringMapRecField(currentMod)(reuseContext.localOrdKinds)(accParam)(f.key)(f.varName)(rwStep));
-                                              if ($490) {
+                                              var $491 = !member344(f.varName)(linearFieldMap) && (codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)(f.ty) === mapRustRepr && isLinearStringMapRecField(currentMod)(reuseContext.localOrdKinds)(accParam)(f.key)(f.varName)(rwStep));
+                                              if ($491) {
                                                 return new Just(new Tuple(f.varName, {
                                                   kind: LinearStringMap.value,
                                                   varName: "__fl_sm_" + f.varName
@@ -251656,7 +251638,7 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                           return empty2;
                                         })();
                                         var snocVecFields = fromFoldable616(mapMaybe(function(f) {
-                                          var $494 = !member344(f.varName)(linearFieldMap) && (!member435(f.varName)(queueFieldMap) && (!member344(f.varName)(strMapFields) && (codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)(f.ty) === "crate::UnknownType" && ((function() {
+                                          var $495 = !member344(f.varName)(linearFieldMap) && (!member435(f.varName)(queueFieldMap) && (!member344(f.varName)(strMapFields) && (codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)(f.ty) === "crate::UnknownType" && ((function() {
                                             var v3 = stripCodegenWrappers(f.expr);
                                             if (v3 instanceof Lit && (v3.value0 instanceof LitArray && v3.value0.value0.length === 0)) {
                                               return true;
@@ -251664,7 +251646,7 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                             ;
                                             return false;
                                           })() && isSnocVecField(currentMod)(f.key)(f.varName)(rwStep)))));
-                                          if ($494) {
+                                          if ($495) {
                                             return new Just(new Tuple(f.varName, "__fl_vec_" + f.varName));
                                           }
                                           ;
@@ -251672,8 +251654,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                         })(fieldEntries));
                                         var worklistFieldVar = bind563(mbSrcWorklist)(function(v3) {
                                           return findMap2(function(f) {
-                                            var $496 = f.key === v3.value1.snocFieldKey && member525(f.varName)(snocVecFields);
-                                            if ($496) {
+                                            var $497 = f.key === v3.value1.snocFieldKey && member525(f.varName)(snocVecFields);
+                                            if ($497) {
                                               return new Just(f.varName);
                                             }
                                             ;
@@ -251689,8 +251671,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                           }
                                           ;
                                           if (v4 instanceof Nothing && v3 instanceof Just) {
-                                            var $502 = eq203(worklistFieldVar)(new Just(f.varName));
-                                            if ($502) {
+                                            var $503 = eq203(worklistFieldVar)(new Just(f.varName));
+                                            if ($503) {
                                               return Nothing.value;
                                             }
                                             ;
@@ -251705,8 +251687,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                         })(fieldEntries));
                                         var strMapFieldSet = keys3(strMapFields);
                                         var intBindEl = (function() {
-                                          var $504 = elParam !== "_";
-                                          if ($504) {
+                                          var $505 = elParam !== "_";
+                                          if ($505) {
                                             return "            let mut " + (elParam + ": i64 = __fl_el;\n");
                                           }
                                           ;
@@ -251726,11 +251708,19 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                   var orderedExprs = map2020(function(f) {
                                                     return fromMaybe(f.expr)(lookup296(f.key)(propMap));
                                                   })(fieldEntries);
+                                                  var unchangedVars = fromFoldable1109(mapMaybe(function(v3) {
+                                                    var $510 = eq203(localVarName(v3.value1))(new Just(v3.value0.varName)) || eq203(skipVar)(new Just(v3.value0.varName));
+                                                    if ($510) {
+                                                      return new Just(v3.value0.varName);
+                                                    }
+                                                    ;
+                                                    return Nothing.value;
+                                                  })(zip(fieldEntries)(orderedExprs)));
                                                   var eFrees = map2178(freeVariables)(orderedExprs);
                                                   var strMapFvs = foldl2(function(acc) {
                                                     return function(v3) {
-                                                      var $509 = member344(v3.value1.varName)(strMapFields);
-                                                      if ($509) {
+                                                      var $514 = member344(v3.value1.varName)(strMapFields);
+                                                      if ($514) {
                                                         return union105(acc)(fromMaybe(empty3)(index(eFrees)(v3.value0)));
                                                       }
                                                       ;
@@ -251743,7 +251733,7 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                       var subF = drop(i + 1 | 0)(eFrees);
                                                       var exprI = fromMaybe(f.expr)(index(orderedExprs)(i));
                                                       var unchanged2 = eq203(localVarName(exprI))(new Just(f.varName)) || eq203(skipVar)(new Just(f.varName));
-                                                      var aAlive = unions37([curAlive, strMapFvs, foldl2(union145)(empty3)(subF)]);
+                                                      var aAlive = unions37([curAlive, strMapFvs, unchangedVars, foldl2(union145)(empty3)(subF)]);
                                                       if (unchanged2) {
                                                         return {
                                                           prep: "",
@@ -251775,7 +251765,7 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                             };
                                                           }
                                                           ;
-                                                          throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 569, column 35 - line 571, column 71): " + [v6.constructor.name]);
+                                                          throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 570, column 35 - line 572, column 71): " + [v6.constructor.name]);
                                                         }
                                                         ;
                                                         if (v5 instanceof Nothing && v4 instanceof Just) {
@@ -251802,12 +251792,12 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                                           };
                                                                         };
                                                                         if (v10 instanceof Just) {
-                                                                          var $527 = member1129(v10.value0)(curCtx.borrowedStrVars);
-                                                                          if ($527) {
-                                                                            var $528 = lookup630(v10.value0)(curCtx.packedStr7Vars);
-                                                                            if ($528 instanceof Just) {
+                                                                          var $532 = member1129(v10.value0)(curCtx.borrowedStrVars);
+                                                                          if ($532) {
+                                                                            var $533 = lookup630(v10.value0)(curCtx.packedStr7Vars);
+                                                                            if ($533 instanceof Just) {
                                                                               return {
-                                                                                bind: "let " + (tag + (" = purust_core::SmallStr::from_packed7_or_str(" + ($528.value0 + (", " + (v10.value0 + "); "))))),
+                                                                                bind: "let " + (tag + (" = purust_core::SmallStr::from_packed7_or_str(" + ($533.value0 + (", " + (v10.value0 + "); "))))),
                                                                                 "var": tag
                                                                               };
                                                                             }
@@ -251859,10 +251849,10 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                           };
                                                         }
                                                         ;
-                                                        throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 567, column 42 - line 609, column 41): " + [v5.constructor.name, v4.constructor.name]);
+                                                        throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 568, column 42 - line 610, column 41): " + [v5.constructor.name, v4.constructor.name]);
                                                       }
                                                       ;
-                                                      throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 564, column 34 - line 609, column 41): " + [v3.constructor.name]);
+                                                      throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 565, column 34 - line 610, column 41): " + [v3.constructor.name]);
                                                     };
                                                   })(fieldEntries);
                                                   return "{ " + (joinWith("")(map2218(function(v3) {
@@ -251887,13 +251877,13 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                     var inElTy0 = fromMaybe(Any.value)(index(inFnArgTys)(1));
                                                     var inElCapturedByClosure = function(target) {
                                                       var goCap = function(ce) {
-                                                        var $539 = !member1129(target)(freeVariables(ce));
-                                                        if ($539) {
+                                                        var $544 = !member1129(target)(freeVariables(ce));
+                                                        if ($544) {
                                                           return false;
                                                         }
                                                         ;
-                                                        var $540 = isEffectNode(ce);
-                                                        if ($540) {
+                                                        var $545 = isEffectNode(ce);
+                                                        if ($545) {
                                                           return true;
                                                         }
                                                         ;
@@ -251929,8 +251919,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                     })(fieldEntries);
                                                     var inArrTy = unwrapType(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(curBound)(v3.value0.r.arr));
                                                     var inElTy = (function() {
-                                                      var $551 = eq454(unwrapType(inElTy0))(Any.value);
-                                                      if ($551) {
+                                                      var $556 = eq454(unwrapType(inElTy0))(Any.value);
+                                                      if ($556) {
                                                         if (inArrTy instanceof $$Array) {
                                                           return inArrTy.value0;
                                                         }
@@ -251941,8 +251931,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                       return inElTy0;
                                                     })();
                                                     var inBindBoxed = (function() {
-                                                      var $554 = inEl !== "_";
-                                                      if ($554) {
+                                                      var $559 = inEl !== "_";
+                                                      if ($559) {
                                                         return "let mut " + (inEl + (" = " + (boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(inElTy)(Any.value)("__fl_in_el") + "; ")));
                                                       }
                                                       ;
@@ -252088,8 +252078,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                       packedStr7Vars: delete128(inEl)(curCtx.packedStr7Vars)
                                                     };
                                                     var inBound = (function() {
-                                                      var $556 = inEl !== "_";
-                                                      if ($556) {
+                                                      var $561 = inEl !== "_";
+                                                      if ($561) {
                                                         return insert256(inEl)(inElTy)(curBound);
                                                       }
                                                       ;
@@ -252098,8 +252088,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                     var inAlive = difference31($$delete78(inEl)(union105(curAlive)(inOuterFree)))(accVarSet);
                                                     var inBodyCode = emitLeafUpdate(inCtx)(inBound)(inAlive)(v4.value0.value1);
                                                     var mbForeachStrCall = (function() {
-                                                      var $557 = !inBorrowStr || !inBodyFnMutSafe;
-                                                      if ($557) {
+                                                      var $562 = !inBorrowStr || !inBodyFnMutSafe;
+                                                      if ($562) {
                                                         return Nothing.value;
                                                       }
                                                       ;
@@ -252108,27 +252098,27 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                         return Nothing.value;
                                                       };
                                                       if (v52 instanceof App2) {
-                                                        var $559 = directCallName(currentMod)(v52.value0);
-                                                        if ($559 instanceof Just) {
-                                                          var $560 = member1129($559.value0)(curCtx.roStrMapForeachStrFns);
-                                                          if ($560) {
-                                                            var $561 = lookup723($559.value0)(curCtx.roStrMapFns);
-                                                            if ($561 instanceof Just) {
-                                                              var $562 = lookup818($559.value0)(aritiesMap);
-                                                              if ($562 instanceof Just) {
-                                                                var $563 = toArray3(v52.value1);
-                                                                var $564 = length($563) === length(extractAllArgTypes($562.value0));
-                                                                if ($564) {
-                                                                  var $565 = index($563)($561.value0.paramIdx);
-                                                                  if ($565 instanceof Just) {
-                                                                    var $566 = localVarName($565.value0);
-                                                                    if ($566 instanceof Just) {
-                                                                      var $567 = lookup536($566.value0)(curCtx.linearLoopMaps);
-                                                                      if ($567 instanceof Just) {
-                                                                        var $568 = eq370($567.value0.kind)(LinearRoStrHashMap.value);
-                                                                        if ($568) {
-                                                                          var $569 = isEmpty2(intersection32(accVarSet)(freeVariables(v3.value0.r.arr)));
-                                                                          if ($569) {
+                                                        var $564 = directCallName(currentMod)(v52.value0);
+                                                        if ($564 instanceof Just) {
+                                                          var $565 = member1129($564.value0)(curCtx.roStrMapForeachStrFns);
+                                                          if ($565) {
+                                                            var $566 = lookup723($564.value0)(curCtx.roStrMapFns);
+                                                            if ($566 instanceof Just) {
+                                                              var $567 = lookup818($564.value0)(aritiesMap);
+                                                              if ($567 instanceof Just) {
+                                                                var $568 = toArray3(v52.value1);
+                                                                var $569 = length($568) === length(extractAllArgTypes($567.value0));
+                                                                if ($569) {
+                                                                  var $570 = index($568)($566.value0.paramIdx);
+                                                                  if ($570 instanceof Just) {
+                                                                    var $571 = localVarName($570.value0);
+                                                                    if ($571 instanceof Just) {
+                                                                      var $572 = lookup536($571.value0)(curCtx.linearLoopMaps);
+                                                                      if ($572 instanceof Just) {
+                                                                        var $573 = eq370($572.value0.kind)(LinearRoStrHashMap.value);
+                                                                        if ($573) {
+                                                                          var $574 = isEmpty2(intersection32(accVarSet)(freeVariables(v3.value0.r.arr)));
+                                                                          if ($574) {
                                                                             var pkNm = "__purust_pk_" + inEl;
                                                                             var inFeCtx = {
                                                                               borrowedAdtVars: inCtx.borrowedAdtVars,
@@ -252442,18 +252432,18 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                         return "{ let __fl_in_arr = " + (inArrCode + ("; if let std::option::Option::Some(__fl_in_sl) = __fl_in_arr.boxed_array_slice_now() { for __fl_in_el in __fl_in_sl.iter() { let mut " + (inEl + (": &str = (__fl_in_el).unwrap_string_ref(); " + (inBodyCode + (" } } else { for __fl_in_el in __fl_in_arr.array_iter() { let __fl_in_own = (__fl_in_el).into_string(); let mut " + (inEl + (": &str = __fl_in_own.as_str(); " + (inBodyCode + " } } }")))))))));
                                                       }
                                                       ;
-                                                      var $581 = eq454(unwrapType(inElTy))(Int.value);
-                                                      if ($581) {
+                                                      var $586 = eq454(unwrapType(inElTy))(Int.value);
+                                                      if ($586) {
                                                         return "{ let __fl_in_arr = " + (inArrCode + ("; match purust_core::IntItemsRef::from(&__fl_in_arr) { purust_core::IntItemsRef::Ints32(__sl) => { for &__el32 in __sl.iter() { " + ((function() {
-                                                          var $582 = inEl !== "_";
-                                                          if ($582) {
+                                                          var $587 = inEl !== "_";
+                                                          if ($587) {
                                                             return "let mut " + (inEl + ": i64 = __el32 as i64; ");
                                                           }
                                                           ;
                                                           return "";
                                                         })() + (inBodyCode + (" } } purust_core::IntItemsRef::Ints(__sl) => { for &__el64 in __sl.iter() { " + ((function() {
-                                                          var $583 = inEl !== "_";
-                                                          if ($583) {
+                                                          var $588 = inEl !== "_";
+                                                          if ($588) {
                                                             return "let mut " + (inEl + ": i64 = __el64; ");
                                                           }
                                                           ;
@@ -252508,62 +252498,62 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                         return Nothing.value;
                                                       };
                                                       if (pArr.length === 1 && (v52 instanceof Lit && v52.value0 instanceof LitRecord)) {
-                                                        var $601 = eq203(localVarName(pArr[0].value1))(new Just(accParam));
-                                                        if ($601) {
-                                                          var $602 = matchMapCallE(pArr[0].value0);
-                                                          if ($602 instanceof Just && ($602.value0 instanceof MapMember && ($602.value0.value0.keyKind instanceof Just && $602.value0.value0.keyKind.value0 instanceof OrdString))) {
-                                                            var $603 = localVarName($602.value0.value0.map);
-                                                            if ($603 instanceof Just) {
-                                                              var $604 = lookup536($603.value0)(curCtx.linearLoopMaps);
-                                                              if ($604 instanceof Just) {
-                                                                var $605 = eq370($604.value0.kind)(LinearStringMap.value) || eq370($604.value0.kind)(LinearStringIntMap.value);
-                                                                if ($605) {
-                                                                  var $606 = find2(function(f) {
-                                                                    return f.varName === $603.value0;
+                                                        var $606 = eq203(localVarName(pArr[0].value1))(new Just(accParam));
+                                                        if ($606) {
+                                                          var $607 = matchMapCallE(pArr[0].value0);
+                                                          if ($607 instanceof Just && ($607.value0 instanceof MapMember && ($607.value0.value0.keyKind instanceof Just && $607.value0.value0.keyKind.value0 instanceof OrdString))) {
+                                                            var $608 = localVarName($607.value0.value0.map);
+                                                            if ($608 instanceof Just) {
+                                                              var $609 = lookup536($608.value0)(curCtx.linearLoopMaps);
+                                                              if ($609 instanceof Just) {
+                                                                var $610 = eq370($609.value0.kind)(LinearStringMap.value) || eq370($609.value0.kind)(LinearStringIntMap.value);
+                                                                if ($610) {
+                                                                  var $611 = find2(function(f) {
+                                                                    return f.varName === $608.value0;
                                                                   })(fieldEntries);
-                                                                  if ($606 instanceof Just) {
-                                                                    var $610 = find2(function(v82) {
-                                                                      return v82.value0 === $606.value0.key;
+                                                                  if ($611 instanceof Just) {
+                                                                    var $615 = find2(function(v82) {
+                                                                      return v82.value0 === $611.value0.key;
                                                                     })(v52.value0.value0);
-                                                                    if ($610 instanceof Just) {
-                                                                      var $611 = matchMapCallE($610.value0.value1);
-                                                                      if ($611 instanceof Just && ($611.value0 instanceof MapInsert && ($611.value0.value0.keyKind instanceof Just && $611.value0.value0.keyKind.value0 instanceof OrdString))) {
-                                                                        var $612 = eq203(localVarName($611.value0.value0.map))(new Just($603.value0));
-                                                                        if ($612) {
-                                                                          var $613 = eqPureKeyExpr($602.value0.value0.key)($611.value0.value0.key);
-                                                                          if ($613) {
-                                                                            var $617 = all2(function(v82) {
-                                                                              return v82.value0 === $606.value0.key || !member1129($603.value0)(freeVariables(v82.value1));
+                                                                    if ($615 instanceof Just) {
+                                                                      var $616 = matchMapCallE($615.value0.value1);
+                                                                      if ($616 instanceof Just && ($616.value0 instanceof MapInsert && ($616.value0.value0.keyKind instanceof Just && $616.value0.value0.keyKind.value0 instanceof OrdString))) {
+                                                                        var $617 = eq203(localVarName($616.value0.value0.map))(new Just($608.value0));
+                                                                        if ($617) {
+                                                                          var $618 = eqPureKeyExpr($607.value0.value0.key)($616.value0.value0.key);
+                                                                          if ($618) {
+                                                                            var $622 = all2(function(v82) {
+                                                                              return v82.value0 === $611.value0.key || !member1129($608.value0)(freeVariables(v82.value1));
                                                                             })(v52.value0.value0);
-                                                                            if ($617) {
-                                                                              var restCode = emitLitRecordFields(curCtx)(curBound)(curAlive)(new Just($603.value0))(v52.value0.value0);
+                                                                            if ($622) {
+                                                                              var restCode = emitLitRecordFields(curCtx)(curBound)(curAlive)(new Just($608.value0))(v52.value0.value0);
                                                                               var mbPk = (function() {
-                                                                                var v82 = localVarName($602.value0.value0.key);
+                                                                                var v82 = localVarName($607.value0.value0.key);
                                                                                 if (v82 instanceof Just && member1129(v82.value0)(curCtx.borrowedStrVars)) {
                                                                                   return map2413(Tuple.create(v82.value0))(lookup630(v82.value0)(curCtx.packedStr7Vars));
                                                                                 }
                                                                                 ;
                                                                                 return Nothing.value;
                                                                               })();
-                                                                              var iValTy = inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(curBound)($611.value0.value0.val);
+                                                                              var iValTy = inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(curBound)($616.value0.value0.val);
                                                                               var iTargetTy = (function() {
-                                                                                var $620 = eq370($604.value0.kind)(LinearStringIntMap.value);
-                                                                                if ($620) {
+                                                                                var $625 = eq370($609.value0.kind)(LinearStringIntMap.value);
+                                                                                if ($625) {
                                                                                   return Int.value;
                                                                                 }
                                                                                 ;
                                                                                 return Any.value;
                                                                               })();
                                                                               var defFvs = freeVariables(v4.value1);
-                                                                              var iValRaw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(curCtx)(Nothing.value)(aritiesMap)(globalClassFields)(curBound)(union105(curAlive)(defFvs))(false)($611.value0.value0.val);
+                                                                              var iValRaw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(curCtx)(Nothing.value)(aritiesMap)(globalClassFields)(curBound)(union105(curAlive)(defFvs))(false)($616.value0.value0.val);
                                                                               var iValCode = boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(iTargetTy)(iValTy)(iValRaw);
                                                                               if (mbPk instanceof Just) {
-                                                                                return new Just("{ if " + ($604.value0.varName + (".try_insert_if_absent_with_pk(" + (mbPk.value0.value1 + (", " + (mbPk.value0.value0 + (", || " + (iValCode + (") " + (restCode + " }"))))))))));
+                                                                                return new Just("{ if " + ($609.value0.varName + (".try_insert_if_absent_with_pk(" + (mbPk.value0.value1 + (", " + (mbPk.value0.value0 + (", || " + (iValCode + (") " + (restCode + " }"))))))))));
                                                                               }
                                                                               ;
                                                                               if (mbPk instanceof Nothing) {
-                                                                                var kRes = emitLinearStringMapStrKey(emitExpr)(renames)(valueEnums)(currentMod)(allZeroArity)(curCtx)(aritiesMap)(globalClassFields)(curBound)(union105(curAlive)(defFvs))("__lsm_ia_k")($602.value0.value0.key);
-                                                                                return new Just("{ " + (kRes.bind + ("if " + ($604.value0.varName + (".try_insert_if_absent_str(" + (kRes.ref + (", || " + (iValCode + (") " + (restCode + " }"))))))))));
+                                                                                var kRes = emitLinearStringMapStrKey(emitExpr)(renames)(valueEnums)(currentMod)(allZeroArity)(curCtx)(aritiesMap)(globalClassFields)(curBound)(union105(curAlive)(defFvs))("__lsm_ia_k")($607.value0.value0.key);
+                                                                                return new Just("{ " + (kRes.bind + ("if " + ($609.value0.varName + (".try_insert_if_absent_str(" + (kRes.ref + (", || " + (iValCode + (") " + (restCode + " }"))))))))));
                                                                               }
                                                                               ;
                                                                               throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 466, column 39 - line 471, column 185): " + [mbPk.constructor.name]);
@@ -252635,24 +252625,24 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                         return Nothing.value;
                                                       };
                                                       if (v52 instanceof Accessor && v52.value1 instanceof GetCtorField) {
-                                                        var $659 = localVarName(v52.value0);
-                                                        if ($659 instanceof Just) {
-                                                          var $660 = lookup915($659.value0)(curCtx.unboxedTupleElemVars);
-                                                          if ($660 instanceof Just) {
-                                                            var $661 = eq533(v52.value1.value0.value0)(new Just("Data.Tuple")) || isNothing(v52.value1.value0.value0) && currentMod === "Data_Tuple";
-                                                            if ($661) {
-                                                              var $662 = sanitizeIdent(v52.value1.value2) === "Tuple" && (sanitizeIdent(v52.value1.value3) === "Tuple" && (v52.value1.value5 === 0 || v52.value1.value5 === 1));
-                                                              if ($662) {
+                                                        var $664 = localVarName(v52.value0);
+                                                        if ($664 instanceof Just) {
+                                                          var $665 = lookup915($664.value0)(curCtx.unboxedTupleElemVars);
+                                                          if ($665 instanceof Just) {
+                                                            var $666 = eq533(v52.value1.value0.value0)(new Just("Data.Tuple")) || isNothing(v52.value1.value0.value0) && currentMod === "Data_Tuple";
+                                                            if ($666) {
+                                                              var $667 = sanitizeIdent(v52.value1.value2) === "Tuple" && (sanitizeIdent(v52.value1.value3) === "Tuple" && (v52.value1.value5 === 0 || v52.value1.value5 === 1));
+                                                              if ($667) {
                                                                 var v72 = (function() {
-                                                                  var $663 = v52.value1.value5 === 0;
-                                                                  if ($663) {
-                                                                    return new Tuple($660.value0.fstVar, $660.value0.fstKind);
+                                                                  var $668 = v52.value1.value5 === 0;
+                                                                  if ($668) {
+                                                                    return new Tuple($665.value0.fstVar, $665.value0.fstKind);
                                                                   }
                                                                   ;
-                                                                  return new Tuple($660.value0.sndVar, $660.value0.sndKind);
+                                                                  return new Tuple($665.value0.sndVar, $665.value0.sndKind);
                                                                 })();
-                                                                var $665 = eq628(v72.value1)(WlString.value);
-                                                                if ($665) {
+                                                                var $670 = eq628(v72.value1)(WlString.value);
+                                                                if ($670) {
                                                                   return Nothing.value;
                                                                 }
                                                                 ;
@@ -253561,8 +253551,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                         var scalarLoopAlive = difference31($$delete78(elParam)(union105(foldAlive)(scalarOuterFree)))(accVarSet);
                                         var contCode = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(contReuse)(contMbLoop)(aritiesMap)(globalClassFields)(scalarBound0)(alive)(contInEff)(rwCont);
                                         var boxedBindEl = (function() {
-                                          var $704 = elParam !== "_";
-                                          if ($704) {
+                                          var $709 = elParam !== "_";
+                                          if ($709) {
                                             return "            let mut " + (elParam + (" = " + (boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(elTy)(Any.value)("__fl_el") + ";\n")));
                                           }
                                           ;
@@ -253581,8 +253571,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                         };
                                         var initBinds = joinWith("")(mapWithIndex2(function(i) {
                                           return function(f) {
-                                            var $705 = member344(f.varName)(linearFieldMap) || member435(f.varName)(queueFieldMap);
-                                            if ($705) {
+                                            var $710 = member344(f.varName)(linearFieldMap) || member435(f.varName)(queueFieldMap);
+                                            if ($710) {
                                               return "";
                                             }
                                             ;
@@ -253613,14 +253603,14 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                         })(fieldEntries));
                                         var borrowStrEl = isNothing(mbSrcWorklist) && (eq454(unwrapType(elTy))($$String.value) && (elParam !== "_" && strVarIsBorrowSafe(currentMod)(aritiesMap)(reuseContext.strBorrowFns)(Nothing.value)(elParam)(rwStep)));
                                         var borrowAdtTy = (function() {
-                                          var $714 = isJust(mbSrcWorklist) || (borrowStrEl || (elParam === "_" || (notEq137(indexOf2("std::rc::Rc<")(elTyRepr))(new Just(0)) || !onlyAdtBorrowStep(elParam)(rwStep))));
-                                          if ($714) {
+                                          var $719 = isJust(mbSrcWorklist) || (borrowStrEl || (elParam === "_" || (notEq137(indexOf2("std::rc::Rc<")(elTyRepr))(new Just(0)) || !onlyAdtBorrowStep(elParam)(rwStep))));
+                                          if ($719) {
                                             return Nothing.value;
                                           }
                                           ;
                                           var inner0 = drop2(12)(elTyRepr);
-                                          var $715 = takeRight(1)(inner0) === ">";
-                                          if ($715) {
+                                          var $720 = takeRight(1)(inner0) === ">";
+                                          if ($720) {
                                             return new Just(dropRight(1)(inner0));
                                           }
                                           ;
@@ -253759,8 +253749,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                             return $$delete78(elParam)($$delete78(accParam)(reuseContext.borrowedStrVars));
                                           })(),
                                           borrowedAdtVars: (function() {
-                                            var $717 = isJust(borrowAdtTy);
-                                            if ($717) {
+                                            var $722 = isJust(borrowAdtTy);
+                                            if ($722) {
                                               return insert1113(elParam)($$delete78(accParam)(reuseContext.borrowedAdtVars));
                                             }
                                             ;
@@ -253791,20 +253781,20 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                         };
                                         var updateCode = emitLeafUpdate(cleanedReuse)(scalarLoopBound)(scalarLoopAlive)(rwStep);
                                         var loopBodyCode = (function() {
-                                          var $723 = isJust(mbSrcWorklist);
-                                          if ($723) {
+                                          var $728 = isJust(mbSrcWorklist);
+                                          if ($728) {
                                             if (mbSrcWorklist instanceof Just) {
                                               var pat1 = (function() {
-                                                var $725 = eq628(mbSrcWorklist.value0.value1.sndKind)(WlString.value);
-                                                if ($725) {
+                                                var $730 = eq628(mbSrcWorklist.value0.value1.sndKind)(WlString.value);
+                                                if ($730) {
                                                   return "ref __wl_el_1";
                                                 }
                                                 ;
                                                 return "__wl_el_1";
                                               })();
                                               var pat0 = (function() {
-                                                var $726 = eq628(mbSrcWorklist.value0.value1.fstKind)(WlString.value);
-                                                if ($726) {
+                                                var $731 = eq628(mbSrcWorklist.value0.value1.fstKind)(WlString.value);
+                                                if ($731) {
                                                   return "ref __wl_el_0";
                                                 }
                                                 ;
@@ -253817,16 +253807,16 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                               return "";
                                             }
                                             ;
-                                            throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 622, column 22 - line 628, column 37): " + [mbSrcWorklist.constructor.name]);
+                                            throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 623, column 22 - line 629, column 37): " + [mbSrcWorklist.constructor.name]);
                                           }
                                           ;
-                                          var $730 = eq454(unwrapType(elTy))(Int.value);
-                                          if ($730) {
+                                          var $735 = eq454(unwrapType(elTy))(Int.value);
+                                          if ($735) {
                                             return "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" + ("        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" + ("            for &__fl_el32 in __fl_ints.iter() {\n                let __fl_el: i64 = __fl_el32 as i64;\n" + (intBindEl + ("                " + (updateCode + ("\n            }\n        }\n" + ("        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" + ("            for &__fl_el in __fl_ints.iter() {\n" + (intBindEl + ("                " + (updateCode + ("\n            }\n        }\n" + ("        _ => {\n" + ("            for __fl_el in __fl_arr.array_iter() {\n" + (boxedBindEl + ("                " + (updateCode + "\n            }\n        }\n    }\n")))))))))))))))));
                                           }
                                           ;
-                                          var $731 = eq454(unwrapType(elTy))($$Number.value);
-                                          if ($731) {
+                                          var $736 = eq454(unwrapType(elTy))($$Number.value);
+                                          if ($736) {
                                             return "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" + ("        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" + ("            for &__fl_el in __fl_nums.iter() {\n" + (numBindEl + ("                " + (updateCode + ("\n            }\n        }\n" + ("        _ => {\n" + ("            for __fl_el in __fl_arr.array_iter() {\n" + (boxedBindEl + ("                " + (updateCode + "\n            }\n        }\n    }\n")))))))))));
                                           }
                                           ;
@@ -253846,11 +253836,11 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                             return "    for __fl_el in __fl_arr.array_iter() {\n" + (boxedBindEl + ("        " + (updateCode + "\n    }\n")));
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 653, column 25 - line 685, column 63): " + [borrowAdtTy.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 654, column 25 - line 686, column 63): " + [borrowAdtTy.constructor.name]);
                                         })();
                                         var arrCode = (function() {
-                                          var $736 = isJust(mbSrcWorklist);
-                                          if ($736) {
+                                          var $741 = isJust(mbSrcWorklist);
+                                          if ($741) {
                                             return "";
                                           }
                                           ;
@@ -253859,8 +253849,8 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                         var arrLoopWrap = (function() {
                                           if (mbBorrowedLookupArr instanceof Just) {
                                             var refLoopBody = (function() {
-                                              var $738 = eq454(unwrapType(elTy))(Int.value);
-                                              if ($738) {
+                                              var $743 = eq454(unwrapType(elTy))(Int.value);
+                                              if ($743) {
                                                 return "        match purust_core::IntItemsRef::from(&*__fl_arr_ref) {\n" + ("            purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" + ("                for &__fl_el32 in __fl_ints.iter() {\n                    let __fl_el: i64 = __fl_el32 as i64;\n" + (intBindEl + ("                    " + (updateCode + ("\n                }\n            }\n" + ("            purust_core::IntItemsRef::Ints(__fl_ints) => {\n" + ("                for &__fl_el in __fl_ints.iter() {\n" + (intBindEl + ("                    " + (updateCode + ("\n                }\n            }\n" + ("            _ => {\n" + ("                for __fl_el in __fl_arr_ref.array_iter() {\n" + (boxedBindEl + ("                    " + (updateCode + "\n                }\n            }\n        }\n")))))))))))))))));
                                               }
                                               ;
@@ -253871,15 +253861,15 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                           }
                                           ;
                                           if (mbBorrowedLookupArr instanceof Nothing) {
-                                            var $742 = isJust(mbSrcWorklist);
-                                            if ($742) {
+                                            var $747 = isJust(mbSrcWorklist);
+                                            if ($747) {
                                               return loopBodyCode;
                                             }
                                             ;
                                             return "    let __fl_arr = " + (arrCode + (";\n" + loopBodyCode));
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 711, column 32 - line 736, column 84): " + [mbBorrowedLookupArr.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Map.EmitFoldRec (line 712, column 32 - line 737, column 84): " + [mbBorrowedLookupArr.constructor.name]);
                                         })();
                                         return pure1102("{\n" + (initBinds + (arrLoopWrap + (postLoopMat + ("    " + (contCode + "\n}"))))));
                                       });
@@ -267799,9 +267789,11 @@ var eq279 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqInt));
 var fromFoldable1114 = /* @__PURE__ */ fromFoldable4(foldableArray)(ordString);
 var show187 = /* @__PURE__ */ show(showInt);
 var member291 = /* @__PURE__ */ member2(ordString);
+var lookup303 = /* @__PURE__ */ lookup2(ordString);
+var lookup1138 = /* @__PURE__ */ lookup2(ordString);
 var member1136 = /* @__PURE__ */ member(ordString);
 var map688 = /* @__PURE__ */ map(functorArray);
-var lookup303 = /* @__PURE__ */ lookup2(ordString);
+var lookup2103 = /* @__PURE__ */ lookup2(ordString);
 var map1265 = /* @__PURE__ */ map(functorArray);
 var bind481 = /* @__PURE__ */ bind(bindMaybe);
 var bind1195 = /* @__PURE__ */ bind(bindMaybe);
@@ -267812,11 +267804,10 @@ var union147 = /* @__PURE__ */ union2(ordString);
 var union148 = /* @__PURE__ */ union2(ordString);
 var member348 = /* @__PURE__ */ member(ordInt);
 var member439 = /* @__PURE__ */ member(ordInt);
-var lookup1138 = /* @__PURE__ */ lookup2(ordInt);
+var lookup354 = /* @__PURE__ */ lookup2(ordInt);
 var traverse100 = /* @__PURE__ */ traverse(traversableArray)(applicativeMaybe);
 var eq373 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqExprType));
 var map3144 = /* @__PURE__ */ map(functorMaybe);
-var lookup2103 = /* @__PURE__ */ lookup2(ordString);
 var map4124 = /* @__PURE__ */ map(functorMaybe);
 var map5111 = /* @__PURE__ */ map(functorMaybe);
 var eq457 = /* @__PURE__ */ eq(eqFlatMapKind);
@@ -267845,6 +267836,25 @@ var emitLetRecDirectCall = function(v) {
       var isConstAsciiExpr = function(s) {
         return s === "true" || (s === "false" || eq279(indexOf2("__PURUST_ASCII_")(s))(new Just(0)));
       };
+      var isBorrowedUnboxedCap = function(v1) {
+        if (v1 instanceof UnboxedMaybeRef) {
+          return true;
+        }
+        ;
+        if (v1 instanceof UnboxedMaybeStrRef) {
+          return true;
+        }
+        ;
+        if (v1 instanceof UnboxedMaybeAdtRef) {
+          return true;
+        }
+        ;
+        if (v1 instanceof UnboxedScalarDelta) {
+          return true;
+        }
+        ;
+        return false;
+      };
       var capSet = fromFoldable1114(v.capturedArr);
       var capRefs = mapWithIndex2(function(i) {
         return function(v1) {
@@ -267867,43 +267877,48 @@ var emitLetRecDirectCall = function(v) {
           })();
           var cSan = sanitizeIdent(c);
           var exprStr = (function() {
-            var $115 = member291(c)(v.ctx.reuseContext.borrowedStrVars) || (v.isRoStrMapCap(c) || isArenaCap);
-            if ($115) {
+            var $121 = member291(c)(v.ctx.reuseContext.borrowedStrVars) || (v.isRoStrMapCap(c) || isArenaCap);
+            if ($121) {
               return cSan;
             }
             ;
-            var $116 = member291(c)(v.borrowedRefCaps);
-            if ($116) {
-              var $117 = member291(c)(v.ctx.reuseContext.borrowedRefValVars);
-              if ($117) {
+            var $122 = member291(c)(v.borrowedRefCaps);
+            if ($122) {
+              var $123 = member291(c)(v.ctx.reuseContext.borrowedRefValVars);
+              if ($123) {
                 return cSan;
               }
               ;
               return "&" + cSan;
             }
             ;
-            var $118 = member291(c)(v.borrowedRcCaps);
-            if ($118) {
-              var $119 = member291(c)(v.ctx.reuseContext.borrowedRcAdtVars);
-              if ($119) {
+            var $124 = member291(c)(v.borrowedRcCaps);
+            if ($124) {
+              var $125 = member291(c)(v.ctx.reuseContext.borrowedRcAdtVars);
+              if ($125) {
                 return cSan;
               }
               ;
               return "&" + cSan;
             }
             ;
-            var $120 = member291(c)(v.ctx.reuseContext.borrowedRefValVars);
-            if ($120) {
+            var $126 = member291(c)(v.ctx.reuseContext.borrowedRefValVars);
+            if ($126) {
               return "(*" + (cSan + ").clone()");
             }
             ;
-            var $121 = member291(c)(v.ctx.reuseContext.borrowedRcAdtVars);
-            if ($121) {
+            var $127 = member291(c)(v.ctx.reuseContext.borrowedRcAdtVars);
+            if ($127) {
               return "std::rc::Rc::clone(" + (cSan + ")");
             }
             ;
-            var $122 = member291(c)(aliveAfterCall) || (member291(c)(capAsciiSet) || member1136(c)(v.ctx.reuseContext.intArraySliceVars));
-            if ($122) {
+            var v1 = lookup303(c)(v.ctx.reuseContext.unboxedVars);
+            if (v1 instanceof Just && isBorrowedUnboxedCap(v1.value0)) {
+              return boxUnbox(v.ctx.renames)(v.ctx.valueEnums)(v.ctx.globalClassFields)(v.ctx.currentMod)(fromMaybe(Any.value)(lookup1138(c)(v.ctx.bound)))(boxedTyForUnboxed(v1.value0))(boxUnboxedRet(v.ctx.reuseContext.typedRecordLayouts)(v.ctx.renames)(v.ctx.valueEnums)(v.ctx.globalClassFields)(v.ctx.currentMod)(v1.value0)(cSan));
+            }
+            ;
+            var $130 = member291(c)(aliveAfterCall) || (member291(c)(capAsciiSet) || member1136(c)(v.ctx.reuseContext.intArraySliceVars));
+            if ($130) {
               return cSan + ".clone()";
             }
             ;
@@ -267913,11 +267928,11 @@ var emitLetRecDirectCall = function(v) {
         };
       })(v.capturedArr);
       var capAsciiRefs = map688(function(c) {
-        return fromMaybe(c + ".is_ascii()")(lookup303(c)(v.ctx.reuseContext.knownAsciiStrVars));
+        return fromMaybe(c + ".is_ascii()")(lookup2103(c)(v.ctx.reuseContext.knownAsciiStrVars));
       })(v.capAsciiParams);
       var asciiRefs = map1265(function(i) {
         var v1 = bind481(bind1195(index(callArgs)(i))(localVarName))(function(nm) {
-          return lookup303(nm)(v.ctx.reuseContext.knownAsciiStrVars);
+          return lookup2103(nm)(v.ctx.reuseContext.knownAsciiStrVars);
         });
         if (v1 instanceof Just) {
           return v1.value0;
@@ -267927,13 +267942,13 @@ var emitLetRecDirectCall = function(v) {
           return "__lr_arg_" + (show187(i) + ".is_ascii()");
         }
         ;
-        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecFoldEmit (line 555, column 28 - line 557, column 56): " + [v1.constructor.name]);
+        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecFoldEmit (line 564, column 28 - line 566, column 56): " + [v1.constructor.name]);
       })(v.workerAsciiParams);
       var argsFree = map2181(freeVariables)(callArgs);
       var argRefs = catMaybes(mapWithIndex2(function(i) {
         return function(v1) {
-          var $125 = member292(i)(v.omitArgIdxs);
-          if ($125) {
+          var $133 = member292(i)(v.omitArgIdxs);
+          if ($133) {
             return Nothing.value;
           }
           ;
@@ -267944,8 +267959,8 @@ var emitLetRecDirectCall = function(v) {
         var vCapRefs = (function() {
           if (v.dropViewSource) {
             return mapMaybe(function(v1) {
-              var $128 = v1.value0 === srcIdx;
-              if ($128) {
+              var $136 = v1.value0 === srcIdx;
+              if ($136) {
                 return Nothing.value;
               }
               ;
@@ -267959,20 +267974,20 @@ var emitLetRecDirectCall = function(v) {
       };
       var argDecls = catMaybes(mapWithIndex2(function(i) {
         return function(arg) {
-          var $131 = member292(i)(v.omitArgIdxs);
-          if ($131) {
+          var $139 = member292(i)(v.omitArgIdxs);
+          if ($139) {
             return Nothing.value;
           }
           ;
           return new Just((function() {
             var aAlive = union147(aliveAfterCall)(union147(capSet)(foldl2(union148)(empty3)(drop(i + 1 | 0)(argsFree))));
-            var $132 = member348(i)(v.snocStrByIdx);
-            if ($132) {
+            var $140 = member348(i)(v.snocStrByIdx);
+            if ($140) {
               return "let __lr_arg_" + (show187(i) + ": purust_core::InlineStrArray = purust_core::InlineStrArray::new();");
             }
             ;
-            var $133 = member348(i)(v.snocVecByIdx);
-            if ($133) {
+            var $141 = member348(i)(v.snocVecByIdx);
+            if ($141) {
               return "let __lr_arg_" + (show187(i) + (": std::vec::Vec<crate::UnknownType> = " + ((function() {
                 if (v.hasInPlaceCompact) {
                   return "std::vec::Vec::new()";
@@ -267982,10 +267997,10 @@ var emitLetRecDirectCall = function(v) {
               })() + ";")));
             }
             ;
-            var $135 = member439(i)(v.worklistByIdx);
-            if ($135) {
+            var $143 = member439(i)(v.worklistByIdx);
+            if ($143) {
               var wl = (function() {
-                var v12 = lookup1138(i)(v.worklistByIdx);
+                var v12 = lookup354(i)(v.worklistByIdx);
                 if (v12 instanceof Just) {
                   return v12.value0;
                 }
@@ -268005,8 +268020,8 @@ var emitLetRecDirectCall = function(v) {
               })();
               var vecTy = worklistVecRustType(wl.fstKind)(wl.sndKind);
               var tupleRust = (function() {
-                var $138 = v.ctx.currentMod === "Data_Tuple";
-                if ($138) {
+                var $146 = v.ctx.currentMod === "Data_Tuple";
+                if ($146) {
                   return "crate::Tuple";
                 }
                 ;
@@ -268034,7 +268049,7 @@ var emitLetRecDirectCall = function(v) {
                         return "purust_core::SmallStr::from_str(" + (v22.value0 + ")");
                       }
                       ;
-                      if (v22 instanceof Just && eq373(map3144(unwrapType)(lookup2103(v22.value0)(v.ctx.bound)))(new Just($$String.value))) {
+                      if (v22 instanceof Just && eq373(map3144(unwrapType)(lookup1138(v22.value0)(v.ctx.bound)))(new Just($$String.value))) {
                         return "purust_core::SmallStr::from_str(" + (v22.value0 + ".as_str())");
                       }
                       ;
@@ -268078,15 +268093,15 @@ var emitLetRecDirectCall = function(v) {
               throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecFoldEmit (line 446, column 15 - line 460, column 381): " + [litElemsMb.constructor.name]);
             }
             ;
-            var $151 = fromMaybe(false)(map4124(function(p) {
+            var $159 = fromMaybe(false)(map4124(function(p) {
               return member291(sanitizeIdent(p))(v.stackStrAccSet);
             })(index(v.dedupedParams)(i)));
-            if ($151) {
+            if ($159) {
               return "let __lr_arg_" + (show187(i) + ": purust_core::StackStr<64> = purust_core::StackStr::new();");
             }
             ;
-            var $152 = member292(i)(v.workerStrBorrowParams);
-            if ($152) {
+            var $160 = member292(i)(v.workerStrBorrowParams);
+            if ($160) {
               var v1 = stripCodegenWrappers(arg);
               if (v1 instanceof Lit && v1.value0 instanceof LitString) {
                 return "let __lr_arg_" + (show187(i) + (": &str = " + (rustStrLiteral(v1.value0.value0) + ";")));
@@ -268097,7 +268112,7 @@ var emitLetRecDirectCall = function(v) {
                 return "let __lr_arg_" + (show187(i) + (": &str = " + (v2.value0 + ";")));
               }
               ;
-              if (v2 instanceof Just && eq373(map3144(unwrapType)(lookup2103(v2.value0)(v.ctx.bound)))(new Just($$String.value))) {
+              if (v2 instanceof Just && eq373(map3144(unwrapType)(lookup1138(v2.value0)(v.ctx.bound)))(new Just($$String.value))) {
                 return "let __lr_arg_" + (show187(i) + (": &str = " + (v2.value0 + ".as_str();")));
               }
               ;
@@ -268105,15 +268120,15 @@ var emitLetRecDirectCall = function(v) {
               return "let __lr_arg_own_" + (show187(i) + (": purust_core::PursString = " + (boxUnbox(v.ctx.renames)(v.ctx.valueEnums)(v.ctx.globalClassFields)(v.ctx.currentMod)($$String.value)(inferTypeExpr(v.ctx.currentMod)(v.ctx.aritiesMap)(v.ctx.globalClassFields)(v.ctx.bound)(arg))(aRaw) + ("; let __lr_arg_" + (show187(i) + (": &str = __lr_arg_own_" + (show187(i) + ".as_str();")))))));
             }
             ;
-            var $159 = eq279(map5111(function(v12) {
+            var $167 = eq279(map5111(function(v12) {
               return v12.mapIdx;
             })(v.flatMapFoldSpec))(new Just(i));
-            if ($159) {
+            if ($167) {
               var v1 = localVarName(arg);
               if (v.flatMapFoldSpec instanceof Just && v1 instanceof Just) {
                 return "let __lr_arg_" + (show187(i) + (" = " + ((function() {
-                  var $162 = eq457(v.flatMapFoldSpec.value0.flatKind)(FlatSortedMap.value);
-                  if ($162) {
+                  var $170 = eq457(v.flatMapFoldSpec.value0.flatKind)(FlatSortedMap.value);
+                  if ($170) {
                     return v1.value0 + ".as_slice()";
                   }
                   ;
@@ -268130,7 +268145,7 @@ var emitLetRecDirectCall = function(v) {
                 return "let __lr_arg_" + (show187(i) + (": &" + (v.workerAdtBorrowParam.value0.innerAdt + (" = " + (v1.value0 + ";")))));
               }
               ;
-              if (v1 instanceof Just && codegenExprTypeWithValueEnums(v.ctx.valueEnums)(v.ctx.currentMod)(false)(fromMaybe(Any.value)(lookup2103(v1.value0)(v.ctx.bound))) === v.workerAdtBorrowParam.value0.adtRepr) {
+              if (v1 instanceof Just && codegenExprTypeWithValueEnums(v.ctx.valueEnums)(v.ctx.currentMod)(false)(fromMaybe(Any.value)(lookup1138(v1.value0)(v.ctx.bound))) === v.workerAdtBorrowParam.value0.adtRepr) {
                 return "let __lr_arg_" + (show187(i) + (": &" + (v.workerAdtBorrowParam.value0.innerAdt + (" = " + (v1.value0 + ".as_ref();")))));
               }
               ;
@@ -268161,8 +268176,8 @@ var emitLetRecDirectCall = function(v) {
                 return Any.value;
               })();
               var mapPfx = (function() {
-                var $175 = v.ctx.currentMod === "Data_Map_Internal";
-                if ($175) {
+                var $183 = v.ctx.currentMod === "Data_Map_Internal";
+                if ($183) {
                   return "crate::";
                 }
                 ;
@@ -268212,14 +268227,14 @@ var emitLetRecDirectCall = function(v) {
                       return Nothing.value;
                     };
                     if (v12 instanceof App2) {
-                      var $214 = eq631(directCallName(v.ctx.currentMod)(v12.value0))(new Just("Data_Map_Internal_singleton"));
-                      if ($214) {
-                        var $215 = toArray3(v12.value1);
-                        if ($215.length === 2) {
+                      var $222 = eq631(directCallName(v.ctx.currentMod)(v12.value0))(new Just("Data_Map_Internal_singleton"));
+                      if ($222) {
+                        var $223 = toArray3(v12.value1);
+                        if ($223.length === 2) {
                           $tco_done = true;
                           return new Just({
-                            kE: $215[0],
-                            vE: $215[1]
+                            kE: $223[0],
+                            vE: $223[1]
                           });
                         }
                         ;
@@ -268249,8 +268264,8 @@ var emitLetRecDirectCall = function(v) {
                 ;
                 return "from_map";
               })();
-              var $221 = isLeafE(empty3)(arg);
-              if ($221) {
+              var $229 = isLeafE(empty3)(arg);
+              if ($229) {
                 return "let __lr_arg_" + (show187(i) + (": " + (mapPfx + ("__PurustLinearStringMap" + (valTyStr + (" = " + (mapPfx + "__PurustLinearStringMap::new();")))))));
               }
               ;
@@ -268268,7 +268283,7 @@ var emitLetRecDirectCall = function(v) {
                     return new Tuple("", v4.value0);
                   }
                   ;
-                  if (v4 instanceof Just && eq373(map3144(unwrapType)(lookup2103(v4.value0)(v.ctx.bound)))(new Just($$String.value))) {
+                  if (v4 instanceof Just && eq373(map3144(unwrapType)(lookup1138(v4.value0)(v.ctx.bound)))(new Just($$String.value))) {
                     return new Tuple("", v4.value0 + ".as_str()");
                   }
                   ;
@@ -268313,8 +268328,8 @@ var emitLetRecDirectCall = function(v) {
       var directFnCall = (function() {
         if (useConstAscii) {
           var ascExpr = fromMaybe("false")(head(append172(capAsciiRefs)(asciiRefs)));
-          var $238 = isConstAsciiExpr(ascExpr);
-          if ($238) {
+          var $246 = isConstAsciiExpr(ascExpr);
+          if ($246) {
             return v.fnName + ("::<" + (ascExpr + (">(" + (allRefs + ")"))));
           }
           ;
@@ -268349,7 +268364,7 @@ var emitLetRecDirectCall = function(v) {
           return directFnCall;
         }
         ;
-        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecFoldEmit (line 571, column 16 - line 580, column 30): " + [v1.constructor.name]);
+        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecFoldEmit (line 580, column 16 - line 589, column 30): " + [v1.constructor.name]);
       })();
       return "{\n        " + (joinWith("\n        ")(append172(argDecls)(capDecls)) + ("\n        " + (callSite + "\n    }")));
     };
@@ -268365,8 +268380,8 @@ var emitFlatMapFoldWorker = function(v) {
               return function(retTyStr) {
                 return function(fmSpec) {
                   var tuplePfx = (function() {
-                    var $295 = v.currentMod === "Data_Tuple";
-                    if ($295) {
+                    var $303 = v.currentMod === "Data_Tuple";
+                    if ($303) {
                       return "crate::Tuple";
                     }
                     ;
@@ -268382,13 +268397,13 @@ var emitFlatMapFoldWorker = function(v) {
                     }
                     ;
                     if (v1 instanceof Accessor && (v1.value1 instanceof GetCtorField && (v1.value1.value3 === "Tuple" && eq631(localVarName(v1.value0))(new Just("__fm_k"))))) {
-                      var $302 = v1.value1.value5 === 0;
-                      if ($302) {
+                      var $310 = v1.value1.value5 === 0;
+                      if ($310) {
                         return new Typed(Int.value, new Local(new Just("__fm_k0"), -901 | 0));
                       }
                       ;
-                      var $303 = v1.value1.value5 === 1;
-                      if ($303) {
+                      var $311 = v1.value1.value5 === 1;
+                      if ($311) {
                         return new Typed($$String.value, new Local(new Just("__fm_k1"), -902 | 0));
                       }
                       ;
@@ -268439,8 +268454,8 @@ var emitFlatMapFoldWorker = function(v) {
                     ;
                     if (v1 instanceof Let) {
                       var lNm = localIdentOf(v1.value0)(v1.value1);
-                      var $345 = lNm === "__fm_k" || (lNm === "__fm_k0" || lNm === "__fm_k1");
-                      if ($345) {
+                      var $353 = lNm === "__fm_k" || (lNm === "__fm_k0" || lNm === "__fm_k1");
+                      if ($353) {
                         return new Let(v1.value0, v1.value1, rewriteTupleKeyProj(v1.value2), v1.value3);
                       }
                       ;
@@ -268469,8 +268484,8 @@ var emitFlatMapFoldWorker = function(v) {
                     return Nothing.value;
                   };
                   var mapPfx = (function() {
-                    var $352 = v.currentMod === "Data_Map_Internal";
-                    if ($352) {
+                    var $360 = v.currentMod === "Data_Map_Internal";
+                    if ($360) {
                       return "crate::";
                     }
                     ;
@@ -268526,8 +268541,8 @@ var emitFlatMapFoldWorker = function(v) {
                       return false;
                     };
                     var goSafe = function(v1) {
-                      var $366 = member291(fmSpec.accParam)(freeVariables(v1));
-                      if ($366) {
+                      var $374 = member291(fmSpec.accParam)(freeVariables(v1));
+                      if ($374) {
                         return false;
                       }
                       ;
@@ -268591,8 +268606,8 @@ var emitFlatMapFoldWorker = function(v) {
                   var isFlatIntValKind = eq457(fmSpec.flatKind)(FlatStrIntBorrowedHashMap.value) || eq457(fmSpec.flatKind)(FlatTupleBorrowedIntHashMap.value);
                   var fmFuncArgs = mapWithIndex2(function(i) {
                     return function(v1) {
-                      var $395 = i === fmSpec.mapIdx;
-                      if ($395) {
+                      var $403 = i === fmSpec.mapIdx;
+                      if ($403) {
                         if (fmSpec.flatKind instanceof FlatStrHashMap) {
                           return "__fm_hm: &std::collections::HashMap<" + (mapPfx + "__PurustFlatStrKey, crate::UnknownType, purust_core::PurustFxBuildHasher>");
                         }
@@ -268622,22 +268637,22 @@ var emitFlatMapFoldWorker = function(v) {
                   var fmAllArgs = joinWith(", ")(append172(capturedArgs)(fmFuncArgs));
                   var collectAssocTerms = function(wantKind) {
                     var goT = function(e) {
-                      var $399 = eq631(localVarName(e))(new Just(fmSpec.accParam));
-                      if ($399) {
+                      var $407 = eq631(localVarName(e))(new Just(fmSpec.accParam));
+                      if ($407) {
                         return new Just([]);
                       }
                       ;
                       var v1 = stripCodegenWrappers(e);
                       if (v1 instanceof PrimOp && (v1.value0 instanceof Op2 && eq631(opKindOf(v1.value0.value0))(new Just(wantKind)))) {
-                        var $401 = !member291(fmSpec.accParam)(freeVariables(v1.value0.value2)) && isSafePureTerm(v1.value0.value2);
-                        if ($401) {
+                        var $409 = !member291(fmSpec.accParam)(freeVariables(v1.value0.value2)) && isSafePureTerm(v1.value0.value2);
+                        if ($409) {
                           return map1266(function(ts) {
                             return snoc(ts)(v1.value0.value2);
                           })(goT(v1.value0.value1));
                         }
                         ;
-                        var $402 = !member291(fmSpec.accParam)(freeVariables(v1.value0.value1)) && isSafePureTerm(v1.value0.value1);
-                        if ($402) {
+                        var $410 = !member291(fmSpec.accParam)(freeVariables(v1.value0.value1)) && isSafePureTerm(v1.value0.value1);
+                        if ($410) {
                           return map1266(function(ts) {
                             return snoc(ts)(v1.value0.value1);
                           })(goT(v1.value0.value2));
@@ -268684,8 +268699,8 @@ var emitFlatMapFoldWorker = function(v) {
                     };
                     var goInt = function(v1) {
                       if (v1 instanceof Typed) {
-                        var $411 = eq720(unwrapType(v1.value0))(Int.value) && eq631(localVarName(v1.value1))(new Just(targetNm));
-                        if ($411) {
+                        var $419 = eq720(unwrapType(v1.value0))(Int.value) && eq631(localVarName(v1.value1))(new Just(targetNm));
+                        if ($419) {
                           return true;
                         }
                         ;
@@ -268697,8 +268712,8 @@ var emitFlatMapFoldWorker = function(v) {
                       }
                       ;
                       if (v1 instanceof PrimOp && v1.value0 instanceof Op1) {
-                        var $416 = eq631(localVarName(v1.value0.value1))(new Just(targetNm));
-                        if ($416) {
+                        var $424 = eq631(localVarName(v1.value0.value1))(new Just(targetNm));
+                        if ($424) {
                           if (v1.value0.value0 instanceof OpIntNegate) {
                             return true;
                           }
@@ -268715,15 +268730,15 @@ var emitFlatMapFoldWorker = function(v) {
                       ;
                       if (v1 instanceof PrimOp && v1.value0 instanceof Op2) {
                         return (function() {
-                          var $421 = isIntOp2(v1.value0.value0) && eq631(localVarName(v1.value0.value1))(new Just(targetNm));
-                          if ($421) {
+                          var $429 = isIntOp2(v1.value0.value0) && eq631(localVarName(v1.value0.value1))(new Just(targetNm));
+                          if ($429) {
                             return true;
                           }
                           ;
                           return goInt(v1.value0.value1);
                         })() && (function() {
-                          var $422 = isIntOp2(v1.value0.value0) && eq631(localVarName(v1.value0.value2))(new Just(targetNm));
-                          if ($422) {
+                          var $430 = isIntOp2(v1.value0.value0) && eq631(localVarName(v1.value0.value2))(new Just(targetNm));
+                          if ($430) {
                             return true;
                           }
                           ;
@@ -268799,13 +268814,13 @@ var emitFlatMapFoldWorker = function(v) {
                   })();
                   var kBorrowStr = usesK && (!isFlatTupleKind && strVarIsBorrowSafe(v.currentMod)(v.aritiesMap)(v.reuseContext.strBorrowFns)(Nothing.value)("__fm_k")(effStepExpr));
                   var kBind = (function() {
-                    var $445 = !usesK;
-                    if ($445) {
+                    var $453 = !usesK;
+                    if ($453) {
                       return "";
                     }
                     ;
-                    var $446 = eq457(fmSpec.flatKind)(FlatStrHashMap.value) || (eq457(fmSpec.flatKind)(FlatStrBorrowedHashMap.value) || eq457(fmSpec.flatKind)(FlatStrIntBorrowedHashMap.value));
-                    if ($446) {
+                    var $454 = eq457(fmSpec.flatKind)(FlatStrHashMap.value) || (eq457(fmSpec.flatKind)(FlatStrBorrowedHashMap.value) || eq457(fmSpec.flatKind)(FlatStrIntBorrowedHashMap.value));
+                    if ($454) {
                       if (kBorrowStr) {
                         return "let mut __fm_k: &str = __fm_k_ref;\n            ";
                       }
@@ -268879,15 +268894,15 @@ var emitFlatMapFoldWorker = function(v) {
                     ;
                     if (fmSpec.flatKind instanceof FlatTupleHashMap) {
                       return new Just("for (&(__fm_k0, ref __fm_k1_raw), __fm_v_ref) in __fm_hm.iter() {\n            " + ((function() {
-                        var $458 = usesK || member291("__fm_k1")(stepFvs);
-                        if ($458) {
+                        var $466 = usesK || member291("__fm_k1")(stepFvs);
+                        if ($466) {
                           return "let __fm_k1: &str = __fm_k1_raw.as_str();\n            ";
                         }
                         ;
                         return "let _ = __fm_k1_raw;\n            ";
                       })() + ((function() {
-                        var $459 = usesK || member291("__fm_k0")(stepFvs);
-                        if ($459) {
+                        var $467 = usesK || member291("__fm_k0")(stepFvs);
+                        if ($467) {
                           return "";
                         }
                         ;
@@ -268903,15 +268918,15 @@ var emitFlatMapFoldWorker = function(v) {
                     ;
                     if (fmSpec.flatKind instanceof FlatTupleBorrowedIntHashMap) {
                       return new Just("for (&(__fm_k0, __fm_k1), &__fm_v_ref) in __fm_hm.iter() {\n            " + ((function() {
-                        var $461 = usesK || member291("__fm_k0")(stepFvs);
-                        if ($461) {
+                        var $469 = usesK || member291("__fm_k0")(stepFvs);
+                        if ($469) {
                           return "";
                         }
                         ;
                         return "let _ = __fm_k0;\n            ";
                       })() + ((function() {
-                        var $462 = usesK || member291("__fm_k1")(stepFvs);
-                        if ($462) {
+                        var $470 = usesK || member291("__fm_k1")(stepFvs);
+                        if ($470) {
                           return "";
                         }
                         ;
@@ -268930,8 +268945,8 @@ var emitFlatMapFoldWorker = function(v) {
                   var vBorrowStr = usesV && (!isFlatIntValKind && strVarIsBorrowSafe(v.currentMod)(v.aritiesMap)(v.reuseContext.strBorrowFns)(Nothing.value)("__fm_v")(effStepExpr));
                   var vIsIntOnly = usesV && (!isFlatIntValKind && (!vBorrowStr && checkIntOnlyUses("__fm_v")(effStepExpr)));
                   var vBind = (function() {
-                    var $464 = !usesV;
-                    if ($464) {
+                    var $472 = !usesV;
+                    if ($472) {
                       return "";
                     }
                     ;
@@ -269123,8 +269138,8 @@ var emitFlatMapFoldWorker = function(v) {
                   var fmBound2 = (function() {
                     if (usesV) {
                       return insert1120("__fm_v")((function() {
-                        var $475 = isFlatIntValKind || vIsIntOnly;
-                        if ($475) {
+                        var $483 = isFlatIntValKind || vIsIntOnly;
+                        if ($483) {
                           return Int.value;
                         }
                         ;
@@ -269154,20 +269169,20 @@ var emitFlatMapFoldWorker = function(v) {
                           return Nothing.value;
                         };
                         if (v1 instanceof PrimOp && v1.value0 instanceof Op2) {
-                          var $479 = opKindOf(v1.value0.value0);
-                          if ($479 instanceof Just) {
-                            var v5 = collectAssocTerms($479.value0)(effStepExpr);
+                          var $487 = opKindOf(v1.value0.value0);
+                          if ($487 instanceof Just) {
+                            var v5 = collectAssocTerms($487.value0)(effStepExpr);
                             if (v5 instanceof Just && (!$$null(v5.value0) && length(v5.value0) <= 16)) {
                               var applyStep = function(t) {
-                                if ($479.value0 === "add") {
+                                if ($487.value0 === "add") {
                                   return "__fm_acc = __fm_acc.wrapping_add((" + (emitTermInt(t) + ") as i32);");
                                 }
                                 ;
-                                if ($479.value0 === "xor") {
+                                if ($487.value0 === "xor") {
                                   return "__fm_acc ^= (" + (emitTermInt(t) + ") as i32;");
                                 }
                                 ;
-                                if ($479.value0 === "or") {
+                                if ($487.value0 === "or") {
                                   return "__fm_acc |= (" + (emitTermInt(t) + ") as i32;");
                                 }
                                 ;
@@ -269186,10 +269201,10 @@ var emitFlatMapFoldWorker = function(v) {
                         return v4(true);
                       };
                       if (v1 instanceof PrimOp && (v1.value0 instanceof Op2 && (v1.value0.value0 instanceof OpIntNum && v1.value0.value0.value0 instanceof OpMod))) {
-                        var $489 = stripCodegenWrappers(v1.value0.value2);
-                        if ($489 instanceof Lit && $489.value0 instanceof LitInt) {
-                          var $490 = $489.value0.value0 >= 1 && $489.value0.value0 <= 1073741823;
-                          if ($490) {
+                        var $497 = stripCodegenWrappers(v1.value0.value2);
+                        if ($497 instanceof Lit && $497.value0 instanceof LitInt) {
+                          var $498 = $497.value0.value0 >= 1 && $497.value0.value0 <= 1073741823;
+                          if ($498) {
                             var v3 = collectAssocTerms("add")(v1.value0.value1);
                             if (v3 instanceof Just && (!$$null(v3.value0) && length(v3.value0) <= 16)) {
                               var tDecls = joinWith("\n            ")(mapWithIndex2(function(ti) {
@@ -269208,7 +269223,7 @@ var emitFlatMapFoldWorker = function(v) {
                                   return "__fm_t_" + (show187(ti) + " < 0");
                                 };
                               })(v3.value0));
-                              return new Just("const __FM_MOD: i64 = " + (show187($489.value0.value0) + ("_i64;\n        " + ("const __FM_MAX_STEP: i64 = (i32::MAX as i64) - (__FM_MOD - 1);\n        " + ("if " + (fmSpec.accParam + (" >= 0 && " + (fmSpec.accParam + (" < __FM_MOD {\n        " + ("    let mut __fm_ok = true;\n        " + ("    let mut __fm_acc: i64 = " + (fmSpec.accParam + (";\n        " + ("    " + (unorderedIterPrefix.value0 + (kBind + (vBind + (tDecls + ("\n        " + ("        if " + (negCheck + (" { __fm_ok = false; break; }\n        " + ("        let __fm_step: i64 = " + (sumExpr + (";\n        " + ("        if __fm_step > __FM_MAX_STEP { __fm_ok = false; break; }\n        " + ("        __fm_acc += __fm_step;\n        " + ("        if __fm_acc >= (1_i64 << 50) { __fm_acc %= __FM_MOD; }\n        " + ("    }\n        " + ("    if __fm_ok { return " + (retFast + ("; }\n        " + ("}\n        " + sortedLoopBody)))))))))))))))))))))))))))))))));
+                              return new Just("const __FM_MOD: i64 = " + (show187($497.value0.value0) + ("_i64;\n        " + ("const __FM_MAX_STEP: i64 = (i32::MAX as i64) - (__FM_MOD - 1);\n        " + ("if " + (fmSpec.accParam + (" >= 0 && " + (fmSpec.accParam + (" < __FM_MOD {\n        " + ("    let mut __fm_ok = true;\n        " + ("    let mut __fm_acc: i64 = " + (fmSpec.accParam + (";\n        " + ("    " + (unorderedIterPrefix.value0 + (kBind + (vBind + (tDecls + ("\n        " + ("        if " + (negCheck + (" { __fm_ok = false; break; }\n        " + ("        let __fm_step: i64 = " + (sumExpr + (";\n        " + ("        if __fm_step > __FM_MAX_STEP { __fm_ok = false; break; }\n        " + ("        __fm_acc += __fm_step;\n        " + ("        if __fm_acc >= (1_i64 << 50) { __fm_acc %= __FM_MOD; }\n        " + ("    }\n        " + ("    if __fm_ok { return " + (retFast + ("; }\n        " + ("}\n        " + sortedLoopBody)))))))))))))))))))))))))))))))));
                             }
                             ;
                             return Nothing.value;
@@ -269251,8 +269266,8 @@ var emitAnyMapFoldWorker = function(v) {
                     var usesV = member291("__fm_v")(stepFvs);
                     var vBorrowStr = usesV && strVarIsBorrowSafe(v.currentMod)(v.aritiesMap)(v.reuseContext.strBorrowFns)(Nothing.value)("__fm_v")(fmSpec.stepExpr);
                     var vBind = (function() {
-                      var $521 = !usesV;
-                      if ($521) {
+                      var $529 = !usesV;
+                      if ($529) {
                         return "";
                       }
                       ;
@@ -269263,8 +269278,8 @@ var emitAnyMapFoldWorker = function(v) {
                       return "let mut __fm_v: crate::UnknownType = __fm_v_ref.clone(); ";
                     })();
                     var mapPfx = (function() {
-                      var $523 = v.currentMod === "Data_Map_Internal";
-                      if ($523) {
+                      var $531 = v.currentMod === "Data_Map_Internal";
+                      if ($531) {
                         return "crate::";
                       }
                       ;
@@ -269273,8 +269288,8 @@ var emitAnyMapFoldWorker = function(v) {
                     var mapParamName = sanitizeIdent(fromMaybe("_")(index(dedupedParams)(fmSpec.mapIdx)));
                     var kBorrowStr = usesK && strVarIsBorrowSafe(v.currentMod)(v.aritiesMap)(v.reuseContext.strBorrowFns)(Nothing.value)("__fm_k")(fmSpec.stepExpr);
                     var kBind = (function() {
-                      var $524 = !usesK;
-                      if ($524) {
+                      var $532 = !usesK;
+                      if ($532) {
                         return "";
                       }
                       ;
@@ -269520,8 +269535,8 @@ var emitAnyMapFoldWorker = function(v) {
                       };
                       var goInt = function(v1) {
                         if (v1 instanceof Typed) {
-                          var $546 = eq631(localVarName(v1.value1))(new Just(targetNm));
-                          if ($546) {
+                          var $554 = eq631(localVarName(v1.value1))(new Just(targetNm));
+                          if ($554) {
                             return eq720(unwrapType(v1.value0))(Int.value);
                           }
                           ;
@@ -269609,13 +269624,13 @@ var emitAnyMapFoldWorker = function(v) {
                     var retFinal = boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(refinedRetType)(accTy)(fmSpec.accParam);
                     var stepFinal = boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(accTy)(inferTypeExpr(v.currentMod)(v.aritiesMap)(v.globalClassFields)(fmBound2)(fmSpec.stepExpr))(stepRaw);
                     var foldExpr = (function() {
-                      var $576 = !usesK && vIsIntOnly;
-                      if ($576) {
+                      var $584 = !usesK && vIsIntOnly;
+                      if ($584) {
                         return mapPfx + ("__purust_map_fold_values_int(" + (mapParamName + (".as_ref(), " + (fmSpec.accParam + (", |mut " + (fmSpec.accParam + (", mut __fm_v: i64| { " + (stepFinal + " })"))))))));
                       }
                       ;
-                      var $577 = !usesK;
-                      if ($577) {
+                      var $585 = !usesK;
+                      if ($585) {
                         return mapPfx + ("__purust_map_fold_values(" + (mapParamName + (".as_ref(), " + (fmSpec.accParam + (", |mut " + (fmSpec.accParam + (", __fm_v_ref| { " + (vBind + (stepFinal + " })")))))))));
                       }
                       ;
@@ -272265,7 +272280,7 @@ var member296 = /* @__PURE__ */ member2(ordString);
 var map5112 = /* @__PURE__ */ map(functorMaybe);
 var lookup1140 = /* @__PURE__ */ lookup2(ordString);
 var lookup2105 = /* @__PURE__ */ lookup2(ordString);
-var lookup354 = /* @__PURE__ */ lookup2(ordString);
+var lookup355 = /* @__PURE__ */ lookup2(ordString);
 var map694 = /* @__PURE__ */ map(functorMaybe);
 var bind484 = /* @__PURE__ */ bind(bindMaybe);
 var discard94 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
@@ -273019,7 +273034,7 @@ var tryEmitFusedHeadPeelFold = function(emitExpr) {
                                               if (v3 instanceof App2) {
                                                 var $519 = directCallName(currentMod)(v3.value0);
                                                 if ($519 instanceof Just) {
-                                                  var $520 = lookup354($519.value0)(reuseContext.rangeListFns);
+                                                  var $520 = lookup355($519.value0)(reuseContext.rangeListFns);
                                                   if ($520 instanceof Just) {
                                                     var $521 = $520.value0.nilMod === $491.value0.nilMod && ($520.value0.nilCn === $491.value0.nilCn && $520.value0.consCn === $491.value0.consCn);
                                                     if ($521) {
@@ -274162,7 +274177,7 @@ var member528 = /* @__PURE__ */ member(ordString);
 var toUnfoldable211 = /* @__PURE__ */ toUnfoldable3(unfoldableArray);
 var fromFoldable913 = /* @__PURE__ */ fromFoldable3(ordString)(foldableArray);
 var map1530 = /* @__PURE__ */ map(functorArray);
-var lookup355 = /* @__PURE__ */ lookup2(ordString);
+var lookup356 = /* @__PURE__ */ lookup2(ordString);
 var union222 = /* @__PURE__ */ union(ordString);
 var union313 = /* @__PURE__ */ union(ordString);
 var union411 = /* @__PURE__ */ union(ordString);
@@ -274198,6 +274213,7 @@ var show192 = /* @__PURE__ */ show(showInt);
 var map2910 = /* @__PURE__ */ map(functorMaybe);
 var map3010 = /* @__PURE__ */ map(functorMaybe);
 var map3148 = /* @__PURE__ */ map(functorMaybe);
+var filter27 = /* @__PURE__ */ filter2(ordString);
 var insert422 = /* @__PURE__ */ insert(ordString);
 var insert516 = /* @__PURE__ */ insert(ordString);
 var insert614 = /* @__PURE__ */ insert(ordString);
@@ -274206,8 +274222,8 @@ var tryEmitInlinedMapMapValues = function(v) {
   return function(bindsArray) {
     return function(body) {
       var inlinedMapMapValues = (function() {
-        var $220 = v.inEffectBlock || !hasStandardMapIn(v.aritiesMap);
-        if ($220) {
+        var $226 = v.inEffectBlock || !hasStandardMapIn(v.aritiesMap);
+        if ($226) {
           return Nothing.value;
         }
         ;
@@ -274241,8 +274257,8 @@ var tryEmitInlinedMapMapValues = function(v) {
           var outerTy = inferTypeExpr(v.currentMod)(v.aritiesMap)(v.globalClassFields)(v.bound)(v.expr);
           var mapTy = new ADT("Map", ["Data", "Map", "Internal", "Map"], []);
           var mapPrefix = (function() {
-            var $234 = v.currentMod === "Data_Map_Internal";
-            if ($234) {
+            var $240 = v.currentMod === "Data_Map_Internal";
+            if ($240) {
               return "crate::";
             }
             ;
@@ -274255,12 +274271,12 @@ var tryEmitInlinedMapMapValues = function(v) {
                   return findMap2(go)(exprChildren(v2));
                 };
                 if (v2 instanceof Typed) {
-                  var $237 = stripCodegenWrappers(v2.value1);
-                  if ($237 instanceof Update) {
-                    var $238 = eq284(localVarName($237.value0))(new Just(targetVar));
-                    if ($238) {
-                      var $239 = isJust(closedRecordStruct(v.reuseContext.typedRecordLayouts)(v.renames)(v.reuseContext.knownRecordShapes)(v2.value0));
-                      if ($239) {
+                  var $243 = stripCodegenWrappers(v2.value1);
+                  if ($243 instanceof Update) {
+                    var $244 = eq284(localVarName($243.value0))(new Just(targetVar));
+                    if ($244) {
+                      var $245 = isJust(closedRecordStruct(v.reuseContext.typedRecordLayouts)(v.renames)(v.reuseContext.knownRecordShapes)(v2.value0));
+                      if ($245) {
                         return new Just(v2.value0);
                       }
                       ;
@@ -274276,10 +274292,10 @@ var tryEmitInlinedMapMapValues = function(v) {
                 return v5(true);
               };
               if (v2 instanceof Typed) {
-                var $245 = eq284(localVarName(v2.value1))(new Just(targetVar));
-                if ($245) {
-                  var $246 = notEq44(unwrapType(v2.value0))(Any.value);
-                  if ($246) {
+                var $251 = eq284(localVarName(v2.value1))(new Just(targetVar));
+                if ($251) {
+                  var $252 = notEq44(unwrapType(v2.value0))(Any.value);
+                  if ($252) {
                     return new Just(v2.value0);
                   }
                   ;
@@ -274334,8 +274350,8 @@ var tryEmitInlinedMapMapValues = function(v) {
             }
             ;
             if (v5 instanceof Nothing) {
-              var $271 = returnsPlaceholder(v1.value0.valPlaceholder)(v1.value0.valBody);
-              if ($271) {
+              var $277 = returnsPlaceholder(v1.value0.valPlaceholder)(v1.value0.valBody);
+              if ($277) {
                 var v6 = extractMapValPayloadTy(outerTy);
                 if (v6 instanceof Just && notEq44(unwrapType(v6.value0))(Any.value)) {
                   return new Just(v6.value0);
@@ -274350,8 +274366,8 @@ var tryEmitInlinedMapMapValues = function(v) {
             throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 81, column 26 - line 88, column 37): " + [v5.constructor.name]);
           })();
           var valClosedRecTy = bind1200(valPayloadTy)(function(t) {
-            var $274 = isJust(closedRecordStruct(v.reuseContext.typedRecordLayouts)(v.renames)(v.reuseContext.knownRecordShapes)(t));
-            if ($274) {
+            var $280 = isJust(closedRecordStruct(v.reuseContext.typedRecordLayouts)(v.renames)(v.reuseContext.knownRecordShapes)(t));
+            if ($280) {
               return new Just(t);
             }
             ;
@@ -274517,8 +274533,8 @@ var tryEmitDirectGroupLetRec = function(v) {
   return function(bindsArray) {
     return function(newMbLoop) {
       return function(body) {
-        var $295 = isJust(v.reuseContext.activeArena);
-        if ($295) {
+        var $301 = isJust(v.reuseContext.activeArena);
+        if ($301) {
           return Nothing.value;
         }
         ;
@@ -274556,7 +274572,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                   return "lvl_" + show191(unwrap120(l));
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 433, column 32 - line 435, column 53): " + [mbId.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 444, column 32 - line 446, column 53): " + [mbId.constructor.name]);
               };
             };
             var localDirectSliceCompatible = function(isBoxed) {
@@ -274614,23 +274630,23 @@ var tryEmitDirectGroupLetRec = function(v) {
                 var $tco_done = false;
                 var $tco_result;
                 function $tco_loop(depth, stSet) {
-                  var $316 = depth > 6 || isEmpty2(stSet);
-                  if ($316) {
+                  var $322 = depth > 6 || isEmpty2(stSet);
+                  if ($322) {
                     $tco_done = true;
                     return stSet;
                   }
                   ;
                   var allSafe = union151(stSet)(existingSTNames);
                   var kept = fromFoldable271(mapMaybe(function(it) {
-                    var $317 = member297(it.nSan)(stSet) && !bodyMayThrowWith(v.currentMod)(allSafe)(it.innerExpr);
-                    if ($317) {
+                    var $323 = member297(it.nSan)(stSet) && !bodyMayThrowWith(v.currentMod)(allSafe)(it.innerExpr);
+                    if ($323) {
                       return new Just(it.nSan);
                     }
                     ;
                     return Nothing.value;
                   })(parsedItems.value0));
-                  var $318 = eq285(kept)(stSet);
-                  if ($318) {
+                  var $324 = eq285(kept)(stSet);
+                  if ($324) {
                     $tco_done = true;
                     return stSet;
                   }
@@ -274662,8 +274678,8 @@ var tryEmitDirectGroupLetRec = function(v) {
                 var $tco_done1 = false;
                 var $tco_result;
                 function $tco_loop(depth, cands) {
-                  var $320 = depth > 6 || $$null(cands);
-                  if ($320) {
+                  var $326 = depth > 6 || $$null(cands);
+                  if ($326) {
                     $tco_done1 = true;
                     return cands;
                   }
@@ -274674,8 +274690,8 @@ var tryEmitDirectGroupLetRec = function(v) {
                   var kept = filter(function(it) {
                     return isGuaranteedEffectBody(v.currentMod)(arMap)(it.innerExpr);
                   })(cands);
-                  var $321 = length(kept) === length(cands);
-                  if ($321) {
+                  var $327 = length(kept) === length(cands);
+                  if ($327) {
                     $tco_done1 = true;
                     return kept;
                   }
@@ -274728,11 +274744,11 @@ var tryEmitDirectGroupLetRec = function(v) {
                     return onlyDirectCallsIn(shadowed)(v1.value0) && all2(onlyDirectCallsIn(shadowed))(argsArr);
                   };
                   if (v2 instanceof Just) {
-                    var $333 = !member297(v2.value0)(shadowed);
-                    if ($333) {
-                      var $334 = lookup1141(v2.value0)(groupMap);
-                      if ($334 instanceof Just) {
-                        return length(argsArr) === $334.value0.arity && (isEmpty2(intersection34(groupCapturesSet)(shadowed)) && all2(onlyDirectCallsIn(shadowed))(argsArr));
+                    var $339 = !member297(v2.value0)(shadowed);
+                    if ($339) {
+                      var $340 = lookup1141(v2.value0)(groupMap);
+                      if ($340 instanceof Just) {
+                        return length(argsArr) === $340.value0.arity && (isEmpty2(intersection34(groupCapturesSet)(shadowed)) && all2(onlyDirectCallsIn(shadowed))(argsArr));
                       }
                       ;
                       return v3(true);
@@ -274750,11 +274766,11 @@ var tryEmitDirectGroupLetRec = function(v) {
                     return onlyDirectCallsIn(shadowed)(v1.value0) && all2(onlyDirectCallsIn(shadowed))(v1.value1);
                   };
                   if (v2 instanceof Just) {
-                    var $340 = !member297(v2.value0)(shadowed);
-                    if ($340) {
-                      var $341 = lookup1141(v2.value0)(groupMap);
-                      if ($341 instanceof Just) {
-                        return length(v1.value1) === $341.value0.arity && (isEmpty2(intersection34(groupCapturesSet)(shadowed)) && all2(onlyDirectCallsIn(shadowed))(v1.value1));
+                    var $346 = !member297(v2.value0)(shadowed);
+                    if ($346) {
+                      var $347 = lookup1141(v2.value0)(groupMap);
+                      if ($347 instanceof Just) {
+                        return length(v1.value1) === $347.value0.arity && (isEmpty2(intersection34(groupCapturesSet)(shadowed)) && all2(onlyDirectCallsIn(shadowed))(v1.value1));
                       }
                       ;
                       return v3(true);
@@ -274793,7 +274809,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                       return onlyDirectCallsIn(sh$prime)(v22.value1);
                     }
                     ;
-                    throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 470, column 28 - line 472, column 64): " + [v32.constructor.name]);
+                    throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 481, column 28 - line 483, column 64): " + [v32.constructor.name]);
                   };
                   return all2(checkBind2)(ibArr) && onlyDirectCallsIn(sh$prime)(v1.value2);
                 }
@@ -274823,8 +274839,8 @@ var tryEmitDirectGroupLetRec = function(v) {
               };
             };
             var initSTNames = fromFoldable271(mapMaybe(function(it) {
-              var $380 = member297(it.nSan)(effNamesSet) && isSTType(it.lrInfo.retType);
-              if ($380) {
+              var $386 = member297(it.nSan)(effNamesSet) && isSTType(it.lrInfo.retType);
+              if ($386) {
                 return new Just(it.nSan);
               }
               ;
@@ -274843,8 +274859,8 @@ var tryEmitDirectGroupLetRec = function(v) {
               };
             })(parsedItems.value0))(body);
             var intSliceCapSet = (function() {
-              var $381 = !effCallsDirectOk || groupUsedInClosure;
-              if ($381) {
+              var $387 = !effCallsDirectOk || groupUsedInClosure;
+              if ($387) {
                 return empty3;
               }
               ;
@@ -274855,8 +274871,8 @@ var tryEmitDirectGroupLetRec = function(v) {
               })(groupCaptures));
             })();
             var boxedSliceCapSet = (function() {
-              var $382 = !effCallsDirectOk || groupUsedInClosure;
-              if ($382) {
+              var $388 = !effCallsDirectOk || groupUsedInClosure;
+              if ($388) {
                 return empty3;
               }
               ;
@@ -274876,8 +274892,8 @@ var tryEmitDirectGroupLetRec = function(v) {
             })(groupNames) && (all2(function(it) {
               return onlyDirectCallsIn(fromFoldable271(it.dedupedParams))(it.innerExpr);
             })(parsedItems.value0) && onlyDirectCallsIn(empty3)(body)));
-            var $383 = !allDirectOk;
-            if ($383) {
+            var $389 = !allDirectOk;
+            if ($389) {
               return Nothing.value;
             }
             ;
@@ -274891,16 +274907,16 @@ var tryEmitDirectGroupLetRec = function(v) {
             })(v.reuseContext.localDirectFns);
             var loopBodyAlive = fromFoldable271(groupCaptures);
             var itemUnboxedMap = fromFoldable432(mapMaybe(function(it) {
-              var $385 = member297(it.nSan)(effNamesSet) || !member297(it.nSan)(freeVariables(it.val));
-              if ($385) {
+              var $391 = member297(it.nSan)(effNamesSet) || !member297(it.nSan)(freeVariables(it.val));
+              if ($391) {
                 return Nothing.value;
               }
               ;
               return map1053(Tuple.create(it.nSan))(analyzeDirectGroupUnboxedRecRet(v.reuseContext.typedRecordLayouts)(v.renames)(v.reuseContext.knownRecordShapes)(it.nSan)(length(it.lrInfo.argTypes))(it.lrInfo.retType)(it.innerExpr));
             })(parsedItems.value0));
             var intSliceTyOf = function(c) {
-              var $386 = member297(c)(v.reuseContext.int32SliceVars);
-              if ($386) {
+              var $392 = member297(c)(v.reuseContext.int32SliceVars);
+              if ($392) {
                 return "&'__sl [i32]";
               }
               ;
@@ -274910,8 +274926,8 @@ var tryEmitDirectGroupLetRec = function(v) {
               return "__purust_isl_" + sanitizeIdent(c);
             };
             var sliceCapMap = fromFoldable524(mapMaybe(function(c) {
-              var $387 = member297(c)(intSliceCapSet);
-              if ($387) {
+              var $393 = member297(c)(intSliceCapSet);
+              if ($393) {
                 return new Just(new Tuple(c, intSliceArgName(c)));
               }
               ;
@@ -274935,8 +274951,8 @@ var tryEmitDirectGroupLetRec = function(v) {
               return [];
             })());
             var ltDecl = (function() {
-              var $390 = $$null(ltParts);
-              if ($390) {
+              var $396 = $$null(ltParts);
+              if ($396) {
                 return "";
               }
               ;
@@ -274950,10 +274966,10 @@ var tryEmitDirectGroupLetRec = function(v) {
               return "&str";
             })();
             var grpBor = (function() {
-              var $392 = any2(function(it) {
+              var $398 = any2(function(it) {
                 return member297(it.nSan)(effNamesSet);
               })(parsedItems.value0);
-              if ($392) {
+              if ($398) {
                 return {
                   refCaps: empty3,
                   rcCaps: empty3
@@ -274965,8 +274981,8 @@ var tryEmitDirectGroupLetRec = function(v) {
               })(parsedItems.value0));
             })();
             var groupStItems = mapMaybe(function(it) {
-              var $393 = member297(it.nSan)(effNamesSet);
-              if ($393) {
+              var $399 = member297(it.nSan)(effNamesSet);
+              if ($399) {
                 return new Just({
                   name: it.nSan,
                   workerName: it.nSan + "_impl__st",
@@ -274981,8 +274997,8 @@ var tryEmitDirectGroupLetRec = function(v) {
               return Nothing.value;
             })(parsedItems.value0);
             var rawGroupStSpecs = (function() {
-              var $394 = $$null(groupStItems);
-              if ($394) {
+              var $400 = $$null(groupStItems);
+              if ($400) {
                 return empty2;
               }
               ;
@@ -274992,8 +275008,8 @@ var tryEmitDirectGroupLetRec = function(v) {
               return new Tuple(g.name, g.body);
             })(groupStItems));
             var groupRangeEntries = fromFoldable715(mapMaybe(function(it) {
-              var $395 = member297(it.nSan)(effNamesSet);
-              if ($395) {
+              var $401 = member297(it.nSan)(effNamesSet);
+              if ($401) {
                 return Nothing.value;
               }
               ;
@@ -275041,32 +275057,32 @@ var tryEmitDirectGroupLetRec = function(v) {
               return "__purust_bsl_" + sanitizeIdent(c);
             };
             var boxedSliceCapMap = fromFoldable524(mapMaybe(function(c) {
-              var $410 = member297(c)(boxedSliceCapSet);
-              if ($410) {
+              var $416 = member297(c)(boxedSliceCapSet);
+              if ($416) {
                 return new Just(new Tuple(c, boxedSliceArgName(c)));
               }
               ;
               return Nothing.value;
             })(groupCaptures));
             var capturedArgs = map958(function(c) {
-              var $411 = member297(c)(intSliceCapSet);
-              if ($411) {
+              var $417 = member297(c)(intSliceCapSet);
+              if ($417) {
                 return intSliceArgName(c) + (": " + intSliceTyOf(c));
               }
               ;
-              var $412 = member297(c)(boxedSliceCapSet);
-              if ($412) {
+              var $418 = member297(c)(boxedSliceCapSet);
+              if ($418) {
                 return boxedSliceArgName(c) + ": &'__sl [crate::UnknownType]";
               }
               ;
-              var $413 = member297(c)(grpBor.refCaps) || member297(c)(grpBor.rcCaps);
-              if ($413) {
+              var $419 = member297(c)(grpBor.refCaps) || member297(c)(grpBor.rcCaps);
+              if ($419) {
                 return sanitizeIdent(c) + (": &" + codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(fromMaybe(Any.value)(lookup308(c)(v.bound))));
               }
               ;
               var tyStr = (function() {
-                var $414 = member297(c)(v.reuseContext.borrowedStrVars);
-                if ($414) {
+                var $420 = member297(c)(v.reuseContext.borrowedStrVars);
+                if ($420) {
                   return strTyRef;
                 }
                 ;
@@ -275103,7 +275119,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                     return Nothing.value;
                   }
                   ;
-                  return lookup355(it.nSan)(itemUnboxedMap);
+                  return lookup356(it.nSan)(itemUnboxedMap);
                 })()
               });
             })(parsedItems.value0));
@@ -275248,7 +275264,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                   return Nothing.value;
                 }
                 ;
-                return lookup355(it.nSan)(itemUnboxedMap);
+                return lookup356(it.nSan)(itemUnboxedMap);
               })();
               var retTyStr = (function() {
                 if (itemUnboxed instanceof Just) {
@@ -275263,12 +275279,12 @@ var tryEmitDirectGroupLetRec = function(v) {
                   return codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(true)(it.lrInfo.retType);
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 590, column 37 - line 592, column 153): " + [itemUnboxed.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 601, column 37 - line 603, column 153): " + [itemUnboxed.constructor.name]);
               })();
               var innerBound = foldl2(function(b) {
                 return function(v12) {
-                  var $422 = v12.value0 === "_";
-                  if ($422) {
+                  var $428 = v12.value0 === "_";
+                  if ($428) {
                     return b;
                   }
                   ;
@@ -275279,8 +275295,8 @@ var tryEmitDirectGroupLetRec = function(v) {
                 var tyStr = codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(v12.value1);
                 var pSan = sanitizeIdent(v12.value0);
                 return (function() {
-                  var $426 = pSan === "_";
-                  if ($426) {
+                  var $432 = pSan === "_";
+                  if ($432) {
                     return "";
                   }
                   ;
@@ -275459,8 +275475,8 @@ var tryEmitDirectGroupLetRec = function(v) {
                       return ps + ".as_ref()";
                     }
                     ;
-                    var $435 = member621(i)(v1.value0.borrowedRefParams);
-                    if ($435) {
+                    var $441 = member621(i)(v1.value0.borrowedRefParams);
+                    if ($441) {
                       return "&" + ps;
                     }
                     ;
@@ -275469,18 +275485,18 @@ var tryEmitDirectGroupLetRec = function(v) {
                 })(it.dedupedParams);
                 var wrapperCapArgs = map958(function(c) {
                   var cs = sanitizeIdent(c);
-                  var $436 = member297(c)(intSliceCapSet);
-                  if ($436) {
+                  var $442 = member297(c)(intSliceCapSet);
+                  if ($442) {
                     return intSliceArgName(c);
                   }
                   ;
-                  var $437 = member297(c)(boxedSliceCapSet);
-                  if ($437) {
+                  var $443 = member297(c)(boxedSliceCapSet);
+                  if ($443) {
                     return boxedSliceArgName(c);
                   }
                   ;
-                  var $438 = member297(c)(v1.value0.borrowedRefCaps);
-                  if ($438) {
+                  var $444 = member297(c)(v1.value0.borrowedRefCaps);
+                  if ($444) {
                     return "&" + cs;
                   }
                   ;
@@ -275521,15 +275537,15 @@ var tryEmitDirectGroupLetRec = function(v) {
                   ;
                   return [];
                 })())(append175(["'__st"])(append175((function() {
-                  var $441 = isJust(v1.value0.borrowedAdtParam);
-                  if ($441) {
+                  var $447 = isJust(v1.value0.borrowedAdtParam);
+                  if ($447) {
                     return ["'__fa"];
                   }
                   ;
                   return [];
                 })())((function() {
-                  var $442 = !isEmpty2(v1.value0.borrowedRefParams);
-                  if ($442) {
+                  var $448 = !isEmpty2(v1.value0.borrowedRefParams);
+                  if ($448) {
                     return ["'__rb"];
                   }
                   ;
@@ -275549,15 +275565,15 @@ var tryEmitDirectGroupLetRec = function(v) {
                         return "mut " + (pSan + (": &'__fa " + v1.value0.borrowedAdtParam.value0.innerAdt));
                       }
                       ;
-                      var $448 = member621(i)(v1.value0.borrowedRefParams);
-                      if ($448) {
+                      var $454 = member621(i)(v1.value0.borrowedRefParams);
+                      if ($454) {
                         return pSan + ": &'__rb crate::UnknownType";
                       }
                       ;
                       var tyStr = codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(v3.value1);
                       return (function() {
-                        var $449 = pSan === "_";
-                        if ($449) {
+                        var $455 = pSan === "_";
+                        if ($455) {
                           return "";
                         }
                         ;
@@ -275565,7 +275581,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                       })() + (pSan + (": " + tyStr));
                     }
                     ;
-                    throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 640, column 35 - line 648, column 104): " + [v4.constructor.name]);
+                    throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 651, column 35 - line 659, column 104): " + [v4.constructor.name]);
                   };
                 })(paramPairs);
                 var stEntries = mapMaybe(function(sp) {
@@ -275579,24 +275595,24 @@ var tryEmitDirectGroupLetRec = function(v) {
                   })(index(it.dedupedParams)(sp.paramIdx));
                 })(v1.value0.stParams);
                 var stCapturedArgs = map958(function(c) {
-                  var $452 = member297(c)(intSliceCapSet);
-                  if ($452) {
+                  var $458 = member297(c)(intSliceCapSet);
+                  if ($458) {
                     return intSliceArgName(c) + (": " + intSliceTyOf(c));
                   }
                   ;
-                  var $453 = member297(c)(boxedSliceCapSet);
-                  if ($453) {
+                  var $459 = member297(c)(boxedSliceCapSet);
+                  if ($459) {
                     return boxedSliceArgName(c) + ": &'__sl [crate::UnknownType]";
                   }
                   ;
-                  var $454 = member297(c)(v1.value0.borrowedRefCaps);
-                  if ($454) {
+                  var $460 = member297(c)(v1.value0.borrowedRefCaps);
+                  if ($460) {
                     return sanitizeIdent(c) + ": &'__st crate::UnknownType";
                   }
                   ;
                   var tyStr = (function() {
-                    var $455 = member297(c)(v.reuseContext.borrowedStrVars);
-                    if ($455) {
+                    var $461 = member297(c)(v.reuseContext.borrowedStrVars);
+                    if ($461) {
                       return strTyRef;
                     }
                     ;
@@ -275606,8 +275622,8 @@ var tryEmitDirectGroupLetRec = function(v) {
                 })(groupCaptures);
                 var stBorrowedRefParamNames = fromFoldable1117(catMaybes(mapWithIndex2(function(i) {
                   return function(p) {
-                    var $456 = member621(i)(v1.value0.borrowedRefParams);
-                    if ($456) {
+                    var $462 = member621(i)(v1.value0.borrowedRefParams);
+                    if ($462) {
                       return new Just(sanitizeIdent(p));
                     }
                     ;
@@ -275887,7 +275903,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                     return stFnReuseBase;
                   }
                   ;
-                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 674, column 42 - line 681, column 56): " + [v1.value0.borrowedAdtParam.constructor.name]);
+                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 685, column 42 - line 692, column 56): " + [v1.value0.borrowedAdtParam.constructor.name]);
                 })();
                 var stAllArgsCode = joinWith(", ")(append175(stCapturedArgs)(stFuncArgs));
                 var expandedEffInner = expandSmallDirectEffCalls(v.currentMod)(v.reuseContext.directEffFns)(it.innerExpr);
@@ -275923,7 +275939,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                         return "";
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 703, column 49 - line 705, column 53): " + [stScalarRecMb.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 714, column 49 - line 716, column 53): " + [stScalarRecMb.constructor.name]);
                     })();
                     var stEffReuse0 = (function() {
                       if (stScalarRecMb instanceof Just) {
@@ -276069,7 +276085,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                         return stFnReuse;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 700, column 52 - line 702, column 60): " + [stScalarRecMb.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 711, column 52 - line 713, column 60): " + [stScalarRecMb.constructor.name]);
                     })();
                     var stEffParams = (function() {
                       if (stScalarRecMb instanceof Just) {
@@ -276080,7 +276096,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                         return it.dedupedParams;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 690, column 52 - line 692, column 67): " + [stScalarRecMb.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 701, column 52 - line 703, column 67): " + [stScalarRecMb.constructor.name]);
                     })();
                     var stEffParamTypes = (function() {
                       if (stScalarRecMb instanceof Just) {
@@ -276093,7 +276109,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                         return it.lrInfo.argTypes;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 693, column 56 - line 695, column 69): " + [stScalarRecMb.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 704, column 56 - line 706, column 69): " + [stScalarRecMb.constructor.name]);
                     })();
                     var stEffLoop = map2219(function(l) {
                       return {
@@ -276126,7 +276142,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                         return innerBound;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 696, column 51 - line 698, column 61): " + [stScalarRecMb.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 707, column 51 - line 709, column 61): " + [stScalarRecMb.constructor.name]);
                     })();
                     var stEffBody = (function() {
                       if (stScalarRecMb instanceof Just) {
@@ -276137,7 +276153,7 @@ var tryEmitDirectGroupLetRec = function(v) {
                         return expandedEffInner;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 687, column 50 - line 689, column 67): " + [stScalarRecMb.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 698, column 50 - line 700, column 67): " + [stScalarRecMb.constructor.name]);
                     })();
                     var effVarying = varyingLoopParams(v.currentMod)(it.nSan)(stEffParams)(stEffBody);
                     var emitCore = function(r) {
@@ -276165,8 +276181,8 @@ var tryEmitDirectGroupLetRec = function(v) {
                   return v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(stFnReuse)(nonTailLoop)(v.aritiesMap)(v.globalClassFields)(innerBound)(loopBodyAlive)(true)(expandedEffInner);
                 })();
                 var stWorkerInline = (function() {
-                  var $479 = exprSizeWithin(220)(expandedEffInner) && !contains(v1.value0.workerName + "(")(stBodyCode);
-                  if ($479) {
+                  var $485 = exprSizeWithin(220)(expandedEffInner) && !contains(v1.value0.workerName + "(")(stBodyCode);
+                  if ($485) {
                     return "#[inline]\n    ";
                   }
                   ;
@@ -276193,8 +276209,8 @@ var tryEmitDirectGroupLetRec = function(v) {
                           var raw = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(r)(workerLoop)(v.aritiesMap)(v.globalClassFields)(innerBound)(loopBodyAlive)(true)(expandedEffInner2);
                           return "loop {\n            break " + (raw + ";\n        }");
                         };
-                        var $483 = isFast || !hasCell;
-                        if ($483) {
+                        var $489 = isFast || !hasCell;
+                        if ($489) {
                           return wrapHoistedLoopArraySlices(v.valueEnums)(v.currentMod)(v.globalClassFields)(curReuse)(innerBound)(effVarying)(expandedEffInner2)(emitCore);
                         }
                         ;
@@ -276222,8 +276238,8 @@ var tryEmitDirectGroupLetRec = function(v) {
                   return function(lCtx) {
                     var raw = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(curReuse)(lCtx)(v.aritiesMap)(v.globalClassFields)(innerBound)(loopBodyAlive)(false)(it.innerExpr);
                     var bTy = inferTypeExpr(v.currentMod)(v.aritiesMap)(v.globalClassFields)(innerBound)(it.innerExpr);
-                    var $484 = continuesLoop(v.currentMod)(lCtx)(it.innerExpr) || isJust(itemUnboxed);
-                    if ($484) {
+                    var $490 = continuesLoop(v.currentMod)(lCtx)(it.innerExpr) || isJust(itemUnboxed);
+                    if ($490) {
                       return raw;
                     }
                     ;
@@ -276252,8 +276268,8 @@ var tryEmitDirectGroupLetRec = function(v) {
                     return "loop {\n            break " + (renderPureBodyWith(r)(workerLoop) + ";\n        }");
                   });
                   var b32 = (function() {
-                    var $487 = $$null(i32Names);
-                    if ($487) {
+                    var $493 = $$null(i32Names);
+                    if ($493) {
                       return "";
                     }
                     ;
@@ -276288,8 +276304,8 @@ var tryEmitDirectGroupLetRec = function(v) {
                 return renderPureBodyWith(asciiHoist.reuse)(nonTailLoop);
               })();
               return (function() {
-                var $488 = !isEff && (length(parsedItems.value0) === 1 && exprSizeWithin(90)(it.innerExpr));
-                if ($488) {
+                var $494 = !isEff && (length(parsedItems.value0) === 1 && exprSizeWithin(90)(it.innerExpr));
+                if ($494) {
                   return "#[inline]\n    ";
                 }
                 ;
@@ -276299,17 +276315,17 @@ var tryEmitDirectGroupLetRec = function(v) {
             var fnsCode = joinWith("\n    ")(map2512(emitFn)(parsedItems.value0));
             var bodyAlive = union151(v.alive)(groupCapturesSet);
             var bodyCode = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(groupReuse)(newMbLoop)(v.aritiesMap)(v.globalClassFields)(v.bound)(bodyAlive)(v.inEffectBlock)(body);
-            var $489 = all2(function(it) {
+            var $495 = all2(function(it) {
               return !contains(it.nSan + "_impl")(bodyCode);
             })(parsedItems.value0);
-            if ($489) {
+            if ($495) {
               return new Just(bodyCode);
             }
             ;
             return new Just("{\n    " + (fnsCode + ("\n    " + (bodyCode + "\n}"))));
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 332, column 12 - line 788, column 86): " + [parsedItems.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 343, column 12 - line 799, column 86): " + [parsedItems.constructor.name]);
         })();
         return directGroupLetRec;
       };
@@ -276364,9 +276380,36 @@ var emitGeneralLetRec = function(v) {
                 throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 129, column 29 - line 131, column 106): " + [lrAbs.constructor.name]);
               })();
               var retTyStr = codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(true)(lrInfo.retType);
+              var isBorrowedUnboxedCap = function(v2) {
+                if (v2 instanceof UnboxedMaybeRef) {
+                  return true;
+                }
+                ;
+                if (v2 instanceof UnboxedMaybeStrRef) {
+                  return true;
+                }
+                ;
+                if (v2 instanceof UnboxedMaybeAdtRef) {
+                  return true;
+                }
+                ;
+                if (v2 instanceof UnboxedScalarDelta) {
+                  return true;
+                }
+                ;
+                return false;
+              };
               var innerExpr = inlineLeadingJoins(lrInfo.body);
               var fnName = sanitizeIdent(v1.value0) + "_impl";
               var dedupedParams = dedupArgs(lrInfo.params);
+              var capTyOf = function(c) {
+                var v2 = lookup356(c)(v.reuseContext.unboxedVars);
+                if (v2 instanceof Just && !isBorrowedUnboxedCap(v2.value0)) {
+                  return unboxedRetRustType(v.valueEnums)(v.currentMod)(v2.value0);
+                }
+                ;
+                return codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(fromMaybe(Any.value)(lookup308(c)(v.bound)));
+              };
               var needsSelfValue = !directSelfCallsOnly(sanitizeIdent(v1.value0))(length(lrInfo.argTypes))(innerExpr);
               var paramPairs = zip(dedupedParams)(lrInfo.argTypes);
               var arity = length(paramPairs);
@@ -276380,8 +276423,8 @@ var emitGeneralLetRec = function(v) {
               })(v.bound)(paramPairs);
               var rebuildSelf = needsSelfValue && (length(bindsArray) === 1 && length(lrInfo.argTypes) <= maxNativeFunctionArity);
               var omittedCaptures = fromFoldable271(append175(dedupedParams)((function() {
-                var $530 = !needsSelfValue || rebuildSelf;
-                if ($530) {
+                var $541 = !needsSelfValue || rebuildSelf;
+                if ($541) {
                   return [sanitizeIdent(v1.value0)];
                 }
                 ;
@@ -276395,23 +276438,28 @@ var emitGeneralLetRec = function(v) {
                 return new Tuple(c, fromMaybe(Any.value)(lookup308(c)(v.bound)));
               })(capturedArr);
               var capRefDecls = joinWith(", ")(map958(function(c) {
-                return sanitizeIdent(c) + (": &" + codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(fromMaybe(Any.value)(lookup308(c)(v.bound))));
+                return sanitizeIdent(c) + (": &" + capTyOf(c));
               })(capturedArr));
               var capturedClones = joinWith("\n        ")(map958(function(c) {
                 var cs = sanitizeIdent(c);
-                var $531 = member297(c)(v.reuseContext.borrowedStrVars);
-                if ($531) {
+                var $542 = member297(c)(v.reuseContext.borrowedStrVars);
+                if ($542) {
                   return "let mut " + (cs + (" = purust_core::PursString::from_str_slice(" + (cs + ");")));
                 }
                 ;
-                var $532 = member297(c)(v.reuseContext.borrowedRefValVars);
-                if ($532) {
+                var $543 = member297(c)(v.reuseContext.borrowedRefValVars);
+                if ($543) {
                   return "let mut " + (cs + (" = (*" + (cs + ").clone();")));
                 }
                 ;
-                var $533 = member297(c)(v.reuseContext.borrowedRcAdtVars);
-                if ($533) {
+                var $544 = member297(c)(v.reuseContext.borrowedRcAdtVars);
+                if ($544) {
                   return "let mut " + (cs + (" = std::rc::Rc::clone(" + (cs + ");")));
+                }
+                ;
+                var v2 = lookup356(c)(v.reuseContext.unboxedVars);
+                if (v2 instanceof Just && isBorrowedUnboxedCap(v2.value0)) {
+                  return "let mut " + (cs + (" = " + (boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(fromMaybe(Any.value)(lookup308(c)(v.bound)))(boxedTyForUnboxed(v2.value0))(boxUnboxedRet(v.reuseContext.typedRecordLayouts)(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(v2.value0)(cs)) + ";")));
                 }
                 ;
                 return "let mut " + (cs + (" = " + (cs + ".clone();")));
@@ -276460,16 +276508,16 @@ var emitGeneralLetRec = function(v) {
                 return Nothing.value;
               });
               var linearMapParam = (function() {
-                var $537 = isJust(viewCandidate);
-                if ($537) {
+                var $550 = isJust(viewCandidate);
+                if ($550) {
                   return Nothing.value;
                 }
                 ;
                 return analyzeLinearLoopMap(v.valueEnums)(v.currentMod)(v.reuseContext.localOrdKinds)(v.aritiesMap)(v.globalClassFields)(v.bound)(innerBound)([])(sanitizeIdent(v1.value0))(paramPairs)(innerExpr);
               })();
               var roDenseMaps = (function() {
-                var $538 = isJust(viewCandidate) || needsSelfValue;
-                if ($538) {
+                var $551 = isJust(viewCandidate) || needsSelfValue;
+                if ($551) {
                   return [];
                 }
                 ;
@@ -276488,17 +276536,17 @@ var emitGeneralLetRec = function(v) {
                 return member297(c)(genBor.refCaps) || member297(c)(genBor.rcCaps);
               };
               var capRefArgs = joinWith(", ")(map958(function(c) {
-                var $542 = isGenBor(c);
-                if ($542) {
+                var $555 = isGenBor(c);
+                if ($555) {
                   return sanitizeIdent(c);
                 }
                 ;
                 return "&" + sanitizeIdent(c);
               })(capturedArr));
               var capturedArgs = map958(function(c) {
-                var t = codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(fromMaybe(Any.value)(lookup308(c)(v.bound)));
-                var $543 = isGenBor(c);
-                if ($543) {
+                var t = capTyOf(c);
+                var $556 = isGenBor(c);
+                if ($556) {
                   return sanitizeIdent(c) + (": &" + t);
                 }
                 ;
@@ -276506,8 +276554,8 @@ var emitGeneralLetRec = function(v) {
               })(capturedArr);
               var allArgsCode = joinWith(", ")(append175(capturedArgs)(funcArgs));
               var innerArgs = joinWith(", ")(append175(map958(function(c) {
-                var $544 = isGenBor(c);
-                if ($544) {
+                var $557 = isGenBor(c);
+                if ($557) {
                   return "&" + sanitizeIdent(c);
                 }
                 ;
@@ -276527,19 +276575,19 @@ var emitGeneralLetRec = function(v) {
                   return innerCallGeneric;
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 262, column 32 - line 267, column 49): " + [viewCandidate.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 271, column 32 - line 276, column 49): " + [viewCandidate.constructor.name]);
               })();
               var bridgeCode = (function() {
-                var $548 = arity > 0 && arity <= maxNativeFunctionArity;
-                if ($548) {
+                var $561 = arity > 0 && arity <= maxNativeFunctionArity;
+                if ($561) {
                   var clones = joinWith("\n        ")(map958(function(c) {
                     return "let mut " + (sanitizeIdent(c) + (" = " + (sanitizeIdent(c) + ".clone();")));
                   })(capturedArr));
                   var argsDecl = joinWith(", ")(map1627(function(v2) {
                     return "mut " + (sanitizeIdent(v2.value0) + (": " + codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(v2.value1)));
                   })(paramPairs));
-                  var $552 = length(capturedArr) === 0;
-                  if ($552) {
+                  var $565 = length(capturedArr) === 0;
+                  if ($565) {
                     return "purust_core::Func" + (show192(arity) + ("::Static(|" + (argsDecl + ("| -> " + (codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(true)(lrInfo.retType) + (" {\n        " + (innerCall + ("\n    } as fn(" + (joinWith(", ")(map1627(function(v2) {
                       return codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(v2.value1);
                     })(paramPairs)) + (") -> " + (codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(true)(lrInfo.retType) + ")")))))))))));
@@ -276548,8 +276596,8 @@ var emitGeneralLetRec = function(v) {
                   return "purust_core::Func" + (show192(arity) + ("::Shared(std::rc::Rc::new(move |" + (argsDecl + ("| -> " + (codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(true)(lrInfo.retType) + (" {\n        " + (clones + ("\n        " + (innerCall + "\n    }))")))))))));
                 }
                 ;
-                var $556 = arity > maxNativeFunctionArity;
-                if ($556) {
+                var $569 = arity > maxNativeFunctionArity;
+                if ($569) {
                   var wrapCurried = function(idx) {
                     return function(bodyExpr) {
                       var v2 = index(paramPairs)(idx);
@@ -276566,15 +276614,15 @@ var emitGeneralLetRec = function(v) {
                         })(outerVars));
                         var argName = "__lr_arg_" + show192(idx);
                         var unboxedBind = "let mut " + (sanitizeIdent(v2.value0.value0) + (" = " + (boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(v2.value0.value1)(Any.value)(argName) + ";")));
-                        var $561 = $$null(outerVars);
-                        if ($561) {
+                        var $574 = $$null(outerVars);
+                        if ($574) {
                           return "purust_core::Value::Func1(purust_core::Func1::Static(|mut " + (argName + (": crate::UnknownType| -> crate::UnknownType {\n        " + (unboxedBind + ("\n        " + (bodyExpr + "\n    } as fn(crate::UnknownType) -> crate::UnknownType))")))));
                         }
                         ;
                         return "purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut " + (argName + (": crate::UnknownType| -> crate::UnknownType {\n        " + (outerClones + ("\n        " + (unboxedBind + ("\n        " + (bodyExpr + "\n    })))")))))));
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 280, column 30 - line 290, column 283): " + [v2.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 289, column 30 - line 299, column 283): " + [v2.constructor.name]);
                     };
                   };
                   var boxedInnerCall = boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(Any.value)(lrInfo.retType)(innerCall);
@@ -276607,8 +276655,8 @@ var emitGeneralLetRec = function(v) {
               var viewLoop = mkGenLoop(intViewContext);
               var workerLoop = mkGenLoop(Nothing.value);
               var stackListParam = (function() {
-                var $565 = isJust(viewCandidate) || isEmpty(v.reuseContext.localStackAdts);
-                if ($565) {
+                var $578 = isJust(viewCandidate) || isEmpty(v.reuseContext.localStackAdts);
+                if ($578) {
                   return Nothing.value;
                 }
                 ;
@@ -276616,8 +276664,8 @@ var emitGeneralLetRec = function(v) {
               })();
               var stackListPopCode = fromMaybe("")(map2910(emitStackListPop(v.currentMod))(stackListParam));
               var twoListQueueParam = (function() {
-                var $566 = isJust(viewCandidate) || (isJust(stackListParam) || !member1140("Data_List_Types_Cons")(v.aritiesMap));
-                if ($566) {
+                var $579 = isJust(viewCandidate) || (isJust(stackListParam) || !member1140("Data_List_Types_Cons")(v.aritiesMap));
+                if ($579) {
                   return Nothing.value;
                 }
                 ;
@@ -276670,7 +276718,6 @@ var emitGeneralLetRec = function(v) {
                   intRefVars: v.boxCtx.intRefVars,
                   intSTArrVars: v.boxCtx.intSTArrVars,
                   knownAsciiCharVars: v.boxCtx.knownAsciiCharVars,
-                  knownAsciiStrVars: v.boxCtx.knownAsciiStrVars,
                   knownRecordShapes: v.boxCtx.knownRecordShapes,
                   knownValPayloadTys: v.boxCtx.knownValPayloadTys,
                   linearMapScalarRec: v.boxCtx.linearMapScalarRec,
@@ -276740,13 +276787,16 @@ var emitGeneralLetRec = function(v) {
                   unboxedRecStateVars: v.boxCtx.unboxedRecStateVars,
                   unboxedRetFns: v.boxCtx.unboxedRetFns,
                   unboxedTupleElemVars: v.boxCtx.unboxedTupleElemVars,
-                  unboxedVars: v.boxCtx.unboxedVars,
                   uncurriedFns: v.boxCtx.uncurriedFns,
                   valBorrowFns: v.boxCtx.valBorrowFns,
                   valRefVars: v.boxCtx.valRefVars,
                   workers: v.boxCtx.workers,
                   worklistNextVars: v.boxCtx.worklistNextVars,
                   worklistTupleParams: v.boxCtx.worklistTupleParams,
+                  knownAsciiStrVars: empty2,
+                  unboxedVars: filter27(function($643) {
+                    return !isBorrowedUnboxedCap($643);
+                  })(v.boxCtx.unboxedVars),
                   borrowedStrVars: empty3,
                   borrowedRefValVars: genBor.refCaps,
                   borrowedRcAdtVars: genBor.rcCaps,
@@ -276773,8 +276823,10 @@ var emitGeneralLetRec = function(v) {
                       boxedArraySliceVars: baseGenCtx.boxedArraySliceVars,
                       int32SliceVars: baseGenCtx.int32SliceVars,
                       intArraySliceVars: baseGenCtx.intArraySliceVars,
+                      knownAsciiStrVars: baseGenCtx.knownAsciiStrVars,
                       lazySelfVars: baseGenCtx.lazySelfVars,
                       sliceOnlyIntVars: baseGenCtx.sliceOnlyIntVars,
+                      unboxedVars: baseGenCtx.unboxedVars,
                       unwrappedUncurriedVars: baseGenCtx.unwrappedUncurriedVars,
                       activeArena: baseGenCtx.activeArena,
                       activeScopedEnv: baseGenCtx.activeScopedEnv,
@@ -276819,7 +276871,6 @@ var emitGeneralLetRec = function(v) {
                       intRefVars: baseGenCtx.intRefVars,
                       intSTArrVars: baseGenCtx.intSTArrVars,
                       knownAsciiCharVars: baseGenCtx.knownAsciiCharVars,
-                      knownAsciiStrVars: baseGenCtx.knownAsciiStrVars,
                       knownRecordShapes: baseGenCtx.knownRecordShapes,
                       knownValPayloadTys: baseGenCtx.knownValPayloadTys,
                       linearMapScalarRec: baseGenCtx.linearMapScalarRec,
@@ -276889,7 +276940,6 @@ var emitGeneralLetRec = function(v) {
                       unboxedRecStateVars: baseGenCtx.unboxedRecStateVars,
                       unboxedRetFns: baseGenCtx.unboxedRetFns,
                       unboxedTupleElemVars: baseGenCtx.unboxedTupleElemVars,
-                      unboxedVars: baseGenCtx.unboxedVars,
                       uncurriedFns: baseGenCtx.uncurriedFns,
                       valBorrowFns: baseGenCtx.valBorrowFns,
                       valRefVars: baseGenCtx.valRefVars,
@@ -276907,7 +276957,7 @@ var emitGeneralLetRec = function(v) {
                     return baseGenCtx;
                   }
                   ;
-                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 195, column 31 - line 197, column 49): " + [linearMapParam.constructor.name]);
+                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 204, column 31 - line 206, column 49): " + [linearMapParam.constructor.name]);
                 })();
                 var r2 = foldl2(function(r) {
                   return function(rm3) {
@@ -277188,7 +277238,7 @@ var emitGeneralLetRec = function(v) {
                     return r2;
                   }
                   ;
-                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 199, column 31 - line 201, column 41): " + [stackListParam.constructor.name]);
+                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 208, column 31 - line 210, column 41): " + [stackListParam.constructor.name]);
                 })();
                 if (twoListQueueParam instanceof Just) {
                   return {
@@ -277329,13 +277379,13 @@ var emitGeneralLetRec = function(v) {
                   return r3;
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 202, column 25 - line 204, column 37): " + [twoListQueueParam.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 211, column 25 - line 213, column 37): " + [twoListQueueParam.constructor.name]);
               })();
               var renderLoopBody = function(loopCtx) {
                 var raw = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(genWorkerReuse)(loopCtx)(v.aritiesMap)(v.globalClassFields)(innerBound)(loopBodyAlive)(false)(innerExpr);
                 var bTy = inferTypeExpr(v.currentMod)(v.aritiesMap)(v.globalClassFields)(innerBound)(innerExpr);
-                var $574 = continuesLoop(v.currentMod)(loopCtx)(innerExpr);
-                if ($574) {
+                var $587 = continuesLoop(v.currentMod)(loopCtx)(innerExpr);
+                if ($587) {
                   return raw;
                 }
                 ;
@@ -277343,8 +277393,8 @@ var emitGeneralLetRec = function(v) {
               };
               var boxedBody = renderLoopBody(workerLoop);
               var i32Names = (function() {
-                var $575 = hasTailSelfCall(v.currentMod)(workerLoop)(innerExpr);
-                if ($575) {
+                var $588 = hasTailSelfCall(v.currentMod)(workerLoop)(innerExpr);
+                if ($588) {
                   return selectInt32LoopVars(v.currentMod)(sanitizeIdent(v1.value0))(paramPairs)((function() {
                     if (useLazySelf) {
                       return [];
@@ -277360,8 +277410,8 @@ var emitGeneralLetRec = function(v) {
               var boxedBViewBodyMb = (function() {
                 if (boxedViewContext instanceof Just) {
                   return new Just(new Tuple(renderLoopBody(bviewLoop), (function() {
-                    var $578 = $$null(i32Names);
-                    if ($578) {
+                    var $591 = $$null(i32Names);
+                    if ($591) {
                       return "";
                     }
                     ;
@@ -277383,11 +277433,11 @@ var emitGeneralLetRec = function(v) {
                   return Nothing.value;
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 229, column 39 - line 231, column 40): " + [boxedViewContext.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 238, column 39 - line 240, column 40): " + [boxedViewContext.constructor.name]);
               })();
               var boxedBodyI32 = (function() {
-                var $580 = $$null(i32Names);
-                if ($580) {
+                var $593 = $$null(i32Names);
+                if ($593) {
                   return "";
                 }
                 ;
@@ -277406,8 +277456,8 @@ var emitGeneralLetRec = function(v) {
               var boxedView32BodyMb = (function() {
                 if (int32ViewContext instanceof Just) {
                   return new Just(new Tuple(renderLoopBody(view32Loop), (function() {
-                    var $582 = $$null(i32Names);
-                    if ($582) {
+                    var $595 = $$null(i32Names);
+                    if ($595) {
                       return "";
                     }
                     ;
@@ -277429,13 +277479,13 @@ var emitGeneralLetRec = function(v) {
                   return Nothing.value;
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 223, column 40 - line 225, column 40): " + [int32ViewContext.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 232, column 40 - line 234, column 40): " + [int32ViewContext.constructor.name]);
               })();
               var boxedViewBodyMb = (function() {
                 if (intViewContext instanceof Just) {
                   return new Just(new Tuple(renderLoopBody(viewLoop), (function() {
-                    var $585 = $$null(i32Names);
-                    if ($585) {
+                    var $598 = $$null(i32Names);
+                    if ($598) {
                       return "";
                     }
                     ;
@@ -277457,7 +277507,7 @@ var emitGeneralLetRec = function(v) {
                   return Nothing.value;
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 226, column 38 - line 228, column 40): " + [intViewContext.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 235, column 38 - line 237, column 40): " + [intViewContext.constructor.name]);
               })();
               var allEmittedBodies = boxedBody + (boxedBodyI32 + (fromMaybe("")(map3210(function(v2) {
                 return v2.value0 + v2.value1;
@@ -277469,8 +277519,8 @@ var emitGeneralLetRec = function(v) {
               var wrapBridgeLoop = function(bodyI32) {
                 return function(bodyI64) {
                   return wrapInt32LoopBodies(i32Names)((function() {
-                    var $596 = $$null(i32Names);
-                    if ($596) {
+                    var $609 = $$null(i32Names);
+                    if ($609) {
                       return "";
                     }
                     ;
@@ -277489,16 +277539,16 @@ var emitGeneralLetRec = function(v) {
               })(capturedArr));
               var selfBindingCode = (function() {
                 if (useLazySelf) {
-                  var $599 = containsIdentifier(mkSelfFn)(allEmittedBodies);
-                  if ($599) {
+                  var $612 = containsIdentifier(mkSelfFn)(allEmittedBodies);
+                  if ($612) {
                     return "#[cold]\n        #[inline(never)]\n        fn " + (mkSelfFn + ("(" + (capRefDecls + (") -> crate::UnknownType {\n            " + (innerCapturedClones + ("\n            " + (finalBridgeCode + "\n        }\n        ")))))));
                   }
                   ;
                   return "";
                 }
                 ;
-                var $600 = rebuildSelf && containsIdentifier(sanitizeIdent(v1.value0))(allEmittedBodies);
-                if ($600) {
+                var $613 = rebuildSelf && containsIdentifier(sanitizeIdent(v1.value0))(allEmittedBodies);
+                if ($613) {
                   return "let mut " + (sanitizeIdent(v1.value0) + (" = {\n        " + (innerCapturedClones + ("\n        " + (finalBridgeCode + "\n    };\n        ")))));
                 }
                 ;
@@ -277514,7 +277564,7 @@ var emitGeneralLetRec = function(v) {
                   return "";
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 245, column 23 - line 248, column 37): " + [boxedView32BodyMb.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 254, column 23 - line 257, column 37): " + [boxedView32BodyMb.constructor.name]);
               })() + ((function() {
                 if (boxedViewBodyMb instanceof Just) {
                   return "fn " + (fnName + ("_view(__purust_view: &[i64], " + (allArgsCode + (") -> " + (retTyStr + (" {\n        " + (selfBindingCode + (wrapBridgeLoop(boxedViewBodyMb.value0.value1)(boxedViewBodyMb.value0.value0) + "\n    }\n        "))))))));
@@ -277524,7 +277574,7 @@ var emitGeneralLetRec = function(v) {
                   return "";
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 249, column 26 - line 252, column 37): " + [boxedViewBodyMb.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 258, column 26 - line 261, column 37): " + [boxedViewBodyMb.constructor.name]);
               })() + (function() {
                 if (boxedBViewBodyMb instanceof Just) {
                   return "fn " + (fnName + ("_bview(__purust_view: &[purust_core::Value], " + (allArgsCode + (") -> " + (retTyStr + (" {\n        " + (selfBindingCode + (wrapBridgeLoop(boxedBViewBodyMb.value0.value1)(boxedBViewBodyMb.value0.value0) + "\n    }"))))))));
@@ -277534,7 +277584,7 @@ var emitGeneralLetRec = function(v) {
                   return "";
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 253, column 26 - line 256, column 37): " + [boxedBViewBodyMb.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRecGroup (line 262, column 26 - line 265, column 37): " + [boxedBViewBodyMb.constructor.name]);
               })());
               return "let val_" + (sanitizeIdent(v1.value0) + (" = {\n        " + (clonesCode + ("\n        " + (capturedClones + ("\n        " + (fnCode + ("\n        " + (viewFnCode + ("\n        " + (finalBridgeCode + "\n    };")))))))))));
             }
@@ -277936,6 +277986,8 @@ var map1435 = /* @__PURE__ */ map(functorMaybe);
 var map1531 = /* @__PURE__ */ map(functorArray);
 var map1628 = /* @__PURE__ */ map(functorMaybe);
 var fromFoldable815 = /* @__PURE__ */ fromFoldable(foldableSet);
+var lookup357 = /* @__PURE__ */ lookup2(ordString);
+var filter28 = /* @__PURE__ */ filter2(ordString);
 var fromFoldable914 = /* @__PURE__ */ fromFoldable3(ordString)(foldableArray);
 var fromFoldable1012 = /* @__PURE__ */ fromFoldable3(ordString)(foldableArray);
 var union223 = /* @__PURE__ */ union(ordString);
@@ -277945,8 +277997,8 @@ var insert1125 = /* @__PURE__ */ insert(ordString);
 var insert1210 = /* @__PURE__ */ insert(ordString);
 var fromFoldable1119 = /* @__PURE__ */ fromFoldable3(ordInt)(foldableArray);
 var map1726 = /* @__PURE__ */ map(functorArray);
-var lookup356 = /* @__PURE__ */ lookup2(ordInt);
 var lookup445 = /* @__PURE__ */ lookup2(ordInt);
+var lookup539 = /* @__PURE__ */ lookup2(ordInt);
 var map1825 = /* @__PURE__ */ map(functorMaybe);
 var map1922 = /* @__PURE__ */ map(functorMaybe);
 var map2022 = /* @__PURE__ */ map(functorMaybe);
@@ -277961,7 +278013,7 @@ var map2513 = /* @__PURE__ */ map(functorMaybe);
 var map2613 = /* @__PURE__ */ map(functorMaybe);
 var map2712 = /* @__PURE__ */ map(functorArray);
 var map2811 = /* @__PURE__ */ map(functorMaybe);
-var lookup539 = /* @__PURE__ */ lookup2(ordString);
+var lookup632 = /* @__PURE__ */ lookup2(ordString);
 var map2911 = /* @__PURE__ */ map(functorMaybe);
 var map3011 = /* @__PURE__ */ map(functorMaybe);
 var map3150 = /* @__PURE__ */ map(functorMaybe);
@@ -277974,7 +278026,7 @@ var $$delete86 = /* @__PURE__ */ $$delete(ordString);
 var insert1410 = /* @__PURE__ */ insert(ordString);
 var bind661 = /* @__PURE__ */ bind(bindMaybe);
 var delete134 = /* @__PURE__ */ $$delete2(ordString);
-var lookup632 = /* @__PURE__ */ lookup2(ordString);
+var lookup725 = /* @__PURE__ */ lookup2(ordString);
 var emitSingletonWorker = function(v) {
   return function(nSan) {
     return function(arity) {
@@ -278008,17 +278060,17 @@ var emitSingletonWorker = function(v) {
                         return Nothing.value;
                       };
                       if (v22 instanceof Let) {
-                        var $253 = extractSelfCallArgs(v22.value2);
-                        if ($253 instanceof Just) {
-                          var $254 = !member300(nSan)(foldl2(union153)(empty3)(map698(freeVariables)($253.value0)));
-                          if ($254) {
-                            var $255 = !member300(nSan)(freeVariables(v22.value3));
-                            if ($255) {
+                        var $259 = extractSelfCallArgs(v22.value2);
+                        if ($259 instanceof Just) {
+                          var $260 = !member300(nSan)(foldl2(union153)(empty3)(map698(freeVariables)($259.value0)));
+                          if ($260) {
+                            var $261 = !member300(nSan)(freeVariables(v22.value3));
+                            if ($261) {
                               return new Just(new Right({
                                 bMbId: v22.value0,
                                 bLvl: v22.value1,
                                 callExpr: v22.value2,
-                                callArgs: $253.value0,
+                                callArgs: $259.value0,
                                 restBody: v22.value3
                               }));
                             }
@@ -278056,11 +278108,11 @@ var emitSingletonWorker = function(v) {
                       };
                       if (matchBodyCall instanceof Nothing) {
                         if (v.inEffectBlock) {
-                          var $269 = stripCodegenWrappers(body);
-                          if ($269 instanceof EffectPure) {
-                            var $270 = directSelfCallsOnly(nSan)(arity)($269.value0);
-                            if ($270) {
-                              return collectSelfCalls(nSan)(arity)($269.value0);
+                          var $275 = stripCodegenWrappers(body);
+                          if ($275 instanceof EffectPure) {
+                            var $276 = directSelfCallsOnly(nSan)(arity)($275.value0);
+                            if ($276) {
+                              return collectSelfCalls(nSan)(arity)($275.value0);
                             }
                             ;
                             return v12(true);
@@ -278086,20 +278138,20 @@ var emitSingletonWorker = function(v) {
                     var workerStrBorrowParams = fromFoldable344(mapMaybe(function(v22) {
                       var pSan = sanitizeIdent(v22.value1.value0);
                       var initLive = insert274(pSan)(v.reuseContext.borrowedStrVars);
-                      var $274 = eq289(unwrapType(v22.value1.value1))($$String.value) && (pSan !== "_" && (strVarIsBorrowSafe(v.currentMod)(v.aritiesMap)(v.reuseContext.strBorrowFns)(new Just({
+                      var $280 = eq289(unwrapType(v22.value1.value1))($$String.value) && (pSan !== "_" && (strVarIsBorrowSafe(v.currentMod)(v.aritiesMap)(v.reuseContext.strBorrowFns)(new Just({
                         name: nSan,
                         arity,
                         safeIdx: v22.value0
                       }))(pSan)(innerExpr) && selfStrArgsOutliveLoop(v.currentMod)(v.aritiesMap)(nSan)(arity)(v22.value0)(initLive)(innerExpr)));
-                      if ($274) {
+                      if ($280) {
                         return new Just(v22.value0);
                       }
                       ;
                       return Nothing.value;
                     })(mapWithIndex2(Tuple.create)(paramPairs)));
                     var workerStrBorrowNames = fromFoldable433(mapMaybe(function(v22) {
-                      var $280 = member2100(v22.value0)(workerStrBorrowParams);
-                      if ($280) {
+                      var $286 = member2100(v22.value0)(workerStrBorrowParams);
+                      if ($286) {
                         return new Just(sanitizeIdent(v22.value1.value0));
                       }
                       ;
@@ -278118,6 +278170,25 @@ var emitSingletonWorker = function(v) {
                       }
                       ;
                       throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 239, column 23 - line 241, column 23): " + [v22.constructor.name]);
+                    };
+                    var isBorrowedUnboxedCap = function(v22) {
+                      if (v22 instanceof UnboxedMaybeRef) {
+                        return true;
+                      }
+                      ;
+                      if (v22 instanceof UnboxedMaybeStrRef) {
+                        return true;
+                      }
+                      ;
+                      if (v22 instanceof UnboxedMaybeAdtRef) {
+                        return true;
+                      }
+                      ;
+                      if (v22 instanceof UnboxedScalarDelta) {
+                        return true;
+                      }
+                      ;
+                      return false;
                     };
                     var intViewContext = bind488(viewCandidate)(function(vc) {
                       if (vc.emitIntView) {
@@ -278163,8 +278234,8 @@ var emitSingletonWorker = function(v) {
                     })();
                     var fnName = nSan + "_impl";
                     var flatMapFoldSpec = (function() {
-                      var $293 = isJust(viewCandidate) || (!isEmpty2(workerStrBorrowParams) || $$null(entryCalls));
-                      if ($293) {
+                      var $302 = isJust(viewCandidate) || (!isEmpty2(workerStrBorrowParams) || $$null(entryCalls));
+                      if ($302) {
                         return Nothing.value;
                       }
                       ;
@@ -278225,8 +278296,8 @@ var emitSingletonWorker = function(v) {
                       var fnArenaParamTy = "&'__a purust_core::TypedArena<crate::" + (ar.adt.arenaEnumName + "<'__a>>");
                       var arenaParamIdxs = fromFoldable344(catMaybes(mapWithIndex2(function(i) {
                         return function(v22) {
-                          var $301 = repr(v22.value1) === ar.adt.rcRepr;
-                          if ($301) {
+                          var $310 = repr(v22.value1) === ar.adt.rcRepr;
+                          if ($310) {
                             return new Just(i);
                           }
                           ;
@@ -278235,8 +278306,8 @@ var emitSingletonWorker = function(v) {
                       })(paramPairs)));
                       var arenaParamNames = fromFoldable433(catMaybes(mapWithIndex2(function(i) {
                         return function(v22) {
-                          var $305 = member2100(i)(arenaParamIdxs) && v22.value0 !== "_";
-                          if ($305) {
+                          var $314 = member2100(i)(arenaParamIdxs) && v22.value0 !== "_";
+                          if ($314) {
                             return new Just(sanitizeIdent(v22.value0));
                           }
                           ;
@@ -278285,23 +278356,23 @@ var emitSingletonWorker = function(v) {
                       return [];
                     })();
                     var anyMapFoldSpec = (function() {
-                      var $313 = isJust(flatMapFoldSpec) || (isJust(viewCandidate) || !isEmpty2(workerStrBorrowParams));
-                      if ($313) {
+                      var $322 = isJust(flatMapFoldSpec) || (isJust(viewCandidate) || !isEmpty2(workerStrBorrowParams));
+                      if ($322) {
                         return Nothing.value;
                       }
                       ;
                       return bind489(extractInOrderMapFoldLetRec(nSan)(dedupedParams)(innerExpr))(function(fmSpec) {
                         var mapRepr = codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(fromMaybe(Any.value)(index(v1.value0)(fmSpec.mapIdx)));
                         var mapPfx = (function() {
-                          var $314 = v.currentMod === "Data_Map_Internal";
-                          if ($314) {
+                          var $323 = v.currentMod === "Data_Map_Internal";
+                          if ($323) {
                             return "crate::";
                           }
                           ;
                           return "Purs_Data_Map_Internal::";
                         })();
-                        var $315 = mapRepr === "std::rc::Rc<" + (mapPfx + "Map>");
-                        if ($315) {
+                        var $324 = mapRepr === "std::rc::Rc<" + (mapPfx + "Map>");
+                        if ($324) {
                           return new Just(fmSpec);
                         }
                         ;
@@ -278310,8 +278381,8 @@ var emitSingletonWorker = function(v) {
                     })();
                     var plainLoop = isNothing(flatMapFoldSpec) && (isNothing(anyMapFoldSpec) && (isNothing(viewCandidate) && isEmpty2(workerStrBorrowParams)));
                     var linearMapParam = (function() {
-                      var $316 = !plainLoop;
-                      if ($316) {
+                      var $325 = !plainLoop;
+                      if ($325) {
                         return Nothing.value;
                       }
                       ;
@@ -278329,8 +278400,8 @@ var emitSingletonWorker = function(v) {
                       return Nothing.value;
                     })();
                     var roDenseMaps = (function() {
-                      var $321 = !plainLoop || v.reuseContext.devMode;
-                      if ($321) {
+                      var $330 = !plainLoop || v.reuseContext.devMode;
+                      if ($330) {
                         return [];
                       }
                       ;
@@ -278343,8 +278414,8 @@ var emitSingletonWorker = function(v) {
                       return analyzeRoDenseIntMaps(v.valueEnums)(v.currentMod)(v.reuseContext.localOrdKinds)(v.reuseContext.roStrMapFns)(v.aritiesMap)(nSan)(roCapPairs)(innerExpr);
                     })();
                     var stackListParam = (function() {
-                      var $325 = !plainLoop || (isEmpty(v.reuseContext.localStackAdts) || isJust(v.reuseContext.activeArena));
-                      if ($325) {
+                      var $334 = !plainLoop || (isEmpty(v.reuseContext.localStackAdts) || isJust(v.reuseContext.activeArena));
+                      if ($334) {
                         return Nothing.value;
                       }
                       ;
@@ -278352,8 +278423,8 @@ var emitSingletonWorker = function(v) {
                     })();
                     var stackListPopCode = fromMaybe("")(map4127(emitStackListPop(v.currentMod))(stackListParam));
                     var twoListQueueParam = (function() {
-                      var $326 = !plainLoop || (isJust(stackListParam) || !member1142("Data_List_Types_Cons")(v.aritiesMap));
-                      if ($326) {
+                      var $335 = !plainLoop || (isJust(stackListParam) || !member1142("Data_List_Types_Cons")(v.aritiesMap));
+                      if ($335) {
                         return Nothing.value;
                       }
                       ;
@@ -278361,8 +278432,8 @@ var emitSingletonWorker = function(v) {
                     })();
                     var noSpecialContainer = isNothing(flatMapFoldSpec) && (isNothing(anyMapFoldSpec) && (isNothing(linearMapParam) && (isNothing(stackListParam) && (isNothing(twoListQueueParam) && isNothing(viewCandidate)))));
                     var capAsciiParams = (function() {
-                      var $327 = !noSpecialContainer;
-                      if ($327) {
+                      var $336 = !noSpecialContainer;
+                      if ($336) {
                         return [];
                       }
                       ;
@@ -278371,16 +278442,16 @@ var emitSingletonWorker = function(v) {
                       })(capturedArr);
                     })();
                     var stackStrAccSet = (function() {
-                      var $328 = !noSpecialContainer || isNothing(matchBodyCall);
-                      if ($328) {
+                      var $337 = !noSpecialContainer || isNothing(matchBodyCall);
+                      if ($337) {
                         return empty3;
                       }
                       ;
                       return analyzeStackStrAccParams(v.currentMod)(nSan)(workerStrBorrowParams)(paramPairs)(entryCalls)(innerExpr);
                     })();
                     var workerAsciiParams = (function() {
-                      var $329 = !noSpecialContainer || (!(member1142("Data_String_CodeUnits__charAt")(v.aritiesMap) || member1142("Data_String_CodeUnits_slice")(v.aritiesMap)) || isEmpty2(workerStrBorrowParams));
-                      if ($329) {
+                      var $338 = !noSpecialContainer || (!(member1142("Data_String_CodeUnits__charAt")(v.aritiesMap) || member1142("Data_String_CodeUnits_slice")(v.aritiesMap)) || isEmpty2(workerStrBorrowParams));
+                      if ($338) {
                         return [];
                       }
                       ;
@@ -278402,8 +278473,8 @@ var emitSingletonWorker = function(v) {
                       return Nothing.value;
                     })();
                     var asciiWorkerArgs = (function() {
-                      var $334 = isJust(constAsciiName);
-                      if ($334) {
+                      var $343 = isJust(constAsciiName);
+                      if ($343) {
                         return [];
                       }
                       ;
@@ -278412,8 +278483,8 @@ var emitSingletonWorker = function(v) {
                       })(workerAsciiParams);
                     })();
                     var capAsciiDecls = (function() {
-                      var $335 = isJust(constAsciiName);
-                      if ($335) {
+                      var $344 = isJust(constAsciiName);
+                      if ($344) {
                         return [];
                       }
                       ;
@@ -278425,8 +278496,8 @@ var emitSingletonWorker = function(v) {
                       return "::<" + (ca + ">");
                     })(constAsciiName);
                     var workerAdtBorrowParam = (function() {
-                      var $336 = !plainLoop || (isJust(linearMapParam) || (isJust(stackListParam) || (isJust(twoListQueueParam) || isJust(arenaWorkerInfo))));
-                      if ($336) {
+                      var $345 = !plainLoop || (isJust(linearMapParam) || (isJust(stackListParam) || (isJust(twoListQueueParam) || isJust(arenaWorkerInfo))));
+                      if ($345) {
                         return Nothing.value;
                       }
                       ;
@@ -278461,8 +278532,8 @@ var emitSingletonWorker = function(v) {
                       return "const " + (ca + ": bool");
                     })(constAsciiName))))));
                     var ltDecl = (function() {
-                      var $341 = $$null(ltParts);
-                      if ($341) {
+                      var $350 = $$null(ltParts);
+                      if ($350) {
                         return "";
                       }
                       ;
@@ -278477,8 +278548,8 @@ var emitSingletonWorker = function(v) {
                     })();
                     var bodyReuseContext = (function() {
                       var r0 = (function() {
-                        var $344 = $$null(capAsciiParams);
-                        if ($344) {
+                        var $353 = $$null(capAsciiParams);
+                        if ($353) {
                           return v.reuseContext;
                         }
                         ;
@@ -278616,8 +278687,8 @@ var emitSingletonWorker = function(v) {
                         };
                       })();
                       var r1 = (function() {
-                        var $345 = isEmpty2(workerStrBorrowParams);
-                        if ($345) {
+                        var $354 = isEmpty2(workerStrBorrowParams);
+                        if ($354) {
                           return r0;
                         }
                         ;
@@ -278752,8 +278823,8 @@ var emitSingletonWorker = function(v) {
                           worklistTupleParams: r0.worklistTupleParams,
                           localStrBorrowLoops: insert336(nSan)(workerStrBorrowParams)(r0.localStrBorrowLoops),
                           localStrAsciiLoops: (function() {
-                            var $346 = $$null(workerAsciiParams);
-                            if ($346) {
+                            var $355 = $$null(workerAsciiParams);
+                            if ($355) {
                               return r0.localStrAsciiLoops;
                             }
                             ;
@@ -278901,7 +278972,7 @@ var emitSingletonWorker = function(v) {
                           return r1;
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 326, column 16 - line 328, column 26): " + [workerAdtBorrowParam.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 334, column 16 - line 336, column 26): " + [workerAdtBorrowParam.constructor.name]);
                       })();
                       var r3 = (function() {
                         if (flatMapFoldSpec instanceof Just) {
@@ -279046,7 +279117,7 @@ var emitSingletonWorker = function(v) {
                           return r2;
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 329, column 16 - line 331, column 26): " + [flatMapFoldSpec.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 337, column 16 - line 339, column 26): " + [flatMapFoldSpec.constructor.name]);
                       })();
                       var r4 = (function() {
                         if (arenaWorkerInfo instanceof Just) {
@@ -279191,7 +279262,7 @@ var emitSingletonWorker = function(v) {
                           return r3;
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 332, column 16 - line 334, column 26): " + [arenaWorkerInfo.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 340, column 16 - line 342, column 26): " + [arenaWorkerInfo.constructor.name]);
                       })();
                       if (localUnboxedRet instanceof Just) {
                         return {
@@ -279332,15 +279403,15 @@ var emitSingletonWorker = function(v) {
                         return r4;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 335, column 10 - line 337, column 22): " + [localUnboxedRet.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 343, column 10 - line 345, column 22): " + [localUnboxedRet.constructor.name]);
                     })();
                     var renderLoopBodyWith = function(curReuse) {
                       return function(loopCtx) {
                         var raw = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(curReuse)(loopCtx)(v.aritiesMap)(v.globalClassFields)(innerBound)(loopBodyAlive)(false)(innerExpr);
-                        var $355 = continuesLoop(v.currentMod)(loopCtx)(innerExpr) || (isJust(localUnboxedRet) || fromMaybe(false)(map867(function(v22) {
+                        var $364 = continuesLoop(v.currentMod)(loopCtx)(innerExpr) || (isJust(localUnboxedRet) || fromMaybe(false)(map867(function(v22) {
                           return v22.retIsArena;
                         })(arenaWorkerInfo)));
-                        if ($355) {
+                        if ($364) {
                           return raw;
                         }
                         ;
@@ -279362,11 +279433,11 @@ var emitSingletonWorker = function(v) {
                         return codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(true)(v1.value1);
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 383, column 16 - line 387, column 85): " + [localUnboxedRet.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 393, column 16 - line 397, column 85): " + [localUnboxedRet.constructor.name]);
                     })();
                     var snocStrParamsMap = (function() {
-                      var $360 = notEq141(localUnboxedRet)(new Just(UnboxedStrArray.value)) || (!noSpecialContainer || isNothing(matchBodyCall));
-                      if ($360) {
+                      var $369 = notEq141(localUnboxedRet)(new Just(UnboxedStrArray.value)) || (!noSpecialContainer || isNothing(matchBodyCall));
+                      if ($369) {
                         return empty2;
                       }
                       ;
@@ -279379,8 +279450,8 @@ var emitSingletonWorker = function(v) {
                       return v22.vecVar;
                     })(snocStrParamsMap);
                     var snocVecParamsMap = (function() {
-                      var $361 = !isEmpty(snocStrParamsMap) || (!noSpecialContainer || isNothing(matchBodyCall));
-                      if ($361) {
+                      var $370 = !isEmpty(snocStrParamsMap) || (!noSpecialContainer || isNothing(matchBodyCall));
+                      if ($370) {
                         return empty2;
                       }
                       ;
@@ -279393,24 +279464,24 @@ var emitSingletonWorker = function(v) {
                       return v22.vecVar;
                     })(snocVecParamsMap);
                     var worklistTupleMap = (function() {
-                      var $362 = isJust(flatMapFoldSpec) || (isJust(anyMapFoldSpec) || (isJust(stackListParam) || (isJust(twoListQueueParam) || (isJust(viewCandidate) || (!isEmpty(snocVecParamsMap) || (!isEmpty(snocStrParamsMap) || (!isEmpty2(stackStrAccSet) || isNothing(matchBodyCall))))))));
-                      if ($362) {
+                      var $371 = isJust(flatMapFoldSpec) || (isJust(anyMapFoldSpec) || (isJust(stackListParam) || (isJust(twoListQueueParam) || (isJust(viewCandidate) || (!isEmpty(snocVecParamsMap) || (!isEmpty(snocStrParamsMap) || (!isEmpty2(stackStrAccSet) || isNothing(matchBodyCall))))))));
+                      if ($371) {
                         return empty2;
                       }
                       ;
                       return analyzeWorklistTupleParams(v.valueEnums)(v.currentMod)(nSan)(paramPairs)(innerExpr);
                     })();
                     var trmcListFilterSpec = (function() {
-                      var $363 = !noSpecialContainer || (isJust(arenaWorkerInfo) || (isJust(v.reuseContext.activeArena) || (!isEmpty(snocVecParamsMap) || (!isEmpty(snocStrParamsMap) || (!isEmpty2(stackStrAccSet) || (!isEmpty(worklistTupleMap) || (isJust(localUnboxedRet) || (!isEmpty2(workerStrBorrowParams) || isJust(workerAdtBorrowParam)))))))));
-                      if ($363) {
+                      var $372 = !noSpecialContainer || (isJust(arenaWorkerInfo) || (isJust(v.reuseContext.activeArena) || (!isEmpty(snocVecParamsMap) || (!isEmpty(snocStrParamsMap) || (!isEmpty2(stackStrAccSet) || (!isEmpty(worklistTupleMap) || (isJust(localUnboxedRet) || (!isEmpty2(workerStrBorrowParams) || isJust(workerAdtBorrowParam)))))))));
+                      if ($372) {
                         return Nothing.value;
                       }
                       ;
                       return analyzeTrmcListFilter(v.valueEnums)(v.currentMod)(v.aritiesMap)(nSan)(paramPairs)(capPairs)(v1.value1)(innerExpr);
                     })();
                     var hoistedAsciiPairs = (function() {
-                      var $364 = isJust(viewCandidate) || (isJust(flatMapFoldSpec) || (isJust(anyMapFoldSpec) || isJust(trmcListFilterSpec)));
-                      if ($364) {
+                      var $373 = isJust(viewCandidate) || (isJust(flatMapFoldSpec) || (isJust(anyMapFoldSpec) || isJust(trmcListFilterSpec)));
+                      if ($373) {
                         return [];
                       }
                       ;
@@ -279437,34 +279508,34 @@ var emitSingletonWorker = function(v) {
                       })());
                     })();
                     var mbAlwaysOkCtor = (function() {
-                      var $375 = !noSpecialContainer || isJust(trmcListFilterSpec);
-                      if ($375) {
+                      var $384 = !noSpecialContainer || isJust(trmcListFilterSpec);
+                      if ($384) {
                         return Nothing.value;
                       }
                       ;
-                      var $376 = allNonRecLeavesHaveCtor(v.currentMod)(nSan)(length(dedupedParams))("Right")(innerExpr);
-                      if ($376) {
+                      var $385 = allNonRecLeavesHaveCtor(v.currentMod)(nSan)(length(dedupedParams))("Right")(innerExpr);
+                      if ($385) {
                         return new Just("Right");
                       }
                       ;
-                      var $377 = allNonRecLeavesHaveCtor(v.currentMod)(nSan)(length(dedupedParams))("Just")(innerExpr);
-                      if ($377) {
+                      var $386 = allNonRecLeavesHaveCtor(v.currentMod)(nSan)(length(dedupedParams))("Just")(innerExpr);
+                      if ($386) {
                         return new Just("Just");
                       }
                       ;
                       return Nothing.value;
                     })();
                     var inPlaceCompactSpec = (function() {
-                      var $378 = !noSpecialContainer || (!isEmpty(snocStrParamsMap) || (!isEmpty2(stackStrAccSet) || (!isEmpty(worklistTupleMap) || (isJust(mbAlwaysOkCtor) || (!isEmpty2(workerStrBorrowParams) || isJust(workerAdtBorrowParam))))));
-                      if ($378) {
+                      var $387 = !noSpecialContainer || (!isEmpty(snocStrParamsMap) || (!isEmpty2(stackStrAccSet) || (!isEmpty(worklistTupleMap) || (isJust(mbAlwaysOkCtor) || (!isEmpty2(workerStrBorrowParams) || isJust(workerAdtBorrowParam))))));
+                      if ($387) {
                         return Nothing.value;
                       }
                       ;
                       return analyzeInPlaceCompact(v.valueEnums)(v.currentMod)(nSan)(capturedArr)(paramPairs)(v.bound)(entryCalls)(snocVecParamsMap)(innerExpr);
                     })();
                     var directBor = (function() {
-                      var $379 = isJust(flatMapFoldSpec) || (isJust(anyMapFoldSpec) || isJust(trmcListFilterSpec));
-                      if ($379) {
+                      var $388 = isJust(flatMapFoldSpec) || (isJust(anyMapFoldSpec) || isJust(trmcListFilterSpec));
+                      if ($388) {
                         return {
                           refCaps: empty3,
                           rcCaps: empty3
@@ -279477,10 +279548,10 @@ var emitSingletonWorker = function(v) {
                         return v22.paramName;
                       })(roDenseMaps))(append176(fromFoldable525(map1628(function(v22) {
                         return v22.arrVar;
-                      })(inPlaceCompactSpec)))(append176(filter(isRoStrMapCap)(capturedArr))(maybe([])(function($634) {
+                      })(inPlaceCompactSpec)))(append176(filter(isRoStrMapCap)(capturedArr))(maybe([])(function($645) {
                         return fromFoldable815((function(v22) {
                           return v22.arenaCapNames;
-                        })($634));
+                        })($645));
                       })(arenaWorkerInfo))))));
                       return selectBorrowedCaps(v.valueEnums)(v.currentMod)(v.reuseContext)(v.bound)(excl)(capturedArr)([innerExpr]);
                     })();
@@ -279493,16 +279564,16 @@ var emitSingletonWorker = function(v) {
                           return arenaWorkerInfo.value0.workerAr.arenaRefTy;
                         }
                         ;
-                        var $382 = member300(c)(v.reuseContext.borrowedStrVars);
-                        if ($382) {
+                        var $391 = member300(c)(v.reuseContext.borrowedStrVars);
+                        if ($391) {
                           return strTyRef;
                         }
                         ;
-                        var $383 = isRoStrMapCap(c);
-                        if ($383) {
+                        var $392 = isRoStrMapCap(c);
+                        if ($392) {
                           return "&'__ro " + ((function() {
-                            var $384 = v.currentMod === "Data_Map_Internal";
-                            if ($384) {
+                            var $393 = v.currentMod === "Data_Map_Internal";
+                            if ($393) {
                               return "crate::";
                             }
                             ;
@@ -279510,10 +279581,15 @@ var emitSingletonWorker = function(v) {
                           })() + "__PurustRoStrHashMap<'__ro>");
                         }
                         ;
+                        var v22 = lookup357(c)(v.reuseContext.unboxedVars);
+                        if (v22 instanceof Just && !isBorrowedUnboxedCap(v22.value0)) {
+                          return unboxedRetRustType(v.valueEnums)(v.currentMod)(v22.value0);
+                        }
+                        ;
                         return codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(fromMaybe(Any.value)(lookup2107(c)(v.bound)));
                       })();
-                      var $385 = isDirectBor(c);
-                      if ($385) {
+                      var $396 = isDirectBor(c);
+                      if ($396) {
                         return sanitizeIdent(c) + (": &" + tyStr);
                       }
                       ;
@@ -279539,8 +279615,8 @@ var emitSingletonWorker = function(v) {
                     };
                     var workerLoop = mkLoop(Nothing.value);
                     var i32Names = (function() {
-                      var $386 = isNothing(trmcListFilterSpec) && (isNothing(anyMapFoldSpec) && hasTailSelfCall(v.currentMod)(workerLoop)(innerExpr));
-                      if ($386) {
+                      var $397 = isNothing(trmcListFilterSpec) && (isNothing(anyMapFoldSpec) && hasTailSelfCall(v.currentMod)(workerLoop)(innerExpr));
+                      if ($397) {
                         return selectInt32LoopVars(v.currentMod)(nSan)(paramPairs)(capPairs)(innerExpr);
                       }
                       ;
@@ -279548,6 +279624,9 @@ var emitSingletonWorker = function(v) {
                     })();
                     var i32Set = fromFoldable273(i32Names);
                     var workerReuseContext = (function() {
+                      var workerUnboxedVars = filter28(function($646) {
+                        return !isBorrowedUnboxedCap($646);
+                      })(v.boxCtx.unboxedVars);
                       var workerAsciiMap = (function() {
                         if (constAsciiName instanceof Just && workerAsciiParams.length === 1) {
                           return maybe(empty2)(function(p) {
@@ -279664,15 +279743,15 @@ var emitSingletonWorker = function(v) {
                         unboxedRecStateVars: v.boxCtx.unboxedRecStateVars,
                         unboxedRetFns: v.boxCtx.unboxedRetFns,
                         unboxedTupleElemVars: v.boxCtx.unboxedTupleElemVars,
-                        unboxedVars: v.boxCtx.unboxedVars,
                         uncurriedFns: v.boxCtx.uncurriedFns,
                         valBorrowFns: v.boxCtx.valBorrowFns,
                         valRefVars: v.boxCtx.valRefVars,
                         workers: v.boxCtx.workers,
                         knownAsciiStrVars: capAsciiMap,
+                        unboxedVars: workerUnboxedVars,
                         localCapAsciiLoops: (function() {
-                          var $395 = $$null(capAsciiParams);
-                          if ($395) {
+                          var $406 = $$null(capAsciiParams);
+                          if ($406) {
                             return v.boxCtx.localCapAsciiLoops;
                           }
                           ;
@@ -279710,8 +279789,8 @@ var emitSingletonWorker = function(v) {
                         spineInitVec: Nothing.value
                       };
                       var r1 = (function() {
-                        var $396 = isEmpty2(workerStrBorrowParams);
-                        if ($396) {
+                        var $407 = isEmpty2(workerStrBorrowParams);
+                        if ($407) {
                           return fnBaseCtx;
                         }
                         ;
@@ -279845,8 +279924,8 @@ var emitSingletonWorker = function(v) {
                           borrowedStrVars: union154(fnBaseCtx.borrowedStrVars)(workerStrBorrowNames),
                           localStrBorrowLoops: insert336(nSan)(workerStrBorrowParams)(fnBaseCtx.localStrBorrowLoops),
                           localStrAsciiLoops: (function() {
-                            var $397 = $$null(workerAsciiParams);
-                            if ($397) {
+                            var $408 = $$null(workerAsciiParams);
+                            if ($408) {
                               return fnBaseCtx.localStrAsciiLoops;
                             }
                             ;
@@ -279995,7 +280074,7 @@ var emitSingletonWorker = function(v) {
                           return r1;
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 304, column 16 - line 306, column 26): " + [workerAdtBorrowParam.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 312, column 16 - line 314, column 26): " + [workerAdtBorrowParam.constructor.name]);
                       })();
                       var r3 = (function() {
                         if (linearMapParam instanceof Just) {
@@ -280140,7 +280219,7 @@ var emitSingletonWorker = function(v) {
                           return r2;
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 307, column 16 - line 309, column 26): " + [linearMapParam.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 315, column 16 - line 317, column 26): " + [linearMapParam.constructor.name]);
                       })();
                       var r4 = foldl2(function(r) {
                         return function(rm3) {
@@ -280421,7 +280500,7 @@ var emitSingletonWorker = function(v) {
                           return r4;
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 311, column 16 - line 313, column 26): " + [stackListParam.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 319, column 16 - line 321, column 26): " + [stackListParam.constructor.name]);
                       })();
                       var r6 = (function() {
                         if (twoListQueueParam instanceof Just) {
@@ -280563,7 +280642,7 @@ var emitSingletonWorker = function(v) {
                           return r5;
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 314, column 16 - line 316, column 26): " + [twoListQueueParam.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 322, column 16 - line 324, column 26): " + [twoListQueueParam.constructor.name]);
                       })();
                       var r7 = (function() {
                         if (arenaWorkerInfo instanceof Just) {
@@ -280839,7 +280918,7 @@ var emitSingletonWorker = function(v) {
                           };
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 317, column 16 - line 319, column 52): " + [arenaWorkerInfo.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 325, column 16 - line 327, column 52): " + [arenaWorkerInfo.constructor.name]);
                       })();
                       if (localUnboxedRet instanceof Just) {
                         return {
@@ -280980,7 +281059,7 @@ var emitSingletonWorker = function(v) {
                         return r7;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 320, column 10 - line 322, column 22): " + [localUnboxedRet.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 328, column 10 - line 330, column 22): " + [localUnboxedRet.constructor.name]);
                     })();
                     var asciiHoist = hoistLoopAsciiStrs(v.currentMod)(workerReuseContext)(innerBound)(loopVarying)(innerExpr);
                     var workerReuseWithAscii = (function() {
@@ -281123,16 +281202,16 @@ var emitSingletonWorker = function(v) {
                         return asciiHoist.reuse;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 396, column 28 - line 398, column 34): " + [mbAlwaysOkCtor.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 406, column 28 - line 408, column 34): " + [mbAlwaysOkCtor.constructor.name]);
                     })();
                     var worklistByIdx = fromFoldable1119(map1726(function(wl) {
                       return new Tuple(wl.paramIdx, wl);
                     })(fromFoldable716(values(worklistTupleMap))));
                     var funcArgNames = mapWithIndex2(function(i) {
                       return function(v22) {
-                        var v32 = lookup356(i)(worklistByIdx);
-                        var v42 = lookup445(i)(snocVecByIdx);
-                        var v5 = lookup445(i)(snocStrByIdx);
+                        var v32 = lookup445(i)(worklistByIdx);
+                        var v42 = lookup539(i)(snocVecByIdx);
+                        var v5 = lookup539(i)(snocStrByIdx);
                         if (v5 instanceof Just) {
                           return v5.value0;
                         }
@@ -281149,15 +281228,15 @@ var emitSingletonWorker = function(v) {
                           return sanitizeIdent(v22.value0);
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 377, column 58 - line 381, column 51): " + [v5.constructor.name, v42.constructor.name, v32.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 387, column 58 - line 391, column 51): " + [v5.constructor.name, v42.constructor.name, v32.constructor.name]);
                       };
                     })(paramPairs);
                     var funcArgs = mapWithIndex2(function(i) {
                       return function(v22) {
                         var pSan = sanitizeIdent(v22.value0);
-                        var v32 = lookup356(i)(worklistByIdx);
-                        var v42 = lookup445(i)(snocVecByIdx);
-                        var v5 = lookup445(i)(snocStrByIdx);
+                        var v32 = lookup445(i)(worklistByIdx);
+                        var v42 = lookup539(i)(snocVecByIdx);
+                        var v5 = lookup539(i)(snocStrByIdx);
                         if (v5 instanceof Just) {
                           return "mut " + (v5.value0 + ": purust_core::InlineStrArray");
                         }
@@ -281175,13 +281254,13 @@ var emitSingletonWorker = function(v) {
                             return "mut " + (pSan + (": " + arenaWorkerInfo.value0.workerAr.arenaRefTy));
                           }
                           ;
-                          var $430 = member2100(i)(workerStrBorrowParams);
-                          if ($430) {
+                          var $441 = member2100(i)(workerStrBorrowParams);
+                          if ($441) {
                             return "mut " + (pSan + (": " + strTyRef));
                           }
                           ;
-                          var $431 = member300(pSan)(stackStrAccSet);
-                          if ($431) {
+                          var $442 = member300(pSan)(stackStrAccSet);
+                          if ($442) {
                             return "mut " + (pSan + ": purust_core::StackStr<64>");
                           }
                           ;
@@ -281198,8 +281277,8 @@ var emitSingletonWorker = function(v) {
                               return "";
                             })();
                             var mapPfx = (function() {
-                              var $436 = v.currentMod === "Data_Map_Internal";
-                              if ($436) {
+                              var $447 = v.currentMod === "Data_Map_Internal";
+                              if ($447) {
                                 return "crate::";
                               }
                               ;
@@ -281211,7 +281290,7 @@ var emitSingletonWorker = function(v) {
                           return "mut " + (pSan + (": " + codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(v22.value1)));
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 347, column 10 - line 364, column 110): " + [v5.constructor.name, v42.constructor.name, v32.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 357, column 10 - line 374, column 110): " + [v5.constructor.name, v42.constructor.name, v32.constructor.name]);
                       };
                     })(paramPairs);
                     var activeSpineInit = (function() {
@@ -281222,8 +281301,8 @@ var emitSingletonWorker = function(v) {
                       return Nothing.value;
                     })();
                     var allArgNames = joinWith(", ")(append176(arenaLeadNames)(append176(map699(sanitizeIdent)(capturedArr))(append176(funcArgNames)(append176((function() {
-                      var $444 = isJust(constAsciiName);
-                      if ($444) {
+                      var $455 = isJust(constAsciiName);
+                      if ($455) {
                         return [];
                       }
                       ;
@@ -281236,8 +281315,8 @@ var emitSingletonWorker = function(v) {
                       return v22.vecVar;
                     })(activeSpineInit)))))));
                     var linearMapInitCode = (function() {
-                      var $445 = isJust(directLinearStrMap);
-                      if ($445) {
+                      var $456 = isJust(directLinearStrMap);
+                      if ($456) {
                         return "";
                       }
                       ;
@@ -281264,14 +281343,14 @@ var emitSingletonWorker = function(v) {
                         return [];
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 367, column 24 - line 369, column 20): " + [activeSpineInit.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 377, column 24 - line 379, column 20): " + [activeSpineInit.constructor.name]);
                     })();
                     var allArgsCode = joinWith(", ")(append176(arenaLeadDecls)(append176(capturedArgs)(append176(funcArgs)(append176(capAsciiDecls)(append176(asciiWorkerArgs)(spineInitArgDecl))))));
                     var renderWrappedLoopWith = function(baseR) {
                       return function(lCtx) {
                         var wrapSl = (function() {
-                          var $450 = isJust(viewCandidate);
-                          if ($450) {
+                          var $461 = isJust(viewCandidate);
+                          if ($461) {
                             return function(f) {
                               return f(baseR);
                             };
@@ -281280,18 +281359,18 @@ var emitSingletonWorker = function(v) {
                           return wrapHoistedLoopArraySlices(v.valueEnums)(v.currentMod)(v.globalClassFields)(baseR)(innerBound)(loopVarying)(innerExpr);
                         })();
                         var loopHead = (function() {
-                          var $451 = isJust(mbAlwaysOkCtor);
-                          if ($451) {
+                          var $462 = isJust(mbAlwaysOkCtor);
+                          if ($462) {
                             return "'__purust_tco_" + (nSan + ": loop {\n            ");
                           }
                           ;
                           return "loop {\n            ";
                         })();
                         var emitWithInPlace = function(curLCtx) {
-                          if (inPlaceCompactSpec instanceof Just && (fromMaybe(true)(map2220(function($635) {
+                          if (inPlaceCompactSpec instanceof Just && (fromMaybe(true)(map2220(function($647) {
                             return isNothing((function(v23) {
                               return v23.view;
-                            })($635));
+                            })($647));
                           })(curLCtx)) && stackListPopCode === "")) {
                             var slowLoop = wrapSl(function(r) {
                               return loopHead + ("break " + (renderLoopBodyWith({
@@ -281559,10 +281638,10 @@ var emitSingletonWorker = function(v) {
                               inPlaceCompact: new Just(inPlaceCompactSpec.value0),
                               suffixCopySpec: new Just(inPlaceCompactSpec.value0)
                             })(curLCtx) + ";\n        }"));
-                            var canColdSlow = fromMaybe(true)(map2318(function($636) {
+                            var canColdSlow = fromMaybe(true)(map2318(function($648) {
                               return isEmpty2((function(v23) {
                                 return v23.int32Vars;
-                              })($636));
+                              })($648));
                             })(curLCtx)) && linearMapInitCode === "";
                             var slowArm = (function() {
                               if (canColdSlow) {
@@ -281589,16 +281668,16 @@ var emitSingletonWorker = function(v) {
                           var v22 = bind569(stackListParam)(function(sl) {
                             return map2415(Tuple.create(sl))(analyzeLazyStackListBranch(v.currentMod)(nSan)(sl)(innerExpr));
                           });
-                          if (v22 instanceof Just && fromMaybe(true)(map2220(function($637) {
+                          if (v22 instanceof Just && fromMaybe(true)(map2220(function($649) {
                             return isNothing((function(v32) {
                               return v32.view;
-                            })($637));
+                            })($649));
                           })(curLCtx))) {
                             var emitArm = function(armR) {
                               return function(armE) {
                                 var raw = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(armR)(curLCtx)(v.aritiesMap)(v.globalClassFields)(innerBound)(loopBodyAlive)(false)(armE);
-                                var $458 = continuesLoop(v.currentMod)(curLCtx)(armE) || isJust(localUnboxedRet);
-                                if ($458) {
+                                var $469 = continuesLoop(v.currentMod)(curLCtx)(armE) || isJust(localUnboxedRet);
+                                if ($469) {
                                   return raw;
                                 }
                                 ;
@@ -281789,8 +281868,8 @@ var emitSingletonWorker = function(v) {
                         };
                         var b64 = emitWithInPlace(lCtx);
                         var b32Raw = (function() {
-                          var $464 = $$null(i32Names);
-                          if ($464) {
+                          var $475 = $$null(i32Names);
+                          if ($475) {
                             return "";
                           }
                           ;
@@ -281807,20 +281886,20 @@ var emitSingletonWorker = function(v) {
                           })(lCtx));
                         })();
                         var stridedI32Mb = (function() {
-                          var $465 = fromMaybe(true)(map2220(function($638) {
+                          var $476 = fromMaybe(true)(map2220(function($650) {
                             return isJust((function(v22) {
                               return v22.view;
-                            })($638));
+                            })($650));
                           })(lCtx)) || (stackListPopCode !== "" || (linearMapInitCode !== "" || (isJust(mbAlwaysOkCtor) || isJust(localUnboxedRet))));
-                          if ($465) {
+                          if ($476) {
                             return Nothing.value;
                           }
                           ;
                           return tryEmitStridedI32Loop(v)(workerReuseWithAscii)(innerBound)(loopBodyAlive)(nSan)(dedupedParams)(v1.value1)(i32Set)(asciiHoist.decls)(innerExpr)(lCtx)(b32Raw);
                         })();
                         var b32 = (function() {
-                          var $466 = $$null(i32Names);
-                          if ($466) {
+                          var $477 = $$null(i32Names);
+                          if ($477) {
                             return "";
                           }
                           ;
@@ -281832,8 +281911,8 @@ var emitSingletonWorker = function(v) {
                     var renderWrappedLoop = renderWrappedLoopWith(workerReuseWithAscii);
                     var v2 = renderWrappedLoop(workerLoop);
                     var rawFisSpec = (function() {
-                      var $468 = $$null(hoistedAsciiPairs) || (isJust(viewCandidate) || (stackListPopCode !== "" || (linearMapInitCode !== "" || (isJust(mbAlwaysOkCtor) || isNothing(matchBodyCall)))));
-                      if ($468) {
+                      var $479 = $$null(hoistedAsciiPairs) || (isJust(viewCandidate) || (stackListPopCode !== "" || (linearMapInitCode !== "" || (isJust(mbAlwaysOkCtor) || isNothing(matchBodyCall)))));
+                      if ($479) {
                         return Nothing.value;
                       }
                       ;
@@ -281852,8 +281931,8 @@ var emitSingletonWorker = function(v) {
                         return fromFoldable344(catMaybes(mapWithIndex2(function(i) {
                           return function(v32) {
                             var ps = sanitizeIdent(v32.value0);
-                            var $473 = ps === fusedInlineStrSpec.value0.curParam || ps === fusedInlineStrSpec.value0.accParam;
-                            if ($473) {
+                            var $484 = ps === fusedInlineStrSpec.value0.curParam || ps === fusedInlineStrSpec.value0.accParam;
+                            if ($484) {
                               return new Just(i);
                             }
                             ;
@@ -281866,12 +281945,12 @@ var emitSingletonWorker = function(v) {
                         return empty3;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 451, column 21 - line 457, column 27): " + [fusedInlineStrSpec.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 461, column 21 - line 467, column 27): " + [fusedInlineStrSpec.constructor.name]);
                     })();
                     var effFuncArgs = catMaybes(mapWithIndex2(function(i) {
                       return function(a) {
-                        var $477 = member2100(i)(fisOmitIdxSet);
-                        if ($477) {
+                        var $488 = member2100(i)(fisOmitIdxSet);
+                        if ($488) {
                           return Nothing.value;
                         }
                         ;
@@ -281880,8 +281959,8 @@ var emitSingletonWorker = function(v) {
                     })(funcArgs));
                     var effFuncArgNames = catMaybes(mapWithIndex2(function(i) {
                       return function(a) {
-                        var $478 = member2100(i)(fisOmitIdxSet);
-                        if ($478) {
+                        var $489 = member2100(i)(fisOmitIdxSet);
+                        if ($489) {
                           return Nothing.value;
                         }
                         ;
@@ -281890,8 +281969,8 @@ var emitSingletonWorker = function(v) {
                     })(funcArgNames));
                     var effAllArgsCode = joinWith(", ")(append176(arenaLeadDecls)(append176(capturedArgs)(append176(effFuncArgs)(append176(capAsciiDecls)(append176(asciiWorkerArgs)(spineInitArgDecl))))));
                     var effAllArgNames = joinWith(", ")(append176(arenaLeadNames)(append176(map699(sanitizeIdent)(capturedArr))(append176(effFuncArgNames)(append176((function() {
-                      var $479 = isJust(constAsciiName);
-                      if ($479) {
+                      var $490 = isJust(constAsciiName);
+                      if ($490) {
                         return [];
                       }
                       ;
@@ -281904,8 +281983,8 @@ var emitSingletonWorker = function(v) {
                       return v32.vecVar;
                     })(activeSpineInit)))))));
                     var workerMainBody = (function() {
-                      var $480 = $$null(hoistedAsciiPairs);
-                      if ($480) {
+                      var $491 = $$null(hoistedAsciiPairs);
+                      if ($491) {
                         return wrapInt32LoopBodies(i32Names)(v2.value1)(v2.value0);
                       }
                       ;
@@ -282186,7 +282265,7 @@ var emitSingletonWorker = function(v) {
                         })(fusedInlineStrSpec.value0.shadowParams));
                         var accVecVar = fromMaybe("__sv_" + fusedInlineStrSpec.value0.accParam)(map2811(function(v42) {
                           return v42.vecVar;
-                        })(lookup539(fusedInlineStrSpec.value0.accParam)(snocStrParamsMap)));
+                        })(lookup632(fusedInlineStrSpec.value0.accParam)(snocStrParamsMap)));
                         return "if " + (cond + (" {\n            '" + (fusedInlineStrSpec.value0.spillLabel + (": {\n                let mut __fia_out = purust_core::InlineStrArray::new();\n                let __fia_buf: *mut u8 = match &mut __fia_out { purust_core::InlineStrArray::Inline { buf, .. } => buf.as_mut_ptr() as *mut u8, _ => unsafe { std::hint::unreachable_unchecked() } };\n                let mut __fia_ends = [0u8; 8];\n                let mut __fia_blen: usize = 0;\n                let mut __fia_cnt: usize = 0;\n                " + (shadowDecls + ("\n                return " + (wrapInt32LoopBodies(i32Names)(v32.value1)(v32.value0) + (";\n            }\n        }\n        #[cold]\n        #[inline(never)]\n        fn __fia_slow" + (ltDecl + ("(" + (effAllArgsCode + (") -> " + (retTyStr + (" {\n            let mut " + (fusedInlineStrSpec.value0.curParam + (": purust_core::StackStr<64> = purust_core::StackStr::new();\n            let mut " + (accVecVar + (": purust_core::InlineStrArray = purust_core::InlineStrArray::new();\n            " + (wrapInt32LoopBodies(i32Names)(v2.value1)(v2.value0) + ("\n        }\n        __fia_slow" + (constAsciiTurbofish + ("(" + (effAllArgNames + ")")))))))))))))))))))))));
                       }
                       ;
@@ -282195,7 +282274,7 @@ var emitSingletonWorker = function(v) {
                         return "if " + (cond + (" {\n            " + (wrapInt32LoopBodies(i32Names)(v32.value1)(v32.value0) + ("\n        } else {\n            " + (wrapInt32LoopBodies(i32Names)(v2.value1)(v2.value0) + "\n        }")))));
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 467, column 12 - line 475, column 209): " + [fusedInlineStrSpec.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 477, column 12 - line 485, column 209): " + [fusedInlineStrSpec.constructor.name]);
                     })();
                     var fnCode = firstLazyOr([function(v32) {
                       return map2911(emitFlatMapFoldWorker(v)(paramPairs)(v1.value0)(v1.value1)(capturedArgs)(loopBodyAlive)(fnName)(retTyStr))(flatMapFoldSpec);
@@ -282236,7 +282315,7 @@ var emitSingletonWorker = function(v) {
                         return false;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 479, column 22 - line 484, column 23): " + [viewCandidate.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 489, column 22 - line 494, column 23): " + [viewCandidate.constructor.name]);
                     })();
                     var directCallEnv = {
                       ctx: v,
@@ -282282,15 +282361,15 @@ var emitSingletonWorker = function(v) {
                       if (viewCandidate instanceof Just && dropViewSource) {
                         return map699(function(c) {
                           var t = (function() {
-                            var $502 = member300(c)(v.reuseContext.borrowedStrVars);
-                            if ($502) {
+                            var $513 = member300(c)(v.reuseContext.borrowedStrVars);
+                            if ($513) {
                               return strTyRef;
                             }
                             ;
                             return codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(fromMaybe(Any.value)(lookup2107(c)(v.bound)));
                           })();
-                          var $503 = isDirectBor(c);
-                          if ($503) {
+                          var $514 = isDirectBor(c);
+                          if ($514) {
                             return sanitizeIdent(c) + (": &" + t);
                           }
                           ;
@@ -282310,10 +282389,10 @@ var emitSingletonWorker = function(v) {
                     })(boxedViewBodyMb)) + fromMaybe("")(map3510(function(v32) {
                       return "fn " + (fnName + ("_bview" + (ltDecl + ("(__purust_view: &[purust_core::Value], " + (viewAllArgsCode + (") -> " + (retTyStr + (" {\n        " + (wrapInt32LoopBodies(i32Names)(v32.value1)(v32.value0) + "\n    }")))))))));
                     })(boxedBViewBodyMb)));
-                    var $514 = any2(function(c) {
+                    var $525 = any2(function(c) {
                       return member300(c)(v.reuseContext.sliceOnlyIntVars);
                     })(capturedArr);
-                    if ($514) {
+                    if ($525) {
                       return Nothing.value;
                     }
                     ;
@@ -282330,7 +282409,7 @@ var emitSingletonWorker = function(v) {
                             return boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(expectedTy)(v1.value1)(v3.value0);
                           }
                           ;
-                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 508, column 31 - line 510, column 121): " + [v.reuseContext.targetUnboxedRet.constructor.name]);
+                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 518, column 31 - line 520, column 121): " + [v.reuseContext.targetUnboxedRet.constructor.name]);
                         })();
                         return new Just(directCall);
                       }
@@ -282339,8 +282418,8 @@ var emitSingletonWorker = function(v) {
                         var rawDirect = emitDirectCall(matchBodyCall.value0.value0)(v.alive);
                         var directCall = (function() {
                           if (localUnboxedRet instanceof Just && v.reuseContext.targetUnboxedRet instanceof Just) {
-                            var $522 = eq632(localUnboxedRet.value0)(v.reuseContext.targetUnboxedRet.value0);
-                            if ($522) {
+                            var $533 = eq632(localUnboxedRet.value0)(v.reuseContext.targetUnboxedRet.value0);
+                            if ($533) {
                               return rawDirect;
                             }
                             ;
@@ -282352,22 +282431,22 @@ var emitSingletonWorker = function(v) {
                           }
                           ;
                           if (v.reuseContext.targetUnboxedRet instanceof Nothing) {
-                            var $526 = fromMaybe(false)(map867(function(v42) {
+                            var $537 = fromMaybe(false)(map867(function(v42) {
                               return v42.retIsArena;
                             })(arenaWorkerInfo));
-                            if ($526) {
+                            if ($537) {
                               return rawDirect;
                             }
                             ;
                             return boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(expectedTy)(v1.value1)(rawDirect);
                           }
                           ;
-                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 514, column 31 - line 517, column 200): " + [localUnboxedRet.constructor.name, v.reuseContext.targetUnboxedRet.constructor.name]);
+                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 524, column 31 - line 527, column 200): " + [localUnboxedRet.constructor.name, v.reuseContext.targetUnboxedRet.constructor.name]);
                         })();
                         return new Just("{\n    " + (fnCode + ("\n    " + (viewFnCode + ("\n    " + (directCall + "\n}"))))));
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 506, column 13 - line 518, column 104): " + [v3.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 516, column 13 - line 528, column 104): " + [v3.constructor.name]);
                     }
                     ;
                     if (matchBodyCall instanceof Just && matchBodyCall.value0 instanceof Right) {
@@ -282375,8 +282454,8 @@ var emitSingletonWorker = function(v) {
                       var callTy = inferTypeExpr(v.currentMod)(v.aritiesMap)(v.globalClassFields)(v.bound)(matchBodyCall.value0.value0.callExpr);
                       var bName = localIdentOf(matchBodyCall.value0.value0.bMbId)(matchBodyCall.value0.value0.bLvl);
                       var deadStmt = (function() {
-                        var $529 = member300(bName)(restVars);
-                        if ($529) {
+                        var $540 = member300(bName)(restVars);
+                        if ($540) {
                           return "";
                         }
                         ;
@@ -282800,7 +282879,7 @@ var emitSingletonWorker = function(v) {
                             };
                           }
                           ;
-                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 538, column 30 - line 540, column 103): " + [localUnboxedRet.constructor.name]);
+                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 548, column 30 - line 550, column 103): " + [localUnboxedRet.constructor.name]);
                         })();
                         var restCode = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(restReuse)(restMbLoop)(v.aritiesMap)(v.globalClassFields)(restBound)(v.alive)(v.inEffectBlock)(matchBodyCall.value0.value0.restBody);
                         var rawDirect = emitDirectCall(matchBodyCall.value0.value0.callArgs)(union154(v.alive)(restVars));
@@ -282813,12 +282892,12 @@ var emitSingletonWorker = function(v) {
                             return boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(callTy)(v1.value1)(rawDirect);
                           }
                           ;
-                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 535, column 31 - line 537, column 119): " + [localUnboxedRet.constructor.name]);
+                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 545, column 31 - line 547, column 119): " + [localUnboxedRet.constructor.name]);
                         })();
                         return new Just("{\n    " + (fnCode + ("\n    " + (viewFnCode + ("\n    let mut " + (bName + (" = " + (directCall + (";\n" + (deadStmt + ("    " + (restCode + "\n}"))))))))))));
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 528, column 13 - line 542, column 173): " + [v3.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 538, column 13 - line 552, column 173): " + [v3.constructor.name]);
                     }
                     ;
                     if (matchBodyCall instanceof Nothing && directSelfCallsOnly(nSan)(arity)(body)) {
@@ -282963,7 +283042,7 @@ var emitSingletonWorker = function(v) {
                           return bodyReuseContext;
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 545, column 35 - line 547, column 43): " + [v32.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 555, column 35 - line 557, column 43): " + [v32.constructor.name]);
                       })();
                       var bodyLoop = new Just({
                         name: nSan,
@@ -282982,8 +283061,8 @@ var emitSingletonWorker = function(v) {
                         int32Vars: empty3
                       });
                       var bodyCode = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(bodyReuseWithRange)(bodyLoop)(v.aritiesMap)(v.globalClassFields)(v.bound)(union154(v.alive)(fromFoldable273(capturedArr)))(v.inEffectBlock)(body);
-                      var $547 = !contains(fnName)(bodyCode);
-                      if ($547) {
+                      var $558 = !contains(fnName)(bodyCode);
+                      if ($558) {
                         return new Just(bodyCode);
                       }
                       ;
@@ -282999,13 +283078,13 @@ var emitSingletonWorker = function(v) {
                     };
                     if (matchBodyCall instanceof Nothing) {
                       if (v.inEffectBlock) {
-                        var $551 = stripCodegenWrappers(body);
-                        if ($551 instanceof EffectPure) {
-                          var $552 = directSelfCallsOnly(nSan)(arity)($551.value0);
-                          if ($552) {
-                            var v4 = bind661(extractSelfCallArgs($551.value0))(function(callArgs) {
-                              var $553 = member300(nSan)(foldl2(union153)(empty3)(map698(freeVariables)(callArgs)));
-                              if ($553) {
+                        var $562 = stripCodegenWrappers(body);
+                        if ($562 instanceof EffectPure) {
+                          var $563 = directSelfCallsOnly(nSan)(arity)($562.value0);
+                          if ($563) {
+                            var v4 = bind661(extractSelfCallArgs($562.value0))(function(callArgs) {
+                              var $564 = member300(nSan)(foldl2(union153)(empty3)(map698(freeVariables)(callArgs)));
+                              if ($564) {
                                 return Nothing.value;
                               }
                               ;
@@ -283157,7 +283236,7 @@ var emitSingletonWorker = function(v) {
                                   return bodyReuseContext;
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 558, column 39 - line 560, column 47): " + [v5.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 568, column 39 - line 570, column 47): " + [v5.constructor.name]);
                               })();
                               var bodyLoop = new Just({
                                 name: nSan,
@@ -283175,17 +283254,17 @@ var emitSingletonWorker = function(v) {
                                 captures: map699(sanitizeIdent)(capturedArr),
                                 int32Vars: empty3
                               });
-                              var pureCode = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(bodyReuseWithRange)(bodyLoop)(v.aritiesMap)(v.globalClassFields)(v.bound)(union154(v.alive)(fromFoldable273(capturedArr)))(false)($551.value0);
-                              var boxedPure = boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(Any.value)(inferTypeExpr(v.currentMod)(v.aritiesMap)(v.globalClassFields)(v.bound)($551.value0))(pureCode);
-                              var $558 = !contains(fnName)(pureCode);
-                              if ($558) {
+                              var pureCode = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(bodyReuseWithRange)(bodyLoop)(v.aritiesMap)(v.globalClassFields)(v.bound)(union154(v.alive)(fromFoldable273(capturedArr)))(false)($562.value0);
+                              var boxedPure = boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(Any.value)(inferTypeExpr(v.currentMod)(v.aritiesMap)(v.globalClassFields)(v.bound)($562.value0))(pureCode);
+                              var $569 = !contains(fnName)(pureCode);
+                              if ($569) {
                                 return new Just(boxedPure);
                               }
                               ;
                               return new Just("{\n    " + (fnCode + ("\n    " + (boxedPure + "\n}"))));
                             }
                             ;
-                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 552, column 10 - line 564, column 82): " + [v4.constructor.name]);
+                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 562, column 10 - line 574, column 82): " + [v4.constructor.name]);
                           }
                           ;
                           return v3(true);
@@ -283220,8 +283299,8 @@ var tryEmitDirectSingletonLetRec = function(v) {
           if (v1 instanceof Just && (isSelfRecursive && length(v1.value0.argTypes) > 0)) {
             var arity = length(v1.value0.argTypes);
             var innerExpr = simplifySingleTagSelfLet(nSan)(arity)(simplifyCtorLets(8)(inlineLeadingJoins(v1.value0.body)));
-            var $582 = !directSelfCallsOnly(nSan)(arity)(innerExpr);
-            if ($582) {
+            var $593 = !directSelfCallsOnly(nSan)(arity)(innerExpr);
+            if ($593) {
               return Nothing.value;
             }
             ;
@@ -283267,8 +283346,8 @@ var emitLetRecArm = function(v) {
           if (bindsArray.length === 1 && !member300(sanitizeIdent(bindsArray[0].value0))(freeVariables(bindsArray[0].value1))) {
             var letExpr = new Let(new Just(bindsArray[0].value0), lvl, bindsArray[0].value1, body);
             var rawCode = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(v.reuseContext)(v.mbLoop)(v.aritiesMap)(v.globalClassFields)(v.bound)(v.alive)(v.inEffectBlock)(letExpr);
-            var $603 = v.inEffectBlock || continuesLoop(v.currentMod)(v.mbLoop)(body);
-            if ($603) {
+            var $614 = v.inEffectBlock || continuesLoop(v.currentMod)(v.mbLoop)(body);
+            if ($614) {
               return new Just(rawCode);
             }
             ;
@@ -283278,8 +283357,8 @@ var emitLetRecArm = function(v) {
           return Nothing.value;
         };
         var trySliceForwardGroup = function(v1) {
-          var $607 = isEmpty(v.reuseContext.intArraySliceVars) && isEmpty(v.reuseContext.boxedArraySliceVars);
-          if ($607) {
+          var $618 = isEmpty(v.reuseContext.intArraySliceVars) && isEmpty(v.reuseContext.boxedArraySliceVars);
+          if ($618) {
             return Nothing.value;
           }
           ;
@@ -283303,7 +283382,7 @@ var emitLetRecArm = function(v) {
               return member529(c)(v.reuseContext.intArraySliceVars) || member529(c)(v.reuseContext.boxedArraySliceVars);
             })(fromFoldable1118(expFvs));
             var callsSliceLocalFn = any2(function(v2) {
-              var v3 = lookup632(v2)(v.reuseContext.localDirectFns);
+              var v3 = lookup725(v2)(v.reuseContext.localDirectFns);
               if (v3 instanceof Just) {
                 return !isEmpty2(v3.value0.intSliceCaps) || !isEmpty2(v3.value0.boxedSliceCaps);
               }
@@ -283314,8 +283393,8 @@ var emitLetRecArm = function(v) {
               ;
               throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetRec (line 64, column 52 - line 66, column 33): " + [v3.constructor.name]);
             })(fromFoldable1118(rawFvs));
-            var $616 = capturesSlice && (callsSliceLocalFn || !isSimpleBodyCall);
-            if ($616) {
+            var $627 = capturesSlice && (callsSliceLocalFn || !isSimpleBodyCall);
+            if ($627) {
               return tryEmitDirectGroupLetRec(v)(bindsArray)(newMbLoop)(body);
             }
             ;
@@ -283337,21 +283416,21 @@ var emitLetRecArm = function(v) {
 };
 
 // output/Purust.CodeGen.Expr.LocalLitEmit/index.js
-var lookup357 = /* @__PURE__ */ lookup2(ordString);
+var lookup358 = /* @__PURE__ */ lookup2(ordString);
 var show195 = /* @__PURE__ */ show(showInt);
 var member301 = /* @__PURE__ */ member2(ordString);
 var lookup1143 = /* @__PURE__ */ lookup2(ordString);
 var eq290 = /* @__PURE__ */ eq(eqExprType);
 var lookup2108 = /* @__PURE__ */ lookup2(ordString);
 var map700 = /* @__PURE__ */ map(functorArray);
-var lookup358 = /* @__PURE__ */ lookup2(ordString);
+var lookup359 = /* @__PURE__ */ lookup2(ordString);
 var lookup446 = /* @__PURE__ */ lookup2(ordString);
 var eq377 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqUnboxedRetKind));
 var eq460 = /* @__PURE__ */ eq(eqLinearLoopMapKind);
 var lookup540 = /* @__PURE__ */ lookup2(ordString);
 var lookup633 = /* @__PURE__ */ lookup2(ordString);
 var map1274 = /* @__PURE__ */ map(functorArray);
-var lookup725 = /* @__PURE__ */ lookup2(ordString);
+var lookup726 = /* @__PURE__ */ lookup2(ordString);
 var map2189 = /* @__PURE__ */ map(functorArray);
 var map3151 = /* @__PURE__ */ map(functorArray);
 var lookup820 = /* @__PURE__ */ lookup2(ordString);
@@ -283383,7 +283462,7 @@ var member351 = /* @__PURE__ */ member(ordString);
 var member442 = /* @__PURE__ */ member(ordString);
 var member530 = /* @__PURE__ */ member(ordString);
 var bind490 = /* @__PURE__ */ bind(bindMaybe);
-var filter27 = /* @__PURE__ */ filter3(ordString);
+var filter29 = /* @__PURE__ */ filter3(ordString);
 var bind1203 = /* @__PURE__ */ bind(bindMaybe);
 var traverse138 = /* @__PURE__ */ traverse(traversableArray)(applicativeMaybe);
 var map1275 = /* @__PURE__ */ map(functorMaybe);
@@ -283431,7 +283510,7 @@ var emitVarArm = function(v) {
       return fullName;
     })();
     var expectedArgsLength = (function() {
-      var v22 = lookup357(key)(v.aritiesMap);
+      var v22 = lookup358(key)(v.aritiesMap);
       if (v22 instanceof Just) {
         return length(extractAllArgTypes(v22.value0));
       }
@@ -283641,7 +283720,7 @@ var emitLocalArm = function(v) {
             return name2 + ".into_purs_string()";
           }
           ;
-          var v22 = lookup358(name2)(v.reuseContext.linearLoopMaps);
+          var v22 = lookup359(name2)(v.reuseContext.linearLoopMaps);
           var v3 = lookup446(name2)(v.reuseContext.snocVecParams);
           var v42 = lookup446(name2)(v.reuseContext.snocStrParams);
           if (v42 instanceof Just) {
@@ -283779,7 +283858,7 @@ var emitLocalArm = function(v) {
         ;
         throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 180, column 17 - line 182, column 28): " + [v1.constructor.name]);
       })();
-      var v2 = lookup725(name2)(v.reuseContext.unboxedRecStateVars);
+      var v2 = lookup726(name2)(v.reuseContext.unboxedRecStateVars);
       if (v2 instanceof Just && (v.reuseContext.targetUnboxedRet instanceof Just && (v.reuseContext.targetUnboxedRet.value0 instanceof UnboxedRecord && (length(v.reuseContext.targetUnboxedRet.value0.value0) === length(v2.value0.fields) && all2(function(v3) {
         return v3.value0.value0 === v3.value1.prop;
       })(zip(v.reuseContext.targetUnboxedRet.value0.value0)(v2.value0.fields)))))) {
@@ -284093,7 +284172,7 @@ var emitLitRecord = function(v) {
                     return discard96(guard64(!member351(srcNm)(v.reuseContext.unboxedRecStateVars)))(function() {
                       return discard96(guard64(!member442(srcNm)(v.reuseContext.scalarizedRecExitVars)))(function() {
                         return discard96(guard64(!member530(srcNm)(v.reuseContext.directRecPtrVars)))(function() {
-                          return bind490(lookup357(srcNm)(v.bound))(function(srcTy) {
+                          return bind490(lookup358(srcNm)(v.bound))(function(srcTy) {
                             return discard96(guard64(codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(srcTy) === "crate::UnknownType"))(function() {
                               var collectReadKeys = function(v12) {
                                 if (v12 instanceof Accessor && (v12.value1 instanceof GetProp && eq633(localVarName(v12.value0))(new Just(srcNm)))) {
@@ -284114,7 +284193,7 @@ var emitLitRecord = function(v) {
                               var detachCandidates = (function() {
                                 var v12 = unwrapType(srcTy);
                                 if (v12 instanceof Record && (v12.value0 instanceof Row && v12.value0.value1 instanceof Nothing)) {
-                                  return filter27(function(k) {
+                                  return filter29(function(k) {
                                     var v2 = find2(function(v3) {
                                       return v3.value0 === k;
                                     })(v12.value0.value0);
@@ -284640,7 +284719,7 @@ var emitLitRecord = function(v) {
             throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 588, column 35 - line 590, column 103): " + [v12.value0.value0.constructor.name]);
           })();
           var key = modPrefix + sanitizeIdent(v12.value0.value1);
-          var v2 = lookup357(key)(v.aritiesMap);
+          var v2 = lookup358(key)(v.aritiesMap);
           if (v2 instanceof Just) {
             return !$$null(extractAllArgTypes(v2.value0));
           }
@@ -284896,7 +284975,7 @@ var emitEffectClosure = function(v) {
   })(fromFoldable276(freeVars));
   var insideClonesCode = "// FREEVARS: " + (joinWith(", ")(fromFoldable276(freeVars)) + ("\n" + joinWith("")(map1274(function(v1) {
     var sv = sanitizeIdent(v1);
-    var boundTy = fromMaybe(Any.value)(lookup357(sv)(v.bound));
+    var boundTy = fromMaybe(Any.value)(lookup358(sv)(v.bound));
     var isUnknownVal = (function() {
       var v2 = lookup540(sv)(v.reuseContext.deferredDirectEffVars);
       if (v2 instanceof Just) {
@@ -284910,7 +284989,7 @@ var emitEffectClosure = function(v) {
       throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 54, column 26 - line 57, column 107): " + [v2.constructor.name]);
     })();
     var payloadTy = (function() {
-      var v2 = lookup357(sv)(v.reuseContext.knownValPayloadTys);
+      var v2 = lookup358(sv)(v.reuseContext.knownValPayloadTys);
       if (v2 instanceof Just) {
         return new Just(v2.value0);
       }
@@ -285204,14 +285283,14 @@ var union157 = /* @__PURE__ */ union2(ordString);
 var eq291 = /* @__PURE__ */ eq(eqExprType);
 var elem49 = /* @__PURE__ */ elem2(eqString);
 var map701 = /* @__PURE__ */ map(functorMaybe);
-var lookup359 = /* @__PURE__ */ lookup2(ordString);
+var lookup360 = /* @__PURE__ */ lookup2(ordString);
 var bind491 = /* @__PURE__ */ bind(bindMaybe);
 var lookup1144 = /* @__PURE__ */ lookup2(ordString);
 var bind1204 = /* @__PURE__ */ bind(bindMaybe);
 var map1276 = /* @__PURE__ */ map(functorMaybe);
 var lookup2109 = /* @__PURE__ */ lookup2(ordString);
 var bind2147 = /* @__PURE__ */ bind(bindMaybe);
-var lookup360 = /* @__PURE__ */ lookup2(ordString);
+var lookup361 = /* @__PURE__ */ lookup2(ordString);
 var member1144 = /* @__PURE__ */ member(ordString);
 var member2102 = /* @__PURE__ */ member(ordString);
 var member352 = /* @__PURE__ */ member(ordString);
@@ -285638,7 +285717,7 @@ var emitPrimOp1Arm = function(v) {
                       }
                       ;
                       if (v83 instanceof Just) {
-                        var v92 = map701(unwrapType)(lookup359(v83.value0)(v.bound));
+                        var v92 = map701(unwrapType)(lookup360(v83.value0)(v.bound));
                         if (v92 instanceof Just && v92.value0 instanceof $$String) {
                           return "(" + (v83.value0 + (")." + (pursMethod + "()")));
                         }
@@ -285694,7 +285773,7 @@ var emitPrimOp1Arm = function(v) {
                         }
                         ;
                         var v17 = bind2147(localVarName(a))(function(nm) {
-                          return head(catMaybes([lookup360(nm)(v.reuseContext.intArraySliceVars), lookup360(nm)(v.reuseContext.boxedArraySliceVars), lookup360(nm)(v.reuseContext.numArraySliceVars)]));
+                          return head(catMaybes([lookup361(nm)(v.reuseContext.intArraySliceVars), lookup361(nm)(v.reuseContext.boxedArraySliceVars), lookup361(nm)(v.reuseContext.numArraySliceVars)]));
                         });
                         if (v17 instanceof Just) {
                           return "(" + (v17.value0 + ".len() as i64)");
@@ -285890,7 +285969,7 @@ var emitPrimOp1Arm = function(v) {
           ;
           throw new Error("Failed pattern match at Purust.CodeGen.Expr.PrimOp1 (line 208, column 26 - line 210, column 36): " + [op.value0.value0.constructor.name]);
         })();
-        var tagTy = fromMaybe(aTy)(map701(extractFinalRetType)(lookup359(ctorModule + ("_" + sanitizeIdent(op.value0.value1)))(v.aritiesMap)));
+        var tagTy = fromMaybe(aTy)(map701(extractFinalRetType)(lookup360(ctorModule + ("_" + sanitizeIdent(op.value0.value1)))(v.aritiesMap)));
         var v2 = matchUnboxedVarTagTest(v.reuseContext.unboxedVars)(ctorModule)(sanitizeIdent(op.value0.value1))(a);
         var v3 = matchStackListTagTest(v.currentMod)(v.reuseContext.stackListParams)(ctorModule)(sanitizeIdent(op.value0.value1))(a);
         if (v3 instanceof Just) {
@@ -285907,7 +285986,7 @@ var emitPrimOp1Arm = function(v) {
             var modName = replaceAll(".")("_")(joinWith("_")(dropEnd(1)(v4.value1)));
             var cName = sanitizeIdent(op.value0.value1);
             var prefixedKey = modName + ("_" + cName);
-            var lookupRes = lookup359(prefixedKey)(v.aritiesMap);
+            var lookupRes = lookup360(prefixedKey)(v.aritiesMap);
             var hasArgs = (function() {
               var v52 = map701(unwrapType)(lookupRes);
               if (v52 instanceof Just && v52.value0 instanceof Func) {
@@ -286156,7 +286235,7 @@ var union158 = /* @__PURE__ */ union2(ordString);
 var member303 = /* @__PURE__ */ member2(ordString);
 var eq539 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqExprType));
 var map702 = /* @__PURE__ */ map(functorMaybe);
-var lookup361 = /* @__PURE__ */ lookup2(ordString);
+var lookup362 = /* @__PURE__ */ lookup2(ordString);
 var unions45 = /* @__PURE__ */ unions2(foldableArray)(ordString);
 var bind492 = /* @__PURE__ */ bind(bindMaybe);
 var lookup1145 = /* @__PURE__ */ lookup2(ordString);
@@ -286178,7 +286257,7 @@ var member1213 = /* @__PURE__ */ member(ordString);
 var lookup2110 = /* @__PURE__ */ lookup2(ordString);
 var map2190 = /* @__PURE__ */ map(functorArray);
 var eq815 = /* @__PURE__ */ eq(eqExprType);
-var lookup362 = /* @__PURE__ */ lookup2(ordString);
+var lookup363 = /* @__PURE__ */ lookup2(ordString);
 var show198 = /* @__PURE__ */ show(showInt);
 var elem50 = /* @__PURE__ */ elem2(eqString);
 var lookup448 = /* @__PURE__ */ lookup2(ordString);
@@ -286473,11 +286552,11 @@ var emitPrimOp2Arm = function(v) {
                             return new Just(v122.value0);
                           }
                           ;
-                          if (v122 instanceof Just && (eq539(map702(unwrapType)(lookup361(v122.value0)(v.bound)))(new Just($$String.value)) && (canBorrow || (member303(v122.value0)(v.alive) || !member303(v122.value0)(freeVariables(b)))))) {
+                          if (v122 instanceof Just && (eq539(map702(unwrapType)(lookup362(v122.value0)(v.bound)))(new Just($$String.value)) && (canBorrow || (member303(v122.value0)(v.alive) || !member303(v122.value0)(freeVariables(b)))))) {
                             return new Just(v122.value0 + ".as_str()");
                           }
                           ;
-                          if (v122 instanceof Just && (eq539(map702(unwrapType)(lookup361(v122.value0)(v.bound)))(new Just(Any.value)) && (canBorrow || (member303(v122.value0)(v.alive) || !member303(v122.value0)(freeVariables(b)))))) {
+                          if (v122 instanceof Just && (eq539(map702(unwrapType)(lookup362(v122.value0)(v.bound)))(new Just(Any.value)) && (canBorrow || (member303(v122.value0)(v.alive) || !member303(v122.value0)(freeVariables(b)))))) {
                             return new Just(v122.value0 + ".unwrap_string_ref()");
                           }
                           ;
@@ -286589,7 +286668,7 @@ var emitPrimOp2Arm = function(v) {
                           }
                           ;
                           if (v12 instanceof Just && canBorrow) {
-                            var v13 = map702(unwrapType)(lookup361(v12.value0)(v.bound));
+                            var v13 = map702(unwrapType)(lookup362(v12.value0)(v.bound));
                             if (v13 instanceof Just && v13.value0 instanceof $$String) {
                               return v12.value0 + ".as_str()";
                             }
@@ -286626,7 +286705,7 @@ var emitPrimOp2Arm = function(v) {
                               ;
                               throw new Error("Failed pattern match at Purust.CodeGen.Expr.PrimOp2 (line 81, column 33 - line 83, column 46): " + [v32.value1.value0.value0.constructor.name]);
                             })();
-                            var localRepr = map1277(codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false))(lookup361(v93.value0)(v.bound));
+                            var localRepr = map1277(codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false))(lookup362(v93.value0)(v.bound));
                             var isVirtual = member1145(v93.value0)(v.reuseContext.stackListParams) || (member2103(v93.value0)(v.reuseContext.twoListQueues) || (member353(v93.value0)(v.reuseContext.snocVecParams) || (member353(v93.value0)(v.reuseContext.snocStrParams) || (member444(v93.value0)(v.reuseContext.linearLoopMaps) || (member532(v93.value0)(v.reuseContext.flatMapVars) || (member303(v93.value0)(v.reuseContext.borrowedStrVars) || (member303(v93.value0)(v.reuseContext.stackStrVars) || (member623(v93.value0)(v.reuseContext.intRefVars) || (member718(v93.value0)(v.reuseContext.intSTArrVars) || (member818(v93.value0)(v.reuseContext.directRecPtrVars) || (member916(v93.value0)(v.reuseContext.unboxedTupleElemVars) || member1016(v93.value0)(v.reuseContext.scalarizedRecExitVars))))))))))));
                             var enumName2 = (function() {
                               var $312 = modName2 === v.currentMod;
@@ -286769,7 +286848,7 @@ var emitPrimOp2Arm = function(v) {
                           var cName = sanitizeIdent(v32.value1.value3);
                           var ctorFqn = modName + ("_" + cName);
                           var declaredFieldTy = (function() {
-                            var v93 = lookup361(ctorFqn)(v.aritiesMap);
+                            var v93 = lookup362(ctorFqn)(v.aritiesMap);
                             if (v93 instanceof Just) {
                               return fromMaybe(Any.value)(index(extractAllArgTypes(v93.value0))(v32.value1.value5));
                             }
@@ -286814,7 +286893,7 @@ var emitPrimOp2Arm = function(v) {
                               })() + ").unwrap_string_ref()");
                             }
                             ;
-                            var v11 = lookup362(v92.value0)(v.reuseContext.unboxedVars);
+                            var v11 = lookup363(v92.value0)(v.reuseContext.unboxedVars);
                             if (v11 instanceof Just && (v11.value0 instanceof UnboxedEither && (modName === "Data_Either" && (cName === "Right" && v32.value1.value5 === 0)))) {
                               var fb = (function() {
                                 var $358 = eq815(unwrapType(v11.value0.value1))($$String.value);
@@ -287275,7 +287354,7 @@ var emitPrimOp2Arm = function(v) {
               }
               ;
               if (v22 instanceof Just) {
-                var v32 = map702(unwrapType)(lookup361(v22.value0)(v.bound));
+                var v32 = map702(unwrapType)(lookup362(v22.value0)(v.bound));
                 if (v32 instanceof Just && v32.value0 instanceof $$String) {
                   return pfx + ("(" + (v22.value0 + ").is_empty()"));
                 }
@@ -287498,7 +287577,7 @@ var emitPrimOp2Arm = function(v) {
                       return new Tuple("", v42.value0);
                     }
                     ;
-                    if (v42 instanceof Just && (eq539(map702(unwrapType)(lookup361(v42.value0)(v.bound)))(new Just($$String.value)) && (member303(v42.value0)(v.alive) || !member303(v42.value0)(freeVariables(other))))) {
+                    if (v42 instanceof Just && (eq539(map702(unwrapType)(lookup362(v42.value0)(v.bound)))(new Just($$String.value)) && (member303(v42.value0)(v.alive) || !member303(v42.value0)(freeVariables(other))))) {
                       return new Tuple("", v42.value0 + ".as_str()");
                     }
                     ;
@@ -287612,7 +287691,7 @@ var emitPrimOp2Arm = function(v) {
                       return new Tuple("", v42.value0);
                     }
                     ;
-                    if (v42 instanceof Just && (eq539(map702(unwrapType)(lookup361(v42.value0)(v.bound)))(new Just($$String.value)) && (member303(v42.value0)(v.alive) || !member303(v42.value0)(freeVariables(other))))) {
+                    if (v42 instanceof Just && (eq539(map702(unwrapType)(lookup362(v42.value0)(v.bound)))(new Just($$String.value)) && (member303(v42.value0)(v.alive) || !member303(v42.value0)(freeVariables(other))))) {
                       return new Tuple("", v42.value0 + ".as_str()");
                     }
                     ;
@@ -287864,10 +287943,10 @@ var union159 = /* @__PURE__ */ union2(ordString);
 var show199 = /* @__PURE__ */ show(showString);
 var show1100 = /* @__PURE__ */ show(showInt);
 var bind493 = /* @__PURE__ */ bind(bindMaybe);
-var lookup363 = /* @__PURE__ */ lookup2(ordString);
+var lookup364 = /* @__PURE__ */ lookup2(ordString);
 var lookup1146 = /* @__PURE__ */ lookup2(ordString);
 var lookup2111 = /* @__PURE__ */ lookup2(ordString);
-var lookup364 = /* @__PURE__ */ lookup2(ordString);
+var lookup365 = /* @__PURE__ */ lookup2(ordString);
 var member304 = /* @__PURE__ */ member2(ordString);
 var map703 = /* @__PURE__ */ map(functorArray);
 var insert279 = /* @__PURE__ */ insert(ordString);
@@ -287954,7 +288033,7 @@ var emitTypedRecordLit = function(v) {
                   if (v3 instanceof ADT) {
                     var nameStr = fromMaybe("")(last(v3.value1));
                     var modStr2 = joinWith("_")(dropEnd(1)(v3.value1));
-                    var v4 = bind493(lookup363(modStr2 + ("_" + nameStr))(v.globalClassFields))(find2(function(v5) {
+                    var v4 = bind493(lookup364(modStr2 + ("_" + nameStr))(v.globalClassFields))(find2(function(v5) {
                       return v5.value0 === k;
                     }));
                     if (v4 instanceof Just) {
@@ -288226,7 +288305,7 @@ var emitTypedGeneral = function(v) {
         if (v3 instanceof Accessor && v3.value1 instanceof GetProp) {
           var $164 = localVarName(v3.value0);
           if ($164 instanceof Just) {
-            var $165 = lookup364($164.value0)(v.reuseContext.unboxedRecStateVars);
+            var $165 = lookup365($164.value0)(v.reuseContext.unboxedRecStateVars);
             if ($165 instanceof Just) {
               var $166 = find2(function(x) {
                 return x.prop === v3.value1.value0;
@@ -288480,7 +288559,7 @@ var emitTypedArm = function(v) {
 };
 
 // output/Purust.CodeGen.Expr.UncurriedApps/index.js
-var lookup365 = /* @__PURE__ */ lookup2(ordString);
+var lookup366 = /* @__PURE__ */ lookup2(ordString);
 var member305 = /* @__PURE__ */ member2(ordString);
 var member1148 = /* @__PURE__ */ member(ordString);
 var union160 = /* @__PURE__ */ union2(ordString);
@@ -288497,7 +288576,7 @@ var bind2149 = /* @__PURE__ */ bind(bindMaybe);
 var bind3116 = /* @__PURE__ */ bind(bindMaybe);
 var lookup2112 = /* @__PURE__ */ lookup2(ordString);
 var bind495 = /* @__PURE__ */ bind(bindMaybe);
-var lookup366 = /* @__PURE__ */ lookup2(ordString);
+var lookup367 = /* @__PURE__ */ lookup2(ordString);
 var map2191 = /* @__PURE__ */ map(functorArray);
 var append179 = /* @__PURE__ */ append(semigroupArray);
 var show200 = /* @__PURE__ */ show(showInt);
@@ -288524,7 +288603,7 @@ var emitUncurriedEffectAppArm = function(v) {
                 if ($82) {
                   var $83 = localVarName(args[0]);
                   if ($83 instanceof Just) {
-                    var $84 = lookup365($83.value0)(v.reuseContext.intSTArrVars);
+                    var $84 = lookup366($83.value0)(v.reuseContext.intSTArrVars);
                     if ($84 instanceof Just) {
                       var canMove = !$84.value0.readOnly && !member305($83.value0)(v.alive);
                       var vecExpr = (function() {
@@ -288577,7 +288656,7 @@ var emitUncurriedEffectAppArm = function(v) {
             if (v2 instanceof Just && (v2.value0 === "Data_Array_ST_lengthImpl" && args.length === 1)) {
               var $97 = localVarName(args[0]);
               if ($97 instanceof Just) {
-                var $98 = lookup365($97.value0)(v.reuseContext.intSTArrVars);
+                var $98 = lookup366($97.value0)(v.reuseContext.intSTArrVars);
                 if ($98 instanceof Just) {
                   return new Just("crate::mk_int(" + ($98.value0.vecVar + ".len() as i64)"));
                 }
@@ -288593,7 +288672,7 @@ var emitUncurriedEffectAppArm = function(v) {
           if (v2 instanceof Just && (v2.value0 === "Data_Array_ST_pushImpl" && args.length === 2)) {
             var $105 = localVarName(args[1]);
             if ($105 instanceof Just) {
-              var $106 = lookup365($105.value0)(v.reuseContext.intSTArrVars);
+              var $106 = lookup366($105.value0)(v.reuseContext.intSTArrVars);
               if ($106 instanceof Just) {
                 var $107 = !$106.value0.readOnly;
                 if ($107) {
@@ -288616,7 +288695,7 @@ var emitUncurriedEffectAppArm = function(v) {
         if (v2 instanceof Just && (v2.value0 === "Data_Array_ST_pokeImpl" && args.length === 3)) {
           var $115 = localVarName(args[2]);
           if ($115 instanceof Just) {
-            var $116 = lookup365($115.value0)(v.reuseContext.intSTArrVars);
+            var $116 = lookup366($115.value0)(v.reuseContext.intSTArrVars);
             if ($116 instanceof Just) {
               var $117 = !$116.value0.readOnly;
               if ($117) {
@@ -288695,7 +288774,7 @@ var emitUncurriedEffectAppArm = function(v) {
           var idxRaw = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(v.boxCtx)(Nothing.value)(v.aritiesMap)(v.globalClassFields)(v.bound)(idxAlive)(false)(v12.value0.idx);
           var idxInt = boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(Int.value)(inferTypeExpr(v.currentMod)(v.aritiesMap)(v.globalClassFields)(v.bound)(v12.value0.idx))(idxRaw);
           var v2 = bind494(localVarName(v12.value0.arr))(function(nm) {
-            return lookup365(nm)(v.reuseContext.intSTArrVars);
+            return lookup366(nm)(v.reuseContext.intSTArrVars);
           });
           if (v2 instanceof Just && (eq1109(v2.value0.elemKind)(STArrBoxed.value) && eq293(v.reuseContext.targetUnboxedRet)(new Just(UnboxedMaybeRef.value)))) {
             return new Just("usize::try_from(" + (idxInt + (").ok().and_then(|__i| " + (v2.value0.vecVar + ".get(__i))"))));
@@ -288732,7 +288811,7 @@ var emitUncurriedEffectAppArm = function(v) {
           var v2 = extractPopImplCall(v.currentMod)(new UncurriedEffectApp(fn, args));
           if (v2 instanceof Just) {
             var v3 = bind494(localVarName(v2.value0.arr))(function(nm) {
-              return lookup365(nm)(v.reuseContext.intSTArrVars);
+              return lookup366(nm)(v.reuseContext.intSTArrVars);
             });
             if (v3 instanceof Just && !v3.value0.readOnly) {
               return new Just(wrapOptResult(v3.value0.vecVar + (".pop()" + (function() {
@@ -289218,7 +289297,7 @@ var emitUncurriedAppArm = function(v) {
             var mbStCall = (function() {
               var $226 = lInfo.isEffect && v.inEffectBlock;
               if ($226) {
-                return bind495(lookup366(lNm)(v.reuseContext.stWorkerSpecs))(function(stSpec) {
+                return bind495(lookup367(lNm)(v.reuseContext.stWorkerSpecs))(function(stSpec) {
                   var stCapCodes = map2191(function(c) {
                     var $227 = member305(c)(lInfo.intSliceCaps);
                     if ($227) {
@@ -289625,7 +289704,7 @@ var emitUncurriedAppArm = function(v) {
 var eq294 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqString));
 var member306 = /* @__PURE__ */ member(ordString);
 var member1149 = /* @__PURE__ */ member2(ordString);
-var lookup367 = /* @__PURE__ */ lookup2(ordString);
+var lookup368 = /* @__PURE__ */ lookup2(ordString);
 var lookup1148 = /* @__PURE__ */ lookup2(ordString);
 var bind496 = /* @__PURE__ */ bind(bindMaybe);
 var bind1207 = /* @__PURE__ */ bind(bindMaybe);
@@ -289877,7 +289956,7 @@ var isTailArrayPushNode = function(currentMod) {
             var v2 = directCallName(currentMod)(v.value0);
             if (reuseContext.targetArrayPush instanceof Just && (reuseContext.targetArrayPush.value0 instanceof YieldStr && v2 instanceof Just)) {
               return member1149(v2.value0)(reuseContext.roStrMapForeachStrFns) && (function() {
-                var v4 = lookup367(v2.value0)(aritiesMap);
+                var v4 = lookup368(v2.value0)(aritiesMap);
                 var v5 = lookup1148(v2.value0)(reuseContext.roStrMapFns);
                 if (v5 instanceof Just && v4 instanceof Just) {
                   var argArr = toArray3(v.value1);
@@ -290648,7 +290727,7 @@ var eqRotFieldVal = {
 // output/Purust.Opt.BalancedLoop.Analysis/index.js
 var eqMaybe25 = /* @__PURE__ */ eqMaybe(eqModuleName);
 var eq297 = /* @__PURE__ */ eq(eqMaybe25);
-var lookup368 = /* @__PURE__ */ lookup2(ordString);
+var lookup369 = /* @__PURE__ */ lookup2(ordString);
 var show201 = /* @__PURE__ */ show(showInt);
 var unwrap122 = /* @__PURE__ */ unwrap();
 var discard97 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
@@ -290815,11 +290894,11 @@ var resolveFieldPath = function(env) {
       return function(expr) {
         var v = stripExpr2(expr);
         if (v instanceof Local && v.value0 instanceof Just) {
-          return lookup368(v.value0.value0)(aliases);
+          return lookup369(v.value0.value0)(aliases);
         }
         ;
         if (v instanceof Local && v.value0 instanceof Nothing) {
-          return lookup368("lvl_" + show201(unwrap122(v.value1)))(aliases);
+          return lookup369("lvl_" + show201(unwrap122(v.value1)))(aliases);
         }
         ;
         if (v instanceof Accessor && v.value1 instanceof GetCtorField) {
@@ -293075,7 +293154,7 @@ var member354 = /* @__PURE__ */ member(ordQualified7);
 var eq541 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqModuleName));
 var eq636 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqInt));
 var ordTuple19 = /* @__PURE__ */ ordTuple(/* @__PURE__ */ ordMaybe(ordIdent))(ordLevel);
-var lookup369 = /* @__PURE__ */ lookup2(ordTuple19);
+var lookup370 = /* @__PURE__ */ lookup2(ordTuple19);
 var insert283 = /* @__PURE__ */ insert(ordTuple19);
 var discard99 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
 var guard66 = /* @__PURE__ */ guard2(alternativeMaybe);
@@ -293133,7 +293212,7 @@ var bind1918 = /* @__PURE__ */ bind(bindMaybe);
 var traverse105 = /* @__PURE__ */ traverse(traversableArray)(applicativeMaybe);
 var bind2018 = /* @__PURE__ */ bind(bindMaybe);
 var bind2153 = /* @__PURE__ */ bind(bindMaybe);
-var lookup370 = /* @__PURE__ */ lookup2(ordQualified7);
+var lookup371 = /* @__PURE__ */ lookup2(ordQualified7);
 var bind2217 = /* @__PURE__ */ bind(bindMaybe);
 var discard413 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
 var pure421 = /* @__PURE__ */ pure(applicativeMaybe);
@@ -294182,7 +294261,7 @@ var recognizeFoldStep = function(owner) {
               return function(e) {
                 var v = strip(e);
                 if (v instanceof Local) {
-                  return eq636(lookup369(new Tuple(v.value0, v.value1))(aliases))(new Just(idx));
+                  return eq636(lookup370(new Tuple(v.value0, v.value1))(aliases))(new Just(idx));
                 }
                 ;
                 return false;
@@ -294740,7 +294819,7 @@ var recognizeConsumer2 = function(mod8) {
                     ;
                     return Nothing.value;
                   })())(function(ctor) {
-                    return bind2153(lookup370(ctor)(shape.constructors))(function(fields) {
+                    return bind2153(lookup371(ctor)(shape.constructors))(function(fields) {
                       return bind2217(recognizeAlgebra(mod8.name)(name2)(shape)(ctor)(fields)(input)(v.value1))(function(algebra) {
                         return discard413(guard66(validAlgebraFields(fields)(algebra)))(function() {
                           return pure421(new Tuple(ctor, algebra));
@@ -294771,7 +294850,7 @@ var recognizeConsumer2 = function(mod8) {
 var show204 = /* @__PURE__ */ show(showInt);
 var bind501 = /* @__PURE__ */ bind(bindMaybe);
 var ordTuple20 = /* @__PURE__ */ ordTuple(/* @__PURE__ */ ordMaybe(ordIdent))(ordLevel);
-var lookup371 = /* @__PURE__ */ lookup2(ordTuple20);
+var lookup372 = /* @__PURE__ */ lookup2(ordTuple20);
 var bind1237 = /* @__PURE__ */ bind(bindMaybe);
 var eq1114 = /* @__PURE__ */ eq(eqIdent);
 var eq299 = /* @__PURE__ */ eq(eqLevel);
@@ -294792,7 +294871,7 @@ var eq637 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqModuleName));
 var lookup2115 = /* @__PURE__ */ lookup2(ordIdent);
 var member1152 = /* @__PURE__ */ member(ordQualified8);
 var map709 = /* @__PURE__ */ map(functorArray);
-var lookup372 = /* @__PURE__ */ lookup2(ordQualified8);
+var lookup373 = /* @__PURE__ */ lookup2(ordQualified8);
 var insert337 = /* @__PURE__ */ insert(ordTuple20);
 var member2105 = /* @__PURE__ */ member(ordIdent);
 var any110 = /* @__PURE__ */ any(foldableArray)(heytingAlgebraBoolean);
@@ -294950,7 +295029,7 @@ var matchTravArrayCall = function(env) {
     ;
     var v = strip(call3.head);
     if (v instanceof Local) {
-      return bind501(lookup371(new Tuple(v.value0, v.value1))(env))(function(entry) {
+      return bind501(lookup372(new Tuple(v.value0, v.value1))(env))(function(entry) {
         return bind1237(entry.travDict)(function(appDict) {
           if (call3.args.length === 2) {
             return new Just({
@@ -295044,7 +295123,7 @@ var refineEnvForTagCond = function(shape) {
       if (v instanceof PrimOp && (v.value0 instanceof Op1 && (v.value0.value0 instanceof OpIsTag && member356(v.value0.value0.value0)(shape.constructors)))) {
         var v1 = strip(v.value0.value1);
         if (v1 instanceof Local) {
-          var v2 = lookup371(new Tuple(v1.value0, v1.value1))(env);
+          var v2 = lookup372(new Tuple(v1.value0, v1.value1))(env);
           if (v2 instanceof Just && isInputMode(v2.value0.mode)) {
             return insert284(new Tuple(v1.value0, v1.value1))({
               mode: v2.value0.mode,
@@ -295511,7 +295590,7 @@ var inferModeAndType = function(modName) {
           }
           ;
           if (v instanceof Local) {
-            return fromMaybe(mkOutEntry(Any.value))(lookup371(new Tuple(v.value0, v.value1))(env));
+            return fromMaybe(mkOutEntry(Any.value))(lookup372(new Tuple(v.value0, v.value1))(env));
           }
           ;
           if (v instanceof Var && (eq637(v.value0.value0)(new Just(modName)) || eq637(v.value0.value0)(Nothing.value))) {
@@ -295535,7 +295614,7 @@ var inferModeAndType = function(modName) {
             var sr = go(v.value0);
             var $421 = isInputMode(sr.mode);
             if ($421) {
-              var v1 = lookup372(v.value1.value0)(consumer.shape.constructors);
+              var v1 = lookup373(v.value1.value0)(consumer.shape.constructors);
               if (v1 instanceof Just) {
                 var fTy = fromMaybe(Any.value)(index(v1.value0)(v.value1.value5));
                 return {
@@ -295637,7 +295716,7 @@ var exprTouchesTarget = function(modName) {
           }
           ;
           if (v instanceof Local) {
-            var v1 = lookup371(new Tuple(v.value0, v.value1))(env);
+            var v1 = lookup372(new Tuple(v.value0, v.value1))(env);
             if (v1 instanceof Just) {
               return mentionsShape(consumer.shape)(v1.value0.ty);
             }
@@ -295725,7 +295804,7 @@ var map781 = /* @__PURE__ */ map(functorMaybe);
 var apply51 = /* @__PURE__ */ apply(applyMaybe);
 var map1284 = /* @__PURE__ */ map(functorMaybe);
 var ordQualified9 = /* @__PURE__ */ ordQualified(ordIdent);
-var lookup373 = /* @__PURE__ */ lookup2(ordQualified9);
+var lookup374 = /* @__PURE__ */ lookup2(ordQualified9);
 var lookup1151 = /* @__PURE__ */ lookup2(ordQualified9);
 var all10 = /* @__PURE__ */ all(foldableArray)(heytingAlgebraBoolean);
 var eq300 = /* @__PURE__ */ eq(eqExprType);
@@ -295758,7 +295837,7 @@ var all14 = /* @__PURE__ */ all(foldableArray)(heytingAlgebraBoolean);
 var identity37 = /* @__PURE__ */ identity(categoryFn);
 var modify_1 = /* @__PURE__ */ modify_2(/* @__PURE__ */ monadStateStateT(monadMaybe));
 var insert1130 = /* @__PURE__ */ insert2(ordIdent);
-var lookup374 = /* @__PURE__ */ lookup2(ordTuple21);
+var lookup375 = /* @__PURE__ */ lookup2(ordTuple21);
 var pure338 = /* @__PURE__ */ pure(applicativeStateT3);
 var member357 = /* @__PURE__ */ member(ordQualified9);
 var bind757 = /* @__PURE__ */ bind(bindStateT3);
@@ -295829,7 +295908,7 @@ var consumeInputTarget = function(modName) {
     return function(mbCtor) {
       return function(inputExpr) {
         var v = bind502(mbCtor)(function(ctor) {
-          return map781(Tuple.create(ctor))(apply51(map1284(Tuple.create)(lookup373(ctor)(consumer.cases)))(lookup1151(ctor)(consumer.shape.constructors)));
+          return map781(Tuple.create(ctor))(apply51(map1284(Tuple.create)(lookup374(ctor)(consumer.cases)))(lookup1151(ctor)(consumer.shape.constructors)));
         });
         if (v instanceof Just && all10(function(v1) {
           return eq300(v1)(Int.value);
@@ -296099,7 +296178,7 @@ var rewriteProducerExpr = function(modName) {
                 ;
                 if (v instanceof Local) {
                   return discard146((function() {
-                    var v12 = lookup374(new Tuple(v.value0, v.value1))(env);
+                    var v12 = lookup375(new Tuple(v.value0, v.value1))(env);
                     if (v12 instanceof Just) {
                       return lift32(guard67(isInputMode(v12.value0.mode) || !mentionsShape(consumer.shape)(v12.value0.ty)));
                     }
@@ -296196,7 +296275,7 @@ var rewriteProducerExpr = function(modName) {
               }
               ;
               if (v instanceof Local) {
-                var v1 = lookup374(new Tuple(v.value0, v.value1))(env);
+                var v1 = lookup375(new Tuple(v.value0, v.value1))(env);
                 if (v1 instanceof Nothing) {
                   return pure262(new Local(v.value0, v.value1));
                 }
@@ -296262,7 +296341,7 @@ var rewriteProducerExpr = function(modName) {
               ;
               if (v instanceof CtorSaturated) {
                 var v1 = lookup1151(v.value0)(consumer.shape.constructors);
-                var v2 = lookup373(v.value0)(consumer.cases);
+                var v2 = lookup374(v.value0)(consumer.cases);
                 if (v2 instanceof Just && v1 instanceof Just) {
                   return discard146(lift32(guard67(eq381(v.value1)(consumer.shape.constructorType) && (eq465(v.value2)(consumer.shape.name) && (eq543(new Qualified(new Just(modName), v.value3))(v.value0) && (length(v.value4) === length(v1.value0) && eq724(map3156(fst)(v.value4))(mapWithIndex2(function(i) {
                     return function(v3) {
@@ -296687,7 +296766,7 @@ var rewriteCallApp = function(modName) {
                   var mbKnownLocalTy = (function() {
                     var v4 = strip(fullCall.head);
                     if (v4 instanceof Local) {
-                      var v12 = lookup374(new Tuple(v4.value0, v4.value1))(env);
+                      var v12 = lookup375(new Tuple(v4.value0, v4.value1))(env);
                       if (v12 instanceof Just && (!isInputMode(v12.value0.mode) && isShapeProducerFnType(consumer.shape)(v12.value0.ty))) {
                         return new Just(v12.value0.ty);
                       }
@@ -296925,7 +297004,7 @@ var emitCtorAlgebra = function(modName) {
       return function(env) {
         return function(ctor) {
           return function(fieldExprs) {
-            return bind1528(lift10(lookup373(ctor)(consumer.cases)))(function(algebra) {
+            return bind1528(lift10(lookup374(ctor)(consumer.cases)))(function(algebra) {
               return bind1625(lift11(lookup1151(ctor)(consumer.shape.constructors)))(function(fieldTypes) {
                 return discard146(lift32(guard67(length(fieldExprs) === length(fieldTypes))))(function() {
                   if (algebra instanceof Field && (algebra.value0 === 0 && fieldExprs.length === 1)) {
@@ -297058,7 +297137,7 @@ var traverse235 = /* @__PURE__ */ traverse(traversableNonEmptyArray)(applicative
 var map1285 = /* @__PURE__ */ map(functorMaybe);
 var map2196 = /* @__PURE__ */ map(functorMaybe);
 var traverse329 = /* @__PURE__ */ traverse(traversableBackendSyntax)(applicativeMaybe);
-var lookup375 = /* @__PURE__ */ lookup2(ordIdent);
+var lookup376 = /* @__PURE__ */ lookup2(ordIdent);
 var all11 = /* @__PURE__ */ all(foldableArray)(heytingAlgebraBoolean);
 var any35 = /* @__PURE__ */ any(foldableArray)(heytingAlgebraBoolean);
 var map3157 = /* @__PURE__ */ map(functorBackendSyntax);
@@ -297072,7 +297151,7 @@ var any54 = /* @__PURE__ */ any(foldableArray)(heytingAlgebraBoolean);
 var fromFoldable1124 = /* @__PURE__ */ fromFoldable(foldableSet);
 var fromFoldable285 = /* @__PURE__ */ fromFoldable(foldableList);
 var fromFoldable348 = /* @__PURE__ */ fromFoldable4(foldableArray)(ordIdent);
-var filter28 = /* @__PURE__ */ filter2(ordIdent);
+var filter30 = /* @__PURE__ */ filter2(ordIdent);
 var eq466 = /* @__PURE__ */ eq(eqIdent);
 var all15 = /* @__PURE__ */ all(foldableBackendSyntax)(heytingAlgebraBoolean);
 var all25 = /* @__PURE__ */ all(foldableArray)(heytingAlgebraBoolean);
@@ -297393,7 +297472,7 @@ var inlinePartialAppLets = function(modName) {
         if (v1 instanceof Var) {
           var $191 = eq1116(v1.value0.value0)(new Just(modName)) || eq1116(v1.value0.value0)(Nothing.value);
           if ($191) {
-            var $192 = lookup375(v1.value0.value1)(arities);
+            var $192 = lookup376(v1.value0.value1)(arities);
             if ($192 instanceof Just) {
               var $193 = !$$null(call3.args);
               if ($193) {
@@ -297642,7 +297721,7 @@ var filterProductive = function(verified) {
     return Nothing.value;
   })(fromFoldable285(values(verified))));
   var keep = go(direct);
-  return filter28(function(p) {
+  return filter30(function(p) {
     return member1154(p.info.name)(keep);
   })(verified);
 };
@@ -297885,7 +297964,7 @@ var bind504 = /* @__PURE__ */ bind(bindMaybe);
 var pure264 = /* @__PURE__ */ pure(applicativeMaybe);
 var bind1241 = /* @__PURE__ */ bind(bindMaybe);
 var ordTuple23 = /* @__PURE__ */ ordTuple(/* @__PURE__ */ ordMaybe(ordIdent))(ordLevel);
-var lookup376 = /* @__PURE__ */ lookup2(ordTuple23);
+var lookup377 = /* @__PURE__ */ lookup2(ordTuple23);
 var bind2156 = /* @__PURE__ */ bind(bindMaybe);
 var discard103 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
 var guard69 = /* @__PURE__ */ guard2(alternativeMaybe);
@@ -297980,7 +298059,7 @@ var rewriteConsumerBody = function(modName) {
         }
         ;
         if (v instanceof Local) {
-          return bind1241(lookup376(new Tuple(v.value0, v.value1))(tracked))(function(ty) {
+          return bind1241(lookup377(new Tuple(v.value0, v.value1))(tracked))(function(ty) {
             return pure264({
               origTy: ty,
               rewritten: new Local(v.value0, v.value1)
@@ -298223,7 +298302,7 @@ var rewriteConsumerBody = function(modName) {
                 var v7 = function(v82) {
                   var v9 = function(v10) {
                     if (v instanceof Local) {
-                      var $219 = isJust(lookup376(new Tuple(v.value0, v.value1))(tracked));
+                      var $219 = isJust(lookup377(new Tuple(v.value0, v.value1))(tracked));
                       if ($219) {
                         return Nothing.value;
                       }
@@ -298872,7 +298951,7 @@ var fuseLet = function(modName) {
 var fromFoldable286 = /* @__PURE__ */ fromFoldable3(ordIdent)(foldableArray);
 var map785 = /* @__PURE__ */ map(functorArray);
 var fromFoldable1125 = /* @__PURE__ */ fromFoldable(foldableList);
-var lookup377 = /* @__PURE__ */ lookup2(ordIdent);
+var lookup378 = /* @__PURE__ */ lookup2(ordIdent);
 var fromFoldable287 = /* @__PURE__ */ fromFoldable(foldableSet);
 var fromFoldable349 = /* @__PURE__ */ fromFoldable4(foldableArray);
 var fromFoldable437 = /* @__PURE__ */ fromFoldable349(ordIdent);
@@ -298911,7 +298990,7 @@ var collectReachableGroups = function(sanitize) {
             return new Tuple(p.info.worker, p.info.name);
           })(fromFoldable1125(values(plan.allProducers))));
           var seedOrigs = mapMaybe(function(w) {
-            return lookup377(w)(workerToOrig);
+            return lookup378(w)(workerToOrig);
           })(fromFoldable287(usedWorkers));
           var reachable = closeReachable(plan.allProducers)(fromFoldable437(seedOrigs))(seedOrigs);
           var modPrefix = replaceAll(".")("_")(unwrap127(modName)) + "_";
@@ -299114,7 +299193,7 @@ var map4136 = /* @__PURE__ */ map(functorMaybe);
 var map5123 = /* @__PURE__ */ map(functorMaybe);
 var traverse143 = /* @__PURE__ */ traverse(traversableArray)(applicativeMaybe);
 var all26 = /* @__PURE__ */ all(foldableArray)(heytingAlgebraBoolean);
-var lookup378 = /* @__PURE__ */ lookup2(ordLevel);
+var lookup379 = /* @__PURE__ */ lookup2(ordLevel);
 var bind576 = /* @__PURE__ */ bind(bindMaybe);
 var map6107 = /* @__PURE__ */ map(functorArray);
 var sortWith14 = /* @__PURE__ */ sortWith(ordString);
@@ -299896,7 +299975,7 @@ var shapeFromExpr = function(depth) {
       var inferLeaf = function(e) {
         var v2 = strip(e);
         if (v2 instanceof Local) {
-          return fromMaybe(inferSimpleScalarTy(e))(lookup378(v2.value1)(localTys));
+          return fromMaybe(inferSimpleScalarTy(e))(lookup379(v2.value1)(localTys));
         }
         ;
         return inferSimpleScalarTy(e);
@@ -300322,7 +300401,7 @@ var boundLevelsIn = function(v) {
 
 // output/Purust.Opt.ChurchElimOpt/index.js
 var eq302 = /* @__PURE__ */ eq(eqLevel);
-var lookup379 = /* @__PURE__ */ lookup2(ordLevel);
+var lookup380 = /* @__PURE__ */ lookup2(ordLevel);
 var map789 = /* @__PURE__ */ map(functorBackendSyntax);
 var lookup1155 = /* @__PURE__ */ lookup2(ordString);
 var discard105 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
@@ -300370,7 +300449,7 @@ var member363 = /* @__PURE__ */ member2(ordLevel);
 var notEq50 = /* @__PURE__ */ notEq(eqLevel);
 var all19 = /* @__PURE__ */ all(foldableBackendSyntax)(heytingAlgebraBoolean);
 var any30 = /* @__PURE__ */ any(foldableArray)(heytingAlgebraBoolean);
-var lookup380 = /* @__PURE__ */ lookup2(ordString);
+var lookup381 = /* @__PURE__ */ lookup2(ordString);
 var bind949 = /* @__PURE__ */ bind(bindStateT6);
 var all110 = /* @__PURE__ */ all(foldableArray)(heytingAlgebraBoolean);
 var bind1043 = /* @__PURE__ */ bind(bindStateT6);
@@ -300539,7 +300618,7 @@ var substPayloadAndParams = function(paramLvl) {
                 return v;
               }
               ;
-              return fromMaybe(v)(lookup379(v.value1)(otherMap));
+              return fromMaybe(v)(lookup380(v.value1)(otherMap));
             }
             ;
             return map789(go)(v);
@@ -300982,7 +301061,7 @@ var fuseArm = function(uses) {
       return v2(true);
     })();
     var handlersForTag = mapMaybe(function(u) {
-      return lookup380(arm.tag)(u.elim.handlers);
+      return lookup381(arm.tag)(u.elim.handlers);
     })(uses);
     return bind949((function() {
       var v1 = strip(v.value1);
@@ -302545,7 +302624,7 @@ var optimizeChurchElims = function(moduleName2) {
 
 // output/Purust.Opt.ClosureDefunc.Subst/index.js
 var ordTuple24 = /* @__PURE__ */ ordTuple(/* @__PURE__ */ ordMaybe(ordIdent))(ordLevel);
-var lookup381 = /* @__PURE__ */ lookup2(ordTuple24);
+var lookup382 = /* @__PURE__ */ lookup2(ordTuple24);
 var insert293 = /* @__PURE__ */ insert(ordTuple24);
 var foldl151 = /* @__PURE__ */ foldl(foldableArray);
 var foldl155 = /* @__PURE__ */ foldl(foldableArray);
@@ -302560,7 +302639,7 @@ var substAndFreshen = function(startLvl) {
         return function(subst) {
           return function(v) {
             if (v instanceof Local) {
-              var v1 = lookup381(new Tuple(v.value0, v.value1))(subst);
+              var v1 = lookup382(new Tuple(v.value0, v.value1))(subst);
               if (v1 instanceof Just) {
                 return new Tuple(v1.value0, nextLvl);
               }
@@ -302909,7 +302988,7 @@ var any31 = /* @__PURE__ */ any(foldableArray)(heytingAlgebraBoolean);
 var any113 = /* @__PURE__ */ any(foldableArray)(heytingAlgebraBoolean);
 var any210 = /* @__PURE__ */ any(foldableArray)(heytingAlgebraBoolean);
 var eq2105 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqModuleName));
-var lookup382 = /* @__PURE__ */ lookup2(ordString);
+var lookup383 = /* @__PURE__ */ lookup2(ordString);
 var member364 = /* @__PURE__ */ member2(ordInt);
 var ordTuple25 = /* @__PURE__ */ ordTuple(/* @__PURE__ */ ordMaybe(ordIdent))(ordLevel);
 var member1158 = /* @__PURE__ */ member2(ordTuple25);
@@ -302940,7 +303019,7 @@ var modify_6 = /* @__PURE__ */ modify_2(/* @__PURE__ */ monadStateStateT(monadMa
 var bind3126 = /* @__PURE__ */ bind(bindStateT7);
 var traverse239 = /* @__PURE__ */ traverse(traversableNonEmptyArray)(applicativeStateT6);
 var traverse332 = /* @__PURE__ */ traverse(traversableArray)(applicativeStateT6);
-var filter29 = /* @__PURE__ */ filter3(ordTuple25);
+var filter31 = /* @__PURE__ */ filter3(ordTuple25);
 var notEq144 = /* @__PURE__ */ notEq(eqLevel);
 var insert295 = /* @__PURE__ */ insert(ordTuple25);
 var foldl321 = /* @__PURE__ */ foldl(foldableArray);
@@ -303116,7 +303195,7 @@ var isTargetSlotAccess = function(modName) {
     return function(e) {
       var v = strip(e);
       if (v instanceof Accessor && (v.value1 instanceof GetCtorField && (eq2105(v.value1.value0.value0)(new Just(modName)) || eq2105(v.value1.value0.value0)(Nothing.value)))) {
-        var v1 = lookup382(v.value1.value0.value1)(fam.targetSlots);
+        var v1 = lookup383(v.value1.value0.value1)(fam.targetSlots);
         if (v1 instanceof Just) {
           return member364(v.value1.value5)(v1.value0);
         }
@@ -303440,7 +303519,7 @@ var rewriteExpr = function(sanitize) {
                 }
                 ;
                 if (v instanceof Accessor && v.value1 instanceof GetCtorField) {
-                  var $384 = isLocalMod(v.value1.value0.value0) && fromMaybe(false)(map1292(member364(v.value1.value5))(lookup382(v.value1.value0.value1)(fam.targetSlots)));
+                  var $384 = isLocalMod(v.value1.value0.value0) && fromMaybe(false)(map1292(member364(v.value1.value5))(lookup383(v.value1.value0.value1)(fam.targetSlots)));
                   if ($384) {
                     return lift14(Nothing.value);
                   }
@@ -303460,7 +303539,7 @@ var rewriteExpr = function(sanitize) {
                   var v1 = (function() {
                     var $397 = isLocalMod(v.value0.value0);
                     if ($397) {
-                      return lookup382(v.value0.value1)(fam.targetSlots);
+                      return lookup383(v.value0.value1)(fam.targetSlots);
                     }
                     ;
                     return Nothing.value;
@@ -303536,7 +303615,7 @@ var rewriteExpr = function(sanitize) {
                   if ($424) {
                     return bind1246(rewriteTrackedVal(sanitize)(modName)(fam)(ctorRet)(arities)(env)(tracked)(v.value2))(function(rhs$prime) {
                       var ref = new Tuple(v.value0, v.value1);
-                      var tracked$prime2 = insert294(ref)(filter29(function(v12) {
+                      var tracked$prime2 = insert294(ref)(filter31(function(v12) {
                         return notEq144(v12.value1)(v.value1);
                       })(tracked));
                       var env$prime2 = insert295(ref)(fam.defuncTy)(deleteLevel(v.value1)(env));
@@ -303547,7 +303626,7 @@ var rewriteExpr = function(sanitize) {
                   }
                   ;
                   return bind1246(recur(v.value2))(function(rhs$prime) {
-                    var tracked$prime2 = filter29(function(v12) {
+                    var tracked$prime2 = filter31(function(v12) {
                       return notEq144(v12.value1)(v.value1);
                     })(tracked);
                     var rhsTy = inferExprType2(sanitize)(modName)(ctorRet)(arities)(env)(v.value2);
@@ -303560,7 +303639,7 @@ var rewriteExpr = function(sanitize) {
                 ;
                 if (v instanceof EffectBind) {
                   return bind1246(recur(v.value2))(function(rhs$prime) {
-                    var tracked$prime2 = filter29(function(v12) {
+                    var tracked$prime2 = filter31(function(v12) {
                       return notEq144(v12.value1)(v.value1);
                     })(tracked);
                     var rhsTy = inferExprType2(sanitize)(modName)(ctorRet)(arities)(env)(v.value2);
@@ -303572,7 +303651,7 @@ var rewriteExpr = function(sanitize) {
                 }
                 ;
                 if (v instanceof LetRec) {
-                  var tracked$prime = filter29(function(v12) {
+                  var tracked$prime = filter31(function(v12) {
                     return notEq144(v12.value1)(v.value0);
                   })(tracked);
                   var env$prime = foldl321(function(m) {
@@ -303600,7 +303679,7 @@ var rewriteExpr = function(sanitize) {
                 if (v instanceof UncurriedEffectAbs) {
                   var tracked$prime = foldl416(function(t) {
                     return function(v12) {
-                      return filter29(function(v2) {
+                      return filter31(function(v2) {
                         return notEq144(v2.value1)(v12.value1);
                       })(t);
                     };
@@ -303740,7 +303819,7 @@ var rewriteClosureSlot = function(sanitize) {
                 ;
                 if (v instanceof Abs && length5(v.value0) === 1) {
                   var v1 = head2(v.value0);
-                  var tracked$prime = filter29(function(v2) {
+                  var tracked$prime = filter31(function(v2) {
                     return notEq144(v2.value1)(v1.value1);
                   })(tracked);
                   var env$prime = insert295(v1)(fam.argTy)(deleteLevel(v1.value1)(env));
@@ -303828,7 +303907,7 @@ var rewriteAbsWithTy = function(sanitize) {
                     })();
                     var tracked$prime = foldl416(function(t) {
                       return function(v1) {
-                        return filter29(function(v2) {
+                        return filter31(function(v2) {
                           return notEq144(v2.value1)(v1.value1);
                         })(t);
                       };
@@ -303857,7 +303936,7 @@ var rewriteAbsWithTy = function(sanitize) {
                   if (v instanceof UncurriedAbs) {
                     var tracked$prime = foldl416(function(t) {
                       return function(v1) {
-                        return filter29(function(v2) {
+                        return filter31(function(v2) {
                           return notEq144(v2.value1)(v1.value1);
                         })(t);
                       };
@@ -304109,7 +304188,7 @@ var fromFoldable292 = /* @__PURE__ */ fromFoldable4(foldableSet)(ordString);
 var insert296 = /* @__PURE__ */ insert2(/* @__PURE__ */ ordTuple(ordString)(ordString));
 var insert1135 = /* @__PURE__ */ insert2(ordString);
 var map793 = /* @__PURE__ */ map(functorArray);
-var lookup383 = /* @__PURE__ */ lookup2(ordString);
+var lookup384 = /* @__PURE__ */ lookup2(ordString);
 var member1159 = /* @__PURE__ */ member2(ordInt);
 var map1294 = /* @__PURE__ */ map(functorArray);
 var map2202 = /* @__PURE__ */ map(functorArray);
@@ -304278,7 +304357,7 @@ var optimizeClosureDefunc = function(sanitize) {
                           name: decl.name,
                           vars: decl.vars,
                           constructors: map793(function(c) {
-                            var v3 = lookup383(c.name)(fam.targetSlots);
+                            var v3 = lookup384(c.name)(fam.targetSlots);
                             if (v3 instanceof Nothing) {
                               return c;
                             }
@@ -304429,7 +304508,7 @@ var all20 = /* @__PURE__ */ all(foldableArray)(heytingAlgebraBoolean);
 var all111 = /* @__PURE__ */ all(foldableArray)(heytingAlgebraBoolean);
 var identity39 = /* @__PURE__ */ identity(categoryFn);
 var eq2106 = /* @__PURE__ */ eq(eqModuleName);
-var lookup384 = /* @__PURE__ */ lookup2(ordIdent);
+var lookup385 = /* @__PURE__ */ lookup2(ordIdent);
 var bind508 = /* @__PURE__ */ bind(bindMaybe);
 var pure272 = /* @__PURE__ */ pure(applicativeMaybe);
 var append60 = /* @__PURE__ */ append(semigroupArray);
@@ -304459,7 +304538,7 @@ var map3165 = /* @__PURE__ */ map(functorMaybe);
 var member367 = /* @__PURE__ */ member(ordString);
 var bind579 = /* @__PURE__ */ bind(bindMaybe);
 var lookup2121 = /* @__PURE__ */ lookup2(ordEvalRef);
-var lookup385 = /* @__PURE__ */ lookup2(ordInlineAccessor);
+var lookup386 = /* @__PURE__ */ lookup2(ordInlineAccessor);
 var foldl227 = /* @__PURE__ */ foldl(foldableArray);
 var eq545 = /* @__PURE__ */ eq(eqLevel);
 var append320 = /* @__PURE__ */ append(semigroupArray);
@@ -304954,7 +305033,7 @@ var resolve = function(ctx) {
       if (otherwise) {
         var v = strip(expr);
         if (v instanceof Var && (v.value0.value0 instanceof Just && eq2106(v.value0.value0.value0)(ctx.owner))) {
-          var v1 = lookup384(v.value0.value1)(ctx.definitions);
+          var v1 = lookup385(v.value0.value1)(ctx.definitions);
           if (v1 instanceof Just) {
             return resolve(ctx)(fuel - 1 | 0)(v1.value0);
           }
@@ -305391,7 +305470,7 @@ var decoderSchemaDirectives = function(enabled) {
         var preserve = function(current) {
           return function(name2) {
             var ref = new EvalExtern(new Qualified(new Just("Data.Argonaut.Decode.Class"), name2));
-            var v = bind579(lookup2121(ref)(current))(lookup385(InlineRef.value));
+            var v = bind579(lookup2121(ref)(current))(lookup386(InlineRef.value));
             if (v instanceof Just) {
               return current;
             }
@@ -306616,7 +306695,7 @@ var specializeDecoderSchemas = function(layouts) {
 
 // output/Purust.Opt.EndoWorkers/index.js
 var eq304 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqModuleName));
-var lookup386 = /* @__PURE__ */ lookup2(ordIdent);
+var lookup387 = /* @__PURE__ */ lookup2(ordIdent);
 var map796 = /* @__PURE__ */ map(functorArray);
 var map1297 = /* @__PURE__ */ map(functorNonEmptyArray);
 var map2204 = /* @__PURE__ */ map(functorBackendSyntax);
@@ -306784,7 +306863,7 @@ var rewriteCallSites = function(modName) {
             if (v1 instanceof Var) {
               var $193 = eq304(v1.value0.value0)(Nothing.value) || eq304(v1.value0.value0)(new Just(modName));
               if ($193) {
-                var $194 = lookup386(v1.value0.value1)(infos);
+                var $194 = lookup387(v1.value0.value1)(infos);
                 if ($194 instanceof Just) {
                   var $195 = $194.value0.ctorName === cn && ($194.value0.fieldIdx === idx && length5(v.value1) === $194.value0.arity);
                   if ($195) {
@@ -307968,7 +308047,7 @@ var fromFoldable297 = /* @__PURE__ */ fromFoldable3(ordString)(foldableArray);
 var map798 = /* @__PURE__ */ map(functorArray);
 var discard151 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
 var bind3129 = /* @__PURE__ */ bind(bindMaybe);
-var lookup387 = /* @__PURE__ */ lookup2(ordString);
+var lookup388 = /* @__PURE__ */ lookup2(ordString);
 var pure1119 = /* @__PURE__ */ pure(applicativeMaybe);
 var toUnfoldable58 = /* @__PURE__ */ toUnfoldable3(unfoldableArray);
 var map1299 = /* @__PURE__ */ map(functorBackendSyntax);
@@ -308261,7 +308340,7 @@ var foldInlinedEqBranches = function(modNameStr) {
       })(groups));
       var reflexiveEntries = mapMaybe(function(v) {
         return discard151(guard74(v.value1.reflexive))(function() {
-          return bind3129(lookup387(v.value0)(rawIdentByFqn))(function(dictIdent) {
+          return bind3129(lookup388(v.value0)(rawIdentByFqn))(function(dictIdent) {
             return pure1119({
               dictIdent,
               worker: v.value1
@@ -308654,7 +308733,7 @@ var countedFunctionProducers = function(current) {
 };
 
 // output/Purust.Opt.GenericFusion/index.js
-var lookup388 = /* @__PURE__ */ lookup2(ordLevel);
+var lookup389 = /* @__PURE__ */ lookup2(ordLevel);
 var eq306 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqModuleName));
 var lookup1160 = /* @__PURE__ */ lookup2(ordString);
 var insert301 = /* @__PURE__ */ insert(ordLevel);
@@ -308778,7 +308857,7 @@ var resolveRef = function($copy_modName) {
         function $tco_loop(modName, modBindings, localEnv, expr) {
           var v = strip2(expr);
           if (v instanceof Local) {
-            var v1 = lookup388(v.value1)(localEnv);
+            var v1 = lookup389(v.value1)(localEnv);
             if (v1 instanceof Just) {
               $tco_var_modName = modName;
               $tco_var_modBindings = modBindings;
@@ -310555,7 +310634,7 @@ var map2207 = /* @__PURE__ */ map(functorArray);
 var foldl325 = /* @__PURE__ */ foldl(foldableArray);
 var discard325 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
 var eq638 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqModuleName));
-var lookup389 = /* @__PURE__ */ lookup2(ordIdent);
+var lookup390 = /* @__PURE__ */ lookup2(ordIdent);
 var bind3132 = /* @__PURE__ */ bind(bindMaybe);
 var map3169 = /* @__PURE__ */ map(functorMaybe);
 var discard415 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
@@ -311347,7 +311426,7 @@ var calleeFold = function(moduleName2) {
       var v = strip(head3);
       if (v instanceof Var) {
         return discard325(guard76(eq638(v.value0.value0)(new Just(moduleName2)) || eq638(v.value0.value0)(Nothing.value)))(function() {
-          return lookup389(v.value0.value1)(folds);
+          return lookup390(v.value0.value1)(folds);
         });
       }
       ;
@@ -312048,7 +312127,7 @@ var optimizeListPipelines = function(moduleName2) {
 var max18 = /* @__PURE__ */ max(ordInt);
 var foldl175 = /* @__PURE__ */ foldl(foldableArray);
 var bind588 = /* @__PURE__ */ bind(bindMaybe);
-var lookup390 = /* @__PURE__ */ lookup2(ordLevel);
+var lookup391 = /* @__PURE__ */ lookup2(ordLevel);
 var bind1257 = /* @__PURE__ */ bind(bindMaybe);
 var bind2170 = /* @__PURE__ */ bind(bindMaybe);
 var bind3134 = /* @__PURE__ */ bind(bindMaybe);
@@ -312147,7 +312226,7 @@ var rewriteProductProducer = function(hooks) {
                   var mbSubShape = (function() {
                     var v = projectedRootPath(lRhs);
                     if (v instanceof Just) {
-                      return bind588(lookup390(v.value0.rootLvl)(prodEnv))(function(pb) {
+                      return bind588(lookup391(v.value0.rootLvl)(prodEnv))(function(pb) {
                         return bind1257(subShapeAt(v.value0.steps)(pb.shape))(function(s) {
                           var $104 = isValidTopShape(s);
                           if ($104) {
@@ -312163,7 +312242,7 @@ var rewriteProductProducer = function(hooks) {
                       var v1 = strip(lRhs);
                       if (v1 instanceof Update) {
                         return bind2170(projectedRootPath(v1.value0))(function(pr) {
-                          return bind588(lookup390(pr.rootLvl)(prodEnv))(function(pb) {
+                          return bind588(lookup391(pr.rootLvl)(prodEnv))(function(pb) {
                             return subShapeAt(pr.steps)(pb.shape);
                           });
                         });
@@ -312585,7 +312664,7 @@ var map1304 = /* @__PURE__ */ map(functorMaybe);
 var member372 = /* @__PURE__ */ member(ordLevel);
 var eq309 = /* @__PURE__ */ eq(eqLevel);
 var bind590 = /* @__PURE__ */ bind(bindMaybe);
-var lookup391 = /* @__PURE__ */ lookup2(ordLevel);
+var lookup392 = /* @__PURE__ */ lookup2(ordLevel);
 var map2209 = /* @__PURE__ */ map(functorStateT5);
 var map3171 = /* @__PURE__ */ map(functorMaybe);
 var map4145 = /* @__PURE__ */ map(functorStateT5);
@@ -312738,7 +312817,7 @@ var bind4511 = /* @__PURE__ */ bind(bindMaybe);
 var append65 = /* @__PURE__ */ append(semigroupArray);
 var map4511 = /* @__PURE__ */ map(functorMaybe);
 var fromFoldable352 = /* @__PURE__ */ fromFoldable(foldableBackendSyntax);
-var lookup392 = /* @__PURE__ */ lookup2(ordLevel);
+var lookup393 = /* @__PURE__ */ lookup2(ordLevel);
 var eq914 = /* @__PURE__ */ eq(eqExprType);
 var insert2102 = /* @__PURE__ */ insert(ordLevel);
 var union177 = /* @__PURE__ */ union2(ordArray6);
@@ -312809,7 +312888,7 @@ var rewriteExpr4 = function(target) {
             if ($362) {
               var $363 = allowExitReconstruct && eq309(v.value1)(target.stateLvl);
               if ($363) {
-                return pure282(bind590(lookup391(v.value1)(prodEnv))(function(pb) {
+                return pure282(bind590(lookup392(v.value1)(prodEnv))(function(pb) {
                   return reconstructShape(pb.shape)(pb.leaves);
                 }));
               }
@@ -312976,7 +313055,7 @@ var rewriteExpr4 = function(target) {
           return pure282(Nothing.value);
         };
         if (v1 instanceof Just) {
-          var $426 = lookup391(v1.value0.rootLvl)(prodEnv);
+          var $426 = lookup392(v1.value0.rootLvl)(prodEnv);
           if ($426 instanceof Just) {
             var v3 = lookup1162(v1.value0.steps)($426.value0.leaves);
             if (v3 instanceof Just) {
@@ -313246,7 +313325,7 @@ var extractSubtree = function(target) {
             throw new Error("Failed pattern match at Purust.Opt.ProductLoopScalarization (line 179, column 10 - line 231, column 26): " + [v4.constructor.name, shape.constructor.name]);
           };
           if (v instanceof Just) {
-            var $510 = lookup391(v.value0.rootLvl)(prodEnv);
+            var $510 = lookup392(v.value0.rootLvl)(prodEnv);
             if ($510 instanceof Just) {
               var v2 = subShapeAt(v.value0.steps)($510.value0.shape);
               if (v2 instanceof Just && sameStructure(v2.value0)(shape)) {
@@ -313663,7 +313742,7 @@ var rewriteLoopTail = function(target) {
       if (expr instanceof Let) {
         var tryDecompose = (function() {
           var mbProjSubShape = bind2517(projectedRootPath(expr.value2))(function(pr) {
-            return bind2617(lookup391(pr.rootLvl)(prodEnv))(function(pb) {
+            return bind2617(lookup392(pr.rootLvl)(prodEnv))(function(pb) {
               return bind2716(subShapeAt(pr.steps)(pb.shape))(function(subS) {
                 return discard155(guard77(isValidTopShape(subS)))(function() {
                   return pure716(subS);
@@ -313719,7 +313798,7 @@ var rewriteLoopTail = function(target) {
               if (v2 instanceof Update) {
                 var v1 = projectedRootPath(v2.value0);
                 if (v1 instanceof Just) {
-                  return bind2617(lookup391(v1.value0.rootLvl)(prodEnv))(function(pb) {
+                  return bind2617(lookup392(v1.value0.rootLvl)(prodEnv))(function(pb) {
                     return subShapeAt(v1.value0.steps)(pb.shape);
                   });
                 }
@@ -314342,7 +314421,7 @@ var collectNonMatchingScalarLeaves = function(initLocals) {
         }
         ;
         if (e instanceof Local) {
-          return fromMaybe(Any.value)(lookup392(e.value1)(lTys));
+          return fromMaybe(Any.value)(lookup393(e.value1)(lTys));
         }
         ;
         if (e instanceof Branch) {
@@ -314734,7 +314813,7 @@ var max20 = /* @__PURE__ */ max(ordInt);
 var show214 = /* @__PURE__ */ show(showInt);
 var member374 = /* @__PURE__ */ member2(ordString);
 var eq389 = /* @__PURE__ */ eq(eqLevel);
-var lookup393 = /* @__PURE__ */ lookup2(ordLevel);
+var lookup394 = /* @__PURE__ */ lookup2(ordLevel);
 var foldl327 = /* @__PURE__ */ foldl(foldableBackendSyntax);
 var foldl420 = /* @__PURE__ */ foldl(foldableArray);
 var fromFoldable1133 = /* @__PURE__ */ fromFoldable(foldableSet);
@@ -315050,7 +315129,7 @@ var dependencies = function(env) {
     }
     ;
     if (v instanceof Local) {
-      var v2 = lookup393(v.value1)(env.parameters);
+      var v2 = lookup394(v.value1)(env.parameters);
       if (v2 instanceof Just) {
         return singleton6(new Parameter(v2.value0));
       }
@@ -315119,7 +315198,7 @@ var makeWorker = function(sanitize) {
             }
             ;
             if (v instanceof Local) {
-              var v2 = lookup393(v.value1)(found.environment.parameters);
+              var v2 = lookup394(v.value1)(found.environment.parameters);
               if (v2 instanceof Just) {
                 return replace3(new Parameter(v2.value0))(v);
               }
@@ -315579,7 +315658,7 @@ var discard160 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
 var eq549 = /* @__PURE__ */ eq(eqExprType);
 var pure348 = /* @__PURE__ */ pure(applicativeMaybe);
 var bind959 = /* @__PURE__ */ bind(bindMaybe);
-var lookup394 = /* @__PURE__ */ lookup2(ordLevel);
+var lookup395 = /* @__PURE__ */ lookup2(ordLevel);
 var bind1052 = /* @__PURE__ */ bind(bindMaybe);
 var bind11112 = /* @__PURE__ */ bind(bindMaybe);
 var ordArray7 = /* @__PURE__ */ ordArray(ordString);
@@ -315948,7 +316027,7 @@ var scalarTerm = function(env) {
     }
     ;
     if (expr instanceof Local) {
-      return bind959(lookup394(expr.value1)(env.scalarLocals))(function(ty) {
+      return bind959(lookup395(expr.value1)(env.scalarLocals))(function(ty) {
         return pure348({
           expr: local4(ty)(new Tuple(expr.value0, expr.value1)),
           ty,
@@ -317464,7 +317543,7 @@ var append68 = /* @__PURE__ */ append(semigroupArray);
 var bind678 = /* @__PURE__ */ bind(bindStateT11);
 var pure432 = /* @__PURE__ */ pure(applicativeStateT10);
 var ordTuple28 = /* @__PURE__ */ ordTuple(/* @__PURE__ */ ordMaybe(ordIdent))(ordLevel);
-var lookup395 = /* @__PURE__ */ lookup2(ordTuple28);
+var lookup396 = /* @__PURE__ */ lookup2(ordTuple28);
 var functorStateT6 = /* @__PURE__ */ functorStateT(functorIdentity);
 var map1346 = /* @__PURE__ */ map(functorStateT6);
 var bind771 = /* @__PURE__ */ bind(bindStateT11);
@@ -317915,7 +317994,7 @@ var substSimplify = function(modName) {
   var go = function(subst) {
     return function(v) {
       if (v instanceof Local) {
-        return pure432(fromMaybe(new Local(v.value0, v.value1))(lookup395(new Tuple(v.value0, v.value1))(subst)));
+        return pure432(fromMaybe(new Local(v.value0, v.value1))(lookup396(new Tuple(v.value0, v.value1))(subst)));
       }
       ;
       if (v instanceof Typed) {
@@ -318674,7 +318753,7 @@ var bind2177 = /* @__PURE__ */ bind(bindMaybe);
 var bind3141 = /* @__PURE__ */ bind(bindMaybe);
 var bind4120 = /* @__PURE__ */ bind(bindMaybe);
 var bind599 = /* @__PURE__ */ bind(bindMaybe);
-var lookup396 = /* @__PURE__ */ lookup2(ordString);
+var lookup397 = /* @__PURE__ */ lookup2(ordString);
 var all29 = /* @__PURE__ */ all(foldableArray)(heytingAlgebraBoolean);
 var eq475 = /* @__PURE__ */ eq(eqExprType);
 var lookup1165 = /* @__PURE__ */ lookup2(ordIdent);
@@ -318968,7 +319047,7 @@ var findDispatchParam = function(modName) {
               return bind2177(index(params)(idx))(function(pRef) {
                 return bind3141(index(paramTys)(idx))(function(pTy) {
                   return bind4120(adtFullName(pTy))(function(fullName) {
-                    return bind599(lookup396(fullName)(declsByFull))(function(decl) {
+                    return bind599(lookup397(fullName)(declsByFull))(function(decl) {
                       var $250 = length(decl.constructors) < 2;
                       if ($250) {
                         return Nothing.value;
@@ -319945,7 +320024,7 @@ var show217 = /* @__PURE__ */ show(showInt);
 var member1165 = /* @__PURE__ */ member2(ordIdent);
 var member2114 = /* @__PURE__ */ member2(ordString);
 var foldl188 = /* @__PURE__ */ foldl(foldableBackendSyntax);
-var lookup397 = /* @__PURE__ */ lookup2(ordLevel);
+var lookup398 = /* @__PURE__ */ lookup2(ordLevel);
 var bind2179 = /* @__PURE__ */ bind(bindMaybe);
 var map1309 = /* @__PURE__ */ map(functorMaybe);
 var map2227 = /* @__PURE__ */ map(functorMaybe);
@@ -320252,7 +320331,7 @@ var constantInt = function(values3) {
     }
     ;
     if (v instanceof Local) {
-      return lookup397(v.value1)(values3);
+      return lookup398(v.value1)(values3);
     }
     ;
     if (v instanceof PrimOp && (v.value0 instanceof Op1 && v.value0.value0 instanceof OpIntNegate)) {
@@ -320884,7 +320963,7 @@ var map11126 = /* @__PURE__ */ map(functorArray);
 var fromFoldable717 = /* @__PURE__ */ fromFoldable3(ordString)(foldableArray);
 var map12105 = /* @__PURE__ */ map(functorArray);
 var eq1123 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqModuleName));
-var lookup398 = /* @__PURE__ */ lookup2(ordString);
+var lookup399 = /* @__PURE__ */ lookup2(ordString);
 var union225 = /* @__PURE__ */ union2(ordString);
 var fromFoldable816 = /* @__PURE__ */ fromFoldable357(foldableArray);
 var bind601 = /* @__PURE__ */ bind(bindMaybe);
@@ -320949,7 +321028,7 @@ var union412 = /* @__PURE__ */ union2(ordIdent);
 var union511 = /* @__PURE__ */ union(ordString);
 var fromFoldable1810 = /* @__PURE__ */ fromFoldable357(foldableArray);
 var member379 = /* @__PURE__ */ member(ordString);
-var lookup399 = /* @__PURE__ */ lookup2(ordString);
+var lookup3100 = /* @__PURE__ */ lookup2(ordString);
 var fromFoldable1910 = /* @__PURE__ */ fromFoldable3(ordString)(foldableArray);
 var fromFoldable2010 = /* @__PURE__ */ fromFoldable3(ordString)(foldableArray);
 var map2715 = /* @__PURE__ */ map(functorArray);
@@ -321314,7 +321393,7 @@ var codegenModuleWithMode = function(devMode) {
                       var constructorInfo = function(v1) {
                         var $289 = eq1123(v1.value0)(Nothing.value) || eq1123(v1.value0)(new Just(backendMod.name));
                         if ($289) {
-                          return lookup398(v1.value1)(nativeConstructors);
+                          return lookup399(v1.value1)(nativeConstructors);
                         }
                         ;
                         return Nothing.value;
@@ -322444,7 +322523,7 @@ var codegenModuleWithMode = function(devMode) {
                             var idNm = modNameStr + ("_" + sanitizeIdent(v1.value0));
                             var $518 = !member379(idNm)(unboxedRetFns) && (v1.value0 !== "main" && !member1166(idNm)(privateWorkerSet));
                             if ($518) {
-                              var v2 = lookup399(idNm)(strBorrowFns);
+                              var v2 = lookup3100(idNm)(strBorrowFns);
                               if (v2 instanceof Just && !isEmpty2(v2.value0)) {
                                 var inv = invariantStrIdxs(isSelfRecGroup)(idNm)(v1.value1)(v2.value0);
                                 var $520 = $$null(inv);
@@ -322488,7 +322567,7 @@ var codegenModuleWithMode = function(devMode) {
                             var idNm = modNameStr + ("_" + sanitizeIdent(v1.value0));
                             var $528 = member379(idNm)(unboxedRetFns) && (v1.value0 !== "main" && (!member1166(idNm)(privateWorkerSet) && !member1166(idNm)(fnIterSet)));
                             if ($528) {
-                              var v2 = lookup399(idNm)(strBorrowFns);
+                              var v2 = lookup3100(idNm)(strBorrowFns);
                               if (v2 instanceof Just && !isEmpty2(v2.value0)) {
                                 var inv = invariantStrIdxs(isSelfRecGroup)(idNm)(v1.value1)(v2.value0);
                                 var $530 = $$null(inv);
@@ -336628,7 +336707,7 @@ var foldl2211 = /* @__PURE__ */ foldl(foldableArray);
 var foldl2311 = /* @__PURE__ */ foldl(foldableArray);
 var foldl243 = /* @__PURE__ */ foldl(foldableArray);
 var foldl253 = /* @__PURE__ */ foldl(foldableArray);
-var lookup3100 = /* @__PURE__ */ lookup2(ordString);
+var lookup3101 = /* @__PURE__ */ lookup2(ordString);
 var fromFoldable1144 = /* @__PURE__ */ fromFoldable(foldableSet);
 var PWild = /* @__PURE__ */ (function() {
   function PWild2() {
@@ -338508,7 +338587,7 @@ var checkModuleExhaustivity = function(modName) {
                 };
               })(scan.ctorMods)(importedMods);
               var relevantIfaces = mapMaybe(function(mk) {
-                return lookup3100(mk)(ifaces);
+                return lookup3101(mk)(ifaces);
               })(fromFoldable1144(neededMods));
               var modKey = modKeyFast(modName);
               var ctorEnv = buildCtorEnv(modName)(localDataDecls)(localCtors)(relevantIfaces);
@@ -344402,7 +344481,7 @@ var member1170 = /* @__PURE__ */ member(ordInt);
 var delete137 = /* @__PURE__ */ $$delete(ordInt);
 var lookup2131 = /* @__PURE__ */ lookup2(ordInt);
 var delete220 = /* @__PURE__ */ $$delete(ordInt);
-var lookup3101 = /* @__PURE__ */ lookup2(ordString);
+var lookup3102 = /* @__PURE__ */ lookup2(ordString);
 var foldl249 = /* @__PURE__ */ foldl(foldableArray);
 var member2117 = /* @__PURE__ */ member(ordString);
 var lookup456 = /* @__PURE__ */ lookup2(ordString);
@@ -345529,13 +345608,13 @@ var summarizeVar = function(env) {
   return function(v) {
     var info2 = (function() {
       if (v.value0 instanceof Nothing) {
-        var v1 = lookup3101(v.value1)(env.localBound);
+        var v1 = lookup3102(v.value1)(env.localBound);
         if (v1 instanceof Just) {
           return v1.value0;
         }
         ;
         if (v1 instanceof Nothing) {
-          var v2 = lookup3101(v.value1)(env.topBound);
+          var v2 = lookup3102(v.value1)(env.topBound);
           if (v2 instanceof Just) {
             return v2.value0;
           }
@@ -345554,7 +345633,7 @@ var summarizeVar = function(env) {
       }
       ;
       if (v.value0 instanceof Just && eq401(v.value0.value0)(env.modName)) {
-        var v1 = lookup3101(v.value1)(env.topBound);
+        var v1 = lookup3102(v.value1)(env.topBound);
         if (v1 instanceof Just) {
           return v1.value0;
         }
@@ -348353,7 +348432,7 @@ var append417 = /* @__PURE__ */ append(semigroupArray);
 var foldl919 = /* @__PURE__ */ foldl(foldableArray);
 var append513 = /* @__PURE__ */ append(semigroupArray);
 var lookup2132 = /* @__PURE__ */ lookup2(ordString);
-var lookup3102 = /* @__PURE__ */ lookup2(ordString);
+var lookup3103 = /* @__PURE__ */ lookup2(ordString);
 var map5145 = /* @__PURE__ */ map(functorArray);
 var map6127 = /* @__PURE__ */ map(functorArray);
 var map7111 = /* @__PURE__ */ map(functorMaybe);
@@ -350880,7 +350959,7 @@ var tyToCoreFnMemoWithSize = function(mSizeMemo) {
             return function(sub2) {
               return function(v) {
                 if (v instanceof CFTypeVar) {
-                  var v2 = lookup3102(v.value0)(sub2);
+                  var v2 = lookup3103(v.value0)(sub2);
                   if (v2 instanceof Just) {
                     return v2.value0;
                   }
@@ -351010,7 +351089,7 @@ var tyToCoreFnMemoWithSize = function(mSizeMemo) {
             return function(sub2) {
               var goSub = function(v) {
                 if (v instanceof CFTypeVar) {
-                  var v2 = lookup3102(v.value0)(sub2);
+                  var v2 = lookup3103(v.value0)(sub2);
                   if (v2 instanceof Just) {
                     return finalizeNtArg(visited)(v2.value0);
                   }
@@ -352848,7 +352927,7 @@ var insert1152 = /* @__PURE__ */ insert(ordString);
 var foldl626 = /* @__PURE__ */ foldl(foldableArray);
 var bind1277 = /* @__PURE__ */ bind(bindEither);
 var member396 = /* @__PURE__ */ member2(ordString);
-var lookup3103 = /* @__PURE__ */ lookup2(ordString);
+var lookup3104 = /* @__PURE__ */ lookup2(ordString);
 var insert2109 = /* @__PURE__ */ insert(ordString);
 var foldl725 = /* @__PURE__ */ foldl(foldableArray);
 var foldl821 = /* @__PURE__ */ foldl(foldableArray);
@@ -352917,7 +352996,7 @@ var eq553 = /* @__PURE__ */ eq(/* @__PURE__ */ eqRec()(/* @__PURE__ */ eqRowCons
   }
 })(/* @__PURE__ */ eqArray(eqTy))));
 var foldl294 = /* @__PURE__ */ foldl(foldableArray);
-var lookup726 = /* @__PURE__ */ lookup2(ordString);
+var lookup727 = /* @__PURE__ */ lookup2(ordString);
 var map1072 = /* @__PURE__ */ map(functorArray);
 var SolveDepthExceeded = /* @__PURE__ */ (function() {
   function SolveDepthExceeded2(value0) {
@@ -354059,7 +354138,7 @@ var matchTy = function(instVars) {
       return function(m) {
         var v = new Tuple(pat, actual);
         if (v.value0 instanceof TRigid && member396(v.value0.value0)(instVars)) {
-          var v2 = lookup3103(v.value0.value0)(m);
+          var v2 = lookup3104(v.value0.value0)(m);
           if (v2 instanceof Nothing) {
             return new Just(insert2109(v.value0.value0)(v.value1)(m));
           }
@@ -355608,7 +355687,7 @@ var improveFromInstances = function(depth) {
                   return function(fullMap) {
                     var go = function(v) {
                       if (v instanceof TRigid) {
-                        var v2 = lookup3103(v.value0)(fullMap);
+                        var v2 = lookup3104(v.value0)(fullMap);
                         if (v2 instanceof Just && v2.value0 instanceof TMeta) {
                           return member1173(v2.value0.value0)(freshIds);
                         }
@@ -356134,7 +356213,7 @@ var improveFromInstances = function(depth) {
                       return function(cand) {
                         var loneFreshIds = foldl2410(function(acc) {
                           return function(v) {
-                            var v1 = lookup3103(v)(cand.fullMap);
+                            var v1 = lookup3104(v)(cand.fullMap);
                             if (v1 instanceof Just && (v1.value0 instanceof TMeta && member1173(v1.value0.value0)(cand.freshIds))) {
                               var occs = foldl2114(function(k) {
                                 return function(a) {
@@ -357274,7 +357353,7 @@ var solveRec = function(depth) {
                             if (v32 instanceof Right) {
                               var varMap = foldl294(function(m) {
                                 return function(v42) {
-                                  var v5 = lookup3103(v42)(v22.value0);
+                                  var v5 = lookup3104(v42)(v22.value0);
                                   if (v5 instanceof Just) {
                                     return insert2109(v42)(applySubst(v32.value0.subst)(v5.value0))(m);
                                   }
@@ -357355,7 +357434,7 @@ var solveRec = function(depth) {
                   var canCache = all2(isGroundTy)(wanted.args);
                   if (canCache) {
                     var key = constraintCacheKey(cache0.perf)(cache0.keyMemo)(cache0.keyIntern)(wanted);
-                    var v1 = lookup726(key)(cache0.byKey);
+                    var v1 = lookup727(key)(cache0.byKey);
                     if (v1 instanceof Just) {
                       return new Right(new Tuple(new Var2(typedAnn(span3)(v1.value0.cfTy)(Nothing.value), new Qualified2(new Just(cache0.modName), v1.value0.ident)), cache0));
                     }
@@ -357469,7 +357548,7 @@ var insert358 = /* @__PURE__ */ insert(ordString);
 var lookup2134 = /* @__PURE__ */ lookup2(ordString);
 var insert428 = /* @__PURE__ */ insert(ordString);
 var union190 = /* @__PURE__ */ union(ordString);
-var lookup3104 = /* @__PURE__ */ lookup2(ordString);
+var lookup3105 = /* @__PURE__ */ lookup2(ordString);
 var lookup464 = /* @__PURE__ */ lookup2(ordString);
 var lookup546 = /* @__PURE__ */ lookup2(ordString);
 var lookup636 = /* @__PURE__ */ lookup2(ordString);
@@ -357482,7 +357561,7 @@ var map1073 = /* @__PURE__ */ map(functorArray);
 var foldl1020 = /* @__PURE__ */ foldl(foldableArray);
 var insert521 = /* @__PURE__ */ insert(ordString);
 var map11129 = /* @__PURE__ */ map(functorArray);
-var lookup727 = /* @__PURE__ */ lookup2(ordString);
+var lookup728 = /* @__PURE__ */ lookup2(ordString);
 var lookup821 = /* @__PURE__ */ lookup2(ordString);
 var eqArray5 = /* @__PURE__ */ eqArray(eqString);
 var eq2119 = /* @__PURE__ */ eq(eqArray5);
@@ -358811,7 +358890,7 @@ var qInsertMap = function(mn) {
 var qLookup = function(mn) {
   return function(k) {
     return function(qm) {
-      var v = lookup3104(modNameKey(mn))(qm);
+      var v = lookup3105(modNameKey(mn))(qm);
       if (v instanceof Nothing) {
         return Nothing.value;
       }
@@ -359180,10 +359259,10 @@ var lowerFunDeps = function(vars) {
     return map11129(function(fd) {
       return {
         lhs: mapMaybe(function(v) {
-          return lookup727(v)(varIdx);
+          return lookup728(v)(varIdx);
         })(fd.lhs),
         rhs: mapMaybe(function(v) {
-          return lookup727(v)(varIdx);
+          return lookup728(v)(varIdx);
         })(fd.rhs)
       };
     })(fds);
@@ -376956,7 +377035,7 @@ var lookup2136 = /* @__PURE__ */ lookup2(ordInt);
 var insert429 = /* @__PURE__ */ insert(ordInt);
 var insert522 = /* @__PURE__ */ insert(ordInt);
 var foldl436 = /* @__PURE__ */ foldl(foldableArray);
-var lookup3105 = /* @__PURE__ */ lookup2(ordString);
+var lookup3106 = /* @__PURE__ */ lookup2(ordString);
 var foldl533 = /* @__PURE__ */ foldl(foldableArray);
 var lookup465 = /* @__PURE__ */ lookup2(ordString);
 var foldl629 = /* @__PURE__ */ foldl(foldableArray);
@@ -377007,7 +377086,7 @@ var member445 = /* @__PURE__ */ member(ordString);
 var append253 = /* @__PURE__ */ append(semigroupArray);
 var eq3104 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqBoolean));
 var foldl2012 = /* @__PURE__ */ foldl(foldableArray);
-var lookup728 = /* @__PURE__ */ lookup2(ordString);
+var lookup729 = /* @__PURE__ */ lookup2(ordString);
 var foldl2116 = /* @__PURE__ */ foldl(foldableArray);
 var foldl2216 = /* @__PURE__ */ foldl(foldableArray);
 var pure1213 = /* @__PURE__ */ pure(applicativeEffect);
@@ -377904,7 +377983,7 @@ var groupIntoLevels = function(orderedKeys) {
     var assigned = foldl436(function(acc) {
       return function(key) {
         var lvl = (function() {
-          var v = lookup3105(key)(depMap);
+          var v = lookup3106(key)(depMap);
           if (v instanceof Nothing) {
             return 0;
           }
@@ -379012,7 +379091,7 @@ var materializeFromSession = function(host) {
                             ;
                             if (v3 instanceof Just) {
                               var jobs = mapMaybe(function(k) {
-                                return lookup728(k)(parsedByKey);
+                                return lookup729(k)(parsedByKey);
                               })(v3.value0);
                               var compiledRes = host.parMap(compileOnePureWithOpts(host.perf)(false)(v.skipSourceUsage)(ifaces)(gEnv))(jobs);
                               var v4 = collectLevelErrors(compiledRes);
@@ -379363,7 +379442,7 @@ var runLevels = function(host) {
                                   }
                                   ;
                                   if (d.node.parsed instanceof Nothing) {
-                                    var v12 = lookup728(d.key)(eExtraParsed.value0);
+                                    var v12 = lookup729(d.key)(eExtraParsed.value0);
                                     if (v12 instanceof Just) {
                                       return new Right({
                                         node: d.node,
@@ -383802,7 +383881,7 @@ var lookup2138 = /* @__PURE__ */ lookup2(ordString);
 var unions47 = /* @__PURE__ */ unions2(foldableArray)(ordString);
 var fromFoldable531 = /* @__PURE__ */ fromFoldable1152(foldableArray);
 var eq2120 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqModuleName));
-var lookup3106 = /* @__PURE__ */ lookup2(ordString);
+var lookup3107 = /* @__PURE__ */ lookup2(ordString);
 var member2124 = /* @__PURE__ */ member(ordString);
 var foldl439 = /* @__PURE__ */ foldl(foldableLiteral);
 var union193 = /* @__PURE__ */ union2(ordString);
@@ -383814,7 +383893,7 @@ var lookup470 = /* @__PURE__ */ lookup2(ordString);
 var member3101 = /* @__PURE__ */ member(ordIdent);
 var member446 = /* @__PURE__ */ member2(ordTuple110);
 var map5154 = /* @__PURE__ */ map(functorMaybe);
-var filter30 = /* @__PURE__ */ filter3(ordTuple110);
+var filter35 = /* @__PURE__ */ filter3(ordTuple110);
 var fromFoldable621 = /* @__PURE__ */ fromFoldable(foldableSet);
 var fromFoldable718 = /* @__PURE__ */ fromFoldable4(foldableArray)(ordTuple110);
 var fromFoldable817 = /* @__PURE__ */ fromFoldable3(/* @__PURE__ */ ordTuple29(ordArray9))(foldableArray);
@@ -384345,7 +384424,7 @@ var monomorphizeModule = function(polyDecls) {
                   }
                   ;
                   var st1 = (function() {
-                    var v1 = lookup3106(expr.value1.value1)(rewritableBindingTypes);
+                    var v1 = lookup3107(expr.value1.value1)(rewritableBindingTypes);
                     if (v1 instanceof Just && v1.value0 instanceof Just) {
                       return markTypeEscaped(v1.value0.value0)(st);
                     }
@@ -384827,7 +384906,7 @@ var monomorphizeModule = function(polyDecls) {
             var $tco_done1 = false;
             var $tco_result;
             function $tco_loop(currentSet) {
-              var nextSet = filter30(function(v1) {
+              var nextSet = filter35(function(v1) {
                 var v2 = lookup469(v1.value0)(polyDecls);
                 if (v2 instanceof Nothing) {
                   return false;
@@ -385704,7 +385783,7 @@ var map1078 = /* @__PURE__ */ map(functorArray);
 var map11133 = /* @__PURE__ */ map(functorArray);
 var map12112 = /* @__PURE__ */ map(functorArray);
 var map1382 = /* @__PURE__ */ map(functorLiteral);
-var lookup3107 = /* @__PURE__ */ lookup2(ordIdent);
+var lookup3108 = /* @__PURE__ */ lookup2(ordIdent);
 var map1451 = /* @__PURE__ */ map(functorBinder);
 var filterKeys5 = /* @__PURE__ */ filterKeys(ordIdent);
 var foldl299 = /* @__PURE__ */ foldl(foldableArray);
@@ -385730,7 +385809,7 @@ var foldl355 = /* @__PURE__ */ foldl(foldableArray);
 var append612 = /* @__PURE__ */ append(semigroupArray);
 var map1934 = /* @__PURE__ */ map(functorArray);
 var lookup639 = /* @__PURE__ */ lookup2(ordIdent);
-var lookup729 = /* @__PURE__ */ lookup2(ordString);
+var lookup730 = /* @__PURE__ */ lookup2(ordString);
 var foldl365 = /* @__PURE__ */ foldl(foldableArray);
 var insert620 = /* @__PURE__ */ insert(ordIdent);
 var foldl375 = /* @__PURE__ */ foldl(foldableArray);
@@ -388752,7 +388831,7 @@ var rewriteExprUsing = function(lookupBody) {
             ;
             if (e instanceof ExprVar) {
               if (e.value1.value0 instanceof Nothing) {
-                var v = lookup3107(e.value1.value1)(locals);
+                var v = lookup3108(e.value1.value1)(locals);
                 if (v instanceof Just) {
                   $copy_e = v.value0;
                   return;
@@ -389068,7 +389147,7 @@ var substituteVars = function(subst) {
   };
   var go = function(v) {
     if (v instanceof ExprVar && v.value1.value0 instanceof Nothing) {
-      var v1 = lookup3107(v.value1.value1)(subst);
+      var v1 = lookup3108(v.value1.value1)(subst);
       if (v1 instanceof Just) {
         return v1.value0;
       }
@@ -389284,7 +389363,7 @@ var monomorphizeExprWith = function(modName) {
         };
         if (rootExpr instanceof ExprVar) {
           if (rootExpr.value1.value0 instanceof Nothing) {
-            var v = lookup3107(rootExpr.value1.value1)(localDicts);
+            var v = lookup3108(rootExpr.value1.value1)(localDicts);
             if (v instanceof Just) {
               return v.value0;
             }
@@ -389864,7 +389943,7 @@ var monomorphizeExprWith = function(modName) {
                   var substType = unifySpine(genericType2)(args)(substFromTypeArgs2);
                   var instType2 = stripQuantifiers(substituteExprType(substType)(stripQuantifiers(genericType2)));
                   var specKey2 = compactMangleTypeDefault(instType2);
-                  var v12 = lookup729(specKey2)($1886.value0);
+                  var v12 = lookup730(specKey2)($1886.value0);
                   if (v12 instanceof Just) {
                     var valueSpine = filter(function(v22) {
                       if (v22.value1 instanceof SpineApp) {
@@ -391377,7 +391456,7 @@ var foldl2711 = /* @__PURE__ */ foldl(foldableList);
 var insert524 = /* @__PURE__ */ insert(ordString);
 var map6137 = /* @__PURE__ */ map(functorArray);
 var mapMaybeWithKey1 = /* @__PURE__ */ mapMaybeWithKey(ordString);
-var filter31 = /* @__PURE__ */ filter2(ordString);
+var filter36 = /* @__PURE__ */ filter2(ordString);
 var toUnfoldable314 = /* @__PURE__ */ toUnfoldable2(unfoldableArray);
 var unionWith8 = /* @__PURE__ */ unionWith(ordString);
 var unionWith13 = /* @__PURE__ */ unionWith(ordString);
@@ -392872,7 +392951,7 @@ var monomorphizeLocalConstrained = function(globalTypes) {
     var isEligible = function(name2) {
       return !member406(name2)(foreignForwarders) && (!isIntrinsicStdlibModule2(definingModule(name2)) && (shouldMonomorphize(globalTypes)(foreignGlobals)(name2) && (isConstrainedName(name2) || isPolyAdtName(name2))));
     };
-    var eligibleAstMap = filter31(function($893) {
+    var eligibleAstMap = filter36(function($893) {
       return !isCtorBinding($893);
     })(filterKeys6(isEligible)(buildGlobalAstMap(inputModules)));
     var $874 = isEmpty(eligibleAstMap);
@@ -393107,7 +393186,7 @@ var foldl301 = /* @__PURE__ */ foldl(foldableArray);
 var foldl1136 = /* @__PURE__ */ foldl(foldableArray);
 var insert372 = /* @__PURE__ */ insert2(ordString);
 var $$delete101 = /* @__PURE__ */ $$delete2(ordString);
-var lookup3108 = /* @__PURE__ */ lookup2(ordString);
+var lookup3109 = /* @__PURE__ */ lookup2(ordString);
 var sort17 = /* @__PURE__ */ sort(ordString);
 var toUnfoldable610 = /* @__PURE__ */ toUnfoldable4(unfoldableArray);
 var intersection41 = /* @__PURE__ */ intersection2(ordString);
@@ -393590,7 +393669,7 @@ var emitWorkspaceIncremental = function(v) {
     var threshold = readGroupThreshold();
     var useGrouped = size(v.allModules) > threshold;
     var freshResolvedArr = parMapEffect(jobs)(function(v1) {
-      var tcDepSet = $$delete101(v1.key)(fromMaybe(empty3)(lookup3108(v1.key)(finalTcMap)));
+      var tcDepSet = $$delete101(v1.key)(fromMaybe(empty3)(lookup3109(v1.key)(finalTcMap)));
       var tcDepList = sort17(toUnfoldable610(tcDepSet));
       var usedDirect = fromFoldable387(directRustDeps(tcDepList)(v1.generated.code));
       var keptRaw = (function() {
@@ -393946,10 +394025,10 @@ var map5158 = /* @__PURE__ */ map(functorArray);
 var fromFoldable2118 = /* @__PURE__ */ fromFoldable3(ordString);
 var fromFoldable389 = /* @__PURE__ */ fromFoldable2118(foldableArray);
 var lookup2141 = /* @__PURE__ */ lookup2(ordString);
-var lookup3109 = /* @__PURE__ */ lookup2(ordString);
+var lookup3110 = /* @__PURE__ */ lookup2(ordString);
 var map6139 = /* @__PURE__ */ map(functorArray);
 var map7123 = /* @__PURE__ */ map(functorMaybe);
-var filter35 = /* @__PURE__ */ filter3(ordString);
+var filter37 = /* @__PURE__ */ filter3(ordString);
 var member1183 = /* @__PURE__ */ member2(ordString);
 var member2128 = /* @__PURE__ */ member(ordString);
 var bind4134 = /* @__PURE__ */ bind(bindAff);
@@ -394055,7 +394134,7 @@ var map1935 = /* @__PURE__ */ map(functorArray);
 var bind3218 = /* @__PURE__ */ bind(bindAff);
 var liftEffect222 = /* @__PURE__ */ liftEffect(monadEffectAff);
 var when14 = /* @__PURE__ */ when(applicativeEffect);
-var lookup730 = /* @__PURE__ */ lookup2(ordString);
+var lookup731 = /* @__PURE__ */ lookup2(ordString);
 var liftEffect232 = /* @__PURE__ */ liftEffect(monadEffectAff);
 var insert1164 = /* @__PURE__ */ insert(ordString);
 var insert2116 = /* @__PURE__ */ insert(ordString);
@@ -394329,7 +394408,7 @@ var finalizePrepared = function(opts) {
                             source: "",
                             ffiPath: Nothing.value,
                             ffiContent: ""
-                          })(lookup3109(name2)(freshInputs));
+                          })(lookup3110(name2)(freshInputs));
                           var info2 = (function() {
                             var $392 = inp.ffiContent === "" || isEmpty(v.value0.foreign);
                             if ($392) {
@@ -394381,7 +394460,7 @@ var finalizePrepared = function(opts) {
                         return knownRecordShapes;
                       }
                       ;
-                      return filter35(function(shape) {
+                      return filter37(function(shape) {
                         return member1183(recordStructName(fieldRenameMap)(split(",")(shape)))(ffiStructsSet);
                       })(knownRecordShapes);
                     })();
@@ -394459,7 +394538,7 @@ var prepareFull = function(opts) {
                   source: "",
                   ffiPath: Nothing.value,
                   ffiContent: ""
-                })(lookup3109(dotted)(inputsMap));
+                })(lookup3110(dotted)(inputsMap));
                 return function __do2() {
                   var s = computeModuleSummary(opts.devMode)(v)(inp.source)(inp.ffiContent)();
                   return new Tuple(dotted, s);
@@ -394571,7 +394650,7 @@ var prepareBuildData = function(opts) {
                   source: "",
                   ffiPath: Nothing.value,
                   ffiContent: ""
-                })(lookup3109(dotted)(dirtyInputs));
+                })(lookup3110(dotted)(dirtyInputs));
                 return function __do2() {
                   var s = computeModuleSummary(opts.devMode)(v)(inp.source)(inp.ffiContent)();
                   return new Tuple(dotted, s);
@@ -394809,7 +394888,7 @@ var runCachedAttempt = function(opts) {
                                                       throw new Error("Failed pattern match at Purust.Cache.Driver (line 262, column 7 - line 266, column 45): " + [v.constructor.name]);
                                                     })(session.orderedNames));
                                                     var lookupOrReadInput = function(v) {
-                                                      var v1 = lookup3109(unwrap150(v.name))(prep.freshInputs);
+                                                      var v1 = lookup3110(unwrap150(v.name))(prep.freshInputs);
                                                       if (v1 instanceof Just) {
                                                         return pure1413(v1.value0);
                                                       }
@@ -394919,7 +394998,7 @@ var runCachedAttempt = function(opts) {
                                                                       var ffiD = fromMaybe({
                                                                         effs: [],
                                                                         pborrows: empty2
-                                                                      })(lookup730(name2)(prep.ffiDirectByMod));
+                                                                      })(lookup731(name2)(prep.ffiDirectByMod));
                                                                       var inp = lookupOrReadInput(v.value0.coreFnModule)();
                                                                       var sum2 = lookupOrComputeSummary(v.value0.coreFnModule)(inp)();
                                                                       var ih = hashInterface(sum2.arities)(sum2.classFields)(sum2.valueEnums)(sum2.uncurriedFns)(modBor)(modPhan)(ffiD.effs)(ffiD.pborrows)();
@@ -395225,7 +395304,7 @@ var runCachedAttempt = function(opts) {
                                                                   var ffiD = fromMaybe({
                                                                     effs: [],
                                                                     pborrows: empty2
-                                                                  })(lookup730(v1.value0)(prep.ffiDirectByMod));
+                                                                  })(lookup731(v1.value0)(prep.ffiDirectByMod));
                                                                   var depOwners = filter(isEarlierDep)(nub113(append334(sum2.imports)(mapMaybe(function(k) {
                                                                     return lookup551(k)(keyToDotted);
                                                                   })(v1.value1.res.generated.imports))));
@@ -395822,7 +395901,7 @@ var bind971 = /* @__PURE__ */ bind(bindAff);
 var liftEffect54 = /* @__PURE__ */ liftEffect(monadEffectAff);
 var fromFoldable449 = /* @__PURE__ */ fromFoldable3(ordString)(foldableArray);
 var map2261 = /* @__PURE__ */ map(functorArray);
-var filter36 = /* @__PURE__ */ filter3(ordString);
+var filter38 = /* @__PURE__ */ filter3(ordString);
 var map3202 = /* @__PURE__ */ map(functorArray);
 var lookup479 = /* @__PURE__ */ lookup2(ordString);
 var fromFoldable536 = /* @__PURE__ */ fromFoldable(foldableSet);
@@ -396029,7 +396108,7 @@ var runUncachedBuild = function(opts) {
                               return knownRecordShapes;
                             }
                             ;
-                            return filter36(function(shape) {
+                            return filter38(function(shape) {
                               var sn = recordStructName(fieldRenameMap)(split(",")(shape));
                               return contains(sn)(allFfiContent);
                             })(knownRecordShapes);
