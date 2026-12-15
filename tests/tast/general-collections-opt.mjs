@@ -108,6 +108,25 @@ try {
   //   hitSum over ks = 1 + 0 + 0 + 0 + 0 + 0 + 1 = 2
   //   foldSum = (-2*7+1) + (2*7+1) = -13 + 15 = 2
   //   total = 2 + 2 = 4
+  // 9. FlatMapListFolds: 25 entries + 2 extra ("extra_a" -> Just 10, "extra_b" -> Just 10)
+  const flatMapFoldExpected = (() => {
+    const strEntries = [];
+    for (let i = 1; i <= 25; i++) {
+      strEntries.push([`key_${i}`, i % 3 === 0 ? null : i * 2]);
+    }
+    strEntries.push(['extra_a', 10], ['extra_b', 10]);
+    const valSum = strEntries.reduce((a, [, v]) => a + (v ?? 0), 0);
+    const keyCount = strEntries.reduce((a, [k]) => a + k.length, 0);
+    const filtSum = strEntries.filter(([, v]) => v !== null && v > 20).reduce((a, [, v]) => a + v, 0);
+    let intKeySum = 0;
+    let intValLen = 0;
+    for (let i = 1; i <= 25; i++) {
+      intKeySum += i * 3;
+      intValLen += `v${i}`.length;
+    }
+    return valSum + keyCount + filtSum + intKeySum + intValLen;
+  })();
+
   const expectedStdout = [
     'intset=14164',
     `bq=${bqExpected}`,
@@ -117,6 +136,7 @@ try {
     `endo=${endoExpected}`,
     `revacc=${revAccExpected}`,
     'charat=542',
+    `flatmapfold=${flatMapFoldExpected}`,
   ].join('\n') + '\n';
 
   for (const [mode, extraFlags] of [['normal', []], ['threaded', ['--threaded']]]) {

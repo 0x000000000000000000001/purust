@@ -119,15 +119,16 @@ fn purust_codegen_layout_contains_with(
     compare_name: impl Fn(&str) -> std::cmp::Ordering,
 ) -> bool {
     use Purs_Data_Map_Internal::Map;
-    let mut node = enums;
+    let avl = Purs_Data_Map_Internal::__purust_map_as_avl_cow(enums);
+    let mut node = avl.as_ref();
     while let Map::Node(_, _, key, _, left, right) = node {
         let tuple = match purust_codegen_tuple(key) {
             Some(tuple) => tuple,
             None => return false,
         };
         let Purs_Data_Tuple::Tuple::Tuple(module_key, name_key) = tuple;
-        let (Value::String(module_value), Value::String(name_value)) =
-            (module_key.resolve(), name_key.resolve())
+        let (Some(module_value), Some(name_value)) =
+            (module_key.as_str(), name_key.as_str())
         else {
             return false;
         };
@@ -172,7 +173,7 @@ fn purust_codegen_render_adt(
         if index > 0 {
             mod_name.push('_');
         }
-        let Value::String(part) = item.resolve() else { return None };
+        let Some(part) = item.as_str() else { return None };
         if part.contains('.') {
             for ch in part.chars() {
                 mod_name.push(if ch == '.' { '_' } else { ch });
@@ -182,10 +183,7 @@ fn purust_codegen_render_adt(
         }
     }
     let actual_class = match len.checked_sub(1) {
-        Some(index) => match items[index].resolve() {
-            Value::String(value) => value.as_str(),
-            _ => return None,
-        },
+        Some(index) => items[index].as_str()?,
         None => class_name,
     };
     if actual_class == "Void" || (mod_name == "Pipes_Internal" && actual_class == "X") {
@@ -410,11 +408,84 @@ pub fn Purust_CodeGen_TypeRepr_codegenExprTypeWithValueEnumsImpl(
 // Common coercions only need type spellings and a borrowed view of the source.
 // Return the owned buffer unchanged whenever possible; the reference handles
 // function adapters and class dictionaries, including all recursive coercions.
-fn purust_codegen_simple_coercion(
+fn purust_codegen_strip_leading_comments(mut s: &str) -> &str {
+    loop {
+        if let Some(rest) = s.strip_prefix("/*") {
+            if let Some(end) = rest.find("*/") {
+                s = rest[end + 2..].trim();
+                continue;
+            }
+        }
+        return s;
+    }
+}
+
+fn purust_codegen_balanced_inside(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+        } else if b == b'\'' {
+            if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                i += 4;
+            } else if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
+                i += 3;
+            } else {
+                i += 1;
+            }
+        } else if b == b'"' {
+            in_str = true;
+            i += 1;
+        } else if b == b'(' {
+            depth += 1;
+            i += 1;
+        } else if b == b')' {
+            if depth == 0 {
+                return false;
+            }
+            depth -= 1;
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    depth == 0 && !in_str
+}
+
+fn purust_codegen_strip_wrapper<'a>(prefix: &str, raw: &'a str) -> Option<&'a str> {
+    let s = purust_codegen_strip_leading_comments(raw.trim());
+    let inner = s.strip_prefix(prefix)?.strip_suffix(')')?;
+    if purust_codegen_balanced_inside(inner) { Some(inner) } else { None }
+}
+
+fn purust_codegen_strip_into<'a>(suffix: &str, raw: &'a str) -> Option<&'a str> {
+    let s = purust_codegen_strip_leading_comments(raw.trim());
+    let inner = s.strip_prefix('(')?.strip_suffix(suffix)?;
+    if purust_codegen_balanced_inside(inner) { Some(inner) } else { None }
+}
+
+enum PurustCodegenCoercion<'a> {
+    Wrap(&'static str, &'static str),
+    Stripped(&'a str),
+}
+
+fn purust_codegen_simple_coercion<'a>(
     enums: &Purs_Data_Map_Internal::Map, current_mod: &str,
     expected: &Purs_PureScript_Backend_Optimizer_CoreFn::ExprType,
-    actual: &Purs_PureScript_Backend_Optimizer_CoreFn::ExprType, code: &str,
-) -> Option<(&'static str, &'static str)> {
+    actual: &Purs_PureScript_Backend_Optimizer_CoreFn::ExprType, code: &'a str,
+) -> Option<PurustCodegenCoercion<'a>> {
     use Purs_PureScript_Backend_Optimizer_CoreFn::ExprType;
     let expected = purust_codegen_unwrap(expected)?;
     let actual = purust_codegen_unwrap(actual)?;
@@ -423,27 +494,56 @@ fn purust_codegen_simple_coercion(
     if exp == act || code.starts_with("unimplemented!()")
         || (code.starts_with("/* Typed ") && code.contains("unimplemented!()") && !code.contains('\n'))
         || code.ends_with("continue;\n    }") {
-        return Some(("", ""));
+        return Some(PurustCodegenCoercion::Wrap("", ""));
     }
     if matches!(expected, PurustCodegenRenderType::Func { .. } | PurustCodegenRenderType::Plain(ExprType::ADT(..)))
         || matches!(actual, PurustCodegenRenderType::Func { .. } | PurustCodegenRenderType::Plain(ExprType::ADT(..))) {
         return None;
     }
     Some(match (exp.as_str(), act.as_str()) {
-        ("()", "crate::UnknownType") => ("(", ").unwrap_unit()"),
-        ("crate::UnknownType", "()") => ("crate::mk_unit(", ")"),
-        ("i64", "crate::UnknownType" | "purust_core::Value") => ("(", ").unwrap_int()"),
-        ("crate::UnknownType" | "purust_core::Value", "i64") => ("crate::mk_int(", ")"),
-        ("bool", "crate::UnknownType" | "purust_core::Value") => ("(", ").unwrap_bool()"),
-        ("crate::UnknownType" | "purust_core::Value", "bool") => ("crate::mk_bool(", ")"),
-        ("f64", "crate::UnknownType" | "purust_core::Value") => ("(", ").unwrap_number()"),
-        ("crate::UnknownType" | "purust_core::Value", "f64") => ("crate::mk_number(", ")"),
-        ("f64", "i64") => ("(", " as f64)"),
-        ("i64", "f64") => ("(", " as i64)"),
-        ("char", "crate::UnknownType" | "purust_core::Value") => ("(", ").unwrap_char()"),
-        ("crate::UnknownType" | "purust_core::Value", "char") => ("crate::mk_char(", ")"),
-        ("purust_core::PursString", "crate::UnknownType" | "purust_core::Value") => ("(", ").into_purs_string()"),
-        ("crate::UnknownType" | "purust_core::Value", "purust_core::PursString") => ("purust_core::Value::SharedString(", ")"),
+        ("()", "crate::UnknownType") => PurustCodegenCoercion::Wrap("(", ").into_unit()"),
+        ("crate::UnknownType", "()") => PurustCodegenCoercion::Wrap("crate::mk_unit(", ")"),
+        ("i64", "crate::UnknownType" | "purust_core::Value") => match purust_codegen_strip_wrapper("crate::mk_int(", code) {
+            Some(inner) => PurustCodegenCoercion::Stripped(inner),
+            None => PurustCodegenCoercion::Wrap("(", ").into_int()"),
+        },
+        ("crate::UnknownType" | "purust_core::Value", "i64") => match purust_codegen_strip_into(").into_int()", code) {
+            Some(inner) => PurustCodegenCoercion::Stripped(inner),
+            None => PurustCodegenCoercion::Wrap("crate::mk_int(", ")"),
+        },
+        ("bool", "crate::UnknownType" | "purust_core::Value") => match purust_codegen_strip_wrapper("crate::mk_bool(", code) {
+            Some(inner) => PurustCodegenCoercion::Stripped(inner),
+            None => PurustCodegenCoercion::Wrap("(", ").into_bool()"),
+        },
+        ("crate::UnknownType" | "purust_core::Value", "bool") => match purust_codegen_strip_into(").into_bool()", code) {
+            Some(inner) => PurustCodegenCoercion::Stripped(inner),
+            None => PurustCodegenCoercion::Wrap("crate::mk_bool(", ")"),
+        },
+        ("f64", "crate::UnknownType" | "purust_core::Value") => match purust_codegen_strip_wrapper("crate::mk_number(", code) {
+            Some(inner) => PurustCodegenCoercion::Stripped(inner),
+            None => PurustCodegenCoercion::Wrap("(", ").into_number()"),
+        },
+        ("crate::UnknownType" | "purust_core::Value", "f64") => PurustCodegenCoercion::Wrap("crate::mk_number(", ")"),
+        ("f64", "i64") => PurustCodegenCoercion::Wrap("(", " as f64)"),
+        ("i64", "f64") => PurustCodegenCoercion::Wrap("(", " as i64)"),
+        ("char", "crate::UnknownType" | "purust_core::Value") => match purust_codegen_strip_wrapper("crate::mk_char(", code) {
+            Some(inner) => PurustCodegenCoercion::Stripped(inner),
+            None => PurustCodegenCoercion::Wrap("(", ").into_char()"),
+        },
+        ("crate::UnknownType" | "purust_core::Value", "char") => match purust_codegen_strip_into(").into_char()", code) {
+            Some(inner) => PurustCodegenCoercion::Stripped(inner),
+            None => PurustCodegenCoercion::Wrap("crate::mk_char(", ")"),
+        },
+        ("purust_core::PursString", "crate::UnknownType" | "purust_core::Value") =>
+            match purust_codegen_strip_wrapper("purust_core::mk_shared_string(", code)
+                .or_else(|| purust_codegen_strip_wrapper("purust_core::Value::SharedString(", code)) {
+                Some(inner) => PurustCodegenCoercion::Stripped(inner),
+                None => PurustCodegenCoercion::Wrap("(", ").into_purs_string()"),
+            },
+        ("crate::UnknownType" | "purust_core::Value", "purust_core::PursString") => match purust_codegen_strip_into(").into_purs_string()", code) {
+            Some(inner) => PurustCodegenCoercion::Stripped(inner),
+            None => PurustCodegenCoercion::Wrap("purust_core::Value::SharedString(", ")"),
+        },
         _ => return None,
     })
 }
@@ -460,8 +560,9 @@ pub fn Purust_CodeGen_TypeRepr_boxUnboxImpl(
     actual: std::rc::Rc<Purs_PureScript_Backend_Optimizer_CoreFn::ExprType>, code: String,
 ) -> String {
     match purust_codegen_simple_coercion(&enums, &current_mod, &expected, &actual, &code) {
-        Some(("", "")) => code,
-        Some((prefix, suffix)) => {
+        Some(PurustCodegenCoercion::Wrap("", "")) => code,
+        Some(PurustCodegenCoercion::Stripped(inner)) => inner.to_owned(),
+        Some(PurustCodegenCoercion::Wrap(prefix, suffix)) => {
             let mut result = String::with_capacity(prefix.len() + code.len() + suffix.len());
             result.push_str(prefix); result.push_str(&code); result.push_str(suffix); result
         },
@@ -472,21 +573,36 @@ pub fn Purust_CodeGen_TypeRepr_boxUnboxImpl(
 // A constant keyword Set in generated PureScript is a getter, not a native
 // static: rebuilding its AVL tree for each emitted field is avoidable. Keep
 // the exact spelling rules here and borrow the compilation-wide rename map.
-fn purust_codegen_string_lookup<'a>(mut map: &'a Purs_Data_Map_Internal::Map, key: &str) -> Option<Option<&'a String>> {
+fn purust_codegen_string_lookup<'a>(mut map: &'a Purs_Data_Map_Internal::Map, key: &str) -> Option<Option<&'a str>> {
     use Purs_Data_Map_Internal::Map;
     loop {
         match map {
             Map::Leaf => return Some(None),
             Map::Node(_, _, node_key, value, left, right) => {
-                let Value::String(node_key) = node_key.resolve() else { return None; };
-                match key.cmp(node_key.as_str()) {
+                let Some(node_key) = node_key.as_str() else { return None; };
+                match key.cmp(node_key) {
                     std::cmp::Ordering::Less => map = left,
                     std::cmp::Ordering::Greater => map = right,
-                    std::cmp::Ordering::Equal => return match value.resolve() {
-                        Value::String(value) => Some(Some(value)), _ => None,
+                    std::cmp::Ordering::Equal => return match value.as_str() {
+                        Some(v) => Some(Some(v)), None => None,
                     },
                 }
             }
+            Map::FlatStr(entries) => {
+                let mut lo = 0usize;
+                let mut hi = entries.len();
+                while lo < hi {
+                    let mid = lo + ((hi - lo) >> 1);
+                    let Some(mid_k) = entries[mid].0.as_str() else { return None; };
+                    match key.cmp(mid_k) {
+                        std::cmp::Ordering::Less => hi = mid,
+                        std::cmp::Ordering::Greater => lo = mid + 1,
+                        std::cmp::Ordering::Equal => return entries[mid].1.as_str().map(Some),
+                    }
+                }
+                return Some(None);
+            }
+            _ => return None,
         }
     }
 }
@@ -506,7 +622,7 @@ pub fn Purust_CodeGen_TypeRepr_fieldBaseImpl(
     renames: std::rc::Rc<Purs_Data_Map_Internal::Map>, field: String,
 ) -> String {
     match purust_codegen_string_lookup(&renames, &field) {
-        Some(Some(name)) => name.clone(),
+        Some(Some(name)) => name.to_owned(),
         Some(None) => purust_codegen_field_base_pure(field),
         None => reference(renames, field),
     }
@@ -526,7 +642,7 @@ pub fn Purust_CodeGen_TypeRepr_recordFieldIdentImpl(
         result.push_str("r#"); result.push_str(&field); return result;
     }
     match purust_codegen_string_lookup(&renames, &field) {
-        Some(Some(name)) => name.clone(),
+        Some(Some(name)) => name.to_owned(),
         Some(None) => purust_codegen_field_base_pure(field),
         None => reference(renames, field),
     }
@@ -536,8 +652,8 @@ fn purust_codegen_record_name(renames: &Purs_Data_Map_Internal::Map, fields: &Va
     let fields = purust_codegen_string_array(fields)?;
     let mut names = Vec::with_capacity(fields.len());
     for field in fields.iter() {
-        let Value::String(name) = field.resolve() else { return None; };
-        names.push(name.as_str());
+        let Some(name) = field.as_str() else { return None; };
+        names.push(name);
     }
     // Match the native Data.Ord String comparator. Deduplicate original labels
     // before applying renames: distinct labels may deliberately share spellings.

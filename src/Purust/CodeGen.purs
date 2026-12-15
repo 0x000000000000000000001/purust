@@ -74,7 +74,7 @@ import Purust.CodeGen.Map.Analysis (computeLocalFoldStepFns)
 import Purust.CodeGen.Map.RoAnalysis (computeRoStrMapFns)
 import Purust.CodeGen.List.SpineFusion (analyzeSpineConsumers, analyzeSpineProducers)
 import Purust.CodeGen.List.FilterAnalysis (computeEndoListBuilders)
-import Purust.CodeGen.Loop.Analysis (computeDirectEffFns, computeStrBorrowFns, computeAdtBorrowFns, computeValBorrowFns, computeUnboxedRetFns, computeCowStrTupleFns)
+import Purust.CodeGen.Loop.Analysis (computeDirectEffFns, computeLocalAndExportedStrBorrowFns, computeAdtBorrowFns, computeValBorrowFns, computeUnboxedRetFns, computeCowStrTupleFns)
 import Purust.CodeGen.Loop.TcoRecordParam (computeTcoRecValFns)
 import Purust.CodeGen.CompanionAnalysis (computeHoSpecFns, computeLocalEqWorkers, computeRevAccListBuilders)
 import Purust.CodeGen.Bindings (codegenBindingGroup)
@@ -533,7 +533,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
       ) g.bindings
     ) namedGroups
     exportedIdents = options.moduleExports
-    localStrBorrowFns = if devMode then Map.empty else computeStrBorrowFns modNameStr globalAritiesMap globalClassFields options.externalStrBorrowFns exportedIdents namedGroups
+    localStrBorrowFns = if devMode then Map.empty else computeLocalAndExportedStrBorrowFns modNameStr globalAritiesMap globalClassFields options.externalStrBorrowFns exportedIdents backendMod.bindings namedGroups
     strBorrowFns = if devMode then Map.empty else Map.union localStrBorrowFns options.externalStrBorrowFns
     adtBorrowFns = if devMode then Map.empty else computeAdtBorrowFns valueEnums modNameStr globalAritiesMap globalClassFields namedGroups
     privateWorkerSet = Set.union

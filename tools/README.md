@@ -8,7 +8,8 @@ contracts are documented in [`tests/native/`](../tests/native/README.md).
 
 | Tool | Purpose |
 | --- | --- |
-| `build-native.sh` | Build the autonomous Go-hosted native compiler (`npm run build:native`). |
+| `build-native.sh` | Build the autonomous self-hosted Rust native compiler (`npm run build:native`). |
+| `build-native-go.sh` | Build the Go-hosted native compiler fallback (`npm run build:native:go`). |
 | `build-native.mjs` | Bootstrap the Rust-hosted compiler and optionally verify self-hosting (`npm run build:native:rust`). |
 | `embed-native-runtime.mjs` | Sync `src/Purust/Version.purs` and embed runtime sources before compiling the JS host. |
 | `compare-native.mjs` | Compare native and JS Rust emission byte-for-byte over a TAST corpus. |

@@ -16,7 +16,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, classifyOrderingTag, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
@@ -65,7 +65,8 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
           in if Set.member nSan reuseContext.borrowedStrVars then Tuple "" nSan
              else if unwrapType localTy == String then Tuple "" (nSan <> ".as_str()")
              else Tuple "" (nSan <> ".unwrap_string_ref()")
-        NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx)) ->
+        NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
+          | not (tyNameStr == "Map" && (mbMod == Just (ModuleName "Data.Map.Internal") || (isNothing mbMod && currentMod == "Data_Map_Internal"))) ->
           let modName = case mbMod of
                 Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                 Nothing -> currentMod

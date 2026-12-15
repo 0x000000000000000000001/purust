@@ -29,6 +29,7 @@
     "docs/ffi.md",
     "docs/ffi-idiomatic.md",
     "docs/ffi-ownership.md",
+    "docs/libraries.md",
     "docs/limitations.md",
     "docs/migration.md",
     "docs/publication-scope.md",
@@ -48,6 +49,7 @@
   "scripts": {
     "build": "node tools/embed-native-runtime.mjs && spago build && spago bundle --module Main --platform node --outfile bin/purust.js --bundle-type app",
     "build:native": "bash tools/build-native.sh",
+    "build:native:go": "bash tools/build-native-go.sh",
     "build:native:rust": "node tools/build-native.mjs",
     "checksums": "node tools/bootstrap-checksums.mjs",
     "check": "npm run check:conventions && npm run check:docs && node tools/sync-docs.mjs --check",

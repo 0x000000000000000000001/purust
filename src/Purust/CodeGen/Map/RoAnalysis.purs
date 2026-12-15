@@ -23,7 +23,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), LinearLoopMapKind(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, inlineJoinThunk, localVarName, sanitizeIdent, stripCodegenWrappers)
-import Purust.CodeGen.Ir.Core (dedupArgs)
+import Purust.CodeGen.Ir.Core (dedupArgs, directSelfCallsOnly)
 
 analyzeRoDenseIntMaps
   :: ValueEnums
@@ -161,24 +161,6 @@ computeRoStrMapFns valueEnums modNameStr localOrdKinds aritiesMap groups =
         NeutralExpr (UncurriedAbs ps b) ->
           go (acc <> map (\(Tuple mbId lvl) -> identOf mbId lvl) ps) b
         other -> Tuple acc other
-    directOnly :: String -> Int -> NeutralExpr -> Boolean
-    directOnly fnSan ar e@(NeutralExpr syn) =
-      if not (Set.member fnSan (freeVariables e)) then true
-      else case syn of
-        Typed _ inner -> directOnly fnSan ar inner
-        Syn.TypeApp inner _ -> directOnly fnSan ar inner
-        Local mbId lvl -> identOf mbId lvl /= fnSan
-        App fn args ->
-          if localVarName fn == Just fnSan then
-            NonEmptyArray.length args == ar && Array.all (directOnly fnSan ar) (NonEmptyArray.toArray args)
-          else directOnly fnSan ar fn && Array.all (directOnly fnSan ar) (NonEmptyArray.toArray args)
-        UncurriedApp fn args ->
-          if localVarName fn == Just fnSan then
-            Array.length args == ar && Array.all (directOnly fnSan ar) args
-          else directOnly fnSan ar fn && Array.all (directOnly fnSan ar) args
-        Let mbId lvl v b ->
-          directOnly fnSan ar v && (identOf mbId lvl == fnSan || directOnly fnSan ar b)
-        _ -> Array.all (directOnly fnSan ar) (exprChildren e)
     isDirectCallTo fnSan ar e = case stripCodegenWrappers e of
       NeutralExpr (App fn args) ->
         localVarName fn == Just fnSan && NonEmptyArray.length args == ar
@@ -218,7 +200,7 @@ computeRoStrMapFns valueEnums modNameStr localOrdKinds aritiesMap groups =
                 ar = Array.length lrPs
             in if lrSan == pSan || ar == 0 || Array.elem pSan lrPs
                   || not (Set.member lrSan (freeVariables lrVal))
-                  || not (directOnly lrSan ar lrIn)
+                  || not (directSelfCallsOnly lrSan ar lrIn)
                   || not (isDirectLetRecBody lrSan ar lrBody)
                then Nothing
                else (||) <$> checkRoStr knownRo pSan lrIn <*> checkRoStr knownRo pSan lrBody

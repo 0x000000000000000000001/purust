@@ -448,7 +448,7 @@ emitJoinMapString emitExpr renames valueEnums currentMod allZeroArity reuseConte
                   Nothing -> Any
                 fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
                 mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __f" else "_") (Array.range 0 fIdx)) <> ", .."
-            in if fRepr == "crate::UnknownType" then
+            in if fRepr == "crate::UnknownType" && not (bMod == "Data_Map_Internal" && tyNm == "Map") then
                  Just ("match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => __f, _ => unreachable!() }")
                else Nothing
       _ -> Nothing

@@ -89,12 +89,16 @@ fn purust_escape_scalar(value: char) -> String {
     }
 }
 
-pub fn Purust_Utf16_rustStrLiteral(value: String) -> String {
+fn purust_rust_str_literal_raw(value: &str) -> String {
     format!("\\\"{}\\\"", value.chars().map(purust_escape_scalar).collect::<String>())
 }
 
+pub fn Purust_Utf16_rustStrLiteral(value: String) -> String {
+    purust_rust_str_literal_raw(&value)
+}
+
 pub fn Purust_Utf16_rustStringLiteral(value: String) -> String {
-    format!("String::from({})", Purust_Utf16_rustStrLiteral(value))
+    format!("String::from({})", purust_rust_str_literal_raw(&value))
 }
 
 pub fn Purust_Utf16_rustCharLiteral(value: char) -> String {

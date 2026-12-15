@@ -31,7 +31,7 @@ import Purust.CodeGen.Loop.Analysis (convertUnboxedRet, extractLetRecAbs)
 import Purust.CodeGen.Map.Analysis (analyzeLinearLoopMap, emitLinearLoopMapInit, extractInOrderMapFoldLetRec)
 import Purust.CodeGen.Map.RoAnalysis (analyzeRoDenseIntMaps)
 import Purust.CodeGen.ReuseContextOps (firstLazyOr)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, freeVariables, inlineLeadingJoins, localIdentOf, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, freeVariables, inlineLeadingJoins, localIdentOf, localVarName, sanitizeIdent, selfStrArgsOutliveLoop, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, UnboxedRetKind(..))
 import Purust.Opt.FusedInlineStrLoop (analyzeFusedInlineStr)
 import Purust.Opt.LinearListFusion (matchRangeWorker, tryEmitFusedHeadPeelFold)
@@ -140,7 +140,10 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
     paramPairs = Array.zip dedupedParams refinedArgTypes
     workerStrBorrowParams = Set.fromFoldable $ Array.mapMaybe (\(Tuple i (Tuple p ty)) ->
       let pSan = sanitizeIdent p
-      in if unwrapType ty == String && pSan /= "_" && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns (Just { name: nSan, arity, safeIdx: i }) pSan innerExpr
+          initLive = Set.insert pSan reuseContext.borrowedStrVars
+      in if unwrapType ty == String && pSan /= "_"
+            && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns (Just { name: nSan, arity, safeIdx: i }) pSan innerExpr
+            && selfStrArgsOutliveLoop currentMod aritiesMap nSan arity i initLive innerExpr
          then Just i else Nothing
     ) (Array.mapWithIndex Tuple paramPairs)
     workerStrBorrowNames = Set.fromFoldable $ Array.mapMaybe (\(Tuple i (Tuple p _)) ->
@@ -164,7 +167,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
     plainLoop = isNothing flatMapFoldSpec && isNothing anyMapFoldSpec && isNothing viewCandidate && Set.isEmpty workerStrBorrowParams
     linearMapParam = if not plainLoop then Nothing else analyzeLinearLoopMap valueEnums currentMod reuseContext.localOrdKinds aritiesMap globalClassFields bound innerBound entryCalls nSan paramPairs innerExpr
     roDenseMaps =
-      if not plainLoop then []
+      if not plainLoop || reuseContext.devMode then []
       else
         let roCapPairs = Array.filter (\(Tuple c _) -> let cs = sanitizeIdent c in not (Map.member cs reuseContext.linearLoopMaps) && not (Map.member cs reuseContext.flatMapVars)) (map (\c -> Tuple c (fromMaybe Any (Map.lookup c bound))) capturedArr)
         in analyzeRoDenseIntMaps valueEnums currentMod reuseContext.localOrdKinds reuseContext.roStrMapFns aritiesMap nSan roCapPairs innerExpr

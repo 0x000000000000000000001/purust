@@ -186,7 +186,7 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
                 -- `Data.Set`'s Foldable instance `foldl f x <<< toList`) into an iterative
                 -- in-order walk over `&Map` (or flat `Vec<i64>` / `Vec<(Value, Value)>` for
                 -- `FlatIntSet` / `FlatSortedMap` bindings), avoiding all intermediate `List::Cons` nodes.
-            in case extractMapKeysOrValsExpr (Map.member "Data_Map_Internal_Node" aritiesMap) list of
+            in case (if Array.null transforms then extractMapKeysOrValsExpr (Map.member "Data_Map_Internal_Node" aritiesMap) list else Nothing) of
               Just { mapExpr, fieldIdx } ->
                 let mapPrefix = if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::"
                     hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap && Map.member "Data_Ord_ordInt" aritiesMap
@@ -263,23 +263,7 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
                       Nothing ->
                         let mapTy = ADT "Map" [ "Data", "Map", "Internal", "Map" ] []
                             mapCode = emitBoxed mapTy (Set.union alive (freeVariables foldFn)) mapExpr
-                            patFields = if fieldIdx == 2 then "_, _, ref __lf_h, _, _, ref __lf_r" else "_, _, _, ref __lf_h, _, ref __lf_r"
-                        in "{\n    let mut __lf_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <>
-                           "    let __lf_map = " <> mapCode <> ";\n" <>
-                           "    let mut __lf_stack: std::vec::Vec<&" <> mapPrefix <> "Map> = std::vec::Vec::with_capacity(32);\n" <>
-                           "    let mut __lf_cur: &" <> mapPrefix <> "Map = __lf_map.as_ref();\n" <>
-                           "    loop {\n" <>
-                           "        while let " <> mapPrefix <> "Map::Node(_, _, _, _, ref __lf_l, _) = *__lf_cur {\n" <>
-                           "            __lf_stack.push(__lf_cur);\n" <>
-                           "            __lf_cur = __lf_l.as_ref();\n" <>
-                           "        }\n" <>
-                           "        let std::option::Option::Some(__lf_node) = __lf_stack.pop() else { break; };\n" <>
-                           "        if let " <> mapPrefix <> "Map::Node(" <> patFields <> ") = *__lf_node {\n" <>
-                           "            " <> bindAcc <> bindEl <> "__lf_acc = " <> stepCode <> ";\n" <>
-                           "            __lf_cur = __lf_r.as_ref();\n" <>
-                           "        }\n" <>
-                           "    }\n" <>
-                           "    __lf_acc\n}"
+                        in "{ let __lf_init: " <> accTyStr <> " = " <> initCode <> "; let __lf_map = " <> mapCode <> "; " <> mapPrefix <> "__purust_map_fold_entries(__lf_map.as_ref(), __lf_init, " <> kvStepClosure <> ") }"
                 in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy loopCode)
               Nothing ->
                 -- Deforest `foldl f z (groupBy eq (sortBy cmp xs))` and `foldl f z (groupBy eq xs)`

@@ -66,12 +66,19 @@ purust init hello && cd hello
 purust --main Main -o hello && ./hello
 ```
 
-Or in an existing [Spago](https://github.com/purescript/spago) project (after `spago fetch` populates `.spago/` and `spago.lock`, or using local `path:` overrides; note that libraries using JavaScript FFI such as `prelude`, `console`, or `arrays` need their `purust-*` Rust port in `workspace.extraPackages`; see the [Migration guide](docs/migration.md#from-a-javascript-project)):
+Or in an existing [Spago](https://github.com/purescript/spago) project:
 
 ```bash
+spago fetch                              # Once, to populate .spago/ and spago.lock
 purust --main Main -o app && ./app       # Release build (default)
 purust --dev --watch --main Main -o app  # Fast incremental dev loop
 ```
+
+### Using PureScript libraries (`purust-*`)
+
+- **Pure PureScript libraries** (no JavaScript FFI) work directly from the PureScript Registry with no override.
+- **Libraries with JavaScript FFI** (`prelude`, `effect`, `console`, `arrays`, `strings`, `aff`, `argonaut-core`, `node-*`, ...) use their official `purust-*` Rust port under `workspace.extraPackages` in `spago.yaml`, then `spago fetch` once (or local `path:` checkouts with zero Spago).
+- Official `purust-*` ports need **zero `Cargo.toml`** configuration (built-in crate defaults + automatic `Rc`/`Arc` + Tokio switching for `Aff`). See the **[Libraries guide](docs/libraries.md)** for all 57 pinned ports and a copy-pasteable `extraPackages` snippet.
 
 Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-lsp)).
 
@@ -110,7 +117,7 @@ PURUST_JS=1 ./bin/purust --help
 ```
 
 - **Cargo crate dependencies:** pure PureScript apps (including official `purust-*` libraries such as `Aff`, `UUID`, `Random`, `Yoga.JSON`, `JS.BigInt`, `Regex`, and `Node.*`) require zero `Cargo.toml`. When calling third-party crates, declare them in a single standard root `Cargo.toml` (with optional `Cargo.lock`), and `purust` wires `[workspace.dependencies]` automatically and flags missing crates at compile time.
-- **Adding PureScript libraries (`prelude`, `effect`, `console`, …):** see the [Quickstart](docs/quickstart.md).
+- **Adding PureScript libraries (`prelude`, `effect`, `console`, `aff`, ...):** see the [Libraries guide](docs/libraries.md) and [Quickstart](docs/quickstart.md#3-add-purescript-libraries).
 - **All CLI flags:** run `purust --help` or read the [CLI reference](docs/cli.md).
 
 </details>
@@ -270,6 +277,7 @@ PureScript allows unrestricted aliasing and replayable effects, so `purust` wrap
 | I want to… | Read |
 | --- | --- |
 | Build my first app (`purust init`, libraries, Cargo crates) | [Quickstart](docs/quickstart.md) |
+| Use PureScript libraries (`purust-*` ports & `extraPackages`) | [Libraries guide](docs/libraries.md) |
 | Migrate an existing JS or Go PureScript project | [Migration guide](docs/migration.md#from-a-javascript-project) |
 | Call Rust functions & Cargo crates from PureScript | [Idiomatic Rust FFI](docs/ffi-idiomatic.md) · [FFI ownership & linearity](docs/ffi-ownership.md) · [Low-level FFI reference](docs/ffi.md) |
 | Browse runnable examples | [Hello World](examples/hello-world/README.md) · [Hello FFI](examples/hello-ffi/README.md) · [FFI session](examples/ffi-session/README.md) · [Linearity lab](examples/linearity-lab/README.md) ([all](examples/README.md)) |

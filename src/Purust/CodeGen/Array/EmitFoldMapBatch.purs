@@ -38,6 +38,7 @@ type LinearStrMapBuildSpec =
   , initCode :: String
   , loopCode :: String
   , mbScalarRec :: Maybe { structName :: String, fieldSet :: Set.Set String }
+  , rawLoopBody :: Maybe String
   }
 
 isMapEmptyExpr :: String -> NeutralExpr -> Boolean
@@ -147,7 +148,7 @@ emitLinearStrMapFoldCore fc =
                      Tuple ("    let " <> tag <> " = " <> boxToWithAlive String bound argAlive e <> ";\n") (tag <> ".as_str()")
                    else
                      Tuple ("    let " <> tag <> " = " <> boxToWithAlive Any bound argAlive e <> ";\n") (tag <> ".unwrap_string_ref()")
-          lsmLoop = case splitArrMb of
+          Tuple mbRawLoopBody lsmLoopCode = case splitArrMb of
             Just sp ->
               let Tuple sepBind sepRef = emitLsmStrRef "__lsm_sep_owned" (Set.unions [ alive, freeVariables fExpr, freeVariables sp.text ]) sp.sep
                   Tuple txtBind txtRef = emitLsmStrRef "__lsm_txt_owned" (Set.union alive (freeVariables fExpr)) sp.text
@@ -173,7 +174,7 @@ emitLinearStrMapFoldCore fc =
                     "            for " <> elParam <> " in __lsm_txt.split(" <> splitArg <> ") {\n" <>
                     "                " <> lsmStepNonAscii <> "\n            }\n" <>
                     "        }\n"
-              in sepBind <> txtBind <>
+              in Tuple Nothing $ sepBind <> txtBind <>
                  "    let __lsm_sep: &str = " <> sepRef <> ";\n" <>
                  "    let __lsm_txt: &str = " <> txtRef <> ";\n" <>
                  (if sepKnownNonEmpty then
@@ -188,34 +189,36 @@ emitLinearStrMapFoldCore fc =
                     "        } else {\n" <>
                     "            for __fl_el in __fl_arr.array_iter() {\n" <> strOwnedBindEl <> "                " <> lsmStep <> "\n            }\n        }\n    }\n")
             Nothing ->
-              "    let __fl_arr = " <> arrCode <> ";\n" <>
-              (if unwrapType elTy == Int then
-                 "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
-                 "        purust_core::IntItemsRef::Ints32(__fl_ints) => { for &__fl_el32 in __fl_ints.iter() { let __fl_el: i64 = __fl_el32 as i64; " <> intBindEl <> lsmStep <> " } }\n" <>
-                 "        purust_core::IntItemsRef::Ints(__fl_ints) => { for &__fl_el in __fl_ints.iter() { " <> intBindEl <> lsmStep <> " } }\n" <>
-                 "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> lsmStep <> " } }\n    }\n"
-               else if unwrapType elTy == Number then
-                 "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
-                 "        purust_core::IntItemsRef::Numbers(__fl_nums) => { for &__fl_el in __fl_nums.iter() { " <> numBindEl <> lsmStep <> " } }\n" <>
-                 "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> lsmStep <> " } }\n    }\n"
-               else case borrowAdtTy of
-                 Just adtTyStr ->
-                   "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                   "        for __fl_el in __fl_slice.iter() {\n            let " <> elParam <> ": &" <> adtTyStr <> " = (__fl_el).unwrap_class::<" <> adtTyStr <> ">();\n            " <> lsmStep <> "\n        }\n" <>
-                   "    } else {\n" <>
-                   "        for __fl_el in __fl_arr.array_iter() {\n            let __fl_adt_owned = (__fl_el).unwrap_class_shared::<" <> adtTyStr <> ">();\n            let " <> elParam <> ": &" <> adtTyStr <> " = __fl_adt_owned.as_ref();\n            " <> lsmStep <> "\n        }\n    }\n"
-                 Nothing -> if borrowStrEl then
-                   "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                   "        for __fl_el in __fl_slice.iter() {\n" <> strSliceBindEl <> "            " <> lsmStep <> "\n        }\n" <>
-                   "    } else {\n" <>
-                   "        for __fl_el in __fl_arr.array_iter() {\n" <> strOwnedBindEl <> "            " <> lsmStep <> "\n        }\n    }\n"
-                 else if borrowRecordEl then
-                   "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                   "        for __fl_el in __fl_slice.iter() {\n" <> sliceBindEl <> "            " <> lsmStep <> "\n        }\n" <>
-                   "    } else {\n" <>
-                   "        for __fl_el in __fl_arr.array_iter() {\n" <> refOwnedBindEl <> "            " <> lsmStep <> "\n        }\n    }\n"
-                 else
-                   "    for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <> "        " <> lsmStep <> "\n    }\n")
+              let
+                loopBody =
+                  if unwrapType elTy == Int then
+                    "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                    "        purust_core::IntItemsRef::Ints32(__fl_ints) => { for &__fl_el32 in __fl_ints.iter() { let __fl_el: i64 = __fl_el32 as i64; " <> intBindEl <> lsmStep <> " } }\n" <>
+                    "        purust_core::IntItemsRef::Ints(__fl_ints) => { for &__fl_el in __fl_ints.iter() { " <> intBindEl <> lsmStep <> " } }\n" <>
+                    "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> lsmStep <> " } }\n    }\n"
+                  else if unwrapType elTy == Number then
+                    "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                    "        purust_core::IntItemsRef::Numbers(__fl_nums) => { for &__fl_el in __fl_nums.iter() { " <> numBindEl <> lsmStep <> " } }\n" <>
+                    "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> lsmStep <> " } }\n    }\n"
+                  else case borrowAdtTy of
+                    Just adtTyStr ->
+                      "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                      "        for __fl_el in __fl_slice.iter() {\n            let " <> elParam <> ": &" <> adtTyStr <> " = (__fl_el).unwrap_class::<" <> adtTyStr <> ">();\n            " <> lsmStep <> "\n        }\n" <>
+                      "    } else {\n" <>
+                      "        for __fl_el in __fl_arr.array_iter() {\n            let __fl_adt_owned = (__fl_el).unwrap_class_shared::<" <> adtTyStr <> ">();\n            let " <> elParam <> ": &" <> adtTyStr <> " = __fl_adt_owned.as_ref();\n            " <> lsmStep <> "\n        }\n    }\n"
+                    Nothing -> if borrowStrEl then
+                      "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                      "        for __fl_el in __fl_slice.iter() {\n" <> strSliceBindEl <> "            " <> lsmStep <> "\n        }\n" <>
+                      "    } else {\n" <>
+                      "        for __fl_el in __fl_arr.array_iter() {\n" <> strOwnedBindEl <> "            " <> lsmStep <> "\n        }\n    }\n"
+                    else if borrowRecordEl then
+                      "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                      "        for __fl_el in __fl_slice.iter() {\n" <> sliceBindEl <> "            " <> lsmStep <> "\n        }\n" <>
+                      "    } else {\n" <>
+                      "        for __fl_el in __fl_arr.array_iter() {\n" <> refOwnedBindEl <> "            " <> lsmStep <> "\n        }\n    }\n"
+                    else
+                      "    for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <> "        " <> lsmStep <> "\n    }\n"
+              in Tuple (Just loopBody) ("    let __fl_arr = " <> arrCode <> ";\n" <> loopBody)
           valParamStr = case mbScalarRec of
             Just sr -> "<" <> sr.structName <> ">"
             Nothing -> ""
@@ -224,7 +227,7 @@ emitLinearStrMapFoldCore fc =
               "    let mut " <> lsmVar <> ": " <> mapPrefix <> "__PurustLinearStringMap" <> valParamStr <> " = " <> mapPrefix <> "__PurustLinearStringMap::new();\n"
             else
               "    let __fl_sm_init: " <> accTyStr <> " = " <> initCode <> ";\n    let mut " <> lsmVar <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::from_map(__fl_sm_init.as_ref());\n    drop(__fl_sm_init);\n"
-      in Just { lsmVar, initCode: initLsmCode, loopCode: lsmLoop, mbScalarRec }
+      in Just { lsmVar, initCode: initLsmCode, loopCode: lsmLoopCode, mbScalarRec, rawLoopBody: mbRawLoopBody }
 
 tryEmitLinearStrMapFoldBuild
   :: EmitExprFn
@@ -439,7 +442,24 @@ tryEmitFoldMapBatch fc =
               let finishExpr = case b.mbScalarRec of
                     Just sr -> b.lsmVar <> ".into_map_with(|__v| purust_core::" <> sr.structName <> "::into_value(__v))"
                     Nothing -> b.lsmVar <> ".into_map()"
-              in "{\n" <> b.initCode <> b.loopCode <> "    " <> finishExpr <> "\n}"
+              in case b.rawLoopBody of
+                Just loopBody | not (isMapEmptyExpr currentMod init) && isNothing b.mbScalarRec ->
+                  "{\n    let __fl_sm_init: " <> accTyStr <> " = " <> initCode <> ";\n" <>
+                  "    let __fl_arr = " <> arrCode <> ";\n" <>
+                  "    let __fl_arr_len = __fl_arr.array_len();\n" <>
+                  "    let __fl_init_sz = " <> mapPrefix <> "__purust_map_sz(__fl_sm_init.as_ref()) as usize;\n" <>
+                  "    if __fl_arr_len >= 16 && (__fl_init_sz == 0 || __fl_arr_len * 4 >= __fl_init_sz) {\n" <>
+                  "        let mut " <> b.lsmVar <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::from_map(__fl_sm_init.as_ref());\n" <>
+                  "        drop(__fl_sm_init);\n" <>
+                  loopBody <>
+                  "        " <> finishExpr <> "\n" <>
+                  "    } else {\n" <>
+                  "        let mut __fl_acc: " <> accTyStr <> " = __fl_sm_init;\n" <>
+                  (mkBoxedIter (mkStepBody unit)) <> "\n" <>
+                  "        __fl_acc\n" <>
+                  "    }\n}"
+                _ ->
+                  "{\n" <> b.initCode <> b.loopCode <> "    " <> finishExpr <> "\n}"
             ) (emitLinearStrMapFoldCore fc)
       else Nothing
 

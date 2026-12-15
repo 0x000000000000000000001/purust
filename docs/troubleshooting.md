@@ -33,8 +33,10 @@ companion `.rs` file.
 
 1. Check that `<Module>.rs` sits directly beside `<Module>.purs`, or pass
    `--ffi-dir <dir>` pointing to the root containing the FFI files.
-2. Verify the package is overridden with its `purust-*` Rust port in
-   `spago.yaml` (standard upstream registry packages only ship `.js` FFI).
+2. Verify the package (and its transitive FFI dependencies) is overridden with
+   its `purust-*` Rust port in `spago.yaml` (standard upstream registry packages
+   only ship `.js` FFI; see the [Libraries guide](libraries.md) for all 57
+   pinned ports).
 3. Verify the Rust item is `pub` and matches the PureScript `foreign import`
    name (or uses `r#<kw>` / `#[purust_export("...")]` for Rust keywords; see
    [Idiomatic Rust FFI](ffi-idiomatic.md) and [Rust FFI reference](ffi.md)).
@@ -111,6 +113,13 @@ No. The native `purust` binary embeds `mu` (PureScript frontend),
 `purescript-backend-optimizer`, and Rust codegen. Only `cargo` / `rustc` is
 required to compile the emitted workspace into a standalone executable, and the
 resulting executable has zero runtime dependencies.
+
+**Can I use stock PureScript libraries?**
+Pure PureScript libraries (no `foreign import`, or only unused/compiler-intrinsic
+foreign imports) work out of the box from the PureScript Registry. Libraries
+with JavaScript FFI need their corresponding `purust-*` Rust port listed in
+`workspace.extraPackages` (see the [Libraries guide](libraries.md) and
+[`bootstrap-sources.json`](../bootstrap-sources.json)).
 
 **How does `purust` handle single-threaded vs. multi-threaded concurrency?**
 Automatically. Pure synchronous programs compile to non-atomic `Rc` reference

@@ -75,7 +75,8 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
             , canBorrow || Set.member nm alive || not (Set.member nm (freeVariables b)) ->
                 "((&" <> nm <> ").__purust_borrow_" <> fieldBase renames field <> "()).unwrap_string_ref()"
           NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
-            | Just baseRefExpr <- (case localVarName base of
+            | not (tyNameStr == "Map" && (mbMod == Just (ModuleName "Data.Map.Internal") || (isNothing mbMod && currentMod == "Data_Map_Internal")))
+            , Just baseRefExpr <- (case localVarName base of
                 Just nm | canBorrow || Set.member nm alive || not (Set.member nm (freeVariables b)) ->
                   let modName = case mbMod of
                         Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn

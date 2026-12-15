@@ -1,6 +1,7 @@
 -- | Escape and borrow-safety analysis for `&str` string parameters and slices.
 module Purust.CodeGen.TypeRepr.StrBorrow
   ( strVarIsBorrowSafe
+  , selfStrArgsOutliveLoop
   ) where
 
 import Prelude
@@ -270,6 +271,7 @@ strVarIsBorrowSafe currentMod aritiesMap strFns mbSelf targetVar = go targetVar
                         [ idx ] -> case Array.index wParams idx of
                           Just wp | wp /= "_" && wp /= v ->
                             strVarIsBorrowSafe currentMod aritiesMap strFns (Just { name: wSan, arity: wArity, safeIdx: idx }) wp wBody
+                              && selfStrArgsOutliveLoop currentMod aritiesMap wSan wArity idx (Set.fromFoldable [ wp, v ]) wBody
                               && strVarIsBorrowSafe currentMod aritiesMap strFns (Just { name: wSan, arity: wArity, safeIdx: idx }) v wBody
                               && strVarIsBorrowSafe currentMod aritiesMap strFns (Just { name: wSan, arity: wArity, safeIdx: idx }) v b
                           _ -> false
@@ -298,3 +300,92 @@ strVarIsBorrowSafe currentMod aritiesMap strFns mbSelf targetVar = go targetVar
           Branch pairs def ->
             Array.concatMap (\(Pair c b) -> goFind aliases c <> goFind aliases b) (NonEmptyArray.toArray pairs) <> goFind aliases def
           _ -> Array.concatMap (goFind aliases) (exprChildren e)
+
+-- | Verify that every recursive self-call to `wName` passes a `'__ps`-lived
+-- | expression (an existing `'__ps` borrowed string, a `take`/`drop`/`uncons`
+-- | subslice of one, or a `'static` string literal) at parameter `safeIdx`.
+-- | Prevents reassigning a `&'__ps str` TCO loop variable to a loop-local string.
+selfStrArgsOutliveLoop
+  :: String
+  -> Map.Map String ExprType
+  -> String
+  -> Int
+  -> Int
+  -> Set.Set String
+  -> NeutralExpr
+  -> Boolean
+selfStrArgsOutliveLoop currentMod aritiesMap wName wArity safeIdx = go
+  where
+  isLifetimeExpr liveVars e = case stripCodegenWrappers e of
+    NeutralExpr (Lit (LitString _)) -> true
+    NeutralExpr (Local mbId lvl) -> Set.member (localIdentOfPure mbId lvl) liveVars
+    NeutralExpr (App dFn dArgs)
+      | (directCallName currentMod dFn == Just "Data_String_CodeUnits_drop"
+          || directCallName currentMod dFn == Just "Data_String_CodeUnits_take")
+      , [ _, baseE ] <- NonEmptyArray.toArray dArgs ->
+          isLifetimeExpr liveVars baseE
+    NeutralExpr (UncurriedApp dFn dArgs)
+      | (directCallName currentMod dFn == Just "Data_String_CodeUnits_drop"
+          || directCallName currentMod dFn == Just "Data_String_CodeUnits_take")
+      , [ _, baseE ] <- dArgs ->
+          isLifetimeExpr liveVars baseE
+    _ -> false
+
+  checkCall liveVars fn argsArr =
+    let selfOk =
+          if localVarName fn == Just wName && Array.length argsArr == wArity then
+            case Array.index argsArr safeIdx of
+              Just a -> isLifetimeExpr liveVars a
+              Nothing -> false
+          else true
+    in selfOk && go liveVars fn && Array.all (go liveVars) argsArr
+
+  go liveVars e@(NeutralExpr syn) = case syn of
+    Typed _ inner -> go liveVars inner
+    Syn.TypeApp inner _ -> go liveVars inner
+    App fn args -> checkCall liveVars fn (NonEmptyArray.toArray args)
+    UncurriedApp fn args -> checkCall liveVars fn args
+    Let mbId lvl val b ->
+      let lNm = localIdentOfPure mbId lvl
+      in case inlineJoinThunk lNm val b of
+        Just inlined -> go liveVars inlined
+        Nothing -> case inlinePartialAppLet currentMod aritiesMap Map.empty lNm val b of
+          Just inlined -> go liveVars inlined
+          Nothing -> case inlineCtorBranchLet lNm mbId lvl val b of
+            Just inlined -> go liveVars inlined
+            Nothing ->
+              let isUnconsOfLive = case stripCodegenWrappers val of
+                    NeutralExpr (App uFn uArgs)
+                      | directCallName currentMod uFn == Just "Data_String_CodeUnits_uncons"
+                      , [ sE ] <- NonEmptyArray.toArray uArgs ->
+                          isLifetimeExpr liveVars sE
+                    _ -> false
+              in if isUnconsOfLive then
+                   let hv = "__purust_uc_h_" <> lNm
+                       tv = "__purust_uc_t_" <> lNm
+                   in case extractFusedUnconsBranch lNm hv tv b of
+                     Just br ->
+                       let baseLive = Set.delete lNm liveVars
+                       in go liveVars val && go baseLive br.nothingArm && go (Set.insert tv baseLive) br.justArm
+                     Nothing -> go liveVars val && go (Set.delete lNm liveVars) b
+                 else
+                   let nextLive =
+                         if isLifetimeExpr liveVars val then Set.insert lNm liveVars
+                         else Set.delete lNm liveVars
+                   in go liveVars val && go nextLive b
+    EffectBind mbId lvl val b ->
+      go liveVars val && go (Set.delete (localIdentOfPure mbId lvl) liveVars) b
+    Abs ps b ->
+      let shadowed = Set.fromFoldable (map (\(Tuple m l) -> localIdentOfPure m l) (NonEmptyArray.toArray ps))
+      in go (Set.difference liveVars shadowed) b
+    UncurriedAbs ps b ->
+      let shadowed = Set.fromFoldable (map (\(Tuple m l) -> localIdentOfPure m l) ps)
+      in go (Set.difference liveVars shadowed) b
+    UncurriedEffectAbs ps b ->
+      let shadowed = Set.fromFoldable (map (\(Tuple m l) -> localIdentOfPure m l) ps)
+      in go (Set.difference liveVars shadowed) b
+    LetRec _ bs b ->
+      let shadowed = Set.fromFoldable (map (\(Tuple (Ident n) _) -> sanitizeIdentPure n) (NonEmptyArray.toArray bs))
+          nextLive = Set.difference liveVars shadowed
+      in Array.all (\(Tuple _ v) -> go nextLive v) (NonEmptyArray.toArray bs) && go nextLive b
+    _ -> Array.all (go liveVars) (exprChildren e)

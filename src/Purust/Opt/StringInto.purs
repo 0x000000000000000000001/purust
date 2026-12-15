@@ -252,7 +252,8 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
                 Nothing -> Any
               fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
               mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __f" else "_") (Array.range 0 fIdx)) <> ", .."
-          in if fRepr == "purust_core::PursString" || fRepr == "String" then
+          in if bMod == "Data_Map_Internal" && tyNm == "Map" then Nothing
+             else if fRepr == "purust_core::PursString" || fRepr == "String" then
                Just ("__purust_out.push_str({ match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => (&**__f), _ => unreachable!() } });")
              else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then
                Just ("__purust_out.push_str({ match " <> bNm <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => __f.unwrap_string_ref(), _ => unreachable!() } });")

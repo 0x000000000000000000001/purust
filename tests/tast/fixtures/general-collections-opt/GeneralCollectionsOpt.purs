@@ -207,6 +207,25 @@ testCharAt =
   in
     ascii * 100 + nonAscii * 10 + oob + neg
 
+-- 9. List.foldl over Map.values / Map.keys (FlatStr, IntTree, transformed filter, small batch fold into large Map)
+testFlatMapListFolds :: Int
+testFlatMapListFolds =
+  let
+    strEntries = map (\i -> Tuple ("key_" <> show i) (if mod i 3 == 0 then Nothing else Just (i * 2))) (Array.range 1 25)
+    strMap = Map.fromFoldable strEntries
+    strMap2 = Array.foldl (\m k -> Map.insert k (Just 10) m) strMap [ "extra_a", "extra_b" ]
+    valSum = foldl (\acc mv -> acc + fromMaybe 0 mv) 0 (Map.values strMap2)
+    keyCount = foldl (\acc k -> acc + SCU.length k) 0 (Map.keys strMap2)
+    filtSum = foldl (\acc mv -> acc + fromMaybe 0 mv) 0 (List.filter (\mv -> case mv of
+      Just n -> n > 20
+      Nothing -> false) (Map.values strMap2))
+    intEntries = map (\i -> Tuple (i * 3) ("v" <> show i)) (Array.range 1 25)
+    intMap = Map.fromFoldable intEntries
+    intKeySum = foldl (\acc k -> acc + k) 0 (Map.keys intMap)
+    intValLen = foldl (\acc s -> acc + SCU.length s) 0 (Map.values intMap)
+  in
+    valSum + keyCount + filtSum + intKeySum + intValLen
+
 main :: Effect Unit
 main = do
   let
@@ -231,3 +250,4 @@ main = do
   log ("endo=" <> show testEndoFold)
   log ("revacc=" <> show testRevAccAndBoolFlag)
   log ("charat=" <> show testCharAt)
+  log ("flatmapfold=" <> show testFlatMapListFolds)

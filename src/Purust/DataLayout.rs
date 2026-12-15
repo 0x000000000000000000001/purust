@@ -10,7 +10,8 @@ pub fn Purust_DataLayout_memberLayoutImpl(
     use Purs_Data_Map_Internal::Map;
     use Purs_Data_Tuple::Tuple;
     if module_name.contains('.') { module_name = module_name.replace('.', "_"); }
-    let mut node = enums.as_ref();
+    let avl = Purs_Data_Map_Internal::__purust_map_as_avl_cow(enums.as_ref());
+    let mut node = avl.as_ref();
     while let Map::Node(_, _, key, _, left, right) = node {
         // Map keys are shared ADTs boxed unsized (ClassShared); the legacy
         // nested Class form is still accepted by the same helper.

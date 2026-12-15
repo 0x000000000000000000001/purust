@@ -58,7 +58,7 @@ import Purust.CodeGen.TypeRepr.Names (fieldBaseReference, fieldRenames, recordFi
 import Purust.CodeGen.TypeRepr.Render (closedRecordStruct, codegenExprTypeWithValueEnumsPure, extractAllArgTypes, extractFinalRetType, getArity, getTyPrefix, uncurriedFnArity, uncurriedFnSignature, unwrapType) as RenderReExport
 import Purust.CodeGen.TypeRepr.Render (codegenExprTypeWithValueEnumsPure)
 import Purust.CodeGen.TypeRepr.STArray (boxSTWorkerRet, boxScalarForRecordSetter, emitRecordFieldMut, isUnboxedRecordScalarTy, stArrBoxElem, stArrBufVariant, stArrElemKindFromType, stArrElemRustType, stArrElemType, stArrGetOpt, stArrGetOptTyped, stArrIsCopy, stArrLoadVal, stArrLogicalRustType, stArrParamRustType, stArrStoreVal, stWorkerApplyTargetRet, stWorkerRetRustType) as STArrayReExport
-import Purust.CodeGen.TypeRepr.StrBorrow (strVarIsBorrowSafe) as StrBorrowReExport
+import Purust.CodeGen.TypeRepr.StrBorrow (selfStrArgsOutliveLoop, strVarIsBorrowSafe) as StrBorrowReExport
 import Purust.CodeGen.TypeRepr.UnboxedRet (boxUnboxedRet, classifyExprTypeUnboxed, normalizeUnboxedFieldTy, sharedAdtUnboxInner, unboxedRetRustType) as UnboxedRetReExport
 import Purust.DataLayout (ValueEnums)
 import Purust.Threading (CoreUsageFilter)

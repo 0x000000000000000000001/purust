@@ -587,11 +587,13 @@ tryEmitUrecMapAlterInPlace c = do
       nothingFvs = freeVariables c.nothingArm
       aliveForKey = Set.unions [ c.alive, closureFvs, nothingFvs, Set.singleton baseNm ]
       ks = c.emitKeySetup aliveForKey
+      keyFvs = if c.keyKind == Just OrdString then freeVariables c.key else Set.empty
       letNames = Set.fromFoldable (map _.nm lets)
       jBaseAlive = Set.unions
         [ Set.delete baseNm (Set.delete c.fieldVar (Set.difference c.alive letNames))
         , Set.delete baseNm (Set.delete c.fieldVar closureFvs)
         , Set.delete baseNm nothingFvs
+        , Set.delete baseNm (Set.delete c.fieldVar keyFvs)
         ]
       letsReuse = c.boxCtx { unboxedRecStateVars = Map.insert baseNm (rs { movableFields = Set.empty }) c.boxCtx.unboxedRecStateVars }
       otherReuse = c.boxCtx { unboxedRecStateVars = Map.insert baseNm (rs { movableFields = sibMovableSet }) c.boxCtx.unboxedRecStateVars }

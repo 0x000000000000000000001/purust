@@ -9,3 +9,4 @@ pub fn stopCpuProfile() {}
 pub fn exitFailure() {
     std::process::exit(1);
 }
+

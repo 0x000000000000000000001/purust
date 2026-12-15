@@ -214,40 +214,79 @@ emitBorrowedAdtArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
          else if boundRepr == "crate::UnknownType" || boundRepr == "purust_core::Value" then "(" <> nm <> ").unwrap_class::<" <> ab.innerAdt <> ">()"
          else fallbackBorrow
     Just _ -> fallbackBorrow
-    Nothing -> case stripCodegenWrappers arg of
-      NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
-        | Just bNm <- localVarName base
-        , not (Map.member bNm reuseContext.unboxedVars)
-        , not (Map.member bNm reuseContext.stackListParams) ->
-            let bMod = case mbMod of
-                  Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
-                  Nothing -> modNameStr
-                bCtor = sanitizeIdent bCn
-            in case Map.lookup bNm reuseContext.borrowedTupleVars of
-              Just tv | bMod == "Data_Tuple" && bCtor == "Tuple" && ((fIdx == 0 && not tv.kIsStr) || fIdx == 1) ->
-                if not ab.rcBorrow then "(" <> (if fIdx == 0 then tv.kVar else tv.vVar) <> ").unwrap_class::<" <> ab.innerAdt <> ">()"
-                else fallbackBorrow
-              _ ->
-                let bEnum = if bMod == modNameStr then "crate::" <> sanitizeIdent bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent bTy
-                    bFqn = bMod <> "_" <> bCtor
-                    bRepr = operandTypeOf env base
-                    bRef = if Set.member bNm reuseContext.borrowedAdtVars then bNm
-                           else if Set.member bNm reuseContext.borrowedRcAdtVars then "(" <> bNm <> ").as_ref()"
-                           else if bRepr == "crate::UnknownType" || bRepr == "purust_core::Value" then "(" <> bNm <> ").unwrap_class::<" <> bEnum <> ">()"
-                           else "(" <> bNm <> ").as_ref()"
-                    matchPats = String.joinWith ", " (map (\idx -> if idx == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-                    declaredFieldTy = case Map.lookup bFqn aritiesMap of
-                      Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fIdx)
-                      Nothing -> Any
-                    fRepr = codegenExprTypeWithValueEnums valueEnums modNameStr false declaredFieldTy
-                in if fRepr == ab.adtRepr then
-                     if ab.rcBorrow
-                       then "{ match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf, _ => unreachable!() } }"
-                       else "{ match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf.as_ref(), _ => unreachable!() } }"
-                   else if not ab.rcBorrow && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") then
-                     "{ match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf.unwrap_class::<" <> ab.innerAdt <> ">(), _ => unreachable!() } }"
-                   else fallbackBorrow
-      _ -> fallbackBorrow
+    Nothing ->
+      let
+        peelCtorChain acc cur = case stripCodegenWrappers cur of
+          NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx)) ->
+            peelCtorChain (Array.cons { mbMod, bTy, bCn, fIdx } acc) base
+          other ->
+            if Array.null acc then Nothing else Just { root: other, steps: acc }
+        stepInfo s =
+          let bMod = case s.mbMod of
+                Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                Nothing -> modNameStr
+              bCtor = sanitizeIdent s.bCn
+              bEnum = if bMod == modNameStr then "crate::" <> sanitizeIdent s.bTy else "Purs_" <> bMod <> "::" <> sanitizeIdent s.bTy
+              declaredFieldTy = case Map.lookup (bMod <> "_" <> bCtor) aritiesMap of
+                Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) s.fIdx)
+                Nothing -> Any
+              fRepr = codegenExprTypeWithValueEnums valueEnums modNameStr false declaredFieldTy
+          in { bMod, bCtor, bEnum, fIdx: s.fIdx, fRepr }
+        emitChain steps k curRef = case Array.index steps k of
+          Nothing -> Nothing
+          Just s ->
+            let si = stepInfo s
+                bf = "__bf" <> show k
+                matchPats = String.joinWith ", " (map (\idx -> if idx == si.fIdx then "ref " <> bf else "_") (Array.range 0 si.fIdx)) <> ", .."
+            in case Array.index steps (k + 1) of
+              Nothing ->
+                if si.fRepr == ab.adtRepr then
+                  let leaf = if ab.rcBorrow then bf else bf <> ".as_ref()"
+                  in Just ("{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> leaf <> ", _ => unreachable!() } }")
+                else if not ab.rcBorrow && (si.fRepr == "crate::UnknownType" || si.fRepr == "purust_core::Value") then
+                  Just ("{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> bf <> ".unwrap_class::<" <> ab.innerAdt <> ">(), _ => unreachable!() } }")
+                else Nothing
+              Just sNext ->
+                let nextInfo = stepInfo sNext
+                    mbNextRef =
+                      if si.fRepr == "std::rc::Rc<" <> nextInfo.bEnum <> ">" then Just (bf <> ".as_ref()")
+                      else if si.fRepr == "crate::UnknownType" || si.fRepr == "purust_core::Value" then Just (bf <> ".unwrap_class::<" <> nextInfo.bEnum <> ">()")
+                      else Nothing
+                in mbNextRef >>= \nextRef ->
+                     emitChain steps (k + 1) nextRef # map (\inner ->
+                       "{ match " <> curRef <> " { " <> si.bEnum <> "::" <> si.bCtor <> "(" <> matchPats <> ") => " <> inner <> ", _ => unreachable!() } }")
+      in case peelCtorChain [] arg of
+        Just { root, steps }
+          | Just bNm <- localVarName root
+          , not (Map.member bNm reuseContext.unboxedVars)
+          , not (Map.member bNm reuseContext.stackListParams) ->
+              case steps, Map.lookup bNm reuseContext.borrowedTupleVars of
+                [ s0 ], Just tv ->
+                  let si0 = stepInfo s0
+                  in if si0.bMod == "Data_Tuple" && si0.bCtor == "Tuple" && ((si0.fIdx == 0 && not tv.kIsStr) || si0.fIdx == 1) then
+                       if not ab.rcBorrow then "(" <> (if si0.fIdx == 0 then tv.kVar else tv.vVar) <> ").unwrap_class::<" <> ab.innerAdt <> ">()"
+                       else fallbackBorrow
+                     else fromMaybe fallbackBorrow (case Array.head steps of
+                       Nothing -> Nothing
+                       Just hs ->
+                         let hsi = stepInfo hs
+                             bRepr = operandTypeOf env root
+                             bRef = if Set.member bNm reuseContext.borrowedAdtVars then bNm
+                                    else if Set.member bNm reuseContext.borrowedRcAdtVars then "(" <> bNm <> ").as_ref()"
+                                    else if bRepr == "crate::UnknownType" || bRepr == "purust_core::Value" then "(" <> bNm <> ").unwrap_class::<" <> hsi.bEnum <> ">()"
+                                    else "(" <> bNm <> ").as_ref()"
+                         in emitChain steps 0 bRef)
+                _, _ -> fromMaybe fallbackBorrow (case Array.head steps of
+                  Nothing -> Nothing
+                  Just hs ->
+                    let hsi = stepInfo hs
+                        bRepr = operandTypeOf env root
+                        bRef = if Set.member bNm reuseContext.borrowedAdtVars then bNm
+                               else if Set.member bNm reuseContext.borrowedRcAdtVars then "(" <> bNm <> ").as_ref()"
+                               else if bRepr == "crate::UnknownType" || bRepr == "purust_core::Value" then "(" <> bNm <> ").unwrap_class::<" <> hsi.bEnum <> ">()"
+                               else "(" <> bNm <> ").as_ref()"
+                    in emitChain steps 0 bRef)
+        _ -> fallbackBorrow
 
 useAdtBorrowAtCall :: BorrowArgEnv -> { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean } -> Int -> Boolean
 useAdtBorrowAtCall { reuseContext, alive, argsArray, argsFree } ab idx =

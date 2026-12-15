@@ -20,7 +20,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractFinalRetType, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (flattenLambda, inferTypeExpr, isNativeInt32Expr, rangeApplication, replaceIdentifier)
+import Purust.CodeGen.Ir.Core (flattenLambda, inferTypeExpr, isNativeInt32Expr, rangeApplication, replaceIdentifier, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.List.Analysis (matchStackListTagTest)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarTagTest)
@@ -54,18 +54,27 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     NeutralExpr (Abs _ _) -> case flattenLambda predArg of
                       Just (Tuple [ name ] body) | not (String.null name) ->
                         let bound' = Map.insert name ty bound
-                            bodyCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound' alive false body
-                            bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields bound' body
-                            -- The closure is emitted inline: `move` captures would
-                            -- consume outer locals that the surrounding expression
-                            -- still uses. Capture clones instead and rewrite the
-                            -- body to reference them.
-                            captured = Array.fromFoldable (Set.difference
+                            capturedSet = Set.difference
                               (Set.intersection (freeVariables body) (Set.fromFoldable (Map.keys bound)))
-                              (Set.singleton name))
+                              (Set.singleton name)
+                            captured = Array.fromFoldable capturedSet
+                            predReuse = (shadowReuseVars [ name ] reuseContext)
+                              { borrowedRefValVars = Set.empty
+                              , borrowedRcAdtVars = Set.empty
+                              , borrowedStrVars = Set.empty
+                              , linearLoopMaps = Map.empty
+                              , activeScopedEnv = Nothing
+                              }
+                            bodyCode = emitExpr renames valueEnums currentMod allZeroArity predReuse Nothing aritiesMap globalClassFields bound' (Set.union alive capturedSet) false body
+                            bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields bound' body
                             captureName capturedName = "__purust_cap_" <> capturedName
+                            cloneCapture capturedName =
+                              if Set.member capturedName reuseContext.borrowedRefValVars then "(*" <> capturedName <> ").clone()"
+                              else if Set.member capturedName reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> capturedName <> ")"
+                              else if Set.member capturedName reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> capturedName <> ")"
+                              else capturedName <> ".clone()"
                             capturePrelude = Array.foldl (\acc capturedName ->
-                              acc <> "let mut " <> captureName capturedName <> " = " <> capturedName <> ".clone(); ")
+                              acc <> "let mut " <> captureName capturedName <> " = " <> cloneCapture capturedName <> "; ")
                               "" captured
                             substitutedBody = Array.foldl (\acc capturedName ->
                               replaceIdentifier capturedName (captureName capturedName) acc) bodyCode captured

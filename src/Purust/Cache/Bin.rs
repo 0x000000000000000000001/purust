@@ -455,11 +455,12 @@ pub fn checkTypeStreamEnd(r: &BinReader) {
     if !g.ok {
         return;
     }
-    if let Some(ref tr_arc) = g.type_reader {
+    let bad = g.type_reader.as_ref().is_some_and(|tr_arc| {
         let tr = tr_arc.lock().unwrap();
-        if !tr.ok || tr.pos != tr.data.len() {
-            g.ok = false;
-        }
+        !tr.ok || tr.pos != tr.data.len()
+    });
+    if bad {
+        g.ok = false;
     }
 }
 
@@ -993,3 +994,4 @@ pub fn getOrLoadImpl(m: &ImplMemo, key: &str, loader: impl Fn(()) -> Value) -> V
         }
     }
 }
+

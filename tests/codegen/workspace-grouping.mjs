@@ -189,3 +189,28 @@ test('bitset transitiveImports matches exact reachability across chains, diamond
   assert.ok(Set_.member(ordString)('M_0')(m71), 'M_71 transitively reaches M_0');
   assert.ok(!Set_.member(ordString)('M_71')(m71), 'non-cyclic vertex does not include itself');
 });
+
+test('wrapGroupedModuleSource never rewrites crate:: inside string literals, raw strings, lifetimes, or comments', () => {
+  const modToGroup = mapFrom([['Mod_A', 'purs_g000']]);
+  const rawSrc = [
+    'use purust_core::*;',
+    'pub fn f<\'a>(x: &\'a crate::UnknownType) -> crate::UnknownType {',
+    '    // comment mentioning crate::UnknownType',
+    '    /* block /* nested */ crate::Value */',
+    '    let s1 = "crate::UnknownType and \\"crate::Value\\"";',
+    '    let s2 = r#"use crate::*; crate::Foo"#;',
+    '    let ch = \'c\';',
+    '    let my_crate_ref = my_crate::keep_me();',
+    '    let real_ref = crate::helper(x);',
+    '    real_ref',
+    '}',
+  ].join('\n');
+  const wrapped = wrapGroupedModuleSource('Mod_A')('purs_g000')(true)([])(modToGroup)(rawSrc);
+  assert.ok(wrapped.includes('x: &\'a self::UnknownType) -> self::UnknownType'), 'rewrites crate:: types after lifetime');
+  assert.ok(wrapped.includes('let real_ref = self::helper(x);'), 'rewrites real crate:: path');
+  assert.ok(wrapped.includes('let s1 = "crate::UnknownType and \\"crate::Value\\"";'), 'preserves quoted string literal');
+  assert.ok(wrapped.includes('let s2 = r#"use crate::*; crate::Foo"#;'), 'preserves raw string literal');
+  assert.ok(wrapped.includes('// comment mentioning crate::UnknownType'), 'preserves line comment');
+  assert.ok(wrapped.includes('/* block /* nested */ crate::Value */'), 'preserves nested block comment');
+  assert.ok(wrapped.includes('my_crate::keep_me()'), 'preserves identifier suffix crate::');
+});

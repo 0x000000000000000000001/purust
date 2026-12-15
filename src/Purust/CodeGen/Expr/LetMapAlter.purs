@@ -138,12 +138,14 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           guard (nIns.keyKind == info.keyKind && eqPureKeyExpr nIns.key info.key && localVarName nIns.map == Just mpNm && not (Set.member mpNm (freeVariables nIns.val)))
           pure (Just nIns.val)
       let usedInClosure = Set.union (Set.delete info.fieldVar (freeVariables jIns.val)) (fromMaybe Set.empty (map freeVariables nValMb))
+          keyFvs = if info.keyKind == Just OrdString then freeVariables info.key else Set.empty
           ks = emitKeySetup (Set.unions [ alive, usedInClosure, Set.singleton mpNm ])
-          jAlive = Set.delete info.fieldVar alive
+          jAlive = Set.delete info.fieldVar (Set.union alive keyFvs)
+          nAlive = Set.union alive keyFvs
           jRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields justBound jAlive false jIns.val
           jCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields justBound jIns.val) jRaw
           nBoxMb = map (\nv ->
-            let nRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false nv
+            let nRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound nAlive false nv
             in boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound nv) nRaw
           ) nValMb
       case mbLinFold of
@@ -182,7 +184,7 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           let nCode = case nBoxMb of
                 Nothing -> "(std::option::Option::None, ())"
                 Just nBox -> "(std::option::Option::Some(" <> nBox <> "), ())"
-              mCode = emitBoxed mapTy (Set.union alive usedInClosure) info.mp
+              mCode = emitBoxed mapTy (Set.unions [ alive, usedInClosure, keyFvs ]) info.mp
               altClos = "|__purust_hit| match __purust_hit { std::option::Option::Some(mut " <> info.fieldVar <> ") => (std::option::Option::Some(" <> jCode <> "), ()), std::option::Option::None => " <> nCode <> " }"
               altCall = case info.keyKind of
                 Just OrdInt -> mapPrefix <> "__purust_map_alter_in_place_int(__mk_k, " <> altClos <> ", " <> mCode <> ").0"
@@ -274,11 +276,13 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
               in s0 <> " " <> sRest <> " " <> sRet
           detachCode = "let mut _base = " <> baseMove <> "; " <> allDetachLhs <> " = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base { let __rm = purust_core::RecordSlot::rec_make_mut(__rr); " <> allDetachFast <> " } else { " <> allDetachSlow <> " }; "
           closReuse = boxCtx { borrowedRefValVars = Set.insert baseNm boxCtx.borrowedRefValVars }
+          keyFvsB = if info.keyKind == Just OrdString then freeVariables info.key else Set.empty
           letNames = Set.fromFoldable (map _.nm lets)
           jBaseAlive = Set.unions
             [ Set.delete baseNm (Set.delete info.fieldVar (Set.difference alive letNames))
             , Set.delete baseNm (Set.delete info.fieldVar closureFvs)
             , Set.delete baseNm nothingFvs
+            , Set.delete baseNm (Set.delete info.fieldVar keyFvsB)
             ]
           baseClosureAlive = Set.insert "_base" jBaseAlive
           sibBound = Map.insert "_base" baseTy (Array.foldl (\b pk -> Map.insert (sibVarName pk) Any b) justBoundB sibDetached)
@@ -426,7 +430,8 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           mapFldBase = fieldBase renames mapField
           detachCode = "let mut _base = " <> baseMove <> "; let mut __purust_upd_map = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base { let __rm = purust_core::RecordSlot::rec_make_mut(__rr); __rm." <> mapFldId <> ".take().unwrap() } else { let __d0 = _base.get_" <> mapFldBase <> "(); _base.set_" <> mapFldBase <> "(purust_core::Value::Unit); __d0 }; "
           closReuse = boxCtx { borrowedRefValVars = Set.insert baseNm boxCtx.borrowedRefValVars }
-          baseClosureAlive = Set.union (Set.delete baseNm (Set.delete c.letName alive)) (Set.delete baseNm closureFvs)
+          keyFvsB2 = if info.keyKind == Just OrdString then freeVariables info.key else Set.empty
+          baseClosureAlive = Set.unions [ Set.delete baseNm (Set.delete c.letName alive), Set.delete baseNm closureFvs, Set.delete baseNm (Set.delete c.letName keyFvsB2) ]
           valAlive = Set.union baseClosureAlive (Set.delete c.letName (freeVariables c.rest))
           jRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields justBound (Set.insert info.fieldVar valAlive) false info.justArm
           jCode = boxUnbox renames valueEnums globalClassFields currentMod bodyTy (inferTypeExpr currentMod aritiesMap globalClassFields justBound info.justArm) jRaw

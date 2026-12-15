@@ -14,11 +14,13 @@ No syntax changes, language pragmas, or runtime wrappers are required.
 
 Standard PureScript libraries that contain `.js` FFI (`prelude`, `effect`,
 `console`, `arrays`, `strings`, `ordered-collections`, `foreign-object`, `st`,
-`refs`, `aff`, `argonaut-core`, …) need their matching `purust-*` Rust port
-configured under `workspace.extraPackages` in `spago.yaml`.
+`refs`, `aff`, `argonaut-core`, ...) need their matching `purust-*` Rust port
+configured under `workspace.extraPackages` in `spago.yaml`. Pure PureScript
+libraries (no JavaScript FFI) work directly from the PureScript Registry with no
+override.
 
-See [`bootstrap-sources.json`](../bootstrap-sources.json) for the full list of
-57 pinned `purust-*` library ports.
+<!-- purust:libraries-migration:start -->
+Pinned revisions for `v1.0.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.0.0/bootstrap-sources.json) (see the [Libraries guide](libraries.md) for all 57 ports):
 
 ```yaml
 workspace:
@@ -27,17 +29,28 @@ workspace:
   extraPackages:
     prelude:
       git: https://github.com/0x000000000000000000001/purust-prelude.git
-      ref: <commit-from-bootstrap-sources.json>
+      ref: 0fb47422b6f192d8aaf7e5fdc9f6095c74e02541
     effect:
       git: https://github.com/0x000000000000000000001/purust-effect.git
-      ref: <commit-from-bootstrap-sources.json>
+      ref: 1fb2526e332e1400d3046f93cc9ddc8b9ae617a2
     console:
       git: https://github.com/0x000000000000000000001/purust-console.git
-      ref: <commit-from-bootstrap-sources.json>
+      ref: ad20fdf9cb7721390b91fe1da94439a9e1e349a6
+    arrays:
+      git: https://github.com/0x000000000000000000001/purust-arrays.git
+      ref: 22f2d5583311bab06d125e8f1a14109bd7187537
+    strings:
+      git: https://github.com/0x000000000000000000001/purust-strings.git
+      ref: 8f38161285bb7cfdfe7d75c91fd92510a1e46115
 ```
+<!-- purust:libraries-migration:end -->
 
-After updating `spago.yaml`, run `spago fetch` once to populate `.spago/` and
-`spago.lock`, then compile with `purust --main Main -o app`.
+Include transitive FFI dependencies in `workspace.extraPackages` (Spago only
+fetches entries in your transitive `dependencies`, so you can safely paste the
+full block from the [Libraries guide](libraries.md)). After updating
+`spago.yaml`, run `spago fetch` once to populate `.spago/` and `spago.lock` (no
+`spago build` needed), then compile with `purust --main Main -o app`. Official
+`purust-*` libraries need zero `Cargo.toml` configuration.
 
 ### 3. Port application-specific `.js` FFI to `.rs`
 

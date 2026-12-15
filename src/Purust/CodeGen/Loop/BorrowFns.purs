@@ -2,6 +2,7 @@
 module Purust.CodeGen.Loop.BorrowFns
   ( computeStrBorrowFns
   , computeModuleStrBorrowFns
+  , computeLocalAndExportedStrBorrowFns
   , computeAdtBorrowFns
   , computeValBorrowFns
   ) where
@@ -140,10 +141,41 @@ computeModuleStrBorrowFns aritiesMap globalClassFields externalStrBorrowFns (Mod
   in if modNameStr == "Data_Map_Internal" || modNameStr == "Data_List_Types" || modNameStr == "Data_List" then Map.empty
      else
        let exportedIdents = Set.fromFoldable coreFnMod.exports
-           nonRecExportedGroups = Array.filter (\g -> not g.recursive) backendMod.bindings
-           found = computeStrBorrowFns modNameStr aritiesMap globalClassFields externalStrBorrowFns exportedIdents nonRecExportedGroups
-           exportedFullNames = Set.map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) exportedIdents
-       in Map.filterKeys (\k -> Set.member k exportedFullNames) found
+           nonRecExportedNames = Set.fromFoldable $ Array.concatMap (\g ->
+             if g.recursive then []
+             else Array.mapMaybe (\(Tuple ident@(Ident n) _) ->
+               if Set.member ident exportedIdents then Just (modNameStr <> "_" <> sanitizeIdent n) else Nothing
+             ) g.bindings
+           ) backendMod.bindings
+           found = computeStrBorrowFns modNameStr aritiesMap globalClassFields externalStrBorrowFns exportedIdents backendMod.bindings
+       in Map.filterKeys (\k -> Set.member k nonRecExportedNames) found
+
+-- | Compute `localStrBorrowFns` while pinning exported non-recursive functions
+-- | to the exact signature published by `computeModuleStrBorrowFns` on the raw
+-- | `backendMod.bindings`, guaranteeing 100% cross-module `__sborrow` ABI parity.
+computeLocalAndExportedStrBorrowFns
+  :: String
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String (Set.Set Int)
+  -> Set.Set Ident
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map.Map String (Set.Set Int)
+computeLocalAndExportedStrBorrowFns modNameStr aritiesMap globalClassFields externalStrBorrowFns exportedIdents rawGroups namedGroups =
+  let
+    nonRecExportedNames = Set.fromFoldable $ Array.concatMap (\g ->
+      if g.recursive then []
+      else Array.mapMaybe (\(Tuple ident@(Ident n) _) ->
+        if Set.member ident exportedIdents then Just (modNameStr <> "_" <> sanitizeIdent n) else Nothing
+      ) g.bindings
+    ) rawGroups
+    published =
+      if modNameStr == "Data_Map_Internal" || modNameStr == "Data_List_Types" || modNameStr == "Data_List" then Map.empty
+      else Map.filterKeys (\k -> Set.member k nonRecExportedNames)
+             (computeStrBorrowFns modNameStr aritiesMap globalClassFields externalStrBorrowFns exportedIdents rawGroups)
+    localAll = computeStrBorrowFns modNameStr aritiesMap globalClassFields externalStrBorrowFns exportedIdents namedGroups
+  in Map.union published (Map.filterKeys (\k -> not (Set.member k nonRecExportedNames)) localAll)
 
 -- | Identify self-recursive scalar-returning top-level tree functions whose
 -- | `Rc<T>` ADT parameter is only inspected (`OpIsTag`/`GetCtorField`) and
@@ -323,11 +355,19 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields groups =
                      goSh b = (countUses b).dup
                    tailSelfArgsBorrowable pName pIdx targetRepr = goT
                      where
+                     isBorrowableChain a = case stripCodegenWrappers a of
+                       NeutralExpr (Local _ _) -> localVarName a == Just pName
+                       NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ _ cId _ fIdx)) ->
+                         let fR = codegenExprTypeWithValueEnums valueEnums modNameStr false (fieldDeclaredTy mbM cId fIdx)
+                         in (String.indexOf (Pattern "std::rc::Rc<") fR == Just 0 || fR == "crate::UnknownType" || fR == "purust_core::Value")
+                              && isBorrowableChain base
+                       _ -> false
                      isBorrowableTailArg a = case stripCodegenWrappers a of
                        NeutralExpr (Local _ _) -> localVarName a == Just pName
-                       NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ _ cId _ fIdx))
-                         | localVarName base == Just pName ->
-                             codegenExprTypeWithValueEnums valueEnums modNameStr false (fieldDeclaredTy mbM cId fIdx) == targetRepr
+                       NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ _ cId _ fIdx)) ->
+                         let fR = codegenExprTypeWithValueEnums valueEnums modNameStr false (fieldDeclaredTy mbM cId fIdx)
+                         in (fR == targetRepr || fR == "crate::UnknownType" || fR == "purust_core::Value")
+                              && isBorrowableChain base
                        _ -> false
                      goT e = case stripCodegenWrappers e of
                        NeutralExpr (App fn as)
@@ -335,9 +375,15 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields groups =
                              case Array.index (NonEmptyArray.toArray as) pIdx of
                                Just a -> isBorrowableTailArg a
                                Nothing -> false
+                       NeutralExpr (UncurriedApp fn as)
+                         | directCallName modNameStr fn == Just identName && Array.length as == arity ->
+                             case Array.index as pIdx of
+                               Just a -> isBorrowableTailArg a
+                               Nothing -> false
                        NeutralExpr (Branch pairs def) ->
                          Array.all (\(Pair _ b) -> goT b) (NonEmptyArray.toArray pairs) && goT def
                        NeutralExpr (Let mbId lvl _ b) -> identOf mbId lvl == pName || goT b
+                       NeutralExpr (LetRec _ _ b) -> goT b
                        NeutralExpr (PrimOp (Op2 OpBooleanAnd _ r)) -> goT r
                        NeutralExpr (PrimOp (Op2 OpBooleanOr _ r)) -> goT r
                        _ -> true

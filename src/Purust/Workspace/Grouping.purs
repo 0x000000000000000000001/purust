@@ -32,6 +32,7 @@ import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
+import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
@@ -535,13 +536,14 @@ wrapGroupedModuleSource modKey myGroup isSubmod depKeys modToGroup rawSrc =
          || (String.indexOf (Pattern "use Purs_") t == Just 0 && String.contains (Pattern "::*;\x00") (t <> "\x00")))
 
 -- Replace `crate::` with `self::` everywhere outside the verbatim user body of
--- `mod __purust_ffi { ... } // __purust_ffi_end`.
+-- `mod __purust_ffi { ... } // __purust_ffi_end` and outside Rust string/char
+-- literals and comments.
 rewriteCrateOutsideFfi :: String -> String
 rewriteCrateOutsideFfi src =
   let
     startMark = "mod __purust_ffi {\n"
     endMark = "\n} // __purust_ffi_end"
-    rep = String.replaceAll (Pattern "crate::") (Replacement "self::")
+    rep = replaceCrateOutsideLiterals
   in case String.indexOf (Pattern startMark) src of
     Nothing -> rep src
     Just sIdx ->
@@ -555,3 +557,100 @@ rewriteCrateOutsideFfi src =
             ffiBlock = String.take eIdx rest
             after = String.drop eIdx rest
           in rep before <> ffiBlock <> rep after
+
+-- Lexically scan a Rust source chunk and replace `crate::` with `self::` only
+-- in code tokens (never inside `"..."`, raw strings `r#"..."#`, char literals,
+-- or `//` / `/* ... */` comments).
+replaceCrateOutsideLiterals :: String -> String
+replaceCrateOutsideLiterals input =
+  if not (String.contains (Pattern "crate::") input) then input
+  else go 0 0 []
+  where
+  n = SCU.length input
+
+  isIdentChar c =
+    (c >= 'a' && c <= 'z')
+      || (c >= 'A' && c <= 'Z')
+      || (c >= '0' && c <= '9')
+      || c == '_'
+
+  isWordBoundary idx =
+    idx <= 0 || not (maybe false isIdentChar (SCU.charAt (idx - 1) input))
+
+  flush from to acc =
+    if to > from then Array.snoc acc (SCU.slice from to input) else acc
+
+  skipLineComment i =
+    if i >= n then n
+    else if SCU.charAt i input == Just '\n' then i + 1
+    else skipLineComment (i + 1)
+
+  skipBlockComment i depth =
+    if i >= n || depth <= 0 then i
+    else if SCU.charAt i input == Just '/' && SCU.charAt (i + 1) input == Just '*' then
+      skipBlockComment (i + 2) (depth + 1)
+    else if SCU.charAt i input == Just '*' && SCU.charAt (i + 1) input == Just '/' then
+      skipBlockComment (i + 2) (depth - 1)
+    else
+      skipBlockComment (i + 1) depth
+
+  skipQuoted i =
+    if i >= n then n
+    else case SCU.charAt i input of
+      Just '\\' -> skipQuoted (i + 2)
+      Just '"' -> i + 1
+      _ -> skipQuoted (i + 1)
+
+  countHashes i acc =
+    if SCU.charAt i input == Just '#' then countHashes (i + 1) (acc + 1)
+    else acc
+
+  hasHashesAt i k =
+    if k <= 0 then true
+    else if SCU.charAt i input == Just '#' then hasHashesAt (i + 1) (k - 1)
+    else false
+
+  skipRawString i hashes =
+    if i >= n then n
+    else if SCU.charAt i input == Just '"' && hasHashesAt (i + 1) hashes then
+      i + 1 + hashes
+    else
+      skipRawString (i + 1) hashes
+
+  skipEscapedChar i limit =
+    if i >= n || i >= limit then i
+    else if SCU.charAt i input == Just '\'' then i + 1
+    else skipEscapedChar (i + 1) limit
+
+  rawStringPrefixStart i =
+    isWordBoundary i
+      || ( (SCU.charAt (i - 1) input == Just 'b' || SCU.charAt (i - 1) input == Just 'c')
+             && isWordBoundary (i - 1)
+         )
+
+  go segStart i acc
+    | i >= n = String.joinWith "" (flush segStart n acc)
+    | otherwise = case SCU.charAt i input of
+        Just '/' | SCU.charAt (i + 1) input == Just '/' ->
+          go segStart (skipLineComment (i + 2)) acc
+        Just '/' | SCU.charAt (i + 1) input == Just '*' ->
+          go segStart (skipBlockComment (i + 2) 1) acc
+        Just '"' ->
+          go segStart (skipQuoted (i + 1)) acc
+        Just 'r' | rawStringPrefixStart i ->
+          let hashes = countHashes (i + 1) 0
+          in if SCU.charAt (i + 1 + hashes) input == Just '"' then
+               go segStart (skipRawString (i + 2 + hashes) hashes) acc
+             else
+               go segStart (i + 1) acc
+        Just '\'' ->
+          if SCU.charAt (i + 1) input == Just '\\' then
+            go segStart (skipEscapedChar (i + 2) (i + 16)) acc
+          else if SCU.charAt (i + 2) input == Just '\'' then
+            go segStart (i + 3) acc
+          else
+            go segStart (i + 1) acc
+        Just 'c' | i + 7 <= n && isWordBoundary i && SCU.slice i (i + 7) input == "crate::" ->
+          go (i + 7) (i + 7) (Array.snoc (flush segStart i acc) "self::")
+        _ ->
+          go segStart (i + 1) acc

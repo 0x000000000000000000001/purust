@@ -85,13 +85,30 @@ to multi-threaded `Arc` ownership and Tokio with no extra flags.
 ## 3. Add PureScript libraries
 
 PureScript libraries that ship JavaScript FFI (`prelude`, `effect`, `console`,
-`arrays`, `strings`, `aff`, …) require their corresponding `purust-*` Rust port
-(pinned in [`bootstrap-sources.json`](../bootstrap-sources.json)).
+`arrays`, `strings`, `aff`, ...) require their corresponding `purust-*` Rust
+port (see the [Libraries guide](libraries.md) for all 57 ports and
+copy-pasteable `extraPackages` snippets, or [`bootstrap-sources.json`](../bootstrap-sources.json)).
+Pure PureScript packages (with no JavaScript FFI) work directly from the
+PureScript Registry with no override.
 
 ### Option A: Local sibling checkouts (zero Node.js, zero Spago)
 
-Place `purust-prelude`, `purust-effect`, and `purust-console` next to your
-project directory and declare `path:` overrides in `spago.yaml`:
+Clone the pinned ports next to your project directory:
+
+<!-- purust:libraries-clone:start -->
+```bash
+cd ..
+git clone https://github.com/0x000000000000000000001/purust-prelude.git
+git -C purust-prelude checkout --detach 0fb47422b6f192d8aaf7e5fdc9f6095c74e02541
+git clone https://github.com/0x000000000000000000001/purust-effect.git
+git -C purust-effect checkout --detach 1fb2526e332e1400d3046f93cc9ddc8b9ae617a2
+git clone https://github.com/0x000000000000000000001/purust-console.git
+git -C purust-console checkout --detach ad20fdf9cb7721390b91fe1da94439a9e1e349a6
+cd hello
+```
+<!-- purust:libraries-clone:end -->
+
+Declare `path:` overrides in `hello/spago.yaml`:
 
 ```yaml
 package:
@@ -131,12 +148,52 @@ rm -f src/Main.rs
 purust --main Main -o hello && ./hello
 ```
 
+> **Note on transitive dependencies without `spago.lock`:** `prelude`, `effect`,
+> and `console` have no external PureScript dependencies, so cloning just those
+> three works standalone. If you add a port that depends on pure PureScript
+> packages (such as `maybe`, `either`, or `tuples`) without a `spago.lock`, you
+> must also clone and list those pure dependencies under
+> `workspace.extraPackages.*.path`. For larger dependency graphs, use Option B
+> below so `spago fetch` resolves pure Registry packages automatically.
+
 ### Option B: Spago workspace (`spago.lock` + `purust-*` overrides)
 
 In a standard Spago workspace, override FFI packages under
-`workspace.extraPackages` with `git:` + `ref:` entries from
-`bootstrap-sources.json`, run `spago fetch` once to populate `.spago/` and
-`spago.lock`, and build with `purust --main Main -o hello`.
+`workspace.extraPackages` using the pinned revisions from the
+[Libraries guide](libraries.md):
+
+<!-- purust:libraries-spago:start -->
+```yaml
+package:
+  name: hello
+  dependencies:
+    - prelude
+    - effect
+    - console
+
+workspace:
+  packageSet:
+    registry: 77.10.1
+  extraPackages:
+    prelude:
+      git: https://github.com/0x000000000000000000001/purust-prelude.git
+      ref: 0fb47422b6f192d8aaf7e5fdc9f6095c74e02541
+    effect:
+      git: https://github.com/0x000000000000000000001/purust-effect.git
+      ref: 1fb2526e332e1400d3046f93cc9ddc8b9ae617a2
+    console:
+      git: https://github.com/0x000000000000000000001/purust-console.git
+      ref: ad20fdf9cb7721390b91fe1da94439a9e1e349a6
+```
+<!-- purust:libraries-spago:end -->
+
+Run `spago fetch` once to populate `.spago/` and `spago.lock` (you do **not**
+need `spago build` or an external `purs`), then compile with:
+
+```bash
+spago fetch
+purust --main Main -o hello && ./hello
+```
 
 ## 4. Use Cargo crates
 
@@ -192,6 +249,7 @@ purust --sources "src/**/*.purs" --main Main -o hello && ./hello
 
 ## Next steps
 
+- Browse all 57 `purust-*` Rust library ports and copy-pasteable `extraPackages` snippets: [Libraries guide](libraries.md)
 - Write idiomatic Rust FFI functions and add external Cargo crates: [Idiomatic Rust FFI](ffi-idiomatic.md) · [Low-level FFI & Cargo](ffi.md)
 - Migrate an existing PureScript JS project: [Migration guide](migration.md#from-a-javascript-project)
 - Browse runnable examples: [Hello World](../examples/hello-world/README.md) · [Hello FFI](../examples/hello-ffi/README.md) · [FFI session](../examples/ffi-session/README.md)

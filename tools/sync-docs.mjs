@@ -9,7 +9,76 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+const sources = JSON.parse(readFileSync(join(ROOT, "bootstrap-sources.json"), "utf8"));
 const VERSION = pkg.version;
+const TAG = `v${VERSION}`;
+const REPO = "https://github.com/0x000000000000000000001/purust";
+
+const fence = (lang, lines) => "```" + lang + "\n" + lines.join("\n") + "\n```";
+const libraryEntries = Object.entries(sources.libraries ?? {}).sort(([a], [b]) => a.localeCompare(b));
+const libPin = (name) => {
+  const pin = sources.libraries?.[name];
+  if (!pin || !/^[a-f0-9]{40}$/.test(pin.rev) || !pin.url) {
+    throw new Error(`bootstrap-sources.json: invalid library pin for ${name}`);
+  }
+  return pin;
+};
+const extraPackagesLines = (entries) => [
+  "  extraPackages:",
+  ...entries.flatMap(([name, pin]) => [`    ${name}:`, `      git: ${pin.url}`, `      ref: ${pin.rev}`]),
+];
+const catalogTable = [
+  "| Package | Repository | Pinned commit |",
+  "| --- | --- | --- |",
+  ...libraryEntries.map(([name, pin]) => {
+    const repoUrl = pin.url.replace(/\.git$/, "");
+    const repoName = repoUrl.split("/").pop();
+    return `| \`${name}\` | [${repoName}](${repoUrl}) | \`${pin.rev.slice(0, 12)}\` |`;
+  }),
+].join("\n");
+const catalogBlock = [
+  `Pinned revisions for \`${TAG}\` from [\`bootstrap-sources.json\`](${REPO}/blob/${TAG}/bootstrap-sources.json) (${libraryEntries.length} ports):`,
+  "",
+  "<details>",
+  `<summary>Copy-pasteable <code>workspace.extraPackages</code> snippet (all ${libraryEntries.length} ports)</summary>`,
+  "",
+  fence("yaml", ["workspace:", "  packageSet:", "    registry: 77.10.1", ...extraPackagesLines(libraryEntries)]),
+  "",
+  "</details>",
+  "",
+  catalogTable,
+].join("\n");
+const quickstartCloneBlock = fence("bash", [
+  "cd ..",
+  ...["prelude", "effect", "console"].flatMap((name) => {
+    const pin = libPin(name);
+    return [`git clone ${pin.url}`, `git -C purust-${name} checkout --detach ${pin.rev}`];
+  }),
+  "cd hello",
+]);
+const quickstartSpagoBlock = fence("yaml", [
+  "package:",
+  "  name: hello",
+  "  dependencies:",
+  "    - prelude",
+  "    - effect",
+  "    - console",
+  "",
+  "workspace:",
+  "  packageSet:",
+  "    registry: 77.10.1",
+  ...extraPackagesLines(["prelude", "effect", "console"].map((name) => [name, libPin(name)])),
+]);
+const migrationLibrariesBlock = [
+  `Pinned revisions for \`${TAG}\` from [\`bootstrap-sources.json\`](${REPO}/blob/${TAG}/bootstrap-sources.json) (see the [Libraries guide](libraries.md) for all ${libraryEntries.length} ports):`,
+  "",
+  fence("yaml", [
+    "workspace:",
+    "  packageSet:",
+    "    registry: 77.10.1",
+    ...extraPackagesLines(["prelude", "effect", "console", "arrays", "strings"].map((name) => [name, libPin(name)])),
+  ]),
+].join("\n");
 
 const replaceBlock = (text, name, content) => {
   const start = `<!-- purust:${name}:start -->`;
@@ -44,6 +113,23 @@ git clone https://github.com/0x000000000000000000001/purust.git && cd purust && 
 
 - **Manual binary:** download \`purust-${VERSION}-<target>\` and \`purust-${VERSION}-<target>-SHA256SUMS\` from [release \`v${VERSION}\`](https://github.com/0x000000000000000000001/purust/releases/tag/v${VERSION}) (or [all releases](https://github.com/0x000000000000000000001/purust/releases)), verify, \`chmod +x\`, and place on \`PATH\` as \`purust\`.`,
       ),
+  },
+  {
+    path: "docs/quickstart.md",
+    update: (text) =>
+      replaceBlock(
+        replaceBlock(text, "libraries-clone", quickstartCloneBlock),
+        "libraries-spago",
+        quickstartSpagoBlock,
+      ),
+  },
+  {
+    path: "docs/migration.md",
+    update: (text) => replaceBlock(text, "libraries-migration", migrationLibrariesBlock),
+  },
+  {
+    path: "docs/libraries.md",
+    update: (text) => replaceBlock(text, "libraries-catalog", catalogBlock),
   },
   {
     path: "docs/publication-scope.md",

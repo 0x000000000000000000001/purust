@@ -554,11 +554,12 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                        orderedExprs = map (\f -> fromMaybe f.expr (Map.lookup f.key propMap)) fieldEntries
                        eFrees = map freeVariables orderedExprs
                        allLeafFvs = Array.foldl Set.union Set.empty eFrees
+                       strMapFvs = Array.foldl (\acc (Tuple idx f) -> if Map.member f.varName strMapFields then Set.union acc (fromMaybe Set.empty (Array.index eFrees idx)) else acc) Set.empty (Array.mapWithIndex Tuple fieldEntries)
                        perField = Array.mapWithIndex (\i f ->
                          let exprI = fromMaybe f.expr (Array.index orderedExprs i)
                              unchanged = localVarName exprI == Just f.varName || skipVar == Just f.varName
                              subF = Array.drop (i + 1) eFrees
-                             aAlive = Set.union curAlive (Array.foldl Set.union Set.empty subF)
+                             aAlive = Set.unions [ curAlive, strMapFvs, Array.foldl Set.union Set.empty subF ]
                          in if unchanged then { prep: "", apply: "" }
                             else case Map.lookup f.varName linearFieldMap of
                               Just lm ->

@@ -191,7 +191,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    capRefArgs = String.joinWith ", " (map (\c -> if isGenBor c then sanitizeIdent c else "&" <> sanitizeIdent c) capturedArr)
                    capRefDecls = String.joinWith ", " (map (\c -> sanitizeIdent c <> ": &" <> codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))) capturedArr)
                    genWorkerReuse =
-                     let baseGenCtx = boxCtx { borrowedStrVars = Set.empty, borrowedRefValVars = genBor.refCaps, borrowedRcAdtVars = genBor.rcCaps, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, unwrappedUncurriedVars = Map.empty, lazySelfVars = if useLazySelf then Map.singleton (sanitizeIdent n) (mkSelfFn <> "(" <> capRefArgs <> ")") else Map.empty }
+                     let baseGenCtx = boxCtx { borrowedStrVars = Set.empty, borrowedRefValVars = genBor.refCaps, borrowedRcAdtVars = genBor.rcCaps, linearLoopMaps = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, unwrappedUncurriedVars = Map.empty, lazySelfVars = if useLazySelf then Map.singleton (sanitizeIdent n) (mkSelfFn <> "(" <> capRefArgs <> ")") else Map.empty }
                          r1 = case linearMapParam of
                            Just lm -> baseGenCtx { linearLoopMaps = Map.insert lm.paramName { kind: lm.kind, varName: lm.varName } baseGenCtx.linearLoopMaps }
                            Nothing -> baseGenCtx
