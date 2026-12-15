@@ -235,7 +235,7 @@ emitArenaCompanions emitExpr renames valueEnums modNameStr allZeroArity reuseCon
             nonEnvDecls = Array.catMaybes (Array.mapWithIndex (\i d -> if i == seSpec.envIdx then Nothing else Just d) valParamDecls)
             seParamDecl = "__purust_se: &mut " <> seTyStr
             scParamsDecl = String.joinWith ", " (arenaArgDecl <> nonEnvDecls <> asciiDecls <> [ seParamDecl ])
-            scBody = "let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = " <> bodyFinal <> ";\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res"
+            scBody = "let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = {\n" <> bodyFinal <> "\n    };\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res"
             arenaPass = if sp.allocates then [ "__purust_arena" ] else []
             nonEnvPass = Array.catMaybes (Array.mapWithIndex (\i p -> if i == seSpec.envIdx then Nothing else Just (sanitizeIdent p)) deduped)
             asciiPass = map (\i -> "__purust_ascii_" <> show i) sp.asciiIdxs

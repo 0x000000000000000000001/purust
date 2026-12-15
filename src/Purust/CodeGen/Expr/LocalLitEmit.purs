@@ -245,7 +245,14 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
                           pCalls = String.joinWith ", " (map (\p -> "(" <> p <> ") as i32") pNames)
                       in "purust_core::Func" <> show ar <> "::Shared(std::rc::Rc::new({ let __ho_wf = " <> rawHo <> "; move |" <> pDecls <> "| -> i64 { ((__ho_wf)(" <> pCalls <> ")) as i64 } }))"
                     else "purust_core::Func" <> show (Array.length sig.argTys) <> "::Shared(std::rc::Rc::new(" <> rawHo <> "))"
-                  Nothing -> if Set.member name alive then name <> ".clone()" else name
+                  Nothing ->
+                    if Set.member name alive
+                      || Map.member name reuseContext.intArraySliceVars
+                      || Map.member name reuseContext.numArraySliceVars
+                      || Map.member name reuseContext.boxedArraySliceVars
+                      || Map.member name reuseContext.adtArraySliceVars
+                    then name <> ".clone()"
+                    else name
   in case Map.lookup name reuseContext.unboxedRecStateVars, reuseContext.targetUnboxedRet of
     Just rs, Just (UnboxedRecord fs) | Array.length fs == Array.length rs.fields && Array.all (\(Tuple (Tuple k _) f) -> k == f.prop) (Array.zip fs rs.fields) ->
       "(" <> String.joinWith ", " (map (\f -> if Set.member name alive && not (copyScalarType valueEnums currentMod f.ty) then f.varName <> ".clone()" else f.varName) rs.fields) <> ")"

@@ -81,6 +81,9 @@ analyzeRoDenseIntMaps valueEnums currentMod localOrdKinds roStrMapFns aritiesMap
         Abs _ _ -> Nothing
         UncurriedAbs _ _ -> Nothing
         UncurriedEffectAbs _ _ -> Nothing
+        EffectDefer _ -> Nothing
+        EffectBind _ _ _ _ -> Nothing
+        EffectPure _ -> Nothing
         LetRec _ _ _ -> Nothing
         _ -> do
           rs <- traverse (checkRo isStr cSan) (exprChildren e)
@@ -193,6 +196,9 @@ computeRoStrMapFns valueEnums modNameStr localOrdKinds aritiesMap groups =
         Abs _ _ -> Nothing
         UncurriedAbs _ _ -> Nothing
         UncurriedEffectAbs _ _ -> Nothing
+        EffectDefer _ -> Nothing
+        EffectBind _ _ _ _ -> Nothing
+        EffectPure _ -> Nothing
         LetRec _ binds lrBody -> case NonEmptyArray.toArray binds of
           [ Tuple (Ident lrRaw) lrVal ] ->
             let lrSan = sanitizeIdent lrRaw

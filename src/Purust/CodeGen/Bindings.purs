@@ -288,7 +288,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
             ) paramPairs
             scParams = String.joinWith ", " (Array.snoc scValDecls ("__purust_se: &mut " <> seTyStr))
             retCodeStr = codegenExprTypeWithValueEnums valueEnums modNameStr true retType
-            scFn = "fn " <> identName <> "__scoped" <> scLt <> "(" <> scParams <> ")" <> (if retCodeStr == "" then "" else " -> " <> retCodeStr) <> " {\n    let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = " <> scInner <> ";\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res\n}\n\n"
+            scFn = "fn " <> identName <> "__scoped" <> scLt <> "(" <> scParams <> ")" <> (if retCodeStr == "" then "" else " -> " <> retCodeStr) <> " {\n    let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = {\n" <> scInner <> "\n    };\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res\n}\n\n"
             nonEnvPass = Array.catMaybes (Array.mapWithIndex (\i p -> if i == seSpec.envIdx then Nothing else Just (sanitizeIdent p)) deduped)
             wrapBody = "    let mut __purust_se_owner = " <> scopedEnvNewExpr mapPrefix seSpec.keyKind seSpec.valKind (envParam <> ".as_ref()") <> ";\n    " <> identName <> "__scoped(" <> String.joinWith ", " (Array.snoc nonEnvPass "&mut __purust_se_owner") <> ")"
         in Tuple scFn (Tuple wrapBody true)

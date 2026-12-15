@@ -133,16 +133,23 @@ emitArraySort emitExpr renames valueEnums currentMod allZeroArity reuseContext m
                         _ -> Array.all goS (exprChildren ex)
                     p0Repr = codegenExprTypeWithValueEnums valueEnums currentMod true p0Ty
                     p1Repr = codegenExprTypeWithValueEnums valueEnums currentMod true p1Ty
-                    bindSortParam p pTy pRepr srcVar =
+                    p0IsRef = p0 /= "_" && p0Repr == "crate::UnknownType" && onlyRecordPropSort p0 body
+                    p1IsRef = p1 /= "_" && p1Repr == "crate::UnknownType" && onlyRecordPropSort p1 body
+                    bindSortParam p pTy isRef srcVar =
                       if p == "_" then ""
-                      else if pRepr == "crate::UnknownType" && onlyRecordPropSort p body then
+                      else if isRef then
                         "let " <> p <> " = " <> srcVar <> "; "
                       else
                         let srcExpr = if isBorrowedScalarSortTy pTy then srcVar else srcVar <> ".clone()"
                         in "let mut " <> p <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod pTy Any srcExpr <> "; "
-                    bindP0 = bindSortParam p0 p0Ty p0Repr "__sa_l"
-                    bindP1 = bindSortParam p1 p1Ty p1Repr "__sa_r"
-                    bodyCode = boxToWithAlive orderingAdt cmpBound cmpAlive body
+                    bindP0 = bindSortParam p0 p0Ty p0IsRef "__sa_l"
+                    bindP1 = bindSortParam p1 p1Ty p1IsRef "__sa_r"
+                    cmpReuse0 = shadowReuseVars [ p0, p1 ] baseCtx
+                    cmpRefVars1 = if p0IsRef then Set.insert p0 cmpReuse0.borrowedRefValVars else cmpReuse0.borrowedRefValVars
+                    cmpRefVars2 = if p1IsRef then Set.insert p1 cmpRefVars1 else cmpRefVars1
+                    cmpReuse = cmpReuse0 { borrowedRefValVars = cmpRefVars2 }
+                    bodyRaw = emitExpr renames valueEnums currentMod allZeroArity cmpReuse argLoop aritiesMap globalClassFields cmpBound cmpAlive false body
+                    bodyCode = boxUnbox renames valueEnums globalClassFields currentMod orderingAdt (inferTypeExpr currentMod aritiesMap globalClassFields cmpBound body) bodyRaw
                     cmpClosure = "|__sa_l, __sa_r| { " <> bindP0 <> bindP1 <> ordMatchExpr bodyCode <> " }"
                 in if isST then
                   emitResult (arrStPrefix <> "Data_Array_ST_sort_by_inline(" <> cmpClosure <> ", " <> arrCode <> ")")

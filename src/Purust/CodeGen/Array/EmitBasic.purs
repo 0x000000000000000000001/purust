@@ -182,8 +182,13 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 bCode = boxToWithAlive Any bound (Set.union alive outerFree) b
                 bindP0 = if p0 /= "_" then "        let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t0 Any "__uz_a.array_get(__uz_i)" <> ";\n" else ""
                 bindP1 = if p1 /= "_" then "        let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t1 Any "__uz_b.array_get(__uz_i)" <> ";\n" else ""
-                e1Code = boxToWithAlive (if e1IsInt then Int else Any) lBound (Set.union lAlive (freeVariables e2)) e1
-                e2Code = boxToWithAlive (if e2IsInt then Int else Any) lBound lAlive e2
+                lReuse = shadowReuseVars [ p0, p1 ] baseCtx
+                boxInLoop targetTy curAlive expr =
+                  let raw = emitExpr renames valueEnums currentMod allZeroArity lReuse argLoop aritiesMap globalClassFields lBound curAlive false expr
+                      actual = inferTypeExpr currentMod aritiesMap globalClassFields lBound expr
+                  in boxUnbox renames valueEnums globalClassFields currentMod targetTy actual raw
+                e1Code = boxInLoop (if e1IsInt then Int else Any) (Set.union lAlive (freeVariables e2)) e1
+                e2Code = boxInLoop (if e2IsInt then Int else Any) lAlive e2
                 fstDecl = if e1IsInt then "let mut __uz_fst: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__uz_n);" else "let mut __uz_fst: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__uz_n);"
                 sndDecl = if e2IsInt then "let mut __uz_snd: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__uz_n);" else "let mut __uz_snd: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__uz_n);"
                 fstWrap = if e1IsInt then "crate::mk_int_array(__uz_fst)" else "crate::mk_array(__uz_fst)"
@@ -202,8 +207,13 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   lAlive = Set.delete p0 (Set.union alive outerFree)
                   aCode = boxToWithAlive Any bound (Set.union alive outerFree) a
                   bindP0 = if p0 /= "_" then "        let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t0 Any "__uz_el" <> ";\n" else ""
-                  e1Code = boxToWithAlive (if e1IsInt then Int else Any) lBound (Set.union lAlive (freeVariables e2)) e1
-                  e2Code = boxToWithAlive (if e2IsInt then Int else Any) lBound lAlive e2
+                  lReuse = shadowReuseVars [ p0 ] baseCtx
+                  boxInLoop targetTy curAlive expr =
+                    let raw = emitExpr renames valueEnums currentMod allZeroArity lReuse argLoop aritiesMap globalClassFields lBound curAlive false expr
+                        actual = inferTypeExpr currentMod aritiesMap globalClassFields lBound expr
+                    in boxUnbox renames valueEnums globalClassFields currentMod targetTy actual raw
+                  e1Code = boxInLoop (if e1IsInt then Int else Any) (Set.union lAlive (freeVariables e2)) e1
+                  e2Code = boxInLoop (if e2IsInt then Int else Any) lAlive e2
                   fstDecl = if e1IsInt then "let mut __uz_fst: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__uz_n);" else "let mut __uz_fst: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__uz_n);"
                   sndDecl = if e2IsInt then "let mut __uz_snd: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__uz_n);" else "let mut __uz_snd: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__uz_n);"
                   fstWrap = if e1IsInt then "crate::mk_int_array(__uz_fst)" else "crate::mk_array(__uz_fst)"
@@ -279,7 +289,9 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 _ -> if outIsInt then Int else if outIsNum then Number else Any
               outDecl = if outIsInt then "std::vec::Vec<i32>" else if outIsNum then "std::vec::Vec<f64>" else "std::vec::Vec<crate::UnknownType>"
               outWrap = if outIsInt then "crate::mk_int32_array(__map_out)" else if outIsNum then "crate::mk_number_array(__map_out)" else "crate::mk_array(__map_out)"
-              bodyCode = boxToWithAlive outElemTy loopBound loopAlive body
+              bodyReuse = shadowReuseVars (if withIndex then [ elParam, idxParam ] else [ elParam ]) baseCtx
+              bodyRaw = emitExpr renames valueEnums currentMod allZeroArity bodyReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
+              bodyCode = boxUnbox renames valueEnums globalClassFields currentMod outElemTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) bodyRaw
               outElemPush = if outIsInt then "(" <> bodyCode <> ") as i32" else bodyCode
               emitMapEmitStmt = case reuseContext.targetArrayPush of
                 Just (PushVec pv) -> pv <> ".push(" <> outElemPush <> ");"

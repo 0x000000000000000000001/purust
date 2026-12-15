@@ -140175,7 +140175,7 @@ var emitArenaCompanions = function(emitExpr) {
                                             ;
                                             return [];
                                           })())) + ">");
-                                          var scBody = "let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = " + (bodyFinal + ";\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res");
+                                          var scBody = "let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = {\n" + (bodyFinal + "\n    };\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res");
                                           var nonEnvPass = catMaybes(mapWithIndex2(function(i) {
                                             return function(p) {
                                               var $250 = i === mbScopedSpec.value0.seSpec.envIdx;
@@ -148011,7 +148011,7 @@ var emitJoinMapString = function(emitExpr) {
                                   return false;
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 276, column 22 - line 278, column 23): " + [reuseContext.targetStrOut.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 283, column 22 - line 285, column 23): " + [reuseContext.targetStrOut.constructor.name]);
                               })();
                               var baseCtx = {
                                 activeArena: reuseContext.activeArena,
@@ -148173,17 +148173,17 @@ var emitJoinMapString = function(emitExpr) {
                                       return new Tuple(reuseContext.targetStrOut.value0, "&mut *" + reuseContext.targetStrOut.value0);
                                     }
                                     ;
-                                    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 282, column 20 - line 284, column 45): " + [v2.constructor.name]);
+                                    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 289, column 20 - line 291, column 45): " + [v2.constructor.name]);
                                   }
                                   ;
-                                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 280, column 17 - line 284, column 45): " + [v12.constructor.name]);
+                                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 287, column 17 - line 291, column 45): " + [v12.constructor.name]);
                                 }
                                 ;
                                 if (reuseContext.targetStrOut instanceof Nothing) {
                                   return new Tuple("__fm_out", "&mut __fm_out");
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 279, column 27 - line 285, column 50): " + [reuseContext.targetStrOut.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 286, column 27 - line 292, column 50): " + [reuseContext.targetStrOut.constructor.name]);
                               })();
                               var sepFree = fromMaybe(empty3)(map400(freeVariables)(mbSep));
                               var v1 = (function() {
@@ -148202,7 +148202,7 @@ var emitJoinMapString = function(emitExpr) {
                                   return new Tuple("    let __jw_sep: purust_core::PursString = " + (sepCode + ";\n"), "if __jw_i > 0 { " + (v.value0 + ".push_str(__jw_sep.as_str()); }\n"));
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 287, column 29 - line 295, column 158): " + [mbSep.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 294, column 29 - line 302, column 158): " + [mbSep.constructor.name]);
                               })();
                               var retOut = (function() {
                                 if (isDirectTarget) {
@@ -148213,8 +148213,8 @@ var emitJoinMapString = function(emitExpr) {
                               })();
                               var onlyBorrowedAdtUse = function(pName) {
                                 var goB = function(v2) {
-                                  var $119 = isEffectNode(v2);
-                                  if ($119) {
+                                  var $120 = isEffectNode(v2);
+                                  if ($120) {
                                     return !exprMentionsVar(pName)(v2);
                                   }
                                   ;
@@ -148244,7 +148244,7 @@ var emitJoinMapString = function(emitExpr) {
                                         return "lvl_" + show80(unwrap71(v2.value1));
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 421, column 20 - line 423, column 55): " + [v2.value0.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 428, column 20 - line 430, column 55): " + [v2.value0.constructor.name]);
                                     })();
                                     return nm !== pName;
                                   }
@@ -148259,7 +148259,7 @@ var emitJoinMapString = function(emitExpr) {
                                         return "lvl_" + show80(unwrap71(v2.value1));
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 426, column 20 - line 428, column 55): " + [v2.value0.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 433, column 20 - line 435, column 55): " + [v2.value0.constructor.name]);
                                     })();
                                     return goB(v2.value2) && (nm === pName || goB(v2.value3));
                                   }
@@ -148448,8 +148448,8 @@ var emitJoinMapString = function(emitExpr) {
                                     return Nothing.value;
                                   };
                                   if (v2 instanceof UncurriedApp) {
-                                    var $157 = eq106(directCallName(currentMod)(v2.value0))(new Just("Data_String_Common_split"));
-                                    if ($157) {
+                                    var $158 = eq106(directCallName(currentMod)(v2.value0))(new Just("Data_String_Common_split"));
+                                    if ($158) {
                                       if (v2.value1.length === 2) {
                                         return new Just({
                                           patE: v2["value1"][0],
@@ -148466,13 +148466,13 @@ var emitJoinMapString = function(emitExpr) {
                                   return v5(true);
                                 };
                                 if (v2 instanceof App2) {
-                                  var $164 = eq106(directCallName(currentMod)(v2.value0))(new Just("Data_String_Common_split"));
-                                  if ($164) {
-                                    var $165 = toArray3(v2.value1);
-                                    if ($165.length === 2) {
+                                  var $165 = eq106(directCallName(currentMod)(v2.value0))(new Just("Data_String_Common_split"));
+                                  if ($165) {
+                                    var $166 = toArray3(v2.value1);
+                                    if ($166.length === 2) {
                                       return new Just({
-                                        patE: $165[0],
-                                        strE: $165[1]
+                                        patE: $166[0],
+                                        strE: $166[1]
                                       });
                                     }
                                     ;
@@ -148490,13 +148490,13 @@ var emitJoinMapString = function(emitExpr) {
                                   return Nothing.value;
                                 };
                                 if (v2 instanceof Accessor && v2.value1 instanceof GetCtorField) {
-                                  var $171 = localVarName(v2.value0);
-                                  if ($171 instanceof Just) {
-                                    var $172 = member106($171.value0)(reuseContext.borrowedAdtVars);
-                                    if ($172) {
+                                  var $172 = localVarName(v2.value0);
+                                  if ($172 instanceof Just) {
+                                    var $173 = member106($172.value0)(reuseContext.borrowedAdtVars);
+                                    if ($173) {
                                       var mArgs = joinWith(", ")(map2125(function(i) {
-                                        var $173 = i === v2.value1.value5;
-                                        if ($173) {
+                                        var $174 = i === v2.value1.value5;
+                                        if ($174) {
                                           return "ref __f";
                                         }
                                         ;
@@ -148511,11 +148511,11 @@ var emitJoinMapString = function(emitExpr) {
                                           return currentMod;
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 440, column 24 - line 442, column 40): " + [v2.value1.value0.value0.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 447, column 24 - line 449, column 40): " + [v2.value1.value0.value0.constructor.name]);
                                       })();
                                       var bEnum = (function() {
-                                        var $176 = bMod === currentMod;
-                                        if ($176) {
+                                        var $177 = bMod === currentMod;
+                                        if ($177) {
                                           return "crate::" + sanitizeIdent(v2.value1.value2);
                                         }
                                         ;
@@ -148533,12 +148533,12 @@ var emitJoinMapString = function(emitExpr) {
                                           return Any.value;
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 446, column 23 - line 448, column 33): " + [v4.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 453, column 23 - line 455, column 33): " + [v4.constructor.name]);
                                       })();
                                       var fRepr = codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)(fTy);
-                                      var $179 = fRepr === "crate::UnknownType" && !(bMod === "Data_Map_Internal" && v2.value1.value2 === "Map");
-                                      if ($179) {
-                                        return new Just("match " + ($171.value0 + (" { " + (bEnum + ("::" + (bCtor + ("(" + (mArgs + ") => __f, _ => unreachable!() }"))))))));
+                                      var $180 = fRepr === "crate::UnknownType" && !(bMod === "Data_Map_Internal" && v2.value1.value2 === "Map");
+                                      if ($180) {
+                                        return new Just("match " + ($172.value0 + (" { " + (bEnum + ("::" + (bCtor + ("(" + (mArgs + ") => __f, _ => unreachable!() }"))))))));
                                       }
                                       ;
                                       return Nothing.value;
@@ -148568,7 +148568,7 @@ var emitJoinMapString = function(emitExpr) {
                                   return false;
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 296, column 14 - line 298, column 23): " + [mbSep.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 303, column 14 - line 305, column 23): " + [mbSep.constructor.name]);
                               })();
                               var loopIterHdr = function(varName) {
                                 return function(expr) {
@@ -148594,8 +148594,8 @@ var emitJoinMapString = function(emitExpr) {
                                     return [e];
                                   };
                                   if (v2 instanceof UncurriedApp) {
-                                    var $204 = eq106(directCallName(currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
-                                    if ($204) {
+                                    var $205 = eq106(directCallName(currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
+                                    if ($205) {
                                       if (v2.value1.length === 2) {
                                         return append151(flattenStrParts(v2["value1"][0]))(flattenStrParts(v2["value1"][1]));
                                       }
@@ -148609,11 +148609,11 @@ var emitJoinMapString = function(emitExpr) {
                                   return v5(true);
                                 };
                                 if (v2 instanceof App2) {
-                                  var $211 = eq106(directCallName(currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
-                                  if ($211) {
-                                    var $212 = toArray3(v2.value1);
-                                    if ($212.length === 2) {
-                                      return append151(flattenStrParts($212[0]))(flattenStrParts($212[1]));
+                                  var $212 = eq106(directCallName(currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
+                                  if ($212) {
+                                    var $213 = toArray3(v2.value1);
+                                    if ($213.length === 2) {
+                                      return append151(flattenStrParts($213[0]))(flattenStrParts($213[1]));
                                     }
                                     ;
                                     return v3(true);
@@ -148633,16 +148633,16 @@ var emitJoinMapString = function(emitExpr) {
                                           var sAlive = union55(outerAlive)(freeVariables(patE));
                                           var bEnv = mkBorrowEnv(baseCtx)(bound2)(sAlive)([strE]);
                                           var v2 = (function() {
-                                            var $217 = isLiveStrBase(bEnv)(strE);
-                                            if ($217) {
+                                            var $218 = isLiveStrBase(bEnv)(strE);
+                                            if ($218) {
                                               return new Tuple("", emitBorrowedStrArg(bEnv)(true)(strE)(sAlive));
                                             }
                                             ;
                                             return new Tuple("    let __jw_s_own: purust_core::PursString = " + (boxToWithAlive($$String.value)(bound2)(sAlive)(strE) + ";\n"), "__jw_s_own.as_str()");
                                           })();
                                           var bindPart = (function() {
-                                            var $219 = elParam === "_";
-                                            if ($219) {
+                                            var $220 = elParam === "_";
+                                            if ($220) {
                                               return "";
                                             }
                                             ;
@@ -148694,7 +148694,7 @@ var emitJoinMapString = function(emitExpr) {
                                             return [];
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 328, column 29 - line 330, column 28): " + [v32.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 335, column 29 - line 337, column 28): " + [v32.constructor.name]);
                                         })();
                                         var asArr = toArray3(v2.value1);
                                         var bEnv = (function() {
@@ -149835,7 +149835,7 @@ var emitJoinMapString = function(emitExpr) {
                                           return "        { let __fm_ps = " + (sCode + ("; " + (v.value0 + ".push_str(__fm_ps.as_str()); }\n")));
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 341, column 16 - line 372, column 111): " + [mbInto.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 348, column 16 - line 379, column 111): " + [mbInto.constructor.name]);
                                       }
                                       ;
                                       var v3 = localVarName(p);
@@ -150005,7 +150005,7 @@ var emitJoinMapString = function(emitExpr) {
                                             return "lvl_" + show80(unwrap71(v2.value1));
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 386, column 19 - line 388, column 53): " + [v2.value0.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 393, column 19 - line 395, column 53): " + [v2.value0.constructor.name]);
                                         })();
                                         var bReuse = shadowReuseVars([lNm])(stepReuse);
                                         var bFree = freeVariables(v2.value3);
@@ -150320,7 +150320,7 @@ var emitJoinMapString = function(emitExpr) {
                                   return "    let __fm_arr_own = " + (boxToWithAlive(Any.value)(bound2)(arrAlive)(arr) + ";\n    let __fm_arr: &crate::UnknownType = &__fm_arr_own;\n");
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 455, column 24 - line 457, column 149): " + [mbBorrowedArrField.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 462, column 24 - line 464, column 149): " + [mbBorrowedArrField.constructor.name]);
                               };
                               var directFnBody = (function() {
                                 var v2 = directCallName(currentMod)(fExpr);
@@ -150337,13 +150337,13 @@ var emitJoinMapString = function(emitExpr) {
                                     return Nothing.value;
                                   };
                                   if (v2 instanceof Just) {
-                                    var $289 = lookup158(v2.value0)(reuseContext.adtBorrowFns);
-                                    if ($289 instanceof Just) {
-                                      var $290 = !$289.value0.rcBorrow;
-                                      if ($290) {
-                                        var $291 = $289.value0.paramIdx === 0;
-                                        if ($291) {
-                                          return new Just("{\n" + (v1.value0 + (bindArr(union55(alive)(sepFree)) + (initOut("__fm_arr.array_len().saturating_mul(8)") + ("    if let std::option::Option::Some(__fm_slice) = __fm_arr.boxed_array_slice_now() {\n" + ("        " + (loopIterHdr("__fm_el")("__fm_slice.iter()") + (" { " + (v1.value1 + ("let __fm_s = " + (v2.value0 + ("__aborrow(__fm_el.unwrap_class::<" + ($289.value0.innerAdt + (">()); " + (v.value0 + (".push_str(__fm_s.as_str()); }\n" + ("    } else {\n" + ("        " + (loopIterHdr("__fm_el")("__fm_arr.array_iter()") + (" { " + (v1.value1 + ("let __fm_s = " + (v2.value0 + ("__aborrow((&__fm_el).unwrap_class::<" + ($289.value0.innerAdt + (">()); " + (v.value0 + (".push_str(__fm_s.as_str()); }\n" + ("    }\n    " + (retOut + "\n}"))))))))))))))))))))))))))))));
+                                    var $290 = lookup158(v2.value0)(reuseContext.adtBorrowFns);
+                                    if ($290 instanceof Just) {
+                                      var $291 = !$290.value0.rcBorrow;
+                                      if ($291) {
+                                        var $292 = $290.value0.paramIdx === 0;
+                                        if ($292) {
+                                          return new Just("{\n" + (v1.value0 + (bindArr(union55(alive)(sepFree)) + (initOut("__fm_arr.array_len().saturating_mul(8)") + ("    if let std::option::Option::Some(__fm_slice) = __fm_arr.boxed_array_slice_now() {\n" + ("        " + (loopIterHdr("__fm_el")("__fm_slice.iter()") + (" { " + (v1.value1 + ("let __fm_s = " + (v2.value0 + ("__aborrow(__fm_el.unwrap_class::<" + ($290.value0.innerAdt + (">()); " + (v.value0 + (".push_str(__fm_s.as_str()); }\n" + ("    } else {\n" + ("        " + (loopIterHdr("__fm_el")("__fm_arr.array_iter()") + (" { " + (v1.value1 + ("let __fm_s = " + (v2.value0 + ("__aborrow((&__fm_el).unwrap_class::<" + ($290.value0.innerAdt + (">()); " + (v.value0 + (".push_str(__fm_s.as_str()); }\n" + ("    }\n    " + (retOut + "\n}"))))))))))))))))))))))))))))));
                                         }
                                         ;
                                         return v5(true);
@@ -150358,10 +150358,10 @@ var emitJoinMapString = function(emitExpr) {
                                   return v5(true);
                                 };
                                 if (v2 instanceof Just) {
-                                  var $295 = lookup238(v2.value0)(reuseContext.stringIntoFns);
-                                  if ($295 instanceof Just) {
-                                    var $296 = $295.value0.arity === 1;
-                                    if ($296) {
+                                  var $296 = lookup238(v2.value0)(reuseContext.stringIntoFns);
+                                  if ($296 instanceof Just) {
+                                    var $297 = $296.value0.arity === 1;
+                                    if ($297) {
                                       var argTy = (function() {
                                         var v4 = lookup107(v2.value0)(aritiesMap);
                                         if (v4 instanceof Just) {
@@ -150372,7 +150372,7 @@ var emitJoinMapString = function(emitExpr) {
                                           return Any.value;
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 526, column 21 - line 528, column 29): " + [v4.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 533, column 21 - line 535, column 29): " + [v4.constructor.name]);
                                       })();
                                       var callOn = function(isRef) {
                                         var refSrc = (function() {
@@ -150389,14 +150389,14 @@ var emitJoinMapString = function(emitExpr) {
                                           ;
                                           return "__fm_el";
                                         })();
-                                        if ($295.value0.adtBorrow instanceof Just) {
-                                          return v2.value0 + ("__into((" + (refSrc + (").unwrap_class::<" + ($295.value0.adtBorrow.value0.innerAdt + (">(), " + (v.value1 + ");"))))));
+                                        if ($296.value0.adtBorrow instanceof Just) {
+                                          return v2.value0 + ("__into((" + (refSrc + (").unwrap_class::<" + ($296.value0.adtBorrow.value0.innerAdt + (">(), " + (v.value1 + ");"))))));
                                         }
                                         ;
-                                        if ($295.value0.adtBorrow instanceof Nothing) {
-                                          if ($295.value0.strBorrow instanceof Just && member154(0)($295.value0.strBorrow.value0)) {
-                                            var $304 = $$null($295.value0.asciiIdxs);
-                                            if ($304) {
+                                        if ($296.value0.adtBorrow instanceof Nothing) {
+                                          if ($296.value0.strBorrow instanceof Just && member154(0)($296.value0.strBorrow.value0)) {
+                                            var $305 = $$null($296.value0.asciiIdxs);
+                                            if ($305) {
                                               return v2.value0 + ("__into((" + (refSrc + (").unwrap_string_ref(), " + (v.value1 + ");"))));
                                             }
                                             ;
@@ -150406,12 +150406,12 @@ var emitJoinMapString = function(emitExpr) {
                                           return v2.value0 + ("__into(" + (boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(argTy)(Any.value)(ownSrc) + (", " + (v.value1 + ");"))));
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 532, column 18 - line 538, column 143): " + [$295.value0.adtBorrow.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 539, column 18 - line 545, column 143): " + [$296.value0.adtBorrow.constructor.name]);
                                       };
-                                      if (mbSplitSrc instanceof Just && ($295.value0.strBorrow instanceof Just && member154(0)($295.value0.strBorrow.value0))) {
+                                      if (mbSplitSrc instanceof Just && ($296.value0.strBorrow instanceof Just && member154(0)($296.value0.strBorrow.value0))) {
                                         var pushS = (function() {
-                                          var $308 = $$null($295.value0.asciiIdxs);
-                                          if ($308) {
+                                          var $309 = $$null($296.value0.asciiIdxs);
+                                          if ($309) {
                                             return "        " + (v2.value0 + ("__into(__jw_part, " + (v.value1 + ");\n")));
                                           }
                                           ;
@@ -150444,8 +150444,8 @@ var emitJoinMapString = function(emitExpr) {
                                     var fnTy = inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(fExpr);
                                     var elTy = fromMaybe(Any.value)(index(extractAllArgTypes(fnTy))(0));
                                     var loopBound = (function() {
-                                      var $316 = v2["value0"]["value0"][0] !== "_";
-                                      if ($316) {
+                                      var $317 = v2["value0"]["value0"][0] !== "_";
+                                      if ($317) {
                                         return insert102(v2["value0"]["value0"][0])(elTy)(bound2);
                                       }
                                       ;
@@ -150453,8 +150453,8 @@ var emitJoinMapString = function(emitExpr) {
                                     })();
                                     var elRepr = codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)(elTy);
                                     var mbBorrowAdt = (function() {
-                                      var $317 = v2["value0"]["value0"][0] !== "_" && (eq429(indexOf2("std::rc::Rc<")(elRepr))(new Just(0)) && (takeRight(1)(elRepr) === ">" && onlyBorrowedAdtUse(v2["value0"]["value0"][0])(v2.value0.value1)));
-                                      if ($317) {
+                                      var $318 = v2["value0"]["value0"][0] !== "_" && (eq429(indexOf2("std::rc::Rc<")(elRepr))(new Just(0)) && (takeRight(1)(elRepr) === ">" && onlyBorrowedAdtUse(v2["value0"]["value0"][0])(v2.value0.value1)));
+                                      if ($318) {
                                         return new Just(dropRight(1)(drop2(12)(elRepr)));
                                       }
                                       ;
@@ -150868,7 +150868,7 @@ var emitJoinMapString = function(emitExpr) {
                                         return baseStepReuse;
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 580, column 22 - line 582, column 43): " + [mbBorrowAdt.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 587, column 22 - line 589, column 43): " + [mbBorrowAdt.constructor.name]);
                                     })();
                                     var pushCode = emitPushExpr(stepReuse)(loopBound)(loopAlive)(v2.value0.value1);
                                     if (mbSplitSrc instanceof Just && eq520(unwrapType(elTy))($$String.value)) {
@@ -150890,8 +150890,8 @@ var emitJoinMapString = function(emitExpr) {
                                         ;
                                         return "__fm_el";
                                       })();
-                                      var $325 = v2["value0"]["value0"][0] === "_";
-                                      if ($325) {
+                                      var $326 = v2["value0"]["value0"][0] === "_";
+                                      if ($326) {
                                         return "";
                                       }
                                       ;
@@ -150904,27 +150904,27 @@ var emitJoinMapString = function(emitExpr) {
                                       }
                                       ;
                                       if (mbBorrowAdt instanceof Nothing) {
-                                        var $329 = eq520(unwrapType(elTy))(Int.value);
-                                        if ($329) {
+                                        var $330 = eq520(unwrapType(elTy))(Int.value);
+                                        if ($330) {
                                           return "        let mut " + (v2["value0"]["value0"][0] + (": i64 = (" + (refSrc + ").unwrap_int();\n")));
                                         }
                                         ;
-                                        var $330 = eq520(unwrapType(elTy))($$Number.value);
-                                        if ($330) {
+                                        var $331 = eq520(unwrapType(elTy))($$Number.value);
+                                        if ($331) {
                                           return "        let mut " + (v2["value0"]["value0"][0] + (": f64 = (" + (refSrc + ").unwrap_number();\n")));
                                         }
                                         ;
                                         return "        let mut " + (v2["value0"]["value0"][0] + (" = " + (boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(elTy)(Any.value)(ownSrc) + ";\n")));
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 593, column 26 - line 598, column 153): " + [mbBorrowAdt.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 600, column 26 - line 605, column 153): " + [mbBorrowAdt.constructor.name]);
                                     };
                                     var boxedLoop = initOut("__fm_arr.array_len().saturating_mul(8)") + ("    if let std::option::Option::Some(__fm_slice) = __fm_arr.boxed_array_slice_now() {\n" + ("        " + (loopIterHdr("__fm_el")("__fm_slice.iter()") + (" {\n        " + (v1.value1 + (bindBoxedEl(true) + (pushCode + ("        }\n" + ("    } else {\n" + ("        " + (loopIterHdr("__fm_el")("__fm_arr.array_iter()") + (" {\n        " + (v1.value1 + (bindBoxedEl(false) + (pushCode + ("        }\n" + ("    }\n    " + retOut)))))))))))))))));
-                                    var $331 = eq520(unwrapType(elTy))(Int.value);
-                                    if ($331) {
+                                    var $332 = eq520(unwrapType(elTy))(Int.value);
+                                    if ($332) {
                                       var bindI = (function() {
-                                        var $332 = v2["value0"]["value0"][0] !== "_";
-                                        if ($332) {
+                                        var $333 = v2["value0"]["value0"][0] !== "_";
+                                        if ($333) {
                                           return "            let mut " + (v2["value0"]["value0"][0] + ": i64 = __fm_el;\n");
                                         }
                                         ;
@@ -150933,11 +150933,11 @@ var emitJoinMapString = function(emitExpr) {
                                       return "{\n" + (v1.value0 + (bindArr(union55(alive)(union55(outerFree)(sepFree))) + ("    match purust_core::IntItemsRef::from(__fm_arr) {\n" + ("        purust_core::IntItemsRef::Ints32(__fm_ints) => {\n" + (initOut("__fm_ints.len().saturating_mul(8)") + ("            " + (loopIterHdr("&__fm_el32")("__fm_ints.iter()") + (" {\n            " + (v1.value1 + ("let __fm_el: i64 = __fm_el32 as i64;\n" + (bindI + (pushCode + ("            }\n" + ("            " + (retOut + ("\n        }\n" + ("        purust_core::IntItemsRef::Ints(__fm_ints) => {\n" + (initOut("__fm_ints.len().saturating_mul(8)") + ("            " + (loopIterHdr("&__fm_el")("__fm_ints.iter()") + (" {\n            " + (v1.value1 + (bindI + (pushCode + ("            }\n" + ("            " + (retOut + ("\n        }\n" + ("        _ => {\n" + (boxedLoop + "\n        }\n    }\n}"))))))))))))))))))))))))))))));
                                     }
                                     ;
-                                    var $333 = eq520(unwrapType(elTy))($$Number.value);
-                                    if ($333) {
+                                    var $334 = eq520(unwrapType(elTy))($$Number.value);
+                                    if ($334) {
                                       var bindN = (function() {
-                                        var $334 = v2["value0"]["value0"][0] !== "_";
-                                        if ($334) {
+                                        var $335 = v2["value0"]["value0"][0] !== "_";
+                                        if ($335) {
                                           return "            let mut " + (v2["value0"]["value0"][0] + ": f64 = __fm_el;\n");
                                         }
                                         ;
@@ -150953,7 +150953,7 @@ var emitJoinMapString = function(emitExpr) {
                                   return "{\n" + (v1.value0 + ("    let __fm_f = " + (fCode + (";\n" + (bindArr(union55(alive)(sepFree)) + (initOut("__fm_arr.array_len().saturating_mul(8)") + ("    if let std::option::Option::Some(__fm_slice) = __fm_arr.boxed_array_slice_now() {\n" + ("        " + (loopIterHdr("__fm_el")("__fm_slice.iter()") + (" { " + (v1.value1 + ("let __fm_s = __fm_f(__fm_el.clone()); " + (v.value0 + (".push_str(__fm_s.as_str()); }\n" + ("    } else {\n" + ("        " + (loopIterHdr("__fm_el")("__fm_arr.array_iter()") + (" { " + (v1.value1 + ("let __fm_s = __fm_f(__fm_el.clone()); " + (v.value0 + (".push_str(__fm_s.as_str()); }\n" + ("    }\n    " + (retOut + "\n}"))))))))))))))))))))))));
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 561, column 16 - line 636, column 46): " + [directFnBody.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 568, column 16 - line 643, column 46): " + [directFnBody.constructor.name]);
                               })();
                               if (isDirectTarget) {
                                 return loopCode;
@@ -151149,8 +151149,8 @@ var emitArraySort = function(emitExpr) {
                           ;
                           if (spec instanceof SortArray) {
                             var orderingPrefix = (function() {
-                              var $355 = currentMod === "Data_Ordering";
-                              if ($355) {
+                              var $356 = currentMod === "Data_Ordering";
+                              if ($356) {
                                 return "crate::";
                               }
                               ;
@@ -151170,8 +151170,8 @@ var emitArraySort = function(emitExpr) {
                               return boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(appTy)(Any.value)(code);
                             };
                             var arrStPrefix = (function() {
-                              var $356 = currentMod === "Data_Array_ST";
-                              if ($356) {
+                              var $357 = currentMod === "Data_Array_ST";
+                              if ($357) {
                                 return "crate::";
                               }
                               ;
@@ -151290,26 +151290,174 @@ var emitArraySort = function(emitExpr) {
                                   var fnArgTys = extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(spec.value0.cmp.value0));
                                   var p0Ty = fromMaybe(Any.value)(index(fnArgTys)(0));
                                   var p0Repr = codegenExprTypeWithValueEnums(valueEnums)(currentMod)(true)(p0Ty);
+                                  var p0IsRef = p0 !== "_" && (p0Repr === "crate::UnknownType" && onlyRecordPropSort(p0)(v.value0.value1));
                                   var p1Ty = fromMaybe(Any.value)(index(fnArgTys)(1));
                                   var p1Repr = codegenExprTypeWithValueEnums(valueEnums)(currentMod)(true)(p1Ty);
+                                  var p1IsRef = p1 !== "_" && (p1Repr === "crate::UnknownType" && onlyRecordPropSort(p1)(v.value0.value1));
+                                  var cmpReuse0 = shadowReuseVars([p0, p1])(baseCtx);
+                                  var cmpRefVars1 = (function() {
+                                    if (p0IsRef) {
+                                      return insert148(p0)(cmpReuse0.borrowedRefValVars);
+                                    }
+                                    ;
+                                    return cmpReuse0.borrowedRefValVars;
+                                  })();
+                                  var cmpRefVars2 = (function() {
+                                    if (p1IsRef) {
+                                      return insert148(p1)(cmpRefVars1);
+                                    }
+                                    ;
+                                    return cmpRefVars1;
+                                  })();
+                                  var cmpReuse = {
+                                    activeArena: cmpReuse0.activeArena,
+                                    activeScopedEnv: cmpReuse0.activeScopedEnv,
+                                    adtArraySliceVars: cmpReuse0.adtArraySliceVars,
+                                    adtBorrowFns: cmpReuse0.adtBorrowFns,
+                                    altFailJoin: cmpReuse0.altFailJoin,
+                                    arenaAdts: cmpReuse0.arenaAdts,
+                                    arenaEqWorkers: cmpReuse0.arenaEqWorkers,
+                                    arenaFns: cmpReuse0.arenaFns,
+                                    balancedSlabPairs: cmpReuse0.balancedSlabPairs,
+                                    borrowedAdtVars: cmpReuse0.borrowedAdtVars,
+                                    borrowedRcAdtVars: cmpReuse0.borrowedRcAdtVars,
+                                    borrowedStrVars: cmpReuse0.borrowedStrVars,
+                                    borrowedTupleVars: cmpReuse0.borrowedTupleVars,
+                                    boxedArraySliceVars: cmpReuse0.boxedArraySliceVars,
+                                    childCases: cmpReuse0.childCases,
+                                    closedCalls: cmpReuse0.closedCalls,
+                                    constCharArrays: cmpReuse0.constCharArrays,
+                                    constructors: cmpReuse0.constructors,
+                                    countedLoopBounds: cmpReuse0.countedLoopBounds,
+                                    cowStrTupleFns: cmpReuse0.cowStrTupleFns,
+                                    deadCellCandidates: cmpReuse0.deadCellCandidates,
+                                    deferredDirectEffVars: cmpReuse0.deferredDirectEffVars,
+                                    devMode: cmpReuse0.devMode,
+                                    directEffFns: cmpReuse0.directEffFns,
+                                    directRecPtrVars: cmpReuse0.directRecPtrVars,
+                                    downcastAdtVars: cmpReuse0.downcastAdtVars,
+                                    downcastMaybeAdtVars: cmpReuse0.downcastMaybeAdtVars,
+                                    endoListBuilders: cmpReuse0.endoListBuilders,
+                                    ffiPborrowFns: cmpReuse0.ffiPborrowFns,
+                                    flatMapFoldLoops: cmpReuse0.flatMapFoldLoops,
+                                    flatMapVars: cmpReuse0.flatMapVars,
+                                    functionIterators: cmpReuse0.functionIterators,
+                                    fusedInlineStr: cmpReuse0.fusedInlineStr,
+                                    hasStandardListMod: cmpReuse0.hasStandardListMod,
+                                    hasStandardListTypes: cmpReuse0.hasStandardListTypes,
+                                    hasStandardMap: cmpReuse0.hasStandardMap,
+                                    headPeelListFns: cmpReuse0.headPeelListFns,
+                                    hoParamVars: cmpReuse0.hoParamVars,
+                                    hoSpecFns: cmpReuse0.hoSpecFns,
+                                    hoistedCtorFields: cmpReuse0.hoistedCtorFields,
+                                    hoistedForeignObjVars: cmpReuse0.hoistedForeignObjVars,
+                                    hoistedRefs: cmpReuse0.hoistedRefs,
+                                    inPlaceCompact: cmpReuse0.inPlaceCompact,
+                                    int32SliceVars: cmpReuse0.int32SliceVars,
+                                    intArraySliceVars: cmpReuse0.intArraySliceVars,
+                                    intRefVars: cmpReuse0.intRefVars,
+                                    intSTArrVars: cmpReuse0.intSTArrVars,
+                                    knownAsciiCharVars: cmpReuse0.knownAsciiCharVars,
+                                    knownAsciiStrVars: cmpReuse0.knownAsciiStrVars,
+                                    knownRecordShapes: cmpReuse0.knownRecordShapes,
+                                    knownValPayloadTys: cmpReuse0.knownValPayloadTys,
+                                    lazySelfVars: cmpReuse0.lazySelfVars,
+                                    linearLoopMaps: cmpReuse0.linearLoopMaps,
+                                    linearMapScalarRec: cmpReuse0.linearMapScalarRec,
+                                    localAdtBorrowLoops: cmpReuse0.localAdtBorrowLoops,
+                                    localArenaRecLoops: cmpReuse0.localArenaRecLoops,
+                                    localCapAsciiLoops: cmpReuse0.localCapAsciiLoops,
+                                    localCtorHelpers: cmpReuse0.localCtorHelpers,
+                                    localDirectFns: cmpReuse0.localDirectFns,
+                                    localEqAliases: cmpReuse0.localEqAliases,
+                                    localEqWorkers: cmpReuse0.localEqWorkers,
+                                    localFoldStepFns: cmpReuse0.localFoldStepFns,
+                                    localInt32Vars: cmpReuse0.localInt32Vars,
+                                    localListFilterAliases: cmpReuse0.localListFilterAliases,
+                                    localListMapAliases: cmpReuse0.localListMapAliases,
+                                    localOrdKinds: cmpReuse0.localOrdKinds,
+                                    localRangeFns: cmpReuse0.localRangeFns,
+                                    localRecordHelpers: cmpReuse0.localRecordHelpers,
+                                    localStackAdts: cmpReuse0.localStackAdts,
+                                    localStateIdApps: cmpReuse0.localStateIdApps,
+                                    localStrAsciiLoops: cmpReuse0.localStrAsciiLoops,
+                                    localStrBorrowLoops: cmpReuse0.localStrBorrowLoops,
+                                    localTakeDummies: cmpReuse0.localTakeDummies,
+                                    localTraversables: cmpReuse0.localTraversables,
+                                    loopAlwaysOkCtor: cmpReuse0.loopAlwaysOkCtor,
+                                    numArraySliceVars: cmpReuse0.numArraySliceVars,
+                                    packedStr7Vars: cmpReuse0.packedStr7Vars,
+                                    phantomFunctors: cmpReuse0.phantomFunctors,
+                                    plainScalarAdts: cmpReuse0.plainScalarAdts,
+                                    plainTrees: cmpReuse0.plainTrees,
+                                    postChildCases: cmpReuse0.postChildCases,
+                                    privateWorkers: cmpReuse0.privateWorkers,
+                                    provenIntCtorVars: cmpReuse0.provenIntCtorVars,
+                                    rangeListFns: cmpReuse0.rangeListFns,
+                                    revAccListBuilders: cmpReuse0.revAccListBuilders,
+                                    roStrMapFns: cmpReuse0.roStrMapFns,
+                                    roStrMapForeachStrFns: cmpReuse0.roStrMapForeachStrFns,
+                                    sborrowAsciiFns: cmpReuse0.sborrowAsciiFns,
+                                    scalarizedRecExitVars: cmpReuse0.scalarizedRecExitVars,
+                                    scopedEnvFns: cmpReuse0.scopedEnvFns,
+                                    sliceOnlyIntVars: cmpReuse0.sliceOnlyIntVars,
+                                    smallMulIntVars: cmpReuse0.smallMulIntVars,
+                                    smallMulMaybeIntVars: cmpReuse0.smallMulMaybeIntVars,
+                                    snocStrParams: cmpReuse0.snocStrParams,
+                                    snocVecParams: cmpReuse0.snocVecParams,
+                                    spineConsumers: cmpReuse0.spineConsumers,
+                                    spineInitVec: cmpReuse0.spineInitVec,
+                                    spineProducers: cmpReuse0.spineProducers,
+                                    stWorkerSpecs: cmpReuse0.stWorkerSpecs,
+                                    stackListParams: cmpReuse0.stackListParams,
+                                    stackStrAccParams: cmpReuse0.stackStrAccParams,
+                                    stackStrVars: cmpReuse0.stackStrVars,
+                                    strBorrowFns: cmpReuse0.strBorrowFns,
+                                    stringIntoFns: cmpReuse0.stringIntoFns,
+                                    suffixCopySpec: cmpReuse0.suffixCopySpec,
+                                    targetArrayPush: cmpReuse0.targetArrayPush,
+                                    targetCowStr: cmpReuse0.targetCowStr,
+                                    targetStrOut: cmpReuse0.targetStrOut,
+                                    targetUnboxedEffScalar: cmpReuse0.targetUnboxedEffScalar,
+                                    targetUnboxedRet: cmpReuse0.targetUnboxedRet,
+                                    tcoListConsumers: cmpReuse0.tcoListConsumers,
+                                    tcoListProducers: cmpReuse0.tcoListProducers,
+                                    tcoRecValFns: cmpReuse0.tcoRecValFns,
+                                    twoListQueues: cmpReuse0.twoListQueues,
+                                    typedRecordLayouts: cmpReuse0.typedRecordLayouts,
+                                    unboxedAsciiFns: cmpReuse0.unboxedAsciiFns,
+                                    unboxedLocalRecs: cmpReuse0.unboxedLocalRecs,
+                                    unboxedRecStateFns: cmpReuse0.unboxedRecStateFns,
+                                    unboxedRecStateVars: cmpReuse0.unboxedRecStateVars,
+                                    unboxedRetFns: cmpReuse0.unboxedRetFns,
+                                    unboxedTupleElemVars: cmpReuse0.unboxedTupleElemVars,
+                                    unboxedVars: cmpReuse0.unboxedVars,
+                                    uncurriedFns: cmpReuse0.uncurriedFns,
+                                    unwrappedUncurriedVars: cmpReuse0.unwrappedUncurriedVars,
+                                    valBorrowFns: cmpReuse0.valBorrowFns,
+                                    valRefVars: cmpReuse0.valRefVars,
+                                    workers: cmpReuse0.workers,
+                                    worklistNextVars: cmpReuse0.worklistNextVars,
+                                    worklistTupleParams: cmpReuse0.worklistTupleParams,
+                                    borrowedRefValVars: cmpRefVars2
+                                  };
                                   var cmpAlive = union55(alive)(outerFree);
                                   var bindSortParam = function(p) {
                                     return function(pTy) {
-                                      return function(pRepr) {
+                                      return function(isRef) {
                                         return function(srcVar) {
-                                          var $386 = p === "_";
-                                          if ($386) {
+                                          var $389 = p === "_";
+                                          if ($389) {
                                             return "";
                                           }
                                           ;
-                                          var $387 = pRepr === "crate::UnknownType" && onlyRecordPropSort(p)(v.value0.value1);
-                                          if ($387) {
+                                          if (isRef) {
                                             return "let " + (p + (" = " + (srcVar + "; ")));
                                           }
                                           ;
                                           var srcExpr = (function() {
-                                            var $388 = isBorrowedScalarSortTy(pTy);
-                                            if ($388) {
+                                            var $391 = isBorrowedScalarSortTy(pTy);
+                                            if ($391) {
                                               return srcVar;
                                             }
                                             ;
@@ -151320,25 +151468,26 @@ var emitArraySort = function(emitExpr) {
                                       };
                                     };
                                   };
-                                  var bindP1 = bindSortParam(p1)(p1Ty)(p1Repr)("__sa_r");
-                                  var bindP0 = bindSortParam(p0)(p0Ty)(p0Repr)("__sa_l");
+                                  var bindP1 = bindSortParam(p1)(p1Ty)(p1IsRef)("__sa_r");
+                                  var bindP0 = bindSortParam(p0)(p0Ty)(p0IsRef)("__sa_l");
                                   var b0 = (function() {
-                                    var $389 = p0 !== "_";
-                                    if ($389) {
+                                    var $392 = p0 !== "_";
+                                    if ($392) {
                                       return insert102(p0)(p0Ty)(bound2);
                                     }
                                     ;
                                     return bound2;
                                   })();
                                   var cmpBound = (function() {
-                                    var $390 = p1 !== "_";
-                                    if ($390) {
+                                    var $393 = p1 !== "_";
+                                    if ($393) {
                                       return insert102(p1)(p1Ty)(b0);
                                     }
                                     ;
                                     return b0;
                                   })();
-                                  var bodyCode = boxToWithAlive(orderingAdt)(cmpBound)(cmpAlive)(v.value0.value1);
+                                  var bodyRaw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(cmpReuse)(argLoop)(aritiesMap)(globalClassFields)(cmpBound)(cmpAlive)(false)(v.value0.value1);
+                                  var bodyCode = boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(orderingAdt)(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(cmpBound)(v.value0.value1))(bodyRaw);
                                   var cmpClosure = "|__sa_l, __sa_r| { " + (bindP0 + (bindP1 + (ordMatchExpr(bodyCode) + " }")));
                                   var arrCode = boxToWithAlive(Any.value)(bound2)(union55(alive)(outerFree))(spec.value0.arr);
                                   if (spec.value0.isST) {
@@ -151359,7 +151508,7 @@ var emitArraySort = function(emitExpr) {
                                   return emitResult("{\n    let __sa_cmp = " + (cmpCode + (";\n    let mut __sa_out = (" + (arrCode + (").unwrap_array().as_ref().clone();\n    __sa_out.sort_by(" + (cmpClosure + ");\n    crate::mk_array(__sa_out)\n}"))))));
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 101, column 29 - line 158, column 230): " + [v.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 101, column 29 - line 165, column 230): " + [v.constructor.name]);
                               }
                               ;
                               if (spec.value0.cmp instanceof Nothing) {
@@ -151374,24 +151523,24 @@ var emitArraySort = function(emitExpr) {
                                 return emitResult("{\n    let __sa_cmp = (" + (dictCode + (").compare.clone();\n    let mut __sa_out = (" + (arrCode + (").unwrap_array().as_ref().clone();\n    __sa_out.sort_by(" + (cmpClosure + ");\n    crate::mk_array(__sa_out)\n}"))))));
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 100, column 11 - line 167, column 247): " + [spec.value0.cmp.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 100, column 11 - line 174, column 247): " + [spec.value0.cmp.constructor.name]);
                             }
                             ;
-                            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 73, column 10 - line 167, column 247): " + [spec.value0.ordKind.constructor.name]);
+                            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 73, column 10 - line 174, column 247): " + [spec.value0.ordKind.constructor.name]);
                           }
                           ;
                           if (spec instanceof SortWithArray) {
                             var orderingPrefix = (function() {
-                              var $404 = currentMod === "Data_Ordering";
-                              if ($404) {
+                              var $407 = currentMod === "Data_Ordering";
+                              if ($407) {
                                 return "crate::";
                               }
                               ;
                               return "Purs_Data_Ordering::";
                             })();
                             var ordFree = (function() {
-                              var $405 = isNothing(spec.value0.ordKind);
-                              if ($405) {
+                              var $408 = isNothing(spec.value0.ordKind);
+                              if ($408) {
                                 return freeVariables(spec.value0.ordDict);
                               }
                               ;
@@ -151419,7 +151568,7 @@ var emitArraySort = function(emitExpr) {
                                 return Any.value;
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 174, column 17 - line 179, column 25): " + [spec.value0.ordKind.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 181, column 17 - line 186, column 25): " + [spec.value0.ordKind.constructor.name]);
                             })();
                             var keyTyStr = codegenExprTypeWithValueEnums(valueEnums)(currentMod)(true)(keyTy);
                             var keyFree = freeVariables(spec.value0.keyFn);
@@ -151432,11 +151581,11 @@ var emitArraySort = function(emitExpr) {
                                 return "    let __sw_cmp = (" + (boxToWithAlive(ordAdt)(bound2)(union55(alive)(keyFree))(spec.value0.ordDict) + ").compare.clone();\n");
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 184, column 20 - line 186, column 135): " + [spec.value0.ordKind.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 191, column 20 - line 193, column 135): " + [spec.value0.ordKind.constructor.name]);
                             })();
                             var arrStPrefix = (function() {
-                              var $413 = currentMod === "Data_Array_ST";
-                              if ($413) {
+                              var $416 = currentMod === "Data_Array_ST";
+                              if ($416) {
                                 return "crate::";
                               }
                               ;
@@ -151465,7 +151614,7 @@ var emitArraySort = function(emitExpr) {
                                           return "lvl_" + show80(unwrap71(v2.value1));
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 199, column 32 - line 201, column 67): " + [v2.value0.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 206, column 32 - line 208, column 67): " + [v2.value0.constructor.name]);
                                       })();
                                       return nm !== targetVar;
                                     }
@@ -151493,8 +151642,8 @@ var emitArraySort = function(emitExpr) {
                                 var loopAlive = $$delete41(p02)(union55(alive)(outerFree2));
                                 var elTy = fromMaybe(Any.value)(index(extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(spec.value0.keyFn)))(0));
                                 var loopBound = (function() {
-                                  var $432 = p02 !== "_";
-                                  if ($432) {
+                                  var $435 = p02 !== "_";
+                                  if ($435) {
                                     return insert102(p02)(elTy)(bound2);
                                   }
                                   ;
@@ -151669,8 +151818,8 @@ var emitArraySort = function(emitExpr) {
                                   return boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(keyTy)(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(loopBound)(v1.value0.value1))(raw);
                                 })();
                                 var bindP02 = (function() {
-                                  var $435 = p02 === "_";
-                                  if ($435) {
+                                  var $438 = p02 === "_";
+                                  if ($438) {
                                     return "";
                                   }
                                   ;
@@ -151688,7 +151837,7 @@ var emitArraySort = function(emitExpr) {
                                 return new Tuple("    let __sw_fn = " + (fnCode + ";\n"), "(__sw_fn)(__sw_el.clone())");
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 187, column 32 - line 228, column 92): " + [v1.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 194, column 32 - line 235, column 92): " + [v1.constructor.name]);
                             })();
                             var emitResult = function(code) {
                               return boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(appTy)(Any.value)(code);
@@ -151715,7 +151864,7 @@ var emitArraySort = function(emitExpr) {
                                   return "|__a: &crate::UnknownType, __b: &crate::UnknownType| match __sw_cmp(__a.clone(), __b.clone()) { " + (orderingPrefix + ("Ordering::LT => std::cmp::Ordering::Less, " + (orderingPrefix + ("Ordering::EQ => std::cmp::Ordering::Equal, " + (orderingPrefix + "Ordering::GT => std::cmp::Ordering::Greater }")))));
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 231, column 26 - line 236, column 326): " + [spec.value0.ordKind.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitSort (line 238, column 26 - line 243, column 326): " + [spec.value0.ordKind.constructor.name]);
                               })();
                               return emitResult("{\n    let __sw_st = " + (arrCode + (";\n" + (dictBind + (v.value0 + ("    " + (arrStPrefix + ("Data_Array_ST_sort_with_inline(|__sw_el| " + (v.value1 + (", " + (cmpClosure + ", __sw_st)\n}")))))))))));
                             }
@@ -158664,7 +158813,7 @@ var emitFuncBinding = function(emitExpr) {
                                         }
                                         ;
                                         return " -> " + retCodeStr;
-                                      })() + (" {\n    let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = " + (scInner + ";\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res\n}\n\n")))))))));
+                                      })() + (" {\n    let __purust_se_mark = __purust_se.mark();\n    let __purust_se_res = {\n" + (scInner + "\n    };\n    __purust_se.truncate(__purust_se_mark);\n    __purust_se_res\n}\n\n")))))))));
                                       var nonEnvPass = catMaybes(mapWithIndex2(function(i) {
                                         return function(p) {
                                           var $271 = i === mbScopedEnv.value0.seSpec.envIdx;
@@ -169301,6 +169450,7 @@ var emitArrayBasic = function(emitExpr) {
                             if (zipTuplePair instanceof Nothing) {
                               if (zipCustomTuple instanceof Just) {
                                 var outerFree = $$delete45(zipCustomTuple.value0.p1)($$delete45(zipCustomTuple.value0.p0)(union62(freeVariables(zipCustomTuple.value0.e1))(freeVariables(zipCustomTuple.value0.e2))));
+                                var lReuse = shadowReuseVars([zipCustomTuple.value0.p0, zipCustomTuple.value0.p1])(baseCtx);
                                 var lAlive = $$delete45(zipCustomTuple.value0.p1)($$delete45(zipCustomTuple.value0.p0)(union62(alive)(outerFree)));
                                 var bCode = boxToWithAlive(Any.value)(bound2)(union62(alive)(outerFree))(zipCustomTuple.value0.b);
                                 var argTys = extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(zipCustomTuple.value0.f));
@@ -169338,15 +169488,24 @@ var emitArrayBasic = function(emitExpr) {
                                   ;
                                   return b0;
                                 })();
+                                var boxInLoop = function(targetTy) {
+                                  return function(curAlive) {
+                                    return function(expr) {
+                                      var raw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(lReuse)(argLoop)(aritiesMap)(globalClassFields)(lBound)(curAlive)(false)(expr);
+                                      var actual = inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(lBound)(expr);
+                                      return boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(targetTy)(actual)(raw);
+                                    };
+                                  };
+                                };
                                 var e1Ty = unwrapType(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(lBound)(zipCustomTuple.value0.e1));
                                 var e1IsInt = eq341(e1Ty)(Int.value);
-                                var e1Code = boxToWithAlive((function() {
+                                var e1Code = boxInLoop((function() {
                                   if (e1IsInt) {
                                     return Int.value;
                                   }
                                   ;
                                   return Any.value;
-                                })())(lBound)(union62(lAlive)(freeVariables(zipCustomTuple.value0.e2)))(zipCustomTuple.value0.e1);
+                                })())(union62(lAlive)(freeVariables(zipCustomTuple.value0.e2)))(zipCustomTuple.value0.e1);
                                 var fstDecl = (function() {
                                   if (e1IsInt) {
                                     return "let mut __uz_fst: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__uz_n);";
@@ -169363,13 +169522,13 @@ var emitArrayBasic = function(emitExpr) {
                                 })();
                                 var e2Ty = unwrapType(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(lBound)(zipCustomTuple.value0.e2));
                                 var e2IsInt = eq341(e2Ty)(Int.value);
-                                var e2Code = boxToWithAlive((function() {
+                                var e2Code = boxInLoop((function() {
                                   if (e2IsInt) {
                                     return Int.value;
                                   }
                                   ;
                                   return Any.value;
-                                })())(lBound)(lAlive)(zipCustomTuple.value0.e2);
+                                })())(lAlive)(zipCustomTuple.value0.e2);
                                 var sndDecl = (function() {
                                   if (e2IsInt) {
                                     return "let mut __uz_snd: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__uz_n);";
@@ -169392,6 +169551,7 @@ var emitArrayBasic = function(emitExpr) {
                               if (zipCustomTuple instanceof Nothing) {
                                 if (mapCustomTuple instanceof Just) {
                                   var outerFree = $$delete45(mapCustomTuple.value0.p0)(union62(freeVariables(mapCustomTuple.value0.e1))(freeVariables(mapCustomTuple.value0.e2)));
+                                  var lReuse = shadowReuseVars([mapCustomTuple.value0.p0])(baseCtx);
                                   var lAlive = $$delete45(mapCustomTuple.value0.p0)(union62(alive)(outerFree));
                                   var argTys = extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(mapCustomTuple.value0.f));
                                   var t0 = fromMaybe(Any.value)(index(argTys)(0));
@@ -169411,14 +169571,23 @@ var emitArrayBasic = function(emitExpr) {
                                     ;
                                     return bound2;
                                   })();
+                                  var boxInLoop = function(targetTy) {
+                                    return function(curAlive) {
+                                      return function(expr) {
+                                        var raw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(lReuse)(argLoop)(aritiesMap)(globalClassFields)(lBound)(curAlive)(false)(expr);
+                                        var actual = inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(lBound)(expr);
+                                        return boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(targetTy)(actual)(raw);
+                                      };
+                                    };
+                                  };
                                   var e1IsInt = eq341(unwrapType(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(lBound)(mapCustomTuple.value0.e1)))(Int.value);
-                                  var e1Code = boxToWithAlive((function() {
+                                  var e1Code = boxInLoop((function() {
                                     if (e1IsInt) {
                                       return Int.value;
                                     }
                                     ;
                                     return Any.value;
-                                  })())(lBound)(union62(lAlive)(freeVariables(mapCustomTuple.value0.e2)))(mapCustomTuple.value0.e1);
+                                  })())(union62(lAlive)(freeVariables(mapCustomTuple.value0.e2)))(mapCustomTuple.value0.e1);
                                   var fstDecl = (function() {
                                     if (e1IsInt) {
                                       return "let mut __uz_fst: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__uz_n);";
@@ -169434,13 +169603,13 @@ var emitArrayBasic = function(emitExpr) {
                                     return "crate::mk_array(__uz_fst)";
                                   })();
                                   var e2IsInt = eq341(unwrapType(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(lBound)(mapCustomTuple.value0.e2)))(Int.value);
-                                  var e2Code = boxToWithAlive((function() {
+                                  var e2Code = boxInLoop((function() {
                                     if (e2IsInt) {
                                       return Int.value;
                                     }
                                     ;
                                     return Any.value;
-                                  })())(lBound)(lAlive)(mapCustomTuple.value0.e2);
+                                  })())(lAlive)(mapCustomTuple.value0.e2);
                                   var sndDecl = (function() {
                                     if (e2IsInt) {
                                       return "let mut __uz_snd: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__uz_n);";
@@ -169466,13 +169635,13 @@ var emitArrayBasic = function(emitExpr) {
                                   return boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(appTy)(tupleAdt)(code);
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 194, column 22 - line 250, column 94): " + [mapCustomTuple.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 199, column 22 - line 260, column 94): " + [mapCustomTuple.constructor.name]);
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 168, column 20 - line 250, column 94): " + [zipCustomTuple.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 168, column 20 - line 260, column 94): " + [zipCustomTuple.constructor.name]);
                             }
                             ;
-                            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 154, column 10 - line 250, column 94): " + [zipTuplePair.constructor.name]);
+                            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 154, column 10 - line 260, column 94): " + [zipTuplePair.constructor.name]);
                           }
                           ;
                           if (spec instanceof MapArray) {
@@ -169501,17 +169670,24 @@ var emitArrayBasic = function(emitExpr) {
                               })()));
                               var outerFree = $$delete45(elParam)($$delete45(idxParam)(freeVariables(v.value0.value1)));
                               var loopAlive = $$delete45(elParam)($$delete45(idxParam)(union62(alive)(outerFree)));
+                              var bodyReuse = shadowReuseVars((function() {
+                                if (spec.value0.withIndex) {
+                                  return [elParam, idxParam];
+                                }
+                                ;
+                                return [elParam];
+                              })())(baseCtx);
                               var bindIdx = (function() {
-                                var $243 = spec.value0.withIndex && idxParam !== "_";
-                                if ($243) {
+                                var $244 = spec.value0.withIndex && idxParam !== "_";
+                                if ($244) {
                                   return "            let mut " + (idxParam + ": i64 = __map_i as i64;\n");
                                 }
                                 ;
                                 return "";
                               })();
                               var b0 = (function() {
-                                var $244 = spec.value0.withIndex && idxParam !== "_";
-                                if ($244) {
+                                var $245 = spec.value0.withIndex && idxParam !== "_";
+                                if ($245) {
                                   return insert108(idxParam)(Int.value)(bound2);
                                 }
                                 ;
@@ -169553,18 +169729,18 @@ var emitArrayBasic = function(emitExpr) {
                                 return elTy0;
                               })();
                               var bindElBoxed = (function() {
-                                var $253 = elParam !== "_";
-                                if ($253) {
+                                var $254 = elParam !== "_";
+                                if ($254) {
                                   return "            let mut " + (elParam + (" = " + (boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(elTy)(Any.value)("__map_el") + ";\n")));
                                 }
                                 ;
                                 return "";
                               })();
                               var bindElInt = (function() {
-                                var $254 = elParam !== "_";
-                                if ($254) {
-                                  var $255 = eq341(unwrapType(elTy))(Int.value);
-                                  if ($255) {
+                                var $255 = elParam !== "_";
+                                if ($255) {
+                                  var $256 = eq341(unwrapType(elTy))(Int.value);
+                                  if ($256) {
                                     return "            let mut " + (elParam + ": i64 = __map_el;\n");
                                   }
                                   ;
@@ -169574,10 +169750,10 @@ var emitArrayBasic = function(emitExpr) {
                                 return "";
                               })();
                               var bindElNum = (function() {
-                                var $256 = elParam !== "_";
-                                if ($256) {
-                                  var $257 = eq341(unwrapType(elTy))($$Number.value);
-                                  if ($257) {
+                                var $257 = elParam !== "_";
+                                if ($257) {
+                                  var $258 = eq341(unwrapType(elTy))($$Number.value);
+                                  if ($258) {
                                     return "            let mut " + (elParam + ": f64 = __map_el;\n");
                                   }
                                   ;
@@ -169587,13 +169763,14 @@ var emitArrayBasic = function(emitExpr) {
                                 return "";
                               })();
                               var loopBound = (function() {
-                                var $258 = elParam !== "_";
-                                if ($258) {
+                                var $259 = elParam !== "_";
+                                if ($259) {
                                   return insert108(elParam)(elTy)(b0);
                                 }
                                 ;
                                 return b0;
                               })();
+                              var bodyRaw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(bodyReuse)(argLoop)(aritiesMap)(globalClassFields)(loopBound)(loopAlive)(false)(v.value0.value1);
                               var outBodyTy = unwrapType(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(loopBound)(v.value0.value1));
                               var outIsInt = isNothing(reuseContext.targetArrayPush) && eq341(outBodyTy)(Int.value);
                               var outIsNum = isNothing(reuseContext.targetArrayPush) && eq341(outBodyTy)($$Number.value);
@@ -169623,7 +169800,7 @@ var emitArrayBasic = function(emitExpr) {
                                 ;
                                 return Any.value;
                               })();
-                              var bodyCode = boxToWithAlive(outElemTy)(loopBound)(loopAlive)(v.value0.value1);
+                              var bodyCode = boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(outElemTy)(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(loopBound)(v.value0.value1))(bodyRaw);
                               var outElemPush = (function() {
                                 if (outIsInt) {
                                   return "(" + (bodyCode + ") as i32");
@@ -169644,7 +169821,7 @@ var emitArrayBasic = function(emitExpr) {
                                   return "__map_out.push(" + (outElemPush + ");");
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 284, column 33 - line 287, column 68): " + [reuseContext.targetArrayPush.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 296, column 33 - line 299, column 68): " + [reuseContext.targetArrayPush.constructor.name]);
                               })();
                               var boxedLoop = (function() {
                                 if (spec.value0.withIndex) {
@@ -169717,8 +169894,8 @@ var emitArrayBasic = function(emitExpr) {
                                   return "crate::UnknownType";
                                 })();
                                 var fnBindIdx = (function() {
-                                  var $285 = spec.value0.withIndex && idxParam !== "_";
-                                  if ($285) {
+                                  var $286 = spec.value0.withIndex && idxParam !== "_";
+                                  if ($286) {
                                     return "        let mut " + (idxParam + ": i64 = __map_i as i64;\n");
                                   }
                                   ;
@@ -169727,8 +169904,8 @@ var emitArrayBasic = function(emitExpr) {
                                 var elIsNum = eq341(unwrapType(elTy))($$Number.value);
                                 var elIsInt = eq341(unwrapType(elTy))(Int.value);
                                 var fnBindEl = (function() {
-                                  var $286 = elParam === "_";
-                                  if ($286) {
+                                  var $287 = elParam === "_";
+                                  if ($287) {
                                     return "";
                                   }
                                   ;
@@ -169762,7 +169939,7 @@ var emitArrayBasic = function(emitExpr) {
                                     return "__map_out.push(" + (callFn(arg) + ");");
                                   }
                                   ;
-                                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 341, column 34 - line 344, column 71): " + [reuseContext.targetArrayPush.constructor.name]);
+                                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 353, column 34 - line 356, column 71): " + [reuseContext.targetArrayPush.constructor.name]);
                                 };
                                 var boxedArg = (function() {
                                   if (elIsInt) {
@@ -169853,8 +170030,8 @@ var emitArrayBasic = function(emitExpr) {
                                 }
                                 ;
                                 if (reuseContext.targetArrayPush instanceof Nothing) {
-                                  var $311 = !outIsInt && (!outIsNum && (!elIsInt && (!elIsNum && elParam !== "_")));
-                                  if ($311) {
+                                  var $312 = !outIsInt && (!outIsNum && (!elIsInt && (!elIsNum && elParam !== "_")));
+                                  if ($312) {
                                     var slotReuse = shadowReuseVars((function() {
                                       if (spec.value0.withIndex) {
                                         return [elParam, idxParam];
@@ -169896,7 +170073,7 @@ var emitArrayBasic = function(emitExpr) {
                                         return cowBindEl + ("                std::mem::forget(std::mem::replace(__map_slot, " + (outElemPush + "));\n"));
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 369, column 35 - line 371, column 142): " + [v12.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 381, column 35 - line 383, column 142): " + [v12.constructor.name]);
                                     })();
                                     var cowL = (function() {
                                       if (spec.value0.withIndex) {
@@ -169911,7 +170088,7 @@ var emitArrayBasic = function(emitExpr) {
                                   return "{\n    let __map_arr = " + (arrCode + (";\n" + (fnDef + ("    let mut __map_out: " + (outDecl + (" = std::vec::Vec::with_capacity(__map_arr.array_len());\n" + (iterScalarOrBoxed + ("    " + (outWrap + "\n}")))))))));
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 360, column 20 - line 393, column 75): " + [reuseContext.targetArrayPush.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 372, column 20 - line 405, column 75): " + [reuseContext.targetArrayPush.constructor.name]);
                               })();
                               var useCollectInt = isNothing(reuseContext.targetArrayPush) && (outIsInt && ((eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value)) && !bodyTooLargeOrNestedForInt32(v.value0.value1)));
                               var code = (function() {
@@ -169921,18 +170098,18 @@ var emitArrayBasic = function(emitExpr) {
                                 ;
                                 if (reuseContext.targetArrayPush instanceof Just) {
                                   return "{\n    let __map_arr = " + (arrCode + (";\n" + ((function() {
-                                    var $319 = eq341(unwrapType(elTy))(Int.value) || (eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value));
-                                    if ($319) {
+                                    var $320 = eq341(unwrapType(elTy))(Int.value) || (eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value));
+                                    if ($320) {
                                       return "    match purust_core::IntItemsRef::from(&__map_arr) {\n" + ((function() {
-                                        var $320 = eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value);
-                                        if ($320) {
+                                        var $321 = eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value);
+                                        if ($321) {
                                           return "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" + (int32Loop + ("\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" + (intLoop + "\n        }\n")));
                                         }
                                         ;
                                         return "";
                                       })() + ((function() {
-                                        var $321 = eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value);
-                                        if ($321) {
+                                        var $322 = eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value);
+                                        if ($322) {
                                           return "        purust_core::IntItemsRef::Numbers(__map_nums) => {\n" + (numLoop + "\n        }\n");
                                         }
                                         ;
@@ -169949,8 +170126,8 @@ var emitArrayBasic = function(emitExpr) {
                                     return "{\n    let __map_arr = " + (arrCode + (";\n" + ("    match purust_core::IntItemsRef::from(&__map_arr) {\n" + ("        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" + ("            let __map_out: " + (outDecl + (" = " + (int32CollectExpr + (";\n" + ("            " + (outWrap + ("\n        }\n" + ("        purust_core::IntItemsRef::Ints(__map_ints) => {\n" + ("            let __map_out: " + (outDecl + (" = " + (intCollectExpr + (";\n" + ("            " + (outWrap + ("\n        }\n" + ("        _ => {\n" + ("            let mut __map_out: " + (outDecl + (" = std::vec::Vec::with_capacity(__map_arr.array_len());\n" + (boxedLoop + ("\n            " + (outWrap + "\n        }\n    }\n}"))))))))))))))))))))))))))));
                                   }
                                   ;
-                                  var $324 = !outIsInt && (!outIsNum && (notEq122(unwrapType(elTy))(Int.value) && (notEq122(unwrapType(elTy))($$Number.value) && elParam !== "_")));
-                                  if ($324) {
+                                  var $325 = !outIsInt && (!outIsNum && (notEq122(unwrapType(elTy))(Int.value) && (notEq122(unwrapType(elTy))($$Number.value) && elParam !== "_")));
+                                  if ($325) {
                                     var slotReuse = shadowReuseVars((function() {
                                       if (spec.value0.withIndex) {
                                         return [elParam, idxParam];
@@ -169993,7 +170170,7 @@ var emitArrayBasic = function(emitExpr) {
                                         return cowBindEl + ("                std::mem::forget(std::mem::replace(__map_slot, " + (outElemPush + "));\n"));
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 421, column 35 - line 423, column 142): " + [v12.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 433, column 35 - line 435, column 142): " + [v12.constructor.name]);
                                     })();
                                     var cowLoop = (function() {
                                       if (spec.value0.withIndex) {
@@ -170003,8 +170180,8 @@ var emitArrayBasic = function(emitExpr) {
                                       return "            for __map_slot in __map_vec.iter_mut() {\n" + (cowBody + "            }\n");
                                     })();
                                     return "{\n    let mut __map_arr = " + (arrCode + (";\n    match &mut __map_arr {\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(__map_rc) {\n" + (cowLoop + ("            __map_arr\n        } else {\n            purust_core::cold_call(|| {\n                let mut __map_out: " + (outDecl + (" = std::vec::Vec::with_capacity(__map_rc.len());\n" + (sharedLoop + ("                " + (outWrap + ("\n            })\n        },\n        _ => {\n            purust_core::cold_call(|| {\n                let mut __map_out: " + (outDecl + (" = std::vec::Vec::with_capacity(__map_arr.array_len());\n" + ((function() {
-                                      var $330 = eq341(unwrapType(elTy))(Any.value);
-                                      if ($330) {
+                                      var $331 = eq341(unwrapType(elTy))(Any.value);
+                                      if ($331) {
                                         return "            match purust_core::IntItemsRef::from(&__map_arr) {\n" + ("                purust_core::IntItemsRef::Ints32(__map_ints) => {\n" + (int32Loop + ("\n                }\n" + ("                purust_core::IntItemsRef::Ints(__map_ints) => {\n" + (intLoop + ("\n                }\n" + ("                purust_core::IntItemsRef::Numbers(__map_nums) => {\n" + (numLoop + ("\n                }\n" + ("                _ => {\n" + (boxedLoop + "\n                }\n            }\n")))))))))));
                                       }
                                       ;
@@ -170013,18 +170190,18 @@ var emitArrayBasic = function(emitExpr) {
                                   }
                                   ;
                                   return "{\n    let __map_arr = " + (arrCode + (";\n    let mut __map_out: " + (outDecl + (" = std::vec::Vec::with_capacity(__map_arr.array_len());\n" + ((function() {
-                                    var $331 = eq341(unwrapType(elTy))(Int.value) || (eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value));
-                                    if ($331) {
+                                    var $332 = eq341(unwrapType(elTy))(Int.value) || (eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value));
+                                    if ($332) {
                                       return "    match purust_core::IntItemsRef::from(&__map_arr) {\n" + ((function() {
-                                        var $332 = eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value);
-                                        if ($332) {
+                                        var $333 = eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value);
+                                        if ($333) {
                                           return "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" + (int32Loop + ("\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" + (intLoop + "\n        }\n")));
                                         }
                                         ;
                                         return "";
                                       })() + ((function() {
-                                        var $333 = eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value);
-                                        if ($333) {
+                                        var $334 = eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value);
+                                        if ($334) {
                                           return "        purust_core::IntItemsRef::Numbers(__map_nums) => {\n" + (numLoop + "\n        }\n");
                                         }
                                         ;
@@ -170036,10 +170213,10 @@ var emitArrayBasic = function(emitExpr) {
                                   })() + ("    " + (outWrap + "\n}")))))));
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 394, column 58 - line 452, column 47): " + [reuseContext.targetArrayPush.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 406, column 58 - line 464, column 47): " + [reuseContext.targetArrayPush.constructor.name]);
                               })();
-                              var $334 = isJust(reuseContext.targetArrayPush);
-                              if ($334) {
+                              var $335 = isJust(reuseContext.targetArrayPush);
+                              if ($335) {
                                 return code;
                               }
                               ;
@@ -170050,7 +170227,7 @@ var emitArrayBasic = function(emitExpr) {
                               return "unimplemented!()";
                             }
                             ;
-                            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 254, column 10 - line 454, column 38): " + [v.constructor.name]);
+                            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 264, column 10 - line 466, column 38): " + [v.constructor.name]);
                           }
                           ;
                           if (spec instanceof FilterArray) {
@@ -170064,18 +170241,18 @@ var emitArrayBasic = function(emitExpr) {
                               var argTys = extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(spec.value0.pred));
                               var elTy = fromMaybe(Any.value)(index(argTys)(0));
                               var bindElBoxed = (function() {
-                                var $343 = elParam !== "_";
-                                if ($343) {
+                                var $344 = elParam !== "_";
+                                if ($344) {
                                   return "            let mut " + (elParam + (" = " + (boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(elTy)(Any.value)("__flt_el.clone()") + ";\n")));
                                 }
                                 ;
                                 return "";
                               })();
                               var bindElInt = (function() {
-                                var $344 = elParam !== "_";
-                                if ($344) {
-                                  var $345 = eq341(unwrapType(elTy))(Int.value);
-                                  if ($345) {
+                                var $345 = elParam !== "_";
+                                if ($345) {
+                                  var $346 = eq341(unwrapType(elTy))(Int.value);
+                                  if ($346) {
                                     return "            let mut " + (elParam + ": i64 = __flt_el;\n");
                                   }
                                   ;
@@ -170085,10 +170262,10 @@ var emitArrayBasic = function(emitExpr) {
                                 return "";
                               })();
                               var bindElNum = (function() {
-                                var $346 = elParam !== "_";
-                                if ($346) {
-                                  var $347 = eq341(unwrapType(elTy))($$Number.value);
-                                  if ($347) {
+                                var $347 = elParam !== "_";
+                                if ($347) {
+                                  var $348 = eq341(unwrapType(elTy))($$Number.value);
+                                  if ($348) {
                                     return "            let mut " + (elParam + ": f64 = __flt_el;\n");
                                   }
                                   ;
@@ -170098,8 +170275,8 @@ var emitArrayBasic = function(emitExpr) {
                                 return "";
                               })();
                               var loopBound = (function() {
-                                var $348 = elParam !== "_";
-                                if ($348) {
+                                var $349 = elParam !== "_";
+                                if ($349) {
                                   return insert108(elParam)(elTy)(bound2);
                                 }
                                 ;
@@ -170113,8 +170290,8 @@ var emitArrayBasic = function(emitExpr) {
                                   var elIsNum = eq341(unwrapType(elTy))($$Number.value);
                                   var elIsInt = eq341(unwrapType(elTy))(Int.value);
                                   var fnBindEl = (function() {
-                                    var $350 = elParam === "_";
-                                    if ($350) {
+                                    var $351 = elParam === "_";
+                                    if ($351) {
                                       return "";
                                     }
                                     ;
@@ -170175,15 +170352,15 @@ var emitArrayBasic = function(emitExpr) {
                                   ;
                                   if (reuseContext.targetArrayPush instanceof Nothing) {
                                     return "{\n    let __flt_arr = " + (arrCode + (";\n" + (predDef + ("    match purust_core::IntItemsRef::from(&__flt_arr) {\n" + ((function() {
-                                      var $364 = elIsInt || eq341(unwrapType(elTy))(Any.value);
-                                      if ($364) {
+                                      var $365 = elIsInt || eq341(unwrapType(elTy))(Any.value);
+                                      if ($365) {
                                         return "        purust_core::IntItemsRef::Ints32(__s) => { let mut __o: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__s.len()); for &__x in __s.iter() { let __flt_el: i64 = __x as i64; if __flt_pred(" + (callArgInt + (") { __o.push(__x); } } crate::mk_int32_array(__o) }\n" + ("        purust_core::IntItemsRef::Ints(__s) => { let mut __o: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" + (callArgInt + ") { __o.push(__flt_el); } } crate::mk_int_array(__o) }\n"))));
                                       }
                                       ;
                                       return "";
                                     })() + ((function() {
-                                      var $365 = elIsNum || eq341(unwrapType(elTy))(Any.value);
-                                      if ($365) {
+                                      var $366 = elIsNum || eq341(unwrapType(elTy))(Any.value);
+                                      if ($366) {
                                         return "        purust_core::IntItemsRef::Numbers(__s) => { let mut __o: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" + (callArgNum + ") { __o.push(__flt_el); } } crate::mk_number_array(__o) }\n");
                                       }
                                       ;
@@ -170191,20 +170368,20 @@ var emitArrayBasic = function(emitExpr) {
                                     })() + ("        purust_core::IntItemsRef::Boxed(__s) => { let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__s.len()); for __flt_el in __s.iter() { if __flt_pred(" + (callArgBoxed + (") { __o.push(__flt_el.clone()); } } crate::mk_array(__o) }\n" + ("        _ => { let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len()); for __flt_el in __flt_arr.array_iter() { if __flt_pred(" + (callArgBoxed + ") { __o.push(__flt_el); } } crate::mk_array(__o) }\n    }\n}")))))))))));
                                   }
                                   ;
-                                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 488, column 22 - line 507, column 38): " + [reuseContext.targetArrayPush.constructor.name]);
+                                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 500, column 22 - line 519, column 38): " + [reuseContext.targetArrayPush.constructor.name]);
                                 }
                                 ;
                                 if (reuseContext.targetArrayPush instanceof Just && reuseContext.targetArrayPush.value0 instanceof PushVec) {
                                   return "{\n    let __flt_arr = " + (arrCode + (";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" + ((function() {
-                                    var $367 = eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value);
-                                    if ($367) {
+                                    var $368 = eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value);
+                                    if ($368) {
                                       return "        purust_core::IntItemsRef::Ints32(__flt_ints) => {\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" + (bindElInt + ("                if " + (predCode + (" { " + (reuseContext.targetArrayPush.value0.value0 + (".push(crate::mk_int(__flt_el)); }\n            }\n        }\n" + ("        purust_core::IntItemsRef::Ints(__flt_ints) => {\n            for &__flt_el in __flt_ints.iter() {\n" + (bindElInt + ("                if " + (predCode + (" { " + (reuseContext.targetArrayPush.value0.value0 + ".push(crate::mk_int(__flt_el)); }\n            }\n        }\n"))))))))))));
                                     }
                                     ;
                                     return "";
                                   })() + ((function() {
-                                    var $368 = eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value);
-                                    if ($368) {
+                                    var $369 = eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value);
+                                    if ($369) {
                                       return "        purust_core::IntItemsRef::Numbers(__flt_nums) => {\n            for &__flt_el in __flt_nums.iter() {\n" + (bindElNum + ("                if " + (predCode + (" { " + (reuseContext.targetArrayPush.value0.value0 + ".push(crate::mk_number(__flt_el)); }\n            }\n        }\n")))));
                                     }
                                     ;
@@ -170218,15 +170395,15 @@ var emitArrayBasic = function(emitExpr) {
                                 ;
                                 if (reuseContext.targetArrayPush instanceof Nothing) {
                                   return "{\n    let __flt_arr = " + (arrCode + (";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" + ((function() {
-                                    var $373 = eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value);
-                                    if ($373) {
+                                    var $374 = eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value);
+                                    if ($374) {
                                       return "        purust_core::IntItemsRef::Ints32(__flt_ints) => {\n            let mut __flt_out: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" + (bindElInt + ("                if " + (predCode + (" { unsafe { *__flt_ptr.add(__flt_len) = __flt_el32; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int32_array(__flt_out)\n        }\n" + ("        purust_core::IntItemsRef::Ints(__flt_ints) => {\n            let mut __flt_out: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el in __flt_ints.iter() {\n" + (bindElInt + ("                if " + (predCode + " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int_array(__flt_out)\n        }\n"))))))));
                                     }
                                     ;
                                     return "";
                                   })() + ((function() {
-                                    var $374 = eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value);
-                                    if ($374) {
+                                    var $375 = eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value);
+                                    if ($375) {
                                       return "        purust_core::IntItemsRef::Numbers(__flt_nums) => {\n            let mut __flt_out: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__flt_nums.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el in __flt_nums.iter() {\n" + (bindElNum + ("                if " + (predCode + " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_number_array(__flt_out)\n        }\n")));
                                     }
                                     ;
@@ -170234,10 +170411,10 @@ var emitArrayBasic = function(emitExpr) {
                                   })() + ("        purust_core::IntItemsRef::Boxed(__flt_vals) => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_vals.len());\n            for __flt_el in __flt_vals.iter() {\n" + (bindElBoxed + ("                if " + (predCode + (" { __flt_out.push(__flt_el.clone()); }\n            }\n            crate::mk_array(__flt_out)\n        }\n" + ("        _ => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len());\n            for __flt_el in __flt_arr.array_iter() {\n" + (bindElBoxed + ("                if " + (predCode + " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_array(__flt_out)\n        }\n    }\n}")))))))))))));
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 508, column 22 - line 532, column 376): " + [reuseContext.targetArrayPush.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 520, column 22 - line 544, column 376): " + [reuseContext.targetArrayPush.constructor.name]);
                               })();
-                              var $375 = isJust(reuseContext.targetArrayPush);
-                              if ($375) {
+                              var $376 = isJust(reuseContext.targetArrayPush);
+                              if ($376) {
                                 return code;
                               }
                               ;
@@ -170248,7 +170425,7 @@ var emitArrayBasic = function(emitExpr) {
                               return "unimplemented!()";
                             }
                             ;
-                            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 457, column 7 - line 534, column 38): " + [v.constructor.name]);
+                            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 469, column 7 - line 546, column 38): " + [v.constructor.name]);
                           }
                           ;
                           if (spec instanceof AnyAllArray) {
@@ -170302,10 +170479,10 @@ var emitArrayBasic = function(emitExpr) {
                                 return elTy0;
                               })();
                               var bindElInt = (function() {
-                                var $392 = elParam !== "_";
-                                if ($392) {
-                                  var $393 = eq341(unwrapType(elTy))(Int.value);
-                                  if ($393) {
+                                var $393 = elParam !== "_";
+                                if ($393) {
+                                  var $394 = eq341(unwrapType(elTy))(Int.value);
+                                  if ($394) {
                                     return "            let mut " + (elParam + ": i64 = __aa_el;\n");
                                   }
                                   ;
@@ -170315,10 +170492,10 @@ var emitArrayBasic = function(emitExpr) {
                                 return "";
                               })();
                               var bindElNum = (function() {
-                                var $394 = elParam !== "_";
-                                if ($394) {
-                                  var $395 = eq341(unwrapType(elTy))($$Number.value);
-                                  if ($395) {
+                                var $395 = elParam !== "_";
+                                if ($395) {
+                                  var $396 = eq341(unwrapType(elTy))($$Number.value);
+                                  if ($396) {
                                     return "            let mut " + (elParam + ": f64 = __aa_el;\n");
                                   }
                                   ;
@@ -170328,24 +170505,24 @@ var emitArrayBasic = function(emitExpr) {
                                 return "";
                               })();
                               var bindElOwned = (function() {
-                                var $396 = elParam !== "_";
-                                if ($396) {
+                                var $397 = elParam !== "_";
+                                if ($397) {
                                   return "            let mut " + (elParam + (" = " + (boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(elTy)(Any.value)("__aa_el") + ";\n")));
                                 }
                                 ;
                                 return "";
                               })();
                               var bindElRef = (function() {
-                                var $397 = elParam !== "_";
-                                if ($397) {
+                                var $398 = elParam !== "_";
+                                if ($398) {
                                   return "            let mut " + (elParam + (" = " + (boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(elTy)(Any.value)("__aa_el.clone()") + ";\n")));
                                 }
                                 ;
                                 return "";
                               })();
                               var loopBound = (function() {
-                                var $398 = elParam !== "_";
-                                if ($398) {
+                                var $399 = elParam !== "_";
+                                if ($399) {
                                   return insert108(elParam)(elTy)(bound2);
                                 }
                                 ;
@@ -170361,15 +170538,15 @@ var emitArrayBasic = function(emitExpr) {
                                 return predCode;
                               })();
                               var code = "{\n    let __aa_arr = " + (arrCode + (";\n    let mut __aa_res = " + (initVal + (";\n    match purust_core::IntItemsRef::from(&__aa_arr) {\n" + ((function() {
-                                var $400 = eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value);
-                                if ($400) {
+                                var $401 = eq341(unwrapType(elTy))(Int.value) || eq341(unwrapType(elTy))(Any.value);
+                                if ($401) {
                                   return "        purust_core::IntItemsRef::Ints32(__aa_ints) => {\n            for &__aa_el32 in __aa_ints.iter() {\n                let __aa_el: i64 = __aa_el32 as i64;\n" + (bindElInt + ("                if " + (stopCond + (" { __aa_res = " + (stopVal + ("; break; }\n            }\n        }\n" + ("        purust_core::IntItemsRef::Ints(__aa_ints) => {\n            for &__aa_el in __aa_ints.iter() {\n" + (bindElInt + ("                if " + (stopCond + (" { __aa_res = " + (stopVal + "; break; }\n            }\n        }\n"))))))))))));
                                 }
                                 ;
                                 return "";
                               })() + ((function() {
-                                var $401 = eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value);
-                                if ($401) {
+                                var $402 = eq341(unwrapType(elTy))($$Number.value) || eq341(unwrapType(elTy))(Any.value);
+                                if ($402) {
                                   return "        purust_core::IntItemsRef::Numbers(__aa_nums) => {\n            for &__aa_el in __aa_nums.iter() {\n" + (bindElNum + ("                if " + (stopCond + (" { __aa_res = " + (stopVal + "; break; }\n            }\n        }\n")))));
                                 }
                                 ;
@@ -170382,7 +170559,7 @@ var emitArrayBasic = function(emitExpr) {
                               return "unimplemented!()";
                             }
                             ;
-                            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 537, column 7 - line 577, column 38): " + [v.constructor.name]);
+                            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitBasic (line 549, column 7 - line 589, column 38): " + [v.constructor.name]);
                           }
                           ;
                           return "unimplemented!()";
@@ -181522,7 +181699,6 @@ var unions16 = /* @__PURE__ */ unions2(foldableArray)(ordString);
 var map2214 = /* @__PURE__ */ map(functorArray);
 var map2313 = /* @__PURE__ */ map(functorArray);
 var insert163 = /* @__PURE__ */ insert2(ordString);
-var delete119 = /* @__PURE__ */ $$delete(ordString);
 var member423 = /* @__PURE__ */ member(ordString);
 var member516 = /* @__PURE__ */ member(ordString);
 var member611 = /* @__PURE__ */ member(ordString);
@@ -181563,15 +181739,15 @@ var tryEmitFoldStrStream = function(fc) {
         ;
         if (v12 instanceof Nothing) {
           var ty = inferTypeExpr(fc.currentMod)(fc.aritiesMap)(fc.globalClassFields)(fc.bound)(e);
-          var $192 = eq167(unwrapType(ty))($$String.value);
-          if ($192) {
+          var $190 = eq167(unwrapType(ty))($$String.value);
+          if ($190) {
             return new Tuple("    let " + (tag + (" = " + (fc.boxToWithAlive($$String.value)(fc.bound)(argAlive)(e) + ";\n"))), tag + ".as_str()");
           }
           ;
           return new Tuple("    let " + (tag + (" = " + (fc.boxToWithAlive(Any.value)(fc.bound)(argAlive)(e) + ";\n"))), tag + ".unwrap_string_ref()");
         }
         ;
-        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 365, column 18 - line 376, column 136): " + [v12.constructor.name]);
+        throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 349, column 18 - line 360, column 136): " + [v12.constructor.name]);
       };
     };
   };
@@ -181632,15 +181808,15 @@ var tryEmitFoldStrStream = function(fc) {
   if (cpArg instanceof Just && (eq167(unwrapType(fc.elTy))(Int.value) || eq167(unwrapType(fc.elTy))(Any.value))) {
     var v = emitFoldStrRef("__cp_s_owned")(union67(fc.alive)(freeVariables(fc.fExpr)))(cpArg.value0);
     var i32CpVars = (function() {
-      var $229 = eq167(unwrapType(fc.accTy))(Int.value) && (eq167(unwrapType(fc.elTy))(Int.value) && (fc.accParam !== "_" && (!bodyTooLargeOrNestedForInt32(fc.body) && bodyUsesInt32Ops(fc.currentMod)(fc.body))));
-      if ($229) {
+      var $227 = eq167(unwrapType(fc.accTy))(Int.value) && (eq167(unwrapType(fc.elTy))(Int.value) && (fc.accParam !== "_" && (!bodyTooLargeOrNestedForInt32(fc.body) && bodyUsesInt32Ops(fc.currentMod)(fc.body))));
+      if ($227) {
         var unsafe = unsafeInt32Vars(fc.currentMod)("")(fc.body);
         var shadowed = boundNames(fc.body);
-        var $230 = !member180(fc.accParam)(shadowed) && !member180(fc.accParam)(unsafe);
-        if ($230) {
+        var $228 = !member180(fc.accParam)(shadowed) && !member180(fc.accParam)(unsafe);
+        if ($228) {
           var s0 = singleton6(fc.accParam);
-          var $231 = isNativeInt32Expr(s0)(fc.body);
-          if ($231) {
+          var $229 = isNativeInt32Expr(s0)(fc.body);
+          if ($229) {
             return s0;
           }
           ;
@@ -181653,11 +181829,11 @@ var tryEmitFoldStrStream = function(fc) {
       return empty3;
     })();
     var bindUni = (function() {
-      var $232 = fc.elParam !== "_";
-      if ($232) {
+      var $230 = fc.elParam !== "_";
+      if ($230) {
         return "            let mut " + (fc.elParam + (" = " + ((function() {
-          var $233 = eq167(unwrapType(fc.elTy))(Int.value);
-          if ($233) {
+          var $231 = eq167(unwrapType(fc.elTy))(Int.value);
+          if ($231) {
             return "__cp_v";
           }
           ;
@@ -181669,11 +181845,11 @@ var tryEmitFoldStrStream = function(fc) {
     })();
     var uniLoop64 = "        let __cp_bytes = __cp_s.as_bytes();\n" + ("        let mut __cp_pos = 0usize;\n" + ("        while let std::option::Option::Some(__cp_v) = purust_core::purust_decode_code_point_bytes(__cp_bytes, &mut __cp_pos) {\n" + (fc.bindAcc + (bindUni + ("            __fl_acc = " + (fc.mkStepBody(unit) + ";\n        }\n"))))));
     var bindAscii = (function() {
-      var $234 = fc.elParam !== "_";
-      if ($234) {
+      var $232 = fc.elParam !== "_";
+      if ($232) {
         return "            let mut " + (fc.elParam + (" = " + ((function() {
-          var $235 = eq167(unwrapType(fc.elTy))(Int.value);
-          if ($235) {
+          var $233 = eq167(unwrapType(fc.elTy))(Int.value);
+          if ($233) {
             return "__cp_b as i64";
           }
           ;
@@ -181688,8 +181864,8 @@ var tryEmitFoldStrStream = function(fc) {
       return lookup184(nm)(fc.reuseContext.knownAsciiStrVars);
     }));
     var v1 = (function() {
-      var $236 = isEmpty2(i32CpVars);
-      if ($236) {
+      var $234 = isEmpty2(i32CpVars);
+      if ($234) {
         return new Tuple(asciiLoop64, uniLoop64);
       }
       ;
@@ -181714,11 +181890,11 @@ var tryEmitFoldStrStream = function(fc) {
   if (chArg instanceof Just && (eq167(unwrapType(fc.elTy))(Char.value) || eq167(unwrapType(fc.elTy))(Any.value))) {
     var v = emitFoldStrRef("__ch_s_owned")(union67(fc.alive)(freeVariables(fc.fExpr)))(chArg.value0);
     var bindCh = (function() {
-      var $245 = fc.elParam !== "_";
-      if ($245) {
+      var $243 = fc.elParam !== "_";
+      if ($243) {
         return "        let mut " + (fc.elParam + (" = " + ((function() {
-          var $246 = eq167(unwrapType(fc.elTy))(Char.value);
-          if ($246) {
+          var $244 = eq167(unwrapType(fc.elTy))(Char.value);
+          if ($244) {
             return "__ch_el";
           }
           ;
@@ -181734,8 +181910,8 @@ var tryEmitFoldStrStream = function(fc) {
   return Nothing.value;
 };
 var tryEmitFoldStrConcat = function(fc) {
-  var $277 = fc.isRight || (notEq126(unwrapType(fc.accTy))($$String.value) || fc.accParam === "_");
-  if ($277) {
+  var $275 = fc.isRight || (notEq126(unwrapType(fc.accTy))($$String.value) || fc.accParam === "_");
+  if ($275) {
     return Nothing.value;
   }
   ;
@@ -181750,11 +181926,11 @@ var tryEmitFoldStrConcat = function(fc) {
         return Nothing.value;
       };
       if (v2 instanceof UncurriedApp) {
-        var $284 = eq247(directCallName(fc.currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
-        if ($284) {
+        var $282 = eq247(directCallName(fc.currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
+        if ($282) {
           if (v2.value1.length === 2) {
-            var $286 = eq247(localVarName(v2["value1"][0]))(new Just(fc.accParam)) && !member180(fc.accParam)(freeVariables(v2["value1"][1]));
-            if ($286) {
+            var $284 = eq247(localVarName(v2["value1"][0]))(new Just(fc.accParam)) && !member180(fc.accParam)(freeVariables(v2["value1"][1]));
+            if ($284) {
               return new Just(v2["value1"][1]);
             }
             ;
@@ -181770,13 +181946,13 @@ var tryEmitFoldStrConcat = function(fc) {
       return v3(true);
     };
     if (v2 instanceof App2) {
-      var $292 = eq247(directCallName(fc.currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
-      if ($292) {
-        var $293 = toArray3(v2.value1);
-        if ($293.length === 2) {
-          var $294 = eq247(localVarName($293[0]))(new Just(fc.accParam)) && !member180(fc.accParam)(freeVariables($293[1]));
-          if ($294) {
-            return new Just($293[1]);
+      var $290 = eq247(directCallName(fc.currentMod)(v2.value0))(new Just("Data_Semigroup_concatString"));
+      if ($290) {
+        var $291 = toArray3(v2.value1);
+        if ($291.length === 2) {
+          var $292 = eq247(localVarName($291[0]))(new Just(fc.accParam)) && !member180(fc.accParam)(freeVariables($291[1]));
+          if ($292) {
+            return new Just($291[1]);
           }
           ;
           return v1(true);
@@ -181798,8 +181974,8 @@ var tryEmitFoldStrConcat = function(fc) {
   return Nothing.value;
 };
 var tryEmitFoldScalarRecAcc = function(fc) {
-  var $310 = fc.isRight || fc.accParam === "_";
-  if ($310) {
+  var $308 = fc.isRight || fc.accParam === "_";
+  if ($308) {
     return Nothing.value;
   }
   ;
@@ -181830,11 +182006,11 @@ var tryEmitFoldScalarRecAcc = function(fc) {
           })(rewriteAccReads(v12.value1));
         };
         if (v2 instanceof Accessor && v2.value1 instanceof GetProp) {
-          var $318 = eq247(localVarName(v2.value0))(new Just(fc.accParam));
-          if ($318) {
-            var $319 = lookup249(v2.value1.value0)(fieldMap);
-            if ($319 instanceof Just) {
-              return new Just(new Typed(v12.value0, new Local(new Just($319.value0.varName), $319.value0.lvl)));
+          var $316 = eq247(localVarName(v2.value0))(new Just(fc.accParam));
+          if ($316) {
+            var $317 = lookup249(v2.value1.value0)(fieldMap);
+            if ($317 instanceof Just) {
+              return new Just(new Typed(v12.value0, new Local(new Just($317.value0.varName), $317.value0.lvl)));
             }
             ;
             return v3(true);
@@ -181870,8 +182046,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
           ;
           throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 72, column 28 - line 74, column 63): " + [v12.value0.constructor.name]);
         })();
-        var $333 = nm === fc.accParam;
-        if ($333) {
+        var $331 = nm === fc.accParam;
+        if ($331) {
           return Nothing.value;
         }
         ;
@@ -181988,8 +182164,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
           ;
           throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 92, column 31 - line 94, column 64): " + [v12.value0.constructor.name]);
         })();
-        var $383 = lName === fc.accParam;
-        if ($383) {
+        var $381 = lName === fc.accParam;
+        if ($381) {
           return Nothing.value;
         }
         ;
@@ -182000,8 +182176,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
         })(rewriteAccReads(v12.value2)))(rewriteAccReads(v12.value3));
       }
       ;
-      var $388 = !member180(fc.accParam)(freeVariables(v12));
-      if ($388) {
+      var $386 = !member180(fc.accParam)(freeVariables(v12));
+      if ($386) {
         return new Just(v12);
       }
       ;
@@ -182054,8 +182230,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                   ;
                   throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 126, column 31 - line 128, column 64): " + [v12.value0.constructor.name]);
                 })();
-                var $405 = lName === fc.accParam;
-                if ($405) {
+                var $403 = lName === fc.accParam;
+                if ($403) {
                   return Nothing.value;
                 }
                 ;
@@ -182066,20 +182242,20 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                 })(rewriteAccReads(v12.value2)))(rewriteBodyLeavesDepth(depth)(tag + "l")(v12.value3));
               }
               ;
-              var $410 = depth < 2;
-              if ($410) {
+              var $408 = depth < 2;
+              if ($408) {
                 return bind1147(inlineRecHelperCall(fc.currentMod)(fc.reuseContext.localFoldStepFns)(fc.accParam)(tag)(e))(rewriteBodyLeavesDepth(depth + 1 | 0)(tag + "h"));
               }
               ;
               return Nothing.value;
             };
             if (v12 instanceof Update) {
-              var $412 = eq247(localVarName(v12.value0))(new Just(fc.accParam));
-              if ($412) {
-                var $416 = all2(function(v5) {
+              var $410 = eq247(localVarName(v12.value0))(new Just(fc.accParam));
+              if ($410) {
+                var $414 = all2(function(v5) {
                   return member181(v5.value0)(fieldMap);
                 })(v12.value1);
-                if ($416) {
+                if ($414) {
                   var updMap = fromFoldable184(map1426(function(v5) {
                     return new Tuple(v5.value0, v5.value1);
                   })(v12.value1));
@@ -182108,12 +182284,12 @@ var tryEmitFoldScalarRecAcc = function(fc) {
             return v4(true);
           };
           if (v12 instanceof Lit && v12.value0 instanceof LitRecord) {
-            var $425 = length(v12.value0.value0) === length(fieldEntries);
-            if ($425) {
-              var $429 = all2(function(v3) {
+            var $423 = length(v12.value0.value0) === length(fieldEntries);
+            if ($423) {
+              var $427 = all2(function(v3) {
                 return member181(v3.value0)(fieldMap);
               })(v12.value0.value0);
-              if ($429) {
+              if ($427) {
                 return map573(function(ps$prime) {
                   return new Lit(new LitRecord(ps$prime));
                 })(traverse130(function(v3) {
@@ -182144,11 +182320,11 @@ var tryEmitFoldScalarRecAcc = function(fc) {
       ;
       if (v1 instanceof Just) {
         var strMapFields = (function() {
-          var $437 = fc.hasMapAdt && member238("Data_Ord_ordString")(fc.aritiesMap);
-          if ($437) {
+          var $435 = fc.hasMapAdt && member238("Data_Ord_ordString")(fc.aritiesMap);
+          if ($435) {
             return fromFoldable337(mapMaybe(function(f) {
-              var $438 = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)(f.ty) === fc.mapRustRepr && isLinearStringMapRecField(fc.currentMod)(fc.reuseContext.localOrdKinds)(fc.accParam)(f.key)(f.varName)(v1.value0);
-              if ($438) {
+              var $436 = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)(f.ty) === fc.mapRustRepr && isLinearStringMapRecField(fc.currentMod)(fc.reuseContext.localOrdKinds)(fc.accParam)(f.key)(f.varName)(v1.value0);
+              if ($436) {
                 return new Just(new Tuple(f.varName, {
                   kind: LinearStringMap.value,
                   varName: "__fl_sm_" + f.varName
@@ -182172,7 +182348,7 @@ var tryEmitFoldScalarRecAcc = function(fc) {
             return f.varName;
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 270, column 47 - line 272, column 46): " + [v2.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 254, column 47 - line 256, column 46): " + [v2.constructor.name]);
         })(fieldEntries);
         var stateTuple = "(" + (joinWith(", ")(stateVars) + ",)");
         var statePat = "(" + (joinWith(", ")(map1621(function(v2) {
@@ -182318,8 +182494,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
           };
         })(fc.bound)(fieldEntries);
         var scalarLoopBound = (function() {
-          var $441 = fc.elParam !== "_";
-          if ($441) {
+          var $439 = fc.elParam !== "_";
+          if ($439) {
             return insert162(fc.elParam)(fc.elTy)(scalarBound0);
           }
           ;
@@ -182379,8 +182555,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                     return fromMaybe(f.expr)(lookup331(f.key)(propMap));
                   })(fieldEntries);
                   var unchangedVars = fromFoldable246(mapMaybe(function(v32) {
-                    var $452 = eq247(localVarName(v32.value1))(new Just(v32.value0.varName));
-                    if ($452) {
+                    var $450 = eq247(localVarName(v32.value1))(new Just(v32.value0.varName));
+                    if ($450) {
                       return new Just(v32.value0.varName);
                     }
                     ;
@@ -182389,8 +182565,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                   var eFrees = map2142(freeVariables)(orderedExprs);
                   var strMapFvs = foldl2(function(acc) {
                     return function(v32) {
-                      var $456 = member328(v32.value1.varName)(strMapFields);
-                      if ($456) {
+                      var $454 = member328(v32.value1.varName)(strMapFields);
+                      if ($454) {
                         return union67(acc)(fromMaybe(empty3)(index(eFrees)(v32.value0)));
                       }
                       ;
@@ -182502,411 +182678,414 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                     if (v4 instanceof Nothing) {
                       var v5 = localVarName(v2.value2);
                       if (v5 instanceof Just && member180(v5.value0)(curCtx.borrowedAdtVars)) {
+                        var shCtx = shadowReuseVars([lName])(curCtx);
                         var nextCtx = {
-                          activeArena: curCtx.activeArena,
-                          activeScopedEnv: curCtx.activeScopedEnv,
-                          adtArraySliceVars: curCtx.adtArraySliceVars,
-                          adtBorrowFns: curCtx.adtBorrowFns,
-                          altFailJoin: curCtx.altFailJoin,
-                          arenaAdts: curCtx.arenaAdts,
-                          arenaEqWorkers: curCtx.arenaEqWorkers,
-                          arenaFns: curCtx.arenaFns,
-                          balancedSlabPairs: curCtx.balancedSlabPairs,
-                          borrowedRcAdtVars: curCtx.borrowedRcAdtVars,
-                          borrowedTupleVars: curCtx.borrowedTupleVars,
-                          boxedArraySliceVars: curCtx.boxedArraySliceVars,
-                          childCases: curCtx.childCases,
-                          closedCalls: curCtx.closedCalls,
-                          constCharArrays: curCtx.constCharArrays,
-                          constructors: curCtx.constructors,
-                          countedLoopBounds: curCtx.countedLoopBounds,
-                          cowStrTupleFns: curCtx.cowStrTupleFns,
-                          deadCellCandidates: curCtx.deadCellCandidates,
-                          deferredDirectEffVars: curCtx.deferredDirectEffVars,
-                          devMode: curCtx.devMode,
-                          directEffFns: curCtx.directEffFns,
-                          directRecPtrVars: curCtx.directRecPtrVars,
-                          downcastAdtVars: curCtx.downcastAdtVars,
-                          downcastMaybeAdtVars: curCtx.downcastMaybeAdtVars,
-                          endoListBuilders: curCtx.endoListBuilders,
-                          ffiPborrowFns: curCtx.ffiPborrowFns,
-                          flatMapFoldLoops: curCtx.flatMapFoldLoops,
-                          flatMapVars: curCtx.flatMapVars,
-                          functionIterators: curCtx.functionIterators,
-                          fusedInlineStr: curCtx.fusedInlineStr,
-                          hasStandardListMod: curCtx.hasStandardListMod,
-                          hasStandardListTypes: curCtx.hasStandardListTypes,
-                          hasStandardMap: curCtx.hasStandardMap,
-                          headPeelListFns: curCtx.headPeelListFns,
-                          hoParamVars: curCtx.hoParamVars,
-                          hoSpecFns: curCtx.hoSpecFns,
-                          hoistedCtorFields: curCtx.hoistedCtorFields,
-                          hoistedForeignObjVars: curCtx.hoistedForeignObjVars,
-                          hoistedRefs: curCtx.hoistedRefs,
-                          inPlaceCompact: curCtx.inPlaceCompact,
-                          int32SliceVars: curCtx.int32SliceVars,
-                          intArraySliceVars: curCtx.intArraySliceVars,
-                          intRefVars: curCtx.intRefVars,
-                          intSTArrVars: curCtx.intSTArrVars,
-                          knownAsciiCharVars: curCtx.knownAsciiCharVars,
-                          knownAsciiStrVars: curCtx.knownAsciiStrVars,
-                          knownRecordShapes: curCtx.knownRecordShapes,
-                          knownValPayloadTys: curCtx.knownValPayloadTys,
-                          lazySelfVars: curCtx.lazySelfVars,
-                          linearLoopMaps: curCtx.linearLoopMaps,
-                          linearMapScalarRec: curCtx.linearMapScalarRec,
-                          localAdtBorrowLoops: curCtx.localAdtBorrowLoops,
-                          localArenaRecLoops: curCtx.localArenaRecLoops,
-                          localCapAsciiLoops: curCtx.localCapAsciiLoops,
-                          localCtorHelpers: curCtx.localCtorHelpers,
-                          localDirectFns: curCtx.localDirectFns,
-                          localEqAliases: curCtx.localEqAliases,
-                          localEqWorkers: curCtx.localEqWorkers,
-                          localFoldStepFns: curCtx.localFoldStepFns,
-                          localInt32Vars: curCtx.localInt32Vars,
-                          localListFilterAliases: curCtx.localListFilterAliases,
-                          localListMapAliases: curCtx.localListMapAliases,
-                          localOrdKinds: curCtx.localOrdKinds,
-                          localRangeFns: curCtx.localRangeFns,
-                          localRecordHelpers: curCtx.localRecordHelpers,
-                          localStackAdts: curCtx.localStackAdts,
-                          localStateIdApps: curCtx.localStateIdApps,
-                          localStrAsciiLoops: curCtx.localStrAsciiLoops,
-                          localStrBorrowLoops: curCtx.localStrBorrowLoops,
-                          localTakeDummies: curCtx.localTakeDummies,
-                          localTraversables: curCtx.localTraversables,
-                          loopAlwaysOkCtor: curCtx.loopAlwaysOkCtor,
-                          numArraySliceVars: curCtx.numArraySliceVars,
-                          packedStr7Vars: curCtx.packedStr7Vars,
-                          phantomFunctors: curCtx.phantomFunctors,
-                          plainScalarAdts: curCtx.plainScalarAdts,
-                          plainTrees: curCtx.plainTrees,
-                          postChildCases: curCtx.postChildCases,
-                          privateWorkers: curCtx.privateWorkers,
-                          provenIntCtorVars: curCtx.provenIntCtorVars,
-                          rangeListFns: curCtx.rangeListFns,
-                          revAccListBuilders: curCtx.revAccListBuilders,
-                          roStrMapFns: curCtx.roStrMapFns,
-                          roStrMapForeachStrFns: curCtx.roStrMapForeachStrFns,
-                          sborrowAsciiFns: curCtx.sborrowAsciiFns,
-                          scalarizedRecExitVars: curCtx.scalarizedRecExitVars,
-                          scopedEnvFns: curCtx.scopedEnvFns,
-                          sliceOnlyIntVars: curCtx.sliceOnlyIntVars,
-                          smallMulIntVars: curCtx.smallMulIntVars,
-                          smallMulMaybeIntVars: curCtx.smallMulMaybeIntVars,
-                          snocStrParams: curCtx.snocStrParams,
-                          snocVecParams: curCtx.snocVecParams,
-                          spineConsumers: curCtx.spineConsumers,
-                          spineInitVec: curCtx.spineInitVec,
-                          spineProducers: curCtx.spineProducers,
-                          stWorkerSpecs: curCtx.stWorkerSpecs,
-                          stackListParams: curCtx.stackListParams,
-                          stackStrAccParams: curCtx.stackStrAccParams,
-                          stackStrVars: curCtx.stackStrVars,
-                          strBorrowFns: curCtx.strBorrowFns,
-                          stringIntoFns: curCtx.stringIntoFns,
-                          suffixCopySpec: curCtx.suffixCopySpec,
-                          targetArrayPush: curCtx.targetArrayPush,
-                          targetCowStr: curCtx.targetCowStr,
-                          targetStrOut: curCtx.targetStrOut,
-                          targetUnboxedEffScalar: curCtx.targetUnboxedEffScalar,
-                          targetUnboxedRet: curCtx.targetUnboxedRet,
-                          tcoListConsumers: curCtx.tcoListConsumers,
-                          tcoListProducers: curCtx.tcoListProducers,
-                          tcoRecValFns: curCtx.tcoRecValFns,
-                          twoListQueues: curCtx.twoListQueues,
-                          typedRecordLayouts: curCtx.typedRecordLayouts,
-                          unboxedAsciiFns: curCtx.unboxedAsciiFns,
-                          unboxedLocalRecs: curCtx.unboxedLocalRecs,
-                          unboxedRecStateFns: curCtx.unboxedRecStateFns,
-                          unboxedRecStateVars: curCtx.unboxedRecStateVars,
-                          unboxedRetFns: curCtx.unboxedRetFns,
-                          unboxedTupleElemVars: curCtx.unboxedTupleElemVars,
-                          unboxedVars: curCtx.unboxedVars,
-                          uncurriedFns: curCtx.uncurriedFns,
-                          unwrappedUncurriedVars: curCtx.unwrappedUncurriedVars,
-                          valBorrowFns: curCtx.valBorrowFns,
-                          valRefVars: curCtx.valRefVars,
-                          workers: curCtx.workers,
-                          worklistNextVars: curCtx.worklistNextVars,
-                          worklistTupleParams: curCtx.worklistTupleParams,
-                          borrowedAdtVars: insert163(lName)(curCtx.borrowedAdtVars),
-                          borrowedStrVars: $$delete51(lName)(curCtx.borrowedStrVars),
-                          borrowedRefValVars: $$delete51(lName)(curCtx.borrowedRefValVars)
+                          activeArena: shCtx.activeArena,
+                          activeScopedEnv: shCtx.activeScopedEnv,
+                          adtArraySliceVars: shCtx.adtArraySliceVars,
+                          adtBorrowFns: shCtx.adtBorrowFns,
+                          altFailJoin: shCtx.altFailJoin,
+                          arenaAdts: shCtx.arenaAdts,
+                          arenaEqWorkers: shCtx.arenaEqWorkers,
+                          arenaFns: shCtx.arenaFns,
+                          balancedSlabPairs: shCtx.balancedSlabPairs,
+                          borrowedRcAdtVars: shCtx.borrowedRcAdtVars,
+                          borrowedRefValVars: shCtx.borrowedRefValVars,
+                          borrowedStrVars: shCtx.borrowedStrVars,
+                          borrowedTupleVars: shCtx.borrowedTupleVars,
+                          boxedArraySliceVars: shCtx.boxedArraySliceVars,
+                          childCases: shCtx.childCases,
+                          closedCalls: shCtx.closedCalls,
+                          constCharArrays: shCtx.constCharArrays,
+                          constructors: shCtx.constructors,
+                          countedLoopBounds: shCtx.countedLoopBounds,
+                          cowStrTupleFns: shCtx.cowStrTupleFns,
+                          deadCellCandidates: shCtx.deadCellCandidates,
+                          deferredDirectEffVars: shCtx.deferredDirectEffVars,
+                          devMode: shCtx.devMode,
+                          directEffFns: shCtx.directEffFns,
+                          directRecPtrVars: shCtx.directRecPtrVars,
+                          downcastAdtVars: shCtx.downcastAdtVars,
+                          downcastMaybeAdtVars: shCtx.downcastMaybeAdtVars,
+                          endoListBuilders: shCtx.endoListBuilders,
+                          ffiPborrowFns: shCtx.ffiPborrowFns,
+                          flatMapFoldLoops: shCtx.flatMapFoldLoops,
+                          flatMapVars: shCtx.flatMapVars,
+                          functionIterators: shCtx.functionIterators,
+                          fusedInlineStr: shCtx.fusedInlineStr,
+                          hasStandardListMod: shCtx.hasStandardListMod,
+                          hasStandardListTypes: shCtx.hasStandardListTypes,
+                          hasStandardMap: shCtx.hasStandardMap,
+                          headPeelListFns: shCtx.headPeelListFns,
+                          hoParamVars: shCtx.hoParamVars,
+                          hoSpecFns: shCtx.hoSpecFns,
+                          hoistedCtorFields: shCtx.hoistedCtorFields,
+                          hoistedForeignObjVars: shCtx.hoistedForeignObjVars,
+                          hoistedRefs: shCtx.hoistedRefs,
+                          inPlaceCompact: shCtx.inPlaceCompact,
+                          int32SliceVars: shCtx.int32SliceVars,
+                          intArraySliceVars: shCtx.intArraySliceVars,
+                          intRefVars: shCtx.intRefVars,
+                          intSTArrVars: shCtx.intSTArrVars,
+                          knownAsciiCharVars: shCtx.knownAsciiCharVars,
+                          knownAsciiStrVars: shCtx.knownAsciiStrVars,
+                          knownRecordShapes: shCtx.knownRecordShapes,
+                          knownValPayloadTys: shCtx.knownValPayloadTys,
+                          lazySelfVars: shCtx.lazySelfVars,
+                          linearLoopMaps: shCtx.linearLoopMaps,
+                          linearMapScalarRec: shCtx.linearMapScalarRec,
+                          localAdtBorrowLoops: shCtx.localAdtBorrowLoops,
+                          localArenaRecLoops: shCtx.localArenaRecLoops,
+                          localCapAsciiLoops: shCtx.localCapAsciiLoops,
+                          localCtorHelpers: shCtx.localCtorHelpers,
+                          localDirectFns: shCtx.localDirectFns,
+                          localEqAliases: shCtx.localEqAliases,
+                          localEqWorkers: shCtx.localEqWorkers,
+                          localFoldStepFns: shCtx.localFoldStepFns,
+                          localInt32Vars: shCtx.localInt32Vars,
+                          localListFilterAliases: shCtx.localListFilterAliases,
+                          localListMapAliases: shCtx.localListMapAliases,
+                          localOrdKinds: shCtx.localOrdKinds,
+                          localRangeFns: shCtx.localRangeFns,
+                          localRecordHelpers: shCtx.localRecordHelpers,
+                          localStackAdts: shCtx.localStackAdts,
+                          localStateIdApps: shCtx.localStateIdApps,
+                          localStrAsciiLoops: shCtx.localStrAsciiLoops,
+                          localStrBorrowLoops: shCtx.localStrBorrowLoops,
+                          localTakeDummies: shCtx.localTakeDummies,
+                          localTraversables: shCtx.localTraversables,
+                          loopAlwaysOkCtor: shCtx.loopAlwaysOkCtor,
+                          numArraySliceVars: shCtx.numArraySliceVars,
+                          packedStr7Vars: shCtx.packedStr7Vars,
+                          phantomFunctors: shCtx.phantomFunctors,
+                          plainScalarAdts: shCtx.plainScalarAdts,
+                          plainTrees: shCtx.plainTrees,
+                          postChildCases: shCtx.postChildCases,
+                          privateWorkers: shCtx.privateWorkers,
+                          provenIntCtorVars: shCtx.provenIntCtorVars,
+                          rangeListFns: shCtx.rangeListFns,
+                          revAccListBuilders: shCtx.revAccListBuilders,
+                          roStrMapFns: shCtx.roStrMapFns,
+                          roStrMapForeachStrFns: shCtx.roStrMapForeachStrFns,
+                          sborrowAsciiFns: shCtx.sborrowAsciiFns,
+                          scalarizedRecExitVars: shCtx.scalarizedRecExitVars,
+                          scopedEnvFns: shCtx.scopedEnvFns,
+                          sliceOnlyIntVars: shCtx.sliceOnlyIntVars,
+                          smallMulIntVars: shCtx.smallMulIntVars,
+                          smallMulMaybeIntVars: shCtx.smallMulMaybeIntVars,
+                          snocStrParams: shCtx.snocStrParams,
+                          snocVecParams: shCtx.snocVecParams,
+                          spineConsumers: shCtx.spineConsumers,
+                          spineInitVec: shCtx.spineInitVec,
+                          spineProducers: shCtx.spineProducers,
+                          stWorkerSpecs: shCtx.stWorkerSpecs,
+                          stackListParams: shCtx.stackListParams,
+                          stackStrAccParams: shCtx.stackStrAccParams,
+                          stackStrVars: shCtx.stackStrVars,
+                          strBorrowFns: shCtx.strBorrowFns,
+                          stringIntoFns: shCtx.stringIntoFns,
+                          suffixCopySpec: shCtx.suffixCopySpec,
+                          targetArrayPush: shCtx.targetArrayPush,
+                          targetCowStr: shCtx.targetCowStr,
+                          targetStrOut: shCtx.targetStrOut,
+                          targetUnboxedEffScalar: shCtx.targetUnboxedEffScalar,
+                          targetUnboxedRet: shCtx.targetUnboxedRet,
+                          tcoListConsumers: shCtx.tcoListConsumers,
+                          tcoListProducers: shCtx.tcoListProducers,
+                          tcoRecValFns: shCtx.tcoRecValFns,
+                          twoListQueues: shCtx.twoListQueues,
+                          typedRecordLayouts: shCtx.typedRecordLayouts,
+                          unboxedAsciiFns: shCtx.unboxedAsciiFns,
+                          unboxedLocalRecs: shCtx.unboxedLocalRecs,
+                          unboxedRecStateFns: shCtx.unboxedRecStateFns,
+                          unboxedRecStateVars: shCtx.unboxedRecStateVars,
+                          unboxedRetFns: shCtx.unboxedRetFns,
+                          unboxedTupleElemVars: shCtx.unboxedTupleElemVars,
+                          unboxedVars: shCtx.unboxedVars,
+                          uncurriedFns: shCtx.uncurriedFns,
+                          unwrappedUncurriedVars: shCtx.unwrappedUncurriedVars,
+                          valBorrowFns: shCtx.valBorrowFns,
+                          valRefVars: shCtx.valRefVars,
+                          workers: shCtx.workers,
+                          worklistNextVars: shCtx.worklistNextVars,
+                          worklistTupleParams: shCtx.worklistTupleParams,
+                          borrowedAdtVars: insert163(lName)(shCtx.borrowedAdtVars)
                         };
                         var nextBound = insert162(lName)(fromMaybe(Any.value)(lookup183(v5.value0)(curBound)))(curBound);
                         return "{ let " + (lName + (" = " + (v5.value0 + ("; " + (emitLeafUpdate(nextCtx)(nextBound)(curAlive)(v2.value3) + " }")))));
                       }
                       ;
                       if (v5 instanceof Just && member180(v5.value0)(curCtx.borrowedStrVars)) {
+                        var shCtx = shadowReuseVars([lName])(curCtx);
                         var nextCtx = {
-                          activeArena: curCtx.activeArena,
-                          activeScopedEnv: curCtx.activeScopedEnv,
-                          adtArraySliceVars: curCtx.adtArraySliceVars,
-                          adtBorrowFns: curCtx.adtBorrowFns,
-                          altFailJoin: curCtx.altFailJoin,
-                          arenaAdts: curCtx.arenaAdts,
-                          arenaEqWorkers: curCtx.arenaEqWorkers,
-                          arenaFns: curCtx.arenaFns,
-                          balancedSlabPairs: curCtx.balancedSlabPairs,
-                          borrowedRcAdtVars: curCtx.borrowedRcAdtVars,
-                          borrowedTupleVars: curCtx.borrowedTupleVars,
-                          boxedArraySliceVars: curCtx.boxedArraySliceVars,
-                          childCases: curCtx.childCases,
-                          closedCalls: curCtx.closedCalls,
-                          constCharArrays: curCtx.constCharArrays,
-                          constructors: curCtx.constructors,
-                          countedLoopBounds: curCtx.countedLoopBounds,
-                          cowStrTupleFns: curCtx.cowStrTupleFns,
-                          deadCellCandidates: curCtx.deadCellCandidates,
-                          deferredDirectEffVars: curCtx.deferredDirectEffVars,
-                          devMode: curCtx.devMode,
-                          directEffFns: curCtx.directEffFns,
-                          directRecPtrVars: curCtx.directRecPtrVars,
-                          downcastAdtVars: curCtx.downcastAdtVars,
-                          downcastMaybeAdtVars: curCtx.downcastMaybeAdtVars,
-                          endoListBuilders: curCtx.endoListBuilders,
-                          ffiPborrowFns: curCtx.ffiPborrowFns,
-                          flatMapFoldLoops: curCtx.flatMapFoldLoops,
-                          flatMapVars: curCtx.flatMapVars,
-                          functionIterators: curCtx.functionIterators,
-                          fusedInlineStr: curCtx.fusedInlineStr,
-                          hasStandardListMod: curCtx.hasStandardListMod,
-                          hasStandardListTypes: curCtx.hasStandardListTypes,
-                          hasStandardMap: curCtx.hasStandardMap,
-                          headPeelListFns: curCtx.headPeelListFns,
-                          hoParamVars: curCtx.hoParamVars,
-                          hoSpecFns: curCtx.hoSpecFns,
-                          hoistedCtorFields: curCtx.hoistedCtorFields,
-                          hoistedForeignObjVars: curCtx.hoistedForeignObjVars,
-                          hoistedRefs: curCtx.hoistedRefs,
-                          inPlaceCompact: curCtx.inPlaceCompact,
-                          int32SliceVars: curCtx.int32SliceVars,
-                          intArraySliceVars: curCtx.intArraySliceVars,
-                          intRefVars: curCtx.intRefVars,
-                          intSTArrVars: curCtx.intSTArrVars,
-                          knownAsciiCharVars: curCtx.knownAsciiCharVars,
-                          knownAsciiStrVars: curCtx.knownAsciiStrVars,
-                          knownRecordShapes: curCtx.knownRecordShapes,
-                          knownValPayloadTys: curCtx.knownValPayloadTys,
-                          lazySelfVars: curCtx.lazySelfVars,
-                          linearLoopMaps: curCtx.linearLoopMaps,
-                          linearMapScalarRec: curCtx.linearMapScalarRec,
-                          localAdtBorrowLoops: curCtx.localAdtBorrowLoops,
-                          localArenaRecLoops: curCtx.localArenaRecLoops,
-                          localCapAsciiLoops: curCtx.localCapAsciiLoops,
-                          localCtorHelpers: curCtx.localCtorHelpers,
-                          localDirectFns: curCtx.localDirectFns,
-                          localEqAliases: curCtx.localEqAliases,
-                          localEqWorkers: curCtx.localEqWorkers,
-                          localFoldStepFns: curCtx.localFoldStepFns,
-                          localInt32Vars: curCtx.localInt32Vars,
-                          localListFilterAliases: curCtx.localListFilterAliases,
-                          localListMapAliases: curCtx.localListMapAliases,
-                          localOrdKinds: curCtx.localOrdKinds,
-                          localRangeFns: curCtx.localRangeFns,
-                          localRecordHelpers: curCtx.localRecordHelpers,
-                          localStackAdts: curCtx.localStackAdts,
-                          localStateIdApps: curCtx.localStateIdApps,
-                          localStrAsciiLoops: curCtx.localStrAsciiLoops,
-                          localStrBorrowLoops: curCtx.localStrBorrowLoops,
-                          localTakeDummies: curCtx.localTakeDummies,
-                          localTraversables: curCtx.localTraversables,
-                          loopAlwaysOkCtor: curCtx.loopAlwaysOkCtor,
-                          numArraySliceVars: curCtx.numArraySliceVars,
-                          packedStr7Vars: curCtx.packedStr7Vars,
-                          phantomFunctors: curCtx.phantomFunctors,
-                          plainScalarAdts: curCtx.plainScalarAdts,
-                          plainTrees: curCtx.plainTrees,
-                          postChildCases: curCtx.postChildCases,
-                          privateWorkers: curCtx.privateWorkers,
-                          provenIntCtorVars: curCtx.provenIntCtorVars,
-                          rangeListFns: curCtx.rangeListFns,
-                          revAccListBuilders: curCtx.revAccListBuilders,
-                          roStrMapFns: curCtx.roStrMapFns,
-                          roStrMapForeachStrFns: curCtx.roStrMapForeachStrFns,
-                          sborrowAsciiFns: curCtx.sborrowAsciiFns,
-                          scalarizedRecExitVars: curCtx.scalarizedRecExitVars,
-                          scopedEnvFns: curCtx.scopedEnvFns,
-                          sliceOnlyIntVars: curCtx.sliceOnlyIntVars,
-                          smallMulIntVars: curCtx.smallMulIntVars,
-                          smallMulMaybeIntVars: curCtx.smallMulMaybeIntVars,
-                          snocStrParams: curCtx.snocStrParams,
-                          snocVecParams: curCtx.snocVecParams,
-                          spineConsumers: curCtx.spineConsumers,
-                          spineInitVec: curCtx.spineInitVec,
-                          spineProducers: curCtx.spineProducers,
-                          stWorkerSpecs: curCtx.stWorkerSpecs,
-                          stackListParams: curCtx.stackListParams,
-                          stackStrAccParams: curCtx.stackStrAccParams,
-                          stackStrVars: curCtx.stackStrVars,
-                          strBorrowFns: curCtx.strBorrowFns,
-                          stringIntoFns: curCtx.stringIntoFns,
-                          suffixCopySpec: curCtx.suffixCopySpec,
-                          targetArrayPush: curCtx.targetArrayPush,
-                          targetCowStr: curCtx.targetCowStr,
-                          targetStrOut: curCtx.targetStrOut,
-                          targetUnboxedEffScalar: curCtx.targetUnboxedEffScalar,
-                          targetUnboxedRet: curCtx.targetUnboxedRet,
-                          tcoListConsumers: curCtx.tcoListConsumers,
-                          tcoListProducers: curCtx.tcoListProducers,
-                          tcoRecValFns: curCtx.tcoRecValFns,
-                          twoListQueues: curCtx.twoListQueues,
-                          typedRecordLayouts: curCtx.typedRecordLayouts,
-                          unboxedAsciiFns: curCtx.unboxedAsciiFns,
-                          unboxedLocalRecs: curCtx.unboxedLocalRecs,
-                          unboxedRecStateFns: curCtx.unboxedRecStateFns,
-                          unboxedRecStateVars: curCtx.unboxedRecStateVars,
-                          unboxedRetFns: curCtx.unboxedRetFns,
-                          unboxedTupleElemVars: curCtx.unboxedTupleElemVars,
-                          unboxedVars: curCtx.unboxedVars,
-                          uncurriedFns: curCtx.uncurriedFns,
-                          unwrappedUncurriedVars: curCtx.unwrappedUncurriedVars,
-                          valBorrowFns: curCtx.valBorrowFns,
-                          valRefVars: curCtx.valRefVars,
-                          workers: curCtx.workers,
-                          worklistNextVars: curCtx.worklistNextVars,
-                          worklistTupleParams: curCtx.worklistTupleParams,
-                          borrowedStrVars: insert163(lName)(curCtx.borrowedStrVars),
-                          borrowedAdtVars: $$delete51(lName)(curCtx.borrowedAdtVars),
-                          borrowedRefValVars: $$delete51(lName)(curCtx.borrowedRefValVars)
+                          activeArena: shCtx.activeArena,
+                          activeScopedEnv: shCtx.activeScopedEnv,
+                          adtArraySliceVars: shCtx.adtArraySliceVars,
+                          adtBorrowFns: shCtx.adtBorrowFns,
+                          altFailJoin: shCtx.altFailJoin,
+                          arenaAdts: shCtx.arenaAdts,
+                          arenaEqWorkers: shCtx.arenaEqWorkers,
+                          arenaFns: shCtx.arenaFns,
+                          balancedSlabPairs: shCtx.balancedSlabPairs,
+                          borrowedAdtVars: shCtx.borrowedAdtVars,
+                          borrowedRcAdtVars: shCtx.borrowedRcAdtVars,
+                          borrowedRefValVars: shCtx.borrowedRefValVars,
+                          borrowedTupleVars: shCtx.borrowedTupleVars,
+                          boxedArraySliceVars: shCtx.boxedArraySliceVars,
+                          childCases: shCtx.childCases,
+                          closedCalls: shCtx.closedCalls,
+                          constCharArrays: shCtx.constCharArrays,
+                          constructors: shCtx.constructors,
+                          countedLoopBounds: shCtx.countedLoopBounds,
+                          cowStrTupleFns: shCtx.cowStrTupleFns,
+                          deadCellCandidates: shCtx.deadCellCandidates,
+                          deferredDirectEffVars: shCtx.deferredDirectEffVars,
+                          devMode: shCtx.devMode,
+                          directEffFns: shCtx.directEffFns,
+                          directRecPtrVars: shCtx.directRecPtrVars,
+                          downcastAdtVars: shCtx.downcastAdtVars,
+                          downcastMaybeAdtVars: shCtx.downcastMaybeAdtVars,
+                          endoListBuilders: shCtx.endoListBuilders,
+                          ffiPborrowFns: shCtx.ffiPborrowFns,
+                          flatMapFoldLoops: shCtx.flatMapFoldLoops,
+                          flatMapVars: shCtx.flatMapVars,
+                          functionIterators: shCtx.functionIterators,
+                          fusedInlineStr: shCtx.fusedInlineStr,
+                          hasStandardListMod: shCtx.hasStandardListMod,
+                          hasStandardListTypes: shCtx.hasStandardListTypes,
+                          hasStandardMap: shCtx.hasStandardMap,
+                          headPeelListFns: shCtx.headPeelListFns,
+                          hoParamVars: shCtx.hoParamVars,
+                          hoSpecFns: shCtx.hoSpecFns,
+                          hoistedCtorFields: shCtx.hoistedCtorFields,
+                          hoistedForeignObjVars: shCtx.hoistedForeignObjVars,
+                          hoistedRefs: shCtx.hoistedRefs,
+                          inPlaceCompact: shCtx.inPlaceCompact,
+                          int32SliceVars: shCtx.int32SliceVars,
+                          intArraySliceVars: shCtx.intArraySliceVars,
+                          intRefVars: shCtx.intRefVars,
+                          intSTArrVars: shCtx.intSTArrVars,
+                          knownAsciiCharVars: shCtx.knownAsciiCharVars,
+                          knownAsciiStrVars: shCtx.knownAsciiStrVars,
+                          knownRecordShapes: shCtx.knownRecordShapes,
+                          knownValPayloadTys: shCtx.knownValPayloadTys,
+                          lazySelfVars: shCtx.lazySelfVars,
+                          linearLoopMaps: shCtx.linearLoopMaps,
+                          linearMapScalarRec: shCtx.linearMapScalarRec,
+                          localAdtBorrowLoops: shCtx.localAdtBorrowLoops,
+                          localArenaRecLoops: shCtx.localArenaRecLoops,
+                          localCapAsciiLoops: shCtx.localCapAsciiLoops,
+                          localCtorHelpers: shCtx.localCtorHelpers,
+                          localDirectFns: shCtx.localDirectFns,
+                          localEqAliases: shCtx.localEqAliases,
+                          localEqWorkers: shCtx.localEqWorkers,
+                          localFoldStepFns: shCtx.localFoldStepFns,
+                          localInt32Vars: shCtx.localInt32Vars,
+                          localListFilterAliases: shCtx.localListFilterAliases,
+                          localListMapAliases: shCtx.localListMapAliases,
+                          localOrdKinds: shCtx.localOrdKinds,
+                          localRangeFns: shCtx.localRangeFns,
+                          localRecordHelpers: shCtx.localRecordHelpers,
+                          localStackAdts: shCtx.localStackAdts,
+                          localStateIdApps: shCtx.localStateIdApps,
+                          localStrAsciiLoops: shCtx.localStrAsciiLoops,
+                          localStrBorrowLoops: shCtx.localStrBorrowLoops,
+                          localTakeDummies: shCtx.localTakeDummies,
+                          localTraversables: shCtx.localTraversables,
+                          loopAlwaysOkCtor: shCtx.loopAlwaysOkCtor,
+                          numArraySliceVars: shCtx.numArraySliceVars,
+                          packedStr7Vars: shCtx.packedStr7Vars,
+                          phantomFunctors: shCtx.phantomFunctors,
+                          plainScalarAdts: shCtx.plainScalarAdts,
+                          plainTrees: shCtx.plainTrees,
+                          postChildCases: shCtx.postChildCases,
+                          privateWorkers: shCtx.privateWorkers,
+                          provenIntCtorVars: shCtx.provenIntCtorVars,
+                          rangeListFns: shCtx.rangeListFns,
+                          revAccListBuilders: shCtx.revAccListBuilders,
+                          roStrMapFns: shCtx.roStrMapFns,
+                          roStrMapForeachStrFns: shCtx.roStrMapForeachStrFns,
+                          sborrowAsciiFns: shCtx.sborrowAsciiFns,
+                          scalarizedRecExitVars: shCtx.scalarizedRecExitVars,
+                          scopedEnvFns: shCtx.scopedEnvFns,
+                          sliceOnlyIntVars: shCtx.sliceOnlyIntVars,
+                          smallMulIntVars: shCtx.smallMulIntVars,
+                          smallMulMaybeIntVars: shCtx.smallMulMaybeIntVars,
+                          snocStrParams: shCtx.snocStrParams,
+                          snocVecParams: shCtx.snocVecParams,
+                          spineConsumers: shCtx.spineConsumers,
+                          spineInitVec: shCtx.spineInitVec,
+                          spineProducers: shCtx.spineProducers,
+                          stWorkerSpecs: shCtx.stWorkerSpecs,
+                          stackListParams: shCtx.stackListParams,
+                          stackStrAccParams: shCtx.stackStrAccParams,
+                          stackStrVars: shCtx.stackStrVars,
+                          strBorrowFns: shCtx.strBorrowFns,
+                          stringIntoFns: shCtx.stringIntoFns,
+                          suffixCopySpec: shCtx.suffixCopySpec,
+                          targetArrayPush: shCtx.targetArrayPush,
+                          targetCowStr: shCtx.targetCowStr,
+                          targetStrOut: shCtx.targetStrOut,
+                          targetUnboxedEffScalar: shCtx.targetUnboxedEffScalar,
+                          targetUnboxedRet: shCtx.targetUnboxedRet,
+                          tcoListConsumers: shCtx.tcoListConsumers,
+                          tcoListProducers: shCtx.tcoListProducers,
+                          tcoRecValFns: shCtx.tcoRecValFns,
+                          twoListQueues: shCtx.twoListQueues,
+                          typedRecordLayouts: shCtx.typedRecordLayouts,
+                          unboxedAsciiFns: shCtx.unboxedAsciiFns,
+                          unboxedLocalRecs: shCtx.unboxedLocalRecs,
+                          unboxedRecStateFns: shCtx.unboxedRecStateFns,
+                          unboxedRecStateVars: shCtx.unboxedRecStateVars,
+                          unboxedRetFns: shCtx.unboxedRetFns,
+                          unboxedTupleElemVars: shCtx.unboxedTupleElemVars,
+                          unboxedVars: shCtx.unboxedVars,
+                          uncurriedFns: shCtx.uncurriedFns,
+                          unwrappedUncurriedVars: shCtx.unwrappedUncurriedVars,
+                          valBorrowFns: shCtx.valBorrowFns,
+                          valRefVars: shCtx.valRefVars,
+                          workers: shCtx.workers,
+                          worklistNextVars: shCtx.worklistNextVars,
+                          worklistTupleParams: shCtx.worklistTupleParams,
+                          borrowedStrVars: insert163(lName)(shCtx.borrowedStrVars)
                         };
                         var nextBound = insert162(lName)($$String.value)(curBound);
                         return "{ let mut " + (lName + (": &str = " + (v5.value0 + ("; " + (emitLeafUpdate(nextCtx)(nextBound)(curAlive)(v2.value3) + " }")))));
                       }
                       ;
                       if (v5 instanceof Just && member180(v5.value0)(curCtx.borrowedRefValVars)) {
+                        var shCtx = shadowReuseVars([lName])(curCtx);
                         var nextCtx = {
-                          activeArena: curCtx.activeArena,
-                          activeScopedEnv: curCtx.activeScopedEnv,
-                          adtArraySliceVars: curCtx.adtArraySliceVars,
-                          adtBorrowFns: curCtx.adtBorrowFns,
-                          altFailJoin: curCtx.altFailJoin,
-                          arenaAdts: curCtx.arenaAdts,
-                          arenaEqWorkers: curCtx.arenaEqWorkers,
-                          arenaFns: curCtx.arenaFns,
-                          balancedSlabPairs: curCtx.balancedSlabPairs,
-                          borrowedRcAdtVars: curCtx.borrowedRcAdtVars,
-                          borrowedTupleVars: curCtx.borrowedTupleVars,
-                          boxedArraySliceVars: curCtx.boxedArraySliceVars,
-                          childCases: curCtx.childCases,
-                          closedCalls: curCtx.closedCalls,
-                          constCharArrays: curCtx.constCharArrays,
-                          constructors: curCtx.constructors,
-                          countedLoopBounds: curCtx.countedLoopBounds,
-                          cowStrTupleFns: curCtx.cowStrTupleFns,
-                          deadCellCandidates: curCtx.deadCellCandidates,
-                          deferredDirectEffVars: curCtx.deferredDirectEffVars,
-                          devMode: curCtx.devMode,
-                          directEffFns: curCtx.directEffFns,
-                          directRecPtrVars: curCtx.directRecPtrVars,
-                          downcastAdtVars: curCtx.downcastAdtVars,
-                          downcastMaybeAdtVars: curCtx.downcastMaybeAdtVars,
-                          endoListBuilders: curCtx.endoListBuilders,
-                          ffiPborrowFns: curCtx.ffiPborrowFns,
-                          flatMapFoldLoops: curCtx.flatMapFoldLoops,
-                          flatMapVars: curCtx.flatMapVars,
-                          functionIterators: curCtx.functionIterators,
-                          fusedInlineStr: curCtx.fusedInlineStr,
-                          hasStandardListMod: curCtx.hasStandardListMod,
-                          hasStandardListTypes: curCtx.hasStandardListTypes,
-                          hasStandardMap: curCtx.hasStandardMap,
-                          headPeelListFns: curCtx.headPeelListFns,
-                          hoParamVars: curCtx.hoParamVars,
-                          hoSpecFns: curCtx.hoSpecFns,
-                          hoistedCtorFields: curCtx.hoistedCtorFields,
-                          hoistedForeignObjVars: curCtx.hoistedForeignObjVars,
-                          hoistedRefs: curCtx.hoistedRefs,
-                          inPlaceCompact: curCtx.inPlaceCompact,
-                          int32SliceVars: curCtx.int32SliceVars,
-                          intArraySliceVars: curCtx.intArraySliceVars,
-                          intRefVars: curCtx.intRefVars,
-                          intSTArrVars: curCtx.intSTArrVars,
-                          knownAsciiCharVars: curCtx.knownAsciiCharVars,
-                          knownAsciiStrVars: curCtx.knownAsciiStrVars,
-                          knownRecordShapes: curCtx.knownRecordShapes,
-                          knownValPayloadTys: curCtx.knownValPayloadTys,
-                          lazySelfVars: curCtx.lazySelfVars,
-                          linearLoopMaps: curCtx.linearLoopMaps,
-                          linearMapScalarRec: curCtx.linearMapScalarRec,
-                          localAdtBorrowLoops: curCtx.localAdtBorrowLoops,
-                          localArenaRecLoops: curCtx.localArenaRecLoops,
-                          localCapAsciiLoops: curCtx.localCapAsciiLoops,
-                          localCtorHelpers: curCtx.localCtorHelpers,
-                          localDirectFns: curCtx.localDirectFns,
-                          localEqAliases: curCtx.localEqAliases,
-                          localEqWorkers: curCtx.localEqWorkers,
-                          localFoldStepFns: curCtx.localFoldStepFns,
-                          localInt32Vars: curCtx.localInt32Vars,
-                          localListFilterAliases: curCtx.localListFilterAliases,
-                          localListMapAliases: curCtx.localListMapAliases,
-                          localOrdKinds: curCtx.localOrdKinds,
-                          localRangeFns: curCtx.localRangeFns,
-                          localRecordHelpers: curCtx.localRecordHelpers,
-                          localStackAdts: curCtx.localStackAdts,
-                          localStateIdApps: curCtx.localStateIdApps,
-                          localStrAsciiLoops: curCtx.localStrAsciiLoops,
-                          localStrBorrowLoops: curCtx.localStrBorrowLoops,
-                          localTakeDummies: curCtx.localTakeDummies,
-                          localTraversables: curCtx.localTraversables,
-                          loopAlwaysOkCtor: curCtx.loopAlwaysOkCtor,
-                          numArraySliceVars: curCtx.numArraySliceVars,
-                          packedStr7Vars: curCtx.packedStr7Vars,
-                          phantomFunctors: curCtx.phantomFunctors,
-                          plainScalarAdts: curCtx.plainScalarAdts,
-                          plainTrees: curCtx.plainTrees,
-                          postChildCases: curCtx.postChildCases,
-                          privateWorkers: curCtx.privateWorkers,
-                          provenIntCtorVars: curCtx.provenIntCtorVars,
-                          rangeListFns: curCtx.rangeListFns,
-                          revAccListBuilders: curCtx.revAccListBuilders,
-                          roStrMapFns: curCtx.roStrMapFns,
-                          roStrMapForeachStrFns: curCtx.roStrMapForeachStrFns,
-                          sborrowAsciiFns: curCtx.sborrowAsciiFns,
-                          scalarizedRecExitVars: curCtx.scalarizedRecExitVars,
-                          scopedEnvFns: curCtx.scopedEnvFns,
-                          sliceOnlyIntVars: curCtx.sliceOnlyIntVars,
-                          smallMulIntVars: curCtx.smallMulIntVars,
-                          smallMulMaybeIntVars: curCtx.smallMulMaybeIntVars,
-                          snocStrParams: curCtx.snocStrParams,
-                          snocVecParams: curCtx.snocVecParams,
-                          spineConsumers: curCtx.spineConsumers,
-                          spineInitVec: curCtx.spineInitVec,
-                          spineProducers: curCtx.spineProducers,
-                          stWorkerSpecs: curCtx.stWorkerSpecs,
-                          stackListParams: curCtx.stackListParams,
-                          stackStrAccParams: curCtx.stackStrAccParams,
-                          stackStrVars: curCtx.stackStrVars,
-                          strBorrowFns: curCtx.strBorrowFns,
-                          stringIntoFns: curCtx.stringIntoFns,
-                          suffixCopySpec: curCtx.suffixCopySpec,
-                          targetArrayPush: curCtx.targetArrayPush,
-                          targetCowStr: curCtx.targetCowStr,
-                          targetStrOut: curCtx.targetStrOut,
-                          targetUnboxedEffScalar: curCtx.targetUnboxedEffScalar,
-                          targetUnboxedRet: curCtx.targetUnboxedRet,
-                          tcoListConsumers: curCtx.tcoListConsumers,
-                          tcoListProducers: curCtx.tcoListProducers,
-                          tcoRecValFns: curCtx.tcoRecValFns,
-                          twoListQueues: curCtx.twoListQueues,
-                          typedRecordLayouts: curCtx.typedRecordLayouts,
-                          unboxedAsciiFns: curCtx.unboxedAsciiFns,
-                          unboxedLocalRecs: curCtx.unboxedLocalRecs,
-                          unboxedRecStateFns: curCtx.unboxedRecStateFns,
-                          unboxedRecStateVars: curCtx.unboxedRecStateVars,
-                          unboxedRetFns: curCtx.unboxedRetFns,
-                          unboxedTupleElemVars: curCtx.unboxedTupleElemVars,
-                          unboxedVars: curCtx.unboxedVars,
-                          uncurriedFns: curCtx.uncurriedFns,
-                          unwrappedUncurriedVars: curCtx.unwrappedUncurriedVars,
-                          valBorrowFns: curCtx.valBorrowFns,
-                          valRefVars: curCtx.valRefVars,
-                          workers: curCtx.workers,
-                          worklistNextVars: curCtx.worklistNextVars,
-                          worklistTupleParams: curCtx.worklistTupleParams,
-                          borrowedRefValVars: insert163(lName)(curCtx.borrowedRefValVars),
-                          borrowedAdtVars: $$delete51(lName)(curCtx.borrowedAdtVars),
-                          borrowedStrVars: $$delete51(lName)(curCtx.borrowedStrVars)
+                          activeArena: shCtx.activeArena,
+                          activeScopedEnv: shCtx.activeScopedEnv,
+                          adtArraySliceVars: shCtx.adtArraySliceVars,
+                          adtBorrowFns: shCtx.adtBorrowFns,
+                          altFailJoin: shCtx.altFailJoin,
+                          arenaAdts: shCtx.arenaAdts,
+                          arenaEqWorkers: shCtx.arenaEqWorkers,
+                          arenaFns: shCtx.arenaFns,
+                          balancedSlabPairs: shCtx.balancedSlabPairs,
+                          borrowedAdtVars: shCtx.borrowedAdtVars,
+                          borrowedRcAdtVars: shCtx.borrowedRcAdtVars,
+                          borrowedStrVars: shCtx.borrowedStrVars,
+                          borrowedTupleVars: shCtx.borrowedTupleVars,
+                          boxedArraySliceVars: shCtx.boxedArraySliceVars,
+                          childCases: shCtx.childCases,
+                          closedCalls: shCtx.closedCalls,
+                          constCharArrays: shCtx.constCharArrays,
+                          constructors: shCtx.constructors,
+                          countedLoopBounds: shCtx.countedLoopBounds,
+                          cowStrTupleFns: shCtx.cowStrTupleFns,
+                          deadCellCandidates: shCtx.deadCellCandidates,
+                          deferredDirectEffVars: shCtx.deferredDirectEffVars,
+                          devMode: shCtx.devMode,
+                          directEffFns: shCtx.directEffFns,
+                          directRecPtrVars: shCtx.directRecPtrVars,
+                          downcastAdtVars: shCtx.downcastAdtVars,
+                          downcastMaybeAdtVars: shCtx.downcastMaybeAdtVars,
+                          endoListBuilders: shCtx.endoListBuilders,
+                          ffiPborrowFns: shCtx.ffiPborrowFns,
+                          flatMapFoldLoops: shCtx.flatMapFoldLoops,
+                          flatMapVars: shCtx.flatMapVars,
+                          functionIterators: shCtx.functionIterators,
+                          fusedInlineStr: shCtx.fusedInlineStr,
+                          hasStandardListMod: shCtx.hasStandardListMod,
+                          hasStandardListTypes: shCtx.hasStandardListTypes,
+                          hasStandardMap: shCtx.hasStandardMap,
+                          headPeelListFns: shCtx.headPeelListFns,
+                          hoParamVars: shCtx.hoParamVars,
+                          hoSpecFns: shCtx.hoSpecFns,
+                          hoistedCtorFields: shCtx.hoistedCtorFields,
+                          hoistedForeignObjVars: shCtx.hoistedForeignObjVars,
+                          hoistedRefs: shCtx.hoistedRefs,
+                          inPlaceCompact: shCtx.inPlaceCompact,
+                          int32SliceVars: shCtx.int32SliceVars,
+                          intArraySliceVars: shCtx.intArraySliceVars,
+                          intRefVars: shCtx.intRefVars,
+                          intSTArrVars: shCtx.intSTArrVars,
+                          knownAsciiCharVars: shCtx.knownAsciiCharVars,
+                          knownAsciiStrVars: shCtx.knownAsciiStrVars,
+                          knownRecordShapes: shCtx.knownRecordShapes,
+                          knownValPayloadTys: shCtx.knownValPayloadTys,
+                          lazySelfVars: shCtx.lazySelfVars,
+                          linearLoopMaps: shCtx.linearLoopMaps,
+                          linearMapScalarRec: shCtx.linearMapScalarRec,
+                          localAdtBorrowLoops: shCtx.localAdtBorrowLoops,
+                          localArenaRecLoops: shCtx.localArenaRecLoops,
+                          localCapAsciiLoops: shCtx.localCapAsciiLoops,
+                          localCtorHelpers: shCtx.localCtorHelpers,
+                          localDirectFns: shCtx.localDirectFns,
+                          localEqAliases: shCtx.localEqAliases,
+                          localEqWorkers: shCtx.localEqWorkers,
+                          localFoldStepFns: shCtx.localFoldStepFns,
+                          localInt32Vars: shCtx.localInt32Vars,
+                          localListFilterAliases: shCtx.localListFilterAliases,
+                          localListMapAliases: shCtx.localListMapAliases,
+                          localOrdKinds: shCtx.localOrdKinds,
+                          localRangeFns: shCtx.localRangeFns,
+                          localRecordHelpers: shCtx.localRecordHelpers,
+                          localStackAdts: shCtx.localStackAdts,
+                          localStateIdApps: shCtx.localStateIdApps,
+                          localStrAsciiLoops: shCtx.localStrAsciiLoops,
+                          localStrBorrowLoops: shCtx.localStrBorrowLoops,
+                          localTakeDummies: shCtx.localTakeDummies,
+                          localTraversables: shCtx.localTraversables,
+                          loopAlwaysOkCtor: shCtx.loopAlwaysOkCtor,
+                          numArraySliceVars: shCtx.numArraySliceVars,
+                          packedStr7Vars: shCtx.packedStr7Vars,
+                          phantomFunctors: shCtx.phantomFunctors,
+                          plainScalarAdts: shCtx.plainScalarAdts,
+                          plainTrees: shCtx.plainTrees,
+                          postChildCases: shCtx.postChildCases,
+                          privateWorkers: shCtx.privateWorkers,
+                          provenIntCtorVars: shCtx.provenIntCtorVars,
+                          rangeListFns: shCtx.rangeListFns,
+                          revAccListBuilders: shCtx.revAccListBuilders,
+                          roStrMapFns: shCtx.roStrMapFns,
+                          roStrMapForeachStrFns: shCtx.roStrMapForeachStrFns,
+                          sborrowAsciiFns: shCtx.sborrowAsciiFns,
+                          scalarizedRecExitVars: shCtx.scalarizedRecExitVars,
+                          scopedEnvFns: shCtx.scopedEnvFns,
+                          sliceOnlyIntVars: shCtx.sliceOnlyIntVars,
+                          smallMulIntVars: shCtx.smallMulIntVars,
+                          smallMulMaybeIntVars: shCtx.smallMulMaybeIntVars,
+                          snocStrParams: shCtx.snocStrParams,
+                          snocVecParams: shCtx.snocVecParams,
+                          spineConsumers: shCtx.spineConsumers,
+                          spineInitVec: shCtx.spineInitVec,
+                          spineProducers: shCtx.spineProducers,
+                          stWorkerSpecs: shCtx.stWorkerSpecs,
+                          stackListParams: shCtx.stackListParams,
+                          stackStrAccParams: shCtx.stackStrAccParams,
+                          stackStrVars: shCtx.stackStrVars,
+                          strBorrowFns: shCtx.strBorrowFns,
+                          stringIntoFns: shCtx.stringIntoFns,
+                          suffixCopySpec: shCtx.suffixCopySpec,
+                          targetArrayPush: shCtx.targetArrayPush,
+                          targetCowStr: shCtx.targetCowStr,
+                          targetStrOut: shCtx.targetStrOut,
+                          targetUnboxedEffScalar: shCtx.targetUnboxedEffScalar,
+                          targetUnboxedRet: shCtx.targetUnboxedRet,
+                          tcoListConsumers: shCtx.tcoListConsumers,
+                          tcoListProducers: shCtx.tcoListProducers,
+                          tcoRecValFns: shCtx.tcoRecValFns,
+                          twoListQueues: shCtx.twoListQueues,
+                          typedRecordLayouts: shCtx.typedRecordLayouts,
+                          unboxedAsciiFns: shCtx.unboxedAsciiFns,
+                          unboxedLocalRecs: shCtx.unboxedLocalRecs,
+                          unboxedRecStateFns: shCtx.unboxedRecStateFns,
+                          unboxedRecStateVars: shCtx.unboxedRecStateVars,
+                          unboxedRetFns: shCtx.unboxedRetFns,
+                          unboxedTupleElemVars: shCtx.unboxedTupleElemVars,
+                          unboxedVars: shCtx.unboxedVars,
+                          uncurriedFns: shCtx.uncurriedFns,
+                          unwrappedUncurriedVars: shCtx.unwrappedUncurriedVars,
+                          valBorrowFns: shCtx.valBorrowFns,
+                          valRefVars: shCtx.valRefVars,
+                          workers: shCtx.workers,
+                          worklistNextVars: shCtx.worklistNextVars,
+                          worklistTupleParams: shCtx.worklistTupleParams,
+                          borrowedRefValVars: insert163(lName)(shCtx.borrowedRefValVars)
                         };
                         var nextBound = insert162(lName)(fromMaybe(Any.value)(lookup183(v5.value0)(curBound)))(curBound);
                         return "{ let " + (lName + (" = " + (v5.value0 + ("; " + (emitLeafUpdate(nextCtx)(nextBound)(curAlive)(v2.value3) + " }")))));
@@ -182914,146 +183093,15 @@ var tryEmitFoldScalarRecAcc = function(fc) {
                       ;
                       var vTy = inferTypeExpr(fc.currentMod)(fc.aritiesMap)(fc.globalClassFields)(curBound)(v2.value2);
                       var vRaw = fc.emitExpr(fc.renames)(fc.valueEnums)(fc.currentMod)(fc.allZeroArity)(curCtx)(Nothing.value)(fc.aritiesMap)(fc.globalClassFields)(curBound)(vAlive)(false)(v2.value2);
-                      var nextCtx = {
-                        activeArena: curCtx.activeArena,
-                        activeScopedEnv: curCtx.activeScopedEnv,
-                        adtArraySliceVars: curCtx.adtArraySliceVars,
-                        adtBorrowFns: curCtx.adtBorrowFns,
-                        altFailJoin: curCtx.altFailJoin,
-                        arenaAdts: curCtx.arenaAdts,
-                        arenaEqWorkers: curCtx.arenaEqWorkers,
-                        arenaFns: curCtx.arenaFns,
-                        balancedSlabPairs: curCtx.balancedSlabPairs,
-                        borrowedTupleVars: curCtx.borrowedTupleVars,
-                        boxedArraySliceVars: curCtx.boxedArraySliceVars,
-                        childCases: curCtx.childCases,
-                        closedCalls: curCtx.closedCalls,
-                        constCharArrays: curCtx.constCharArrays,
-                        constructors: curCtx.constructors,
-                        countedLoopBounds: curCtx.countedLoopBounds,
-                        cowStrTupleFns: curCtx.cowStrTupleFns,
-                        deadCellCandidates: curCtx.deadCellCandidates,
-                        deferredDirectEffVars: curCtx.deferredDirectEffVars,
-                        devMode: curCtx.devMode,
-                        directEffFns: curCtx.directEffFns,
-                        directRecPtrVars: curCtx.directRecPtrVars,
-                        downcastAdtVars: curCtx.downcastAdtVars,
-                        downcastMaybeAdtVars: curCtx.downcastMaybeAdtVars,
-                        endoListBuilders: curCtx.endoListBuilders,
-                        ffiPborrowFns: curCtx.ffiPborrowFns,
-                        flatMapFoldLoops: curCtx.flatMapFoldLoops,
-                        flatMapVars: curCtx.flatMapVars,
-                        functionIterators: curCtx.functionIterators,
-                        fusedInlineStr: curCtx.fusedInlineStr,
-                        hasStandardListMod: curCtx.hasStandardListMod,
-                        hasStandardListTypes: curCtx.hasStandardListTypes,
-                        hasStandardMap: curCtx.hasStandardMap,
-                        headPeelListFns: curCtx.headPeelListFns,
-                        hoParamVars: curCtx.hoParamVars,
-                        hoSpecFns: curCtx.hoSpecFns,
-                        hoistedCtorFields: curCtx.hoistedCtorFields,
-                        hoistedForeignObjVars: curCtx.hoistedForeignObjVars,
-                        hoistedRefs: curCtx.hoistedRefs,
-                        inPlaceCompact: curCtx.inPlaceCompact,
-                        int32SliceVars: curCtx.int32SliceVars,
-                        intArraySliceVars: curCtx.intArraySliceVars,
-                        intRefVars: curCtx.intRefVars,
-                        intSTArrVars: curCtx.intSTArrVars,
-                        knownAsciiCharVars: curCtx.knownAsciiCharVars,
-                        knownAsciiStrVars: curCtx.knownAsciiStrVars,
-                        knownRecordShapes: curCtx.knownRecordShapes,
-                        knownValPayloadTys: curCtx.knownValPayloadTys,
-                        lazySelfVars: curCtx.lazySelfVars,
-                        linearLoopMaps: curCtx.linearLoopMaps,
-                        linearMapScalarRec: curCtx.linearMapScalarRec,
-                        localAdtBorrowLoops: curCtx.localAdtBorrowLoops,
-                        localArenaRecLoops: curCtx.localArenaRecLoops,
-                        localCapAsciiLoops: curCtx.localCapAsciiLoops,
-                        localCtorHelpers: curCtx.localCtorHelpers,
-                        localDirectFns: curCtx.localDirectFns,
-                        localEqAliases: curCtx.localEqAliases,
-                        localEqWorkers: curCtx.localEqWorkers,
-                        localFoldStepFns: curCtx.localFoldStepFns,
-                        localInt32Vars: curCtx.localInt32Vars,
-                        localListFilterAliases: curCtx.localListFilterAliases,
-                        localListMapAliases: curCtx.localListMapAliases,
-                        localOrdKinds: curCtx.localOrdKinds,
-                        localRangeFns: curCtx.localRangeFns,
-                        localRecordHelpers: curCtx.localRecordHelpers,
-                        localStackAdts: curCtx.localStackAdts,
-                        localStateIdApps: curCtx.localStateIdApps,
-                        localStrAsciiLoops: curCtx.localStrAsciiLoops,
-                        localStrBorrowLoops: curCtx.localStrBorrowLoops,
-                        localTakeDummies: curCtx.localTakeDummies,
-                        localTraversables: curCtx.localTraversables,
-                        loopAlwaysOkCtor: curCtx.loopAlwaysOkCtor,
-                        numArraySliceVars: curCtx.numArraySliceVars,
-                        phantomFunctors: curCtx.phantomFunctors,
-                        plainScalarAdts: curCtx.plainScalarAdts,
-                        plainTrees: curCtx.plainTrees,
-                        postChildCases: curCtx.postChildCases,
-                        privateWorkers: curCtx.privateWorkers,
-                        provenIntCtorVars: curCtx.provenIntCtorVars,
-                        rangeListFns: curCtx.rangeListFns,
-                        revAccListBuilders: curCtx.revAccListBuilders,
-                        roStrMapFns: curCtx.roStrMapFns,
-                        roStrMapForeachStrFns: curCtx.roStrMapForeachStrFns,
-                        sborrowAsciiFns: curCtx.sborrowAsciiFns,
-                        scalarizedRecExitVars: curCtx.scalarizedRecExitVars,
-                        scopedEnvFns: curCtx.scopedEnvFns,
-                        sliceOnlyIntVars: curCtx.sliceOnlyIntVars,
-                        smallMulIntVars: curCtx.smallMulIntVars,
-                        smallMulMaybeIntVars: curCtx.smallMulMaybeIntVars,
-                        snocStrParams: curCtx.snocStrParams,
-                        snocVecParams: curCtx.snocVecParams,
-                        spineConsumers: curCtx.spineConsumers,
-                        spineInitVec: curCtx.spineInitVec,
-                        spineProducers: curCtx.spineProducers,
-                        stWorkerSpecs: curCtx.stWorkerSpecs,
-                        stackListParams: curCtx.stackListParams,
-                        stackStrAccParams: curCtx.stackStrAccParams,
-                        strBorrowFns: curCtx.strBorrowFns,
-                        stringIntoFns: curCtx.stringIntoFns,
-                        suffixCopySpec: curCtx.suffixCopySpec,
-                        targetArrayPush: curCtx.targetArrayPush,
-                        targetCowStr: curCtx.targetCowStr,
-                        targetStrOut: curCtx.targetStrOut,
-                        targetUnboxedEffScalar: curCtx.targetUnboxedEffScalar,
-                        targetUnboxedRet: curCtx.targetUnboxedRet,
-                        tcoListConsumers: curCtx.tcoListConsumers,
-                        tcoListProducers: curCtx.tcoListProducers,
-                        tcoRecValFns: curCtx.tcoRecValFns,
-                        twoListQueues: curCtx.twoListQueues,
-                        typedRecordLayouts: curCtx.typedRecordLayouts,
-                        unboxedAsciiFns: curCtx.unboxedAsciiFns,
-                        unboxedLocalRecs: curCtx.unboxedLocalRecs,
-                        unboxedRecStateFns: curCtx.unboxedRecStateFns,
-                        unboxedRecStateVars: curCtx.unboxedRecStateVars,
-                        unboxedRetFns: curCtx.unboxedRetFns,
-                        unboxedTupleElemVars: curCtx.unboxedTupleElemVars,
-                        unboxedVars: curCtx.unboxedVars,
-                        uncurriedFns: curCtx.uncurriedFns,
-                        unwrappedUncurriedVars: curCtx.unwrappedUncurriedVars,
-                        valBorrowFns: curCtx.valBorrowFns,
-                        valRefVars: curCtx.valRefVars,
-                        workers: curCtx.workers,
-                        worklistNextVars: curCtx.worklistNextVars,
-                        worklistTupleParams: curCtx.worklistTupleParams,
-                        borrowedAdtVars: $$delete51(lName)(curCtx.borrowedAdtVars),
-                        borrowedRcAdtVars: $$delete51(lName)(curCtx.borrowedRcAdtVars),
-                        borrowedStrVars: $$delete51(lName)(curCtx.borrowedStrVars),
-                        borrowedRefValVars: $$delete51(lName)(curCtx.borrowedRefValVars),
-                        stackStrVars: $$delete51(lName)(curCtx.stackStrVars),
-                        packedStr7Vars: delete119(lName)(curCtx.packedStr7Vars)
-                      };
+                      var nextCtx = shadowReuseVars([lName])(curCtx);
                       var nextBound = insert162(lName)(vTy)(curBound);
                       return "{ let mut " + (lName + (" = " + (vRaw + ("; " + (emitLeafUpdate(nextCtx)(nextBound)(curAlive)(v2.value3) + " }")))));
                     }
                     ;
-                    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 226, column 41 - line 265, column 144): " + [v4.constructor.name]);
+                    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 226, column 41 - line 249, column 144): " + [v4.constructor.name]);
                   }
                   ;
-                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 224, column 31 - line 265, column 144): " + [v3.constructor.name]);
+                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 224, column 31 - line 249, column 144): " + [v3.constructor.name]);
                 }
                 ;
                 return "";
@@ -183063,13 +183111,13 @@ var tryEmitFoldScalarRecAcc = function(fc) {
         };
         var updateCode = emitLeafUpdate(scalarStepReuse)(scalarLoopBound)(scalarLoopAlive)(v1.value0);
         var loopBodyCode = (function() {
-          var $487 = eq167(unwrapType(fc.elTy))(Int.value);
-          if ($487) {
+          var $485 = eq167(unwrapType(fc.elTy))(Int.value);
+          if ($485) {
             return "    let " + (statePat + (" = match purust_core::IntItemsRef::from(&__fl_arr) {\n" + ("        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" + ("            for &__fl_el32 in __fl_ints.iter() {\n                let __fl_el: i64 = __fl_el32 as i64;\n" + (fc.intBindEl + ("                " + (updateCode + ("\n            }\n            " + (stateTuple + ("\n        }\n" + ("        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" + ("            for &__fl_el in __fl_ints.iter() {\n" + (fc.intBindEl + ("                " + (updateCode + ("\n            }\n            " + (stateTuple + ("\n        }\n" + ("        _ => purust_core::cold_call(|| {\n" + ("            for __fl_el in __fl_arr.array_iter() {\n" + (fc.boxedBindEl + ("                " + (updateCode + ("\n            }\n            " + (stateTuple + "\n        }),\n    };\n")))))))))))))))))))))))));
           }
           ;
-          var $488 = eq167(unwrapType(fc.elTy))($$Number.value);
-          if ($488) {
+          var $486 = eq167(unwrapType(fc.elTy))($$Number.value);
+          if ($486) {
             return "    let " + (statePat + (" = match purust_core::IntItemsRef::from(&__fl_arr) {\n" + ("        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" + ("            for &__fl_el in __fl_nums.iter() {\n" + (fc.numBindEl + ("                " + (updateCode + ("\n            }\n            " + (stateTuple + ("\n        }\n" + ("        _ => purust_core::cold_call(|| {\n" + ("            for __fl_el in __fl_arr.array_iter() {\n" + (fc.boxedBindEl + ("                " + (updateCode + ("\n            }\n            " + (stateTuple + "\n        }),\n    };\n")))))))))))))))));
           }
           ;
@@ -183094,15 +183142,15 @@ var tryEmitFoldScalarRecAcc = function(fc) {
               return "    for __fl_el in __fl_arr.array_iter() {\n" + (fc.boxedBindEl + ("        " + (updateCode + "\n    }\n")));
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 314, column 39 - line 351, column 71): " + [fc.borrowScalarSliceMethod.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 298, column 39 - line 335, column 71): " + [fc.borrowScalarSliceMethod.constructor.name]);
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 301, column 31 - line 351, column 71): " + [fc.borrowAdtTy.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 285, column 31 - line 335, column 71): " + [fc.borrowAdtTy.constructor.name]);
         })();
         return new Just("{\n" + (initBinds + ("    let __fl_arr = " + (fc.arrCode + (";\n" + (loopBodyCode + (postLoopMat + ("    " + (finalRecCode + "\n}")))))))));
       }
       ;
-      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 137, column 18 - line 352, column 161): " + [v1.constructor.name]);
+      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 137, column 18 - line 336, column 161): " + [v1.constructor.name]);
     }
     ;
     return Nothing.value;
@@ -183111,8 +183159,8 @@ var tryEmitFoldScalarRecAcc = function(fc) {
   return Nothing.value;
 };
 var tryEmitFoldMapToArray = function(fc) {
-  var $535 = fc.isRight || !fc.hasMapAdt;
-  if ($535) {
+  var $533 = fc.isRight || !fc.hasMapAdt;
+  if ($533) {
     return Nothing.value;
   }
   ;
@@ -183131,7 +183179,7 @@ var tryEmitFoldMapToArray = function(fc) {
               return "lvl_" + show96(unwrap81(v2.value1));
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 529, column 26 - line 531, column 61): " + [v2.value0.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 513, column 26 - line 515, column 61): " + [v2.value0.constructor.name]);
           })();
           return nm !== targetVar;
         }
@@ -183139,9 +183187,9 @@ var tryEmitFoldMapToArray = function(fc) {
         return all2(go)(exprChildren(e));
       };
       if (v2 instanceof Accessor && v2.value1 instanceof GetCtorField) {
-        var $542 = eq247(localVarName(v2.value0))(new Just(targetVar));
-        if ($542) {
-          var $545 = (function() {
+        var $540 = eq247(localVarName(v2.value0))(new Just(targetVar));
+        if ($540) {
+          var $543 = (function() {
             if (v2.value1.value0.value0 instanceof Just) {
               return replaceAll(".")("_")(v2.value1.value0.value0.value0);
             }
@@ -183150,10 +183198,10 @@ var tryEmitFoldMapToArray = function(fc) {
               return fc.currentMod;
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 524, column 24 - line 526, column 42): " + [v2.value1.value0.value0.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 508, column 24 - line 510, column 42): " + [v2.value1.value0.value0.constructor.name]);
           })();
-          var $546 = $545 === "Data_Tuple" && (sanitizeIdent(v2.value1.value3) === "Tuple" && (v2.value1.value5 === 0 || v2.value1.value5 === 1));
-          if ($546) {
+          var $544 = $543 === "Data_Tuple" && (sanitizeIdent(v2.value1.value3) === "Tuple" && (v2.value1.value5 === 0 || v2.value1.value5 === 1));
+          if ($544) {
             return true;
           }
           ;
@@ -183198,8 +183246,8 @@ var tryEmitFoldMapToArray = function(fc) {
   if (matchedMap instanceof Just) {
     var srcAlive = union67(fc.alive)(freeVariables(fc.fExpr));
     var mapPrefix$prime = (function() {
-      var $571 = fc.currentMod === "Data_Map_Internal";
-      if ($571) {
+      var $569 = fc.currentMod === "Data_Map_Internal";
+      if ($569) {
         return "crate::";
       }
       ;
@@ -183211,13 +183259,13 @@ var tryEmitFoldMapToArray = function(fc) {
         var nSan = sanitizeIdent(v1.value0.value0);
         var lTy = fromMaybe(Any.value)(lookup183(nSan)(fc.bound));
         var lRepr = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)(lTy);
-        var $573 = lRepr === mapRepr$prime;
-        if ($573) {
+        var $571 = lRepr === mapRepr$prime;
+        if ($571) {
           return new Tuple("", nSan + ".as_ref()");
         }
         ;
-        var $574 = lRepr === "crate::UnknownType";
-        if ($574) {
+        var $572 = lRepr === "crate::UnknownType";
+        if ($572) {
           return new Tuple("", nSan + (".unwrap_class::<" + (mapPrefix$prime + "Map>()")));
         }
         ;
@@ -183229,31 +183277,31 @@ var tryEmitFoldMapToArray = function(fc) {
           return new Tuple("    let __mta_m = " + (fc.boxToWithAlive(mapTy$prime)(fc.bound)(srcAlive)(matchedMap.value0) + ";\n"), "__mta_m.as_ref()");
         };
         if (v1 instanceof Accessor && v1.value1 instanceof GetProp) {
-          var $579 = localVarName(v1.value0);
-          if ($579 instanceof Just) {
-            var $580 = !member423($579.value0)(fc.reuseContext.unboxedVars);
-            if ($580) {
-              var $581 = !member516($579.value0)(fc.reuseContext.unboxedRecStateVars);
-              if ($581) {
-                var $582 = !member611($579.value0)(fc.reuseContext.scalarizedRecExitVars);
-                if ($582) {
-                  var $583 = lookup183($579.value0)(fc.bound);
-                  if ($583 instanceof Just) {
-                    var $584 = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)($583.value0) === "crate::UnknownType";
-                    if ($584) {
-                      var $585 = closedRecordStruct(fc.reuseContext.typedRecordLayouts)(fc.renames)(fc.reuseContext.knownRecordShapes)($583.value0);
-                      if ($585 instanceof Just) {
-                        var $586 = member180(v1.value1.value0)($585.value0.fieldSet);
-                        if ($586) {
+          var $577 = localVarName(v1.value0);
+          if ($577 instanceof Just) {
+            var $578 = !member423($577.value0)(fc.reuseContext.unboxedVars);
+            if ($578) {
+              var $579 = !member516($577.value0)(fc.reuseContext.unboxedRecStateVars);
+              if ($579) {
+                var $580 = !member611($577.value0)(fc.reuseContext.scalarizedRecExitVars);
+                if ($580) {
+                  var $581 = lookup183($577.value0)(fc.bound);
+                  if ($581 instanceof Just) {
+                    var $582 = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)($581.value0) === "crate::UnknownType";
+                    if ($582) {
+                      var $583 = closedRecordStruct(fc.reuseContext.typedRecordLayouts)(fc.renames)(fc.reuseContext.knownRecordShapes)($581.value0);
+                      if ($583 instanceof Just) {
+                        var $584 = member180(v1.value1.value0)($583.value0.fieldSet);
+                        if ($584) {
                           var refE = (function() {
-                            var $587 = member180($579.value0)(fc.reuseContext.borrowedRefValVars);
-                            if ($587) {
-                              return $579.value0;
+                            var $585 = member180($577.value0)(fc.reuseContext.borrowedRefValVars);
+                            if ($585) {
+                              return $577.value0;
                             }
                             ;
-                            return "&(" + ($579.value0 + ")");
+                            return "&(" + ($577.value0 + ")");
                           })();
-                          return new Tuple("    let __mta_m_cow: std::borrow::Cow<'_, crate::UnknownType> = match " + (refE + (" { purust_core::Value::" + ($585.value0.structName + ("(ref __rr) => std::borrow::Cow::Borrowed(__rr." + (recordFieldIdent(fc.renames)(v1.value1.value0) + (".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" + (fieldBase(fc.renames)(v1.value1.value0) + "()) };\n"))))))), "__mta_m_cow.unwrap_class::<" + (mapPrefix$prime + "Map>()"));
+                          return new Tuple("    let __mta_m_cow: std::borrow::Cow<'_, crate::UnknownType> = match " + (refE + (" { purust_core::Value::" + ($583.value0.structName + ("(ref __rr) => std::borrow::Cow::Borrowed(__rr." + (recordFieldIdent(fc.renames)(v1.value1.value0) + (".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" + (fieldBase(fc.renames)(v1.value1.value0) + "()) };\n"))))))), "__mta_m_cow.unwrap_class::<" + (mapPrefix$prime + "Map>()"));
                         }
                         ;
                         return v4(true);
@@ -183283,15 +183331,15 @@ var tryEmitFoldMapToArray = function(fc) {
         return v4(true);
       };
       if (v1 instanceof Accessor && v1.value1 instanceof GetProp) {
-        var $595 = localVarName(v1.value0);
-        if ($595 instanceof Just) {
-          var $596 = lookup523($595.value0)(fc.reuseContext.directRecPtrVars);
-          if ($596 instanceof Just) {
-            var $597 = member180(v1.value1.value0)($596.value0.fieldSet);
-            if ($597) {
-              var $598 = isNothing(lookupRecordFieldKind(fc.reuseContext.typedRecordLayouts)($596.value0.structName)(v1.value1.value0));
-              if ($598) {
-                return new Tuple("", $596.value0.ptrVar + ("." + (recordFieldIdent(fc.renames)(v1.value1.value0) + (".as_ref().unwrap().unwrap_class::<" + (mapPrefix$prime + "Map>()")))));
+        var $593 = localVarName(v1.value0);
+        if ($593 instanceof Just) {
+          var $594 = lookup523($593.value0)(fc.reuseContext.directRecPtrVars);
+          if ($594 instanceof Just) {
+            var $595 = member180(v1.value1.value0)($594.value0.fieldSet);
+            if ($595) {
+              var $596 = isNothing(lookupRecordFieldKind(fc.reuseContext.typedRecordLayouts)($594.value0.structName)(v1.value1.value0));
+              if ($596) {
+                return new Tuple("", $594.value0.ptrVar + ("." + (recordFieldIdent(fc.renames)(v1.value1.value0) + (".as_ref().unwrap().unwrap_class::<" + (mapPrefix$prime + "Map>()")))));
               }
               ;
               return v2(true);
@@ -183491,29 +183539,29 @@ var tryEmitFoldMapToArray = function(fc) {
     var mtaStepRaw = fc.emitExpr(fc.renames)(fc.valueEnums)(fc.currentMod)(fc.allZeroArity)(mtaReuse)(Nothing.value)(fc.aritiesMap)(fc.globalClassFields)(fc.loopBound)(fc.loopAlive)(false)(fc.body);
     var mtaStepCode = boxUnbox(fc.renames)(fc.valueEnums)(fc.globalClassFields)(fc.currentMod)(fc.accTy)(mtaStepTy)(mtaStepRaw);
     var elBind = (function() {
-      var $630 = fc.elParam === "_" || useVirtualTuple;
-      if ($630) {
+      var $628 = fc.elParam === "_" || useVirtualTuple;
+      if ($628) {
         return "";
       }
       ;
-      var $631 = eq247(fc.borrowAdtTy)(new Just(fc.tupleRust));
-      if ($631) {
+      var $629 = eq247(fc.borrowAdtTy)(new Just(fc.tupleRust));
+      if ($629) {
         return "let __mta_tup = " + (fc.tupleRust + ("::Tuple(__mta_k.clone(), __mta_v.clone()); let " + (fc.elParam + (": &" + (fc.tupleRust + " = &__mta_tup; ")))));
       }
       ;
       return "let mut " + (fc.elParam + (" = " + (boxUnbox(fc.renames)(fc.valueEnums)(fc.globalClassFields)(fc.currentMod)(fc.elTy)(tupleTy$prime)("std::rc::Rc::new(" + (fc.tupleRust + "::Tuple(__mta_k.clone(), __mta_v.clone()))")) + "; ")));
     })();
     var accPat = (function() {
-      var $632 = fc.accParam === "_";
-      if ($632) {
+      var $630 = fc.accParam === "_";
+      if ($630) {
         return "__mta_acc";
       }
       ;
       return "mut " + fc.accParam;
     })();
     var fusedLsmFold = (function() {
-      var $633 = fc.elParam === "_" || useVirtualTuple && !contains("__mta_k")(mtaStepCode);
-      if ($633) {
+      var $631 = fc.elParam === "_" || useVirtualTuple && !contains("__mta_k")(mtaStepCode);
+      if ($631) {
         return map2412(function(b) {
           var valRefTy = (function() {
             if (b.mbScalarRec instanceof Just) {
@@ -183524,7 +183572,7 @@ var tryEmitFoldMapToArray = function(fc) {
               return "&crate::UnknownType";
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 616, column 36 - line 618, column 59): " + [b.mbScalarRec.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 600, column 36 - line 602, column 59): " + [b.mbScalarRec.constructor.name]);
           })();
           var fusedStepCode = (function() {
             if (b.mbScalarRec instanceof Just) {
@@ -183675,7 +183723,7 @@ var tryEmitFoldMapToArray = function(fc) {
               return mtaStepCode;
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 609, column 41 - line 615, column 49): " + [b.mbScalarRec.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 593, column 41 - line 599, column 49): " + [b.mbScalarRec.constructor.name]);
           })();
           return "{\n    let __mta_init: " + (fc.accTyStr + (" = " + (fc.initCode + (";\n" + (b.initCode + (b.loopCode + ("    " + (b.lsmVar + (".fold_values_sorted(__mta_init, |" + (accPat + (": " + (fc.accTyStr + (", __mta_v: " + (valRefTy + ("| -> " + (fc.accTyStr + (" { " + (fusedStepCode + " })\n}"))))))))))))))))));
         })(tryEmitLinearStrMapFoldBuild(fc.emitExpr)(fc.renames)(fc.valueEnums)(fc.currentMod)(fc.allZeroArity)(fc.reuseContext)(fc.aritiesMap)(fc.globalClassFields)(fc.bound)(srcAlive)(matchedMap.value0));
@@ -183684,8 +183732,8 @@ var tryEmitFoldMapToArray = function(fc) {
       return Nothing.value;
     })();
     var mtaFoldCall = (function() {
-      var $638 = fc.elParam === "_" || useVirtualTuple && !contains("__mta_k")(mtaStepCode);
-      if ($638) {
+      var $636 = fc.elParam === "_" || useVirtualTuple && !contains("__mta_k")(mtaStepCode);
+      if ($636) {
         return fc.mapPrefix + ("__purust_map_fold_values(" + (v.value1 + (", __mta_init, |" + (accPat + (": " + (fc.accTyStr + (", __mta_v: &crate::UnknownType| -> " + (fc.accTyStr + (" { " + (mtaStepCode + " })"))))))))));
       }
       ;
@@ -183698,7 +183746,7 @@ var tryEmitFoldMapToArray = function(fc) {
     return new Just(fromMaybe("{\n    let __mta_init: " + (fc.accTyStr + (" = " + (fc.initCode + (";\n" + (v.value0 + ("    " + (mtaFoldCall + "\n}"))))))))(fusedLsmFold));
   }
   ;
-  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 537, column 10 - line 622, column 156): " + [matchedMap.constructor.name]);
+  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFoldRecAcc (line 521, column 10 - line 606, column 156): " + [matchedMap.constructor.name]);
 };
 
 // output/Purust.CodeGen.Array.TraverseEmit/index.js
@@ -183714,7 +183762,7 @@ var map494 = /* @__PURE__ */ map(functorMaybe);
 var lookup185 = /* @__PURE__ */ lookup2(ordString);
 var eq346 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqString));
 var insert165 = /* @__PURE__ */ insert2(ordString);
-var delete120 = /* @__PURE__ */ $$delete(ordString);
+var delete119 = /* @__PURE__ */ $$delete(ordString);
 var emitArrayTraverseOrFoldM = function(emitExpr) {
   return function(renames) {
     return function(valueEnums) {
@@ -185655,7 +185703,7 @@ var emitArrayTraverseOrFoldM = function(emitExpr) {
                                     worklistNextVars: baseCtx.worklistNextVars,
                                     worklistTupleParams: baseCtx.worklistTupleParams,
                                     borrowedStrVars: insert165(elParam)(baseCtx.borrowedStrVars),
-                                    knownAsciiStrVars: delete120(elParam)(baseCtx.knownAsciiStrVars)
+                                    knownAsciiStrVars: delete119(elParam)(baseCtx.knownAsciiStrVars)
                                   };
                                 }
                                 ;
@@ -186045,7 +186093,7 @@ var map2143 = /* @__PURE__ */ map(functorMaybe);
 var insert166 = /* @__PURE__ */ insert(ordString);
 var $$delete53 = /* @__PURE__ */ $$delete(ordString);
 var insert167 = /* @__PURE__ */ insert(ordString);
-var delete121 = /* @__PURE__ */ $$delete2(ordString);
+var delete120 = /* @__PURE__ */ $$delete2(ordString);
 var delete213 = /* @__PURE__ */ $$delete(ordString);
 var delete34 = /* @__PURE__ */ $$delete(ordString);
 var union69 = /* @__PURE__ */ union2(ordString);
@@ -186609,15 +186657,15 @@ var emitMapValuesBuild = function(emitExpr) {
                             varName: "__mv_hm"
                           })(reuseContext.linearLoopMaps),
                           linearMapScalarRec: scalarRecMap,
-                          borrowedStrVars: delete121(pf.accParam)(delete121(pf.elParam)(reuseContext.borrowedStrVars)),
-                          borrowedAdtVars: delete121(pf.accParam)(delete121(pf.elParam)(reuseContext.borrowedAdtVars)),
-                          borrowedRcAdtVars: delete121(pf.accParam)(delete121(pf.elParam)(reuseContext.borrowedRcAdtVars)),
-                          borrowedRefValVars: delete121(pf.accParam)(delete121(pf.elParam)(reuseContext.borrowedRefValVars)),
+                          borrowedStrVars: delete120(pf.accParam)(delete120(pf.elParam)(reuseContext.borrowedStrVars)),
+                          borrowedAdtVars: delete120(pf.accParam)(delete120(pf.elParam)(reuseContext.borrowedAdtVars)),
+                          borrowedRcAdtVars: delete120(pf.accParam)(delete120(pf.elParam)(reuseContext.borrowedRcAdtVars)),
+                          borrowedRefValVars: delete120(pf.accParam)(delete120(pf.elParam)(reuseContext.borrowedRefValVars)),
                           unboxedVars: delete213(pf.accParam)(delete213(pf.elParam)(reuseContext.unboxedVars)),
                           directRecPtrVars: delete34(pf.accParam)(delete34(pf.elParam)(reuseContext.directRecPtrVars))
                         };
-                        var outerFree = delete121(pf.accParam)(delete121(pf.elParam)(freeVariables(pf.stepBody)));
-                        var stepAlive = delete121(pf.accParam)(delete121(pf.elParam)(union69(alive)(outerFree)));
+                        var outerFree = delete120(pf.accParam)(delete120(pf.elParam)(freeVariables(pf.stepBody)));
+                        var stepAlive = delete120(pf.accParam)(delete120(pf.elParam)(union69(alive)(outerFree)));
                         var fnArgTys = extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(pf.fn));
                         var elTy = fromMaybe(Any.value)(index(fnArgTys)(1));
                         var stepBound = insert236(pf.accParam)(Unit.value)((function() {
@@ -187196,8 +187244,8 @@ var emitArrayUnfold = function(emitExpr) {
                             var v = extractDirectAbsParams(1)(spec.value0.step);
                             if (v instanceof Just) {
                               var sParam = fromMaybe("_")(index(v.value0.value0)(0));
-                              var outerFree = delete121(sParam)(freeVariables(v.value0.value1));
-                              var loopAlive = delete121(sParam)(union69(alive)(outerFree));
+                              var outerFree = delete120(sParam)(freeVariables(v.value0.value1));
+                              var loopAlive = delete120(sParam)(union69(alive)(outerFree));
                               var inferUnfoldEl = function(curB) {
                                 return function(expr) {
                                   var v1 = stripCodegenWrappers(expr);
@@ -189993,7 +190041,7 @@ var emitFoldFallback = function(fc) {
         return fc.mkStepBody(unit);
       }
       ;
-      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 302, column 16 - line 306, column 33): " + [arenaBufStepMb.constructor.name]);
+      throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 297, column 16 - line 301, column 33): " + [arenaBufStepMb.constructor.name]);
     })();
     var boxedIter = fc.mkBoxedIter(stepBody);
     var intIter = mkIntIter(stepBody);
@@ -190128,7 +190176,7 @@ var emitFoldFallback = function(fc) {
               return "lvl_" + show100(unwrap85(v1.value1));
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 339, column 14 - line 341, column 53): " + [v1.value0.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 334, column 14 - line 336, column 53): " + [v1.value0.constructor.name]);
           })() !== v;
         }
         ;
@@ -190137,8 +190185,8 @@ var emitFoldFallback = function(fc) {
       return goO;
     };
     var maybeLatchPfx = (function() {
-      var $230 = fc.currentMod === "Data_Maybe";
-      if ($230) {
+      var $229 = fc.currentMod === "Data_Maybe";
+      if ($229) {
         return "crate::";
       }
       ;
@@ -190154,11 +190202,11 @@ var emitFoldFallback = function(fc) {
         return Nothing.value;
       };
       if (v instanceof App2) {
-        var $243 = eq171(directCallName(fc.currentMod)(v.value0))(new Just("Data_Maybe_Just"));
-        if ($243) {
-          var $244 = toArray3(v.value1);
-          if ($244.length === 1) {
-            return new Just($244[0]);
+        var $242 = eq171(directCallName(fc.currentMod)(v.value0))(new Just("Data_Maybe_Just"));
+        if ($242) {
+          var $243 = toArray3(v.value1);
+          if ($243.length === 1) {
+            return new Just($243[0]);
           }
           ;
           return v1(true);
@@ -190182,38 +190230,38 @@ var emitFoldFallback = function(fc) {
       return false;
     };
     var maybeLatchMb = (function() {
-      var $259 = fc.accParam !== "_" && (member187("Data_Maybe_Just")(fc.aritiesMap) && (member187("Data_Maybe_Nothing")(fc.aritiesMap) && (fc.accTyStr === "std::rc::Rc<" + (maybeLatchPfx + "Maybe>") && isNothingExpr(fc.init))));
-      if ($259) {
+      var $258 = fc.accParam !== "_" && (member187("Data_Maybe_Just")(fc.aritiesMap) && (member187("Data_Maybe_Nothing")(fc.aritiesMap) && (fc.accTyStr === "std::rc::Rc<" + (maybeLatchPfx + "Maybe>") && isNothingExpr(fc.init))));
+      if ($258) {
         var v = stripCodegenWrappers(fc.body);
         var v1 = function(v22) {
           return Nothing.value;
         };
         if (v instanceof Branch) {
-          var $261 = eq171(localVarName(v.value1))(new Just(fc.accParam));
-          if ($261) {
-            var $262 = toArray3(v.value0);
-            if ($262.length === 1) {
-              var v2 = stripCodegenWrappers($262[0].value0);
+          var $260 = eq171(localVarName(v.value1))(new Just(fc.accParam));
+          if ($260) {
+            var $261 = toArray3(v.value0);
+            if ($261.length === 1) {
+              var v2 = stripCodegenWrappers($261[0].value0);
               var v3 = function(v4) {
-                if (isMaybeTagTest("Nothing")(fc.accParam)($262[0].value0)) {
-                  var v5 = stripCodegenWrappers($262[0].value1);
+                if (isMaybeTagTest("Nothing")(fc.accParam)($261[0].value0)) {
+                  var v5 = stripCodegenWrappers($261[0].value1);
                   var v6 = function(v7) {
                     return Nothing.value;
                   };
                   if (v5 instanceof Branch) {
-                    var $265 = eq171(localVarName(v5.value1))(new Just(fc.accParam));
-                    if ($265) {
-                      var $266 = toArray3(v5.value0);
-                      if ($266.length === 1) {
-                        var $267 = matchJustPayload2($266[0].value1);
-                        if ($267 instanceof Just) {
-                          var $268 = !member188(fc.accParam)(freeVariables($266[0].value0));
-                          if ($268) {
-                            var $269 = !member188(fc.accParam)(freeVariables($267.value0));
-                            if ($269) {
+                    var $264 = eq171(localVarName(v5.value1))(new Just(fc.accParam));
+                    if ($264) {
+                      var $265 = toArray3(v5.value0);
+                      if ($265.length === 1) {
+                        var $266 = matchJustPayload2($265[0].value1);
+                        if ($266 instanceof Just) {
+                          var $267 = !member188(fc.accParam)(freeVariables($265[0].value0));
+                          if ($267) {
+                            var $268 = !member188(fc.accParam)(freeVariables($266.value0));
+                            if ($268) {
                               return new Just({
-                                pred: $266[0].value0,
-                                payload: $267.value0
+                                pred: $265[0].value0,
+                                payload: $266.value0
                               });
                             }
                             ;
@@ -190238,17 +190286,17 @@ var emitFoldFallback = function(fc) {
                 return Nothing.value;
               };
               if (v2 instanceof PrimOp && (v2.value0 instanceof Op2 && v2.value0.value0 instanceof OpBooleanAnd)) {
-                var $277 = isMaybeTagTest("Nothing")(fc.accParam)(v2.value0.value1);
-                if ($277) {
-                  var $278 = matchJustPayload2($262[0].value1);
-                  if ($278 instanceof Just) {
-                    var $279 = !member188(fc.accParam)(freeVariables(v2.value0.value2));
-                    if ($279) {
-                      var $280 = !member188(fc.accParam)(freeVariables($278.value0));
-                      if ($280) {
+                var $276 = isMaybeTagTest("Nothing")(fc.accParam)(v2.value0.value1);
+                if ($276) {
+                  var $277 = matchJustPayload2($261[0].value1);
+                  if ($277 instanceof Just) {
+                    var $278 = !member188(fc.accParam)(freeVariables(v2.value0.value2));
+                    if ($278) {
+                      var $279 = !member188(fc.accParam)(freeVariables($277.value0));
+                      if ($279) {
                         return new Just({
                           pred: v2.value0.value2,
-                          payload: $278.value0
+                          payload: $277.value0
                         });
                       }
                       ;
@@ -190301,7 +190349,7 @@ var emitFoldFallback = function(fc) {
               return false;
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 379, column 20 - line 381, column 38): " + [v1.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 374, column 20 - line 376, column 38): " + [v1.constructor.name]);
           })() && (uncondIntUse(v)(primaryExpr) && all2(onlyIntUse(v))(allExprs))))))))))))));
         })(fromFoldable189(fvSet));
       };
@@ -190489,8 +190537,8 @@ var emitFoldFallback = function(fc) {
         ;
         return "        if __fl_arr.array_len() > 0 {\n" + (hoistDecls + ("            for __fl_el in __fl_arr.array_iter() {\n" + (fc.boxedBindEl + ("                if " + (predCode + (" { __fl_found = std::option::Option::Some(" + (payCode + "); break; }\n            }\n        }")))))));
       })();
-      var $298 = eq349(unwrapType(fc.elTy))(Int.value);
-      if ($298) {
+      var $297 = eq349(unwrapType(fc.elTy))(Int.value);
+      if ($297) {
         var iterExpr = (function() {
           if (fc.isRight) {
             return "__fl_ints.iter().rev()";
@@ -190501,8 +190549,8 @@ var emitFoldFallback = function(fc) {
         return "{\n    let mut __fl_found: std::option::Option<" + (optRustTy + ("> = std::option::Option::None;\n    let __fl_arr = " + (fc.arrCode + (";\n" + ("    match purust_core::IntItemsRef::from(&__fl_arr) {\n" + ("        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" + ("            if !__fl_ints.is_empty() {\n" + (hoistDecls + ("                for &__fl_el32 in " + (iterExpr + (" {\n                    let __fl_el: i64 = __fl_el32 as i64;\n" + (fc.intBindEl + ("                    if " + (predCode + (" { __fl_found = std::option::Option::Some(" + (payCode + ("); break; }\n" + ("                }\n" + ("            }\n" + ("        }\n" + ("        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" + ("            if !__fl_ints.is_empty() {\n" + (hoistDecls + ("                for &__fl_el in " + (iterExpr + (" {\n" + (fc.intBindEl + ("                    if " + (predCode + (" { __fl_found = std::option::Option::Some(" + (payCode + ("); break; }\n" + ("                }\n" + ("            }\n" + ("        }\n" + ("        _ => {\n" + (latchBoxedLoop + ("\n        }\n" + ("    }\n" + (wrapOpt + "}"))))))))))))))))))))))))))))))))))))))));
       }
       ;
-      var $300 = eq349(unwrapType(fc.elTy))($$Number.value);
-      if ($300) {
+      var $299 = eq349(unwrapType(fc.elTy))($$Number.value);
+      if ($299) {
         var iterExpr = (function() {
           if (fc.isRight) {
             return "__fl_nums.iter().rev()";
@@ -190525,8 +190573,8 @@ var emitFoldFallback = function(fc) {
       })(fc.loopBound)(hoistedInts);
       var bodyBound = boundNames(fc.body);
       var hoistedFo = (function() {
-        var $303 = !isEmpty(fc.reuseContext.hoistedForeignObjVars);
-        if ($303) {
+        var $302 = !isEmpty(fc.reuseContext.hoistedForeignObjVars);
+        if ($302) {
           return Nothing.value;
         }
         ;
@@ -190544,17 +190592,17 @@ var emitFoldFallback = function(fc) {
                     return "lvl_" + show100(unwrap85(v2.value1));
                   }
                   ;
-                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 522, column 26 - line 524, column 65): " + [v2.value0.constructor.name]);
+                  throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 517, column 26 - line 519, column 65): " + [v2.value0.constructor.name]);
                 })() !== targetVar;
               }
               ;
               return all2(goFo)(exprChildren(e));
             };
-            var $310 = matchFusedOptCall(fc.currentMod)(v2);
-            if ($310 instanceof Just && $310.value0 instanceof OptForeignObjectLookup) {
-              var $311 = eq171(localVarName($310.value0.value1))(new Just(targetVar));
-              if ($311) {
-                return goFo($310.value0.value0);
+            var $309 = matchFusedOptCall(fc.currentMod)(v2);
+            if ($309 instanceof Just && $309.value0 instanceof OptForeignObjectLookup) {
+              var $310 = eq171(localVarName($309.value0.value1))(new Just(targetVar));
+              if ($310) {
+                return goFo($309.value0.value0);
               }
               ;
               return v12(true);
@@ -190605,26 +190653,26 @@ var emitFoldFallback = function(fc) {
             ;
             return map1196(foldl2(union128)(empty3))(traverse87(collectFo)(exprChildren(v2)));
           };
-          var $339 = matchFusedOptCall(fc.currentMod)(v12);
-          if ($339 instanceof Just && $339.value0 instanceof OptForeignObjectLookup) {
-            var v3 = localVarName($339.value0.value1);
+          var $338 = matchFusedOptCall(fc.currentMod)(v12);
+          if ($338 instanceof Just && $338.value0 instanceof OptForeignObjectLookup) {
+            var v3 = localVarName($338.value0.value1);
             var v4 = function(v5) {
               return Nothing.value;
             };
             if (v3 instanceof Just) {
-              var $341 = v3.value0 !== fc.accParam && v3.value0 !== fc.elParam;
-              if ($341) {
-                var $342 = member187(v3.value0)(fc.bound);
-                if ($342) {
-                  var $343 = !member612(v3.value0)(fc.reuseContext.flatMapVars);
-                  if ($343) {
-                    var $344 = !member188(v3.value0)(bodyBound);
-                    if ($344) {
-                      var $345 = !member188(v3.value0)(fc.reuseContext.borrowedRefValVars);
-                      if ($345) {
-                        var $346 = !member188(v3.value0)(freeVariables($339.value0.value0));
-                        if ($346) {
-                          return map2144(insert171(v3.value0))(collectFo($339.value0.value0));
+              var $340 = v3.value0 !== fc.accParam && v3.value0 !== fc.elParam;
+              if ($340) {
+                var $341 = member187(v3.value0)(fc.bound);
+                if ($341) {
+                  var $342 = !member612(v3.value0)(fc.reuseContext.flatMapVars);
+                  if ($342) {
+                    var $343 = !member188(v3.value0)(bodyBound);
+                    if ($343) {
+                      var $344 = !member188(v3.value0)(fc.reuseContext.borrowedRefValVars);
+                      if ($344) {
+                        var $345 = !member188(v3.value0)(freeVariables($338.value0.value0));
+                        if ($345) {
+                          return map2144(insert171(v3.value0))(collectFo($338.value0.value0));
                         }
                         ;
                         return v4(true);
@@ -190655,33 +190703,33 @@ var emitFoldFallback = function(fc) {
           return Nothing.value;
         };
         if (v instanceof Just) {
-          var $352 = fromFoldable189(v.value0);
-          if ($352.length === 1) {
-            var $353 = onlyFoLookupUse($352[0])(fc.body);
-            if ($353) {
+          var $351 = fromFoldable189(v.value0);
+          if ($351.length === 1) {
+            var $352 = onlyFoLookupUse($351[0])(fc.body);
+            if ($352) {
               var objTypeName = (function() {
-                var $354 = fc.currentMod === "Foreign_Object";
-                if ($354) {
+                var $353 = fc.currentMod === "Foreign_Object";
+                if ($353) {
                   return "crate::Object";
                 }
                 ;
                 return "Purs_Foreign_Object::Object";
               })();
               var objRepr = "std::rc::Rc<" + (objTypeName + ">");
-              var foRepr = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)(fromMaybe(Any.value)(lookup187($352[0])(fc.bound)));
-              var $355 = foRepr === objRepr;
-              if ($355) {
+              var foRepr = codegenExprTypeWithValueEnums(fc.valueEnums)(fc.currentMod)(false)(fromMaybe(Any.value)(lookup187($351[0])(fc.bound)));
+              var $354 = foRepr === objRepr;
+              if ($354) {
                 return new Just({
-                  foVar: $352[0],
-                  guardDecl: "            let __fo_guard = (" + ($352[0] + ").lock_indexed();\n            let __fo_ref: &purust_core::RecordFields = &*__fo_guard;\n")
+                  foVar: $351[0],
+                  guardDecl: "            let __fo_guard = (" + ($351[0] + ").lock_indexed();\n            let __fo_ref: &purust_core::RecordFields = &*__fo_guard;\n")
                 });
               }
               ;
-              var $356 = foRepr === "crate::UnknownType" || foRepr === "purust_core::Value";
-              if ($356) {
+              var $355 = foRepr === "crate::UnknownType" || foRepr === "purust_core::Value";
+              if ($355) {
                 return new Just({
-                  foVar: $352[0],
-                  guardDecl: "            let __fo_guard = (" + ($352[0] + (").unwrap_class::<" + (objRepr + ">().lock_indexed();\n            let __fo_ref: &purust_core::RecordFields = &*__fo_guard;\n")))
+                  foVar: $351[0],
+                  guardDecl: "            let __fo_guard = (" + ($351[0] + (").unwrap_class::<" + (objRepr + ">().lock_indexed();\n            let __fo_ref: &purust_core::RecordFields = &*__fo_guard;\n")))
                 });
               }
               ;
@@ -190839,13 +190887,13 @@ var emitFoldFallback = function(fc) {
             return fc.stepReuseContext.hoistedForeignObjVars;
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 545, column 39 - line 547, column 66): " + [hoistedFo.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 540, column 39 - line 542, column 66): " + [hoistedFo.constructor.name]);
         })()
       };
       var hasHoist = !$$null(hoistedInts) || isJust(hoistedFo);
       var effStepBody = (function() {
-        var $361 = !hasHoist;
-        if ($361) {
+        var $360 = !hasHoist;
+        if ($360) {
           return stepBody;
         }
         ;
@@ -190860,7 +190908,7 @@ var emitFoldFallback = function(fc) {
             return fc.emitExpr(fc.renames)(fc.valueEnums)(fc.currentMod)(fc.allZeroArity)(foldReuse)(Nothing.value)(fc.aritiesMap)(fc.globalClassFields)(foldBound)(fc.loopAlive)(false)(fc.body);
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 552, column 25 - line 554, column 161): " + [v.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 547, column 25 - line 549, column 161): " + [v.constructor.name]);
         })();
         return boxUnbox(fc.renames)(fc.valueEnums)(fc.globalClassFields)(fc.currentMod)(fc.accTy)(ty)(raw);
       })();
@@ -190870,16 +190918,16 @@ var emitFoldFallback = function(fc) {
         return v.guardDecl;
       })(hoistedFo);
       var effBoxedIter = (function() {
-        var $364 = !hasHoist;
-        if ($364) {
+        var $363 = !hasHoist;
+        if ($363) {
           return boxedIter;
         }
         ;
         return "        if __fl_arr.array_len() > 0 {\n" + (hoistDecls + (fc.mkBoxedIter(effStepBody) + "\n        }"));
       })();
       var effIntIter = (function() {
-        var $365 = !hasHoist;
-        if ($365) {
+        var $364 = !hasHoist;
+        if ($364) {
           return intIter;
         }
         ;
@@ -190892,8 +190940,8 @@ var emitFoldFallback = function(fc) {
         })();
         return "        if !__fl_ints.is_empty() {\n" + (hoistDecls + ("            for &__fl_el in " + (iterExpr2 + (" {\n" + (fc.bindAcc + (fc.intBindEl + ("                __fl_acc = " + (effStepBody + ";\n            }\n        }"))))))));
       })();
-      var $367 = eq349(unwrapType(fc.elTy))(Int.value);
-      if ($367) {
+      var $366 = eq349(unwrapType(fc.elTy))(Int.value);
+      if ($366) {
         var int32IterRaw = (function() {
           var iterExpr2 = (function() {
             if (fc.isRight) {
@@ -190902,26 +190950,26 @@ var emitFoldFallback = function(fc) {
             ;
             return "__fl_ints.iter()";
           })();
-          var $369 = !hasHoist;
-          if ($369) {
+          var $368 = !hasHoist;
+          if ($368) {
             return "        for &__fl_el32 in " + (iterExpr2 + (" {\n            let __fl_el: i64 = __fl_el32 as i64;\n" + (fc.bindAcc + (fc.intBindEl + ("            __fl_acc = " + (stepBody + ";\n        }"))))));
           }
           ;
           return "        if !__fl_ints.is_empty() {\n" + (hoistDecls + ("            for &__fl_el32 in " + (iterExpr2 + (" {\n                let __fl_el: i64 = __fl_el32 as i64;\n" + (fc.bindAcc + (fc.intBindEl + ("                __fl_acc = " + (effStepBody + ";\n            }\n        }"))))))));
         })();
         var i32FoldVars = (function() {
-          var $370 = isNothing(arenaBufStepMb) && (eq349(unwrapType(fc.accTy))(Int.value) && (fc.accParam !== "_" && (!bodyTooLargeOrNestedForInt32(fc.body) && bodyUsesInt32Ops(fc.currentMod)(fc.body))));
-          if ($370) {
+          var $369 = isNothing(arenaBufStepMb) && (eq349(unwrapType(fc.accTy))(Int.value) && (fc.accParam !== "_" && (!bodyTooLargeOrNestedForInt32(fc.body) && bodyUsesInt32Ops(fc.currentMod)(fc.body))));
+          if ($369) {
             var unsafe = unsafeInt32Vars(fc.currentMod)("")(fc.body);
             var shadowed = boundNames(fc.body);
             var safeVar = function(v) {
               return v !== "_" && (!member188(v)(shadowed) && !member188(v)(unsafe));
             };
-            var $371 = safeVar(fc.accParam);
-            if ($371) {
+            var $370 = safeVar(fc.accParam);
+            if ($370) {
               var s0 = singleton6(fc.accParam);
-              var $372 = isNativeInt32Expr(s0)(fc.body);
-              if ($372) {
+              var $371 = isNativeInt32Expr(s0)(fc.body);
+              if ($371) {
                 return s0;
               }
               ;
@@ -190934,8 +190982,8 @@ var emitFoldFallback = function(fc) {
           return empty3;
         })();
         var int32IterFinal = (function() {
-          var $373 = isEmpty2(i32FoldVars);
-          if ($373) {
+          var $372 = isEmpty2(i32FoldVars);
+          if ($372) {
             return int32IterRaw;
           }
           ;
@@ -190967,8 +191015,8 @@ var emitFoldFallback = function(fc) {
           });
           var stepBodyI32 = emitInt32Expr(fc.emitExpr)(fc.renames)(fc.valueEnums)(fc.currentMod)(fc.allZeroArity)(foldReuse)(i32LoopCtx)(fc.aritiesMap)(fc.globalClassFields)(foldBound)(fc.loopAlive)(fc.body);
           var bindElI32 = (function() {
-            var $376 = fc.elParam === "_";
-            if ($376) {
+            var $375 = fc.elParam === "_";
+            if ($375) {
               return "";
             }
             ;
@@ -190982,8 +191030,8 @@ var emitFoldFallback = function(fc) {
           return "        if !__fl_ints.is_empty() && ((__fl_acc as i32) as i64) == __fl_acc {\n" + (hoistDecls + ("            let mut __fl_acc_i32: i32 = __fl_acc as i32;\n" + ("            for &__fl_el32 in " + (iterExpr2 + (" {\n" + (bindAccI32 + (bindElI32 + ("                __fl_acc_i32 = " + (stepBodyI32 + (";\n" + ("            }\n" + ("            __fl_acc = __fl_acc_i32 as i64;\n" + ("        } else {\n" + (int32IterRaw + "\n        }"))))))))))))));
         })();
         var intIterFinal = (function() {
-          var $378 = isEmpty2(i32FoldVars);
-          if ($378) {
+          var $377 = isEmpty2(i32FoldVars);
+          if ($377) {
             return effIntIter;
           }
           ;
@@ -191010,8 +191058,8 @@ var emitFoldFallback = function(fc) {
         return "{\n    let mut __fl_acc: " + (fc.accTyStr + (" = " + (fc.initCode + (";\n    let __fl_arr = " + (fc.arrCode + (";\n" + (arenaBufDecl + ("    match purust_core::IntItemsRef::from(&__fl_arr) {\n" + ("        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" + (int32IterFinal + ("\n        }\n" + ("        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" + (intIterFinal + ("\n        }\n" + ("        _ => {\n" + (effBoxedIter + "\n        }\n    }\n    __fl_acc\n}"))))))))))))))));
       }
       ;
-      var $380 = eq349(unwrapType(fc.elTy))($$Number.value);
-      if ($380) {
+      var $379 = eq349(unwrapType(fc.elTy))($$Number.value);
+      if ($379) {
         var numIterExpr = (function() {
           if (fc.isRight) {
             return "__fl_nums.iter().rev()";
@@ -191020,8 +191068,8 @@ var emitFoldFallback = function(fc) {
           return "__fl_nums.iter()";
         })();
         var numFoldIter = (function() {
-          var $382 = !hasHoist;
-          if ($382) {
+          var $381 = !hasHoist;
+          if ($381) {
             return "        for &__fl_el in " + (numIterExpr + (" {\n" + (fc.bindAcc + (fc.numBindEl + ("            __fl_acc = " + (stepBody + ";\n        }"))))));
           }
           ;
@@ -191033,7 +191081,7 @@ var emitFoldFallback = function(fc) {
       return "{\n    let mut __fl_acc: " + (fc.accTyStr + (" = " + (fc.initCode + (";\n    let __fl_arr = " + (fc.arrCode + (";\n" + (arenaBufDecl + (effBoxedIter + "\n    __fl_acc\n}"))))))));
     }
     ;
-    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 415, column 6 - line 636, column 44): " + [maybeLatchMb.constructor.name]);
+    throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 410, column 6 - line 631, column 44): " + [maybeLatchMb.constructor.name]);
   };
 };
 var emitFoldArray = function(emitExpr) {
@@ -191251,11 +191299,11 @@ var emitFoldArray = function(emitExpr) {
                                           return all2(go)(exprChildren(e));
                                         };
                                         if (v2 instanceof UncurriedApp) {
-                                          var $440 = matchFusedOptCall(currentMod)(new UncurriedApp(v2.value0, v2.value1));
-                                          if ($440 instanceof Just && $440.value0 instanceof OptForeignObjectLookup) {
-                                            var $441 = eq171(localVarName($440.value0.value0))(new Just(targetVar));
-                                            if ($441) {
-                                              return go($440.value0.value1);
+                                          var $439 = matchFusedOptCall(currentMod)(new UncurriedApp(v2.value0, v2.value1));
+                                          if ($439 instanceof Just && $439.value0 instanceof OptForeignObjectLookup) {
+                                            var $440 = eq171(localVarName($439.value0.value0))(new Just(targetVar));
+                                            if ($440) {
+                                              return go($439.value0.value1);
                                             }
                                             ;
                                             return v11(true);
@@ -191267,11 +191315,11 @@ var emitFoldArray = function(emitExpr) {
                                         return v11(true);
                                       };
                                       if (v2 instanceof App2) {
-                                        var $448 = matchFusedOptCall(currentMod)(new App2(v2.value0, v2.value1));
-                                        if ($448 instanceof Just && $448.value0 instanceof OptForeignObjectLookup) {
-                                          var $449 = eq171(localVarName($448.value0.value0))(new Just(targetVar));
-                                          if ($449) {
-                                            return go($448.value0.value1);
+                                        var $447 = matchFusedOptCall(currentMod)(new App2(v2.value0, v2.value1));
+                                        if ($447 instanceof Just && $447.value0 instanceof OptForeignObjectLookup) {
+                                          var $448 = eq171(localVarName($447.value0.value0))(new Just(targetVar));
+                                          if ($448) {
+                                            return go($447.value0.value1);
                                           }
                                           ;
                                           return v9(true);
@@ -191283,13 +191331,13 @@ var emitFoldArray = function(emitExpr) {
                                       return v9(true);
                                     };
                                     if (v2 instanceof App2) {
-                                      var $456 = matchMapIntrinsicCall(currentMod)(reuseContext.localOrdKinds)(true)(true)(v2.value0)(toArray3(v2.value1));
-                                      if ($456 instanceof Just && $456.value0 instanceof MapMember) {
-                                        var $457 = eq436($456.value0.value0.keyKind)(new Just(OrdString.value));
-                                        if ($457) {
-                                          var $458 = eq171(localVarName($456.value0.value0.key))(new Just(targetVar));
-                                          if ($458) {
-                                            return go($456.value0.value0.map);
+                                      var $455 = matchMapIntrinsicCall(currentMod)(reuseContext.localOrdKinds)(true)(true)(v2.value0)(toArray3(v2.value1));
+                                      if ($455 instanceof Just && $455.value0 instanceof MapMember) {
+                                        var $456 = eq436($455.value0.value0.keyKind)(new Just(OrdString.value));
+                                        if ($456) {
+                                          var $457 = eq171(localVarName($455.value0.value0.key))(new Just(targetVar));
+                                          if ($457) {
+                                            return go($455.value0.value0.map);
                                           }
                                           ;
                                           return v7(true);
@@ -191304,13 +191352,13 @@ var emitFoldArray = function(emitExpr) {
                                     return v7(true);
                                   };
                                   if (v2 instanceof App2) {
-                                    var $464 = matchMapIntrinsicCall(currentMod)(reuseContext.localOrdKinds)(true)(true)(v2.value0)(toArray3(v2.value1));
-                                    if ($464 instanceof Just && $464.value0 instanceof MapLookup) {
-                                      var $465 = eq436($464.value0.value0.keyKind)(new Just(OrdString.value));
-                                      if ($465) {
-                                        var $466 = eq171(localVarName($464.value0.value0.key))(new Just(targetVar));
-                                        if ($466) {
-                                          return go($464.value0.value0.map);
+                                    var $463 = matchMapIntrinsicCall(currentMod)(reuseContext.localOrdKinds)(true)(true)(v2.value0)(toArray3(v2.value1));
+                                    if ($463 instanceof Just && $463.value0 instanceof MapLookup) {
+                                      var $464 = eq436($463.value0.value0.keyKind)(new Just(OrdString.value));
+                                      if ($464) {
+                                        var $465 = eq171(localVarName($463.value0.value0.key))(new Just(targetVar));
+                                        if ($465) {
+                                          return go($463.value0.value0.map);
                                         }
                                         ;
                                         return v5(true);
@@ -191325,12 +191373,12 @@ var emitFoldArray = function(emitExpr) {
                                   return v5(true);
                                 };
                                 if (v2 instanceof App2) {
-                                  var $472 = eq171(directCallName(currentMod)(v2.value0))(new Just("Data_String_CodeUnits_length"));
-                                  if ($472) {
-                                    var $473 = toArray3(v2.value1);
-                                    if ($473.length === 1) {
-                                      var $474 = eq171(localVarName($473[0]))(new Just(targetVar));
-                                      if ($474) {
+                                  var $471 = eq171(directCallName(currentMod)(v2.value0))(new Just("Data_String_CodeUnits_length"));
+                                  if ($471) {
+                                    var $472 = toArray3(v2.value1);
+                                    if ($472.length === 1) {
+                                      var $473 = eq171(localVarName($472[0]))(new Just(targetVar));
+                                      if ($473) {
                                         return true;
                                       }
                                       ;
@@ -191405,15 +191453,15 @@ var emitFoldArray = function(emitExpr) {
                                       return all2(go)(exprChildren(e));
                                     };
                                     if (v2 instanceof App2) {
-                                      var $505 = directCallName(currentMod)(v2.value0);
-                                      if ($505 instanceof Just) {
-                                        var $506 = lookup188($505.value0)(reuseContext.adtBorrowFns);
-                                        if ($506 instanceof Just) {
-                                          var $507 = !$506.value0.rcBorrow;
-                                          if ($507) {
+                                      var $504 = directCallName(currentMod)(v2.value0);
+                                      if ($504 instanceof Just) {
+                                        var $505 = lookup188($504.value0)(reuseContext.adtBorrowFns);
+                                        if ($505 instanceof Just) {
+                                          var $506 = !$505.value0.rcBorrow;
+                                          if ($506) {
                                             return all2(function(v82) {
-                                              var $509 = v82.value0 === $506.value0.paramIdx && eq171(localVarName(v82.value1))(new Just(targetVar));
-                                              if ($509) {
+                                              var $508 = v82.value0 === $505.value0.paramIdx && eq171(localVarName(v82.value1))(new Just(targetVar));
+                                              if ($508) {
                                                 return true;
                                               }
                                               ;
@@ -191433,13 +191481,13 @@ var emitFoldArray = function(emitExpr) {
                                     return v7(true);
                                   };
                                   if (v2 instanceof App2) {
-                                    var $517 = matchMapIntrinsicCall(currentMod)(reuseContext.localOrdKinds)(true)(true)(v2.value0)(toArray3(v2.value1));
-                                    if ($517 instanceof Just && $517.value0 instanceof MapMember) {
-                                      var $518 = eq436($517.value0.value0.keyKind)(new Just(new OrdTuple(OrdInt.value, OrdString.value)));
-                                      if ($518) {
-                                        var $519 = eq171(localVarName($517.value0.value0.key))(new Just(targetVar));
-                                        if ($519) {
-                                          return go($517.value0.value0.map);
+                                    var $516 = matchMapIntrinsicCall(currentMod)(reuseContext.localOrdKinds)(true)(true)(v2.value0)(toArray3(v2.value1));
+                                    if ($516 instanceof Just && $516.value0 instanceof MapMember) {
+                                      var $517 = eq436($516.value0.value0.keyKind)(new Just(new OrdTuple(OrdInt.value, OrdString.value)));
+                                      if ($517) {
+                                        var $518 = eq171(localVarName($516.value0.value0.key))(new Just(targetVar));
+                                        if ($518) {
+                                          return go($516.value0.value0.map);
                                         }
                                         ;
                                         return v5(true);
@@ -191454,13 +191502,13 @@ var emitFoldArray = function(emitExpr) {
                                   return v5(true);
                                 };
                                 if (v2 instanceof App2) {
-                                  var $525 = matchMapIntrinsicCall(currentMod)(reuseContext.localOrdKinds)(true)(true)(v2.value0)(toArray3(v2.value1));
-                                  if ($525 instanceof Just && $525.value0 instanceof MapLookup) {
-                                    var $526 = eq436($525.value0.value0.keyKind)(new Just(new OrdTuple(OrdInt.value, OrdString.value)));
-                                    if ($526) {
-                                      var $527 = eq171(localVarName($525.value0.value0.key))(new Just(targetVar));
-                                      if ($527) {
-                                        return go($525.value0.value0.map);
+                                  var $524 = matchMapIntrinsicCall(currentMod)(reuseContext.localOrdKinds)(true)(true)(v2.value0)(toArray3(v2.value1));
+                                  if ($524 instanceof Just && $524.value0 instanceof MapLookup) {
+                                    var $525 = eq436($524.value0.value0.keyKind)(new Just(new OrdTuple(OrdInt.value, OrdString.value)));
+                                    if ($525) {
+                                      var $526 = eq171(localVarName($524.value0.value0.key))(new Just(targetVar));
+                                      if ($526) {
+                                        return go($524.value0.value0.map);
                                       }
                                       ;
                                       return v3(true);
@@ -191479,56 +191527,56 @@ var emitFoldArray = function(emitExpr) {
                             var elTyRepr = codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)(elTy);
                             var elParam = fromMaybe("_")(index(v1.value0.value0)(elIdx));
                             var intBindEl = (function() {
-                              var $532 = elParam !== "_";
-                              if ($532) {
+                              var $531 = elParam !== "_";
+                              if ($531) {
                                 return "            let mut " + (elParam + ": i64 = __fl_el;\n");
                               }
                               ;
                               return "";
                             })();
                             var numBindEl = (function() {
-                              var $533 = elParam !== "_";
-                              if ($533) {
+                              var $532 = elParam !== "_";
+                              if ($532) {
                                 return "            let mut " + (elParam + ": f64 = __fl_el;\n");
                               }
                               ;
                               return "";
                             })();
                             var refOwnedBindEl = (function() {
-                              var $534 = elParam !== "_";
-                              if ($534) {
+                              var $533 = elParam !== "_";
+                              if ($533) {
                                 return "            let __fl_el_owned = __fl_el;\n            let " + (elParam + " = &__fl_el_owned;\n");
                               }
                               ;
                               return "";
                             })();
                             var sliceBindEl = (function() {
-                              var $535 = elParam !== "_";
-                              if ($535) {
+                              var $534 = elParam !== "_";
+                              if ($534) {
                                 return "            let " + (elParam + " = __fl_el;\n");
                               }
                               ;
                               return "";
                             })();
                             var strOwnedBindEl = (function() {
-                              var $536 = elParam !== "_";
-                              if ($536) {
+                              var $535 = elParam !== "_";
+                              if ($535) {
                                 return "                let __fl_s_owned = (__fl_el).into_string();\n                let mut " + (elParam + ": &str = __fl_s_owned.as_str();\n");
                               }
                               ;
                               return "";
                             })();
                             var strSliceBindEl = (function() {
-                              var $537 = elParam !== "_";
-                              if ($537) {
+                              var $536 = elParam !== "_";
+                              if ($536) {
                                 return "                let mut " + (elParam + ": &str = (__fl_el).unwrap_string_ref();\n");
                               }
                               ;
                               return "";
                             })();
                             var boxedBindEl = (function() {
-                              var $538 = elParam !== "_";
-                              if ($538) {
+                              var $537 = elParam !== "_";
+                              if ($537) {
                                 return "            let mut " + (elParam + (" = " + (boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(elTy)(Any.value)("__fl_el") + ";\n")));
                               }
                               ;
@@ -191536,11 +191584,11 @@ var emitFoldArray = function(emitExpr) {
                             })();
                             var borrowStrEl = !v.isRight && (eq349(unwrapType(elTy))($$String.value) && (elParam !== "_" && (onlyStrBorrowFold(elParam)(v1.value0.value1) || strVarIsBorrowSafe(currentMod)(aritiesMap)(reuseContext.strBorrowFns)(Nothing.value)(elParam)(v1.value0.value1))));
                             var borrowAdtTy = (function() {
-                              var $539 = !v.isRight && (!borrowStrEl && (elParam !== "_" && (eq619(indexOf2("std::rc::Rc<")(elTyRepr))(new Just(0)) && onlyAdtBorrowFold(elParam)(v1.value0.value1))));
-                              if ($539) {
+                              var $538 = !v.isRight && (!borrowStrEl && (elParam !== "_" && (eq619(indexOf2("std::rc::Rc<")(elTyRepr))(new Just(0)) && onlyAdtBorrowFold(elParam)(v1.value0.value1))));
+                              if ($538) {
                                 var inner0 = drop2(12)(elTyRepr);
-                                var $540 = takeRight(1)(inner0) === ">";
-                                if ($540) {
+                                var $539 = takeRight(1)(inner0) === ">";
+                                if ($539) {
                                   return new Just(dropRight(1)(inner0));
                                 }
                                 ;
@@ -191550,8 +191598,8 @@ var emitFoldArray = function(emitExpr) {
                               return Nothing.value;
                             })();
                             var borrowScalarSliceMethod = (function() {
-                              var $541 = !v.isRight && (!borrowStrEl && (isNothing(borrowAdtTy) && elParam !== "_"));
-                              if ($541) {
+                              var $540 = !v.isRight && (!borrowStrEl && (isNothing(borrowAdtTy) && elParam !== "_"));
+                              if ($540) {
                                 var v2 = unwrapType(elTy);
                                 if (v2 instanceof $$Number) {
                                   return new Just("unwrap_number");
@@ -191573,24 +191621,24 @@ var emitFoldArray = function(emitExpr) {
                             var borrowRecordEl = !v.isRight && (!borrowStrEl && (isNothing(borrowAdtTy) && (isNothing(borrowScalarSliceMethod) && (elParam !== "_" && (elTyRepr === "crate::UnknownType" && onlyRecordPropFold(elParam)(v1.value0.value1))))));
                             var accParam = fromMaybe("_")(index(v1.value0.value0)(accIdx));
                             var b0 = (function() {
-                              var $543 = accParam !== "_";
-                              if ($543) {
+                              var $542 = accParam !== "_";
+                              if ($542) {
                                 return insert170(accParam)(accTy)(bound2);
                               }
                               ;
                               return bound2;
                             })();
                             var loopBound = (function() {
-                              var $544 = elParam !== "_";
-                              if ($544) {
+                              var $543 = elParam !== "_";
+                              if ($543) {
                                 return insert170(elParam)(elTy)(b0);
                               }
                               ;
                               return b0;
                             })();
                             var bindAcc = (function() {
-                              var $545 = accParam !== "_";
-                              if ($545) {
+                              var $544 = accParam !== "_";
+                              if ($544) {
                                 return "            let mut " + (accParam + (": " + (accTyStr + " = __fl_acc;\n")));
                               }
                               ;
@@ -191622,10 +191670,10 @@ var emitFoldArray = function(emitExpr) {
                                   return "        for __fl_el in __fl_arr.array_iter() {\n" + (bindAcc + (boxedBindEl + ("            __fl_acc = " + (stepBodyExpr + ";\n        }"))));
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 217, column 26 - line 249, column 78): " + [borrowScalarSliceMethod.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 212, column 26 - line 244, column 78): " + [borrowScalarSliceMethod.constructor.name]);
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 204, column 18 - line 249, column 78): " + [borrowAdtTy.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 199, column 18 - line 244, column 78): " + [borrowAdtTy.constructor.name]);
                             };
                             var mkIntIter = function(stepBodyExpr) {
                               if (v.isRight) {
@@ -191634,144 +191682,10 @@ var emitFoldArray = function(emitExpr) {
                               ;
                               return "        for &__fl_el in __fl_ints.iter() {\n" + (bindAcc + (intBindEl + ("            __fl_acc = " + (stepBodyExpr + ";\n        }"))));
                             };
-                            var cleanedReuse = {
-                              activeArena: reuseContext.activeArena,
-                              activeScopedEnv: reuseContext.activeScopedEnv,
-                              adtArraySliceVars: reuseContext.adtArraySliceVars,
-                              adtBorrowFns: reuseContext.adtBorrowFns,
-                              altFailJoin: reuseContext.altFailJoin,
-                              arenaAdts: reuseContext.arenaAdts,
-                              arenaEqWorkers: reuseContext.arenaEqWorkers,
-                              arenaFns: reuseContext.arenaFns,
-                              balancedSlabPairs: reuseContext.balancedSlabPairs,
-                              borrowedTupleVars: reuseContext.borrowedTupleVars,
-                              boxedArraySliceVars: reuseContext.boxedArraySliceVars,
-                              childCases: reuseContext.childCases,
-                              closedCalls: reuseContext.closedCalls,
-                              constCharArrays: reuseContext.constCharArrays,
-                              constructors: reuseContext.constructors,
-                              countedLoopBounds: reuseContext.countedLoopBounds,
-                              cowStrTupleFns: reuseContext.cowStrTupleFns,
-                              deadCellCandidates: reuseContext.deadCellCandidates,
-                              deferredDirectEffVars: reuseContext.deferredDirectEffVars,
-                              devMode: reuseContext.devMode,
-                              directEffFns: reuseContext.directEffFns,
-                              directRecPtrVars: reuseContext.directRecPtrVars,
-                              downcastAdtVars: reuseContext.downcastAdtVars,
-                              downcastMaybeAdtVars: reuseContext.downcastMaybeAdtVars,
-                              endoListBuilders: reuseContext.endoListBuilders,
-                              ffiPborrowFns: reuseContext.ffiPborrowFns,
-                              flatMapFoldLoops: reuseContext.flatMapFoldLoops,
-                              flatMapVars: reuseContext.flatMapVars,
-                              functionIterators: reuseContext.functionIterators,
-                              fusedInlineStr: reuseContext.fusedInlineStr,
-                              hasStandardListMod: reuseContext.hasStandardListMod,
-                              hasStandardListTypes: reuseContext.hasStandardListTypes,
-                              hasStandardMap: reuseContext.hasStandardMap,
-                              headPeelListFns: reuseContext.headPeelListFns,
-                              hoParamVars: reuseContext.hoParamVars,
-                              hoSpecFns: reuseContext.hoSpecFns,
-                              hoistedCtorFields: reuseContext.hoistedCtorFields,
-                              hoistedForeignObjVars: reuseContext.hoistedForeignObjVars,
-                              hoistedRefs: reuseContext.hoistedRefs,
-                              inPlaceCompact: reuseContext.inPlaceCompact,
-                              int32SliceVars: reuseContext.int32SliceVars,
-                              intArraySliceVars: reuseContext.intArraySliceVars,
-                              intRefVars: reuseContext.intRefVars,
-                              intSTArrVars: reuseContext.intSTArrVars,
-                              knownAsciiCharVars: reuseContext.knownAsciiCharVars,
-                              knownAsciiStrVars: reuseContext.knownAsciiStrVars,
-                              knownRecordShapes: reuseContext.knownRecordShapes,
-                              knownValPayloadTys: reuseContext.knownValPayloadTys,
-                              lazySelfVars: reuseContext.lazySelfVars,
-                              linearLoopMaps: reuseContext.linearLoopMaps,
-                              linearMapScalarRec: reuseContext.linearMapScalarRec,
-                              localAdtBorrowLoops: reuseContext.localAdtBorrowLoops,
-                              localArenaRecLoops: reuseContext.localArenaRecLoops,
-                              localCapAsciiLoops: reuseContext.localCapAsciiLoops,
-                              localCtorHelpers: reuseContext.localCtorHelpers,
-                              localDirectFns: reuseContext.localDirectFns,
-                              localEqAliases: reuseContext.localEqAliases,
-                              localEqWorkers: reuseContext.localEqWorkers,
-                              localFoldStepFns: reuseContext.localFoldStepFns,
-                              localInt32Vars: reuseContext.localInt32Vars,
-                              localListFilterAliases: reuseContext.localListFilterAliases,
-                              localListMapAliases: reuseContext.localListMapAliases,
-                              localOrdKinds: reuseContext.localOrdKinds,
-                              localRangeFns: reuseContext.localRangeFns,
-                              localRecordHelpers: reuseContext.localRecordHelpers,
-                              localStackAdts: reuseContext.localStackAdts,
-                              localStateIdApps: reuseContext.localStateIdApps,
-                              localStrAsciiLoops: reuseContext.localStrAsciiLoops,
-                              localStrBorrowLoops: reuseContext.localStrBorrowLoops,
-                              localTakeDummies: reuseContext.localTakeDummies,
-                              localTraversables: reuseContext.localTraversables,
-                              loopAlwaysOkCtor: reuseContext.loopAlwaysOkCtor,
-                              numArraySliceVars: reuseContext.numArraySliceVars,
-                              packedStr7Vars: reuseContext.packedStr7Vars,
-                              phantomFunctors: reuseContext.phantomFunctors,
-                              plainScalarAdts: reuseContext.plainScalarAdts,
-                              plainTrees: reuseContext.plainTrees,
-                              postChildCases: reuseContext.postChildCases,
-                              privateWorkers: reuseContext.privateWorkers,
-                              provenIntCtorVars: reuseContext.provenIntCtorVars,
-                              rangeListFns: reuseContext.rangeListFns,
-                              revAccListBuilders: reuseContext.revAccListBuilders,
-                              roStrMapFns: reuseContext.roStrMapFns,
-                              roStrMapForeachStrFns: reuseContext.roStrMapForeachStrFns,
-                              sborrowAsciiFns: reuseContext.sborrowAsciiFns,
-                              scalarizedRecExitVars: reuseContext.scalarizedRecExitVars,
-                              scopedEnvFns: reuseContext.scopedEnvFns,
-                              sliceOnlyIntVars: reuseContext.sliceOnlyIntVars,
-                              smallMulIntVars: reuseContext.smallMulIntVars,
-                              smallMulMaybeIntVars: reuseContext.smallMulMaybeIntVars,
-                              snocStrParams: reuseContext.snocStrParams,
-                              snocVecParams: reuseContext.snocVecParams,
-                              spineConsumers: reuseContext.spineConsumers,
-                              spineInitVec: reuseContext.spineInitVec,
-                              spineProducers: reuseContext.spineProducers,
-                              stWorkerSpecs: reuseContext.stWorkerSpecs,
-                              stackListParams: reuseContext.stackListParams,
-                              stackStrAccParams: reuseContext.stackStrAccParams,
-                              stackStrVars: reuseContext.stackStrVars,
-                              strBorrowFns: reuseContext.strBorrowFns,
-                              stringIntoFns: reuseContext.stringIntoFns,
-                              suffixCopySpec: reuseContext.suffixCopySpec,
-                              targetArrayPush: reuseContext.targetArrayPush,
-                              targetCowStr: reuseContext.targetCowStr,
-                              targetStrOut: reuseContext.targetStrOut,
-                              targetUnboxedEffScalar: reuseContext.targetUnboxedEffScalar,
-                              targetUnboxedRet: reuseContext.targetUnboxedRet,
-                              tcoListConsumers: reuseContext.tcoListConsumers,
-                              tcoListProducers: reuseContext.tcoListProducers,
-                              tcoRecValFns: reuseContext.tcoRecValFns,
-                              twoListQueues: reuseContext.twoListQueues,
-                              typedRecordLayouts: reuseContext.typedRecordLayouts,
-                              unboxedAsciiFns: reuseContext.unboxedAsciiFns,
-                              unboxedLocalRecs: reuseContext.unboxedLocalRecs,
-                              unboxedRecStateFns: reuseContext.unboxedRecStateFns,
-                              unboxedRecStateVars: reuseContext.unboxedRecStateVars,
-                              unboxedRetFns: reuseContext.unboxedRetFns,
-                              unboxedTupleElemVars: reuseContext.unboxedTupleElemVars,
-                              unboxedVars: reuseContext.unboxedVars,
-                              uncurriedFns: reuseContext.uncurriedFns,
-                              unwrappedUncurriedVars: reuseContext.unwrappedUncurriedVars,
-                              valBorrowFns: reuseContext.valBorrowFns,
-                              valRefVars: reuseContext.valRefVars,
-                              workers: reuseContext.workers,
-                              worklistNextVars: reuseContext.worklistNextVars,
-                              worklistTupleParams: reuseContext.worklistTupleParams,
-                              borrowedStrVars: $$delete55(elParam)($$delete55(accParam)(reuseContext.borrowedStrVars)),
-                              borrowedAdtVars: $$delete55(elParam)($$delete55(accParam)(reuseContext.borrowedAdtVars)),
-                              borrowedRcAdtVars: $$delete55(elParam)($$delete55(accParam)(reuseContext.borrowedRcAdtVars)),
-                              borrowedRefValVars: $$delete55(elParam)($$delete55(accParam)(reuseContext.borrowedRefValVars))
-                            };
+                            var cleanedReuse = shadowReuseVars([elParam, accParam])(reuseContext);
                             var stepReuseContext = (function() {
                               if (borrowStrEl) {
                                 return {
-                                  borrowedAdtVars: cleanedReuse.borrowedAdtVars,
-                                  borrowedRcAdtVars: cleanedReuse.borrowedRcAdtVars,
-                                  borrowedRefValVars: cleanedReuse.borrowedRefValVars,
                                   activeArena: cleanedReuse.activeArena,
                                   activeScopedEnv: cleanedReuse.activeScopedEnv,
                                   adtArraySliceVars: cleanedReuse.adtArraySliceVars,
@@ -191781,6 +191695,9 @@ var emitFoldArray = function(emitExpr) {
                                   arenaEqWorkers: cleanedReuse.arenaEqWorkers,
                                   arenaFns: cleanedReuse.arenaFns,
                                   balancedSlabPairs: cleanedReuse.balancedSlabPairs,
+                                  borrowedAdtVars: cleanedReuse.borrowedAdtVars,
+                                  borrowedRcAdtVars: cleanedReuse.borrowedRcAdtVars,
+                                  borrowedRefValVars: cleanedReuse.borrowedRefValVars,
                                   borrowedTupleVars: cleanedReuse.borrowedTupleVars,
                                   boxedArraySliceVars: cleanedReuse.boxedArraySliceVars,
                                   childCases: cleanedReuse.childCases,
@@ -191904,9 +191821,6 @@ var emitFoldArray = function(emitExpr) {
                               ;
                               if (borrowAdtTy instanceof Just) {
                                 return {
-                                  borrowedRcAdtVars: cleanedReuse.borrowedRcAdtVars,
-                                  borrowedRefValVars: cleanedReuse.borrowedRefValVars,
-                                  borrowedStrVars: cleanedReuse.borrowedStrVars,
                                   activeArena: cleanedReuse.activeArena,
                                   activeScopedEnv: cleanedReuse.activeScopedEnv,
                                   adtArraySliceVars: cleanedReuse.adtArraySliceVars,
@@ -191916,6 +191830,9 @@ var emitFoldArray = function(emitExpr) {
                                   arenaEqWorkers: cleanedReuse.arenaEqWorkers,
                                   arenaFns: cleanedReuse.arenaFns,
                                   balancedSlabPairs: cleanedReuse.balancedSlabPairs,
+                                  borrowedRcAdtVars: cleanedReuse.borrowedRcAdtVars,
+                                  borrowedRefValVars: cleanedReuse.borrowedRefValVars,
+                                  borrowedStrVars: cleanedReuse.borrowedStrVars,
                                   borrowedTupleVars: cleanedReuse.borrowedTupleVars,
                                   boxedArraySliceVars: cleanedReuse.boxedArraySliceVars,
                                   childCases: cleanedReuse.childCases,
@@ -192040,9 +191957,6 @@ var emitFoldArray = function(emitExpr) {
                               if (borrowAdtTy instanceof Nothing) {
                                 if (borrowRecordEl) {
                                   return {
-                                    borrowedAdtVars: cleanedReuse.borrowedAdtVars,
-                                    borrowedRcAdtVars: cleanedReuse.borrowedRcAdtVars,
-                                    borrowedStrVars: cleanedReuse.borrowedStrVars,
                                     activeArena: cleanedReuse.activeArena,
                                     activeScopedEnv: cleanedReuse.activeScopedEnv,
                                     adtArraySliceVars: cleanedReuse.adtArraySliceVars,
@@ -192052,6 +191966,9 @@ var emitFoldArray = function(emitExpr) {
                                     arenaEqWorkers: cleanedReuse.arenaEqWorkers,
                                     arenaFns: cleanedReuse.arenaFns,
                                     balancedSlabPairs: cleanedReuse.balancedSlabPairs,
+                                    borrowedAdtVars: cleanedReuse.borrowedAdtVars,
+                                    borrowedRcAdtVars: cleanedReuse.borrowedRcAdtVars,
+                                    borrowedStrVars: cleanedReuse.borrowedStrVars,
                                     borrowedTupleVars: cleanedReuse.borrowedTupleVars,
                                     boxedArraySliceVars: cleanedReuse.boxedArraySliceVars,
                                     childCases: cleanedReuse.childCases,
@@ -192176,7 +192093,7 @@ var emitFoldArray = function(emitExpr) {
                                 return cleanedReuse;
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 174, column 18 - line 178, column 34): " + [borrowAdtTy.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 169, column 18 - line 173, column 34): " + [borrowAdtTy.constructor.name]);
                             })();
                             var outerFree = $$delete55(elParam)($$delete55(accParam)(freeVariables(v1.value0.value1)));
                             var loopAlive = $$delete55(elParam)($$delete55(accParam)(union71(alive)(outerFree)));
@@ -192191,23 +192108,23 @@ var emitFoldArray = function(emitExpr) {
                                   return emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(stepReuseContext)(Nothing.value)(aritiesMap)(globalClassFields)(loopBound)(loopAlive)(false)(v1.value0.value1);
                                 }
                                 ;
-                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 185, column 23 - line 187, column 166): " + [v3.constructor.name]);
+                                throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 180, column 23 - line 182, column 166): " + [v3.constructor.name]);
                               })();
                               var actual = inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(loopBound)(v1.value0.value1);
                               return boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)(accTy)(actual)(raw);
                             };
                             var loopCode = (function() {
                               var tupleRust = (function() {
-                                var $560 = currentMod === "Data_Tuple";
-                                if ($560) {
+                                var $559 = currentMod === "Data_Tuple";
+                                if ($559) {
                                   return "crate::Tuple";
                                 }
                                 ;
                                 return "Purs_Data_Tuple::Tuple";
                               })();
                               var mapPrefix = (function() {
-                                var $561 = currentMod === "Data_Map_Internal";
-                                if ($561) {
+                                var $560 = currentMod === "Data_Map_Internal";
+                                if ($560) {
                                   return "crate::";
                                 }
                                 ;
@@ -192217,8 +192134,8 @@ var emitFoldArray = function(emitExpr) {
                               var isMapAcc = accTyStr === mapRustRepr;
                               var hasMapAdt = member187("Data_Map_Internal_Node")(aritiesMap) && (member187("Data_Tuple_Tuple")(aritiesMap) && (member187("Data_Maybe_Just")(aritiesMap) && member187("Data_Ord_ordInt")(aritiesMap)));
                               var bodyMapCall = (function() {
-                                var $562 = !v.isRight && (isMapAcc && hasMapAdt);
-                                if ($562) {
+                                var $561 = !v.isRight && (isMapAcc && hasMapAdt);
+                                if ($561) {
                                   var v2 = stripCodegenWrappers(v1.value0.value1);
                                   if (v2 instanceof App2) {
                                     return matchMapIntrinsicCall(currentMod)(reuseContext.localOrdKinds)(true)(true)(v2.value0)(toArray3(v2.value1));
@@ -192313,7 +192230,7 @@ var emitFoldArray = function(emitExpr) {
                             return "unimplemented!()";
                           }
                           ;
-                          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 71, column 6 - line 294, column 34): " + [v1.constructor.name]);
+                          throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitFold (line 71, column 6 - line 289, column 34): " + [v1.constructor.name]);
                         };
                       };
                     };
@@ -192613,20 +192530,20 @@ var tryEmitStackStrAppend = function(emitExpr) {
                               return false;
                             };
                             if (v12 instanceof Just) {
-                              var $111 = localVarName(v12.value0.head);
-                              if ($111 instanceof Just) {
-                                var $112 = eq174(map498(unwrapType)(lookup190($111.value0)(bound2)))(new Just($$String.value));
-                                if ($112) {
-                                  var $113 = !member190($111.value0)(reuseContext.borrowedStrVars);
-                                  if ($113) {
-                                    var $114 = !member190($111.value0)(reuseContext.stackStrVars);
-                                    if ($114) {
-                                      var $115 = !member190($111.value0)(alive);
-                                      if ($115) {
-                                        var $116 = !any2(function(rp) {
-                                          return member190($111.value0)(freeVariables(rp));
+                              var $112 = localVarName(v12.value0.head);
+                              if ($112 instanceof Just) {
+                                var $113 = eq174(map498(unwrapType)(lookup190($112.value0)(bound2)))(new Just($$String.value));
+                                if ($113) {
+                                  var $114 = !member190($112.value0)(reuseContext.borrowedStrVars);
+                                  if ($114) {
+                                    var $115 = !member190($112.value0)(reuseContext.stackStrVars);
+                                    if ($115) {
+                                      var $116 = !member190($112.value0)(alive);
+                                      if ($116) {
+                                        var $117 = !any2(function(rp) {
+                                          return member190($112.value0)(freeVariables(rp));
                                         })(v12.value0.tail);
-                                        if ($116) {
+                                        if ($117) {
                                           return true;
                                         }
                                         ;
@@ -192650,8 +192567,8 @@ var tryEmitStackStrAppend = function(emitExpr) {
                             ;
                             return v2(true);
                           })();
-                          var $121 = length(parts) < 2 || hasInPlaceOwner;
-                          if ($121) {
+                          var $122 = length(parts) < 2 || hasInPlaceOwner;
+                          if ($122) {
                             return Nothing.value;
                           }
                           ;
@@ -192741,7 +192658,7 @@ var tryEmitStackStrAppend = function(emitExpr) {
                                 };
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 324, column 23 - line 347, column 28): " + [v2.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 327, column 23 - line 350, column 28): " + [v2.constructor.name]);
                             };
                           })(parts);
                           var decls = joinWith("")(map2145(function(v12) {
@@ -192897,21 +192814,21 @@ var emitStringAppendChain = function(emitExpr) {
                               return Nothing.value;
                             };
                             if (v instanceof Accessor && v.value1 instanceof GetCtorField) {
-                              var $187 = localVarName(v.value0);
-                              if ($187 instanceof Just) {
-                                var $188 = lookup190($187.value0)(bound2);
-                                if ($188 instanceof Just) {
-                                  var v2 = lookup191($187.value0)(reuseContext.unboxedTupleElemVars);
+                              var $188 = localVarName(v.value0);
+                              if ($188 instanceof Just) {
+                                var $189 = lookup190($188.value0)(bound2);
+                                if ($189 instanceof Just) {
+                                  var v2 = lookup191($188.value0)(reuseContext.unboxedTupleElemVars);
                                   if (v2 instanceof Just && (v.value1.value5 === 0 && eq250(v2.value0.fstKind)(WlString.value))) {
                                     return new Just({
-                                      baseVar: $187.value0,
+                                      baseVar: $188.value0,
                                       borrowExpr: v2.value0.fstVar + ".as_str()"
                                     });
                                   }
                                   ;
                                   if (v2 instanceof Just && (v.value1.value5 === 1 && eq250(v2.value0.sndKind)(WlString.value))) {
                                     return new Just({
-                                      baseVar: $187.value0,
+                                      baseVar: $188.value0,
                                       borrowExpr: v2.value0.sndVar + ".as_str()"
                                     });
                                   }
@@ -192932,7 +192849,7 @@ var emitStringAppendChain = function(emitExpr) {
                                       ;
                                       throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 90, column 35 - line 92, column 48): " + [v.value1.value0.value0.constructor.name]);
                                     })();
-                                    var isBorrowed = member190($187.value0)(reuseContext.borrowedAdtVars) || (isArenaLocalVar(reuseContext.activeArena)($187.value0) || isArenaRcInVar(reuseContext.activeArena)($187.value0));
+                                    var isBorrowed = member190($188.value0)(reuseContext.borrowedAdtVars) || (isArenaLocalVar(reuseContext.activeArena)($188.value0) || isArenaRcInVar(reuseContext.activeArena)($188.value0));
                                     var cName = sanitizeIdent(v.value1.value3);
                                     var ctorFqn = modName + ("_" + cName);
                                     var fieldTy = (function() {
@@ -192949,34 +192866,34 @@ var emitStringAppendChain = function(emitExpr) {
                                     })();
                                     var fieldRepr = codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)(fieldTy);
                                     var fExpr = (function() {
-                                      var $197 = fieldRepr === "purust_core::PursString" || fieldRepr === "String";
-                                      if ($197) {
+                                      var $198 = fieldRepr === "purust_core::PursString" || fieldRepr === "String";
+                                      if ($198) {
                                         return "(&**__f)";
                                       }
                                       ;
-                                      var $198 = fieldRepr === "crate::UnknownType" || fieldRepr === "purust_core::Value";
-                                      if ($198) {
+                                      var $199 = fieldRepr === "crate::UnknownType" || fieldRepr === "purust_core::Value";
+                                      if ($199) {
                                         return "__f.unwrap_string_ref()";
                                       }
                                       ;
                                       return "";
                                     })();
                                     var baseEnumName = (function() {
-                                      var $199 = modName === currentMod;
-                                      if ($199) {
+                                      var $200 = modName === currentMod;
+                                      if ($200) {
                                         return "crate::" + sanitizeIdent(v.value1.value2);
                                       }
                                       ;
                                       return "Purs_" + (modName + ("::" + sanitizeIdent(v.value1.value2)));
                                     })();
-                                    var enumName = arenaEnumForVar(reuseContext.activeArena)($187.value0)(baseEnumName);
-                                    var bRepr = codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)($188.value0);
+                                    var enumName = arenaEnumForVar(reuseContext.activeArena)($188.value0)(baseEnumName);
+                                    var bRepr = codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)($189.value0);
                                     var isRc = bRepr === "std::rc::Rc<" + (baseEnumName + ">");
-                                    var $200 = fExpr !== "" && (!(modName === "Data_Map_Internal" && v.value1.value2 === "Map") && (isRc || isBorrowed));
-                                    if ($200) {
+                                    var $201 = fExpr !== "" && (!(modName === "Data_Map_Internal" && v.value1.value2 === "Map") && (isRc || isBorrowed));
+                                    if ($201) {
                                       var matchArgs = joinWith(", ")(map574(function(idx) {
-                                        var $201 = idx === v.value1.value5;
-                                        if ($201) {
+                                        var $202 = idx === v.value1.value5;
+                                        if ($202) {
                                           return "ref __f";
                                         }
                                         ;
@@ -192984,13 +192901,13 @@ var emitStringAppendChain = function(emitExpr) {
                                       })(range2(0)(v.value1.value5))) + ", ..";
                                       var baseRef = (function() {
                                         if (isBorrowed) {
-                                          return $187.value0;
+                                          return $188.value0;
                                         }
                                         ;
-                                        return "(" + ($187.value0 + ").as_ref()");
+                                        return "(" + ($188.value0 + ").as_ref()");
                                       })();
                                       return new Just({
-                                        baseVar: $187.value0,
+                                        baseVar: $188.value0,
                                         borrowExpr: "{ match " + (baseRef + (" { " + (enumName + ("::" + (cName + ("(" + (matchArgs + (") => " + (fExpr + ", _ => unreachable!() } }")))))))))
                                       });
                                     }
@@ -193046,8 +192963,8 @@ var emitStringAppendChain = function(emitExpr) {
                                     return acc;
                                   };
                                   if (v1 instanceof App2) {
-                                    var $226 = arrayIntrinsicCall(currentMod)(false)(v1.value0)(toArray3(v1.value1));
-                                    if ($226 instanceof Just && $226.value0 instanceof JoinWithMapArray) {
+                                    var $227 = arrayIntrinsicCall(currentMod)(false)(v1.value0)(toArray3(v1.value1));
+                                    if ($227 instanceof Just && $227.value0 instanceof JoinWithMapArray) {
                                       return union72(acc)(freeVariables(p));
                                     }
                                     ;
@@ -193057,8 +192974,8 @@ var emitStringAppendChain = function(emitExpr) {
                                   return v6(true);
                                 };
                                 if (v1 instanceof App2) {
-                                  var $232 = arrayIntrinsicCall(currentMod)(false)(v1.value0)(toArray3(v1.value1));
-                                  if ($232 instanceof Just && $232.value0 instanceof FoldMapStringArray) {
+                                  var $233 = arrayIntrinsicCall(currentMod)(false)(v1.value0)(toArray3(v1.value1));
+                                  if ($233 instanceof Just && $233.value0 instanceof FoldMapStringArray) {
                                     return union72(acc)(freeVariables(p));
                                   }
                                   ;
@@ -193068,12 +192985,12 @@ var emitStringAppendChain = function(emitExpr) {
                                 return v4(true);
                               };
                               if (v1 instanceof App2) {
-                                var $238 = directCallName(currentMod)(v1.value0);
-                                if ($238 instanceof Just) {
-                                  var $239 = lookup250($238.value0)(reuseContext.stringIntoFns);
-                                  if ($239 instanceof Just) {
-                                    var $240 = length5(v1.value1) === $239.value0.arity;
-                                    if ($240) {
+                                var $239 = directCallName(currentMod)(v1.value0);
+                                if ($239 instanceof Just) {
+                                  var $240 = lookup250($239.value0)(reuseContext.stringIntoFns);
+                                  if ($240 instanceof Just) {
+                                    var $241 = length5(v1.value1) === $240.value0.arity;
+                                    if ($241) {
                                       return union72(acc)(freeVariables(p));
                                     }
                                     ;
@@ -193095,21 +193012,21 @@ var emitStringAppendChain = function(emitExpr) {
                               return Nothing.value;
                             };
                             if (v instanceof Just) {
-                              var $246 = localVarName(v.value0.head);
-                              if ($246 instanceof Just) {
-                                var $247 = eq174(map498(unwrapType)(lookup190($246.value0)(bound2)))(new Just($$String.value));
-                                if ($247) {
-                                  var $248 = !member190($246.value0)(reuseContext.borrowedStrVars);
-                                  if ($248) {
-                                    var $249 = !member190($246.value0)(reuseContext.stackStrVars);
-                                    if ($249) {
-                                      var $250 = !member190($246.value0)(alive);
-                                      if ($250) {
-                                        var $251 = !any2(function(rp) {
-                                          return member190($246.value0)(freeVariables(rp));
+                              var $247 = localVarName(v.value0.head);
+                              if ($247 instanceof Just) {
+                                var $248 = eq174(map498(unwrapType)(lookup190($247.value0)(bound2)))(new Just($$String.value));
+                                if ($248) {
+                                  var $249 = !member190($247.value0)(reuseContext.borrowedStrVars);
+                                  if ($249) {
+                                    var $250 = !member190($247.value0)(reuseContext.stackStrVars);
+                                    if ($250) {
+                                      var $251 = !member190($247.value0)(alive);
+                                      if ($251) {
+                                        var $252 = !any2(function(rp) {
+                                          return member190($247.value0)(freeVariables(rp));
                                         })(v.value0.tail);
-                                        if ($251) {
-                                          return new Just($246.value0);
+                                        if ($252) {
+                                          return new Just($247.value0);
                                         }
                                         ;
                                         return v1(true);
@@ -193255,12 +193172,19 @@ var emitStringAppendChain = function(emitExpr) {
                               ;
                               var v2 = matchLitStrBranch(p);
                               if (v2 instanceof Just) {
-                                var conds = map662(function(v32) {
-                                  var cTy = inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(v32.value0);
-                                  var cRaw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(reuseContext)(argLoopContext(mbLoop))(aritiesMap)(globalClassFields)(bound2)(aliveForP)(false)(v32.value0);
-                                  var cBool = boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)($$Boolean.value)(cTy)(cRaw);
-                                  return "if " + (cBool + (" { " + (rustStrLiteral(v32.value1) + " }")));
-                                })(toArray3(v2.value0.pairs));
+                                var pairArr = toArray3(v2.value0.pairs);
+                                var condFvs = map662(function(v32) {
+                                  return freeVariables(v32.value0);
+                                })(pairArr);
+                                var conds = mapWithIndex2(function(ci) {
+                                  return function(v32) {
+                                    var restCondVars = foldl2(union129)(empty3)(drop(ci + 1 | 0)(condFvs));
+                                    var cTy = inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(v32.value0);
+                                    var cRaw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(reuseContext)(argLoopContext(mbLoop))(aritiesMap)(globalClassFields)(bound2)(union72(aliveForP)(restCondVars))(false)(v32.value0);
+                                    var cBool = boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)($$Boolean.value)(cTy)(cRaw);
+                                    return "if " + (cBool + (" { " + (rustStrLiteral(v32.value1) + " }")));
+                                  };
+                                })(pairArr);
                                 var brExpr = joinWith(" else ")(conds) + (" else { " + (rustStrLiteral(v2.value0.def) + " }"));
                                 return {
                                   decl: "    let " + (varName + (": &str = " + (brExpr + ";\n"))),
@@ -193301,11 +193225,11 @@ var emitStringAppendChain = function(emitExpr) {
                                       };
                                     };
                                     if (v3 instanceof App2) {
-                                      var $293 = directCallName(currentMod)(v3.value0);
-                                      if ($293 instanceof Just) {
-                                        var $294 = toArray3(v3.value1);
-                                        var $295 = fromMaybe([])(map755(extractAllArgTypes)(lookup190($293.value0)(aritiesMap)));
-                                        var $296 = tryEmitStringIntoCall({
+                                      var $297 = directCallName(currentMod)(v3.value0);
+                                      if ($297 instanceof Just) {
+                                        var $298 = toArray3(v3.value1);
+                                        var $299 = fromMaybe([])(map755(extractAllArgTypes)(lookup190($297.value0)(aritiesMap)));
+                                        var $300 = tryEmitStringIntoCall({
                                           emitExpr,
                                           renames,
                                           valueEnums,
@@ -193449,16 +193373,16 @@ var emitStringAppendChain = function(emitExpr) {
                                           globalClassFields,
                                           bound: bound2,
                                           alive: aliveForP,
-                                          calleeDefArgs: $295,
-                                          argsArray: $294,
-                                          argsFree: map1197(freeVariables)($294),
+                                          calleeDefArgs: $299,
+                                          argsArray: $298,
+                                          argsFree: map1197(freeVariables)($298),
                                           isTco: false
-                                        })("&mut *__sb")($293.value0);
-                                        if ($296 instanceof Just) {
+                                        })("&mut *__sb")($297.value0);
+                                        if ($300 instanceof Just) {
                                           return {
                                             decl: "",
                                             cap: "32",
-                                            push: "    " + ($296.value0 + "\n")
+                                            push: "    " + ($300.value0 + "\n")
                                           };
                                         }
                                         ;
@@ -193471,8 +193395,8 @@ var emitStringAppendChain = function(emitExpr) {
                                     return v82(true);
                                   };
                                   if (v3 instanceof App2) {
-                                    var $302 = arrayIntrinsicCall(currentMod)(false)(v3.value0)(toArray3(v3.value1));
-                                    if ($302 instanceof Just && $302.value0 instanceof JoinWithMapArray) {
+                                    var $306 = arrayIntrinsicCall(currentMod)(false)(v3.value0)(toArray3(v3.value1));
+                                    if ($306 instanceof Just && $306.value0 instanceof JoinWithMapArray) {
                                       var pushCode2 = emitArraySort(emitExpr)(renames)(valueEnums)(currentMod)(allZeroArity)({
                                         workers: reuseContext.workers,
                                         privateWorkers: reuseContext.privateWorkers,
@@ -193604,7 +193528,7 @@ var emitStringAppendChain = function(emitExpr) {
                                         targetCowStr: reuseContext.targetCowStr,
                                         devMode: reuseContext.devMode,
                                         targetStrOut: new Just("&mut *__sb")
-                                      })(argLoopContext(mbLoop))(aritiesMap)(globalClassFields)(bound2)(aliveForP)($$String.value)($302.value0);
+                                      })(argLoopContext(mbLoop))(aritiesMap)(globalClassFields)(bound2)(aliveForP)($$String.value)($306.value0);
                                       return {
                                         decl: "",
                                         cap: "32",
@@ -193618,8 +193542,8 @@ var emitStringAppendChain = function(emitExpr) {
                                   return v6(true);
                                 };
                                 if (v3 instanceof App2) {
-                                  var $308 = arrayIntrinsicCall(currentMod)(false)(v3.value0)(toArray3(v3.value1));
-                                  if ($308 instanceof Just && $308.value0 instanceof FoldMapStringArray) {
+                                  var $312 = arrayIntrinsicCall(currentMod)(false)(v3.value0)(toArray3(v3.value1));
+                                  if ($312 instanceof Just && $312.value0 instanceof FoldMapStringArray) {
                                     var pushCode = emitArraySort(emitExpr)(renames)(valueEnums)(currentMod)(allZeroArity)({
                                       workers: reuseContext.workers,
                                       privateWorkers: reuseContext.privateWorkers,
@@ -193751,7 +193675,7 @@ var emitStringAppendChain = function(emitExpr) {
                                       targetCowStr: reuseContext.targetCowStr,
                                       devMode: reuseContext.devMode,
                                       targetStrOut: new Just("&mut *__sb")
-                                    })(argLoopContext(mbLoop))(aritiesMap)(globalClassFields)(bound2)(aliveForP)($$String.value)($308.value0);
+                                    })(argLoopContext(mbLoop))(aritiesMap)(globalClassFields)(bound2)(aliveForP)($$String.value)($312.value0);
                                     return {
                                       decl: "",
                                       cap: "32",
@@ -193765,7 +193689,7 @@ var emitStringAppendChain = function(emitExpr) {
                                 return v4(true);
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 205, column 20 - line 249, column 27): " + [v2.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 205, column 20 - line 252, column 27): " + [v2.constructor.name]);
                             };
                           })(parts);
                           var capSum = joinWith(" + ")(map846(function(v) {
@@ -193784,7 +193708,7 @@ var emitStringAppendChain = function(emitExpr) {
                               })(partInfos));
                             }
                             ;
-                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 260, column 17 - line 262, column 63): " + [inPlaceOwner.constructor.name]);
+                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 263, column 17 - line 265, column 63): " + [inPlaceOwner.constructor.name]);
                           })();
                           var pushes = (function() {
                             if (inPlaceOwner instanceof Just) {
@@ -193799,7 +193723,7 @@ var emitStringAppendChain = function(emitExpr) {
                               })(partInfos));
                             }
                             ;
-                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 264, column 18 - line 266, column 63): " + [inPlaceOwner.constructor.name]);
+                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 267, column 18 - line 269, column 63): " + [inPlaceOwner.constructor.name]);
                           })();
                           if (inPlaceOwner instanceof Just) {
                             return "{\n" + (decls + ("    (" + (inPlaceOwner.value0 + (").with_append(|__sb| {\n" + (pushes + "    })\n}")))));
@@ -193809,7 +193733,7 @@ var emitStringAppendChain = function(emitExpr) {
                             return "{\n" + (decls + ("    let mut __sb_buf = String::with_capacity(" + (capSum + (");\n    let __sb: &mut String = &mut __sb_buf;\n" + (pushes + "    purust_core::PursString::from_std_string(__sb_buf)\n}")))));
                           }
                           ;
-                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 267, column 10 - line 269, column 222): " + [inPlaceOwner.constructor.name]);
+                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.StringAppendEmit (line 270, column 10 - line 272, column 222): " + [inPlaceOwner.constructor.name]);
                         };
                       };
                     };
@@ -193838,7 +193762,7 @@ var bind1150 = /* @__PURE__ */ bind(bindMaybe);
 var lookup193 = /* @__PURE__ */ lookup2(ordString);
 var member191 = /* @__PURE__ */ member2(ordString);
 var insert175 = /* @__PURE__ */ insert2(ordString);
-var delete123 = /* @__PURE__ */ $$delete(ordString);
+var delete121 = /* @__PURE__ */ $$delete(ordString);
 var eq251 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqString));
 var insert238 = /* @__PURE__ */ insert(ordString);
 var alter7 = /* @__PURE__ */ alter(ordString);
@@ -194477,9 +194401,9 @@ var emitArrayMapMaybe = function(emitExpr) {
                                                 worklistTupleParams: curCtx.worklistTupleParams,
                                                 stackStrVars: insert175(nm)(curCtx.stackStrVars),
                                                 borrowedStrVars: $$delete56(nm)(curCtx.borrowedStrVars),
-                                                packedStr7Vars: delete123(nm)(curCtx.packedStr7Vars)
+                                                packedStr7Vars: delete121(nm)(curCtx.packedStr7Vars)
                                               };
-                                              return "{ let mut " + (nm + (" = " + (mbSS.value0 + ("; " + (genStep(delete123(nm)(tplMap))(nextCtx)(insert174(nm)($$String.value)(curBound))(curAlive)(v1.value3) + " }")))));
+                                              return "{ let mut " + (nm + (" = " + (mbSS.value0 + ("; " + (genStep(delete121(nm)(tplMap))(nextCtx)(insert174(nm)($$String.value)(curBound))(curAlive)(v1.value3) + " }")))));
                                             }
                                             ;
                                             if (mbSS instanceof Nothing) {
@@ -194615,7 +194539,7 @@ var emitArrayMapMaybe = function(emitExpr) {
                                                 worklistNextVars: curCtx.worklistNextVars,
                                                 worklistTupleParams: curCtx.worklistTupleParams,
                                                 stackStrVars: $$delete56(nm)(curCtx.stackStrVars),
-                                                packedStr7Vars: delete123(nm)(curCtx.packedStr7Vars)
+                                                packedStr7Vars: delete121(nm)(curCtx.packedStr7Vars)
                                               };
                                               var dead = (function() {
                                                 var $182 = member191(nm)(bVars);
@@ -194625,7 +194549,7 @@ var emitArrayMapMaybe = function(emitExpr) {
                                                 ;
                                                 return "drop(" + (nm + "); ");
                                               })();
-                                              return "{ let mut " + (nm + (" = " + (vCode + ("; " + (dead + (genStep(delete123(nm)(tplMap))(nextCtx)(insert174(nm)(vTy)(curBound))(curAlive)(v1.value3) + " }"))))));
+                                              return "{ let mut " + (nm + (" = " + (vCode + ("; " + (dead + (genStep(delete121(nm)(tplMap))(nextCtx)(insert174(nm)(vTy)(curBound))(curAlive)(v1.value3) + " }"))))));
                                             }
                                             ;
                                             throw new Error("Failed pattern match at Purust.CodeGen.Array.EmitMapMaybe (line 28, column 1 - line 42, column 9): " + [mbSS.constructor.name, v3.constructor.name]);
@@ -194767,7 +194691,7 @@ var emitArrayMapMaybe = function(emitExpr) {
                                                     worklistTupleParams: curCtx.worklistTupleParams,
                                                     stackStrVars: insert175(nm)(curCtx.stackStrVars),
                                                     borrowedStrVars: $$delete56(nm)(curCtx.borrowedStrVars),
-                                                    packedStr7Vars: delete123(nm)(curCtx.packedStr7Vars)
+                                                    packedStr7Vars: delete121(nm)(curCtx.packedStr7Vars)
                                                   };
                                                   var slowArm = genStep(empty2)(ssCtx)(insert174(nm)($$String.value)(curBound))(curAlive)(v1.value3);
                                                   var pkVar = "__purust_pk_" + nm;
@@ -211077,7 +211001,7 @@ var genApp = function(v) {
                                         return 0;
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 221, column 7 - line 223, column 21): " + [v152.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 222, column 7 - line 224, column 21): " + [v152.constructor.name]);
                                     };
                                     var isSpecialTypedInner = function($copy_v15) {
                                       var $tco_done = false;
@@ -211263,24 +211187,31 @@ var genApp = function(v) {
                                       if (v152 instanceof Accessor && v152.value1 instanceof GetProp) {
                                         var $348 = isBorrowableLocal(operandType)(v152.value0);
                                         if ($348) {
-                                          var $349 = unwrapType(inferTypeExpr(v4)(v82)(v9)(v10)(v152.value0));
-                                          if ($349 instanceof ADT) {
-                                            var $350 = inferTypeExpr(v4)(v82)(v9)(v10)(v152);
-                                            var $351 = unwrapType($350);
-                                            if ($351 instanceof Func) {
-                                              var $352 = length($351.value0);
-                                              var $353 = $352 > 0 && $352 <= maxNativeFunctionArity;
-                                              if ($353) {
-                                                var $354 = length(v14) >= $352;
+                                          var $349 = !maybe(false)(function(nm) {
+                                            return member249(nm)(reuseContext2.unboxedVars) || (member336(nm)(reuseContext2.unboxedRecStateVars) || member430(nm)(reuseContext2.directRecPtrVars));
+                                          })(localVarName(v152.value0));
+                                          if ($349) {
+                                            var $350 = unwrapType(inferTypeExpr(v4)(v82)(v9)(v10)(v152.value0));
+                                            if ($350 instanceof ADT) {
+                                              var $351 = inferTypeExpr(v4)(v82)(v9)(v10)(v152);
+                                              var $352 = unwrapType($351);
+                                              if ($352 instanceof Func) {
+                                                var $353 = length($352.value0);
+                                                var $354 = $353 > 0 && $353 <= maxNativeFunctionArity;
                                                 if ($354) {
-                                                  var $355 = eq188(indexOf2("purust_core::Func" + (show159($352) + "<"))(operandType(v152)))(new Just(0));
+                                                  var $355 = length(v14) >= $353;
                                                   if ($355) {
-                                                    return new Just({
-                                                      base: v152.value0,
-                                                      field: v152.value1.value0,
-                                                      accTy: $350,
-                                                      argTys: $351.value0
-                                                    });
+                                                    var $356 = eq188(indexOf2("purust_core::Func" + (show159($353) + "<"))(operandType(v152)))(new Just(0));
+                                                    if ($356) {
+                                                      return new Just({
+                                                        base: v152.value0,
+                                                        field: v152.value1.value0,
+                                                        accTy: $351,
+                                                        argTys: $352.value0
+                                                      });
+                                                    }
+                                                    ;
+                                                    return v16(true);
                                                   }
                                                   ;
                                                   return v16(true);
@@ -211315,18 +211246,18 @@ var genApp = function(v) {
                                           return Nothing.value;
                                         };
                                         if (fnTy2 instanceof Func) {
-                                          var $371 = length(fnTy2.value0);
-                                          var $372 = $371 > 0 && $371 <= maxNativeFunctionArity;
-                                          if ($372) {
-                                            var $373 = length(v14) >= $371;
-                                            if ($373) {
-                                              var $374 = !isSpecialTypedInner(unwrapped);
-                                              if ($374) {
-                                                var $375 = operandType(unwrapped) === "crate::UnknownType";
-                                                if ($375) {
+                                          var $372 = length(fnTy2.value0);
+                                          var $373 = $372 > 0 && $372 <= maxNativeFunctionArity;
+                                          if ($373) {
+                                            var $374 = length(v14) >= $372;
+                                            if ($374) {
+                                              var $375 = !isSpecialTypedInner(unwrapped);
+                                              if ($375) {
+                                                var $376 = operandType(unwrapped) === "crate::UnknownType";
+                                                if ($376) {
                                                   return new Just({
                                                     inner: unwrapped,
-                                                    arity: $371
+                                                    arity: $372
                                                   });
                                                 }
                                                 ;
@@ -211360,17 +211291,17 @@ var genApp = function(v) {
                                           return Nothing.value;
                                         };
                                         if (v152 instanceof Func) {
-                                          var $388 = length(v152.value0);
-                                          var $389 = $388 > 0 && $388 <= maxNativeFunctionArity;
-                                          if ($389) {
-                                            var $390 = length(v14) >= $388;
-                                            if ($390) {
-                                              var $391 = !isSpecialTypedInner(unwrapped);
-                                              if ($391) {
-                                                var $392 = operandType(unwrapped) !== operandType(v13);
-                                                if ($392) {
-                                                  var $393 = eq188(indexOf2("purust_core::Func" + (show159($388) + "<"))(operandType(unwrapped)))(new Just(0));
-                                                  if ($393) {
+                                          var $389 = length(v152.value0);
+                                          var $390 = $389 > 0 && $389 <= maxNativeFunctionArity;
+                                          if ($390) {
+                                            var $391 = length(v14) >= $389;
+                                            if ($391) {
+                                              var $392 = !isSpecialTypedInner(unwrapped);
+                                              if ($392) {
+                                                var $393 = operandType(unwrapped) !== operandType(v13);
+                                                if ($393) {
+                                                  var $394 = eq188(indexOf2("purust_core::Func" + (show159($389) + "<"))(operandType(unwrapped)))(new Just(0));
+                                                  if ($394) {
                                                     return new Just({
                                                       inner: unwrapped,
                                                       innerTy: unwrappedTy,
@@ -211410,7 +211341,7 @@ var genApp = function(v) {
                                           })(v7.value0.params);
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 144, column 9 - line 146, column 96): " + [v7.value0.impl.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 145, column 9 - line 147, column 96): " + [v7.value0.impl.constructor.name]);
                                       }
                                       ;
                                       return firstLazyOr([function(v152) {
@@ -211433,12 +211364,12 @@ var genApp = function(v) {
                                               return replaceAll(".")("_")(v4) + "_";
                                             }
                                             ;
-                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 152, column 31 - line 154, column 99): " + [v16.value0.value0.constructor.name]);
+                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 153, column 31 - line 155, column 99): " + [v16.value0.value0.constructor.name]);
                                           })();
                                           var fullName = modPrefix + sanitizeIdent(v16.value0.value1);
                                           var key = (function() {
-                                            var $407 = fullName === "main";
-                                            if ($407) {
+                                            var $408 = fullName === "main";
+                                            if ($408) {
                                               return "main";
                                             }
                                             ;
@@ -211446,8 +211377,8 @@ var genApp = function(v) {
                                           })();
                                           return bind2115(lookup209(key)(v82))(function(defTy) {
                                             var ts = extractAllArgTypes(defTy);
-                                            var $408 = length(ts) > 0;
-                                            if ($408) {
+                                            var $409 = length(ts) > 0;
+                                            if ($409) {
                                               return new Just(ts);
                                             }
                                             ;
@@ -211499,8 +211430,8 @@ var genApp = function(v) {
                                         };
                                         var aligned = alignClassLiteral(arg);
                                         var unwrappedForAny = (function() {
-                                          var $421 = codegenExprTypeWithValueEnums(v3)(v4)(false)(expectedTy) === "crate::UnknownType";
-                                          if ($421) {
+                                          var $422 = codegenExprTypeWithValueEnums(v3)(v4)(false)(expectedTy) === "crate::UnknownType";
+                                          if ($422) {
                                             return stripRedundantAnyTyped(aligned);
                                           }
                                           ;
@@ -211540,10 +211471,10 @@ var genApp = function(v) {
                                               return false;
                                             };
                                             if (v152 instanceof ADT) {
-                                              var $435 = uncurriedFnArity(v152.value1)(v152.value2);
-                                              if ($435 instanceof Just) {
-                                                var $436 = length(argsArray) >= $435.value0;
-                                                if ($436) {
+                                              var $436 = uncurriedFnArity(v152.value1)(v152.value2);
+                                              if ($436 instanceof Just) {
+                                                var $437 = length(argsArray) >= $436.value0;
+                                                if ($437) {
                                                   return isUnconvertedLocal(operandType)(v13);
                                                 }
                                                 ;
@@ -211556,13 +211487,13 @@ var genApp = function(v) {
                                             return v16(true);
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 198, column 20 - line 208, column 23): " + [directDynamicFn.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 199, column 20 - line 209, column 23): " + [directDynamicFn.constructor.name]);
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 196, column 18 - line 208, column 23): " + [directTypedFunc.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 197, column 18 - line 209, column 23): " + [directTypedFunc.constructor.name]);
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 194, column 16 - line 208, column 23): " + [directDictMethod.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 195, column 16 - line 209, column 23): " + [directDictMethod.constructor.name]);
                                     })();
                                     var borrowedFnVars = (function() {
                                       if (borrowFn) {
@@ -211574,7 +211505,7 @@ var genApp = function(v) {
                                           return freeVariables(v13);
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 209, column 39 - line 211, column 36): " + [directDictMethod.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 210, column 39 - line 212, column 36): " + [directDictMethod.constructor.name]);
                                       }
                                       ;
                                       return empty3;
@@ -211587,16 +211518,16 @@ var genApp = function(v) {
                                         return Nothing.value;
                                       };
                                       if (v16 instanceof Var && v152 instanceof ADT) {
-                                        var $447 = last(v152.value1);
-                                        if ($447 instanceof Just) {
-                                          var $448 = v16.value0.value1 === $447.value0 + "$Dict";
-                                          if ($448) {
-                                            var $449 = getTyPrefix(v4)(v16.value0) + sanitizeIdent($447.value0) === joinWith("_")(v152.value1);
-                                            if ($449) {
-                                              var $450 = member1410(joinWith("_")(v152.value1))(v9);
-                                              if ($450) {
-                                                var $451 = length(argsArray) === 1;
-                                                if ($451) {
+                                        var $448 = last(v152.value1);
+                                        if ($448 instanceof Just) {
+                                          var $449 = v16.value0.value1 === $448.value0 + "$Dict";
+                                          if ($449) {
+                                            var $450 = getTyPrefix(v4)(v16.value0) + sanitizeIdent($448.value0) === joinWith("_")(v152.value1);
+                                            if ($450) {
+                                              var $451 = member1410(joinWith("_")(v152.value1))(v9);
+                                              if ($451) {
+                                                var $452 = length(argsArray) === 1;
+                                                if ($452) {
                                                   return new Just(result);
                                                 }
                                                 ;
@@ -211644,10 +211575,10 @@ var genApp = function(v) {
                                         return Nothing.value;
                                       };
                                       if (v7 instanceof Just && v7.value0.tco) {
-                                        var $469 = length(argsArray) === length(v7.value0.params);
-                                        if ($469) {
-                                          var $470 = eq358(mbFnName)(new Just(v7.value0.name)) || eq358(directCallName(v4)(v13))(new Just(v7.value0.name));
-                                          if ($470) {
+                                        var $470 = length(argsArray) === length(v7.value0.params);
+                                        if ($470) {
+                                          var $471 = eq358(mbFnName)(new Just(v7.value0.name)) || eq358(directCallName(v4)(v13))(new Just(v7.value0.name));
+                                          if ($471) {
                                             return new Just(v7.value0.params);
                                           }
                                           ;
@@ -211673,8 +211604,8 @@ var genApp = function(v) {
                                             if (v152 instanceof Just) {
                                               var v16 = matchStackListUpdate(v4)(v152.value0.spec)(v152.value0.paramName)(argExpr);
                                               if (v16 instanceof Just) {
-                                                var $478 = stackUpdateHasSame(v16.value0);
-                                                if ($478) {
+                                                var $479 = stackUpdateHasSame(v16.value0);
+                                                if ($479) {
                                                   return insert192(v152.value0.paramName)(stackUpdateFreeVars(v16.value0));
                                                 }
                                                 ;
@@ -211685,25 +211616,25 @@ var genApp = function(v) {
                                                 return fromMaybe(empty3)(index(argsFree)(i));
                                               }
                                               ;
-                                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 233, column 22 - line 235, column 68): " + [v16.constructor.name]);
+                                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 234, column 22 - line 236, column 68): " + [v16.constructor.name]);
                                             }
                                             ;
                                             if (v152 instanceof Nothing) {
                                               return fromMaybe(empty3)(index(argsFree)(i));
                                             }
                                             ;
-                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 232, column 9 - line 236, column 66): " + [v152.constructor.name]);
+                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 233, column 9 - line 237, column 66): " + [v152.constructor.name]);
                                           };
                                         })(argsArray);
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 229, column 25 - line 237, column 18): " + [tcoLoopParams.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 230, column 25 - line 238, column 18): " + [tcoLoopParams.constructor.name]);
                                     })();
                                     var invariantTcoVars = (function() {
                                       if (tcoLoopParams instanceof Just) {
                                         return fromFoldable201(mapMaybe(function(i) {
-                                          var $483 = isInvariantTcoArg(tcoLoopParams.value0)(i);
-                                          if ($483) {
+                                          var $484 = isInvariantTcoArg(tcoLoopParams.value0)(i);
+                                          if ($484) {
                                             return map583(sanitizeIdent)(index(tcoLoopParams.value0)(i));
                                           }
                                           ;
@@ -211715,7 +211646,7 @@ var genApp = function(v) {
                                         return empty3;
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 244, column 24 - line 246, column 27): " + [tcoLoopParams.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 245, column 24 - line 247, column 27): " + [tcoLoopParams.constructor.name]);
                                     })();
                                     var argIdxs = range2(0)(length(argsArray) - 1 | 0);
                                     var argBaseCtx = {
@@ -211875,7 +211806,7 @@ var genApp = function(v) {
                                             return lookup261(sanitizeIdent(pn))(mp);
                                           }));
                                         };
-                                        var $487 = v7.value0.tco && (isInvariantTcoArg(v7.value0.params)(i) || (maybe(false)(function(ase) {
+                                        var $488 = v7.value0.tco && (isInvariantTcoArg(v7.value0.params)(i) || (maybe(false)(function(ase) {
                                           return ase.fnName === mbFnName.value0 && i === ase.envIdx;
                                         })(reuseContext2.activeScopedEnv) || (paramMapHit(reuseContext2.unboxedRecStateVars) || (paramMapHit(reuseContext2.linearLoopMaps) || (paramMapHit(reuseContext2.stackListParams) || (paramMapHit(reuseContext2.twoListQueues) || (paramMapHit(reuseContext2.snocVecParams) || (paramMapHit(reuseContext2.snocStrParams) || (paramMapHit(reuseContext2.worklistTupleParams) || (fromMaybe(false)(map666(function(pn) {
                                           return member1107(sanitizeIdent(pn))(reuseContext2.stackStrAccParams);
@@ -211884,7 +211815,7 @@ var genApp = function(v) {
                                             return member1107(sanitizeIdent(pn))(ar.rcInParams) || member1107(sanitizeIdent(pn))(ar.localArenaVars);
                                           })(reuseContext2.activeArena);
                                         })(index(v7.value0.params)(i)))))))))))));
-                                        if ($487) {
+                                        if ($488) {
                                           return true;
                                         }
                                         ;
@@ -211912,12 +211843,12 @@ var genApp = function(v) {
                                           return false;
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 256, column 19 - line 260, column 50): " + [v18.constructor.name, v17.constructor.name, v16.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 257, column 19 - line 261, column 50): " + [v18.constructor.name, v17.constructor.name, v16.constructor.name]);
                                       }
                                       ;
                                       var v152 = directCallName(v4)(v13);
                                       if (v152 instanceof Just) {
-                                        var $499 = maybe(false)(function(loop) {
+                                        var $500 = maybe(false)(function(loop) {
                                           return loop.tco && (v152.value0 === loop.name && (length(argsArray) === length(loop.params) && (isInvariantTcoArg(loop.params)(i) || (maybe(false)(function(ase) {
                                             return ase.fnName === v152.value0 && i === ase.envIdx;
                                           })(reuseContext2.activeScopedEnv) || (isJust(bind552(index(loop.params)(i))(function(pn) {
@@ -211928,18 +211859,18 @@ var genApp = function(v) {
                                             })(reuseContext2.activeArena);
                                           })(index(loop.params)(i))))))));
                                         })(v7);
-                                        if ($499) {
-                                          return true;
-                                        }
-                                        ;
-                                        var $500 = maybe(false)(function(ase) {
-                                          return !ase.isArena && (ase.fnName === v152.value0 && length(argsArray) === lookupArity(v152.value0));
-                                        })(reuseContext2.activeScopedEnv);
                                         if ($500) {
                                           return true;
                                         }
                                         ;
-                                        var $505 = (function() {
+                                        var $501 = maybe(false)(function(ase) {
+                                          return !ase.isArena && (ase.fnName === v152.value0 && length(argsArray) === lookupArity(v152.value0));
+                                        })(reuseContext2.activeScopedEnv);
+                                        if ($501) {
+                                          return true;
+                                        }
+                                        ;
+                                        var $506 = (function() {
                                           var v162 = lookup815(v152.value0)(reuseContext2.arenaFns);
                                           if (reuseContext2.activeArena instanceof Just && v162 instanceof Just) {
                                             return v162.value0.adtName === reuseContext2.activeArena.value0.adt.rustEnumName && length(argsArray) === v162.value0.arity;
@@ -211947,28 +211878,28 @@ var genApp = function(v) {
                                           ;
                                           return false;
                                         })();
-                                        if ($505) {
+                                        if ($506) {
                                           return true;
                                         }
                                         ;
-                                        var $523 = (function() {
+                                        var $524 = (function() {
                                           var v162 = lookup913(v152.value0)(reuseContext2.unboxedRecStateFns);
                                           var v182 = function(v19) {
                                             return false;
                                           };
                                           if (targetUnboxed instanceof Just && (targetUnboxed.value0 instanceof UnboxedRecord && v162 instanceof Just)) {
-                                            var $508 = length(argsArray) === v162.value0.arity && length(targetUnboxed.value0.value0) === length(v162.value0.stateFields);
-                                            if ($508) {
-                                              var $514 = all2(function(v19) {
+                                            var $509 = length(argsArray) === v162.value0.arity && length(targetUnboxed.value0.value0) === length(v162.value0.stateFields);
+                                            if ($509) {
+                                              var $515 = all2(function(v19) {
                                                 return v19.value0.value0 === v19.value1.prop;
                                               })(zip(targetUnboxed.value0.value0)(v162.value0.stateFields));
-                                              if ($514) {
-                                                var $515 = bind646(index(argsArray)(v162.value0.stateParamIdx))(localVarName);
-                                                if ($515 instanceof Just) {
-                                                  var $516 = lookup719($515.value0)(reuseContext2.unboxedRecStateVars);
-                                                  if ($516 instanceof Just) {
-                                                    var $517 = $516.value0.structName === v162.value0.stateStructName;
-                                                    if ($517) {
+                                              if ($515) {
+                                                var $516 = bind646(index(argsArray)(v162.value0.stateParamIdx))(localVarName);
+                                                if ($516 instanceof Just) {
+                                                  var $517 = lookup719($516.value0)(reuseContext2.unboxedRecStateVars);
+                                                  if ($517 instanceof Just) {
+                                                    var $518 = $517.value0.structName === v162.value0.stateStructName;
+                                                    if ($518) {
                                                       return i === v162.value0.stateParamIdx || member1510(i)(v162.value0.borrowedRefParamIdxs);
                                                     }
                                                     ;
@@ -211989,19 +211920,19 @@ var genApp = function(v) {
                                           ;
                                           return v182(true);
                                         })();
-                                        if ($523) {
+                                        if ($524) {
                                           return true;
                                         }
                                         ;
                                         var n = lookupArity(v152.value0);
-                                        var $524 = n > 0 && length(argsArray) === n;
-                                        if ($524) {
+                                        var $525 = n > 0 && length(argsArray) === n;
+                                        if ($525) {
                                           var roInfo = (function() {
                                             var v162 = lookup1013(v152.value0)(reuseContext2.roStrMapFns);
                                             if (v162 instanceof Just) {
                                               var v172 = index(argsArray)(v162.value0.paramIdx);
                                               if (v172 instanceof Just) {
-                                                var $542 = maybe(false)(function(lm) {
+                                                var $543 = maybe(false)(function(lm) {
                                                   return eq443(lm.kind)(LinearRoStrHashMap.value);
                                                 })(bind742(localVarName(v172.value0))(function(mNm) {
                                                   return lookup1114(mNm)(reuseContext2.linearLoopMaps);
@@ -212027,7 +211958,7 @@ var genApp = function(v) {
                                                   ;
                                                   return false;
                                                 })();
-                                                if ($542) {
+                                                if ($543) {
                                                   return new Just(v162.value0);
                                                 }
                                                 ;
@@ -212038,7 +211969,7 @@ var genApp = function(v) {
                                                 return Nothing.value;
                                               }
                                               ;
-                                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 280, column 35 - line 293, column 44): " + [v172.constructor.name]);
+                                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 281, column 35 - line 294, column 44): " + [v172.constructor.name]);
                                             }
                                             ;
                                             return Nothing.value;
@@ -212075,17 +212006,17 @@ var genApp = function(v) {
                                                     return false;
                                                   }
                                                   ;
-                                                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 302, column 35 - line 304, column 42): " + [v19.constructor.name]);
+                                                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 303, column 35 - line 305, column 42): " + [v19.constructor.name]);
                                                 }
                                                 ;
-                                                throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 300, column 42 - line 304, column 42): " + [v182.constructor.name]);
+                                                throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 301, column 42 - line 305, column 42): " + [v182.constructor.name]);
                                               }
                                               ;
-                                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 297, column 73 - line 304, column 42): " + [v172.constructor.name, v162.constructor.name]);
+                                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 298, column 73 - line 305, column 42): " + [v172.constructor.name, v162.constructor.name]);
                                             })();
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 295, column 21 - line 304, column 42): " + [roInfo.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 296, column 21 - line 305, column 42): " + [roInfo.constructor.name]);
                                         }
                                         ;
                                         return false;
@@ -212095,7 +212026,7 @@ var genApp = function(v) {
                                         return false;
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 261, column 15 - line 306, column 25): " + [v152.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 262, column 15 - line 307, column 25): " + [v152.constructor.name]);
                                     };
                                     var tcoEvalOrder = (function() {
                                       if (tcoLoopParams instanceof Just && all2(function(i) {
@@ -212108,10 +212039,10 @@ var genApp = function(v) {
                                               return false;
                                             };
                                             if (v152 instanceof Just) {
-                                              var $558 = !member1107(v152.value0)(invariantTcoVars);
-                                              if ($558) {
-                                                var $559 = !member1107(v152.value0)(v11);
-                                                if ($559) {
+                                              var $559 = !member1107(v152.value0)(invariantTcoVars);
+                                              if ($559) {
+                                                var $560 = !member1107(v152.value0)(v11);
+                                                if ($560) {
                                                   return any2(function(j) {
                                                     return j > i && maybe(false)(member1107(v152.value0))(index(effectiveArgsFree)(j));
                                                   })(argIdxs);
@@ -212126,8 +212057,8 @@ var genApp = function(v) {
                                             return v16(true);
                                           })();
                                         };
-                                        var nonDef = filter(function($834) {
-                                          return !isDeferrableMove($834);
+                                        var nonDef = filter(function($835) {
+                                          return !isDeferrableMove($835);
                                         })(argIdxs);
                                         var def = filter(isDeferrableMove)(argIdxs);
                                         return append165(nonDef)(def);
@@ -212147,12 +212078,12 @@ var genApp = function(v) {
                                         return drop(i + 1 | 0)(argIdxs);
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 364, column 24 - line 366, column 44): " + [v152.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 365, column 24 - line 367, column 44): " + [v152.constructor.name]);
                                     };
                                     var argsCodeAndTyArray = mapWithIndex2(function(i) {
                                       return function(arg) {
-                                        var $564 = skipOwnedArg(i);
-                                        if ($564) {
+                                        var $565 = skipOwnedArg(i);
+                                        if ($565) {
                                           return new Tuple(Any.value, "");
                                         }
                                         ;
@@ -212162,8 +212093,8 @@ var genApp = function(v) {
                                         })(laterIdxs);
                                         var expectedArgTy = (function() {
                                           var baseExp = fromMaybe(Any.value)(index(calleeDefArgs)(i));
-                                          var $565 = notEq133(unwrapType(baseExp))(Any.value);
-                                          if ($565) {
+                                          var $566 = notEq133(unwrapType(baseExp))(Any.value);
+                                          if ($566) {
                                             return baseExp;
                                           }
                                           ;
@@ -212178,11 +212109,11 @@ var genApp = function(v) {
                                             return Any.value;
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 380, column 23 - line 382, column 34): " + [v153.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 381, column 23 - line 383, column 34): " + [v153.constructor.name]);
                                         })();
                                         var earlierBorrowedFree = mapMaybe(function(j) {
-                                          var $568 = j < i && skipOwnedArg(j);
-                                          if ($568) {
+                                          var $569 = j < i && skipOwnedArg(j);
+                                          if ($569) {
                                             return index(effectiveArgsFree)(j);
                                           }
                                           ;
@@ -212211,16 +212142,16 @@ var genApp = function(v) {
                                           });
                                           if (v18 instanceof Just) {
                                             var rawA = (function() {
-                                              var $576 = member1107(v18.value0.value0)(aliveForArg);
-                                              if ($576) {
+                                              var $577 = member1107(v18.value0.value0)(aliveForArg);
+                                              if ($577) {
                                                 return v18.value0.value0 + ".clone()";
                                               }
                                               ;
                                               return v18.value0.value0;
                                             })();
                                             return new Tuple(expectedArgTy, (function() {
-                                              var $577 = eq528(v18.value0.value1)(v17.value0);
-                                              if ($577) {
+                                              var $578 = eq528(v18.value0.value1)(v17.value0);
+                                              if ($578) {
                                                 return rawA;
                                               }
                                               ;
@@ -212364,7 +212295,7 @@ var genApp = function(v) {
                                             return new Tuple(expectedArgTy, uCode);
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 387, column 15 - line 393, column 47): " + [v18.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 388, column 15 - line 394, column 47): " + [v18.constructor.name]);
                                         }
                                         ;
                                         if (v17 instanceof Nothing) {
@@ -212385,13 +212316,13 @@ var genApp = function(v) {
                                               return new Tuple(argTy, argCode);
                                             }
                                             ;
-                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 396, column 26 - line 401, column 41): " + [v19.constructor.name]);
+                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 397, column 26 - line 402, column 41): " + [v19.constructor.name]);
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 394, column 24 - line 401, column 41): " + [v18.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 395, column 24 - line 402, column 41): " + [v18.constructor.name]);
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 385, column 19 - line 401, column 41): " + [v17.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 386, column 19 - line 402, column 41): " + [v17.constructor.name]);
                                       };
                                     })(argsArray);
                                     var argTypeAt = function(idx) {
@@ -212410,8 +212341,8 @@ var genApp = function(v) {
                                           var $tco_done2 = false;
                                           var $tco_result;
                                           function $tco_loop(accTy, accCode, idx) {
-                                            var $592 = idx >= length(argsCodeArray);
-                                            if ($592) {
+                                            var $593 = idx >= length(argsCodeArray);
+                                            if ($593) {
                                               $tco_done2 = true;
                                               return new Tuple(accTy, accCode);
                                             }
@@ -212419,11 +212350,11 @@ var genApp = function(v) {
                                             var v152 = unwrapType(accTy);
                                             if (v152 instanceof Func) {
                                               var arity = length(v152.value0);
-                                              var $594 = arity > 0 && arity <= maxNativeFunctionArity;
-                                              if ($594) {
+                                              var $595 = arity > 0 && arity <= maxNativeFunctionArity;
+                                              if ($595) {
                                                 var availableArgsCount = length(argsCodeArray) - idx | 0;
-                                                var $595 = availableArgsCount >= arity;
-                                                if ($595) {
+                                                var $596 = availableArgsCount >= arity;
+                                                if ($596) {
                                                   var boxedArgs = mapWithIndex2(function(i) {
                                                     return function(argCode) {
                                                       return boxUnbox(v2)(v3)(v9)(v4)(fromMaybe(Any.value)(index(v152.value0)(i)))(argTypeAt(idx + i | 0))(argCode);
@@ -212505,18 +212436,18 @@ var genApp = function(v) {
                                               return;
                                             };
                                             if (v152 instanceof ADT) {
-                                              var $600 = uncurriedFnArity(v152.value1)(v152.value2);
-                                              if ($600 instanceof Just) {
-                                                var $601 = (length(argsCodeArray) - idx | 0) >= $600.value0;
-                                                if ($601) {
+                                              var $601 = uncurriedFnArity(v152.value1)(v152.value2);
+                                              if ($601 instanceof Just) {
+                                                var $602 = (length(argsCodeArray) - idx | 0) >= $601.value0;
+                                                if ($602) {
                                                   var boxedArgs = mapWithIndex2(function(i) {
                                                     return function(argCode) {
                                                       return boxUnbox(v2)(v3)(v9)(v4)(Any.value)(argTypeAt(idx + i | 0))(argCode);
                                                     };
-                                                  })(slice(idx)(idx + $600.value0 | 0)(argsCodeArray));
+                                                  })(slice(idx)(idx + $601.value0 | 0)(argsCodeArray));
                                                   $tco_var_accTy = Any.value;
-                                                  $tco_var_accCode = "(" + (accCode + (").call_func" + (show159($600.value0) + ("(" + (joinWith(", ")(boxedArgs) + ")")))));
-                                                  $copy_idx = idx + $600.value0 | 0;
+                                                  $tco_var_accCode = "(" + (accCode + (").call_func" + (show159($601.value0) + ("(" + (joinWith(", ")(boxedArgs) + ")")))));
+                                                  $copy_idx = idx + $601.value0 | 0;
                                                   return;
                                                 }
                                                 ;
@@ -212553,21 +212484,21 @@ var genApp = function(v) {
                                                   return Nothing.value;
                                                 };
                                                 if (v18 instanceof Let) {
-                                                  var $609 = matchFusedOptCall(v4)(v18.value2);
-                                                  if ($609 instanceof Just && $609.value0 instanceof OptArrayIndex) {
-                                                    var $610 = localVarName($609.value0.value0);
-                                                    if ($610 instanceof Just) {
-                                                      var $611 = eq621(lookup1311($610.value0)(reuseContext2.unboxedVars))(new Just(UnboxedStrArray.value));
-                                                      if ($611) {
-                                                        var $613 = extractFusedPeekBranch(fromMaybe("lvl_" + show160(unwrap95(v18.value1)))(map583(function(v20) {
+                                                  var $610 = matchFusedOptCall(v4)(v18.value2);
+                                                  if ($610 instanceof Just && $610.value0 instanceof OptArrayIndex) {
+                                                    var $611 = localVarName($610.value0.value0);
+                                                    if ($611 instanceof Just) {
+                                                      var $612 = eq621(lookup1311($611.value0)(reuseContext2.unboxedVars))(new Just(UnboxedStrArray.value));
+                                                      if ($612) {
+                                                        var $614 = extractFusedPeekBranch(fromMaybe("lvl_" + show160(unwrap95(v18.value1)))(map583(function(v20) {
                                                           return sanitizeIdent(v20);
                                                         })(v18.value0)))("__purust_opt_sb")(v18.value3);
-                                                        if ($613 instanceof Just) {
-                                                          var $614 = eq358(localVarName($613.value0.justArm))(new Just("__purust_opt_sb"));
-                                                          if ($614) {
-                                                            var $615 = stripCodegenWrappers($613.value0.nothingArm);
-                                                            if ($615 instanceof Lit && $615.value0 instanceof LitString) {
-                                                              return new Just("(" + ($610.value0 + (".is_ascii() && " + (rustStrLiteral($615.value0.value0) + ".is_ascii())"))));
+                                                        if ($614 instanceof Just) {
+                                                          var $615 = eq358(localVarName($614.value0.justArm))(new Just("__purust_opt_sb"));
+                                                          if ($615) {
+                                                            var $616 = stripCodegenWrappers($614.value0.nothingArm);
+                                                            if ($616 instanceof Lit && $616.value0 instanceof LitString) {
+                                                              return new Just("(" + ($611.value0 + (".is_ascii() && " + (rustStrLiteral($616.value0.value0) + ".is_ascii())"))));
                                                             }
                                                             ;
                                                             return v19(true);
@@ -212591,9 +212522,9 @@ var genApp = function(v) {
                                                 return v19(true);
                                               };
                                               if (v152 instanceof Just) {
-                                                var $628 = lookup1411(v152.value0)(reuseContext2.knownAsciiStrVars);
-                                                if ($628 instanceof Just) {
-                                                  return new Just($628.value0);
+                                                var $629 = lookup1411(v152.value0)(reuseContext2.knownAsciiStrVars);
+                                                if ($629 instanceof Just) {
+                                                  return new Just($629.value0);
                                                 }
                                                 ;
                                                 return v16(true);
@@ -212607,13 +212538,13 @@ var genApp = function(v) {
                                               var sIdxs = fromMaybe(empty3)(lookup625(fullName)(reuseContext2.strBorrowFns));
                                               return mapWithIndex2(function(i) {
                                                 return function(bArg) {
-                                                  var $631 = i === ro.paramIdx;
-                                                  if ($631) {
+                                                  var $632 = i === ro.paramIdx;
+                                                  if ($632) {
                                                     return mapRefExpr;
                                                   }
                                                   ;
-                                                  var $632 = member1510(i)(sIdxs);
-                                                  if ($632) {
+                                                  var $633 = member1510(i)(sIdxs);
+                                                  if ($633) {
                                                     return maybe(bArg)(function(argExpr) {
                                                       return emitBorrowedStrArg(borrowEnv)(true)(argExpr)(union86(v11)(foldl2(union137)(empty3)(drop(i + 1 | 0)(argsFree))));
                                                     })(index(argsArray)(i));
@@ -212660,8 +212591,8 @@ var genApp = function(v) {
                                                 return Nothing.value;
                                               })())(function(arrE) {
                                                 var mapPfx = (function() {
-                                                  var $650 = v4 === "Data_Map_Internal";
-                                                  if ($650) {
+                                                  var $651 = v4 === "Data_Map_Internal";
+                                                  if ($651) {
                                                     return "crate::";
                                                   }
                                                   ;
@@ -212697,15 +212628,15 @@ var genApp = function(v) {
                                                 return mbRoStrSetArrCall;
                                               }
                                               ;
-                                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 584, column 14 - line 586, column 43): " + [mbRoStrArgs.constructor.name]);
+                                              throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 585, column 14 - line 587, column 43): " + [mbRoStrArgs.constructor.name]);
                                             })());
                                           }, function(v152) {
                                             var v16 = lookup625(fullName)(reuseContext2.strBorrowFns);
                                             if (v16 instanceof Just) {
                                               var sArgs = mapWithIndex2(function(i) {
                                                 return function(bArg) {
-                                                  var $657 = member1510(i)(v16.value0);
-                                                  if ($657) {
+                                                  var $658 = member1510(i)(v16.value0);
+                                                  if ($658) {
                                                     return maybe(bArg)(function(argExpr) {
                                                       return emitBorrowedStrArg(borrowEnv)(true)(argExpr)(union86(v11)(foldl2(union137)(empty3)(drop(i + 1 | 0)(argsFree))));
                                                     })(index(argsArray)(i));
@@ -212724,11 +212655,11 @@ var genApp = function(v) {
                                                     return fullName + ("__sborrow(" + (joinWith(", ")(sArgs) + ")"));
                                                   };
                                                   if (v17 instanceof Just) {
-                                                    var $659 = !$$null(v17.value0);
-                                                    if ($659) {
-                                                      var $660 = traverse92(knownAsciiForIdx)(v17.value0);
-                                                      if ($660 instanceof Just) {
-                                                        return fullName + ("__sborrow_ascii(" + (joinWith(", ")(append316(sArgs)($660.value0)) + ")"));
+                                                    var $660 = !$$null(v17.value0);
+                                                    if ($660) {
+                                                      var $661 = traverse92(knownAsciiForIdx)(v17.value0);
+                                                      if ($661 instanceof Just) {
+                                                        return fullName + ("__sborrow_ascii(" + (joinWith(", ")(append316(sArgs)($661.value0)) + ")"));
                                                       }
                                                       ;
                                                       return v20(true);
@@ -212740,18 +212671,18 @@ var genApp = function(v) {
                                                   return v20(true);
                                                 };
                                                 if (v17 instanceof Just && v17.value0.length === 1) {
-                                                  var $664 = knownAsciiForIdx(v17["value0"][0]);
-                                                  if ($664 instanceof Just) {
-                                                    var $665 = isConstAsciiExpr($664.value0);
-                                                    if ($665) {
-                                                      return fullName + ("__sborrow_ascii::<" + ($664.value0 + (">(" + (joinWith(", ")(sArgs) + ")"))));
+                                                  var $665 = knownAsciiForIdx(v17["value0"][0]);
+                                                  if ($665 instanceof Just) {
+                                                    var $666 = isConstAsciiExpr($665.value0);
+                                                    if ($666) {
+                                                      return fullName + ("__sborrow_ascii::<" + ($665.value0 + (">(" + (joinWith(", ")(sArgs) + ")"))));
                                                     }
                                                     ;
                                                     var pList = joinWith(", ")(mapWithIndex2(function(i) {
                                                       return function(v19) {
                                                         return "__purust_cg_a_" + (show159(i) + (function() {
-                                                          var $666 = i === v17["value0"][0];
-                                                          if ($666) {
+                                                          var $667 = i === v17["value0"][0];
+                                                          if ($667) {
                                                             return ": &str";
                                                           }
                                                           ;
@@ -212764,7 +212695,7 @@ var genApp = function(v) {
                                                         return "__purust_cg_a_" + show159(i);
                                                       };
                                                     })(sArgs));
-                                                    return "((|__purust_cg_asc: bool, " + (pList + ("| if __purust_cg_asc { " + (fullName + ("__sborrow_ascii::<true>(" + (aList + (") } else { purust_core::cold_call(|| " + (fullName + ("__sborrow_ascii::<false>(" + (aList + (")) })(" + ($664.value0 + (", " + (joinWith(", ")(sArgs) + "))")))))))))))));
+                                                    return "((|__purust_cg_asc: bool, " + (pList + ("| if __purust_cg_asc { " + (fullName + ("__sborrow_ascii::<true>(" + (aList + (") } else { purust_core::cold_call(|| " + (fullName + ("__sborrow_ascii::<false>(" + (aList + (")) })(" + ($665.value0 + (", " + (joinWith(", ")(sArgs) + "))")))))))))))));
                                                   }
                                                   ;
                                                   return v18(true);
@@ -212779,14 +212710,14 @@ var genApp = function(v) {
                                               return Nothing.value;
                                             }
                                             ;
-                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 587, column 17 - line 603, column 31): " + [v16.constructor.name]);
+                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 588, column 17 - line 604, column 31): " + [v16.constructor.name]);
                                           }, function(v152) {
                                             var v16 = lookup1214(fullName)(reuseContext2.adtBorrowFns);
                                             if (v16 instanceof Just && useAdtBorrowAtCall(borrowEnv)(v16.value0)(v16.value0.paramIdx)) {
                                               var aArgs = mapWithIndex2(function(i) {
                                                 return function(bArg) {
-                                                  var $672 = i === v16.value0.paramIdx;
-                                                  if ($672) {
+                                                  var $673 = i === v16.value0.paramIdx;
+                                                  if ($673) {
                                                     return maybe(bArg)(function(argExpr) {
                                                       return emitBorrowedAdtArg(borrowEnv)(v16.value0)(argExpr)(union86(v11)(foldl2(union137)(empty3)(drop(i + 1 | 0)(argsFree))));
                                                     })(index(argsArray)(i));
@@ -212804,8 +212735,8 @@ var genApp = function(v) {
                                             if (v16 instanceof Just) {
                                               var vArgs = mapWithIndex2(function(i) {
                                                 return function(bArg) {
-                                                  var $675 = member1510(i)(v16.value0);
-                                                  if ($675) {
+                                                  var $676 = member1510(i)(v16.value0);
+                                                  if ($676) {
                                                     var v17 = bind646(index(argsArray)(i))(directValLocal);
                                                     if (v17 instanceof Just) {
                                                       return v17.value0;
@@ -212815,7 +212746,7 @@ var genApp = function(v) {
                                                       return "&(" + (bArg + ")");
                                                     }
                                                     ;
-                                                    throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 613, column 23 - line 615, column 55): " + [v17.constructor.name]);
+                                                    throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 614, column 23 - line 616, column 55): " + [v17.constructor.name]);
                                                   }
                                                   ;
                                                   return bArg;
@@ -212828,14 +212759,14 @@ var genApp = function(v) {
                                               return Nothing.value;
                                             }
                                             ;
-                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 609, column 17 - line 618, column 31): " + [v16.constructor.name]);
+                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 610, column 17 - line 619, column 31): " + [v16.constructor.name]);
                                           }, function(v152) {
                                             var v16 = lookup625(fullName)(reuseContext2.ffiPborrowFns);
                                             if (v16 instanceof Just) {
                                               var pArgs = mapWithIndex2(function(i) {
                                                 return function(bArg) {
-                                                  var $680 = member1510(i)(v16.value0);
-                                                  if ($680) {
+                                                  var $681 = member1510(i)(v16.value0);
+                                                  if ($681) {
                                                     var v17 = bind646(index(argsArray)(i))(directPursStrLocal);
                                                     if (v17 instanceof Just) {
                                                       return "&" + v17.value0;
@@ -212845,7 +212776,7 @@ var genApp = function(v) {
                                                       return "&(" + (bArg + ")");
                                                     }
                                                     ;
-                                                    throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 623, column 23 - line 625, column 55): " + [v17.constructor.name]);
+                                                    throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 624, column 23 - line 626, column 55): " + [v17.constructor.name]);
                                                   }
                                                   ;
                                                   return bArg;
@@ -212858,10 +212789,10 @@ var genApp = function(v) {
                                               return Nothing.value;
                                             }
                                             ;
-                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 619, column 17 - line 628, column 31): " + [v16.constructor.name]);
+                                            throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 620, column 17 - line 629, column 31): " + [v16.constructor.name]);
                                           }, function(v152) {
-                                            var $684 = fullName === "Data_String_Common_split" && m === 2;
-                                            if ($684) {
+                                            var $685 = fullName === "Data_String_Common_split" && m === 2;
+                                            if ($685) {
                                               if (argsArray.length === 2) {
                                                 return new Just(boxUnbox(v2)(v3)(v9)(v4)(v12)(Any.value)("purust_core::str_split_ref(" + (emitBorrowedStrArg(borrowEnv)(true)(argsArray[0])(union86(v11)(freeVariables(argsArray[1]))) + (", " + (emitBorrowedStrArg(borrowEnv)(true)(argsArray[1])(v11) + ")")))));
                                               }
@@ -212938,11 +212869,11 @@ var genApp = function(v) {
                                           })(reuseContext2.altFailJoin);
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 452, column 22 - line 454, column 110): " + [reuseContext2.countedLoopBounds.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 453, column 22 - line 455, column 110): " + [reuseContext2.countedLoopBounds.constructor.name]);
                                       })();
                                       var assignsStr = joinWith("")(emitTcoAssigns(tcoEnv)(lp));
-                                      var $690 = tempsStr === "" && assignsStr === "";
-                                      if ($690) {
+                                      var $691 = tempsStr === "" && assignsStr === "";
+                                      if ($691) {
                                         return contStmt;
                                       }
                                       ;
@@ -212963,8 +212894,8 @@ var genApp = function(v) {
                                         if (v18 instanceof Just) {
                                           var mbAb = lookup1214(v16.value0)(reuseContext2.adtBorrowFns);
                                           var mapPrefix = (function() {
-                                            var $695 = v4 === "Data_Map_Internal";
-                                            if ($695) {
+                                            var $696 = v4 === "Data_Map_Internal";
+                                            if ($696) {
                                               return "crate::";
                                             }
                                             ;
@@ -212975,8 +212906,8 @@ var genApp = function(v) {
                                           var expectedArgTys = extractAllArgTypes(fnTy2);
                                           var nonEnvRendered = catMaybes(mapWithIndex2(function(i) {
                                             return function(argExpr) {
-                                              var $696 = i === reuseContext2.activeScopedEnv.value0.envIdx;
-                                              if ($696) {
+                                              var $697 = i === reuseContext2.activeScopedEnv.value0.envIdx;
+                                              if ($697) {
                                                 return Nothing.value;
                                               }
                                               ;
@@ -212995,8 +212926,8 @@ var genApp = function(v) {
                                             };
                                           })(argsArray));
                                           var rawCall = (function() {
-                                            var $699 = $$null(v18.value0);
-                                            if ($699) {
+                                            var $700 = $$null(v18.value0);
+                                            if ($700) {
                                               return v16.value0 + ("__scoped(" + (joinWith(", ")(snoc(map11102(function(v19) {
                                                 return v19.value1;
                                               })(nonEnvRendered))(reuseContext2.activeScopedEnv.value0.seVar)) + ")"));
@@ -213029,7 +212960,7 @@ var genApp = function(v) {
                                                     return "let __se_k_" + (show159(j) + (": i64 = " + (kConv + "; ")));
                                                   }
                                                   ;
-                                                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 669, column 41 - line 674, column 94): " + [reuseContext2.activeScopedEnv.value0.keyKind.constructor.name]);
+                                                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 670, column 41 - line 675, column 94): " + [reuseContext2.activeScopedEnv.value0.keyKind.constructor.name]);
                                                 })();
                                                 var vRaw = v(v2)(v3)(v4)(v5)(argBaseCtx)(argLoopContext(v7))(v82)(v9)(v10)(vAlive)(false)(ins.val);
                                                 var vConv = boxUnbox(v2)(v3)(v9)(v4)(scopedEnvValExprType(reuseContext2.activeScopedEnv.value0.valKind))(vTy)(vRaw);
@@ -213047,7 +212978,7 @@ var genApp = function(v) {
                                           return new Just(boxUnbox(v2)(v3)(v9)(v4)(v12)(retTy)(rawCall));
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 639, column 11 - line 684, column 101): " + [v18.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 640, column 11 - line 685, column 101): " + [v18.constructor.name]);
                                       }
                                       ;
                                       return Nothing.value;
@@ -213071,13 +213002,13 @@ var genApp = function(v) {
                                         return v(v2)(v3)(v4)(v5)(reuseContext2)(Nothing.value)(v82)(v9)(v10)(aliveForFn)(false)(targetFn);
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 214, column 20 - line 219, column 145): " + [directDictMethod.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 215, column 20 - line 220, column 145): " + [directDictMethod.constructor.name]);
                                     };
                                     var emitTopLevelCall = function(fullName) {
                                       var n = lookupArity(fullName);
                                       var fnTy2 = fromMaybe(Any.value)(lookup209((function() {
-                                        var $717 = fullName === "main";
-                                        if ($717) {
+                                        var $718 = fullName === "main";
+                                        if ($718) {
                                           return "main";
                                         }
                                         ;
@@ -213089,19 +213020,19 @@ var genApp = function(v) {
                                           return boxUnbox(v2)(v3)(v9)(v4)(fromMaybe(Any.value)(index(expectedArgTys)(i)))(argTypeAt(i))(argCode);
                                         };
                                       })(argsCodeArray);
-                                      var $718 = n === 0;
-                                      if ($718) {
+                                      var $719 = n === 0;
+                                      if ($719) {
                                         var v152 = buildCall(inferTypeExpr(v4)(v82)(v9)(v10)(v13))(emitFnCode(unit))(0);
                                         return boxUnbox(v2)(v3)(v9)(v4)(v12)(v152.value0)(v152.value1);
                                       }
                                       ;
-                                      var $722 = m === n;
-                                      if ($722) {
+                                      var $723 = m === n;
+                                      if ($723) {
                                         return emitSaturatedTopCall(fullName)(fnTy2)(boxedArgs);
                                       }
                                       ;
-                                      var $723 = m < n;
-                                      if ($723) {
+                                      var $724 = m < n;
+                                      if ($724) {
                                         var retTy = extractFinalRetType(fnTy2);
                                         var retTyStr = codegenExprTypeWithValueEnums(v3)(v4)(true)(retTy);
                                         var missingEtasTypes = drop(m)(expectedArgTys);
@@ -213142,8 +213073,8 @@ var genApp = function(v) {
                                           return false;
                                         })(argsArray);
                                         var blockCode = (function() {
-                                          var $728 = allPassedUnit && (missingCount > 0 && missingCount <= maxNativeFunctionArity);
-                                          if ($728) {
+                                          var $729 = allPassedUnit && (missingCount > 0 && missingCount <= maxNativeFunctionArity);
+                                          if ($729) {
                                             return "purust_core::Func" + (show159(missingCount) + ("::Static(|" + (etaArgsDecl + ("| -> " + (retTyStr + (" {\n    " + (fullName + ("(" + (joinWith(", ")(append316(replicate(m)("()"))(etaArgs)) + (")\n} as fn(" + (joinWith(", ")(etaTypeStrs) + (") -> " + (retTyStr + ")")))))))))))));
                                           }
                                           ;
@@ -213193,43 +213124,43 @@ var genApp = function(v) {
                                             return replaceAll(".")("_")(v4) + "_";
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 468, column 31 - line 470, column 99): " + [v19.value0.value0.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 469, column 31 - line 471, column 99): " + [v19.value0.value0.constructor.name]);
                                         })();
                                         var fullName = modPrefix + sanitizeIdent(v19.value0.value1);
-                                        var $753 = fullName === "Data_Eq_eqInt" && m === 2;
-                                        if ($753) {
+                                        var $754 = fullName === "Data_Eq_eqInt" && m === 2;
+                                        if ($754) {
                                           return "purust_core::mk_bool((" + (fromMaybe("")(index(argsCodeArray)(0)) + (").init_int.unwrap() == (" + (fromMaybe("")(index(argsCodeArray)(1)) + ").init_int.unwrap())")));
                                         }
                                         ;
-                                        var $754 = fullName === "Data_Semiring_addInt" && m === 2;
-                                        if ($754) {
+                                        var $755 = fullName === "Data_Semiring_addInt" && m === 2;
+                                        if ($755) {
                                           return "purust_core::mk_int((" + (fromMaybe("")(index(argsCodeArray)(0)) + (").init_int.unwrap() + (" + (fromMaybe("")(index(argsCodeArray)(1)) + ").init_int.unwrap())")));
                                         }
                                         ;
-                                        var $755 = fullName === "Data_Ring_subInt" && m === 2;
-                                        if ($755) {
+                                        var $756 = fullName === "Data_Ring_subInt" && m === 2;
+                                        if ($756) {
                                           return "purust_core::mk_int((" + (fromMaybe("")(index(argsCodeArray)(0)) + (").init_int.unwrap() - (" + (fromMaybe("")(index(argsCodeArray)(1)) + ").init_int.unwrap())")));
                                         }
                                         ;
-                                        var $756 = fullName === "Data_Semiring_mulInt" && m === 2;
-                                        if ($756) {
+                                        var $757 = fullName === "Data_Semiring_mulInt" && m === 2;
+                                        if ($757) {
                                           return "purust_core::mk_int((" + (fromMaybe("")(index(argsCodeArray)(0)) + (").init_int.unwrap() * (" + (fromMaybe("")(index(argsCodeArray)(1)) + ").init_int.unwrap())")));
                                         }
                                         ;
-                                        var $757 = fullName === "Data_Ord_lessThanInt" && m === 2;
-                                        if ($757) {
+                                        var $758 = fullName === "Data_Ord_lessThanInt" && m === 2;
+                                        if ($758) {
                                           return "purust_core::mk_bool((" + (fromMaybe("")(index(argsCodeArray)(0)) + (").init_int.unwrap() < (" + (fromMaybe("")(index(argsCodeArray)(1)) + ").init_int.unwrap())")));
                                         }
                                         ;
-                                        var $758 = fullName === "Data_Ord_greaterThanInt" && m === 2;
-                                        if ($758) {
+                                        var $759 = fullName === "Data_Ord_greaterThanInt" && m === 2;
+                                        if ($759) {
                                           return "purust_core::mk_bool((" + (fromMaybe("")(index(argsCodeArray)(0)) + (").init_int.unwrap() > (" + (fromMaybe("")(index(argsCodeArray)(1)) + ").init_int.unwrap())")));
                                         }
                                         ;
-                                        var $759 = maybe(false)(function(l) {
+                                        var $760 = maybe(false)(function(l) {
                                           return l.tco && (fullName === l.name && m === length(l.params));
                                         })(v7);
-                                        if ($759) {
+                                        if ($760) {
                                           if (v7 instanceof Just && v7.value0.tco) {
                                             return emitTcoJump(v7.value0.params);
                                           }
@@ -213237,15 +213168,15 @@ var genApp = function(v) {
                                           return "";
                                         }
                                         ;
-                                        var $765 = member1610((function() {
-                                          var $764 = fullName === "main";
-                                          if ($764) {
+                                        var $766 = member1610((function() {
+                                          var $765 = fullName === "main";
+                                          if ($765) {
                                             return "main";
                                           }
                                           ;
                                           return fullName;
                                         })())(v82);
-                                        if ($765) {
+                                        if ($766) {
                                           return emitTopLevelCall(fullName);
                                         }
                                         ;
@@ -213281,13 +213212,13 @@ var genApp = function(v) {
                                             return boxUnbox(v2)(v3)(v9)(v4)(v12)(v20.value0)(v20.value1);
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 490, column 28 - line 495, column 240): " + [directDynamicFn.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 491, column 28 - line 496, column 240): " + [directDynamicFn.constructor.name]);
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 488, column 26 - line 495, column 240): " + [directTypedFunc.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 489, column 26 - line 496, column 240): " + [directTypedFunc.constructor.name]);
                                       }
                                       ;
-                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 486, column 18 - line 495, column 240): " + [directDictMethod.constructor.name]);
+                                      throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 487, column 18 - line 496, column 240): " + [directDictMethod.constructor.name]);
                                     };
                                     return firstLazyOr([function(v152) {
                                       return map1524(function(v16) {
@@ -213311,14 +213242,14 @@ var genApp = function(v) {
                                             return boxUnbox(v2)(v3)(v9)(v4)(v12)(v16.value0)(boxUnboxedRet(reuseContext2.typedRecordLayouts)(v2)(v3)(v9)(v4)(v17.value0)(v16.value1));
                                           }
                                           ;
-                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 693, column 22 - line 695, column 205): " + [targetUnboxed.constructor.name]);
+                                          throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 694, column 22 - line 696, column 205): " + [targetUnboxed.constructor.name]);
                                         }
                                         ;
                                         if (v17 instanceof Nothing) {
                                           return wrapTargetBoxed2(boxUnbox(v2)(v3)(v9)(v4)(v12)(v16.value0)(v16.value1));
                                         }
                                         ;
-                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 692, column 9 - line 696, column 122): " + [v17.constructor.name]);
+                                        throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 693, column 9 - line 697, column 122): " + [v17.constructor.name]);
                                       })(tryEmitDirectLocalCall(tcoEnv)(mbFnName));
                                     }, function(v152) {
                                       return tryEmitDirectUrecTopCall(specialEnv);
@@ -213357,8 +213288,8 @@ var genApp = function(v) {
                                       ;
                                       return tryEmitParametricChurchDispatch(v)(v1)(v2)(v3)(v4)(v5)(v6)(v7)(v82)(v9)(v10)(v11)(v12)(v13)(argsArray);
                                     }, function(v152) {
-                                      var $807 = isAnyTcoCall || (v1 || (reuseContext2.devMode || (isJust(directDictMethod) || (m < 1 || m > maxNativeFunctionArity))));
-                                      if ($807) {
+                                      var $808 = isAnyTcoCall || (v1 || (reuseContext2.devMode || (isJust(directDictMethod) || (m < 1 || m > maxNativeFunctionArity))));
+                                      if ($808) {
                                         return Nothing.value;
                                       }
                                       ;
@@ -213367,37 +213298,37 @@ var genApp = function(v) {
                                         return Nothing.value;
                                       };
                                       if (v16 instanceof Accessor && v16.value1 instanceof GetProp) {
-                                        var $809 = localVarName(v16.value0);
-                                        if ($809 instanceof Just) {
-                                          var $810 = isUnconvertedLocal(operandType)(v16.value0);
-                                          if ($810) {
-                                            var $811 = operandType(v16.value0) === "crate::UnknownType";
-                                            if ($811) {
-                                              var $812 = !member1107($809.value0)(unions20(argsFree));
-                                              if ($812) {
-                                                var $813 = !member249($809.value0)(reuseContext2.unboxedVars);
-                                                if ($813) {
-                                                  var $814 = !member336($809.value0)(reuseContext2.unboxedRecStateVars);
-                                                  if ($814) {
-                                                    var $815 = !member430($809.value0)(reuseContext2.directRecPtrVars);
-                                                    if ($815) {
-                                                      var $816 = closedRecordStruct(reuseContext2.typedRecordLayouts)(v2)(reuseContext2.knownRecordShapes)(inferTypeExpr(v4)(v82)(v9)(v10)(v16.value0));
-                                                      if ($816 instanceof Just) {
-                                                        var $817 = member1107(v16.value1.value0)($816.value0.fieldSet);
-                                                        if ($817) {
-                                                          var $818 = isNothing(lookupRecordFieldKind(reuseContext2.typedRecordLayouts)($816.value0.structName)(v16.value1.value0));
-                                                          if ($818) {
-                                                            var $819 = length(argsCodeArray) === m;
-                                                            if ($819) {
+                                        var $810 = localVarName(v16.value0);
+                                        if ($810 instanceof Just) {
+                                          var $811 = isUnconvertedLocal(operandType)(v16.value0);
+                                          if ($811) {
+                                            var $812 = operandType(v16.value0) === "crate::UnknownType";
+                                            if ($812) {
+                                              var $813 = !member1107($810.value0)(unions20(argsFree));
+                                              if ($813) {
+                                                var $814 = !member249($810.value0)(reuseContext2.unboxedVars);
+                                                if ($814) {
+                                                  var $815 = !member336($810.value0)(reuseContext2.unboxedRecStateVars);
+                                                  if ($815) {
+                                                    var $816 = !member430($810.value0)(reuseContext2.directRecPtrVars);
+                                                    if ($816) {
+                                                      var $817 = closedRecordStruct(reuseContext2.typedRecordLayouts)(v2)(reuseContext2.knownRecordShapes)(inferTypeExpr(v4)(v82)(v9)(v10)(v16.value0));
+                                                      if ($817 instanceof Just) {
+                                                        var $818 = member1107(v16.value1.value0)($817.value0.fieldSet);
+                                                        if ($818) {
+                                                          var $819 = isNothing(lookupRecordFieldKind(reuseContext2.typedRecordLayouts)($817.value0.structName)(v16.value1.value0));
+                                                          if ($819) {
+                                                            var $820 = length(argsCodeArray) === m;
+                                                            if ($820) {
                                                               var fIdent = recordFieldIdent(v2)(v16.value1.value0);
                                                               var fBase = fieldBase(v2)(v16.value1.value0);
                                                               var baseRef = (function() {
-                                                                var $820 = member1107($809.value0)(reuseContext2.borrowedRefValVars);
-                                                                if ($820) {
-                                                                  return $809.value0;
+                                                                var $821 = member1107($810.value0)(reuseContext2.borrowedRefValVars);
+                                                                if ($821) {
+                                                                  return $810.value0;
                                                                 }
                                                                 ;
-                                                                return "&" + $809.value0;
+                                                                return "&" + $810.value0;
                                                               })();
                                                               var argNames = joinWith(", ")(mapWithIndex2(function(i) {
                                                                 return function(v18) {
@@ -213409,7 +213340,7 @@ var genApp = function(v) {
                                                                   return "let __rc_a" + (show159(i) + (" = " + (boxUnbox(v2)(v3)(v9)(v4)(Any.value)(argTypeAt(i))(aCode) + "; ")));
                                                                 };
                                                               })(argsCodeArray);
-                                                              var callExpr = "{ " + (joinWith("")(argBinds) + ("match " + (baseRef + (" { purust_core::Value::" + ($816.value0.structName + ("(ref __rr) => __rr." + (fIdent + (".as_ref().unwrap().call_func" + (show159(m) + ("(" + (argNames + ("), __rb => purust_core::cold_call(|| (__rb.__purust_borrow_" + (fBase + ("()).call_func" + (show159(m) + ("(" + (argNames + ")) } }")))))))))))))))));
+                                                              var callExpr = "{ " + (joinWith("")(argBinds) + ("match " + (baseRef + (" { purust_core::Value::" + ($817.value0.structName + ("(ref __rr) => __rr." + (fIdent + (".as_ref().unwrap().call_func" + (show159(m) + ("(" + (argNames + ("), __rb => purust_core::cold_call(|| (__rb.__purust_borrow_" + (fBase + ("()).call_func" + (show159(m) + ("(" + (argNames + ")) } }")))))))))))))))));
                                                               return new Just(wrapTargetBoxed2(boxUnbox(v2)(v3)(v9)(v4)(v12)(Any.value)(callExpr)));
                                                             }
                                                             ;
@@ -213470,8 +213401,8 @@ var genApp = function(v) {
                                 throw new Error("Failed pattern match at Purust.CodeGen.Expr.AppEmit (line 67, column 28 - line 69, column 22): " + [v6.targetUnboxedRet.constructor.name]);
                               };
                               var reuseContext = (function() {
-                                var $829 = isNothing(v6.targetUnboxedRet);
-                                if ($829) {
+                                var $830 = isNothing(v6.targetUnboxedRet);
+                                if ($830) {
                                   return v6;
                                 }
                                 ;
@@ -213652,7 +213583,7 @@ var union87 = /* @__PURE__ */ union2(ordString);
 var union138 = /* @__PURE__ */ union2(ordString);
 var eq715 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqFlatMapKind));
 var lookup263 = /* @__PURE__ */ lookup2(ordString);
-var delete124 = /* @__PURE__ */ $$delete2(ordString);
+var delete123 = /* @__PURE__ */ $$delete2(ordString);
 var insert194 = /* @__PURE__ */ insert(ordString);
 var insert241 = /* @__PURE__ */ insert2(ordString);
 var unions21 = /* @__PURE__ */ unions2(foldableArray)(ordString);
@@ -214134,7 +214065,7 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                         var v12 = extractDirectAbsParams(1)(args[1]);
                                         if (v12 instanceof Just && v12.value0.value0.length === 1) {
                                           var v13 = emitBorrowedObj(union87(alive)(freeVariables(args[1])))(args[0]);
-                                          var outerFree = delete124(v12["value0"]["value0"][0])(freeVariables(v12.value0.value1));
+                                          var outerFree = delete123(v12["value0"]["value0"][0])(freeVariables(v12.value0.value1));
                                           var mReuse0 = (function() {
                                             var $283 = v12["value0"]["value0"][0] !== "_";
                                             if ($283) {
@@ -214143,7 +214074,7 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                             ;
                                             return reuseContext;
                                           })();
-                                          var mAlive = delete124(v12["value0"]["value0"][0])(union87(alive)(outerFree));
+                                          var mAlive = delete123(v12["value0"]["value0"][0])(union87(alive)(outerFree));
                                           var cbArgTys = extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(args[1]));
                                           var vTy = fromMaybe(Any.value)(index(cbArgTys)(0));
                                           var mBound = (function() {
@@ -214378,11 +214309,11 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                               return v15 !== "_";
                                             })([v12["value0"]["value0"][0], v12["value0"]["value0"][1]]))(reuseContext);
                                             var pBodyFvs = freeVariables(v12.value0.value1);
-                                            var pOuterFree = delete124(v12["value0"]["value0"][1])(delete124(v12["value0"]["value0"][0])(pBodyFvs));
+                                            var pOuterFree = delete123(v12["value0"]["value0"][1])(delete123(v12["value0"]["value0"][0])(pBodyFvs));
                                             var vUsed = v12["value0"]["value0"][1] !== "_" && member209(v12["value0"]["value0"][1])(pBodyFvs);
                                             var pArgTys = extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(args[0]));
                                             var vTy = fromMaybe(Any.value)(index(pArgTys)(1));
-                                            var pAlive = delete124(v12["value0"]["value0"][1])(delete124(v12["value0"]["value0"][0])(union87(alive)(pOuterFree)));
+                                            var pAlive = delete123(v12["value0"]["value0"][1])(delete123(v12["value0"]["value0"][0])(union87(alive)(pOuterFree)));
                                             var mReuse0 = (function() {
                                               var $323 = v13.value0.mP !== "_";
                                               if ($323) {
@@ -214391,7 +214322,7 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                               ;
                                               return reuseContext;
                                             })();
-                                            var mOuterFree = delete124(v13.value0.mP)(freeVariables(v13.value0.mBody));
+                                            var mOuterFree = delete123(v13.value0.mP)(freeVariables(v13.value0.mBody));
                                             var mArgTys = extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(v13.value0.mapCb));
                                             var mVTy = fromMaybe(Any.value)(index(mArgTys)(0));
                                             var mBound = (function() {
@@ -214697,7 +214628,7 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                               ;
                                               return mReuse0;
                                             })();
-                                            var mAlive = delete124(v13.value0.mP)(unions21([alive, freeVariables(args[0]), mOuterFree]));
+                                            var mAlive = delete123(v13.value0.mP)(unions21([alive, freeVariables(args[0]), mOuterFree]));
                                             var mBodyRaw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(mReuse)(Nothing.value)(aritiesMap)(globalClassFields)(mBound)(mAlive)(false)(v13.value0.mBody);
                                             var mappedInit = (function() {
                                               if (mIsCopyScalar) {
@@ -214769,8 +214700,8 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                             var vTy = fromMaybe(Any.value)(index(pArgTys)(1));
                                             var bodyFvs = freeVariables(v12.value0.value1);
                                             var kUsed = v12["value0"]["value0"][0] !== "_" && member209(v12["value0"]["value0"][0])(bodyFvs);
-                                            var outerFree = delete124(v12["value0"]["value0"][1])(delete124(v12["value0"]["value0"][0])(bodyFvs));
-                                            var pAlive = delete124(v12["value0"]["value0"][1])(delete124(v12["value0"]["value0"][0])(union87(alive)(outerFree)));
+                                            var outerFree = delete123(v12["value0"]["value0"][1])(delete123(v12["value0"]["value0"][0])(bodyFvs));
+                                            var pAlive = delete123(v12["value0"]["value0"][1])(delete123(v12["value0"]["value0"][0])(union87(alive)(outerFree)));
                                             var bindV = (function() {
                                               var $342 = v12["value0"]["value0"][1] === "_";
                                               if ($342) {
@@ -214882,7 +214813,7 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                               return reuseContext;
                                             })();
                                             var pBodyFvs = freeVariables(v12.value0.value1);
-                                            var pOuterFree = delete124(v12["value0"]["value0"][0])(pBodyFvs);
+                                            var pOuterFree = delete123(v12["value0"]["value0"][0])(pBodyFvs);
                                             var vUsed = v12["value0"]["value0"][0] !== "_" && member209(v12["value0"]["value0"][0])(pBodyFvs);
                                             var pArgTys = extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(args[0]));
                                             var vTy = fromMaybe(Any.value)(index(pArgTys)(0));
@@ -214894,7 +214825,7 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                               return bound2;
                                             })();
                                             var pBodyTy = inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(pBound)(v12.value0.value1);
-                                            var pAlive = delete124(v12["value0"]["value0"][0])(union87(alive)(pOuterFree));
+                                            var pAlive = delete123(v12["value0"]["value0"][0])(union87(alive)(pOuterFree));
                                             var mReuse0 = (function() {
                                               var $384 = v13.value0.mP !== "_";
                                               if ($384) {
@@ -214903,7 +214834,7 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                               ;
                                               return reuseContext;
                                             })();
-                                            var mOuterFree = delete124(v13.value0.mP)(freeVariables(v13.value0.mBody));
+                                            var mOuterFree = delete123(v13.value0.mP)(freeVariables(v13.value0.mBody));
                                             var mArgTys = extractAllArgTypes(inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(bound2)(v13.value0.mapCb));
                                             var mVTy = fromMaybe(Any.value)(index(mArgTys)(0));
                                             var mBound = (function() {
@@ -215211,7 +215142,7 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                               ;
                                               return mReuse0;
                                             })();
-                                            var mAlive = delete124(v13.value0.mP)(unions21([alive, freeVariables(args[0]), mOuterFree]));
+                                            var mAlive = delete123(v13.value0.mP)(unions21([alive, freeVariables(args[0]), mOuterFree]));
                                             var mBodyRaw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(mReuse)(Nothing.value)(aritiesMap)(globalClassFields)(mBound)(mAlive)(false)(v13.value0.mBody);
                                             var mappedInit = (function() {
                                               if (mIsCopyScalar) {
@@ -215264,8 +215195,8 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                               ;
                                               return bound2;
                                             })();
-                                            var outerFree = delete124(v12["value0"]["value0"][0])(freeVariables(v12.value0.value1));
-                                            var pAlive = delete124(v12["value0"]["value0"][0])(union87(alive)(outerFree));
+                                            var outerFree = delete123(v12["value0"]["value0"][0])(freeVariables(v12.value0.value1));
+                                            var pAlive = delete123(v12["value0"]["value0"][0])(union87(alive)(outerFree));
                                             var bodyTy = inferTypeExpr(currentMod)(aritiesMap)(globalClassFields)(pBound)(v12.value0.value1);
                                             var bodyRaw = emitExpr(renames)(valueEnums)(currentMod)(allZeroArity)(reuseContext)(Nothing.value)(aritiesMap)(globalClassFields)(pBound)(pAlive)(false)(v12.value0.value1);
                                             var bodyCode = boxUnbox(renames)(valueEnums)(globalClassFields)(currentMod)($$Boolean.value)(bodyTy)(bodyRaw);
@@ -215298,8 +215229,8 @@ var emitForeignObjectIntrinsicCall = function(emitExpr) {
                                           var v13 = emitBorrowedObj(union87(alive)(freeVariables(args[0])))(args[2]);
                                           var bodyFvs = freeVariables(v12.value0.value1);
                                           var kUsed = v12["value0"]["value0"][1] !== "_" && member209(v12["value0"]["value0"][1])(bodyFvs);
-                                          var outerFree = delete124(v12["value0"]["value0"][2])(delete124(v12["value0"]["value0"][1])(delete124(v12["value0"]["value0"][0])(bodyFvs)));
-                                          var fAlive = delete124(v12["value0"]["value0"][2])(delete124(v12["value0"]["value0"][1])(delete124(v12["value0"]["value0"][0])(union87(alive)(outerFree))));
+                                          var outerFree = delete123(v12["value0"]["value0"][2])(delete123(v12["value0"]["value0"][1])(delete123(v12["value0"]["value0"][0])(bodyFvs)));
+                                          var fAlive = delete123(v12["value0"]["value0"][2])(delete123(v12["value0"]["value0"][1])(delete123(v12["value0"]["value0"][0])(union87(alive)(outerFree))));
                                           var bindV = (function() {
                                             var $413 = v12["value0"]["value0"][2] === "_";
                                             if ($413) {
@@ -218451,7 +218382,7 @@ var map946 = /* @__PURE__ */ map(functorArray);
 var unwrap116 = /* @__PURE__ */ unwrap();
 var lookup433 = /* @__PURE__ */ lookup2(ordString);
 var union140 = /* @__PURE__ */ union2(ordString);
-var delete125 = /* @__PURE__ */ $$delete(ordString);
+var delete124 = /* @__PURE__ */ $$delete(ordString);
 var delete214 = /* @__PURE__ */ $$delete(ordString);
 var delete35 = /* @__PURE__ */ $$delete(ordString);
 var fromFoldable521 = /* @__PURE__ */ fromFoldable4(foldableArray)(ordString);
@@ -220397,7 +220328,7 @@ var emitTrmcListFilter = function(emitExpr) {
                                 worklistTupleParams: boxCtx.worklistTupleParams,
                                 borrowedAdtVars: insert242(spec.paramName)(boxCtx.borrowedAdtVars),
                                 borrowedRcAdtVars: $$delete66(spec.paramName)(boxCtx.borrowedRcAdtVars),
-                                linearLoopMaps: delete125(spec.paramName)(boxCtx.linearLoopMaps),
+                                linearLoopMaps: delete124(spec.paramName)(boxCtx.linearLoopMaps),
                                 stackListParams: delete214(spec.paramName)(boxCtx.stackListParams),
                                 unboxedVars: delete35(spec.paramName)(boxCtx.unboxedVars)
                               };
@@ -235094,7 +235025,7 @@ var bind937 = /* @__PURE__ */ bind(bindMaybe);
 var fromFoldable254 = /* @__PURE__ */ fromFoldable4(foldableArray)(ordSTArrElemKind);
 var map2169 = /* @__PURE__ */ map(functorArray);
 var pure248 = /* @__PURE__ */ pure(applicativeMaybe);
-var delete126 = /* @__PURE__ */ $$delete2(ordString);
+var delete125 = /* @__PURE__ */ $$delete2(ordString);
 var insert1105 = /* @__PURE__ */ insert(ordString);
 var insert244 = /* @__PURE__ */ insert2(ordString);
 var bind1032 = /* @__PURE__ */ bind(bindMaybe);
@@ -235647,7 +235578,7 @@ var analyzeLocalSTArrayWith = function(valueEnums) {
                                 var nm = localIdentOf(v.value0)(v.value1);
                                 var $281 = isPureNoTarget(tSet)(v.value2);
                                 if ($281) {
-                                  var tSet$prime = delete126(nm)(tSet);
+                                  var tSet$prime = delete125(nm)(tSet);
                                   var $282 = isEmpty2(tSet$prime);
                                   if ($282) {
                                     return new Just(emptyRes);
@@ -235670,7 +235601,7 @@ var analyzeLocalSTArrayWith = function(valueEnums) {
                               if (v instanceof EffectBind) {
                                 return bind1032(go(curStEnv)(tSet)(curBound)(v.value2))(function(r1) {
                                   var nm2 = localIdentOf(v.value0)(v.value1);
-                                  var tSet$prime2 = delete126(nm2)(tSet);
+                                  var tSet$prime2 = delete125(nm2)(tSet);
                                   var $288 = isEmpty2(tSet$prime2);
                                   if ($288) {
                                     return new Just(r1);
@@ -235810,7 +235741,7 @@ var analyzeLocalSTArrayWith = function(valueEnums) {
                                             ;
                                             return insert1105(idxNm)(Int.value)(curBound);
                                           })();
-                                          var tSet$prime2 = delete126(idxNm)(tSet);
+                                          var tSet$prime2 = delete125(idxNm)(tSet);
                                           return go($$delete72(idxNm)(curStEnv))(tSet$prime2)(loopBound)(innerReal);
                                         }
                                         ;
@@ -235840,7 +235771,7 @@ var analyzeLocalSTArrayWith = function(valueEnums) {
                                             ;
                                             return insert1105(elNm)(Any.value)(curBound);
                                           })();
-                                          var tSet$prime2 = delete126(elNm)(tSet);
+                                          var tSet$prime2 = delete125(elNm)(tSet);
                                           return go($$delete72(elNm)(curStEnv))(tSet$prime2)(loopBound)(innerReal);
                                         }
                                         ;
@@ -235873,7 +235804,7 @@ var analyzeLocalSTArrayWith = function(valueEnums) {
                                               var $364 = isPureNoTarget(st.tSet)(pl.val);
                                               if ($364) {
                                                 return pure332({
-                                                  tSet: delete126(pl.name)(st.tSet),
+                                                  tSet: delete125(pl.name)(st.tSet),
                                                   stEnv: updateStEnv(pl.name)(pl.val)(st.stEnv)
                                                 });
                                               }
@@ -235893,7 +235824,7 @@ var analyzeLocalSTArrayWith = function(valueEnums) {
                                           tSet,
                                           stEnv: curStEnv
                                         }))(cb.preludeLets))(function(preState) {
-                                          var tSetBody = delete126(cb.trParamName)(preState.tSet);
+                                          var tSetBody = delete125(cb.trParamName)(preState.tSet);
                                           var stEnvBody = $$delete72(cb.trParamName)(preState.stEnv);
                                           var cbExp = expandSmallDirectEffCalls(currentMod)(reuseContext.directEffFns)(cb.stepBody);
                                           var cbBound = insert1105(cb.trParamName)(cb.paramTy)(cb.innerBound);
@@ -243487,7 +243418,7 @@ var map1723 = /* @__PURE__ */ map(functorNonEmptyArray);
 var map1822 = /* @__PURE__ */ map(functorMaybe);
 var map1919 = /* @__PURE__ */ map(functorMaybe);
 var insert329 = /* @__PURE__ */ insert(ordString);
-var delete127 = /* @__PURE__ */ $$delete(ordString);
+var delete126 = /* @__PURE__ */ $$delete(ordString);
 var map2019 = /* @__PURE__ */ map(functorMaybe);
 var map2174 = /* @__PURE__ */ map(functorMaybe);
 var eq367 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqExprType));
@@ -245242,7 +245173,7 @@ var tryEmitFusedSplitFold = function(v) {
               worklistNextVars: v.reuseContext.worklistNextVars,
               worklistTupleParams: v.reuseContext.worklistTupleParams,
               borrowedStrVars: insert250(info2.elParam)($$delete75(info2.accParam)(v.reuseContext.borrowedStrVars)),
-              knownAsciiStrVars: insert329(info2.elParam)("__sp_txt_ascii")(delete127(info2.accParam)(v.reuseContext.knownAsciiStrVars)),
+              knownAsciiStrVars: insert329(info2.elParam)("__sp_txt_ascii")(delete126(info2.accParam)(v.reuseContext.knownAsciiStrVars)),
               borrowedAdtVars: $$delete75(info2.elParam)($$delete75(info2.accParam)(v.reuseContext.borrowedAdtVars))
             };
             var stepAlive = $$delete75(info2.elParam)($$delete75(info2.accParam)(union101(v.alive)(bodyFvs)));
@@ -250779,7 +250710,7 @@ var map2218 = /* @__PURE__ */ map(functorArray);
 var map2316 = /* @__PURE__ */ map(functorArray);
 var eq454 = /* @__PURE__ */ eq(eqExprType);
 var insert1113 = /* @__PURE__ */ insert2(ordString);
-var delete128 = /* @__PURE__ */ $$delete(ordString);
+var delete127 = /* @__PURE__ */ $$delete(ordString);
 var lookup723 = /* @__PURE__ */ lookup2(ordString);
 var lookup818 = /* @__PURE__ */ lookup2(ordString);
 var intersection32 = /* @__PURE__ */ intersection2(ordString);
@@ -252075,7 +252006,7 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                       })(),
                                                       borrowedAdtVars: $$delete78(inEl)(curCtx.borrowedAdtVars),
                                                       stackStrVars: $$delete78(inEl)(curCtx.stackStrVars),
-                                                      packedStr7Vars: delete128(inEl)(curCtx.packedStr7Vars)
+                                                      packedStr7Vars: delete127(inEl)(curCtx.packedStr7Vars)
                                                     };
                                                     var inBound = (function() {
                                                       var $561 = inEl !== "_";
@@ -252973,7 +252904,7 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                               borrowedStrVars: $$delete78(lName)(curCtx.borrowedStrVars),
                                                               borrowedRefValVars: $$delete78(lName)(curCtx.borrowedRefValVars),
                                                               stackStrVars: $$delete78(lName)(curCtx.stackStrVars),
-                                                              packedStr7Vars: delete128(lName)(curCtx.packedStr7Vars)
+                                                              packedStr7Vars: delete127(lName)(curCtx.packedStr7Vars)
                                                             };
                                                             var nextBound = insert256(lName)(fromMaybe(Any.value)(lookup818(v7.value0)(curBound)))(curBound);
                                                             return "{ let " + (lName + (" = " + (v7.value0 + ("; " + (emitLeafUpdate(nextCtx)(nextBound)(curAlive)(v4.value3) + " }")))));
@@ -253110,7 +253041,7 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                               borrowedAdtVars: $$delete78(lName)(curCtx.borrowedAdtVars),
                                                               borrowedRefValVars: $$delete78(lName)(curCtx.borrowedRefValVars),
                                                               stackStrVars: $$delete78(lName)(curCtx.stackStrVars),
-                                                              packedStr7Vars: delete128(lName)(curCtx.packedStr7Vars)
+                                                              packedStr7Vars: delete127(lName)(curCtx.packedStr7Vars)
                                                             };
                                                             var nextBound = insert256(lName)($$String.value)(curBound);
                                                             return "{ let mut " + (lName + (": &str = " + (v7.value0 + ("; " + (emitLeafUpdate(nextCtx)(nextBound)(curAlive)(v4.value3) + " }")))));
@@ -253247,7 +253178,7 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                               borrowedAdtVars: $$delete78(lName)(curCtx.borrowedAdtVars),
                                                               borrowedStrVars: $$delete78(lName)(curCtx.borrowedStrVars),
                                                               stackStrVars: $$delete78(lName)(curCtx.stackStrVars),
-                                                              packedStr7Vars: delete128(lName)(curCtx.packedStr7Vars)
+                                                              packedStr7Vars: delete127(lName)(curCtx.packedStr7Vars)
                                                             };
                                                             var nextBound = insert256(lName)(fromMaybe(Any.value)(lookup818(v7.value0)(curBound)))(curBound);
                                                             return "{ let " + (lName + (" = " + (v7.value0 + ("; " + (emitLeafUpdate(nextCtx)(nextBound)(curAlive)(v4.value3) + " }")))));
@@ -253385,7 +253316,7 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                             borrowedStrVars: $$delete78(lName)(curCtx.borrowedStrVars),
                                                             borrowedRefValVars: $$delete78(lName)(curCtx.borrowedRefValVars),
                                                             stackStrVars: $$delete78(lName)(curCtx.stackStrVars),
-                                                            packedStr7Vars: delete128(lName)(curCtx.packedStr7Vars)
+                                                            packedStr7Vars: delete127(lName)(curCtx.packedStr7Vars)
                                                           };
                                                           var nextBound = insert256(lName)(vTy)(curBound);
                                                           return "{ let mut " + (lName + (" = " + (vRaw + ("; " + (emitLeafUpdate(nextCtx)(nextBound)(curAlive)(v4.value3) + " }")))));
@@ -253617,152 +253548,153 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                           return Nothing.value;
                                         })();
                                         var borrowRecordEl = isNothing(mbSrcWorklist) && (!borrowStrEl && (isNothing(borrowAdtTy) && (elParam !== "_" && (elTyRepr === "crate::UnknownType" && onlyRecordPropStep(elParam)(rwStep)))));
+                                        var baseShReuse = shadowReuseVars([elParam, accParam])(reuseContext);
                                         var cleanedReuse = {
-                                          activeArena: reuseContext.activeArena,
-                                          activeScopedEnv: reuseContext.activeScopedEnv,
-                                          adtArraySliceVars: reuseContext.adtArraySliceVars,
-                                          adtBorrowFns: reuseContext.adtBorrowFns,
-                                          altFailJoin: reuseContext.altFailJoin,
-                                          arenaAdts: reuseContext.arenaAdts,
-                                          arenaEqWorkers: reuseContext.arenaEqWorkers,
-                                          arenaFns: reuseContext.arenaFns,
-                                          balancedSlabPairs: reuseContext.balancedSlabPairs,
-                                          borrowedTupleVars: reuseContext.borrowedTupleVars,
-                                          boxedArraySliceVars: reuseContext.boxedArraySliceVars,
-                                          childCases: reuseContext.childCases,
-                                          closedCalls: reuseContext.closedCalls,
-                                          constCharArrays: reuseContext.constCharArrays,
-                                          constructors: reuseContext.constructors,
-                                          countedLoopBounds: reuseContext.countedLoopBounds,
-                                          cowStrTupleFns: reuseContext.cowStrTupleFns,
-                                          deadCellCandidates: reuseContext.deadCellCandidates,
-                                          deferredDirectEffVars: reuseContext.deferredDirectEffVars,
-                                          devMode: reuseContext.devMode,
-                                          directEffFns: reuseContext.directEffFns,
-                                          directRecPtrVars: reuseContext.directRecPtrVars,
-                                          downcastAdtVars: reuseContext.downcastAdtVars,
-                                          downcastMaybeAdtVars: reuseContext.downcastMaybeAdtVars,
-                                          endoListBuilders: reuseContext.endoListBuilders,
-                                          ffiPborrowFns: reuseContext.ffiPborrowFns,
-                                          flatMapFoldLoops: reuseContext.flatMapFoldLoops,
-                                          flatMapVars: reuseContext.flatMapVars,
-                                          functionIterators: reuseContext.functionIterators,
-                                          fusedInlineStr: reuseContext.fusedInlineStr,
-                                          hasStandardListMod: reuseContext.hasStandardListMod,
-                                          hasStandardListTypes: reuseContext.hasStandardListTypes,
-                                          hasStandardMap: reuseContext.hasStandardMap,
-                                          headPeelListFns: reuseContext.headPeelListFns,
-                                          hoParamVars: reuseContext.hoParamVars,
-                                          hoSpecFns: reuseContext.hoSpecFns,
-                                          hoistedCtorFields: reuseContext.hoistedCtorFields,
-                                          hoistedForeignObjVars: reuseContext.hoistedForeignObjVars,
-                                          hoistedRefs: reuseContext.hoistedRefs,
-                                          inPlaceCompact: reuseContext.inPlaceCompact,
-                                          int32SliceVars: reuseContext.int32SliceVars,
-                                          intArraySliceVars: reuseContext.intArraySliceVars,
-                                          intRefVars: reuseContext.intRefVars,
-                                          intSTArrVars: reuseContext.intSTArrVars,
-                                          knownAsciiCharVars: reuseContext.knownAsciiCharVars,
-                                          knownAsciiStrVars: reuseContext.knownAsciiStrVars,
-                                          knownRecordShapes: reuseContext.knownRecordShapes,
-                                          knownValPayloadTys: reuseContext.knownValPayloadTys,
-                                          lazySelfVars: reuseContext.lazySelfVars,
-                                          linearMapScalarRec: reuseContext.linearMapScalarRec,
-                                          localAdtBorrowLoops: reuseContext.localAdtBorrowLoops,
-                                          localArenaRecLoops: reuseContext.localArenaRecLoops,
-                                          localCapAsciiLoops: reuseContext.localCapAsciiLoops,
-                                          localCtorHelpers: reuseContext.localCtorHelpers,
-                                          localDirectFns: reuseContext.localDirectFns,
-                                          localEqAliases: reuseContext.localEqAliases,
-                                          localEqWorkers: reuseContext.localEqWorkers,
-                                          localFoldStepFns: reuseContext.localFoldStepFns,
-                                          localInt32Vars: reuseContext.localInt32Vars,
-                                          localListFilterAliases: reuseContext.localListFilterAliases,
-                                          localListMapAliases: reuseContext.localListMapAliases,
-                                          localOrdKinds: reuseContext.localOrdKinds,
-                                          localRangeFns: reuseContext.localRangeFns,
-                                          localRecordHelpers: reuseContext.localRecordHelpers,
-                                          localStackAdts: reuseContext.localStackAdts,
-                                          localStateIdApps: reuseContext.localStateIdApps,
-                                          localStrAsciiLoops: reuseContext.localStrAsciiLoops,
-                                          localStrBorrowLoops: reuseContext.localStrBorrowLoops,
-                                          localTakeDummies: reuseContext.localTakeDummies,
-                                          localTraversables: reuseContext.localTraversables,
-                                          loopAlwaysOkCtor: reuseContext.loopAlwaysOkCtor,
-                                          numArraySliceVars: reuseContext.numArraySliceVars,
-                                          packedStr7Vars: reuseContext.packedStr7Vars,
-                                          phantomFunctors: reuseContext.phantomFunctors,
-                                          plainScalarAdts: reuseContext.plainScalarAdts,
-                                          plainTrees: reuseContext.plainTrees,
-                                          postChildCases: reuseContext.postChildCases,
-                                          privateWorkers: reuseContext.privateWorkers,
-                                          provenIntCtorVars: reuseContext.provenIntCtorVars,
-                                          rangeListFns: reuseContext.rangeListFns,
-                                          revAccListBuilders: reuseContext.revAccListBuilders,
-                                          roStrMapFns: reuseContext.roStrMapFns,
-                                          roStrMapForeachStrFns: reuseContext.roStrMapForeachStrFns,
-                                          sborrowAsciiFns: reuseContext.sborrowAsciiFns,
-                                          scalarizedRecExitVars: reuseContext.scalarizedRecExitVars,
-                                          scopedEnvFns: reuseContext.scopedEnvFns,
-                                          sliceOnlyIntVars: reuseContext.sliceOnlyIntVars,
-                                          smallMulIntVars: reuseContext.smallMulIntVars,
-                                          smallMulMaybeIntVars: reuseContext.smallMulMaybeIntVars,
-                                          snocStrParams: reuseContext.snocStrParams,
-                                          snocVecParams: reuseContext.snocVecParams,
-                                          spineConsumers: reuseContext.spineConsumers,
-                                          spineInitVec: reuseContext.spineInitVec,
-                                          spineProducers: reuseContext.spineProducers,
-                                          stWorkerSpecs: reuseContext.stWorkerSpecs,
-                                          stackListParams: reuseContext.stackListParams,
-                                          stackStrAccParams: reuseContext.stackStrAccParams,
-                                          stackStrVars: reuseContext.stackStrVars,
-                                          strBorrowFns: reuseContext.strBorrowFns,
-                                          stringIntoFns: reuseContext.stringIntoFns,
-                                          suffixCopySpec: reuseContext.suffixCopySpec,
-                                          targetArrayPush: reuseContext.targetArrayPush,
-                                          targetCowStr: reuseContext.targetCowStr,
-                                          targetStrOut: reuseContext.targetStrOut,
-                                          targetUnboxedEffScalar: reuseContext.targetUnboxedEffScalar,
-                                          targetUnboxedRet: reuseContext.targetUnboxedRet,
-                                          tcoListConsumers: reuseContext.tcoListConsumers,
-                                          tcoListProducers: reuseContext.tcoListProducers,
-                                          tcoRecValFns: reuseContext.tcoRecValFns,
-                                          typedRecordLayouts: reuseContext.typedRecordLayouts,
-                                          unboxedAsciiFns: reuseContext.unboxedAsciiFns,
-                                          unboxedLocalRecs: reuseContext.unboxedLocalRecs,
-                                          unboxedRecStateFns: reuseContext.unboxedRecStateFns,
-                                          unboxedRecStateVars: reuseContext.unboxedRecStateVars,
-                                          unboxedRetFns: reuseContext.unboxedRetFns,
-                                          unboxedVars: reuseContext.unboxedVars,
-                                          uncurriedFns: reuseContext.uncurriedFns,
-                                          unwrappedUncurriedVars: reuseContext.unwrappedUncurriedVars,
-                                          valBorrowFns: reuseContext.valBorrowFns,
-                                          valRefVars: reuseContext.valRefVars,
-                                          workers: reuseContext.workers,
-                                          worklistNextVars: reuseContext.worklistNextVars,
-                                          worklistTupleParams: reuseContext.worklistTupleParams,
+                                          activeArena: baseShReuse.activeArena,
+                                          activeScopedEnv: baseShReuse.activeScopedEnv,
+                                          adtArraySliceVars: baseShReuse.adtArraySliceVars,
+                                          adtBorrowFns: baseShReuse.adtBorrowFns,
+                                          altFailJoin: baseShReuse.altFailJoin,
+                                          arenaAdts: baseShReuse.arenaAdts,
+                                          arenaEqWorkers: baseShReuse.arenaEqWorkers,
+                                          arenaFns: baseShReuse.arenaFns,
+                                          balancedSlabPairs: baseShReuse.balancedSlabPairs,
+                                          borrowedRcAdtVars: baseShReuse.borrowedRcAdtVars,
+                                          borrowedTupleVars: baseShReuse.borrowedTupleVars,
+                                          boxedArraySliceVars: baseShReuse.boxedArraySliceVars,
+                                          childCases: baseShReuse.childCases,
+                                          closedCalls: baseShReuse.closedCalls,
+                                          constCharArrays: baseShReuse.constCharArrays,
+                                          constructors: baseShReuse.constructors,
+                                          countedLoopBounds: baseShReuse.countedLoopBounds,
+                                          cowStrTupleFns: baseShReuse.cowStrTupleFns,
+                                          deadCellCandidates: baseShReuse.deadCellCandidates,
+                                          deferredDirectEffVars: baseShReuse.deferredDirectEffVars,
+                                          devMode: baseShReuse.devMode,
+                                          directEffFns: baseShReuse.directEffFns,
+                                          directRecPtrVars: baseShReuse.directRecPtrVars,
+                                          downcastAdtVars: baseShReuse.downcastAdtVars,
+                                          downcastMaybeAdtVars: baseShReuse.downcastMaybeAdtVars,
+                                          endoListBuilders: baseShReuse.endoListBuilders,
+                                          ffiPborrowFns: baseShReuse.ffiPborrowFns,
+                                          flatMapFoldLoops: baseShReuse.flatMapFoldLoops,
+                                          flatMapVars: baseShReuse.flatMapVars,
+                                          functionIterators: baseShReuse.functionIterators,
+                                          fusedInlineStr: baseShReuse.fusedInlineStr,
+                                          hasStandardListMod: baseShReuse.hasStandardListMod,
+                                          hasStandardListTypes: baseShReuse.hasStandardListTypes,
+                                          hasStandardMap: baseShReuse.hasStandardMap,
+                                          headPeelListFns: baseShReuse.headPeelListFns,
+                                          hoParamVars: baseShReuse.hoParamVars,
+                                          hoSpecFns: baseShReuse.hoSpecFns,
+                                          hoistedCtorFields: baseShReuse.hoistedCtorFields,
+                                          hoistedForeignObjVars: baseShReuse.hoistedForeignObjVars,
+                                          hoistedRefs: baseShReuse.hoistedRefs,
+                                          inPlaceCompact: baseShReuse.inPlaceCompact,
+                                          int32SliceVars: baseShReuse.int32SliceVars,
+                                          intArraySliceVars: baseShReuse.intArraySliceVars,
+                                          intRefVars: baseShReuse.intRefVars,
+                                          intSTArrVars: baseShReuse.intSTArrVars,
+                                          knownAsciiCharVars: baseShReuse.knownAsciiCharVars,
+                                          knownAsciiStrVars: baseShReuse.knownAsciiStrVars,
+                                          knownRecordShapes: baseShReuse.knownRecordShapes,
+                                          knownValPayloadTys: baseShReuse.knownValPayloadTys,
+                                          lazySelfVars: baseShReuse.lazySelfVars,
+                                          linearMapScalarRec: baseShReuse.linearMapScalarRec,
+                                          localAdtBorrowLoops: baseShReuse.localAdtBorrowLoops,
+                                          localArenaRecLoops: baseShReuse.localArenaRecLoops,
+                                          localCapAsciiLoops: baseShReuse.localCapAsciiLoops,
+                                          localCtorHelpers: baseShReuse.localCtorHelpers,
+                                          localDirectFns: baseShReuse.localDirectFns,
+                                          localEqAliases: baseShReuse.localEqAliases,
+                                          localEqWorkers: baseShReuse.localEqWorkers,
+                                          localFoldStepFns: baseShReuse.localFoldStepFns,
+                                          localInt32Vars: baseShReuse.localInt32Vars,
+                                          localListFilterAliases: baseShReuse.localListFilterAliases,
+                                          localListMapAliases: baseShReuse.localListMapAliases,
+                                          localOrdKinds: baseShReuse.localOrdKinds,
+                                          localRangeFns: baseShReuse.localRangeFns,
+                                          localRecordHelpers: baseShReuse.localRecordHelpers,
+                                          localStackAdts: baseShReuse.localStackAdts,
+                                          localStateIdApps: baseShReuse.localStateIdApps,
+                                          localStrAsciiLoops: baseShReuse.localStrAsciiLoops,
+                                          localStrBorrowLoops: baseShReuse.localStrBorrowLoops,
+                                          localTakeDummies: baseShReuse.localTakeDummies,
+                                          localTraversables: baseShReuse.localTraversables,
+                                          loopAlwaysOkCtor: baseShReuse.loopAlwaysOkCtor,
+                                          numArraySliceVars: baseShReuse.numArraySliceVars,
+                                          packedStr7Vars: baseShReuse.packedStr7Vars,
+                                          phantomFunctors: baseShReuse.phantomFunctors,
+                                          plainScalarAdts: baseShReuse.plainScalarAdts,
+                                          plainTrees: baseShReuse.plainTrees,
+                                          postChildCases: baseShReuse.postChildCases,
+                                          privateWorkers: baseShReuse.privateWorkers,
+                                          provenIntCtorVars: baseShReuse.provenIntCtorVars,
+                                          rangeListFns: baseShReuse.rangeListFns,
+                                          revAccListBuilders: baseShReuse.revAccListBuilders,
+                                          roStrMapFns: baseShReuse.roStrMapFns,
+                                          roStrMapForeachStrFns: baseShReuse.roStrMapForeachStrFns,
+                                          sborrowAsciiFns: baseShReuse.sborrowAsciiFns,
+                                          scalarizedRecExitVars: baseShReuse.scalarizedRecExitVars,
+                                          scopedEnvFns: baseShReuse.scopedEnvFns,
+                                          sliceOnlyIntVars: baseShReuse.sliceOnlyIntVars,
+                                          smallMulIntVars: baseShReuse.smallMulIntVars,
+                                          smallMulMaybeIntVars: baseShReuse.smallMulMaybeIntVars,
+                                          snocStrParams: baseShReuse.snocStrParams,
+                                          snocVecParams: baseShReuse.snocVecParams,
+                                          spineConsumers: baseShReuse.spineConsumers,
+                                          spineInitVec: baseShReuse.spineInitVec,
+                                          spineProducers: baseShReuse.spineProducers,
+                                          stWorkerSpecs: baseShReuse.stWorkerSpecs,
+                                          stackListParams: baseShReuse.stackListParams,
+                                          stackStrAccParams: baseShReuse.stackStrAccParams,
+                                          stackStrVars: baseShReuse.stackStrVars,
+                                          strBorrowFns: baseShReuse.strBorrowFns,
+                                          stringIntoFns: baseShReuse.stringIntoFns,
+                                          suffixCopySpec: baseShReuse.suffixCopySpec,
+                                          targetArrayPush: baseShReuse.targetArrayPush,
+                                          targetCowStr: baseShReuse.targetCowStr,
+                                          targetStrOut: baseShReuse.targetStrOut,
+                                          targetUnboxedEffScalar: baseShReuse.targetUnboxedEffScalar,
+                                          targetUnboxedRet: baseShReuse.targetUnboxedRet,
+                                          tcoListConsumers: baseShReuse.tcoListConsumers,
+                                          tcoListProducers: baseShReuse.tcoListProducers,
+                                          tcoRecValFns: baseShReuse.tcoRecValFns,
+                                          typedRecordLayouts: baseShReuse.typedRecordLayouts,
+                                          unboxedAsciiFns: baseShReuse.unboxedAsciiFns,
+                                          unboxedLocalRecs: baseShReuse.unboxedLocalRecs,
+                                          unboxedRecStateFns: baseShReuse.unboxedRecStateFns,
+                                          unboxedRecStateVars: baseShReuse.unboxedRecStateVars,
+                                          unboxedRetFns: baseShReuse.unboxedRetFns,
+                                          unboxedVars: baseShReuse.unboxedVars,
+                                          uncurriedFns: baseShReuse.uncurriedFns,
+                                          unwrappedUncurriedVars: baseShReuse.unwrappedUncurriedVars,
+                                          valBorrowFns: baseShReuse.valBorrowFns,
+                                          valRefVars: baseShReuse.valRefVars,
+                                          workers: baseShReuse.workers,
+                                          worklistNextVars: baseShReuse.worklistNextVars,
+                                          worklistTupleParams: baseShReuse.worklistTupleParams,
                                           borrowedStrVars: (function() {
                                             if (borrowStrEl) {
-                                              return insert1113(elParam)($$delete78(accParam)(reuseContext.borrowedStrVars));
+                                              return insert1113(elParam)(baseShReuse.borrowedStrVars);
                                             }
                                             ;
-                                            return $$delete78(elParam)($$delete78(accParam)(reuseContext.borrowedStrVars));
+                                            return baseShReuse.borrowedStrVars;
                                           })(),
                                           borrowedAdtVars: (function() {
                                             var $722 = isJust(borrowAdtTy);
                                             if ($722) {
-                                              return insert1113(elParam)($$delete78(accParam)(reuseContext.borrowedAdtVars));
+                                              return insert1113(elParam)(baseShReuse.borrowedAdtVars);
                                             }
                                             ;
-                                            return $$delete78(elParam)($$delete78(accParam)(reuseContext.borrowedAdtVars));
+                                            return baseShReuse.borrowedAdtVars;
                                           })(),
-                                          borrowedRcAdtVars: $$delete78(elParam)($$delete78(accParam)(reuseContext.borrowedRcAdtVars)),
                                           borrowedRefValVars: (function() {
                                             if (borrowRecordEl) {
-                                              return insert1113(elParam)($$delete78(accParam)(reuseContext.borrowedRefValVars));
+                                              return insert1113(elParam)(baseShReuse.borrowedRefValVars);
                                             }
                                             ;
-                                            return $$delete78(elParam)($$delete78(accParam)(reuseContext.borrowedRefValVars));
+                                            return baseShReuse.borrowedRefValVars;
                                           })(),
                                           unboxedTupleElemVars: (function() {
                                             if (mbSrcWorklist instanceof Just && elParam !== "_") {
@@ -253771,13 +253703,13 @@ var emitScalarizedFoldRecordLet = function(emitExpr) {
                                                 fstKind: mbSrcWorklist.value0.value1.fstKind,
                                                 sndVar: "__wl_el_1",
                                                 sndKind: mbSrcWorklist.value0.value1.sndKind
-                                              })(reuseContext.unboxedTupleElemVars);
+                                              })(baseShReuse.unboxedTupleElemVars);
                                             }
                                             ;
-                                            return delete216(elParam)(reuseContext.unboxedTupleElemVars);
+                                            return baseShReuse.unboxedTupleElemVars;
                                           })(),
-                                          linearLoopMaps: union221(strMapFields)(union221(linearFieldMap)(reuseContext.linearLoopMaps)),
-                                          twoListQueues: union312(queueFieldMap)(reuseContext.twoListQueues)
+                                          linearLoopMaps: union221(strMapFields)(union221(linearFieldMap)(baseShReuse.linearLoopMaps)),
+                                          twoListQueues: union312(queueFieldMap)(baseShReuse.twoListQueues)
                                         };
                                         var updateCode = emitLeafUpdate(cleanedReuse)(scalarLoopBound)(scalarLoopAlive)(rwStep);
                                         var loopBodyCode = (function() {
@@ -254767,7 +254699,7 @@ var insert261 = /* @__PURE__ */ insert(ordString);
 var map1261 = /* @__PURE__ */ map(functorMaybe);
 var insert332 = /* @__PURE__ */ insert(ordString);
 var $$delete79 = /* @__PURE__ */ $$delete2(ordString);
-var delete129 = /* @__PURE__ */ $$delete(ordString);
+var delete128 = /* @__PURE__ */ $$delete(ordString);
 var delete217 = /* @__PURE__ */ $$delete(ordString);
 var discard90 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
 var guard58 = /* @__PURE__ */ guard2(alternativeMaybe);
@@ -255267,7 +255199,7 @@ var tryEmitFlatMapLet = function(v) {
                   borrowedStrVars: $$delete79(name2)(v.reuseContext.borrowedStrVars),
                   borrowedAdtVars: $$delete79(name2)(v.reuseContext.borrowedAdtVars),
                   borrowedRcAdtVars: $$delete79(name2)(v.reuseContext.borrowedRcAdtVars),
-                  unboxedVars: delete129(name2)(v.reuseContext.unboxedVars),
+                  unboxedVars: delete128(name2)(v.reuseContext.unboxedVars),
                   hoParamVars: delete217(name2)(v.reuseContext.hoParamVars)
                 };
                 var fmProd = emitFlatMapProducer(v.emitExpr)(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(v.boxCtx)(v.mbLoop)(v.aritiesMap)(v.globalClassFields)(v.bound)(aliveForVal)(name2)(fm);
@@ -257845,7 +257777,7 @@ var bind658 = /* @__PURE__ */ bind(bindMaybe);
 var pure205 = /* @__PURE__ */ pure(applicativeMaybe);
 var insert263 = /* @__PURE__ */ insert(ordString);
 var $$delete80 = /* @__PURE__ */ $$delete(ordString);
-var delete130 = /* @__PURE__ */ $$delete(ordString);
+var delete129 = /* @__PURE__ */ $$delete(ordString);
 var delete218 = /* @__PURE__ */ $$delete2(ordString);
 var delete36 = /* @__PURE__ */ $$delete(ordString);
 var insert333 = /* @__PURE__ */ insert(ordString);
@@ -260993,7 +260925,7 @@ var tryEmitFusedOptBranch = function(v) {
                     workers: v.reuseContext.workers,
                     worklistNextVars: v.reuseContext.worklistNextVars,
                     worklistTupleParams: v.reuseContext.worklistTupleParams,
-                    unboxedVars: delete130(info2.continuation.value0.nextName)(v.reuseContext.unboxedVars),
+                    unboxedVars: delete129(info2.continuation.value0.nextName)(v.reuseContext.unboxedVars),
                     borrowedStrVars: insert1116(info2.continuation.value0.nextName)(v.reuseContext.borrowedStrVars),
                     stackStrVars: delete218(info2.continuation.value0.nextName)(v.reuseContext.stackStrVars),
                     knownAsciiStrVars: nextAscii
@@ -261144,7 +261076,7 @@ var tryEmitFusedOptBranch = function(v) {
                       workers: v.reuseContext.workers,
                       worklistNextVars: v.reuseContext.worklistNextVars,
                       worklistTupleParams: v.reuseContext.worklistTupleParams,
-                      unboxedVars: delete130(info2.continuation.value0.nextName)(v.reuseContext.unboxedVars),
+                      unboxedVars: delete129(info2.continuation.value0.nextName)(v.reuseContext.unboxedVars),
                       directRecPtrVars: delete36(info2.continuation.value0.nextName)(v.reuseContext.directRecPtrVars)
                     };
                     var fbContCode = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(fbReuse)(contMbLoop)(v.aritiesMap)(v.globalClassFields)(contBound)(v.alive)(v.inEffectBlock)(info2.continuation.value0.nextBody);
@@ -261276,7 +261208,7 @@ var tryEmitFusedOptBranch = function(v) {
                       workers: v.reuseContext.workers,
                       worklistNextVars: v.reuseContext.worklistNextVars,
                       worklistTupleParams: v.reuseContext.worklistTupleParams,
-                      unboxedVars: delete130(info2.continuation.value0.nextName)(v.reuseContext.unboxedVars),
+                      unboxedVars: delete129(info2.continuation.value0.nextName)(v.reuseContext.unboxedVars),
                       directRecPtrVars: insert333(info2.continuation.value0.nextName)({
                         structName: mbBorrowedBoxedArrIdx.value0.mbRec.value0.structName,
                         fieldSet: mbBorrowedBoxedArrIdx.value0.mbRec.value0.fieldSet,
@@ -261420,7 +261352,7 @@ var tryEmitFusedOptBranch = function(v) {
                       workers: v.reuseContext.workers,
                       worklistNextVars: v.reuseContext.worklistNextVars,
                       worklistTupleParams: v.reuseContext.worklistTupleParams,
-                      unboxedVars: delete130(info2.continuation.value0.nextName)(v.reuseContext.unboxedVars),
+                      unboxedVars: delete129(info2.continuation.value0.nextName)(v.reuseContext.unboxedVars),
                       directRecPtrVars: delete36(info2.continuation.value0.nextName)(v.reuseContext.directRecPtrVars),
                       borrowedRefValVars: insert1116(info2.continuation.value0.nextName)(v.reuseContext.borrowedRefValVars)
                     };
@@ -261710,7 +261642,7 @@ var tryEmitFusedOptBranch = function(v) {
                         workers: v.reuseContext.workers,
                         worklistNextVars: v.reuseContext.worklistNextVars,
                         worklistTupleParams: v.reuseContext.worklistTupleParams,
-                        unboxedVars: delete130(info2.continuation.value0.nextName)(v.reuseContext.unboxedVars)
+                        unboxedVars: delete129(info2.continuation.value0.nextName)(v.reuseContext.unboxedVars)
                       };
                     }
                     ;
@@ -261813,7 +261745,7 @@ var map5110 = /* @__PURE__ */ map(functorMaybe);
 var insert421 = /* @__PURE__ */ insert(ordString);
 var insert515 = /* @__PURE__ */ insert(ordString);
 var insert613 = /* @__PURE__ */ insert(ordString);
-var delete131 = /* @__PURE__ */ $$delete(ordString);
+var delete130 = /* @__PURE__ */ $$delete(ordString);
 var delete219 = /* @__PURE__ */ $$delete(ordString);
 var lookup819 = /* @__PURE__ */ lookup2(ordString);
 var eq630 = /* @__PURE__ */ eq(eqLinearLoopMapKind);
@@ -264306,7 +264238,7 @@ var tryEmitLinearOrQueueLet = function(v) {
                       }
                       ;
                       if (v7 instanceof Nothing) {
-                        return delete131(name2)(v.reuseContext.knownAsciiStrVars);
+                        return delete130(name2)(v.reuseContext.knownAsciiStrVars);
                       }
                       ;
                       throw new Error("Failed pattern match at Purust.CodeGen.Expr.LetUnboxed (line 209, column 23 - line 211, column 70): " + [v7.constructor.name]);
@@ -265370,7 +265302,7 @@ var tryEmitCuSliceOrStackStrLet = function(v) {
                     return insert613(name2)("true")(v.reuseContext.knownAsciiStrVars);
                   }
                   ;
-                  return delete131(name2)(v.reuseContext.knownAsciiStrVars);
+                  return delete130(name2)(v.reuseContext.knownAsciiStrVars);
                 })();
                 var nextReuse = {
                   activeArena: v.reuseContext.activeArena,
@@ -265652,7 +265584,7 @@ var tryEmitCuSliceOrStackStrLet = function(v) {
                     worklistTupleParams: v.reuseContext.worklistTupleParams,
                     stackStrVars: insert264(name2)(v.reuseContext.stackStrVars),
                     borrowedStrVars: $$delete81(name2)(v.reuseContext.borrowedStrVars),
-                    knownAsciiStrVars: delete131(name2)(v.reuseContext.knownAsciiStrVars),
+                    knownAsciiStrVars: delete130(name2)(v.reuseContext.knownAsciiStrVars),
                     unboxedVars: delete219(name2)(v.reuseContext.unboxedVars)
                   };
                   return "{\n    let mut " + (name2 + (" = " + (ssCode + (";\n    " + (v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(nextReuse2)(newMbLoop)(v.aritiesMap)(v.globalClassFields)(insert265(name2)($$String.value)(v.bound))(v.alive)(v.inEffectBlock)(body) + "\n}")))));
@@ -266392,7 +266324,7 @@ var shadowLetReuseContext = function(currentMod) {
               devMode: reuseContext.devMode,
               borrowedStrVars: $$delete81(name2)(reuseContext.borrowedStrVars),
               stackStrVars: $$delete81(name2)(reuseContext.stackStrVars),
-              knownAsciiStrVars: delete131(name2)(reuseContext.knownAsciiStrVars),
+              knownAsciiStrVars: delete130(name2)(reuseContext.knownAsciiStrVars),
               borrowedAdtVars: $$delete81(name2)(reuseContext.borrowedAdtVars),
               borrowedRcAdtVars: $$delete81(name2)(reuseContext.borrowedRcAdtVars),
               borrowedRefValVars: $$delete81(name2)(reuseContext.borrowedRefValVars),
@@ -266406,11 +266338,11 @@ var shadowLetReuseContext = function(currentMod) {
               intRefVars: delete102(name2)(reuseContext.intRefVars),
               valRefVars: delete1110(name2)(reuseContext.valRefVars),
               intSTArrVars: delete1210(name2)(reuseContext.intSTArrVars),
-              intArraySliceVars: delete131(name2)(reuseContext.intArraySliceVars),
+              intArraySliceVars: delete130(name2)(reuseContext.intArraySliceVars),
               int32SliceVars: $$delete81(name2)(reuseContext.int32SliceVars),
               sliceOnlyIntVars: $$delete81(name2)(reuseContext.sliceOnlyIntVars),
-              numArraySliceVars: delete131(name2)(reuseContext.numArraySliceVars),
-              boxedArraySliceVars: delete131(name2)(reuseContext.boxedArraySliceVars),
+              numArraySliceVars: delete130(name2)(reuseContext.numArraySliceVars),
+              boxedArraySliceVars: delete130(name2)(reuseContext.boxedArraySliceVars),
               adtArraySliceVars: delete133(name2)(reuseContext.adtArraySliceVars),
               countedLoopBounds: bind2612(reuseContext.countedLoopBounds)(function(clb) {
                 var $1080 = name2 === clb.idxVar;
@@ -266513,7 +266445,7 @@ var shadowLetReuseContext = function(currentMod) {
               provenIntCtorVars: filter83(function(p) {
                 return !member288(p.varName)(valFvsForDead);
               })(reuseContext.provenIntCtorVars),
-              loopAlwaysOkCtor: delete131(name2)(reuseContext.loopAlwaysOkCtor),
+              loopAlwaysOkCtor: delete130(name2)(reuseContext.loopAlwaysOkCtor),
               altFailJoin: (function() {
                 var $1096 = isNothing(newMbLoop);
                 if ($1096) {
@@ -270822,7 +270754,7 @@ var computeRoStrMapFns = function(valueEnums) {
                 return "lvl_" + show189(unwrap109(lvl));
               }
               ;
-              throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 152, column 24 - line 154, column 45): " + [mbId.constructor.name]);
+              throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 155, column 24 - line 157, column 45): " + [mbId.constructor.name]);
             };
           };
           var peelLetRecAbs = (function() {
@@ -270932,14 +270864,26 @@ var computeRoStrMapFns = function(valueEnums) {
                   return Nothing.value;
                 }
                 ;
+                if (v instanceof EffectDefer) {
+                  return Nothing.value;
+                }
+                ;
+                if (v instanceof EffectBind) {
+                  return Nothing.value;
+                }
+                ;
+                if (v instanceof EffectPure) {
+                  return Nothing.value;
+                }
+                ;
                 if (v instanceof LetRec) {
                   var v1 = toArray3(v.value1);
                   if (v1.length === 1) {
                     var lrSan = sanitizeIdent(v1[0].value0);
                     var v2 = peelLetRecAbs(v1[0].value1);
                     var ar = length(v2.value0);
-                    var $137 = lrSan === pSan || (ar === 0 || (elem47(pSan)(v2.value0) || (!member294(lrSan)(freeVariables(v1[0].value1)) || (!directSelfCallsOnly(lrSan)(ar)(v2.value1) || !isDirectLetRecBody(lrSan)(ar)(v.value2)))));
-                    if ($137) {
+                    var $143 = lrSan === pSan || (ar === 0 || (elem47(pSan)(v2.value0) || (!member294(lrSan)(freeVariables(v1[0].value1)) || (!directSelfCallsOnly(lrSan)(ar)(v2.value1) || !isDirectLetRecBody(lrSan)(ar)(v.value2)))));
+                    if ($143) {
                       return Nothing.value;
                     }
                     ;
@@ -270964,8 +270908,8 @@ var computeRoStrMapFns = function(valueEnums) {
                       return bind1196(checkRoStr(knownRo)(pSan)(arE))(function(ra) {
                         var v4 = extractDirectAbsParams(1)(fE);
                         if (v4 instanceof Just) {
-                          var $147 = elem47(pSan)(v4.value0.value0);
-                          if ($147) {
+                          var $153 = elem47(pSan)(v4.value0.value0);
+                          if ($153) {
                             return pure207(ra);
                           }
                           ;
@@ -270978,7 +270922,7 @@ var computeRoStrMapFns = function(valueEnums) {
                           return Nothing.value;
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 214, column 13 - line 216, column 33): " + [v4.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 220, column 13 - line 222, column 33): " + [v4.constructor.name]);
                       });
                     };
                   };
@@ -271013,8 +270957,8 @@ var computeRoStrMapFns = function(valueEnums) {
                       return bind1196(checkRoStr(knownRo)(pSan)(v1.value0.value0.init))(function(ri) {
                         var v22 = extractFoldStep2(v1.value0.value0.fn);
                         if (v22 instanceof Just) {
-                          var $182 = elem47(pSan)(v22.value0.value0);
-                          if ($182) {
+                          var $188 = elem47(pSan)(v22.value0.value0);
+                          if ($188) {
                             return pure207(ra || ri);
                           }
                           ;
@@ -271027,7 +270971,7 @@ var computeRoStrMapFns = function(valueEnums) {
                           return Nothing.value;
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 230, column 13 - line 232, column 33): " + [v22.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 236, column 13 - line 238, column 33): " + [v22.constructor.name]);
                       });
                     });
                   }
@@ -271036,8 +270980,8 @@ var computeRoStrMapFns = function(valueEnums) {
                     return lookup305(fNm)(knownRo);
                   });
                   var v3 = function(v4) {
-                    var $192 = member294(pSan)(freeVariables(fn));
-                    if ($192) {
+                    var $198 = member294(pSan)(freeVariables(fn));
+                    if ($198) {
                       return Nothing.value;
                     }
                     ;
@@ -271046,15 +270990,15 @@ var computeRoStrMapFns = function(valueEnums) {
                     });
                   };
                   if (v2 instanceof Just) {
-                    var $194 = length(args) === v2.value0.arity;
-                    if ($194) {
-                      var $195 = index(args)(v2.value0.paramIdx);
-                      if ($195 instanceof Just) {
-                        var $196 = eq1107(localVarName($195.value0))(new Just(pSan));
-                        if ($196) {
+                    var $200 = length(args) === v2.value0.arity;
+                    if ($200) {
+                      var $201 = index(args)(v2.value0.paramIdx);
+                      if ($201 instanceof Just) {
+                        var $202 = eq1107(localVarName($201.value0))(new Just(pSan));
+                        if ($202) {
                           return bind482(traverse232(function(v4) {
-                            var $198 = v4.value0 === v2.value0.paramIdx;
-                            if ($198) {
+                            var $204 = v4.value0 === v2.value0.paramIdx;
+                            if ($204) {
                               return new Just(true);
                             }
                             ;
@@ -271095,8 +271039,8 @@ var computeRoStrMapFns = function(valueEnums) {
                 var identName = modNameStr + ("_" + sanitizeIdent(v.value0));
                 var fnTy = fromMaybe(Any.value)(lookup1139(identName)(aritiesMap));
                 var argTypes = extractAllArgTypes(fnTy);
-                var $208 = v.value0 === "main" || $$null(argTypes);
-                if ($208) {
+                var $214 = v.value0 === "main" || $$null(argTypes);
+                if ($214) {
                   return Nothing.value;
                 }
                 ;
@@ -271106,8 +271050,8 @@ var computeRoStrMapFns = function(valueEnums) {
                   return findMap2(function(v2) {
                     var repr = codegenExprTypeWithValueEnums(valueEnums)(modNameStr)(false)(v2.value1.value1);
                     var pSan = sanitizeIdent(v2.value1.value0);
-                    var $211 = pSan !== "_" && (repr === mapRustRepr && eq374(checkRoStr(knownRo)(pSan)(v1.value0.value1))(new Just(true)));
-                    if ($211) {
+                    var $217 = pSan !== "_" && (repr === mapRustRepr && eq374(checkRoStr(knownRo)(pSan)(v1.value0.value1))(new Just(true)));
+                    if ($217) {
                       return new Just(new Tuple(identName, {
                         paramIdx: v2.value0,
                         arity: length(argTypes)
@@ -271122,12 +271066,12 @@ var computeRoStrMapFns = function(valueEnums) {
                   return Nothing.value;
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 255, column 17 - line 265, column 32): " + [v1.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 261, column 17 - line 271, column 32): " + [v1.constructor.name]);
               })(g.bindings);
             })(groups));
           };
-          var $221 = !hasMapAdt || modNameStr === "Data_Map_Internal";
-          if ($221) {
+          var $227 = !hasMapAdt || modNameStr === "Data_Map_Internal";
+          if ($227) {
             return empty2;
           }
           ;
@@ -271147,8 +271091,8 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
             return function(capPairs) {
               return function(innerExpr) {
                 var mapPrefix = (function() {
-                  var $222 = currentMod === "Data_Map_Internal";
-                  if ($222) {
+                  var $228 = currentMod === "Data_Map_Internal";
+                  if ($228) {
                     return "crate::";
                   }
                   ;
@@ -271169,8 +271113,8 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                   };
                 };
                 var hasSelfLoop = function(v) {
-                  var $226 = !member294(fnName)(freeVariables(v));
-                  if ($226) {
+                  var $232 = !member294(fnName)(freeVariables(v));
+                  if ($232) {
                     return false;
                   }
                   ;
@@ -271204,8 +271148,8 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                     }
                     ;
                     if (v2 instanceof Nothing) {
-                      var $243 = nm === fnName;
-                      if ($243) {
+                      var $249 = nm === fnName;
+                      if ($249) {
                         return false;
                       }
                       ;
@@ -271234,8 +271178,8 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                             return bind1196(checkRo(isStr)(cSan)(arE))(function(ra) {
                               var v3 = extractDirectAbsParams(1)(fE);
                               if (v3 instanceof Just) {
-                                var $250 = elem47(cSan)(v3.value0.value0);
-                                if ($250) {
+                                var $256 = elem47(cSan)(v3.value0.value0);
+                                if ($256) {
                                   return pure207(ra);
                                 }
                                 ;
@@ -271248,7 +271192,7 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                                 return Nothing.value;
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 92, column 13 - line 94, column 33): " + [v3.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 95, column 13 - line 97, column 33): " + [v3.constructor.name]);
                             });
                           };
                         };
@@ -271283,8 +271227,8 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                             return bind1196(checkRo(isStr)(cSan)(v1.value0.value0.init))(function(ri) {
                               var v22 = extractFoldStep2(v1.value0.value0.fn);
                               if (v22 instanceof Just) {
-                                var $285 = elem47(cSan)(v22.value0.value0);
-                                if ($285) {
+                                var $291 = elem47(cSan)(v22.value0.value0);
+                                if ($291) {
                                   return pure207(ra || ri);
                                 }
                                 ;
@@ -271297,7 +271241,7 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                                 return Nothing.value;
                               }
                               ;
-                              throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 108, column 13 - line 110, column 33): " + [v22.constructor.name]);
+                              throw new Error("Failed pattern match at Purust.CodeGen.Map.RoAnalysis (line 111, column 13 - line 113, column 33): " + [v22.constructor.name]);
                             });
                           });
                         }
@@ -271306,8 +271250,8 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                           return lookup2104(fNm)(roStrMapFns);
                         });
                         var v4 = function(v5) {
-                          var $295 = member294(cSan)(freeVariables(fn));
-                          if ($295) {
+                          var $301 = member294(cSan)(freeVariables(fn));
+                          if ($301) {
                             return Nothing.value;
                           }
                           ;
@@ -271316,15 +271260,15 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                           });
                         };
                         if (isStr && v2 instanceof Just) {
-                          var $298 = length(args) === v2.value0.arity;
-                          if ($298) {
-                            var $299 = index(args)(v2.value0.paramIdx);
-                            if ($299 instanceof Just) {
-                              var $300 = eq1107(localVarName($299.value0))(new Just(cSan));
-                              if ($300) {
+                          var $304 = length(args) === v2.value0.arity;
+                          if ($304) {
+                            var $305 = index(args)(v2.value0.paramIdx);
+                            if ($305 instanceof Just) {
+                              var $306 = eq1107(localVarName($305.value0))(new Just(cSan));
+                              if ($306) {
                                 return bind482(traverse232(function(v5) {
-                                  var $302 = v5.value0 === v2.value0.paramIdx;
-                                  if ($302) {
+                                  var $308 = v5.value0 === v2.value0.paramIdx;
+                                  if ($308) {
                                     return new Just(true);
                                   }
                                   ;
@@ -271351,8 +271295,8 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                 var checkRo = function(isStr) {
                   return function(cSan) {
                     return function(v) {
-                      var $310 = !member294(cSan)(freeVariables(v));
-                      if ($310) {
+                      var $316 = !member294(cSan)(freeVariables(v));
+                      if ($316) {
                         return new Just(false);
                       }
                       ;
@@ -271365,8 +271309,8 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                       }
                       ;
                       if (v instanceof Local) {
-                        var $316 = identOf(v.value0)(v.value1) === cSan;
-                        if ($316) {
+                        var $322 = identOf(v.value0)(v.value1) === cSan;
+                        if ($322) {
                           return Nothing.value;
                         }
                         ;
@@ -271394,8 +271338,8 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                       if (v instanceof Let) {
                         return bind1196(checkRo(isStr)(cSan)(v.value2))(function(rv) {
                           var nm = identOf(v.value0)(v.value1);
-                          var $328 = nm === cSan;
-                          if ($328) {
+                          var $334 = nm === cSan;
+                          if ($334) {
                             return pure207(rv);
                           }
                           ;
@@ -271417,6 +271361,18 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                         return Nothing.value;
                       }
                       ;
+                      if (v instanceof EffectDefer) {
+                        return Nothing.value;
+                      }
+                      ;
+                      if (v instanceof EffectBind) {
+                        return Nothing.value;
+                      }
+                      ;
+                      if (v instanceof EffectPure) {
+                        return Nothing.value;
+                      }
+                      ;
                       if (v instanceof LetRec) {
                         return Nothing.value;
                       }
@@ -271427,18 +271383,18 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                     };
                   };
                 };
-                var $342 = !hasMapAdt || !hasSelfLoop(innerExpr);
-                if ($342) {
+                var $354 = !hasMapAdt || !hasSelfLoop(innerExpr);
+                if ($354) {
                   return [];
                 }
                 ;
                 return mapMaybe(function(v) {
                   var repr = codegenExprTypeWithValueEnums(valueEnums)(currentMod)(false)(v.value1);
                   var cSan = sanitizeIdent(v.value0);
-                  var $344 = cSan !== "_" && repr === mapRustRepr;
-                  if ($344) {
-                    var $345 = eq374(checkRo(false)(cSan)(innerExpr))(new Just(true));
-                    if ($345) {
+                  var $356 = cSan !== "_" && repr === mapRustRepr;
+                  if ($356) {
+                    var $357 = eq374(checkRo(false)(cSan)(innerExpr))(new Just(true));
+                    if ($357) {
                       return new Just({
                         paramName: cSan,
                         kind: LinearRoDenseIntMap.value,
@@ -271446,8 +271402,8 @@ var analyzeRoDenseIntMaps = function(valueEnums) {
                       });
                     }
                     ;
-                    var $346 = eq374(checkRo(true)(cSan)(innerExpr))(new Just(true));
-                    if ($346) {
+                    var $358 = eq374(checkRo(true)(cSan)(innerExpr))(new Just(true));
+                    if ($358) {
                       return new Just({
                         paramName: cSan,
                         kind: LinearRoStrHashMap.value,
@@ -278025,7 +277981,7 @@ var eq632 = /* @__PURE__ */ eq(eqUnboxedRetKind);
 var $$delete86 = /* @__PURE__ */ $$delete(ordString);
 var insert1410 = /* @__PURE__ */ insert(ordString);
 var bind661 = /* @__PURE__ */ bind(bindMaybe);
-var delete134 = /* @__PURE__ */ $$delete2(ordString);
+var delete131 = /* @__PURE__ */ $$delete2(ordString);
 var lookup725 = /* @__PURE__ */ lookup2(ordString);
 var emitSingletonWorker = function(v) {
   return function(nSan) {
@@ -283364,7 +283320,7 @@ var emitLetRecArm = function(v) {
           ;
           if (bindsArray.length === 1) {
             var nSan = sanitizeIdent(bindsArray[0].value0);
-            var rawFvs = delete134(nSan)(freeVariables(bindsArray[0].value1));
+            var rawFvs = delete131(nSan)(freeVariables(bindsArray[0].value1));
             var isSimpleBodyCall = (function() {
               var v2 = stripCodegenWrappers(body);
               if (v2 instanceof App2) {
@@ -283430,12 +283386,13 @@ var eq460 = /* @__PURE__ */ eq(eqLinearLoopMapKind);
 var lookup540 = /* @__PURE__ */ lookup2(ordString);
 var lookup633 = /* @__PURE__ */ lookup2(ordString);
 var map1274 = /* @__PURE__ */ map(functorArray);
+var member1143 = /* @__PURE__ */ member(ordString);
+var member2101 = /* @__PURE__ */ member(ordString);
 var lookup726 = /* @__PURE__ */ lookup2(ordString);
 var map2189 = /* @__PURE__ */ map(functorArray);
 var map3151 = /* @__PURE__ */ map(functorArray);
 var lookup820 = /* @__PURE__ */ lookup2(ordString);
 var eq538 = /* @__PURE__ */ eq(eqUnboxedRetKind);
-var member1143 = /* @__PURE__ */ member(ordString);
 var map4128 = /* @__PURE__ */ map(functorArray);
 var eq633 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqString));
 var fromFoldable275 = /* @__PURE__ */ fromFoldable3(ordString)(foldableArray);
@@ -283457,10 +283414,10 @@ var append177 = /* @__PURE__ */ append(semigroupArray);
 var show196 = /* @__PURE__ */ show(showString);
 var discard96 = /* @__PURE__ */ discard(discardUnit)(bindMaybe);
 var guard64 = /* @__PURE__ */ guard2(alternativeMaybe);
-var member2101 = /* @__PURE__ */ member(ordString);
 var member351 = /* @__PURE__ */ member(ordString);
 var member442 = /* @__PURE__ */ member(ordString);
 var member530 = /* @__PURE__ */ member(ordString);
+var member622 = /* @__PURE__ */ member(ordString);
 var bind490 = /* @__PURE__ */ bind(bindMaybe);
 var filter29 = /* @__PURE__ */ filter3(ordString);
 var bind1203 = /* @__PURE__ */ bind(bindMaybe);
@@ -283479,7 +283436,7 @@ var fromFoldable434 = /* @__PURE__ */ fromFoldable(foldableList);
 var top5 = /* @__PURE__ */ top(boundedInt);
 var bottom7 = /* @__PURE__ */ bottom(boundedInt);
 var show210 = /* @__PURE__ */ show(showNumber);
-var member622 = /* @__PURE__ */ member(ordString);
+var member718 = /* @__PURE__ */ member(ordString);
 var bind2146 = /* @__PURE__ */ bind(bindMaybe);
 var map1532 = /* @__PURE__ */ map(functorMaybe);
 var intersection35 = /* @__PURE__ */ intersection2(ordString);
@@ -283502,8 +283459,8 @@ var emitVarArm = function(v) {
     var cleanNm = sanitizeIdent(v1.value1);
     var fullName = modPrefix + cleanNm;
     var key = (function() {
-      var $193 = fullName === "main";
-      if ($193) {
+      var $194 = fullName === "main";
+      if ($194) {
         return "main";
       }
       ;
@@ -283522,11 +283479,11 @@ var emitVarArm = function(v) {
       throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 146, column 26 - line 148, column 19): " + [v22.constructor.name]);
     })();
     var varCode = (function() {
-      var $196 = v.inEffectBlock && fullName === "Data_Array_ST_new";
-      if ($196) {
+      var $197 = v.inEffectBlock && fullName === "Data_Array_ST_new";
+      if ($197) {
         return (function() {
-          var $197 = v.currentMod === "Data_Array_ST";
-          if ($197) {
+          var $198 = v.currentMod === "Data_Array_ST";
+          if ($198) {
             return "crate::";
           }
           ;
@@ -283534,16 +283491,16 @@ var emitVarArm = function(v) {
         })() + "Data_Array_ST_new_now()";
       }
       ;
-      var $198 = expectedArgsLength === 0;
-      if ($198) {
+      var $199 = expectedArgsLength === 0;
+      if ($199) {
         return fullName + "()";
       }
       ;
       return "purust_core::Func" + (show195(expectedArgsLength) + ("::Static(" + (fullName + ")")));
     })();
     var baseCode = (function() {
-      var $199 = member301(fullName)(v.alive);
-      if ($199) {
+      var $200 = member301(fullName)(v.alive);
+      if ($200) {
         return varCode + ".clone()";
       }
       ;
@@ -283563,9 +283520,9 @@ var emitVarArm = function(v) {
         throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 137, column 1 - line 137, column 51): " + [v.reuseContext.targetUnboxedRet.constructor.name]);
       };
       if (v.reuseContext.targetUnboxedRet instanceof Just) {
-        var $203 = fullName === "Data_Maybe_Nothing";
-        if ($203) {
-          var $207 = (function() {
+        var $204 = fullName === "Data_Maybe_Nothing";
+        if ($204) {
+          var $208 = (function() {
             if (v.reuseContext.targetUnboxedRet.value0 instanceof UnboxedMaybe) {
               return true;
             }
@@ -283584,7 +283541,7 @@ var emitVarArm = function(v) {
             ;
             return false;
           })();
-          if ($207) {
+          if ($208) {
             return "std::option::Option::None";
           }
           ;
@@ -283597,10 +283554,10 @@ var emitVarArm = function(v) {
       return v4(true);
     };
     if (v.reuseContext.targetUnboxedRet instanceof Just && v.reuseContext.targetUnboxedRet.value0 instanceof UnboxedAdt) {
-      var $210 = modPrefix === v.reuseContext.targetUnboxedRet.value0.value0.modName + "_";
-      if ($210) {
-        var $211 = lookup1143(cleanNm)(v.reuseContext.targetUnboxedRet.value0.value0.ctors);
-        if ($211 instanceof Just && $211.value0.length === 0) {
+      var $211 = modPrefix === v.reuseContext.targetUnboxedRet.value0.value0.modName + "_";
+      if ($211) {
+        var $212 = lookup1143(cleanNm)(v.reuseContext.targetUnboxedRet.value0.value0.ctors);
+        if ($212 instanceof Just && $212.value0.length === 0) {
           return "crate::" + (v.reuseContext.targetUnboxedRet.value0.value0.tyName + ("::" + cleanNm));
         }
         ;
@@ -283617,8 +283574,8 @@ var emitLocalArm = function(v) {
   return function(mbId) {
     return function(lvl) {
       var vExprFor = function(f) {
-        var $230 = member301(f.varName)(activeInt32Vars(v.reuseContext)(v.mbLoop)) && eq290(unwrapType(f.ty))(Int.value);
-        if ($230) {
+        var $231 = member301(f.varName)(activeInt32Vars(v.reuseContext)(v.mbLoop)) && eq290(unwrapType(f.ty))(Int.value);
+        if ($231) {
           return "(" + (f.varName + " as i64)");
         }
         ;
@@ -283659,15 +283616,15 @@ var emitLocalArm = function(v) {
             })(v1.value0.fields));
           };
           var baseExpr = (function() {
-            var $234 = member301(name2)(v.alive);
-            if ($234) {
+            var $235 = member301(name2)(v.alive);
+            if ($235) {
               return name2 + ".clone()";
             }
             ;
             return name2;
           })();
-          var $235 = member301(name2)(v.reuseContext.borrowedRefValVars);
-          if ($235) {
+          var $236 = member301(name2)(v.reuseContext.borrowedRefValVars);
+          if ($236) {
             if (v1.value0.structName instanceof Just) {
               var directSetters2 = joinWith(" ")(map700(function(f) {
                 return emitRecordFieldMut(lookupRecordFieldKind(v.reuseContext.typedRecordLayouts)(v1.value0.structName.value0)(f.prop))("__nr")(recordFieldIdent(v.renames)(f.prop))(scalarTyOf(f.ty))(vExprFor(f));
@@ -283700,20 +283657,20 @@ var emitLocalArm = function(v) {
         }
         ;
         if (v1 instanceof Nothing) {
-          var $241 = member301(name2)(activeInt32Vars(v.reuseContext)(v.mbLoop));
-          if ($241) {
+          var $242 = member301(name2)(activeInt32Vars(v.reuseContext)(v.mbLoop));
+          if ($242) {
             return "(" + (name2 + " as i64)");
           }
           ;
-          var $242 = member301(name2)(v.reuseContext.borrowedStrVars);
-          if ($242) {
+          var $243 = member301(name2)(v.reuseContext.borrowedStrVars);
+          if ($243) {
             return "purust_core::PursString::from_str_slice(" + (name2 + ")");
           }
           ;
-          var $243 = member301(name2)(v.reuseContext.stackStrVars);
-          if ($243) {
-            var $244 = member301(name2)(v.alive) || member301(name2)(v.reuseContext.stackStrAccParams);
-            if ($244) {
+          var $244 = member301(name2)(v.reuseContext.stackStrVars);
+          if ($244) {
+            var $245 = member301(name2)(v.alive) || member301(name2)(v.reuseContext.stackStrAccParams);
+            if ($245) {
               return name2 + ".to_purs_string()";
             }
             ;
@@ -283724,8 +283681,8 @@ var emitLocalArm = function(v) {
           var v3 = lookup446(name2)(v.reuseContext.snocVecParams);
           var v42 = lookup446(name2)(v.reuseContext.snocStrParams);
           if (v42 instanceof Just) {
-            var $248 = eq377(v.reuseContext.targetUnboxedRet)(new Just(UnboxedStrArray.value));
-            if ($248) {
+            var $249 = eq377(v.reuseContext.targetUnboxedRet)(new Just(UnboxedStrArray.value));
+            if ($249) {
               return v42.value0;
             }
             ;
@@ -283756,28 +283713,28 @@ var emitLocalArm = function(v) {
             return name2 + (".__purust_to_arena(" + (v.reuseContext.activeArena.value0.arenaVar + ")"));
           }
           ;
-          var $258 = member301(name2)(v.reuseContext.borrowedRcAdtVars);
-          if ($258) {
+          var $259 = member301(name2)(v.reuseContext.borrowedRcAdtVars);
+          if ($259) {
             return "std::rc::Rc::clone(" + (name2 + ")");
           }
           ;
-          var $259 = member301(name2)(v.reuseContext.borrowedRefValVars);
-          if ($259) {
+          var $260 = member301(name2)(v.reuseContext.borrowedRefValVars);
+          if ($260) {
             return "(*" + (name2 + ").clone()");
           }
           ;
           var v5 = lookup540(name2)(v.reuseContext.deferredDirectEffVars);
           if (v5 instanceof Just && v.inEffectBlock) {
             var argPass = (function() {
-              var $261 = v5.value0.arity === 0;
-              if ($261) {
+              var $262 = v5.value0.arity === 0;
+              if ($262) {
                 return "";
               }
               ;
-              var $262 = v5.value0.arity === 1;
-              if ($262) {
-                var $263 = member301(name2)(v.alive);
-                if ($263) {
+              var $263 = v5.value0.arity === 1;
+              if ($263) {
+                var $264 = member301(name2)(v.alive);
+                if ($264) {
                   return name2 + ".clone()";
                 }
                 ;
@@ -283787,8 +283744,8 @@ var emitLocalArm = function(v) {
               return joinWith(", ")(mapWithIndex2(function(i) {
                 return function(v63) {
                   return name2 + ("." + (show195(i) + (function() {
-                    var $264 = member301(name2)(v.alive);
-                    if ($264) {
+                    var $265 = member301(name2)(v.alive);
+                    if ($265) {
                       return ".clone()";
                     }
                     ;
@@ -283803,8 +283760,8 @@ var emitLocalArm = function(v) {
           var v62 = lookup633(name2)(v.reuseContext.hoParamVars);
           if (v62 instanceof Just) {
             var rawHo = (function() {
-              var $267 = member301(name2)(v.alive);
-              if ($267) {
+              var $268 = member301(name2)(v.alive);
+              if ($268) {
                 return name2 + ".clone()";
               }
               ;
@@ -283833,18 +283790,18 @@ var emitLocalArm = function(v) {
           }
           ;
           if (v62 instanceof Nothing) {
-            var $270 = member301(name2)(v.alive);
-            if ($270) {
+            var $271 = member301(name2)(v.alive) || (member1143(name2)(v.reuseContext.intArraySliceVars) || (member1143(name2)(v.reuseContext.numArraySliceVars) || (member1143(name2)(v.reuseContext.boxedArraySliceVars) || member2101(name2)(v.reuseContext.adtArraySliceVars))));
+            if ($271) {
               return name2 + ".clone()";
             }
             ;
             return name2;
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 237, column 22 - line 248, column 88): " + [v62.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 237, column 22 - line 255, column 30): " + [v62.constructor.name]);
         }
         ;
-        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 183, column 18 - line 248, column 88): " + [v1.constructor.name]);
+        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 183, column 18 - line 255, column 30): " + [v1.constructor.name]);
       })();
       var localBase = (function() {
         var v1 = lookup446(name2)(v.reuseContext.lazySelfVars);
@@ -283863,8 +283820,8 @@ var emitLocalArm = function(v) {
         return v3.value0.value0 === v3.value1.prop;
       })(zip(v.reuseContext.targetUnboxedRet.value0.value0)(v2.value0.fields)))))) {
         return "(" + (joinWith(", ")(map2189(function(f) {
-          var $280 = member301(name2)(v.alive) && !copyScalarType(v.valueEnums)(v.currentMod)(f.ty);
-          if ($280) {
+          var $281 = member301(name2)(v.alive) && !copyScalarType(v.valueEnums)(v.currentMod)(f.ty);
+          if ($281) {
             return f.varName + ".clone()";
           }
           ;
@@ -283874,8 +283831,8 @@ var emitLocalArm = function(v) {
       ;
       if (v2 instanceof Just && v.reuseContext.targetUnboxedRet instanceof Nothing) {
         var tupE = "(" + (joinWith(", ")(map2189(function(f) {
-          var $284 = member301(name2)(v.alive) && !copyScalarType(v.valueEnums)(v.currentMod)(f.ty);
-          if ($284) {
+          var $285 = member301(name2)(v.alive) && !copyScalarType(v.valueEnums)(v.currentMod)(f.ty);
+          if ($285) {
             return f.varName + ".clone()";
           }
           ;
@@ -283890,8 +283847,8 @@ var emitLocalArm = function(v) {
       var v4 = lookup820(name2)(v.reuseContext.unboxedVars);
       if (v4 instanceof Just && v.reuseContext.targetUnboxedRet instanceof Just) {
         var raw = (function() {
-          var $288 = member301(name2)(v.alive);
-          if ($288) {
+          var $289 = member301(name2)(v.alive);
+          if ($289) {
             return name2 + ".clone()";
           }
           ;
@@ -283902,8 +283859,8 @@ var emitLocalArm = function(v) {
       ;
       if (v4 instanceof Just && v.reuseContext.targetUnboxedRet instanceof Nothing) {
         return boxUnboxedRet(v.reuseContext.typedRecordLayouts)(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(v4.value0)((function() {
-          var $291 = member301(name2)(v.alive);
-          if ($291) {
+          var $292 = member301(name2)(v.alive);
+          if ($292) {
             return name2 + ".clone()";
           }
           ;
@@ -283912,8 +283869,8 @@ var emitLocalArm = function(v) {
       }
       ;
       if (v4 instanceof Nothing && v.reuseContext.targetUnboxedRet instanceof Just) {
-        var $293 = eq538(v.reuseContext.targetUnboxedRet.value0)(UnboxedStrArray.value) && member1143(name2)(v.reuseContext.snocStrParams);
-        if ($293) {
+        var $294 = eq538(v.reuseContext.targetUnboxedRet.value0)(UnboxedStrArray.value) && member1143(name2)(v.reuseContext.snocStrParams);
+        if ($294) {
           if (v.reuseContext.fusedInlineStr instanceof Just && v.reuseContext.fusedInlineStr.value0.accParam === name2) {
             return "{ __fia_out.finish_inline(__fia_blen as u8, __fia_ends, __fia_cnt as u8); __fia_out }";
           }
@@ -283936,8 +283893,8 @@ var emitLocalArm = function(v) {
             return emitRecordFieldMut(lookupRecordFieldKind(v.reuseContext.typedRecordLayouts)(v.reuseContext.targetUnboxedRet.value0.value0)(f.prop))("__nr")(recordFieldIdent(v.renames)(f.prop))(scalarTyOf(f.ty))(vExprFor(f));
           })(v6.value0.fields));
           var derefP = (function() {
-            var $302 = member301(name2)(v.reuseContext.borrowedRefValVars);
-            if ($302) {
+            var $303 = member301(name2)(v.reuseContext.borrowedRefValVars);
+            if ($303) {
               return name2;
             }
             ;
@@ -283954,7 +283911,7 @@ var emitLocalArm = function(v) {
         return localBase;
       }
       ;
-      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 256, column 13 - line 283, column 36): " + [v4.constructor.name, v.reuseContext.targetUnboxedRet.constructor.name]);
+      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 263, column 13 - line 290, column 36): " + [v4.constructor.name, v.reuseContext.targetUnboxedRet.constructor.name]);
     };
   };
 };
@@ -283990,8 +283947,8 @@ var emitLitRecord = function(v) {
           };
         })(v1.value0);
         return "(" + (joinWith(", ")(vals) + (function() {
-          var $333 = length(vals) === 1;
-          if ($333) {
+          var $334 = length(vals) === 1;
+          if ($334) {
             return ",)";
           }
           ;
@@ -284003,7 +283960,7 @@ var emitLitRecord = function(v) {
         return "unreachable!()";
       }
       ;
-      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 374, column 10 - line 384, column 36): " + [v1.constructor.name]);
+      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 381, column 10 - line 391, column 36): " + [v1.constructor.name]);
     }
     ;
     if (v.reuseContext.targetUnboxedRet instanceof Just && (v.reuseContext.targetUnboxedRet.value0 instanceof UnboxedClosedRecord && (matchesTargetRecordStruct(recordStructName(v.renames))(v.reuseContext.typedRecordLayouts)(v.reuseContext.targetUnboxedRet.value0.value0)(map960(function(v12) {
@@ -284022,7 +283979,7 @@ var emitLitRecord = function(v) {
               return Any.value;
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 391, column 28 - line 393, column 33): " + [v32.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 398, column 28 - line 400, column 33): " + [v32.constructor.name]);
           })();
           var subsequent = drop(i + 1 | 0)(props);
           var aliveForV = union155(v.alive)(foldl2(union156)(empty3)(map1055(function(v32) {
@@ -284039,12 +283996,12 @@ var emitLitRecord = function(v) {
             return recordFieldIdent(v.renames)(v12.value0) + (": Some(" + (vFinal + ")"));
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 395, column 16 - line 397, column 82): " + [v3.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 402, column 16 - line 404, column 82): " + [v3.constructor.name]);
         };
       })(props));
       return v.reuseContext.targetUnboxedRet.value0.value0 + (" { " + (fields + ((function() {
-        var $350 = length(props) > 0;
-        if ($350) {
+        var $351 = length(props) > 0;
+        if ($351) {
           return ", ";
         }
         ;
@@ -284087,7 +284044,7 @@ var emitLitRecord = function(v) {
           return collectPropBases(v12.value0);
         }
         ;
-        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 411, column 37 - line 413, column 42): " + [v2.constructor.name]);
+        throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 418, column 37 - line 420, column 42): " + [v2.constructor.name]);
       }
       ;
       return concatMap(collectPropBases)(exprChildren(v12));
@@ -284149,7 +284106,7 @@ var emitLitRecord = function(v) {
                   return recordFieldIdent(v.renames)(v12.value0) + (": Some(" + (boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)(Any.value)(vTy)(vCode) + ")"));
                 }
                 ;
-                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 476, column 16 - line 480, column 135): " + [v3.constructor.name]);
+                throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 483, column 16 - line 487, column 135): " + [v3.constructor.name]);
               };
             };
           };
@@ -284168,10 +284125,10 @@ var emitLitRecord = function(v) {
             return discard96(guard64(!member301(srcNm)(v.reuseContext.borrowedStrVars)))(function() {
               return discard96(guard64(!member301(srcNm)(v.reuseContext.borrowedAdtVars)))(function() {
                 return discard96(guard64(!member301(srcNm)(v.reuseContext.borrowedRcAdtVars)))(function() {
-                  return discard96(guard64(!member2101(srcNm)(v.reuseContext.unboxedVars)))(function() {
-                    return discard96(guard64(!member351(srcNm)(v.reuseContext.unboxedRecStateVars)))(function() {
-                      return discard96(guard64(!member442(srcNm)(v.reuseContext.scalarizedRecExitVars)))(function() {
-                        return discard96(guard64(!member530(srcNm)(v.reuseContext.directRecPtrVars)))(function() {
+                  return discard96(guard64(!member351(srcNm)(v.reuseContext.unboxedVars)))(function() {
+                    return discard96(guard64(!member442(srcNm)(v.reuseContext.unboxedRecStateVars)))(function() {
+                      return discard96(guard64(!member530(srcNm)(v.reuseContext.scalarizedRecExitVars)))(function() {
+                        return discard96(guard64(!member622(srcNm)(v.reuseContext.directRecPtrVars)))(function() {
                           return bind490(lookup358(srcNm)(v.bound))(function(srcTy) {
                             return discard96(guard64(codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(srcTy) === "crate::UnknownType"))(function() {
                               var collectReadKeys = function(v12) {
@@ -284228,7 +284185,7 @@ var emitLitRecord = function(v) {
                                     return false;
                                   }
                                   ;
-                                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 452, column 28 - line 456, column 33): " + [mbSrcClosed.constructor.name]);
+                                  throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 459, column 28 - line 463, column 33): " + [mbSrcClosed.constructor.name]);
                                 })();
                                 var detachedKeys = foldl2(function(acc) {
                                   return function(r) {
@@ -284280,7 +284237,7 @@ var emitLitRecord = function(v) {
         return head(plans);
       }
       ;
-      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 466, column 14 - line 468, column 40): " + [v12.constructor.name]);
+      throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 473, column 14 - line 475, column 40): " + [v12.constructor.name]);
     })();
     if (deadRecPlan instanceof Just) {
       var stagedReuse = shadowReuseVars(cons("_base")(deadRecPlan.value0.detachedVarNames))(v.reuseContext);
@@ -284303,7 +284260,7 @@ var emitLitRecord = function(v) {
             return recordFieldIdent(v.renames)(v12.value0) + (": Some(_lit_v_" + (show195(i) + ")"));
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 535, column 87 - line 537, column 91): " + [v2.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 542, column 87 - line 544, column 91): " + [v2.constructor.name]);
         };
       })(rwArr));
       var emitValStmtsWith = function(valCtx) {
@@ -284320,7 +284277,7 @@ var emitLitRecord = function(v) {
                 return Any.value;
               }
               ;
-              throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 529, column 32 - line 531, column 37): " + [v3.constructor.name]);
+              throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 536, column 32 - line 538, column 37): " + [v3.constructor.name]);
             })();
             var subsequent = drop(i + 1 | 0)(rwArr);
             var aliveForV = union155((function() {
@@ -284340,8 +284297,8 @@ var emitLitRecord = function(v) {
       };
       var valStmts = emitValStmtsWith(stagedReuse);
       var detachCode = (function() {
-        var $439 = $$null(deadRecPlan.value0.detachedList);
-        if ($439) {
+        var $440 = $$null(deadRecPlan.value0.detachedList);
+        if ($440) {
           return "";
         }
         ;
@@ -284381,7 +284338,7 @@ var emitLitRecord = function(v) {
               return "__rr." + (recordFieldIdent(v.renames)(k) + ".as_ref().unwrap().clone()");
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 499, column 50 - line 501, column 107): " + [v12.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 506, column 50 - line 508, column 107): " + [v12.constructor.name]);
           })(deadRecPlan.value0.detachedList);
           var sharedBody = (function() {
             if (sharedExprs.length === 1) {
@@ -284409,7 +284366,7 @@ var emitLitRecord = function(v) {
               return "__rm." + (recordFieldIdent(v.renames)(k) + ".take().unwrap()");
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 493, column 48 - line 495, column 97): " + [v12.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 500, column 48 - line 502, column 97): " + [v12.constructor.name]);
           })(deadRecPlan.value0.detachedList);
           var fastBody = (function() {
             if (fastExprs.length === 1) {
@@ -284460,15 +284417,15 @@ var emitLitRecord = function(v) {
               }
               ;
               if (v2 instanceof Nothing) {
-                var $466 = member301(v12.value0)(detachedSet);
-                if ($466) {
+                var $467 = member301(v12.value0)(detachedSet);
+                if ($467) {
                   return "std::mem::forget(std::mem::replace(&mut __rm." + (recordFieldIdent(v.renames)(v12.value0) + (", std::option::Option::Some(_lit_v_" + (show195(i) + ")));")));
                 }
                 ;
                 return "__rm." + (recordFieldIdent(v.renames)(v12.value0) + (" = std::option::Option::Some(_lit_v_" + (show195(i) + ");")));
               }
               ;
-              throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 545, column 72 - line 551, column 124): " + [v2.constructor.name]);
+              throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 552, column 72 - line 558, column 124): " + [v2.constructor.name]);
             };
           })(rwArr);
           return "    if let purust_core::Value::" + (structName + ("(ref mut __rr) = _base {\n        let __rm = purust_core::RecordSlot::rec_make_mut(__rr);\n        " + (joinWith("\n        ")(fastAssigns2) + ("\n        _base\n    } else {\n        " + (buildNew + "\n    }\n")))));
@@ -284487,7 +284444,7 @@ var emitLitRecord = function(v) {
             return empty3;
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 556, column 31 - line 558, column 39): " + [deadRecPlan.value0.mbSrcClosed.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 563, column 31 - line 565, column 39): " + [deadRecPlan.value0.mbSrcClosed.constructor.name]);
         })();
         var fastValCtx = {
           activeArena: stagedReuse.activeArena,
@@ -284639,7 +284596,7 @@ var emitLitRecord = function(v) {
               return "__rm." + (recordFieldIdent(v.renames)(v12.value0) + (" = std::option::Option::Some(_lit_v_" + (show195(i) + ");")));
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 561, column 68 - line 563, column 127): " + [v2.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 568, column 68 - line 570, column 127): " + [v2.constructor.name]);
           };
         })(rwArr);
         return "{\n" + (baseCode + ("    if let purust_core::Value::" + (structName + ("(ref mut __rr) = _base {\n" + (joinWith("")(fastValStmts) + ("        let __rm = purust_core::RecordSlot::rec_make_mut(__rr);\n        " + (joinWith("\n        ")(fastAssigns) + ("\n        _base\n    } else {\n" + (joinWith("")(valStmts) + ("        " + (buildNew + "\n    }\n}")))))))))));
@@ -284716,7 +284673,7 @@ var emitLitRecord = function(v) {
               return replaceAll(".")("_")(v.currentMod) + "_";
             }
             ;
-            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 588, column 35 - line 590, column 103): " + [v12.value0.value0.constructor.name]);
+            throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 595, column 35 - line 597, column 103): " + [v12.value0.value0.constructor.name]);
           })();
           var key = modPrefix + sanitizeIdent(v12.value0.value1);
           var v2 = lookup358(key)(v.aritiesMap);
@@ -284728,15 +284685,15 @@ var emitLitRecord = function(v) {
             return false;
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 592, column 22 - line 594, column 37): " + [v2.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 599, column 22 - line 601, column 37): " + [v2.constructor.name]);
         }
         ;
         return false;
       };
       var fields = joinWith(", ")(mapWithIndex2(propCodeWith(v.boxCtx)(v.bound)(props)(false))(props));
       var recVal = "purust_core::" + (structName + ("::into_value(" + (structName + (" { " + (fields + ((function() {
-        var $524 = length(props) > 0;
-        if ($524) {
+        var $525 = length(props) > 0;
+        if ($525) {
           return ", ";
         }
         ;
@@ -284751,27 +284708,27 @@ var emitLitRecord = function(v) {
         return "purust_core::Value::record_raw([" + (joinWith(", ")(mapWithIndex2(propCodeWith(v.boxCtx)(v.bound)(props)(true))(props)) + "])");
       }
       ;
-      var $532 = structName === "Record_a";
-      if ($532) {
+      var $533 = structName === "Record_a";
+      if ($533) {
         return "purust_core::Value::Record_a(perceus_ptr::PerceusPtr::new(crate::Record_a::from_fields(vec![" + (joinWith(", ")(mapWithIndex2(propCodeWith(v.boxCtx)(v.bound)(props)(true))(props)) + "])))");
       }
       ;
-      var $533 = canHoistConst && !v.reuseContext.devMode;
-      if ($533) {
+      var $534 = canHoistConst && !v.reuseContext.devMode;
+      if ($534) {
         return "{ std::thread_local! { static __PURUST_CONST_REC: std::cell::OnceCell<purust_core::Value> = const { std::cell::OnceCell::new() }; } __PURUST_CONST_REC.with(|__slot| __slot.get_or_init(|| { " + (recVal + " }).clone()) }");
       }
       ;
       return recVal;
     }
     ;
-    throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 481, column 10 - line 614, column 19): " + [deadRecPlan.constructor.name]);
+    throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 488, column 10 - line 621, column 19): " + [deadRecPlan.constructor.name]);
   };
 };
 var emitLitArray = function(v) {
   return function(arr) {
     if (v.reuseContext.targetArrayPush instanceof Just) {
-      var $549 = $$null(arr);
-      if ($549) {
+      var $550 = $$null(arr);
+      if ($550) {
         return "{}";
       }
       ;
@@ -284800,15 +284757,15 @@ var emitLitArray = function(v) {
             return v.reuseContext.targetArrayPush.value0.value0 + ("(0u64, (" + (boxUnbox(v.renames)(v.valueEnums)(v.globalClassFields)(v.currentMod)($$String.value)(aTy)(aCode) + ").as_str());"));
           }
           ;
-          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 312, column 18 - line 323, column 139): " + [v.reuseContext.targetArrayPush.value0.constructor.name]);
+          throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 319, column 18 - line 330, column 139): " + [v.reuseContext.targetArrayPush.value0.constructor.name]);
         };
       })(arr);
       return "{ " + (joinWith(" ")(pushes) + " }");
     }
     ;
     if (v.reuseContext.targetArrayPush instanceof Nothing) {
-      var $557 = $$null(arr);
-      if ($557) {
+      var $558 = $$null(arr);
+      if ($558) {
         return "purust_core::empty_array()";
       }
       ;
@@ -284877,8 +284834,8 @@ var emitLitArray = function(v) {
             return emitChunkedVec(elemTyStr)(elems);
           }
           ;
-          var $561 = n > 64;
-          if ($561) {
+          var $562 = n > 64;
+          if ($562) {
             return emitDirectPushVec(elemTyStr)(elems);
           }
           ;
@@ -284904,14 +284861,14 @@ var emitLitArray = function(v) {
       return "crate::mk_array(" + (emitVec("crate::UnknownType")(emitElems(Any.value)) + ")");
     }
     ;
-    throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 305, column 3 - line 367, column 84): " + [v.reuseContext.targetArrayPush.constructor.name]);
+    throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 312, column 3 - line 374, column 84): " + [v.reuseContext.targetArrayPush.constructor.name]);
   };
 };
 var emitLitArm = function(ctx) {
   return function(lit) {
     if (lit instanceof LitInt) {
-      var $576 = lit.value0 > top5 || lit.value0 < bottom7;
-      if ($576) {
+      var $577 = lit.value0 > top5 || lit.value0 < bottom7;
+      if ($577) {
         return "(" + (show195(lit.value0) + "_i64 as i32 as i64)");
       }
       ;
@@ -284965,13 +284922,13 @@ var emitLitArm = function(ctx) {
       return emitLitRecord(ctx)(lit.value0);
     }
     ;
-    throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 286, column 22 - line 301, column 45): " + [lit.constructor.name]);
+    throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 293, column 22 - line 308, column 45): " + [lit.constructor.name]);
   };
 };
 var emitEffectClosure = function(v) {
   var freeVars = expandLocalFnCaptures(v.reuseContext.localDirectFns)(freeVariables(v.expr));
   var toCloneInside = filter(function(v1) {
-    return !member622(v1)(v.aritiesMap) && !member301(v1)(v.allZeroArity);
+    return !member718(v1)(v.aritiesMap) && !member301(v1)(v.allZeroArity);
   })(fromFoldable276(freeVars));
   var insideClonesCode = "// FREEVARS: " + (joinWith(", ")(fromFoldable276(freeVars)) + ("\n" + joinWith("")(map1274(function(v1) {
     var sv = sanitizeIdent(v1);
@@ -284979,11 +284936,11 @@ var emitEffectClosure = function(v) {
     var isUnknownVal = (function() {
       var v2 = lookup540(sv)(v.reuseContext.deferredDirectEffVars);
       if (v2 instanceof Just) {
-        return v2.value0.arity === 1 && member622(sv)(v.reuseContext.knownValPayloadTys);
+        return v2.value0.arity === 1 && member718(sv)(v.reuseContext.knownValPayloadTys);
       }
       ;
       if (v2 instanceof Nothing) {
-        return !member2101(sv)(v.reuseContext.unboxedVars) && codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(boundTy) === "crate::UnknownType";
+        return !member351(sv)(v.reuseContext.unboxedVars) && codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false)(boundTy) === "crate::UnknownType";
       }
       ;
       throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 54, column 26 - line 57, column 107): " + [v2.constructor.name]);
@@ -285010,8 +284967,8 @@ var emitEffectClosure = function(v) {
       throw new Error("Failed pattern match at Purust.CodeGen.Expr.LocalLitEmit (line 58, column 23 - line 63, column 32): " + [v2.constructor.name]);
     })();
     var cloneExpr = (function() {
-      var $592 = !isUnknownVal;
-      if ($592) {
+      var $593 = !isUnknownVal;
+      if ($593) {
         return sv + ".clone()";
       }
       ;
@@ -285054,7 +285011,7 @@ var emitEffectClosure = function(v) {
     return "    let mut " + (sv + (" = " + (cloneExpr + ";\n")));
   })(toCloneInside))));
   var toCloneOutside = filter(function(v1) {
-    return !member622(v1)(v.aritiesMap) && !member301(v1)(v.allZeroArity);
+    return !member718(v1)(v.aritiesMap) && !member301(v1)(v.allZeroArity);
   })(fromFoldable276(intersection35(freeVars)(unions44([v.alive, keys3(v.reuseContext.intArraySliceVars), v.reuseContext.borrowedRefValVars, v.reuseContext.borrowedRcAdtVars, v.reuseContext.borrowedStrVars, keys3(v.reuseContext.directRecPtrVars)]))));
   var outsideClonesCode = joinWith("")(map1274(function(v1) {
     var sv = sanitizeIdent(v1);
@@ -285065,18 +285022,18 @@ var emitEffectClosure = function(v) {
       }
       ;
       if (v2 instanceof Nothing) {
-        var $607 = member301(v1)(v.reuseContext.borrowedRefValVars);
-        if ($607) {
+        var $608 = member301(v1)(v.reuseContext.borrowedRefValVars);
+        if ($608) {
           return "(*" + (sv + ").clone()");
         }
         ;
-        var $608 = member301(v1)(v.reuseContext.borrowedRcAdtVars);
-        if ($608) {
+        var $609 = member301(v1)(v.reuseContext.borrowedRcAdtVars);
+        if ($609) {
           return "std::rc::Rc::clone(" + (sv + ")");
         }
         ;
-        var $609 = member301(v1)(v.reuseContext.borrowedStrVars);
-        if ($609) {
+        var $610 = member301(v1)(v.reuseContext.borrowedStrVars);
+        if ($610) {
           return "purust_core::PursString::from_str_slice(" + (sv + ")");
         }
         ;
@@ -285221,13 +285178,13 @@ var emitEffectClosure = function(v) {
   };
   var bodyAlive = difference35(freeVars)(fromFoldable345(toCloneInside));
   var bodyCode = v.emitExpr(v.renames)(v.valueEnums)(v.currentMod)(v.allZeroArity)(bodyReuse)(Nothing.value)(v.aritiesMap)(v.globalClassFields)(v.bound)(bodyAlive)(true)(v.expr);
-  var $610 = length(toCloneInside) === 0;
-  if ($610) {
+  var $611 = length(toCloneInside) === 0;
+  if ($611) {
     return "{\n    " + (outsideClonesCode + ("purust_core::Value::Func1(purust_core::Func1::Static(|mut _u: crate::UnknownType| -> crate::UnknownType {\n" + ("        _u.drop_fast();\n        " + (bodyCode + "\n    } as fn(crate::UnknownType) -> crate::UnknownType))\n}"))));
   }
   ;
-  var $611 = length(toCloneOutside) > 0;
-  if ($611) {
+  var $612 = length(toCloneOutside) > 0;
+  if ($612) {
     return "{\n    " + (outsideClonesCode + ("purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n" + ("    _u.drop_fast();\n" + (insideClonesCode + ("        " + (bodyCode + "\n    })))\n}"))))));
   }
   ;
@@ -285242,8 +285199,8 @@ var emitAccessorIndexArm = function(v) {
           return "(" + (v1.value0.arg + ("[" + (show195(index3) + "] as i64)")));
         }
         ;
-        var $628 = !v1.value0.boxed;
-        if ($628) {
+        var $629 = !v1.value0.boxed;
+        if ($629) {
           return v1.value0.arg + ("[" + (show195(index3) + "]"));
         }
         ;
@@ -286248,7 +286205,7 @@ var member353 = /* @__PURE__ */ member(ordString);
 var member444 = /* @__PURE__ */ member(ordString);
 var member532 = /* @__PURE__ */ member(ordString);
 var member623 = /* @__PURE__ */ member(ordString);
-var member718 = /* @__PURE__ */ member(ordString);
+var member719 = /* @__PURE__ */ member(ordString);
 var member818 = /* @__PURE__ */ member(ordString);
 var member916 = /* @__PURE__ */ member(ordString);
 var member1016 = /* @__PURE__ */ member(ordString);
@@ -286706,7 +286663,7 @@ var emitPrimOp2Arm = function(v) {
                               throw new Error("Failed pattern match at Purust.CodeGen.Expr.PrimOp2 (line 81, column 33 - line 83, column 46): " + [v32.value1.value0.value0.constructor.name]);
                             })();
                             var localRepr = map1277(codegenExprTypeWithValueEnums(v.valueEnums)(v.currentMod)(false))(lookup362(v93.value0)(v.bound));
-                            var isVirtual = member1145(v93.value0)(v.reuseContext.stackListParams) || (member2103(v93.value0)(v.reuseContext.twoListQueues) || (member353(v93.value0)(v.reuseContext.snocVecParams) || (member353(v93.value0)(v.reuseContext.snocStrParams) || (member444(v93.value0)(v.reuseContext.linearLoopMaps) || (member532(v93.value0)(v.reuseContext.flatMapVars) || (member303(v93.value0)(v.reuseContext.borrowedStrVars) || (member303(v93.value0)(v.reuseContext.stackStrVars) || (member623(v93.value0)(v.reuseContext.intRefVars) || (member718(v93.value0)(v.reuseContext.intSTArrVars) || (member818(v93.value0)(v.reuseContext.directRecPtrVars) || (member916(v93.value0)(v.reuseContext.unboxedTupleElemVars) || member1016(v93.value0)(v.reuseContext.scalarizedRecExitVars))))))))))));
+                            var isVirtual = member1145(v93.value0)(v.reuseContext.stackListParams) || (member2103(v93.value0)(v.reuseContext.twoListQueues) || (member353(v93.value0)(v.reuseContext.snocVecParams) || (member353(v93.value0)(v.reuseContext.snocStrParams) || (member444(v93.value0)(v.reuseContext.linearLoopMaps) || (member532(v93.value0)(v.reuseContext.flatMapVars) || (member303(v93.value0)(v.reuseContext.borrowedStrVars) || (member303(v93.value0)(v.reuseContext.stackStrVars) || (member623(v93.value0)(v.reuseContext.intRefVars) || (member719(v93.value0)(v.reuseContext.intSTArrVars) || (member818(v93.value0)(v.reuseContext.directRecPtrVars) || (member916(v93.value0)(v.reuseContext.unboxedTupleElemVars) || member1016(v93.value0)(v.reuseContext.scalarizedRecExitVars))))))))))));
                             var enumName2 = (function() {
                               var $312 = modName2 === v.currentMod;
                               if ($312) {
@@ -306746,7 +306703,7 @@ var map1440 = /* @__PURE__ */ map(functorMaybe);
 var traverse426 = /* @__PURE__ */ traverse(traversableNonEmptyArray)(applicativeMaybe);
 var apply219 = /* @__PURE__ */ apply(applyMaybe);
 var map1536 = /* @__PURE__ */ map(functorMaybe);
-var delete135 = /* @__PURE__ */ $$delete(ordString);
+var delete134 = /* @__PURE__ */ $$delete(ordString);
 var bind3128 = /* @__PURE__ */ bind(bindMaybe);
 var map1632 = /* @__PURE__ */ map(functorMaybe);
 var insert300 = /* @__PURE__ */ insert(ordString);
@@ -307731,7 +307688,7 @@ var rewriteEndoTree = function(modName) {
                       return function(b$prime) {
                         return new Let(v.value0, v.value1, v$prime, b$prime);
                       };
-                    })(rewriteBody(env)(v.value2)))(rewriteBody(delete135(key)(env))(v.value3));
+                    })(rewriteBody(env)(v.value2)))(rewriteBody(delete134(key)(env))(v.value3));
                   }
                   ;
                   return Nothing.value;
@@ -307788,7 +307745,7 @@ var rewriteEndoTree = function(modName) {
                       ;
                       return map6111(function(b$prime) {
                         return new Let(v.value0, v.value1, v.value2, b$prime);
-                      })(goTree(delete135(key)(env))(tailExpr)(v.value3));
+                      })(goTree(delete134(key)(env))(tailExpr)(v.value3));
                     };
                     if (v2 instanceof App2) {
                       var $553 = isSameModVar(modName)(origIdent)(v2.value0);
@@ -342543,7 +342500,7 @@ var map899 = /* @__PURE__ */ map(functorArray);
 var map1361 = /* @__PURE__ */ map(functorArray);
 var foldl247 = /* @__PURE__ */ foldl(foldableArray);
 var foldl338 = /* @__PURE__ */ foldl(foldableArray);
-var delete136 = /* @__PURE__ */ $$delete2(ordInt);
+var delete135 = /* @__PURE__ */ $$delete2(ordInt);
 var fromFoldable367 = /* @__PURE__ */ fromFoldable4(foldableArray)(ordInt);
 var union186 = /* @__PURE__ */ union2(ordInt);
 var map2238 = /* @__PURE__ */ map(functorArray);
@@ -342923,7 +342880,7 @@ var lastLocalBinds = function(blocked) {
                   }
                   ;
                   if (v1 instanceof Just) {
-                    return delete136(v1.value0)(live);
+                    return delete135(v1.value0)(live);
                   }
                   ;
                   throw new Error("Failed pattern match at Mu.CoreFn.Usage (line 866, column 29 - line 868, column 46): " + [v1.constructor.name]);
@@ -342954,7 +342911,7 @@ var lastLocalBinds = function(blocked) {
                 })(v.value0.value0)(rExprs.exprs);
                 var before = foldl428(function(s) {
                   return function(bid) {
-                    return delete136(bid)(s);
+                    return delete135(bid)(s);
                   };
                 })(rExprs.live)(ids);
                 $tco_var_i = i - 1 | 0;
@@ -343141,7 +343098,7 @@ var lastExpr = function(blocked) {
           }
           ;
           if (v1 instanceof Just) {
-            return delete136(v1.value0)(rb.live);
+            return delete135(v1.value0)(rb.live);
           }
           ;
           throw new Error("Failed pattern match at Mu.CoreFn.Usage (line 752, column 14 - line 754, column 43): " + [v1.constructor.name]);
@@ -343328,7 +343285,7 @@ var lastAlts = function(blocked) {
                 var ids = collectBindersIds(v.value0.value0);
                 var beforePat = foldl428(function(s) {
                   return function(bid) {
-                    return delete136(bid)(s);
+                    return delete135(bid)(s);
                   };
                 })(rRes.live)(ids);
                 $tco_var_i = i - 1 | 0;
@@ -344478,7 +344435,7 @@ var member393 = /* @__PURE__ */ member2(ordInt);
 var $$delete95 = /* @__PURE__ */ $$delete2(ordInt);
 var insert1149 = /* @__PURE__ */ insert(ordString);
 var member1170 = /* @__PURE__ */ member(ordInt);
-var delete137 = /* @__PURE__ */ $$delete(ordInt);
+var delete136 = /* @__PURE__ */ $$delete(ordInt);
 var lookup2131 = /* @__PURE__ */ lookup2(ordInt);
 var delete220 = /* @__PURE__ */ $$delete(ordInt);
 var lookup3102 = /* @__PURE__ */ lookup2(ordString);
@@ -345517,7 +345474,7 @@ var popScopeBinds = function(env) {
           newBindings: res.state.newBindings,
           nextId: res.state.nextId,
           toBeReinlined: res.state.toBeReinlined,
-          seen: delete137(env.depth)(res.state.seen)
+          seen: delete136(env.depth)(res.state.seen)
         };
       }
       ;
@@ -348415,7 +348372,7 @@ var append1101 = /* @__PURE__ */ append(semigroupArray);
 var map3188 = /* @__PURE__ */ map(functorMaybe);
 var append251 = /* @__PURE__ */ append(semigroupArray);
 var foldl431 = /* @__PURE__ */ foldl(foldableArray);
-var delete138 = /* @__PURE__ */ $$delete(ordString);
+var delete137 = /* @__PURE__ */ $$delete(ordString);
 var fromFoldable368 = /* @__PURE__ */ fromFoldable(foldableList);
 var member1171 = /* @__PURE__ */ member2(ordString);
 var show232 = /* @__PURE__ */ show(showInt);
@@ -349603,7 +349560,7 @@ var substRigidNonEmpty = function(m) {
       if (v2 instanceof TForall) {
         var m$prime = foldl431(function(acc) {
           return function(v12) {
-            return delete138(v12)(acc);
+            return delete137(v12)(acc);
           };
         })(m)(v2.value0);
         var $463 = size(m$prime) === 0;
@@ -382558,7 +382515,7 @@ var $$delete99 = /* @__PURE__ */ $$delete(ordString);
 var map4169 = /* @__PURE__ */ map(functorArray);
 var member402 = /* @__PURE__ */ member2(ordString);
 var map5153 = /* @__PURE__ */ map(functorMaybe);
-var delete139 = /* @__PURE__ */ $$delete2(ordString);
+var delete138 = /* @__PURE__ */ $$delete2(ordString);
 var elem63 = /* @__PURE__ */ elem2(eqString);
 var eq404 = /* @__PURE__ */ eq(/* @__PURE__ */ eqMaybe(eqInt));
 var unwrap142 = /* @__PURE__ */ unwrap();
@@ -382733,7 +382690,7 @@ var mentionsAnyVar = function(vars) {
     }
     ;
     if (v instanceof ForAll) {
-      var vars$prime = foldl2(flip(delete139))(vars)(v.value0);
+      var vars$prime = foldl2(flip(delete138))(vars)(v.value0);
       return mentionsAnyVar(vars$prime)(v.value1);
     }
     ;
@@ -382911,7 +382868,7 @@ var hasHktTypeVar = function(vars) {
     }
     ;
     if (v instanceof ForAll) {
-      var vars$prime = foldl2(flip(delete139))(vars)(v.value0);
+      var vars$prime = foldl2(flip(delete138))(vars)(v.value0);
       return hasHktTypeVar(vars$prime)(v.value1);
     }
     ;
@@ -385787,7 +385744,7 @@ var lookup3108 = /* @__PURE__ */ lookup2(ordIdent);
 var map1451 = /* @__PURE__ */ map(functorBinder);
 var filterKeys5 = /* @__PURE__ */ filterKeys(ordIdent);
 var foldl299 = /* @__PURE__ */ foldl(foldableArray);
-var delete140 = /* @__PURE__ */ $$delete(ordString);
+var delete139 = /* @__PURE__ */ $$delete(ordString);
 var lookup473 = /* @__PURE__ */ lookup2(ordString);
 var delete224 = /* @__PURE__ */ $$delete(ordIdent);
 var foldl306 = /* @__PURE__ */ foldl(foldableArray);
@@ -388924,7 +388881,7 @@ var rewriteExprUsing = function(lookupBody) {
               return subst;
             }
             ;
-            return foldl299(flip(delete140))(subst)(boundVars);
+            return foldl299(flip(delete139))(subst)(boundVars);
           })();
           var ann$prime = mapAnn(f)(v.value0);
           return new Binding(ann$prime, v.value1, goLocals(locals)(globalSubst)(innerSubst)(v.value2));
@@ -393282,7 +393239,7 @@ var hashCoreInputs = function(exeFp) {
                 return "E:" + (v.value0 + (":" + (v.value1 + (":" + show244(v.value2)))));
               }
               ;
-              throw new Error("Failed pattern match at Purust.Workspace (line 519, column 15 - line 524, column 77): " + [v.constructor.name]);
+              throw new Error("Failed pattern match at Purust.Workspace (line 526, column 15 - line 531, column 77): " + [v.constructor.name]);
             };
             var layoutsStr = joinWith(";")(map1384(function(v) {
               return v.value0 + (":" + joinWith(",")(map2258(function(v1) {
@@ -393346,7 +393303,7 @@ var emitUngroupedCrates = function(jobs) {
                 };
               }
               ;
-              throw new Error("Failed pattern match at Purust.Workspace (line 375, column 58 - line 399, column 10): " + [v.value1.fresh.constructor.name]);
+              throw new Error("Failed pattern match at Purust.Workspace (line 382, column 58 - line 406, column 10): " + [v.value1.fresh.constructor.name]);
             })(freshResolvedArr)();
             return fromFoldable386(catMaybes(written));
           };
@@ -393373,7 +393330,7 @@ var emitGroupedCrates = function(jobs) {
                     return Nothing.value;
                   }
                   ;
-                  throw new Error("Failed pattern match at Purust.Workspace (line 415, column 72 - line 417, column 27): " + [v.value1.fresh.constructor.name]);
+                  throw new Error("Failed pattern match at Purust.Workspace (line 422, column 72 - line 424, column 27): " + [v.value1.fresh.constructor.name]);
                 })(toUnfoldable315(resolvedAll)));
                 var groupsToUpdate = (function() {
                   if (plan.repartitioned) {
@@ -393403,7 +393360,7 @@ var emitGroupedCrates = function(jobs) {
                           return decodeCrateList(v.value0.cargo);
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.Workspace (line 440, column 11 - line 442, column 46): " + [v.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.Workspace (line 447, column 11 - line 449, column 46): " + [v.constructor.name]);
                       })(members);
                       var extDeps = renderCrateWorkspaceDeps(cargoKeyByIdent)(groupCrates);
                       var depGroups = sort16(nub46(concatMap(function(m) {
@@ -393423,7 +393380,7 @@ var emitGroupedCrates = function(jobs) {
                           })(v.value0.directDeps);
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.Workspace (line 431, column 11 - line 437, column 27): " + [v.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.Workspace (line 438, column 11 - line 444, column 27): " + [v.constructor.name]);
                       })(members)));
                       var groupDeps = 'purust_core = { path = "../purust_core" }\n' + (runtimeDependency(threaded)("../perceus_ptr") + (joinWith("")(map3200(function(dg) {
                         return dg + (' = { path = "../' + (dg + '" }\n'));
@@ -393455,7 +393412,7 @@ var emitGroupedCrates = function(jobs) {
                       }));
                     }
                     ;
-                    throw new Error("Failed pattern match at Purust.Workspace (line 464, column 14 - line 471, column 14): " + [v.value1.fresh.constructor.name]);
+                    throw new Error("Failed pattern match at Purust.Workspace (line 471, column 14 - line 478, column 14): " + [v.value1.fresh.constructor.name]);
                   })(allResolvedArr);
                   var activeResolvedArr = filter(function(v) {
                     return member1182(v.value0)(plan.modToGroup);
@@ -393474,7 +393431,7 @@ var emitGroupedCrates = function(jobs) {
                         return false;
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.Workspace (line 475, column 44 - line 477, column 27): " + [v.value1.fresh.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.Workspace (line 482, column 44 - line 484, column 27): " + [v.value1.fresh.constructor.name]);
                     })(activeResolvedArr);
                   })();
                   var written = parMapEffect(jobs)(function(v) {
@@ -393488,7 +393445,7 @@ var emitGroupedCrates = function(jobs) {
                           return loadCachedRust(v.value0)();
                         }
                         ;
-                        throw new Error("Failed pattern match at Purust.Workspace (line 480, column 14 - line 482, column 34): " + [v.value1.fresh.constructor.name]);
+                        throw new Error("Failed pattern match at Purust.Workspace (line 487, column 14 - line 489, column 34): " + [v.value1.fresh.constructor.name]);
                       })();
                       if (mbGen instanceof Nothing) {
                         return Nothing.value;
@@ -393521,7 +393478,7 @@ var emitGroupedCrates = function(jobs) {
                         }));
                       }
                       ;
-                      throw new Error("Failed pattern match at Purust.Workspace (line 483, column 5 - line 499, column 12): " + [mbGen.constructor.name]);
+                      throw new Error("Failed pattern match at Purust.Workspace (line 490, column 5 - line 506, column 12): " + [mbGen.constructor.name]);
                     };
                   })(toWrite)();
                   return fromFoldable386(append1116(catMaybes(written))(prunedFreshShas));
@@ -393580,6 +393537,13 @@ var emitCoreCrate = function(outDir) {
                   return false;
                 })();
                 return when12(!coreStampMatches)((function() {
+                  var threadedValueSendSync = (function() {
+                    if (threaded) {
+                      return "\nunsafe impl Send for Value {}\nunsafe impl Sync for Value {}\nconst _: fn() = || {\n    fn assert_send_sync<T: Send + Sync>() {}\n    assert_send_sync::<PurustShared>();\n    assert_send_sync::<PursString>();\n    assert_send_sync::<TypedFuncBox>();\n    assert_send_sync::<std::sync::Arc<dyn NativeRecord>>();\n    assert_send_sync::<std::sync::Arc<NativeArrayOwner>>();\n    assert_send_sync::<perceus_ptr::PerceusPtr<Thunk>>();\n    assert_send_sync::<perceus_ptr::PerceusPtr<RecordFields>>();\n};\n";
+                    }
+                    ;
+                    return "";
+                  })();
                   var preludeRsContent = (function() {
                     if (threaded) {
                       return threadedPrelude;
@@ -393588,13 +393552,13 @@ var emitCoreCrate = function(outDir) {
                     return identity113;
                   })()(codegenPreludeWithRenamesLayoutsAndUsage(mbCoreUsage)(fieldRenameMap)(typedRecordLayouts)(allShapes));
                   return function __do3() {
-                    writeTextFileIfChanged(coreLibPath)(preludeRsContent + ("\npub mod microtasks {\n" + ((function() {
+                    writeTextFileIfChanged(coreLibPath)(preludeRsContent + (threadedValueSendSync + ("\npub mod microtasks {\n" + ((function() {
                       if (threaded) {
                         return threadedRust(microtasksSource);
                       }
                       ;
                       return microtasksSource;
-                    })() + "\n}\n")))();
+                    })() + "\n}\n"))))();
                     return writeTextFile2(UTF8.value)(coreStampPath)(coreInputHash)();
                   };
                 })())();
@@ -393638,13 +393602,13 @@ var emitWorkspaceIncremental = function(v) {
       throw new Error("Failed pattern match at Purust.Workspace (line 135, column 53 - line 137, column 32): " + [v1.value1.constructor.name]);
     })(allModuleEntries);
     var finalTcMap = (function() {
-      var $229 = $$null(freshEntries);
-      if ($229) {
+      var $230 = $$null(freshEntries);
+      if ($230) {
         return empty2;
       }
       ;
-      var $230 = (length(freshEntries) * 8 | 0) < size(v.allModules);
-      if ($230) {
+      var $231 = (length(freshEntries) * 8 | 0) < size(v.allModules);
+      if ($231) {
         return transitiveImportsFor(map6138(function(v1) {
           return v1.key;
         })(freshEntries))(rawGraph);
@@ -393729,8 +393693,8 @@ var emitWorkspaceIncremental = function(v) {
     })(allModuleEntries));
     var mainModuleSanitized = replaceAll(".")("_")(v.mainModule);
     var specModules = (function() {
-      var $255 = member2127("Test_Spec_Discovery")(v.allModules);
-      if ($255) {
+      var $256 = member2127("Test_Spec_Discovery")(v.allModules);
+      if ($256) {
         return mapMaybe(function(v1) {
           var info2 = (function() {
             if (v1.value1 instanceof CachedOnDisk) {
@@ -393766,8 +393730,8 @@ var emitWorkspaceIncremental = function(v) {
     var runsAff = v.threaded && member2127("Effect_Aff")(v.allModules);
     var usedValueEnums = valueEnumFieldsFromLayouts(v.typedRecordLayouts);
     var extraRootModKeys = append255((function() {
-      var $266 = $$null(specModules);
-      if ($266) {
+      var $267 = $$null(specModules);
+      if ($267) {
         return [];
       }
       ;
@@ -393808,8 +393772,8 @@ var emitWorkspaceIncremental = function(v) {
       })(lookup2140(k)(resolvedAll));
     })(activeModKeys);
     var releaseProfileExtra = (function() {
-      var $272 = length(activeModKeys) <= 1024;
-      if ($272) {
+      var $273 = length(activeModKeys) <= 1024;
+      if ($273) {
         return 'lto = "thin"\n';
       }
       ;
@@ -393880,8 +393844,8 @@ var emitWorkspaceIncremental = function(v) {
       return "    " + (modRefFor("Test_Spec_Discovery") + ("::purust_register_spec(" + (show245(v1.value0) + (".to_string(), || purust_core::Value::Class(std::rc::Rc::new(" + (modRefFor(v1.value1) + ("::" + (v1.value1 + "_spec())));\n")))))));
     })(specModules));
     var valueEnumInit = (function() {
-      var $287 = $$null(usedValueEnums);
-      if ($287) {
+      var $288 = $$null(usedValueEnums);
+      if ($288) {
         return "";
       }
       ;

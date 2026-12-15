@@ -28,7 +28,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (LinearLoopMapKind(..))
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, inferTypeExpr, isNativeInt32Expr, unsafeInt32Vars)
+import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, inferTypeExpr, isNativeInt32Expr, shadowReuseVars, unsafeInt32Vars)
 import Purust.CodeGen.Map.Analysis (inlineRecHelperCall, isLinearStringMapRecField)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Map.Emit (emitLinearStringMapChain, tryEmitFusedLetLeaf)
@@ -228,40 +228,24 @@ tryEmitFoldScalarRecAcc fc =
                                Nothing -> case localVarName lVal of
                                  Just srcNm | Set.member srcNm curCtx.borrowedAdtVars ->
                                    let nextBound = Map.insert lName (fromMaybe Any (Map.lookup srcNm curBound)) curBound
-                                       nextCtx = curCtx
-                                         { borrowedAdtVars = Set.insert lName curCtx.borrowedAdtVars
-                                         , borrowedStrVars = Set.delete lName curCtx.borrowedStrVars
-                                         , borrowedRefValVars = Set.delete lName curCtx.borrowedRefValVars
-                                         }
+                                       shCtx = shadowReuseVars [ lName ] curCtx
+                                       nextCtx = shCtx { borrowedAdtVars = Set.insert lName shCtx.borrowedAdtVars }
                                    in "{ let " <> lName <> " = " <> srcNm <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
                                  Just srcNm | Set.member srcNm curCtx.borrowedStrVars ->
                                    let nextBound = Map.insert lName String curBound
-                                       nextCtx = curCtx
-                                         { borrowedStrVars = Set.insert lName curCtx.borrowedStrVars
-                                         , borrowedAdtVars = Set.delete lName curCtx.borrowedAdtVars
-                                         , borrowedRefValVars = Set.delete lName curCtx.borrowedRefValVars
-                                         }
+                                       shCtx = shadowReuseVars [ lName ] curCtx
+                                       nextCtx = shCtx { borrowedStrVars = Set.insert lName shCtx.borrowedStrVars }
                                    in "{ let mut " <> lName <> ": &str = " <> srcNm <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
                                  Just srcNm | Set.member srcNm curCtx.borrowedRefValVars ->
                                    let nextBound = Map.insert lName (fromMaybe Any (Map.lookup srcNm curBound)) curBound
-                                       nextCtx = curCtx
-                                         { borrowedRefValVars = Set.insert lName curCtx.borrowedRefValVars
-                                         , borrowedAdtVars = Set.delete lName curCtx.borrowedAdtVars
-                                         , borrowedStrVars = Set.delete lName curCtx.borrowedStrVars
-                                         }
+                                       shCtx = shadowReuseVars [ lName ] curCtx
+                                       nextCtx = shCtx { borrowedRefValVars = Set.insert lName shCtx.borrowedRefValVars }
                                    in "{ let " <> lName <> " = " <> srcNm <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
                                  _ ->
                                    let vRaw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound vAlive false lVal
                                        vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound lVal
                                        nextBound = Map.insert lName vTy curBound
-                                       nextCtx = curCtx
-                                         { borrowedAdtVars = Set.delete lName curCtx.borrowedAdtVars
-                                         , borrowedRcAdtVars = Set.delete lName curCtx.borrowedRcAdtVars
-                                         , borrowedStrVars = Set.delete lName curCtx.borrowedStrVars
-                                         , borrowedRefValVars = Set.delete lName curCtx.borrowedRefValVars
-                                         , stackStrVars = Set.delete lName curCtx.stackStrVars
-                                         , packedStr7Vars = Map.delete lName curCtx.packedStr7Vars
-                                         }
+                                       nextCtx = shadowReuseVars [ lName ] curCtx
                                    in "{ let mut " <> lName <> " = " <> vRaw <> "; " <> emitLeafUpdate nextCtx nextBound curAlive lBody <> " }"
                          _ -> ""
                        updateCode = emitLeafUpdate scalarStepReuse scalarLoopBound scalarLoopAlive rwBody

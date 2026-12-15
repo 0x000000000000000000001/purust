@@ -99,6 +99,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
     directDictMethod = case stripCodegenWrappers fn of
       rawAcc@(NeutralExpr (Accessor base (GetProp k)))
         | isBorrowableLocal operandType base
+        , not (maybe false (\nm -> Map.member nm reuseContext.unboxedVars || Map.member nm reuseContext.unboxedRecStateVars || Map.member nm reuseContext.directRecPtrVars) (localVarName base))
         , ADT _ _ _ <- unwrapType (inferTypeExpr modNameStr aritiesMap globalClassFields bound base)
         , accTy <- inferTypeExpr modNameStr aritiesMap globalClassFields bound rawAcc
         , Func argTys _ <- unwrapType accTy

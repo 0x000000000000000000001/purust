@@ -30,7 +30,7 @@ import Purust.CodeGen.Map.Analysis (inlineFoldStepFn)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.Opt.UnboxedRecState (tryEmitFoldUnboxedRecState)
 import Purust.Opt.ArenaRegion.Emit (tryEmitArenaRegion, tryEmitArenaRegionWithBuf)
-import Purust.CodeGen.ReuseContextOps (firstLazyOr)
+import Purust.CodeGen.ReuseContextOps (firstLazyOr, shadowReuseVars)
 import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
 import Purust.CodeGen.Array.EmitFoldMapBatch (tryEmitFoldCompose, tryEmitFoldMapBatch)
 import Purust.CodeGen.Array.EmitFoldRecAcc (tryEmitFoldMapToArray, tryEmitFoldScalarRecAcc, tryEmitFoldStrConcat, tryEmitFoldStrStream)
@@ -163,12 +163,7 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
             not isRight && not borrowStrEl && isNothing borrowAdtTy && isNothing borrowScalarSliceMethod
               && elParam /= "_" && elTyRepr == "crate::UnknownType"
               && onlyRecordPropFold elParam body
-          cleanedReuse = reuseContext
-            { borrowedStrVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedStrVars)
-            , borrowedAdtVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedAdtVars)
-            , borrowedRcAdtVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedRcAdtVars)
-            , borrowedRefValVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedRefValVars)
-            }
+          cleanedReuse = shadowReuseVars [ elParam, accParam ] reuseContext
           stepReuseContext =
             if borrowStrEl then cleanedReuse { borrowedStrVars = Set.insert elParam cleanedReuse.borrowedStrVars }
             else case borrowAdtTy of

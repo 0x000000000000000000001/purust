@@ -204,11 +204,14 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
                            }
               _ -> case matchLitStrBranch p of
                 Just br ->
-                  let conds = map (\(Tuple c s) ->
-                        let cRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForP false c
+                  let pairArr = NonEmptyArray.toArray br.pairs
+                      condFvs = map (\(Tuple c _) -> freeVariables c) pairArr
+                      conds = Array.mapWithIndex (\ci (Tuple c s) ->
+                        let restCondVars = Array.foldl Set.union Set.empty (Array.drop (ci + 1) condFvs)
+                            cRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.union aliveForP restCondVars) false c
                             cTy = inferTypeExpr currentMod aritiesMap globalClassFields bound c
                             cBool = boxUnbox renames valueEnums globalClassFields currentMod Boolean cTy cRaw
-                        in "if " <> cBool <> " { " <> rustStrLiteral s <> " }") (NonEmptyArray.toArray br.pairs)
+                        in "if " <> cBool <> " { " <> rustStrLiteral s <> " }") pairArr
                       brExpr = String.joinWith " else " conds <> " else { " <> rustStrLiteral br.def <> " }"
                   in { decl: "    let " <> varName <> ": &str = " <> brExpr <> ";\n"
                      , cap: varName <> ".len()"

@@ -360,7 +360,14 @@ emitCoreCrate outDir threaded allCoreTokens mbCoreUsage fieldRenameMap typedReco
     else pure false
   when (not coreStampMatches) do
     let preludeRsContent = (if threaded then threadedPrelude else identity) (codegenPreludeWithRenamesLayoutsAndUsage mbCoreUsage fieldRenameMap typedRecordLayouts allShapes)
-    writeTextFileIfChanged coreLibPath (preludeRsContent <> "\npub mod microtasks {\n"
+        -- Explicit O(1) Send/Sync impls for Value in threaded mode avoid rustc
+        -- recursively expanding all specialized Record_* variants on every
+        -- trait check (e.g. Box/Arc<dyn Any + Send + Sync>).
+        threadedValueSendSync =
+          if threaded then
+            "\nunsafe impl Send for Value {}\nunsafe impl Sync for Value {}\nconst _: fn() = || {\n    fn assert_send_sync<T: Send + Sync>() {}\n    assert_send_sync::<PurustShared>();\n    assert_send_sync::<PursString>();\n    assert_send_sync::<TypedFuncBox>();\n    assert_send_sync::<std::sync::Arc<dyn NativeRecord>>();\n    assert_send_sync::<std::sync::Arc<NativeArrayOwner>>();\n    assert_send_sync::<perceus_ptr::PerceusPtr<Thunk>>();\n    assert_send_sync::<perceus_ptr::PerceusPtr<RecordFields>>();\n};\n"
+          else ""
+    writeTextFileIfChanged coreLibPath (preludeRsContent <> threadedValueSendSync <> "\npub mod microtasks {\n"
       <> (if threaded then threadedRust microtasksSource else microtasksSource) <> "\n}\n")
     FS.writeTextFile UTF8 coreStampPath coreInputHash
 

@@ -25,7 +25,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), EmitExprFn, LinearLoopMapKind(..), LoopContext, ReuseContext, WorklistSlotKind(..))
 import Purust.Opt.LoopVecOpt (isSnocVecField, matchArraySnoc, matchTupleCtor, worklistSlotExprType, worklistSlotRustType)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFoldStep2, freeVariables, isEffectNode, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (eqPureKeyExpr, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (eqPureKeyExpr, inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch)
 import Purust.CodeGen.Map.Analysis (inlineFoldStepFnWithLimit, inlineRecHelperCall, isLinearStringMapRecField)
 import Purust.CodeGen.List.Emit (emitTwoListQueueUpdate)
@@ -291,16 +291,16 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                    isNothing mbSrcWorklist && not borrowStrEl && isNothing borrowAdtTy && elParam /= "_"
                      && elTyRepr == "crate::UnknownType"
                      && onlyRecordPropStep elParam rwStep
-                 cleanedReuse = reuseContext
-                   { borrowedStrVars = if borrowStrEl then Set.insert elParam (Set.delete accParam reuseContext.borrowedStrVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedStrVars)
-                   , borrowedAdtVars = if isJust borrowAdtTy then Set.insert elParam (Set.delete accParam reuseContext.borrowedAdtVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedAdtVars)
-                   , borrowedRcAdtVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedRcAdtVars)
-                   , borrowedRefValVars = if borrowRecordEl then Set.insert elParam (Set.delete accParam reuseContext.borrowedRefValVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedRefValVars)
+                 baseShReuse = shadowReuseVars [ elParam, accParam ] reuseContext
+                 cleanedReuse = baseShReuse
+                   { borrowedStrVars = if borrowStrEl then Set.insert elParam baseShReuse.borrowedStrVars else baseShReuse.borrowedStrVars
+                   , borrowedAdtVars = if isJust borrowAdtTy then Set.insert elParam baseShReuse.borrowedAdtVars else baseShReuse.borrowedAdtVars
+                   , borrowedRefValVars = if borrowRecordEl then Set.insert elParam baseShReuse.borrowedRefValVars else baseShReuse.borrowedRefValVars
                    , unboxedTupleElemVars = case mbSrcWorklist of
-                       Just (Tuple _ wl) | elParam /= "_" -> Map.insert elParam { fstVar: "__wl_el_0", fstKind: wl.fstKind, sndVar: "__wl_el_1", sndKind: wl.sndKind } reuseContext.unboxedTupleElemVars
-                       _ -> Map.delete elParam reuseContext.unboxedTupleElemVars
-                   , linearLoopMaps = Map.union strMapFields (Map.union linearFieldMap reuseContext.linearLoopMaps)
-                   , twoListQueues = Map.union queueFieldMap reuseContext.twoListQueues
+                       Just (Tuple _ wl) | elParam /= "_" -> Map.insert elParam { fstVar: "__wl_el_0", fstKind: wl.fstKind, sndVar: "__wl_el_1", sndKind: wl.sndKind } baseShReuse.unboxedTupleElemVars
+                       _ -> baseShReuse.unboxedTupleElemVars
+                   , linearLoopMaps = Map.union strMapFields (Map.union linearFieldMap baseShReuse.linearLoopMaps)
+                   , twoListQueues = Map.union queueFieldMap baseShReuse.twoListQueues
                    }
                  contReuse = reuseContext
                    { linearLoopMaps = Map.union linearFieldMap reuseContext.linearLoopMaps
