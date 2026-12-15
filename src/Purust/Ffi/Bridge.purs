@@ -5,6 +5,7 @@ module Purust.Ffi.Bridge
   , FfiDirectEff
   , adaptFfi
   , collectFfiDirectEffs
+  , collectFfiDirectInfo
   ) where
 
 import Prelude
@@ -13,7 +14,7 @@ import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
@@ -57,6 +58,7 @@ type AdaptedFfi =
   , code :: String
   , handledForeigns :: Set String
   , directEffs :: Array FfiDirectEff
+  , pborrowFns :: Map String (Set Int)
   }
 
 --------------------------------------------------------------------------------
@@ -87,13 +89,13 @@ adaptFfi cfg foreignMap rustSource =
     legacyNames = Set.fromFoldable legacyNameList
     hasLegacyQuick = Array.any (\legacy -> String.contains (Pattern ("fn " <> legacy)) rustSource) legacyNameList
   in if Array.null foreignList || hasLegacyQuick then
-    { isIdiomatic: false, code: adaptLegacyStringFfi cfg.modPrefix legacyNames rustSource, handledForeigns: Set.empty, directEffs: [] }
+    { isIdiomatic: false, code: adaptLegacyStringFfi cfg.modPrefix legacyNames rustSource, handledForeigns: Set.empty, directEffs: [], pborrowFns: Map.empty }
   else
     let
       parsed = parseRustFile rustSource
       hasLegacyFn = Array.any (\fn -> Set.member fn.rustName legacyNames) parsed.fns
     in if hasLegacyFn then
-      { isIdiomatic: false, code: adaptLegacyStringFfi cfg.modPrefix legacyNames rustSource, handledForeigns: Set.empty, directEffs: [] }
+      { isIdiomatic: false, code: adaptLegacyStringFfi cfg.modPrefix legacyNames rustSource, handledForeigns: Set.empty, directEffs: [], pborrowFns: Map.empty }
     else
       let
         pubFnMap = Map.fromFoldable $
@@ -107,7 +109,7 @@ adaptFfi cfg foreignMap rustSource =
             || Map.member (sanitizeIdent rawName) pubConstMap
         ) foreignList
       in if not matchedAny then
-        { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty, directEffs: [] }
+        { isIdiomatic: false, code: rustSource, handledForeigns: Set.empty, directEffs: [], pborrowFns: Map.empty }
       else
         let
           cleanedSource0 = stripSourceSpans rustSource parsed.stripSpans
@@ -130,6 +132,7 @@ adaptFfi cfg foreignMap rustSource =
           bridgeResults = Array.mapMaybe (emitForeignBridge cfg parsed' handleModes srcMentionsFastExn pubFnMap' pubConstMap) foreignList
           handled = Set.fromFoldable (map _.rawName bridgeResults)
           directEffs = Array.mapMaybe _.directEff bridgeResults
+          pborrowFns = Map.fromFoldable (Array.mapMaybe _.pborrow bridgeResults)
           bridgesCode = String.joinWith "\n\n" (map _.code bridgeResults)
           reexportCode = if Array.null reexports then "" else String.joinWith "\n" reexports <> "\n\n"
           wrappedCode =
@@ -144,7 +147,19 @@ adaptFfi cfg foreignMap rustSource =
           , code: wrappedCode
           , handledForeigns: handled
           , directEffs
+          , pborrowFns
           }
+
+collectFfiDirectInfo
+  :: IdiomaticFfiConfig
+  -> Map Ident (Maybe ExprType)
+  -> String
+  -> { directEffs :: Array FfiDirectEff, pborrowFns :: Map String (Set Int) }
+collectFfiDirectInfo cfg foreigns rustSource =
+  if rustSource == "" then { directEffs: [], pborrowFns: Map.empty }
+  else
+    let res = adaptFfi cfg foreigns rustSource
+    in { directEffs: res.directEffs, pborrowFns: res.pborrowFns }
 
 collectFfiDirectEffs
   :: IdiomaticFfiConfig
@@ -152,14 +167,13 @@ collectFfiDirectEffs
   -> String
   -> Array FfiDirectEff
 collectFfiDirectEffs cfg foreigns rustSource =
-  if rustSource == "" then []
-  else (adaptFfi cfg foreigns rustSource).directEffs
+  (collectFfiDirectInfo cfg foreigns rustSource).directEffs
 
 --------------------------------------------------------------------------------
 -- Per-Foreign Bridge Emission
 --------------------------------------------------------------------------------
 
-type BridgeOutput = { rawName :: String, code :: String, directEff :: Maybe FfiDirectEff }
+type BridgeOutput = { rawName :: String, code :: String, directEff :: Maybe FfiDirectEff, pborrow :: Maybe (Tuple String (Set Int)) }
 
 tyHasCallable :: ExprType -> Boolean
 tyHasCallable = case _ of
@@ -198,7 +212,7 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
     Just cItem | Array.null argTypes ->
       let
         body = adaptReturn cfg parsed handleModes retType (abiRetTy == "crate::UnknownType") abiRetTy cItem.ty ("__purust_ffi::" <> cItem.rustName)
-      in Just { rawName, code: sig <> " {\n    " <> body <> "\n}", directEff: Nothing }
+      in Just { rawName, code: sig <> " {\n    " <> body <> "\n}", directEff: Nothing, pborrow: Nothing }
     _ -> case lookupEither rawName cleanName pubFnMap of
       Nothing -> Nothing
       Just fn ->
@@ -226,11 +240,40 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
               hasManaged = fnUsesManagedHandle handleModes resolvedFn
               noFastExn = not srcMentionsFastExn && not isResultRet && not hasFnParam && not hasManaged && not (Array.any tyHasCallable argTypes)
               code = effSig <> " {\n" <> directBody <> "\n}\n\n" <> sig <> " {\n" <> thunkBody <> "\n}"
-            in Just { rawName, code, directEff: Just { name: bridgeName, effName, argTypes, noFastExn } }
+            in Just { rawName, code, directEff: Just { name: bridgeName, effName, argTypes, noFastExn }, pborrow: Nothing }
           _, _ ->
             let
               body = emitFnBridgeBody cfg parsed handleModes rawName resolvedFn argTypes abiArgTys retType abiRetTy
-            in Just { rawName, code: sig <> " {\n" <> body <> "\n}", directEff: Nothing }
+              isPureSync =
+                isNothing (asEffectFnAff retType)
+                  && isNothing (asEffect cfg retType)
+                  && isNothing (asUncurriedEffectFn retType)
+                  && isNothing (asUncurriedPureFn retType)
+                  && not resolvedFn.isAsync
+                  && not (Array.null argTypes)
+                  && Array.length argTypes == Array.length resolvedFn.params
+                  && not (String.contains (Pattern "compile_error!(") body)
+              pborrowIdxs =
+                if not isPureSync then Set.empty
+                else Set.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i rp ->
+                  case Array.index abiArgTys i, resolveAliasWith opaqueHandles parsed rp.ty of
+                    Just "purust_core::PursString", RStr -> Just i
+                    Just "purust_core::PursString", RImplAsRef (RNamed "str" []) -> Just i
+                    _, _ -> Nothing
+                ) resolvedFn.params
+            in if Set.isEmpty pborrowIdxs then
+              Just { rawName, code: sig <> " {\n" <> body <> "\n}", directEff: Nothing, pborrow: Nothing }
+            else
+              let
+                pborrowParams = Array.mapWithIndex (\i abiTy ->
+                  "a" <> show i <> ": " <> (if Set.member i pborrowIdxs then "&" <> abiTy else abiTy)
+                ) abiArgTys
+                pborrowSig = "#[inline]\npub fn " <> bridgeName <> "__pborrow(" <> String.joinWith ", " pborrowParams <> ") -> " <> abiRetTy
+                pborrowCallArgs = Array.mapWithIndex (\i _ ->
+                  (if Set.member i pborrowIdxs then "&a" else "a") <> show i
+                ) abiArgTys
+                pborrowCode = pborrowSig <> " {\n" <> body <> "\n}\n\n" <> sig <> " {\n    " <> bridgeName <> "__pborrow(" <> String.joinWith ", " pborrowCallArgs <> ")\n}"
+              in Just { rawName, code: pborrowCode, directEff: Nothing, pborrow: Just (Tuple bridgeName pborrowIdxs) }
 
 resolveFnTypes :: Set String -> ParsedRustFile -> RustFn -> RustFn
 resolveFnTypes opaqueHandles parsed fn =

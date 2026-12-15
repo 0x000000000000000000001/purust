@@ -318,6 +318,7 @@ boxedTyForUnboxed = case _ of
   UnboxedClosedRecord _ -> Any
   UnboxedScalarDelta _ -> Any
   UnboxedStrArray -> Any
+  UnboxedAdt u -> u.origTy
 
 unboxRet :: Map String String -> ValueEnums -> Map String (Array (Tuple String ExprType)) -> String -> UnboxedRetKind -> String -> String
 unboxRet renames valueEnums globalClassFields currentMod uk code =
@@ -347,6 +348,8 @@ unboxRet renames valueEnums globalClassFields currentMod uk code =
       "{ match " <> code <> " { purust_core::Value::" <> sn <> "(ref __ub_r) => (**__ub_r).clone(), __ub_o => *__ub_o.__purust_materialize_" <> sn <> "() } }"
     UnboxedScalarDelta _ -> "unreachable!()"
     UnboxedStrArray -> "purust_core::InlineStrArray::from_value(" <> code <> ")"
+    UnboxedAdt _ ->
+      "{ let __ub_a = " <> code <> "; match std::rc::Rc::try_unwrap(__ub_a) { std::result::Result::Ok(__ub_v) => __ub_v, std::result::Result::Err(__ub_r) => (*__ub_r).clone() } }"
 
 refinedRetMatchesUnboxed :: ValueEnums -> String -> Map String ExprType -> ExprType -> UnboxedRetKind -> Boolean
 refinedRetMatchesUnboxed valueEnums currentMod aritiesMap retTy uk =
@@ -375,6 +378,7 @@ refinedRetMatchesUnboxed valueEnums currentMod aritiesMap retTy uk =
     UnboxedMaybeStrRef -> false
     UnboxedMaybeAdtRef _ -> false
     UnboxedStrArray -> repr == "crate::UnknownType"
+    UnboxedAdt u -> repr == "std::rc::Rc<crate::" <> u.tyName <> ">"
     UnboxedClosedRecord _ -> false
     UnboxedScalarDelta _ -> false
     UnboxedRightTupleUnpacked _ _ _ -> false

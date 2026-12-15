@@ -69,6 +69,7 @@ type EmitEnv =
   , globalClassFields :: Map.Map String (Array (Tuple String ExprType))
   , globalUncurriedFns :: Set.Set String
   , ffiDirectEffFns :: Map.Map String DirectEffFnInfo
+  , ffiPborrowFns :: Map.Map String (Set.Set Int)
   , logProgress :: String -> Effect Unit
   }
 
@@ -203,7 +204,7 @@ generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns 
   tModStart <- if env.profileBuild then Metrics.now else pure 0.0
   let dotted = unwrap backendMod.name
   when env.tracePhases $ env.logProgress ("[purust] codegen " <> dotted)
-  let rsFile = codegenModuleWithMode env.devMode externalPhantomFunctors env.ffiDirectEffFns env.typedRecordLayouts
+  let rsFile = codegenModuleWithMode env.devMode externalPhantomFunctors env.ffiDirectEffFns env.ffiPborrowFns env.typedRecordLayouts
         { threaded: env.threaded
         , moduleValues: eligibleValues (Module coreFnMod)
         , moduleExports: Set.fromFoldable coreFnMod.exports

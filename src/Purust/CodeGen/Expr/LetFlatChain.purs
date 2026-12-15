@@ -2,6 +2,7 @@
 module Purust.CodeGen.Expr.LetFlatChain
   ( matchDeferredDirectEffLet
   , matchScalarRecFoldLet
+  , sinkShortCircuitLets
   , tryEmitFlatLetChain
   , tryEmitFlatMapLet
   , tryEmitFusedListOrScalarRecLet
@@ -23,7 +24,7 @@ import Data.String as String
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level, Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendSyntax(..), Level, Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
@@ -40,7 +41,7 @@ import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall)
 import Purust.CodeGen.Map.Analysis (matchFlatMapLet)
 import Purust.CodeGen.Map.Emit (emitFlatMapProducer, emitScalarizedFoldRecordLet)
 import Purust.CodeGen.ReuseContextOps (hasOutlineBlockingContext, isSpecialLocalVar)
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, directCallName, exprChildren, exprMentionsVar, extractFusedUnconsBranch, freeVariables, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, directCallName, exprChildren, exprMentionsVar, extractFusedUnconsBranch, freeVariables, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ExprCtx, LoopContext, QueueElemKind(..), UnboxedRetKind(..))
 import Purust.ListIntrinsics (ListCall(..))
 import Purust.ListIntrinsics as ListIntrinsics
@@ -172,7 +173,7 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
             , not (inEffectBlock && isJust (inlineReplicateIntoThawLet currentMod cName chainValue chainBody))
             , isNothing (matchDeferredDirectEffLet ctx cName chainValue chainBody)
             , isNothing (inlineJoinThunk cName chainValue chainBody)
-            , isNothing (inlinePartialAppLet currentMod aritiesMap cName chainValue chainBody)
+            , isNothing (inlinePartialAppLet currentMod aritiesMap curBound cName chainValue chainBody)
             , isNothing (inlineSingleStateTraverseLet currentMod reuseContext cName chainValue chainBody)
             , isNothing (inlineVirtualRecordLet currentMod cName chainValue chainBody)
             , isNothing (inlineSingleUseLazyLet currentMod cName chainValue chainBody)
@@ -493,3 +494,60 @@ tryEmitAltJoinTco { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       valCode = emitExpr renames valueEnums currentMod allZeroArity valReuse newMbLoop aritiesMap globalClassFields bound alive false val
       fbCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive false aj.fb
   pure ("{\n    " <> label <> ": {\n        " <> valCode <> "\n    };\n    " <> fbCode <> "\n}")
+
+-- | Sink pure leading `Let` bindings that are only used in the RHS of a
+-- | short-circuiting `OpBooleanAnd` / `OpBooleanOr` into that RHS so ANF
+-- | lifting never defeats short-circuit evaluation.
+sinkShortCircuitLets :: Maybe Ident -> Level -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
+sinkShortCircuitLets mbId0 lvl0 val0 body0 =
+  let
+    collectLets acc e = case stripCodegenWrappers e of
+      NeutralExpr (Let mId l v b) ->
+        collectLets (Array.snoc acc { mbId: mId, lvl: l, name: localIdentOf mId l, val: v }) b
+      other -> Tuple acc other
+    wrapLets ls inner = Array.foldr (\l acc -> NeutralExpr (Let l.mbId l.lvl l.val acc)) inner ls
+    isPureSinkable v = not (isEffectNode v) && not (alwaysDiverges v)
+    splitForRhs allLets neededInit rhsExpr =
+      let step l st =
+            let nmUsedBefore = Set.member l.name st.needed
+                shadowsKept = Set.member l.name st.keptNames
+            in if nmUsedBefore || shadowsKept || not (isPureSinkable l.val) then
+                 { kept: Array.cons l st.kept
+                 , sunk: st.sunk
+                 , needed: Set.union (Set.delete l.name st.needed) (freeVariables l.val)
+                 , keptNames: Set.insert l.name st.keptNames
+                 , rhsNeeded: st.rhsNeeded
+                 }
+               else if Set.member l.name st.rhsNeeded then
+                 { kept: st.kept
+                 , sunk: Array.cons l st.sunk
+                 , needed: st.needed
+                 , keptNames: st.keptNames
+                 , rhsNeeded: Set.union (Set.delete l.name st.rhsNeeded) (freeVariables l.val)
+                 }
+               else
+                 { kept: Array.cons l st.kept
+                 , sunk: st.sunk
+                 , needed: Set.union (Set.delete l.name st.needed) (freeVariables l.val)
+                 , keptNames: Set.insert l.name st.keptNames
+                 , rhsNeeded: st.rhsNeeded
+                 }
+          res = Array.foldr step { kept: [], sunk: [], needed: neededInit, keptNames: Set.empty, rhsNeeded: freeVariables rhsExpr } allLets
+      in if Array.null res.sunk then Nothing else Just { kept: res.kept, sunk: res.sunk }
+    Tuple outerTail finalE = collectLets [ { mbId: mbId0, lvl: lvl0, name: localIdentOf mbId0 lvl0, val: val0 } ] body0
+  in case finalE of
+    NeutralExpr (PrimOp (Op2 op lhs rhs)) | op == OpBooleanAnd || op == OpBooleanOr ->
+      map (\r -> wrapLets r.kept (NeutralExpr (PrimOp (Op2 op lhs (wrapLets r.sunk rhs))))) (splitForRhs outerTail (freeVariables lhs) rhs)
+    _ ->
+      -- Also handle a chain `[outer...] -> Let r (inner... -> lhs && rhs) rest`
+      -- where `outer...` and `inner...` are only used in `rhs`.
+      case Array.unsnoc outerTail of
+        Just { init: outerPrefix, last: lastLet } ->
+          let Tuple innerLets innerTail = collectLets [] lastLet.val
+          in case innerTail of
+            NeutralExpr (PrimOp (Op2 op lhs rhs)) | op == OpBooleanAnd || op == OpBooleanOr ->
+              let allLets = outerPrefix <> innerLets
+                  neededInit = Set.union (freeVariables lhs) (Set.delete lastLet.name (freeVariables finalE))
+              in map (\r -> wrapLets r.kept (NeutralExpr (Let lastLet.mbId lastLet.lvl (NeutralExpr (PrimOp (Op2 op lhs (wrapLets r.sunk rhs)))) finalE))) (splitForRhs allLets neededInit rhs)
+            _ -> Nothing
+        Nothing -> Nothing

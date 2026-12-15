@@ -297,9 +297,54 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                    Nothing -> fullName == "Data_String_Common_split" || case Map.lookup fullName reuseContext.strBorrowFns, Map.lookup fullName reuseContext.adtBorrowFns of
                      Just sIdxs, _ -> Set.member i sIdxs
                      Nothing, Just ab -> i == ab.paramIdx && useAdtBorrowAtCall borrowEnv ab i
-                     Nothing, Nothing -> false
+                     Nothing, Nothing -> case Map.lookup fullName reuseContext.valBorrowFns of
+                       Just vIdxs -> Set.member i vIdxs && isJust (Array.index argsArray i >>= directValLocal)
+                       Nothing -> case Map.lookup fullName reuseContext.ffiPborrowFns of
+                         Just pIdxs -> Set.member i pIdxs && isJust (Array.index argsArray i >>= directPursStrLocal)
+                         Nothing -> false
                else false
         Nothing -> false
+    directPursStrLocal argExpr = do
+      v <- localVarName argExpr
+      vTy <- Map.lookup v bound
+      guard (codegenExprTypeWithValueEnums valueEnums modNameStr false vTy == "purust_core::PursString")
+      guard (not (Set.member v reuseContext.borrowedStrVars))
+      guard (not (Set.member v reuseContext.stackStrVars))
+      guard (not (Set.member v reuseContext.borrowedRefValVars))
+      guard (not (Map.member v reuseContext.unboxedVars))
+      guard (not (Map.member v reuseContext.scalarizedRecExitVars))
+      guard (not (Map.member v reuseContext.deferredDirectEffVars))
+      guard (not (Map.member v reuseContext.hoParamVars))
+      pure v
+    directValLocal argExpr = do
+      v <- localVarName argExpr
+      guard (not (Map.member v reuseContext.scalarizedRecExitVars))
+      if Set.member v reuseContext.borrowedRefValVars then pure v
+      else do
+        vTy <- Map.lookup v bound
+        guard (codegenExprTypeWithValueEnums valueEnums modNameStr false vTy == "crate::UnknownType")
+        guard (not (Set.member v reuseContext.borrowedStrVars))
+        guard (not (Set.member v reuseContext.stackStrVars))
+        guard (not (Set.member v reuseContext.borrowedAdtVars))
+        guard (not (Set.member v reuseContext.borrowedRcAdtVars))
+        guard (not (Map.member v reuseContext.unboxedVars))
+        guard (not (Map.member v reuseContext.unboxedRecStateVars))
+        guard (not (Map.member v reuseContext.directRecPtrVars))
+        guard (not (Map.member v reuseContext.scalarizedRecExitVars))
+        guard (not (Map.member v reuseContext.deferredDirectEffVars))
+        guard (not (Map.member v reuseContext.hoParamVars))
+        guard (not (Map.member v reuseContext.snocVecParams))
+        guard (not (Map.member v reuseContext.snocStrParams))
+        guard (not (Map.member v reuseContext.worklistTupleParams))
+        guard (not (Map.member v reuseContext.linearLoopMaps))
+        guard (not (Map.member v reuseContext.flatMapVars))
+        guard (not (Map.member v reuseContext.stackListParams))
+        guard (not (Map.member v reuseContext.twoListQueues))
+        guard (not (Map.member v reuseContext.intSTArrVars))
+        guard (not (Map.member v reuseContext.intArraySliceVars))
+        guard (not (Map.member v reuseContext.boxedArraySliceVars))
+        guard (not (Set.member v reuseContext.sliceOnlyIntVars))
+        pure ("&" <> v)
     argIdxs = Array.range 0 (Array.length argsArray - 1)
     tcoEvalOrder = case tcoLoopParams of
       Just lp
@@ -561,6 +606,26 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
               let aArgs = Array.mapWithIndex (\i bArg -> if i == ab.paramIdx then maybe bArg (\argExpr -> emitBorrowedAdtArg borrowEnv ab argExpr (Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree)))) (Array.index argsArray i) else bArg) boxedArgs
               in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) (fullName <> "__aborrow(" <> String.joinWith ", " aArgs <> ")"))
             _ -> Nothing
+        , \_ -> case Map.lookup fullName reuseContext.valBorrowFns of
+            Just vIdxs ->
+              let vArgs = Array.mapWithIndex (\i bArg ->
+                    if Set.member i vIdxs then
+                      case Array.index argsArray i >>= directValLocal of
+                        Just refE -> refE
+                        Nothing -> "&(" <> bArg <> ")"
+                    else bArg) boxedArgs
+              in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) (fullName <> "__vborrow(" <> String.joinWith ", " vArgs <> ")"))
+            Nothing -> Nothing
+        , \_ -> case Map.lookup fullName reuseContext.ffiPborrowFns of
+            Just pIdxs ->
+              let pArgs = Array.mapWithIndex (\i bArg ->
+                    if Set.member i pIdxs then
+                      case Array.index argsArray i >>= directPursStrLocal of
+                        Just v -> "&" <> v
+                        Nothing -> "&(" <> bArg <> ")"
+                    else bArg) boxedArgs
+              in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) (fullName <> "__pborrow(" <> String.joinWith ", " pArgs <> ")"))
+            Nothing -> Nothing
         , \_ -> if fullName == "Data_String_Common_split" && m == 2 then case argsArray of
             [ patE, sE ] ->
               Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy Any ("purust_core::str_split_ref(" <> emitBorrowedStrArg borrowEnv true patE (Set.union alive (freeVariables sE)) <> ", " <> emitBorrowedStrArg borrowEnv true sE alive <> ")"))

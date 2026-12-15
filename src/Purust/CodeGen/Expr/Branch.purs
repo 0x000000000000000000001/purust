@@ -310,7 +310,7 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                   && not (alwaysDiverges body)
                   && not (hasOutlineBlockingContext cleanReuse)
                   && ( (Array.length branchesArr >= 4 && not (exprSizeWithin 60 body))
-                    || (not (isBinaryBranch body) && not (exprSizeWithin 300 body))
+                    || (not (isBinaryBranch body) && not (exprSizeWithin 900 body))
                      )
             in
               if not shouldTryOutline then

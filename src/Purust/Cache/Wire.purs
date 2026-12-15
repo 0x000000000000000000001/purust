@@ -112,6 +112,7 @@ type CachedMeta =
   , strBorrowFns :: Map String (Set Int)
   , phantomFunctors :: Set String
   , ffiDirectEffs :: Array CachedFfiDirectEff
+  , ffiPborrowFns :: Map String (Set Int)
   , monoSigHash :: String
   , recordTypesHash :: String
   , coreUsageTokens :: Array String
@@ -299,8 +300,9 @@ hashInterface
   -> Map String (Set Int)
   -> Set String
   -> Array CachedFfiDirectEff
+  -> Map String (Set Int)
   -> Effect String
-hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFunctors ffiDirectEffs = do
+hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFunctors ffiDirectEffs ffiPborrowFns = do
   tc <- newTypeHashCache
   w <- newHashWriter tc
   writeMap w writeStr writeExprType arities
@@ -310,6 +312,7 @@ hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFu
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) strBorrowFns
   writeSet w writeStr phantomFunctors
   writeArray w writeFfiDirectEff ffiDirectEffs
+  writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) ffiPborrowFns
   sha256BinBytes <$> finishWriter w
 
 encodeMeta :: CachedMeta -> Effect BinBytes
@@ -331,6 +334,7 @@ encodeMeta m = do
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.strBorrowFns
   writeSet w writeStr m.phantomFunctors
   writeArray w writeFfiDirectEff m.ffiDirectEffs
+  writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.ffiPborrowFns
   writeStr w m.monoSigHash
   writeStr w m.recordTypesHash
   writeArray w writeStr m.coreUsageTokens
@@ -372,6 +376,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     strBorrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
     phantomFunctors <- readSet r readStr
     ffiDirectEffs <- readArray r (\_ -> readFfiDirectEff wr)
+    ffiPborrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
     monoSigHash <- readStr r
     recordTypesHash <- readStr r
     coreUsageTokens <- readArray r readStr
@@ -408,7 +413,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     pure $ if not done then Nothing else Just
       { moduleName, exports, imports, ffiThreadingReason, ffiRecordStructs
       , arities, classFields, valueEnums, uncurriedFns, shapes, postPboShapes, classShapes
-      , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs
+      , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs, ffiPborrowFns
       , monoSigHash, recordTypesHash, coreUsageTokens, crateImports, directDeps, codeSize, cargo
       , hasFfi, hasSpecAccessor, libRsSha, cargoTomlSha, interfaceHash
       , globalLayoutHash, directives, implHashes, readImpls, readDirectives

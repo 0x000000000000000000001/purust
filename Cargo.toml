@@ -1,0 +1,9 @@
+[dependencies]
+fancy-regex = "0.13"
+glob = "0.3"
+hex = "0.4"
+regex = "1"
+rustc-hash = "2"
+serde_json = "1"
+sha2 = "0.10"
+unicode-general-category = "1"

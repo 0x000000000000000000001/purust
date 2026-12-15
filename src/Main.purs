@@ -47,7 +47,7 @@ import Purust.Frontend.Compile (runMuFrontend)
 import Purust.Frontend.MuHost as MuHost
 import Purust.Frontend.Watch as Watch
 import Purust.Host.Cargo as Cargo
-import Purust.IdiomaticFfi (collectFfiDirectEffs)
+import Purust.IdiomaticFfi (collectFfiDirectInfo)
 import Purust.Metrics as Metrics
 import Purust.Opt.AdtMonomorph (monomorphizeAdts)
 import Purust.Opt.Monomorphization (buildGlobalTypes, monomorphizeLocalConstrained, monomorphizeModules)
@@ -294,22 +294,25 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
         in { name: dotted, imports: map (unwrap <<< importName) m.imports, ffiContent }
       ) finalModulesArr
     threaded = threadedFlag || (not singleThreadedFlag && isJust autoThreadedReason)
-    ffiDirectEffFns = if devMode then Map.empty else Map.fromFoldable $ Array.concatMap (\(Module m) ->
+    ffiDirectInfos = if devMode then [] else Array.mapMaybe (\(Module m) ->
       let dotted = unwrap m.name
           modName = String.replaceAll (Pattern ".") (Replacement "_") dotted
           ffiContent = fromMaybe "" (map _.ffiContent (Map.lookup dotted moduleInputs))
           source = fromMaybe "" (map _.source (Map.lookup dotted moduleInputs))
-      in if ffiContent == "" || Map.isEmpty m.foreign then []
-         else map (\d -> Tuple d.name
-           { effName: d.effName, argTypes: d.argTypes, isST: d.noFastExn
-           , inlineSpec: Nothing, tailRecSpec: Nothing, intRefParam: Nothing
-           }) (collectFfiDirectEffs
-                { modName, modPrefix: modName <> "_", threaded, valueEnums: globalValueEnums
-                , fieldRenames: fieldRenameMap, knownRecordShapes, foreignDataNames: foreignUnboundTypes source ""
-                }
-                m.foreign
-                ffiContent)
+      in if ffiContent == "" || Map.isEmpty m.foreign then Nothing
+         else Just $ collectFfiDirectInfo
+           { modName, modPrefix: modName <> "_", threaded, valueEnums: globalValueEnums
+           , fieldRenames: fieldRenameMap, knownRecordShapes, foreignDataNames: foreignUnboundTypes source ""
+           }
+           m.foreign ffiContent
     ) finalModulesArr
+    ffiDirectEffFns = Map.fromFoldable $ Array.concatMap (\info ->
+      map (\d -> Tuple d.name
+        { effName: d.effName, argTypes: d.argTypes, isST: d.noFastExn
+        , inlineSpec: Nothing, tailRecSpec: Nothing, intRefParam: Nothing
+        }) info.directEffs
+    ) ffiDirectInfos
+    ffiPborrowFns = Array.foldl (\acc info -> Map.union info.pborrowFns acc) Map.empty ffiDirectInfos
   case autoThreadedReason of
     Just reason -> liftEffect $ logProgress ("[purust] auto-enabled --threaded (" <> reason <> " detected)")
     Nothing -> pure unit
@@ -318,7 +321,7 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
   let emitEnv =
         { devMode, threaded, tracePhases, profileBuild, jsonSchemas, jsonLayouts, jsonArrays
         , fieldRenameMap, activeKnownRecordShapes, typedRecordLayouts
-        , globalValueEnums, globalArities, globalClassFields, globalUncurriedFns, ffiDirectEffFns, logProgress
+        , globalValueEnums, globalArities, globalClassFields, globalUncurriedFns, ffiDirectEffFns, ffiPborrowFns, logProgress
         }
   Metrics.measureVerbose "optimize + generate" \_ -> do
     let

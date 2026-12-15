@@ -354,24 +354,19 @@ pursStringRuntimeSource =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn is_unshifted_utf8_fast(&self) -> bool {\n" <>
-  "        if self.is_inline() {\n" <>
-  "            if (self.raw[15] & 0x40) != 0 { return true; }\n" <>
-  "            str_is_unshifted_utf8(self.as_str())\n" <>
-  "        } else if self.is_shared_slice() || self.is_large() {\n" <>
-  "            let f = unsafe { self.buf_ref().flags() };\n" <>
-  "            if f <= 2 { true } else { str_is_unshifted_utf8(self.as_str()) }\n" <>
-  "        } else if self.raw[8] != 0 {\n" <>
-  "            true\n" <>
-  "        } else {\n" <>
-  "            str_is_unshifted_utf8(self.as_str())\n" <>
-  "        }\n" <>
+  "        if self.is_inline() { (self.raw[15] & 0x40) != 0 || str_is_unshifted_utf8(self.as_str()) }\n" <>
+  "        else if self.is_shared_slice() || self.is_large() { (unsafe { self.buf_ref().flags() <= 2 }) || str_is_unshifted_utf8(self.as_str()) }\n" <>
+  "        else { self.raw[8] != 0 || str_is_unshifted_utf8(self.as_str()) }\n" <>
   "    }\n" <>
+  "    #[cold] #[inline(never)]\n" <>
+  "    fn to_utf8_cow_slow(&self) -> std::borrow::Cow<'_, str> { purust_string_to_utf8_cow(self.as_str()) }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn to_utf8_cow(&self) -> std::borrow::Cow<'_, str> {\n" <>
-  "        if self.is_unshifted_utf8_fast() {\n" <>
-  "            return std::borrow::Cow::Borrowed(self.as_str());\n" <>
-  "        }\n" <>
-  "        purust_string_to_utf8_cow(self.as_str())\n" <>
+  "        let fast = if self.is_inline() { (self.raw[15] & 0x40) != 0 }\n" <>
+  "            else if self.is_shared_slice() || self.is_large() { unsafe { self.buf_ref().flags() <= 2 } }\n" <>
+  "            else { self.raw[8] != 0 };\n" <>
+  "        if fast { return std::borrow::Cow::Borrowed(self.as_str()); }\n" <>
+  "        self.to_utf8_cow_slow()\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn to_utf8_lossy(&self) -> String {\n" <>

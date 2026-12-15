@@ -39,6 +39,7 @@ emitArrayIntrinsic emitExpr renames valueEnums currentMod allZeroArity reuseCont
     UnzipArray _ -> emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec
     MapArray _ -> emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec
     FilterArray _ -> emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec
+    AnyAllArray _ -> emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec
     MapMaybeArray _ -> emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec
     ArrayBindArray _ -> emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec
     PartitionArray _ -> emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec

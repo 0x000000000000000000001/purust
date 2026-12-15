@@ -36,13 +36,14 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
   let
     freeVars = expandLocalFnCaptures reuseContext.localDirectFns (freeVariables expr)
     toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity))
-      (Array.fromFoldable (Set.intersection freeVars (Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedStrVars, Map.keys reuseContext.directRecPtrVars ])))
+      (Array.fromFoldable (Set.intersection freeVars (Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedStrVars, Map.keys reuseContext.directRecPtrVars ])))
     outsideClonesCode = String.joinWith "" (map (\v ->
       let sv = sanitizeIdent v
           rhs = case Map.lookup v reuseContext.directRecPtrVars of
             Just dr -> "purust_core::" <> dr.structName <> "::into_value((*" <> dr.ptrVar <> ").clone())"
             Nothing ->
               if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+              else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
               else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
               else sv <> ".clone()"
       in "let mut " <> sv <> " = " <> rhs <> ";\n    ") toCloneOutside)
@@ -87,6 +88,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , adtArraySliceVars = Map.empty
       , countedLoopBounds = Nothing
       , localInt32Vars = Set.empty
+      , lazySelfVars = Map.empty
       , smallMulIntVars = Set.empty
       , smallMulMaybeIntVars = Set.empty
       , provenIntCtorVars = Map.empty
@@ -96,6 +98,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , localArenaRecLoops = Map.empty
       , activeScopedEnv = Nothing
       , borrowedRefValVars = Set.empty
+      , borrowedRcAdtVars = Set.empty
       , borrowedStrVars = Set.empty
       }
     bodyCode = emitExpr renames valueEnums currentMod allZeroArity bodyReuse Nothing aritiesMap globalClassFields bound bodyAlive true expr
@@ -132,12 +135,13 @@ emitAccessorIndexArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
         _ -> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any baseTy baseCode <> ").array_get(" <> show index <> ")"
 
 emitVarArm :: ExprCtx -> Qualified Ident -> String
-emitVarArm { currentMod, aritiesMap, alive, inEffectBlock } (Qualified mbMod (Ident name)) =
+emitVarArm { renames, valueEnums, currentMod, reuseContext, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } (Qualified mbMod (Ident name)) =
   let
     modPrefix = case mbMod of
       Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn <> "_"
       Nothing -> String.replaceAll (Pattern ".") (Replacement "_") currentMod <> "_"
-    fullName = modPrefix <> sanitizeIdent name
+    cleanNm = sanitizeIdent name
+    fullName = modPrefix <> cleanNm
     key = if fullName == "main" then "main" else fullName
     expectedArgsLength = case Map.lookup key aritiesMap of
       Just ty -> Array.length (extractAllArgTypes ty)
@@ -149,7 +153,20 @@ emitVarArm { currentMod, aritiesMap, alive, inEffectBlock } (Qualified mbMod (Id
         fullName <> "()"
       else
         "purust_core::Func" <> show expectedArgsLength <> "::Static(" <> fullName <> ")"
-  in if Set.member fullName alive then varCode <> ".clone()" else varCode
+    baseCode = if Set.member fullName alive then varCode <> ".clone()" else varCode
+  in case reuseContext.targetUnboxedRet of
+    Just (UnboxedAdt u) | modPrefix == u.modName <> "_", Just [] <- Map.lookup cleanNm u.ctors ->
+      "crate::" <> u.tyName <> "::" <> cleanNm
+    Just uk | fullName == "Data_Maybe_Nothing", (case uk of
+      UnboxedMaybe _ -> true
+      UnboxedMaybeRef -> true
+      UnboxedMaybeStrRef -> true
+      UnboxedMaybeAdtRef _ -> true
+      _ -> false) -> "std::option::Option::None"
+    Just tk ->
+      let varTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
+      in unboxRet renames valueEnums globalClassFields currentMod tk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed tk) varTy baseCode)
+    Nothing -> baseCode
 
 emitLocalArm :: ExprCtx -> Maybe Ident -> Level -> String
 emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } mbId lvl =
@@ -160,7 +177,10 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
       Number -> Number
       Boolean -> Boolean
       _ -> Int
-    localBase = case Map.lookup name reuseContext.scalarizedRecExitVars of
+    localBase = case Map.lookup name reuseContext.lazySelfVars of
+      Just mkSelfCall -> mkSelfCall
+      Nothing -> scalarBase
+    scalarBase = case Map.lookup name reuseContext.scalarizedRecExitVars of
       Just sr ->
         let baseExpr = if Set.member name alive then name <> ".clone()" else name
             mkVal f =
@@ -476,18 +496,30 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                         fastBody = case fastExprs of
                           [ e0 ] -> e0
                           es -> "(" <> String.joinWith ", " es <> ")"
+                        sharedExprs = map (\k -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                          Just fk -> fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames k)
+                          Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().clone()") dp.detachedList
+                        sharedBody = case sharedExprs of
+                          [ e0 ] -> e0
+                          es -> "(" <> String.joinWith ", " es <> ")"
                         slowBinds = Array.mapWithIndex (\i k ->
                           let fk = fieldBase renames k
-                          in "let __d" <> show i <> " = _base.get_" <> fk <> "(); _base.set_" <> fk <> "(purust_core::Value::Unit);") dp.detachedList
+                          in "let __d" <> show i <> " = _base.get_" <> fk <> "();" <> if dp.sameStruct then " _base.set_" <> fk <> "(purust_core::Value::Unit);" else "") dp.detachedList
                         slowRet = case dp.detachedList of
                           [ _ ] -> "__d0"
                           ks -> "(" <> String.joinWith ", " (Array.mapWithIndex (\i _ -> "__d" <> show i) ks) <> ")"
-                    in "    " <> lhs <> " = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base { let __rm = purust_core::RecordSlot::rec_make_mut(__rr); " <> fastBody <> " } else { " <> String.joinWith " " slowBinds <> " " <> slowRet <> " };\n"
+                        closedMatchBody =
+                          if dp.sameStruct then
+                            "let __rm = purust_core::RecordSlot::rec_make_mut(__rr); " <> fastBody
+                          else
+                            "if __rr.is_unique() { let __rm = purust_core::RecordSlot::rec_make_mut(__rr); " <> fastBody <> " } else { " <> sharedBody <> " }"
+                    in "    " <> lhs <> " = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base { " <> closedMatchBody <> " } else { " <> String.joinWith " " slowBinds <> " " <> slowRet <> " };\n"
                   _ ->
                     let stmts = Array.concatMap (\k ->
                           let fk = fieldBase renames k
                               vn = "__purust_upd_" <> fk
-                          in [ "let mut " <> vn <> " = _base.get_" <> fk <> "();", "_base.set_" <> fk <> "(purust_core::Value::Unit);" ]) dp.detachedList
+                          in if dp.sameStruct then [ "let mut " <> vn <> " = _base.get_" <> fk <> "();", "_base.set_" <> fk <> "(purust_core::Value::Unit);" ]
+                             else [ "let mut " <> vn <> " = _base.get_" <> fk <> "();" ]) dp.detachedList
                     in "    " <> String.joinWith "\n    " stmts <> "\n"
               emitValStmtsWith valCtx = Array.mapWithIndex (\i (Prop k v) ->
                 let subsequent = Array.drop (i + 1) rwArr

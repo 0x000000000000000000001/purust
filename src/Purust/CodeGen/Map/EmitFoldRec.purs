@@ -294,6 +294,7 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                  cleanedReuse = reuseContext
                    { borrowedStrVars = if borrowStrEl then Set.insert elParam (Set.delete accParam reuseContext.borrowedStrVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedStrVars)
                    , borrowedAdtVars = if isJust borrowAdtTy then Set.insert elParam (Set.delete accParam reuseContext.borrowedAdtVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedAdtVars)
+                   , borrowedRcAdtVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedRcAdtVars)
                    , borrowedRefValVars = if borrowRecordEl then Set.insert elParam (Set.delete accParam reuseContext.borrowedRefValVars) else Set.delete elParam (Set.delete accParam reuseContext.borrowedRefValVars)
                    , unboxedTupleElemVars = case mbSrcWorklist of
                        Just (Tuple _ wl) | elParam /= "_" -> Map.insert elParam { fstVar: "__wl_el_0", fstKind: wl.fstKind, sndVar: "__wl_el_1", sndKind: wl.sndKind } reuseContext.unboxedTupleElemVars

@@ -403,11 +403,17 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           if Set.member c loop.int32Vars then "(" <> c <> " as i64)"
           else if Set.member c implName.borrowedStrCaps then
             if Set.member c reuseContext.borrowedStrVars then c else c <> ".as_str()"
+          else if Set.member c implName.borrowedRefCaps then
+            if Set.member c reuseContext.borrowedRefValVars then c else "&" <> c
+          else if Set.member c implName.borrowedRcCaps then
+            if Set.member c reuseContext.borrowedRcAdtVars then c else "&" <> c
           else if Set.member c reuseContext.borrowedStrVars then c
           else if maybe false (\ar -> Set.member c ar.localArenaVars) reuseContext.activeArena then c
           else if (case Map.lookup c reuseContext.linearLoopMaps of
             Just lm -> lm.kind == LinearRoStrHashMap && lm.varName == c
             Nothing -> false) then c
+          else if Set.member c reuseContext.borrowedRefValVars then "(*" <> c <> ").clone()"
+          else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
           else c <> ".clone()") loop.captures
         arenaLead = case localArenaMb of
           Just { ar, lr } | lr.takesArena -> [ ar.arenaVar ]

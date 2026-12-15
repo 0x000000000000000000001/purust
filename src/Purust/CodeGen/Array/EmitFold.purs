@@ -166,6 +166,7 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
           cleanedReuse = reuseContext
             { borrowedStrVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedStrVars)
             , borrowedAdtVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedAdtVars)
+            , borrowedRcAdtVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedRcAdtVars)
             , borrowedRefValVars = Set.delete elParam (Set.delete accParam reuseContext.borrowedRefValVars)
             }
           stepReuseContext =

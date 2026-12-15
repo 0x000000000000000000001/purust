@@ -142,6 +142,23 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
           , ctorModStr == "Data_Maybe" && sanitizeIdent ctorName == "Nothing"
           , Array.null fields ->
               Just "std::option::Option::None"
+        Just (UnboxedAdt u)
+          | ctorModStr == u.modName
+          , Just fieldTys <- Map.lookup (sanitizeIdent ctorName) u.ctors
+          , Array.length fieldTys == Array.length fields ->
+              let cClean = sanitizeIdent ctorName
+              in if Array.null fields then
+                   Just ("crate::" <> u.tyName <> "::" <> cClean)
+                 else
+                   let values = map (\(Tuple _ v) -> v) fields
+                       rendered = Array.mapWithIndex (\i val ->
+                         let subsequent = Array.drop (i + 1) values
+                             disjointTup = disjointTupleMoveVars valueEnums currentMod reuseContext.unboxedVars alive val subsequent
+                             aliveForV = Set.difference (Set.union alive (Array.foldl Set.union Set.empty (map freeVariables subsequent))) disjointTup
+                             expectedFieldTy = fromMaybe Any (Array.index fieldTys i)
+                         in emitFieldTy expectedFieldTy aliveForV val
+                       ) values
+                   in Just ("crate::" <> u.tyName <> "::" <> cClean <> "(" <> String.joinWith ", " rendered <> ")")
         Just uk ->
           let boxed = emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr
               actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr

@@ -17,6 +17,7 @@ import Prelude
 import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
+import Data.Int as Int
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, isNothing)
@@ -225,6 +226,8 @@ matchUnboxedVarAccess currentMod unboxedVars expr = case stripCodegenWrappers ex
             UnboxedEitherTuple _ _ _ -> true
             _ -> false) && m == "Data_Either" && c == "Right" && idx == 0 ->
         Just { varName: nm, kind: uk, path: "right" }
+      Just (Tuple nm uk@(UnboxedAdt u)) | m == u.modName, Just fs <- Map.lookup c u.ctors, idx >= 0 && idx < Array.length fs ->
+        Just { varName: nm, kind: uk, path: "adt:" <> c <> ":" <> show idx }
       _ ->
         if m == "Data_Tuple" && c == "Tuple" && (idx == 0 || idx == 1) then
           case stripCodegenWrappers base of
@@ -258,6 +261,9 @@ unboxedAccessFieldTy acc = case acc.kind, acc.path of
   UnboxedMaybe t, "some" -> Just t
   UnboxedMaybeRef, "some" -> Just Any
   UnboxedMaybeStrRef, "some" -> Just String
+  UnboxedAdt u, path -> case String.split (Pattern ":") path of
+    [ "adt", c, idxStr ] -> Int.fromString idxStr >>= \i -> Map.lookup c u.ctors >>= \fs -> Array.index fs i
+    _ -> Nothing
   _, _ -> Nothing
 
 -- | Collect small same-module non-recursive helpers returning a record literal

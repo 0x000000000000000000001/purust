@@ -57,7 +57,7 @@ test('polymorphic identity preserves the caller value and its type scope', () =>
 
 test('identity does not invoke or force a function, effect, or delayed reference', () => {
   let calls = 0;
-  const fn = new SemLam(Nothing.value, value => { calls++; return value; });
+  const fn = new SemLam(Nothing.value, 1, value => { calls++; return value; });
   const delayed = new SemRef(new EvalExtern(name), [], () => {
     calls++;
     throw new Error('Identity forced a delayed argument');
@@ -86,7 +86,7 @@ test('the guard retains other polymorphic implementations and unsupported spines
 test('identity applies remaining arguments to the caller value', () => {
   const arg = new NeutLit(new LitInt(42));
   let calls = 0;
-  const fn = new SemLam(Nothing.value, value => { calls++; return value; });
+  const fn = new SemLam(Nothing.value, 1, value => { calls++; return value; });
   for (const spine of [
     [new ExternApp([fn, arg])],
     [new ExternApp([fn]), new ExternApp([arg])],

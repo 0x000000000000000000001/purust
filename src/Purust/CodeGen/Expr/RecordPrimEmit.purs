@@ -161,13 +161,13 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                                   Nothing -> case inLeft, Map.lookup f.label ovMapR of
                                     Just false, Just ov -> fmtOv f ov dictAlive
                                     Just true, _ ->
-                                      "{ let __sr_v = " <> lVar <> ".__purust_borrow_field(" <> keyLit <> ").expect(\"Missing record field\"); " <> fmtShowVal f dictAlive <> " }"
+                                      "{ let __sr_v = " <> lVar <> ".__purust_field_borrow(" <> keyLit <> ").expect(\"Missing record field\"); " <> fmtShowVal f dictAlive <> " }"
                                     Just false, Nothing ->
-                                      "{ let __sr_v = " <> rVar <> ".__purust_borrow_field(" <> keyLit <> ").expect(\"Missing record field\"); " <> fmtShowVal f dictAlive <> " }"
+                                      "{ let __sr_v = " <> rVar <> ".__purust_field_borrow(" <> keyLit <> ").expect(\"Missing record field\"); " <> fmtShowVal f dictAlive <> " }"
                                     Nothing, Just ov ->
-                                      "if let std::option::Option::Some(__sr_v) = " <> lVar <> ".__purust_borrow_field(" <> keyLit <> ") { " <> fmtShowVal f dictAlive <> " } else { " <> fmtOv f ov dictAlive <> " }"
+                                      "if let std::option::Option::Some(__sr_v) = " <> lVar <> ".__purust_field_borrow(" <> keyLit <> ") { " <> fmtShowVal f dictAlive <> " } else { " <> fmtOv f ov dictAlive <> " }"
                                     Nothing, Nothing ->
-                                      "{ let __sr_v = " <> lVar <> ".__purust_borrow_field(" <> keyLit <> ").or_else(|| " <> rVar <> ".__purust_borrow_field(" <> keyLit <> ")).expect(\"Missing record field\"); " <> fmtShowVal f dictAlive <> " }"
+                                      "{ let __sr_v = " <> lVar <> ".__purust_field_borrow(" <> keyLit <> ").or_else(|| " <> rVar <> ".__purust_field_borrow(" <> keyLit <> ")).expect(\"Missing record field\"); " <> fmtShowVal f dictAlive <> " }"
                             in sep <> "    __sr_out.push_str(" <> prefixLit <> ");\n    " <> valStmt <> "\n"
                           ) fields
                       in Just $
@@ -188,7 +188,7 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                   fmtVal = fmtShowVal f dictAlive
               in sep <>
                  "    __sr_out.push_str(" <> prefixLit <> ");\n" <>
-                 "    { let __sr_v = __sr_rec.__purust_borrow_field(" <> keyLit <> ").expect(\"Missing record field\"); " <> fmtVal <> " }\n"
+                 "    { let __sr_v = __sr_rec.__purust_field_borrow(" <> keyLit <> ").expect(\"Missing record field\"); " <> fmtVal <> " }\n"
             ) fields
             code = fromMaybe
               ( "{\n" <>

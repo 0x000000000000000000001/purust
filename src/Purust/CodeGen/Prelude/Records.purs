@@ -270,7 +270,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
     dynamicGetMethod =
       "    #[inline]\n" <>
       "    pub fn __purust_get_field(&self, name: &str) -> Option<Value> {\n" <>
-      "        self.__purust_borrow_field(name).map(|value| value.into_owned())\n" <>
+      "        self.__purust_field_borrow(name).map(|value| value.into_owned())\n" <>
       "    }\n" <>
       "    #[cold] #[inline(never)]\n" <>
       "    pub fn __purust_dyn_get_slow(&self, name: &str) -> UnknownType {\n" <>
@@ -278,7 +278,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       "    }\n" <>
       "    #[cold] #[inline(never)]\n" <>
       "    pub fn __purust_dyn_borrow_slow(&self, name: &str) -> std::borrow::Cow<'_, UnknownType> {\n" <>
-      "        self.__purust_borrow_field(name).unwrap_or_else(|| panic!(\"Expected record with field {}\", name))\n" <>
+      "        self.__purust_field_borrow(name).unwrap_or_else(|| panic!(\"Expected record with field {}\", name))\n" <>
       "    }\n" <>
       "    #[cold] #[inline(never)]\n" <>
       "    pub fn __purust_dyn_set_slow(&mut self, name: &str, val: UnknownType) {\n" <>
@@ -298,7 +298,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
             else "__PURUST_GENERIC_FIELDS.iter().any(|&k| k == name)"
       in "{ const __PURUST_GENERIC_FIELDS: &[&str] = &[" <> arrLit <> "]; if " <> lookupExpr <> " { perceus_ptr::PerceusPtr::make_mut(r).set_field(name, value); return self; } let mut fields = RecordFields::new(); for (key, value) in &r.fields { fields.insert(key.clone(), value.clone()); } fields.insert(name.to_owned(), value); return Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields)); }"
     dynamicBorrowMethod =
-      "    pub fn __purust_borrow_field(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
+      "    pub fn __purust_field_borrow(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
       "        match self.resolve() {\n" <>
       Array.foldMap (\entry ->
         "            Value::" <> entry.structName <> "(r) => r.__purust_borrow(name),\n"

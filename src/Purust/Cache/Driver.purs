@@ -52,7 +52,7 @@ import Purust.Emission (withEffectEmitter)
 import Purust.EmitModule (ModuleInput, EmittedModuleResult, generateModuleRust, hashDirectives, loadStandardDirectives, readModuleInput)
 import Purust.ForeignTypes (foreignUnboundTypes)
 import Purust.Frontend.Compile (LazyFrontendResult, runMuFrontendLazy)
-import Purust.IdiomaticFfi (collectFfiDirectEffs)
+import Purust.IdiomaticFfi (collectFfiDirectInfo)
 import Purust.Metrics as Metrics
 import Purust.Opt.AdtMonomorph (monomorphizeAdts)
 import Purust.Opt.DecoderSchemas (decoderSchemaDirectives)
@@ -76,7 +76,7 @@ type PreparedData =
   , globalClassFields :: Map String (Array (Tuple String ExprType))
   , globalValueEnums :: Set (Tuple String String)
   , globalUncurriedFns :: Set String
-  , ffiDirectEffsByMod :: Map String (Array CachedFfiDirectEff)
+  , ffiDirectByMod :: Map String { effs :: Array CachedFfiDirectEff, pborrows :: Map String (Set Int) }
   , threaded :: Boolean
   , autoThreadedReason :: Maybe String
   , globalLayoutHash :: String
@@ -189,7 +189,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
   -- can validate downstream candidates as soon as PBO finishes a fresh module.
   when (opts.devMode && hasCandidates) $ liftEffect do
     for_ (Map.toUnfoldable prep.freshSummaries :: Array (Tuple String ModuleSummary)) \(Tuple nm sum) -> do
-      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns Map.empty Set.empty []
+      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns Map.empty Set.empty [] Map.empty
       Store.publishOwnerIfaceHash preloaded.live nm ih
 
   strBorrowFnsRef <- liftEffect $ Ref.new strBorrowInit
@@ -200,7 +200,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
   modTimingsRef <- liftEffect $ Ref.new ([] :: Array { name :: String, ms :: Int })
 
   let
-    ffiDirectEffFns = Map.fromFoldable $ Array.concatMap (\effs ->
+    ffiDirectEffFns = Map.fromFoldable $ Array.concatMap (\info ->
       map (\d -> Tuple d.name
         { effName: d.effName
         , argTypes: d.argTypes
@@ -208,8 +208,9 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
         , inlineSpec: Nothing
         , tailRecSpec: Nothing
         , intRefParam: Nothing
-        }) effs
-    ) (Array.fromFoldable (Map.values prep.ffiDirectEffsByMod))
+        }) info.effs
+    ) (Array.fromFoldable (Map.values prep.ffiDirectByMod))
+    ffiPborrowFns = foldl (\acc info -> Map.union info.pborrows acc) Map.empty (Map.values prep.ffiDirectByMod)
     emitEnv =
       { devMode: opts.devMode
       , threaded: prep.threaded
@@ -226,6 +227,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       , globalClassFields: prep.globalClassFields
       , globalUncurriedFns: prep.globalUncurriedFns
       , ffiDirectEffFns
+      , ffiPborrowFns
       , logProgress
       }
     lookupOrReadInput :: Module Ann -> Effect ModuleInput
@@ -284,10 +286,10 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
                     curBor <- Ref.read strBorrowFnsRef
                     let modBor = computeModuleStrBorrowFns prep.globalArities prep.globalClassFields curBor done.coreFnModule done.backendMod
                         modPhan = computeModulePhantomFunctors done.backendMod
-                        effs = fromMaybe [] (Map.lookup name prep.ffiDirectEffsByMod)
+                        ffiD = fromMaybe { effs: [], pborrows: Map.empty } (Map.lookup name prep.ffiDirectByMod)
                     inp <- lookupOrReadInput done.coreFnModule
                     sum <- lookupOrComputeSummary done.coreFnModule inp
-                    ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns modBor modPhan effs
+                    ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns modBor modPhan ffiD.effs ffiD.pborrows
                     Store.publishOwnerIfaceHash preloaded.live name ih
                 Parallel.completeJob pboPool done
           )
@@ -433,7 +435,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       sum <- lookupOrComputeSummary item.coreFn inp
       let modKey = item.res.modKey
           shas = fromMaybe { libRsSha: "", cargoTomlSha: "", directDeps: [], codeSize: 0 } (Map.lookup modKey writtenShas)
-          effs = fromMaybe [] (Map.lookup name prep.ffiDirectEffsByMod)
+          ffiD = fromMaybe { effs: [], pborrows: Map.empty } (Map.lookup name prep.ffiDirectByMod)
           toks = fromMaybe [] (Map.lookup name freshTokensMap)
           hasSpec = String.contains (Pattern ("pub fn " <> modKey <> "_spec()")) item.res.generated.code
           myIdx = fromMaybe 0 (Map.lookup name session'.indexByName)
@@ -445,7 +447,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
               Nothing, Nothing -> Semantics.insertDirective ref InlineRef InlineAlways acc
               _, _ -> acc
           ) item.backend.directives (Set.toUnfoldable (untypedPrivateGlobals item.coreFn) :: Array (Qualified Ident))
-      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modBorrow item.modPhantom effs
+      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modBorrow item.modPhantom ffiD.effs ffiD.pborrows
       let meta :: CachedMeta
           meta =
             { moduleName: name
@@ -463,7 +465,8 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , classLabels: sum.classLabels
             , strBorrowFns: item.modBorrow
             , phantomFunctors: item.modPhantom
-            , ffiDirectEffs: effs
+            , ffiDirectEffs: ffiD.effs
+            , ffiPborrowFns: ffiD.pborrows
             , monoSigHash: sum.monoSigHash
             , recordTypesHash: sum.recordTypesHash
             , coreUsageTokens: toks
@@ -690,29 +693,24 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
       else detectThreadedReasonFromPrecomputed opts.mainModule $
         map (\(Tuple name m) -> { name, imports: m.imports, ffiReason: m.ffiThreadingReason }) allMetas
     threaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust autoThreadedReason)
-    ffiDirectEffsByMod =
+    ffiDirectByMod =
       if opts.devMode then Map.empty
       else Map.fromFoldable $ Array.mapMaybe (\name ->
         case Map.lookup name freshModules of
           Just (Module m) ->
             let modName = sanitizeModKey name
                 inp = fromMaybe { source: "", ffiPath: Nothing, ffiContent: "" } (Map.lookup name freshInputs)
-                effs =
-                  if inp.ffiContent == "" || Map.isEmpty m.foreign then []
-                  else map (\d -> { name: d.name, effName: d.effName, argTypes: d.argTypes, isST: d.noFastExn })
-                    (collectFfiDirectEffs
-                      { modName
-                      , modPrefix: modName <> "_"
-                      , threaded
-                      , valueEnums: globalValueEnums
-                      , fieldRenames: fieldRenameMap
-                      , knownRecordShapes
-                      , foreignDataNames: foreignUnboundTypes inp.source ""
-                      }
-                      m.foreign
-                      inp.ffiContent)
-            in Just (Tuple name effs)
-          Nothing -> map (\e -> Tuple name e.meta.ffiDirectEffs) (Map.lookup name rawLoaded)
+                info =
+                  if inp.ffiContent == "" || Map.isEmpty m.foreign then { effs: [], pborrows: Map.empty }
+                  else
+                    let r = collectFfiDirectInfo
+                          { modName, modPrefix: modName <> "_", threaded, valueEnums: globalValueEnums
+                          , fieldRenames: fieldRenameMap, knownRecordShapes, foreignDataNames: foreignUnboundTypes inp.source ""
+                          }
+                          m.foreign inp.ffiContent
+                    in { effs: map (\d -> { name: d.name, effName: d.effName, argTypes: d.argTypes, isST: d.noFastExn }) r.directEffs, pborrows: r.pborrowFns }
+            in Just (Tuple name info)
+          Nothing -> map (\e -> Tuple name { effs: e.meta.ffiDirectEffs, pborrows: e.meta.ffiPborrowFns }) (Map.lookup name rawLoaded)
       ) orderedNames
     globalLayoutHash = hashGlobalLayout threaded fieldRenameMap activeKnownRecordShapes typedRecordLayouts
   in
@@ -730,7 +728,7 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     , globalClassFields
     , globalValueEnums
     , globalUncurriedFns
-    , ffiDirectEffsByMod
+    , ffiDirectByMod
     , threaded
     , autoThreadedReason
     , globalLayoutHash

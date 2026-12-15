@@ -3,6 +3,7 @@ module Purust.CodeGen.Loop.BorrowFns
   ( computeStrBorrowFns
   , computeModuleStrBorrowFns
   , computeAdtBorrowFns
+  , computeValBorrowFns
   ) where
 
 import Prelude
@@ -25,7 +26,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, isEffectNode, leadingAbsArity, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, uncurriedFnSignature, unwrapType)
 import Purust.CodeGen.Expr.CtorHelperExpand (expandLocalCtorHelpers)
-import Purust.CodeGen.Ir.Core (dedupArgs, hasTailSelfCall)
+import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, hasTailSelfCall)
 import Purust.CodeGen.Ir.Analysis (copyScalarType)
 import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift)
 import Purust.CodeGen.Loop.ScalarRec (betaApplyTopLetRec)
@@ -479,6 +480,82 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields groups =
         Just pair -> [ pair ]
         Nothing -> []
   in Map.fromFoldable (Array.concatMap analyzeGroup groups)
+
+-- | Non-recursive pure top-level helpers whose `Value` (`crate::UnknownType`)
+-- | parameters are read-only (record/array/tag reads or branch-conditional uses)
+-- | and never captured by nested closures. Emitting a `__vborrow` companion
+-- | lets intra-module callers pass `&val` without `Arc`/`Rc` refcount traffic.
+computeValBorrowFns
+  :: ValueEnums
+  -> String
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> Map.Map String (Set.Set Int)
+computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
+  let
+    identOf mbId lvl = case mbId of
+      Just (Ident n) -> sanitizeIdent n
+      Nothing -> "lvl_" <> show (unwrap lvl)
+    varCapturedInClosure target = goC
+      where
+      goC e@(NeutralExpr syn) = case syn of
+        Abs _ _ -> exprMentionsVar target e
+        UncurriedAbs _ _ -> exprMentionsVar target e
+        UncurriedEffectAbs _ _ -> exprMentionsVar target e
+        LetRec _ _ _ -> exprMentionsVar target e
+        Let mbId lvl v b -> goC v || (identOf mbId lvl /= target && goC b)
+        _ -> Array.any goC (exprChildren e)
+    hasValBorrowUse target = goU
+      where
+      isReadArrayCall fn args = case directCallName modNameStr fn of
+        Just fnNm ->
+          (fnNm == "Data_Array_indexImpl" || fnNm == "Data_Array_length" || fnNm == "Data_Array_slice")
+            && Array.any (\a -> localVarName a == Just target) args
+        Nothing -> false
+      goU e@(NeutralExpr syn) = if isEffectNode e then false else case syn of
+        Typed _ inner -> goU inner
+        Syn.TypeApp inner _ -> goU inner
+        Accessor base (GetProp _) | localVarName base == Just target -> true
+        Accessor base (GetCtorField _ _ _ _ _ _) | localVarName base == Just target -> true
+        PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just target -> true
+        App fn as | isReadArrayCall fn (NonEmptyArray.toArray as) -> true
+        UncurriedApp fn as | isReadArrayCall fn as -> true
+        Branch pairs def ->
+          let arms = Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray pairs)) def
+          in Array.any (\a -> not (exprMentionsVar target a)) arms || Array.any goU (exprChildren e)
+        Let mbId lvl v b -> goU v || (identOf mbId lvl /= target && goU b)
+        Abs _ _ -> false
+        UncurriedAbs _ _ -> false
+        UncurriedEffectAbs _ _ -> false
+        LetRec _ _ _ -> false
+        _ -> Array.any goU (exprChildren e)
+    analyzeBinding (Tuple (Ident rawNm) expr) =
+      let identName = modNameStr <> "_" <> sanitizeIdent rawNm
+          fnTy = fromMaybe Any (Map.lookup identName aritiesMap)
+          argTypes = extractAllArgTypes fnTy
+          innerExpr = case expr of
+            NeutralExpr (Typed _ inner) -> inner
+            _ -> expr
+      in if rawNm == "main" || Set.member identName excluded || Array.null argTypes || isEffectNode innerExpr then Nothing
+         else case extractAbsParams (Array.length argTypes) innerExpr of
+           Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin 220 body ->
+             let deduped = dedupArgs params
+                 vIdxs = Set.fromFoldable $ Array.mapMaybe (\(Tuple i (Tuple pNm ty)) ->
+                   let pSan = sanitizeIdent pNm
+                       repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
+                   in if pSan /= "_"
+                         && repr == "crate::UnknownType"
+                         && exprMentionsVar pSan body
+                         && localVarName (stripCodegenWrappers body) /= Just pSan
+                         && not (varCapturedInClosure pSan body)
+                         && hasValBorrowUse pSan body
+                      then Just i
+                      else Nothing
+                 ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
+             in if Set.isEmpty vIdxs then Nothing else Just (Tuple identName vIdxs)
+           _ -> Nothing
+  in Map.fromFoldable (Array.concatMap (\g -> if g.recursive then [] else Array.mapMaybe analyzeBinding g.bindings) groups)
 
 -- | Analyze a closed effectful loop body (`tailRecM`, `forE`/`ST.for`,
 -- | `foreachE`/`ST.foreach`, `foldM Effect`) to determine whether it accesses

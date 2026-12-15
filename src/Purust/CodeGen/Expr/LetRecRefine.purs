@@ -1,6 +1,8 @@
 -- | Local LetRec worker type refinement, ADT borrow analysis, cyclic view loops, and strided i32 loops.
 module Purust.CodeGen.Expr.LetRecRefine
   ( collectSelfCalls
+  , isVarCapturedByClosure
+  , selectBorrowedCaps
   , refineLetRecSignature
   , findWorkerAdtBorrowParam
   , renderCyclicViewLoop
@@ -30,6 +32,60 @@ import Purust.CodeGen.Types (ExprCtx, LoopContext, ReuseContext, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.MapCowHelpers (isStandardMapReprIn)
 
+-- | Select captured outer variables that a local worker can safely take by
+-- | shared reference (`&crate::UnknownType` or `&std::rc::Rc<T>`) instead of
+-- | cloning on every entry and recursive call.
+selectBorrowedCaps
+  :: ValueEnums
+  -> String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array String
+  -> Array NeutralExpr
+  -> { refCaps :: Set.Set String, rcCaps :: Set.Set String }
+selectBorrowedCaps valueEnums currentMod reuseContext bound excluded capturedArr bodies =
+  let
+    blocked = Set.unions
+      [ excluded
+      , reuseContext.borrowedStrVars
+      , reuseContext.stackStrVars
+      , reuseContext.borrowedAdtVars
+      , Map.keys reuseContext.flatMapVars
+      , Map.keys reuseContext.linearLoopMaps
+      , Map.keys reuseContext.stackListParams
+      , Map.keys reuseContext.twoListQueues
+      , Map.keys reuseContext.intRefVars
+      , Map.keys reuseContext.valRefVars
+      , Map.keys reuseContext.intSTArrVars
+      , Map.keys reuseContext.intArraySliceVars
+      , Map.keys reuseContext.boxedArraySliceVars
+      , Map.keys reuseContext.numArraySliceVars
+      , Map.keys reuseContext.adtArraySliceVars
+      , reuseContext.sliceOnlyIntVars
+      , Map.keys reuseContext.scalarizedRecExitVars
+      , Map.keys reuseContext.unboxedVars
+      , Map.keys reuseContext.unboxedRecStateVars
+      , Map.keys reuseContext.directRecPtrVars
+      , Map.keys reuseContext.hoParamVars
+      , Map.keys reuseContext.snocVecParams
+      , Map.keys reuseContext.snocStrParams
+      , reuseContext.stackStrAccParams
+      , Map.keys reuseContext.worklistTupleParams
+      , Map.keys reuseContext.deferredDirectEffVars
+      , Map.keys reuseContext.borrowedTupleVars
+      ]
+    canBorrow c = not (Set.member c blocked) && Array.all (\b -> not (isVarCapturedByClosure c b)) bodies
+    reprOf c = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))
+    refCaps = Set.fromFoldable (Array.filter (\c -> canBorrow c && reprOf c == "crate::UnknownType") capturedArr)
+    rcCaps = Set.fromFoldable (Array.filter (\c ->
+      let r = reprOf c
+      in canBorrow c
+        && String.indexOf (Pattern "std::rc::Rc<") r == Just 0
+        && SCU.takeRight 1 r == ">"
+    ) capturedArr)
+  in { refCaps, rcCaps }
+
 collectSelfCalls :: String -> Int -> NeutralExpr -> Array (Array NeutralExpr)
 collectSelfCalls nSan arity e = case stripCodegenWrappers e of
   NeutralExpr (App fn callArgs)
@@ -40,6 +96,26 @@ collectSelfCalls nSan arity e = case stripCodegenWrappers e of
     | localVarName fn == Just nSan && Array.length callArgs == arity ->
         Array.cons callArgs (Array.concatMap (collectSelfCalls nSan arity) callArgs)
   _ -> Array.concatMap (collectSelfCalls nSan arity) (exprChildren e)
+
+-- | True when `target` occurs free inside a nested closure or `LetRec`
+-- | (where referencing a lazy self-factory helper from the enclosing function
+-- | would require capturing all outer variables).
+isVarCapturedByClosure :: String -> NeutralExpr -> Boolean
+isVarCapturedByClosure target = go
+  where
+  go e@(NeutralExpr syn) = case syn of
+    Typed _ inner -> go inner
+    Syn.TypeApp inner _ -> go inner
+    Abs _ _ -> Set.member target (freeVariables e)
+    UncurriedAbs _ _ -> Set.member target (freeVariables e)
+    UncurriedEffectAbs _ _ -> Set.member target (freeVariables e)
+    EffectDefer _ -> Set.member target (freeVariables e)
+    LetRec _ _ _ -> Set.member target (freeVariables e)
+    Let mbId lvl v b ->
+      go v || (localIdentOf mbId lvl /= target && go b)
+    EffectBind mbId lvl v b ->
+      go v || (localIdentOf mbId lvl /= target && go b)
+    _ -> Array.any go (exprChildren e)
 
 -- | Refine erased `Any` parameters and return types of private non-escaping
 -- | recursive workers when all entry calls and recursive self-calls agree on a concrete type.

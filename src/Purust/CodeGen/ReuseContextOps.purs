@@ -88,6 +88,7 @@ shadowReuseVars names ctx =
           || not (Map.isEmpty r.hoistedCtorFields)
           || Map.member s r.scalarizedRecExitVars
           || Map.member s r.hoParamVars
+          || Map.member s r.lazySelfVars
           || Map.member s r.knownValPayloadTys
           || Map.member s r.deferredDirectEffVars
           || Map.member s r.localDirectFns
@@ -150,6 +151,7 @@ shadowReuseVars names ctx =
             , hoistedCtorFields = Map.filter (\hf -> hf.baseVar /= s) r.hoistedCtorFields
             , scalarizedRecExitVars = Map.delete s r.scalarizedRecExitVars
             , hoParamVars = Map.delete s r.hoParamVars
+            , lazySelfVars = Map.delete s r.lazySelfVars
             , knownValPayloadTys = Map.delete s r.knownValPayloadTys
             , deferredDirectEffVars = Map.delete s r.deferredDirectEffVars
             , localDirectFns = Map.filter (\lf -> not (Array.elem s lf.captures)) (Map.delete s r.localDirectFns)
@@ -237,6 +239,7 @@ isSpecialLocalVar r v =
     || Map.member v r.snocStrParams
     || Set.member v r.stackStrAccParams
     || Map.member v r.hoParamVars
+    || Map.member v r.lazySelfVars
     || Map.member v r.deferredDirectEffVars
     || Map.member v r.unwrappedUncurriedVars
     || Set.member v r.borrowedStrVars
@@ -354,6 +357,7 @@ emptyReuseContext =
   , knownRecordShapes: Set.empty
   , typedRecordLayouts: Map.empty
   , strBorrowFns: Map.empty
+  , ffiPborrowFns: Map.empty
   , roStrMapFns: Map.empty
   , roStrMapForeachStrFns: Set.empty
   , constCharArrays: Map.empty
@@ -379,6 +383,7 @@ emptyReuseContext =
   , spineInitVec: Nothing
   , twoListQueues: Map.empty
   , adtBorrowFns: Map.empty
+  , valBorrowFns: Map.empty
   , localStateIdApps: Set.empty
   , phantomFunctors: Set.empty
   , localTraversables: Map.empty
@@ -405,6 +410,7 @@ emptyReuseContext =
   , localTakeDummies: Map.empty
   , hoSpecFns: Map.empty
   , hoParamVars: Map.empty
+  , lazySelfVars: Map.empty
   , directEffFns: Map.empty
   , deferredDirectEffVars: Map.empty
   , localDirectFns: Map.empty

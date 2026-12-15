@@ -277,6 +277,7 @@ tryEmitLinearStrMapFoldBuild emitExpr renames valueEnums currentMod allZeroArity
             cleanedReuse = boxCtx
               { borrowedStrVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedStrVars)
               , borrowedAdtVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedAdtVars)
+              , borrowedRcAdtVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedRcAdtVars)
               , borrowedRefValVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedRefValVars)
               , stackStrVars = Set.delete accParam (Set.delete elParam boxCtx.stackStrVars)
               , unboxedVars = Map.delete accParam (Map.delete elParam boxCtx.unboxedVars)

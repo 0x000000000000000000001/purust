@@ -20,7 +20,7 @@ import Data.Set as Set
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level, Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.TypeRepr.ExprUtils (directCallName, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, stripCodegenWrappers)
 import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
@@ -299,6 +299,27 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
       Just "Effect_monadEffect" | inEffectBlock -> Just ArrayMonadEffect
       Just "Control_Monad_ST_Internal_monadST" | inEffectBlock -> Just ArrayMonadEffect
       _ -> Nothing
+    asDirectCallback1 f
+      | isJust (extractDirectAbsParams 1 f) = Just f
+      | Just nm <- localVarName f, nm /= "__purust_arr_el" =
+          let pIdent = Just (Ident "__purust_arr_el")
+              pLvl = Level (-1)
+              eta = NeutralExpr (Abs (NonEmptyArray.singleton (Tuple pIdent pLvl)) (NeutralExpr (App f (NonEmptyArray.singleton (NeutralExpr (Local pIdent pLvl))))))
+          in Just case f of
+            NeutralExpr (Typed ty _) -> NeutralExpr (Typed ty eta)
+            _ -> eta
+      | otherwise = Nothing
+    isRangeArr e = case stripCodegenWrappers e of
+      NeutralExpr (App rFn _) -> case directCallName currentMod rFn of
+        Just "Data_Array_range" -> true
+        Just "Data_Array_rangeImpl" -> true
+        Just "Data_Enum_enumFromTo" -> true
+        _ -> false
+      NeutralExpr (UncurriedApp rFn _) -> case directCallName currentMod rFn of
+        Just "Data_Array_range" -> true
+        Just "Data_Array_rangeImpl" -> true
+        _ -> false
+      _ -> false
   in case stripCodegenWrappers fn, args of
     NeutralExpr (Accessor innerEq (GetProp "eq")), [ xs, ys ]
       | NeutralExpr (App eqArrFn eqArrArgs) <- stripCodegenWrappers innerEq
@@ -312,16 +333,26 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
           Just (EqArray { elemKind, xs, ys })
     _, [ f, arr ]
       | directCallName currentMod fn == Just "Data_Functor_arrayMap"
-      , isJust (extractDirectAbsParams 1 f) ->
-          Just (MapArray { withIndex: false, fn: f, arr })
+      , Just f' <- asDirectCallback1 f ->
+          Just (MapArray { withIndex: false, fn: f', arr })
     _, [ f, arr ]
       | directCallName currentMod fn == Just "Data_FunctorWithIndex_mapWithIndexArray"
       , isJust (extractDirectAbsParams 2 f) ->
           Just (MapArray { withIndex: true, fn: f, arr })
     _, [ pred, arr ]
       | (directCallName currentMod fn == Just "Data_Array_filterImpl" || directCallName currentMod fn == Just "Data_Array_filter")
-      , isJust (extractDirectAbsParams 1 pred) ->
-          Just (FilterArray { pred, arr })
+      , Just pred' <- asDirectCallback1 pred ->
+          Just (FilterArray { pred: pred', arr })
+    _, [ pred, arr ]
+      | (directCallName currentMod fn == Just "Data_Array_anyImpl" || directCallName currentMod fn == Just "Data_Array_any")
+      , not (isRangeArr arr)
+      , Just pred' <- asDirectCallback1 pred ->
+          Just (AnyAllArray { isAll: false, pred: pred', arr })
+    _, [ pred, arr ]
+      | (directCallName currentMod fn == Just "Data_Array_allImpl" || directCallName currentMod fn == Just "Data_Array_all")
+      , not (isRangeArr arr)
+      , Just pred' <- asDirectCallback1 pred ->
+          Just (AnyAllArray { isAll: true, pred: pred', arr })
     _, [ f, arr ]
       | directCallName currentMod fn == Just "Data_Array_mapMaybe"
       , isJust (extractDirectAbsParams 1 f) ->

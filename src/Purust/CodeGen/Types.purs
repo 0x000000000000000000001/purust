@@ -203,6 +203,7 @@ data UnboxedRetKind
   | UnboxedClosedRecord String
   | UnboxedScalarDelta (Array (Tuple String ExprType))
   | UnboxedStrArray
+  | UnboxedAdt { modName :: String, tyName :: String, origTy :: ExprType, ctors :: Map String (Array ExprType) }
 
 derive instance eqUnboxedRetKind :: Eq UnboxedRetKind
 
@@ -406,6 +407,7 @@ type ReuseContext =
   , knownRecordShapes :: Set String
   , typedRecordLayouts :: TypedRecordLayouts
   , strBorrowFns :: Map String (Set Int)
+  , ffiPborrowFns :: Map String (Set Int)
   , roStrMapFns :: Map String { paramIdx :: Int, arity :: Int }
   , roStrMapForeachStrFns :: Set String
   , constCharArrays :: Map String (Array Char)
@@ -431,6 +433,7 @@ type ReuseContext =
   , spineInitVec :: Maybe SpineInitVec
   , twoListQueues :: Map String TwoListQueueInfo
   , adtBorrowFns :: Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+  , valBorrowFns :: Map String (Set Int)
   , localStateIdApps :: Set String
   , phantomFunctors :: Set String
   , localTraversables :: Map String { appParam :: String, fParam :: String, xParam :: String, xTy :: ExprType, body :: NeutralExpr }
@@ -457,9 +460,10 @@ type ReuseContext =
   , localTakeDummies :: Map String String
   , hoSpecFns :: Map String { hoParams :: Map Int { argTys :: Array ExprType, retTy :: ExprType }, isCountedIter :: Boolean }
   , hoParamVars :: Map String { argTys :: Array ExprType, retTy :: ExprType }
+  , lazySelfVars :: Map String String
   , directEffFns :: Map String DirectEffFnInfo
   , deferredDirectEffVars :: Map String { effName :: String, arity :: Int, isST :: Boolean }
-  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, boxedSliceCaps :: Set String, borrowedStrCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
+  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, boxedSliceCaps :: Set String, borrowedStrCaps :: Set String, borrowedRefCaps :: Set String, borrowedRcCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
   , stWorkerSpecs :: Map String STWorkerSpec
   , deadCellCandidates :: Map String String
   , knownValPayloadTys :: Map String ExprType
@@ -508,7 +512,7 @@ type LoopContext =
   -- Rust worker `fn` emitted for a local recursive binding, with its leading
   -- captured arguments. A non-tail self-call then lowers to a direct call
   -- instead of allocating a closure for every element.
-  , impl :: Maybe { name :: String, result :: ExprType, paramTypes :: Array ExprType, borrowedStrCaps :: Set.Set String }
+  , impl :: Maybe { name :: String, result :: ExprType, paramTypes :: Array ExprType, borrowedStrCaps :: Set.Set String, borrowedRefCaps :: Set.Set String, borrowedRcCaps :: Set.Set String }
   , captures :: Array String
   -- Loop-carried or invariant `Int` bindings narrowed to native `i32` inside a
   -- guarded TCO loop body. Every other site widens them back via `(x as i64)`.
@@ -563,6 +567,7 @@ data ArrayIntrinsic
   | UnzipArray NeutralExpr
   | MapArray { withIndex :: Boolean, fn :: NeutralExpr, arr :: NeutralExpr }
   | FilterArray { pred :: NeutralExpr, arr :: NeutralExpr }
+  | AnyAllArray { isAll :: Boolean, pred :: NeutralExpr, arr :: NeutralExpr }
   | MapMaybeArray { fn :: NeutralExpr, arr :: NeutralExpr }
   | ArrayBindArray { fn :: NeutralExpr, arr :: NeutralExpr }
   | PartitionArray { pred :: NeutralExpr, arr :: NeutralExpr }
@@ -763,14 +768,7 @@ type RangeListFn = { listRepr :: String, nilMod :: String, nilCn :: String, cons
 type LocalRangeFn = { consFqn :: String, loExpr :: NeutralExpr }
 
 type ActiveArenaSpec =
-  { adt :: ArenaAdtSpec
-  , arenaVar :: String
-  , lifetime :: String
-  , arenaRefTy :: String
-  , arenaParamTy :: String
-  , rcInParams :: Set String
-  , localArenaVars :: Set String
-  }
+  { adt :: ArenaAdtSpec, arenaVar :: String, lifetime :: String, arenaRefTy :: String, arenaParamTy :: String, rcInParams :: Set String, localArenaVars :: Set String }
 
 -- | Recursive expression-emission callback keeping the CodeGen module graph acyclic.
 type EmitExprFn =

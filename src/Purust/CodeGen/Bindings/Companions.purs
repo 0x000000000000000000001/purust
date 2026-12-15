@@ -58,6 +58,7 @@ type BorrowCompanionInput =
   , mbUnboxedRet :: Maybe UnboxedRetKind
   , mbStrBorrow :: Maybe (Set.Set Int)
   , mbAdtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+  , mbValBorrow :: Maybe (Set.Set Int)
   , mbUnboxedAscii :: Maybe (Array Int)
   , mbSborrowAscii :: Maybe (Array Int)
   }
@@ -66,7 +67,7 @@ buildBorrowCompanion :: BorrowCompanionInput -> Maybe BorrowCompanionSpec
 buildBorrowCompanion
   { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
   , identName, isSelfRecursive, mbLoop, deduped, pCode, borrowedPCode, retType, extracted
-  , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbUnboxedAscii, mbSborrowAscii
+  , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbValBorrow, mbUnboxedAscii, mbSborrowAscii
   } =
   case mbUnboxedRet, mbStrBorrow, mbAdtBorrow of
     Just urk, Just sIdxs, _ ->
@@ -192,7 +193,13 @@ buildBorrowCompanion
           Just { suffix: "__aborrow", lifetime: "<'__pa>", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: ownedCode, wrapperInline: false }
         Nothing ->
           Just { suffix: "__aborrow", lifetime: "<'__pa>", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: borrowCall, wrapperInline: true }
-    Nothing, Nothing, Nothing -> Nothing
+    Nothing, Nothing, Nothing -> case mbValBorrow of
+      Just vIdxs ->
+        let callArgs = Array.mapWithIndex (\i pName ->
+              let p = sanitizeIdent pName
+              in if Set.member i vIdxs then "&" <> p else p) deduped
+        in Just { suffix: "__vborrow", lifetime: "", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: identName <> "__vborrow(" <> String.joinWith ", " callArgs <> ")", wrapperInline: true }
+      Nothing -> Nothing
 
 type HoCompanionInput =
   { emitExpr :: EmitExprFn

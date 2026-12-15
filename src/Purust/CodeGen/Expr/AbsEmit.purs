@@ -127,11 +127,12 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
 
       arity = Array.length paramsArr
       isFuncN = arity > 0 && arity <= maxNativeFunctionArity && arity == Array.length expectedArgTys
-      absReuse = (shadowReuseVars paramsArr reuseContext) { downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, borrowedRefValVars = Set.empty, borrowedStrVars = Set.empty }
-      mustCloneOutside = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedStrVars ]
+      absReuse = (shadowReuseVars paramsArr reuseContext) { downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, borrowedRefValVars = Set.empty, borrowedRcAdtVars = Set.empty, borrowedStrVars = Set.empty, lazySelfVars = Map.empty }
+      mustCloneOutside = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedStrVars ]
       cloneOutsideExpr v =
         let sv = sanitizeIdent v
         in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+           else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
            else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
            else sv <> ".clone()"
     in if isFuncN then
@@ -256,11 +257,12 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
       let pTy = fromMaybe Any (Array.index innerArgTys i)
       in if p == "_" then b else Map.insert (sanitizeIdent p) pTy b
     ) bound (Array.mapWithIndex Tuple paramsArr)
-    absReuse = (shadowReuseVars paramsArr reuseContext) { downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, borrowedRefValVars = Set.empty, borrowedStrVars = Set.empty }
-    mustCloneOutside = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedStrVars ]
+    absReuse = (shadowReuseVars paramsArr reuseContext) { downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, borrowedRefValVars = Set.empty, borrowedRcAdtVars = Set.empty, borrowedStrVars = Set.empty, lazySelfVars = Map.empty }
+    mustCloneOutside = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedStrVars ]
     cloneOutsideExpr v =
       let sv = sanitizeIdent v
       in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+         else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
          else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
          else sv <> ".clone()"
     boxedBody = if executeEffect then

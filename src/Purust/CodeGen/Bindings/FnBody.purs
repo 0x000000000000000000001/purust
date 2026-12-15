@@ -111,7 +111,7 @@ emitCurriedEffWorker { emitExpr, renames, valueEnums, modNameStr, allZeroArity, 
     hoistReuse = fnReuseContext
       { borrowedStrVars = Array.foldl (\s d -> if d.isBorrowStr then Set.insert d.varName s else s) fnReuseContext.borrowedStrVars hoisted.decls
       }
-    workerLoop = Just { name: identName, params: workerParams, view: Nothing, tco: true, impl: Just { name: "__purust_eff_worker", paramTypes: workerTypes, result: Any, borrowedStrCaps: Set.empty }, captures: [], int32Vars: Set.empty }
+    workerLoop = Just { name: identName, params: workerParams, view: Nothing, tco: true, impl: Just { name: "__purust_eff_worker", paramTypes: workerTypes, result: Any, borrowedStrCaps: Set.empty, borrowedRefCaps: Set.empty, borrowedRcCaps: Set.empty }, captures: [], int32Vars: Set.empty }
     hoistedLive = Set.fromFoldable (map _.varName hoisted.decls)
     emitEffLoopBody curReuse _ =
       let raw = emitExpr renames valueEnums modNameStr allZeroArity curReuse workerLoop workerArities globalClassFields workerBound hoistedLive true hoisted.body

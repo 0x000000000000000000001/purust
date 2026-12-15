@@ -19,6 +19,7 @@ import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
 import Data.String as String
+import Data.Int as Int
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Traversable (traverse)
@@ -77,9 +78,10 @@ computeUnboxedRetFns
   -> Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
   -> Set String
   -> Set String
+  -> Map String UnboxedRetKind
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map String UnboxedRetKind
-computeUnboxedRetFns renames valueEnums modNameStr aritiesMap globalClassFields adtBorrowFns privateWorkers functionIterators groups =
+computeUnboxedRetFns renames valueEnums modNameStr aritiesMap globalClassFields adtBorrowFns privateWorkers functionIterators localUnboxedAdts groups =
   if modNameStr == "Data_Tuple" || modNameStr == "Data_Either" then Map.empty
   else
     let
@@ -149,7 +151,9 @@ computeUnboxedRetFns renames valueEnums modNameStr aritiesMap globalClassFields 
               && supportedShape
               && (g.recursive || Set.member identName calledFns)
            then
-             let mbDirect = classifyExprTypeUnboxed valueEnums modNameStr aritiesMap globalClassFields retType
+             let mbDirect = case classifyExprTypeUnboxed valueEnums modNameStr aritiesMap globalClassFields retType of
+                   Just uk -> Just uk
+                   Nothing -> Map.lookup (codegenExprTypeWithValueEnums valueEnums modNameStr true retType) localUnboxedAdts
                  mbRecRet = case mbDirect, extracted, unwrapType retType of
                    Nothing, Just (Tuple _ body), Record (Row ps Nothing)
                      | Array.length ps >= 1 && Array.length ps <= 4 ->
@@ -326,6 +330,8 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
         Just { uk: UnboxedMaybe t1, hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
       true, true, UnboxedMaybe t1, UnboxedMaybe t2 ->
         Just { uk: UnboxedMaybe (mergeTy t1 t2), hasLeft: a.hasLeft || b.hasLeft, hasRight: true }
+      true, true, UnboxedAdt u1, UnboxedAdt u2 | u1.tyName == u2.tyName && u1.modName == u2.modName ->
+        Just { uk: UnboxedAdt u1, hasLeft: true, hasRight: true }
       _, _, _, _ -> Nothing
     optCallKind e = case matchFusedOptCall currentMod e of
       Just optCall | Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap ->
@@ -499,7 +505,19 @@ matchUnboxedVarTagTest unboxedVars ctorModule ctorName target =
           if ctorName == "Right" then Just ("matches!(" <> nm <> ", std::result::Result::Ok(..))")
           else if ctorName == "Left" then Just ("matches!(" <> nm <> ", std::result::Result::Err(..))")
           else Nothing
+    Just (Tuple nm (UnboxedAdt u)) | ctorModule == u.modName, Just fs <- Map.lookup ctorName u.ctors ->
+      Just ("matches!(" <> nm <> ", crate::" <> u.tyName <> "::" <> ctorName <> (if Array.null fs then "" else "(..)") <> ")")
     _ -> Nothing
+
+adtMatchArm :: { modName :: String, tyName :: String, origTy :: ExprType, ctors :: Map String (Array ExprType) } -> String -> String -> Boolean -> String -> Maybe String
+adtMatchArm u path varName byRef bodyExpr = case String.split (Pattern ":") path of
+  [ "adt", c, idxStr ] -> do
+    idx <- Int.fromString idxStr
+    fs <- Map.lookup c u.ctors
+    let pat = String.joinWith ", " (Array.mapWithIndex (\i _ -> if i == idx then (if byRef then "ref __uf" else "__uf") else "_") fs)
+        fb = if Map.size u.ctors == 1 then "" else ", _ => unreachable!()"
+    pure ("{ match " <> varName <> " { crate::" <> u.tyName <> "::" <> c <> "(" <> pat <> ") => " <> bodyExpr <> fb <> " } }")
+  _ -> Nothing
 
 emitUnboxedVarAs
   :: Map String String
@@ -558,7 +576,9 @@ emitUnboxedVarAs renames valueEnums currentMod globalClassFields unboxedVars ali
           Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((_, __uf)) => __uf." <> method <> ", _ => unreachable!() } }")
         else
           Just ("{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => __uf." <> method <> ", _ => unreachable!() } }")
-      _ -> Nothing
+      _ -> case acc.kind of
+        UnboxedAdt u -> adtMatchArm u acc.path acc.varName (not canMoveAny) ("__uf." <> method)
+        _ -> Nothing
   else
     let refExtract = if isCopy then "*__uf" else "__uf.clone()"
         raw = case acc.path of
@@ -580,7 +600,9 @@ emitUnboxedVarAs renames valueEnums currentMod globalClassFields unboxedVars ali
           "rt1" ->
             if not isAlive then "{ match " <> acc.varName <> " { std::result::Result::Ok((_, __uf)) => __uf, _ => unreachable!() } }"
             else "{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => " <> refExtract <> ", _ => unreachable!() } }"
-          _ -> ""
+          _ -> case acc.kind of
+            UnboxedAdt u -> fromMaybe "" (adtMatchArm u acc.path acc.varName isAlive (if not isAlive then "__uf" else refExtract))
+            _ -> ""
     in if raw == "" then Nothing else Just (conv raw)
 
 matchUnboxedVarBorrowedAdt :: ValueEnums -> String -> Map String UnboxedRetKind -> NeutralExpr -> String -> (String -> String) -> Maybe String
@@ -611,7 +633,9 @@ matchUnboxedVarBorrowedAdt valueEnums currentMod unboxedVars target enumName onR
         "right" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok(ref __uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
         "rt0" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok((ref __uf, _)) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
         "rt1" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
-        _ -> Nothing
+        _ -> case acc.kind of
+          UnboxedAdt u -> borrowRef "(__uf)" >>= \b -> adtMatchArm u acc.path acc.varName true (onRef b)
+          _ -> Nothing
 
 matchUnboxedVarField :: Map String String -> ValueEnums -> String -> Map String (Array (Tuple String ExprType)) -> Map String UnboxedRetKind -> Set String -> NeutralExpr -> Maybe String
 matchUnboxedVarField renames valueEnums currentMod globalClassFields unboxedVars alive expr = do
@@ -633,6 +657,11 @@ matchUnboxedVarField renames valueEnums currentMod globalClassFields unboxedVars
       Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => purust_core::mk_shared_string(__uf.to_owned()), _ => unreachable!() } }")
     UnboxedMaybeAdtRef _, "some" ->
       Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => purust_core::Value::box_shared(std::rc::Rc::new((*__uf).clone())), _ => unreachable!() } }")
+    UnboxedAdt u, path -> do
+      fTy <- unboxedAccessFieldTy acc
+      let isCopy = copyScalarType valueEnums currentMod fTy
+          refExtract = if isCopy then "*__uf" else "__uf.clone()"
+      adtMatchArm u path acc.varName isAlive (if not isAlive then "__uf" else refExtract)
     _, _ -> do
       fTy <- unboxedAccessFieldTy acc
       let isCopy = copyScalarType valueEnums currentMod fTy

@@ -195,20 +195,27 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
       then Nothing else Map.lookup identName reuseContext.adtBorrowFns
     mbUnboxedRet = if isJust nativeOverride || isJust mbDirectEff || maybe false _.rcBorrow mbAdtBorrow || rawIdentName == "main" || Set.member identName reuseContext.privateWorkers || Set.member identName reuseContext.functionIterators
       then Nothing else Map.lookup identName reuseContext.unboxedRetFns
-    fnReuseContext0 = case mbStrBorrow, mbAdtBorrow of
-      Just sIdxs, _ ->
+    mbValBorrow = if isJust nativeOverride || isJust mbDirectEff || isJust mbStrBorrow || isJust mbAdtBorrow || isJust mbUnboxedRet || rawIdentName == "main" || Set.member identName reuseContext.privateWorkers || Set.member identName reuseContext.functionIterators
+      then Nothing else Map.lookup identName reuseContext.valBorrowFns
+    fnReuseContext0 = case mbStrBorrow, mbAdtBorrow, mbValBorrow of
+      Just sIdxs, _, _ ->
         let sNames = Set.fromFoldable $ Array.mapMaybe (\i ->
               if Set.member i sIdxs then map sanitizeIdent (Array.index deduped i) else Nothing
             ) (Array.range 0 (Array.length deduped - 1))
         in reuseContext { borrowedStrVars = Set.union reuseContext.borrowedStrVars sNames }
-      Nothing, Just ab ->
+      Nothing, Just ab, _ ->
         case Array.index deduped ab.paramIdx of
           Just pNm | pNm /= "_" ->
             if ab.rcBorrow
               then reuseContext { borrowedRcAdtVars = Set.insert (sanitizeIdent pNm) reuseContext.borrowedRcAdtVars }
               else reuseContext { borrowedAdtVars = Set.insert (sanitizeIdent pNm) reuseContext.borrowedAdtVars }
           _ -> reuseContext
-      Nothing, Nothing -> reuseContext
+      Nothing, Nothing, Just vIdxs ->
+        let vNames = Set.fromFoldable $ Array.mapMaybe (\i ->
+              if Set.member i vIdxs then map sanitizeIdent (Array.index deduped i) else Nothing
+            ) (Array.range 0 (Array.length deduped - 1))
+        in reuseContext { borrowedRefValVars = Set.union reuseContext.borrowedRefValVars vNames }
+      Nothing, Nothing, Nothing -> reuseContext
     mbUnboxedAscii = case mbUnboxedRet, mbStrBorrow of
       Just _, Just _ -> Map.lookup identName reuseContext.unboxedAsciiFns
       _, _ -> Nothing
@@ -228,21 +235,26 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
     fnReuseContext = case mbUnboxedRet of
       Just urk -> fnReuseContext0 { targetUnboxedRet = Just urk, knownAsciiStrVars = Map.union fnAsciiMap fnReuseContext0.knownAsciiStrVars }
       Nothing -> if Map.isEmpty fnAsciiMap then fnReuseContext0 else fnReuseContext0 { knownAsciiStrVars = Map.union fnAsciiMap fnReuseContext0.knownAsciiStrVars }
-    borrowedPCode = case mbStrBorrow, mbAdtBorrow of
-      Just sIdxs, _ ->
+    borrowedPCode = case mbStrBorrow, mbAdtBorrow, mbValBorrow of
+      Just sIdxs, _, _ ->
         String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
           let p = sanitizeIdent pName
               tyStr = if Set.member i sIdxs then (if isSelfRecursive then "&'__ps str" else "&str")
                       else codegenExprTypeWithValueEnums valueEnums modNameStr true ty
           in (if p == "_" then "" else "mut ") <> p <> ": " <> tyStr) paramPairs
-      Nothing, Just ab ->
+      Nothing, Just ab, _ ->
         String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
           let p = sanitizeIdent pName
               tyStr = if i == ab.paramIdx
                         then if ab.rcBorrow then "&'__pa " <> ab.adtRepr else "&'__pa " <> ab.innerAdt
                         else codegenExprTypeWithValueEnums valueEnums modNameStr true ty
           in (if p == "_" then "" else "mut ") <> p <> ": " <> tyStr) paramPairs
-      Nothing, Nothing -> pCode
+      Nothing, Nothing, Just vIdxs ->
+        String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
+          let p = sanitizeIdent pName
+          in if Set.member i vIdxs then p <> ": &crate::UnknownType"
+             else (if p == "_" then "" else "mut ") <> p <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr true ty) paramPairs
+      Nothing, Nothing, Nothing -> pCode
     mbScopedEnv =
       if isJust nativeOverride || isJust mbDirectEff || isJust mbUnboxedRet || isJust mbStrBorrow || isNothing extracted then Nothing
       else do
@@ -326,7 +338,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
     comp = buildBorrowCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
       , identName, isSelfRecursive, mbLoop, deduped, pCode, borrowedPCode, retType, extracted
-      , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbUnboxedAscii, mbSborrowAscii
+      , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbValBorrow, mbUnboxedAscii, mbSborrowAscii
       }
     hoComp = buildHoCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, mergedArities, globalClassFields, bound
@@ -436,6 +448,7 @@ renderBindingRust isGroupRec isSelfRecursive reuseContext globalClassFields rawI
                 Just (UnboxedTuple _ _) -> exprSizeWithin 80 expr && bodySmallForInline
                 Just (UnboxedEitherTuple _ _ _) -> exprSizeWithin 90 expr && bodySmallForInline
                 Just (UnboxedEither _ _) -> exprSizeWithin 80 expr && bodySmallForInline
+                Just (UnboxedAdt _) -> exprSizeWithin 80 expr && bodySmallForInline
                 _ -> false)
           || (not isSelfRecursive && not isGroupRec
               && (exprSizeWithin 40 expr
@@ -454,7 +467,7 @@ renderBindingRust isGroupRec isSelfRecursive reuseContext globalClassFields rawI
             Nothing -> ""
       in
         hoCompanion <>
-        (if (bc.suffix == "__sborrow" || bc.suffix == "__sborrow_ascii") && not (Set.member identName reuseContext.privateWorkers) then inlineAttr <> "pub fn " else (if bc.suffix == "__unboxed" || bc.suffix == "__aborrow" || bc.suffix == "__sborrow_ascii" then inlineAttr else "") <> "fn ") <> identName <> bc.suffix <> bc.lifetime <> "(" <> bc.borrowedParams <> ")" <> (if wRet == "" then "" else " -> " <> wRet) <> " {\n" <>
+        (if (bc.suffix == "__sborrow" || bc.suffix == "__sborrow_ascii") && not (Set.member identName reuseContext.privateWorkers) then inlineAttr <> "pub fn " else (if bc.suffix == "__unboxed" || bc.suffix == "__aborrow" || bc.suffix == "__sborrow_ascii" then inlineAttr else if bc.suffix == "__vborrow" && bodySmallForInline && exprSizeWithin 90 expr then "#[inline]\n" else "") <> "fn ") <> identName <> bc.suffix <> bc.lifetime <> "(" <> bc.borrowedParams <> ")" <> (if wRet == "" then "" else " -> " <> wRet) <> " {\n" <>
         bodyCodeFinal <> "\n" <>
         "}\n\n" <>
         sMiddle <>

@@ -223,7 +223,7 @@ strVarIsBorrowSafe currentMod aritiesMap strFns mbSelf targetVar = go targetVar
                 _ -> Nothing
           in case inlineJoinThunk lNm val b of
             Just inlined -> goMode isSubslice v inlined
-            Nothing -> case inlinePartialAppLet currentMod aritiesMap lNm val b of
+            Nothing -> case inlinePartialAppLet currentMod aritiesMap Map.empty lNm val b of
               Just inlined -> goMode isSubslice v inlined
               Nothing -> case inlineCtorBranchLet lNm mbId lvl val b of
                 Just inlined -> goMode isSubslice v inlined

@@ -76,6 +76,7 @@ unboxedRetRustType valueEnums currentMod =
       [ Tuple _ t ] -> tyStr t
       _ -> "(" <> String.joinWith ", " (map (\(Tuple _ t) -> tyStr t) fs) <> ")"
     UnboxedStrArray -> "purust_core::InlineStrArray"
+    UnboxedAdt u -> "crate::" <> u.tyName
 
 boxUnboxedRet :: TypedRecordLayouts -> Map String String -> ValueEnums -> Map String (Array (Tuple String ExprType)) -> String -> UnboxedRetKind -> String -> String
 boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod uk code =
@@ -114,6 +115,7 @@ boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod uk co
     UnboxedClosedRecord sn -> "purust_core::" <> sn <> "::into_value(" <> code <> ")"
     UnboxedScalarDelta _ -> "unreachable!()"
     UnboxedStrArray -> "(" <> code <> ").into_value()"
+    UnboxedAdt _ -> "std::rc::Rc::new(" <> code <> ")"
 
 classifyExprTypeUnboxed :: ValueEnums -> String -> Map String ExprType -> Map String (Array (Tuple String ExprType)) -> ExprType -> Maybe UnboxedRetKind
 classifyExprTypeUnboxed valueEnums currentMod aritiesMap globalClassFields ty =

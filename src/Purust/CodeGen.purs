@@ -63,7 +63,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
-import Purust.CodeGen.Types (DirectEffFnInfo)
+import Purust.CodeGen.Types (DirectEffFnInfo, UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (emptyReuseContext)
 import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, extractAbsParams, uncurriedFnSignature, stripCodegenWrappers, directCallName, extractDirectAbsParams, freeVariables, recordFieldIdent, sanitizeIdent)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, dedupArgs)
@@ -74,7 +74,7 @@ import Purust.CodeGen.Map.Analysis (computeLocalFoldStepFns)
 import Purust.CodeGen.Map.RoAnalysis (computeRoStrMapFns)
 import Purust.CodeGen.List.SpineFusion (analyzeSpineConsumers, analyzeSpineProducers)
 import Purust.CodeGen.List.FilterAnalysis (computeEndoListBuilders)
-import Purust.CodeGen.Loop.Analysis (computeDirectEffFns, computeStrBorrowFns, computeAdtBorrowFns, computeUnboxedRetFns, computeCowStrTupleFns)
+import Purust.CodeGen.Loop.Analysis (computeDirectEffFns, computeStrBorrowFns, computeAdtBorrowFns, computeValBorrowFns, computeUnboxedRetFns, computeCowStrTupleFns)
 import Purust.CodeGen.Loop.TcoRecordParam (computeTcoRecValFns)
 import Purust.CodeGen.CompanionAnalysis (computeHoSpecFns, computeLocalEqWorkers, computeRevAccListBuilders)
 import Purust.CodeGen.Bindings (codegenBindingGroup)
@@ -102,10 +102,10 @@ codegenModuleWithLayouts :: TypedRecordLayouts -> { threaded :: Boolean, moduleV
 codegenModuleWithLayouts = codegenModuleWithLayoutsAndEffs Set.empty Map.empty
 
 codegenModuleWithLayoutsAndEffs :: Set.Set String -> Map.Map String DirectEffFnInfo -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
-codegenModuleWithLayoutsAndEffs = codegenModuleWithMode false
+codegenModuleWithLayoutsAndEffs phantoms effs = codegenModuleWithMode false phantoms effs Map.empty
 
-codegenModuleWithMode :: Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
-codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typedRecordLayouts options inputValueEnums inputArities globalClassFields (Module coreFnMod) inputMod =
+codegenModuleWithMode :: Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> Map.Map String (Set.Set Int) -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
+codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns externalFfiPborrows typedRecordLayouts options inputValueEnums inputArities globalClassFields (Module coreFnMod) inputMod =
   let
     modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap inputMod.name)
     schemas = if not devMode && options.jsonSchemas then specializeDecoderSchemas options.jsonLayouts options.jsonArrays (codegenExprTypeWithValueEnums inputValueEnums modNameStr false) sanitizeIdent inputArities (Module coreFnMod) inputMod
@@ -540,7 +540,14 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
       (Set.fromFoldable (map (\worker -> modNameStr <> "_" <> worker.name) workers))
       (Set.map (\(Ident name) -> modNameStr <> "_" <> sanitizeIdent name) (Set.union endoFused.workers (Set.union fused.workers scalarized.workers)))
     fnIterSet = if devMode then Set.empty else Set.map (\(Ident name) -> modNameStr <> "_" <> sanitizeIdent name) (countedFunctionProducers backendMod.name namedGroups)
-    unboxedRetFns = if devMode then Map.empty else computeUnboxedRetFns renames valueEnums modNameStr globalAritiesMap globalClassFields adtBorrowFns privateWorkerSet fnIterSet namedGroups
+    localUnboxedAdts = if devMode || modNameStr == "Data_Maybe" then Map.empty else Map.fromFoldable $ Array.mapMaybe (\decl ->
+      let enumName = sanitizeIdent decl.name
+          adtTy = ADT decl.name [ unwrap backendMod.name, decl.name ] []
+          rcRepr = "std::rc::Rc<crate::" <> enumName <> ">"
+          ok = not (isValueEnum valueEnums modNameStr decl.name) && not (hasStandardMap && decl.name == "Map") && representation adtTy == rcRepr && Array.length decl.constructors >= 1 && Array.length decl.constructors <= 4 && Array.all (\c -> Array.length c.fields <= 4 && not (Array.any (\fTy -> representation fTy == rcRepr) c.fields)) decl.constructors
+      in if ok then Just (Tuple rcRepr (UnboxedAdt { modName: modNameStr, tyName: enumName, origTy: adtTy, ctors: Map.fromFoldable (map (\c -> Tuple (sanitizeIdent c.name) c.fields) decl.constructors) })) else Nothing
+    ) moduleDataDecls
+    unboxedRetFns = if devMode then Map.empty else computeUnboxedRetFns renames valueEnums modNameStr globalAritiesMap globalClassFields adtBorrowFns privateWorkerSet fnIterSet localUnboxedAdts namedGroups
     cowStrTupleFns = if devMode then Map.empty else computeCowStrTupleFns modNameStr globalAritiesMap unboxedRetFns strBorrowFns namedGroups
     invariantStrIdxs isSelfRec idNm bExpr sIdxs =
       let sorted = Array.sort (Array.fromFoldable sIdxs)
@@ -629,6 +636,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
     arenaInfo = if devMode then { arenaAdts: Map.empty, arenaFns: Map.empty, arenaEqWorkers: Set.empty } else collectArenaFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns unboxedRetFns unboxedAsciiFns sborrowAsciiFns arenaBlockedNames localEqWorkers localEqAliases candArenaAdts namedGroups
     scopedEnvFns = if devMode then Map.empty else collectScopedEnvFns valueEnums modNameStr globalAritiesMap localOrdKinds (Set.unions [ arenaBlockedNames, Map.keys unboxedRetFns, Map.keys strBorrowFns ]) namedGroups
     stringIntoFns = if devMode then Map.empty else computeStringIntoFns modNameStr globalAritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns (Set.unions [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys hoSpecFns, Map.keys unboxedRetFns, Map.keys roStrMapFns ]) namedGroups
+    valBorrowFns = if devMode || hasStandardMap || hasStandardListTypes || hasStandardListMod then Map.empty else computeValBorrowFns valueEnums modNameStr globalAritiesMap (Set.unions [ arenaBlockedNames, Map.keys strBorrowFns, Map.keys adtBorrowFns, Map.keys unboxedRetFns, Map.keys scopedEnvFns, Map.keys stringIntoFns, Map.keys arenaInfo.arenaFns, Map.keys linearListInfo.headPeelListFns, Map.keys linearListInfo.rangeListFns ]) namedGroups
     arenaEnumsCode = if devMode then "" else emitArenaAdtDefs valueEnums modNameStr arenaInfo.arenaAdts
     baseReuseContext = emptyReuseContext
       { workers = workerOriginals
@@ -656,6 +664,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
       , knownRecordShapes = options.knownRecordShapes
       , typedRecordLayouts = typedRecordLayouts
       , strBorrowFns = strBorrowFns
+      , ffiPborrowFns = if devMode then Map.empty else externalFfiPborrows
       , roStrMapFns = roStrMapFns
       , roStrMapForeachStrFns = roStrMapForeachStrFns
       , constCharArrays = constCharArrays
@@ -663,6 +672,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns typed
       , spineProducers = spineProducers
       , spineConsumers = spineConsumers
       , adtBorrowFns = adtBorrowFns
+      , valBorrowFns = valBorrowFns
       , localStateIdApps = localStateIdApps
       , phantomFunctors = if devMode then Set.empty else Set.union externalPhantomFunctors (computeModulePhantomFunctors backendMod)
       , localTraversables = localTraversables

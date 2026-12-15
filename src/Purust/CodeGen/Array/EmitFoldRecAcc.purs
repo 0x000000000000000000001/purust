@@ -255,6 +255,7 @@ tryEmitFoldScalarRecAcc fc =
                                        nextBound = Map.insert lName vTy curBound
                                        nextCtx = curCtx
                                          { borrowedAdtVars = Set.delete lName curCtx.borrowedAdtVars
+                                         , borrowedRcAdtVars = Set.delete lName curCtx.borrowedRcAdtVars
                                          , borrowedStrVars = Set.delete lName curCtx.borrowedStrVars
                                          , borrowedRefValVars = Set.delete lName curCtx.borrowedRefValVars
                                          , stackStrVars = Set.delete lName curCtx.stackStrVars

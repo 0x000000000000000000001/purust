@@ -95,10 +95,16 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                   capCodes = map (\c ->
                     if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
                     else if Set.member c lInfo.boxedSliceCaps then fromMaybe c (Map.lookup c reuseContext.boxedArraySliceVars)
+                    else if Set.member c lInfo.borrowedRefCaps then
+                      if Set.member c reuseContext.borrowedRefValVars then c else "&" <> c
+                    else if Set.member c lInfo.borrowedRcCaps then
+                      if Set.member c reuseContext.borrowedRcAdtVars then c else "&" <> c
                     else if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                     else if Set.member c lInfo.borrowedStrCaps then
                       if Set.member c reuseContext.borrowedStrVars then c else c <> ".as_str()"
                     else if Set.member c reuseContext.borrowedStrVars then c
+                    else if Set.member c reuseContext.borrowedRefValVars then "(*" <> c <> ").clone()"
+                    else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
                     else c <> ".clone()"
                   ) lInfo.captures
                   mbStCall =
@@ -145,11 +151,14 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                              "let mut __ldf_c_" <> show i <> " = " <>
                              (if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                               else if Set.member c reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> c <> ")"
+                              else if Set.member c reuseContext.borrowedRefValVars then "(*" <> c <> ").clone()"
+                              else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
                               else c <> ".clone()") <> ";") lInfo.captures
                            argBinds = Array.mapWithIndex (\i a -> "let mut __ldf_a_" <> show i <> " = " <> a <> ";") argCodes
                            thunkCallArgs =
                              Array.mapWithIndex (\i c ->
                                if Set.member c lInfo.borrowedStrCaps then "__ldf_c_" <> show i <> ".as_str()"
+                               else if Set.member c lInfo.borrowedRefCaps || Set.member c lInfo.borrowedRcCaps then "&__ldf_c_" <> show i
                                else "__ldf_c_" <> show i <> ".clone()"
                              ) lInfo.captures
                                <> Array.mapWithIndex (\i _ -> "__ldf_a_" <> show i <> ".clone()") argCodes

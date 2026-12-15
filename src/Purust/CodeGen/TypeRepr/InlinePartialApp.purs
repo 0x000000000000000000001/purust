@@ -9,7 +9,7 @@ import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
@@ -26,8 +26,8 @@ import Purust.CodeGen.TypeRepr.Render (extractAllArgTypes, unwrapType)
 -- | trivial pure expressions (literals/locals) and `f` is only used as the head
 -- | of an application (<= 2 uses). Eliminates transient partial-application Rc
 -- | closures (e.g. Church numeral composition, unused branch helpers).
-inlinePartialAppLet :: String -> Map.Map String ExprType -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
-inlinePartialAppLet currentMod aritiesMap letName letVal cont = case stripCodegenWrappers letVal of
+inlinePartialAppLet :: String -> Map.Map String ExprType -> Map.Map String ExprType -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
+inlinePartialAppLet currentMod aritiesMap bound letName letVal cont = case stripCodegenWrappers letVal of
   NeutralExpr (Abs params lamBody)
     | paramsArr <- NonEmptyArray.toArray params
     , paramNames <- map (\(Tuple m l) -> identNameOf m l) paramsArr
@@ -52,13 +52,15 @@ inlinePartialAppLet currentMod aritiesMap letName letVal cont = case stripCodege
     | pArr <- NonEmptyArray.toArray partialArgs
     , allTrivial <- Array.all isTrivialPureArg pArr
     , allTrivialOrLocal <- Array.all (\a -> isTrivialPureArg a || isJust (localVarName a)) pArr
-    , allPure <- allTrivialOrLocal || Array.all (\a -> isTrivialPureArg a || isJust (localVarName a) || isPureAbsArg a || isLocalCtorFieldAccess a) pArr
+    , allPure <- allTrivialOrLocal || Array.all (\a -> isTrivialPureArg a || isJust (localVarName a) || isPureAbsArg a || isLocalFieldAccess a) pArr
     , allPure
-    , pFvs <- Array.foldl (\a e -> Set.union a (freeVariables e)) Set.empty pArr
+    , pFvs <- Set.union (freeVariables fn) (Array.foldl (\a e -> Set.union a (freeVariables e)) Set.empty pArr)
     , not (Set.member letName pFvs)
     , isEligibleHead fn (Array.length pArr) ->
-        let maxDup = if allTrivial then 2 else 1
-        in case rewritePartialCalls maxDup allTrivialOrLocal letName pFvs fn pArr cont of
+        let isLocalHead = isNothing (directCallName currentMod fn)
+            maxDup = if allTrivial && not isLocalHead then 2 else 1
+            allowInside = allTrivialOrLocal && not isLocalHead
+        in case rewritePartialCalls maxDup allowInside letName pFvs fn pArr cont of
           Just { count, expr: rewritten } | count >= 1 && count <= maxDup -> Just rewritten
           _ -> Nothing
   _ -> Nothing
@@ -70,16 +72,27 @@ inlinePartialAppLet currentMod aritiesMap letName letVal cont = case stripCodege
     NeutralExpr (Abs _ _) -> true
     NeutralExpr (UncurriedAbs _ _) -> true
     _ -> false
-  isLocalCtorFieldAccess e = case stripCodegenWrappers e of
+  isLocalFieldAccess e = case stripCodegenWrappers e of
     NeutralExpr (Accessor b (GetCtorField _ _ _ _ _ _)) -> isJust (localVarName b)
+    NeutralExpr (Accessor b (GetProp _)) -> isJust (localVarName b)
     _ -> false
   isEligibleHead fn pLen = case directCallName currentMod fn of
     Just fullName -> case Map.lookup fullName aritiesMap of
       Just fnTy -> Array.length (extractAllArgTypes fnTy) > pLen
       Nothing -> false
     Nothing -> case stripCodegenWrappers fn of
-      NeutralExpr (Accessor dictBase (GetProp _)) -> isJust (directCallName currentMod dictBase)
-      _ -> false
+      NeutralExpr (Accessor dictBase (GetProp _)) ->
+        isJust (directCallName currentMod dictBase)
+          || (isJust (localVarName dictBase) && case fn of
+                NeutralExpr (Typed fnTy _) -> Array.length (extractAllArgTypes fnTy) > pLen
+                _ -> case letVal of
+                  NeutralExpr (Typed valTy _) -> Array.length (extractAllArgTypes valTy) >= 1
+                  _ -> false)
+      _ -> case localVarName fn of
+        Just fnNm | fnNm /= letName -> case Map.lookup fnNm bound of
+          Just fnTy -> Array.length (extractAllArgTypes fnTy) > pLen
+          Nothing -> false
+        _ -> false
 
 rewriteSingleAbsCall
   :: String

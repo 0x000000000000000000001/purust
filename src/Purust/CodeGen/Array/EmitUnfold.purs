@@ -206,6 +206,7 @@ emitMapValuesBuild emitExpr renames valueEnums currentMod allZeroArity reuseCont
       , linearMapScalarRec = scalarRecMap
       , borrowedStrVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedStrVars)
       , borrowedAdtVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedAdtVars)
+      , borrowedRcAdtVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedRcAdtVars)
       , borrowedRefValVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedRefValVars)
       , unboxedVars = Map.delete pf.accParam (Map.delete pf.elParam reuseContext.unboxedVars)
       , directRecPtrVars = Map.delete pf.accParam (Map.delete pf.elParam reuseContext.directRecPtrVars)

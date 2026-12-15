@@ -261,6 +261,8 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
                   Array elemT -> case unwrapType elemT of
                     Record (Row _ Nothing) -> elemT
+                    Int -> Int
+                    Number -> Number
                     _ -> elTy0
                   _ -> elTy0
                 _ -> elTy0
@@ -461,7 +463,9 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
               outerFree = Set.delete elParam (freeVariables body)
               loopAlive = Set.delete elParam (Set.union alive outerFree)
               arrCode = boxToWithAlive Any bound (Set.union alive outerFree) arr
-              predCode = boxToWithAlive Boolean loopBound loopAlive body
+              predReuse = shadowReuseVars [ elParam ] baseCtx
+              predRaw = emitExpr renames valueEnums currentMod allZeroArity predReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
+              predCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) predRaw
               bindElInt = if elParam /= "_" then if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __flt_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__flt_el)" <> ";\n" else ""
               bindElNum = if elParam /= "_" then if unwrapType elTy == Number then "            let mut " <> elParam <> ": f64 = __flt_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__flt_el)" <> ";\n" else ""
               bindElBoxed = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__flt_el.clone()" <> ";\n" else ""
@@ -527,6 +531,49 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   "        purust_core::IntItemsRef::Boxed(__flt_vals) => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_vals.len());\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { __flt_out.push(__flt_el.clone()); }\n            }\n            crate::mk_array(__flt_out)\n        }\n" <>
                   "        _ => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len());\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_array(__flt_out)\n        }\n    }\n}"
           in if isJust reuseContext.targetArrayPush then code else boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
+        Nothing -> "unimplemented!()"
+
+    AnyAllArray { isAll, pred, arr } ->
+      case extractDirectAbsParams 1 pred of
+        Just (Tuple params body) ->
+          let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound pred)
+              elParam = fromMaybe "_" (Array.index params 0)
+              elTy0 = fromMaybe Any (Array.index argTys 0)
+              elTy = case unwrapType elTy0 of
+                Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
+                  Array elemT -> case unwrapType elemT of
+                    Record (Row _ Nothing) -> elemT
+                    Int -> Int
+                    Number -> Number
+                    _ -> elTy0
+                  _ -> elTy0
+                _ -> elTy0
+              loopBound = if elParam /= "_" then Map.insert elParam elTy bound else bound
+              outerFree = Set.delete elParam (freeVariables body)
+              loopAlive = Set.delete elParam (Set.union alive outerFree)
+              arrCode = boxToWithAlive Any bound (Set.union alive outerFree) arr
+              predReuse = shadowReuseVars [ elParam ] baseCtx
+              predRaw = emitExpr renames valueEnums currentMod allZeroArity predReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
+              predCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) predRaw
+              initVal = if isAll then "true" else "false"
+              stopCond = if isAll then "!(" <> predCode <> ")" else predCode
+              stopVal = if isAll then "false" else "true"
+              bindElInt = if elParam /= "_" then if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __aa_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__aa_el)" <> ";\n" else ""
+              bindElNum = if elParam /= "_" then if unwrapType elTy == Number then "            let mut " <> elParam <> ": f64 = __aa_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__aa_el)" <> ";\n" else ""
+              bindElRef = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__aa_el.clone()" <> ";\n" else ""
+              bindElOwned = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__aa_el" <> ";\n" else ""
+              code =
+                "{\n    let __aa_arr = " <> arrCode <> ";\n    let mut __aa_res = " <> initVal <> ";\n    match purust_core::IntItemsRef::from(&__aa_arr) {\n" <>
+                (if unwrapType elTy == Int || unwrapType elTy == Any then
+                  "        purust_core::IntItemsRef::Ints32(__aa_ints) => {\n            for &__aa_el32 in __aa_ints.iter() {\n                let __aa_el: i64 = __aa_el32 as i64;\n" <> bindElInt <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n" <>
+                  "        purust_core::IntItemsRef::Ints(__aa_ints) => {\n            for &__aa_el in __aa_ints.iter() {\n" <> bindElInt <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n"
+                else "") <>
+                (if unwrapType elTy == Number || unwrapType elTy == Any then
+                  "        purust_core::IntItemsRef::Numbers(__aa_nums) => {\n            for &__aa_el in __aa_nums.iter() {\n" <> bindElNum <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n"
+                else "") <>
+                "        purust_core::IntItemsRef::Boxed(__aa_vals) => {\n            for __aa_el in __aa_vals.iter() {\n" <> bindElRef <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n" <>
+                "        _ => {\n            for __aa_el in __aa_arr.array_iter() {\n" <> bindElOwned <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n    }\n    __aa_res\n}"
+          in boxUnbox renames valueEnums globalClassFields currentMod appTy Boolean code
         Nothing -> "unimplemented!()"
 
     _ -> "unimplemented!()"

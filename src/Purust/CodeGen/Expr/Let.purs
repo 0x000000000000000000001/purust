@@ -17,7 +17,7 @@ import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
 import Purust.CodeGen.Array.EmitTraverseCow (tryEmitCowTraverseMaybe)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
-import Purust.CodeGen.Expr.LetFlatChain (tryEmitAltJoinTco, tryEmitFlatLetChain, tryEmitFlatMapLet, tryEmitFusedListOrScalarRecLet, tryEmitTwoListPopLet)
+import Purust.CodeGen.Expr.LetFlatChain (sinkShortCircuitLets, tryEmitAltJoinTco, tryEmitFlatLetChain, tryEmitFlatMapLet, tryEmitFusedListOrScalarRecLet, tryEmitTwoListPopLet)
 import Purust.CodeGen.Expr.LetFusedBranches (tryEmitFusedMapFindMinMax, tryEmitFusedRegexMatchLenBranch, tryEmitFusedSplitFold, tryEmitFusedUnconsBranch)
 import Purust.CodeGen.Expr.LetMapLookup (tryEmitFusedMapLookup)
 import Purust.CodeGen.Expr.LetOptBranch (tryEmitFusedOptBranch)
@@ -84,7 +84,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
       in if inEffectBlock || isJust reuseContext.targetUnboxedRet || isJust reuseContext.targetArrayPush || continuesLoop currentMod newMbLoop inlined || alwaysDiverges inlined
          then raw
          else boxUnbox renames valueEnums globalClassFields currentMod origTy inlinedTy raw
-    tryInlinePartialApp _ = map reEmitInlined (inlinePartialAppLet currentMod aritiesMap name val body)
+    tryInlinePartialApp _ = map reEmitInlined (inlinePartialAppLet currentMod aritiesMap bound name val body)
     emitAfterBodyReuse _ =
       let bodyReuse0 = shadowLetReuseContext currentMod name val newMbLoop reuseContext
           inferredPayloadTy = case unwrapType valTy of
@@ -241,6 +241,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineEffectLetWith reuseContext currentMod name val body) else Nothing
     , \_ -> map reEmitInlined (inlineJoinThunk name val body)
     , tryInlinePartialApp
+    , \_ -> if inEffectBlock || isJust reuseContext.altFailJoin then Nothing else map reEmitInlined (sinkShortCircuitLets mbId lvl val body)
     , \_ -> map reEmitInlined (inlineSingleStateTraverseLet currentMod reuseContext name val body)
     , \_ -> map reEmitInlined (inlineVirtualRecordLet currentMod name val body)
     , \_ -> map reEmitInlined (inlineSingleUseLazyLet currentMod name val body)
