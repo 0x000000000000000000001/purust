@@ -599,7 +599,11 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
               earlyDropCode = if dp.earlyDropBase then "    drop(" <> dp.baseVar <> ");\n" else ""
               emitValStmtsWith valCtx = Array.mapWithIndex (\i (Prop k v) ->
                 let subsequent = Array.drop (i + 1) rwArr
-                    aliveForV = Set.union (if dp.sameStruct then Set.insert dp.baseVar alive else alive) (Array.foldl Set.union Set.empty (map (\(Prop _ sv) -> freeVariables sv) subsequent))
+                    -- Keep dp.baseVar live across all field expressions whenever
+                    -- finishCode still consumes it (either mutating for sameStruct
+                    -- or emitting drop(dp.baseVar) when earlyDropBase is false),
+                    -- so nested record literals/updates cannot move dp.baseVar early.
+                    aliveForV = Set.union (if dp.sameStruct || not dp.earlyDropBase then Set.insert dp.baseVar alive else alive) (Array.foldl Set.union Set.empty (map (\(Prop _ sv) -> freeVariables sv) subsequent))
                     vCode = emitExpr renames valueEnums currentMod allZeroArity valCtx Nothing aritiesMap globalClassFields stagedBound aliveForV false v
                     vTy = inferTypeExpr currentMod aritiesMap globalClassFields stagedBound v
                     targetTy = case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of

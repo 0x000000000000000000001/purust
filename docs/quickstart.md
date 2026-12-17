@@ -99,11 +99,11 @@ Clone the pinned ports next to your project directory:
 ```bash
 cd ..
 git clone https://github.com/0x000000000000000000001/purust-prelude.git
-git -C purust-prelude checkout --detach 0fb47422b6f192d8aaf7e5fdc9f6095c74e02541
+git -C purust-prelude checkout --detach e2e24f26bcd241c5f72e476d77a069cbc97acfeb
 git clone https://github.com/0x000000000000000000001/purust-effect.git
-git -C purust-effect checkout --detach 1fb2526e332e1400d3046f93cc9ddc8b9ae617a2
+git -C purust-effect checkout --detach 812e11f6d4e28477e6f1b9df220c549a9f5b1600
 git clone https://github.com/0x000000000000000000001/purust-console.git
-git -C purust-console checkout --detach ad20fdf9cb7721390b91fe1da94439a9e1e349a6
+git -C purust-console checkout --detach ae4f0510649d5ff41372a7ec8ff174338a274309
 cd hello
 ```
 <!-- purust:libraries-clone:end -->
@@ -177,13 +177,13 @@ workspace:
   extraPackages:
     prelude:
       git: https://github.com/0x000000000000000000001/purust-prelude.git
-      ref: 0fb47422b6f192d8aaf7e5fdc9f6095c74e02541
+      ref: e2e24f26bcd241c5f72e476d77a069cbc97acfeb
     effect:
       git: https://github.com/0x000000000000000000001/purust-effect.git
-      ref: 1fb2526e332e1400d3046f93cc9ddc8b9ae617a2
+      ref: 812e11f6d4e28477e6f1b9df220c549a9f5b1600
     console:
       git: https://github.com/0x000000000000000000001/purust-console.git
-      ref: ad20fdf9cb7721390b91fe1da94439a9e1e349a6
+      ref: ae4f0510649d5ff41372a7ec8ff174338a274309
 ```
 <!-- purust:libraries-spago:end -->
 

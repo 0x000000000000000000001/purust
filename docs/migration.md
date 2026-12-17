@@ -29,19 +29,19 @@ workspace:
   extraPackages:
     prelude:
       git: https://github.com/0x000000000000000000001/purust-prelude.git
-      ref: 0fb47422b6f192d8aaf7e5fdc9f6095c74e02541
+      ref: e2e24f26bcd241c5f72e476d77a069cbc97acfeb
     effect:
       git: https://github.com/0x000000000000000000001/purust-effect.git
-      ref: 1fb2526e332e1400d3046f93cc9ddc8b9ae617a2
+      ref: 812e11f6d4e28477e6f1b9df220c549a9f5b1600
     console:
       git: https://github.com/0x000000000000000000001/purust-console.git
-      ref: ad20fdf9cb7721390b91fe1da94439a9e1e349a6
+      ref: ae4f0510649d5ff41372a7ec8ff174338a274309
     arrays:
       git: https://github.com/0x000000000000000000001/purust-arrays.git
-      ref: 22f2d5583311bab06d125e8f1a14109bd7187537
+      ref: 1c35709c900a109f1e898677bab64408c88c0121
     strings:
       git: https://github.com/0x000000000000000000001/purust-strings.git
-      ref: 8f38161285bb7cfdfe7d75c91fd92510a1e46115
+      ref: 03fc1bc139b260a895c2fff5f258b32fdb1374ff
 ```
 <!-- purust:libraries-migration:end -->
 

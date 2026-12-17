@@ -28,231 +28,231 @@
   "libraries": {
     "aff": {
       "url": "https://github.com/0x000000000000000000001/purust-aff.git",
-      "rev": "dd4edd39329dde56f6832da08bcc222a024f9815"
+      "rev": "0ed9eb57ceca3d4e642334f3df4195abcb730154"
     },
     "argonaut-codecs": {
       "url": "https://github.com/0x000000000000000000001/purust-argonaut-codecs.git",
-      "rev": "1273df779188ac348cccd0aae10d111566ee6eb6"
+      "rev": "3915e731d2ed98a51e857afd556844e77c47367c"
     },
     "argonaut-core": {
       "url": "https://github.com/0x000000000000000000001/purust-argonaut-core.git",
-      "rev": "d33a8c983f65cc07c5c9236752b4492be56ed02b"
+      "rev": "b923c445309ae2a0023c884fc30e178d334e6ff8"
     },
     "arraybuffer-types": {
       "url": "https://github.com/0x000000000000000000001/purust-arraybuffer-types.git",
-      "rev": "1456471072a2c313d85233b8e75070ff62802f8a"
+      "rev": "8cedc77cb785e18338b8d1c5c7ba8a874dbe8b6e"
     },
     "arrays": {
       "url": "https://github.com/0x000000000000000000001/purust-arrays.git",
-      "rev": "73e6f49c1e076ce1a782261247f3d2bd467e7d07"
+      "rev": "1c35709c900a109f1e898677bab64408c88c0121"
     },
     "assert": {
       "url": "https://github.com/0x000000000000000000001/purust-assert.git",
-      "rev": "fcadd5fffeb6489a658dbe6070097c8cb8db3c23"
+      "rev": "95eeb4f515dcfb42d4794068c196bf499cd1195f"
     },
     "avar": {
       "url": "https://github.com/0x000000000000000000001/purust-avar.git",
-      "rev": "1735eac18d40615c0d075f28ac8c0fc13c3762ad"
+      "rev": "bb5a469cbff9d3b8830c0f4be013c0a77cf6e6da"
     },
     "catenable-lists": {
       "url": "https://github.com/0x000000000000000000001/purust-catenable-lists.git",
-      "rev": "9b0df97a48161b204e4d830d6236224daeafa7d1"
+      "rev": "e1ed2f2a53d9bedbc06327b2bad87dcc820ec08e"
     },
     "console": {
       "url": "https://github.com/0x000000000000000000001/purust-console.git",
-      "rev": "ad20fdf9cb7721390b91fe1da94439a9e1e349a6"
+      "rev": "ae4f0510649d5ff41372a7ec8ff174338a274309"
     },
     "datetime": {
       "url": "https://github.com/0x000000000000000000001/purust-datetime.git",
-      "rev": "0bb77dcba5a017ea069d57c62484dd9b7c27dfce"
+      "rev": "448bd9aa87eb5a0fe7480c72c68dede6a57c6c92"
     },
     "effect": {
       "url": "https://github.com/0x000000000000000000001/purust-effect.git",
-      "rev": "03efa283111687fe26cb01ade07d6733e6a1ab83"
+      "rev": "812e11f6d4e28477e6f1b9df220c549a9f5b1600"
     },
     "enums": {
       "url": "https://github.com/0x000000000000000000001/purust-enums.git",
-      "rev": "0cc0ffab6ddc283ef14a03075786a829112b4cfd"
+      "rev": "20cf072f15369f194f51461ce67669eca8585688"
     },
     "exceptions": {
       "url": "https://github.com/0x000000000000000000001/purust-exceptions.git",
-      "rev": "9cc3c5f97a939b9cd6ba29a19adf38d7c4f0b6aa"
+      "rev": "1ebe0fc306e8c0a4fc362cedbdf9e787764e51ad"
     },
     "exists": {
       "url": "https://github.com/0x000000000000000000001/purust-exists.git",
-      "rev": "ae6c6dcf61d7d89586aa78201926320dd3ff335a"
+      "rev": "8bfa09e9cb44f753060bb2e669f19b213644d759"
     },
     "foldable-traversable": {
       "url": "https://github.com/0x000000000000000000001/purust-foldable-traversable.git",
-      "rev": "7fd1bf4afb90eb1b29eff5742acb3f458ad29577"
+      "rev": "9255835edfb3991d24fcaaed47d916903543eb36"
     },
     "foreign": {
       "url": "https://github.com/0x000000000000000000001/purust-foreign.git",
-      "rev": "95073f0c409becf654ab5cd0fceea73c8b874a4c"
+      "rev": "6df2b87788d926062735dad6b34ef06a230b85ee"
     },
     "foreign-object": {
       "url": "https://github.com/0x000000000000000000001/purust-foreign-object.git",
-      "rev": "b706eb7a8cfa20e3b41dd183310ca9b8fe761473"
+      "rev": "ac3dcb63c024513025e90b28e69cc2577429ca10"
     },
     "free": {
       "url": "https://github.com/0x000000000000000000001/purust-free.git",
-      "rev": "d012930997ea3c50c5b94e0ee4d9d4d8de3e70da"
+      "rev": "8f03e10b3db20555c0bc5f3493cb9cdeabfd5323"
     },
     "functions": {
       "url": "https://github.com/0x000000000000000000001/purust-functions.git",
-      "rev": "7851b80a6ab228e1eee6566d3aa8b21ba99e33bb"
+      "rev": "2e1acf0f2acbb3fa202b6402f6e75ce4cb1b49d9"
     },
     "integers": {
       "url": "https://github.com/0x000000000000000000001/purust-integers.git",
-      "rev": "e723a2c638e9cf6478e296769fd1e31b32dae598"
+      "rev": "c639fd5295a6995256d10e22daa6729ea9280a99"
     },
     "js-bigints": {
       "url": "https://github.com/0x000000000000000000001/purust-js-bigints.git",
-      "rev": "e524635b6579d7e49f469b17090ea71f52c851f2"
+      "rev": "db35e168ab01bb509ae141c2a32059cbcbe8d35f"
     },
     "js-date": {
       "url": "https://github.com/0x000000000000000000001/purust-js-date.git",
-      "rev": "f48447dc49e68dcb765952bc0fbc4efad4766c28"
+      "rev": "d25f1dcad8acf3523eca160053d9bdd092e62b09"
     },
     "js-promise": {
       "url": "https://github.com/0x000000000000000000001/purust-js-promise.git",
-      "rev": "12bd9256a089e583bf9b744e9dcee8189173709e"
+      "rev": "b10971d1399936bc7ceab5b537fc2c31e1ae50a8"
     },
     "js-promise-aff": {
       "url": "https://github.com/0x000000000000000000001/purust-js-promise-aff.git",
-      "rev": "153bead86d67699e60cc97ba25e5af261feaa9ea"
+      "rev": "412a74179d64af38dfe1fc8b448605be0e103f1f"
     },
     "lazy": {
       "url": "https://github.com/0x000000000000000000001/purust-lazy.git",
-      "rev": "2097d9145bb6876f2729f945a034b8da9b1aaace"
+      "rev": "7aeaa6100877e4f60671d3509e505fe185eff10b"
     },
     "node-buffer": {
       "url": "https://github.com/0x000000000000000000001/purust-node-buffer.git",
-      "rev": "b6de3a43b2e1523b17f60ebe2532cce211dc071e"
+      "rev": "4396d3edc87aa81ab3ad31e8aa37ef701dcb4784"
     },
     "node-child-process": {
       "url": "https://github.com/0x000000000000000000001/purust-node-child-process.git",
-      "rev": "63d207eae70f1f7c97d589e26056610f2081c3da"
+      "rev": "10c3ca29bffa8ddab74f00c36fb9a405291371df"
     },
     "node-event-emitter": {
       "url": "https://github.com/0x000000000000000000001/purust-node-event-emitter.git",
-      "rev": "0fdb237461cac9c2b9f633b575975ca2614cce58"
+      "rev": "b760b509b8d7a5e24362e97c26c8754119eda15c"
     },
     "node-fs": {
       "url": "https://github.com/0x000000000000000000001/purust-node-fs.git",
-      "rev": "1735afc00a9b8cd6eed9c44e688cfc5a28d4faf7"
+      "rev": "8a735733a62bbfc61cc3d479c0ec8cf15773c59c"
     },
     "node-http": {
       "url": "https://github.com/0x000000000000000000001/purust-node-http.git",
-      "rev": "e5e28c7ff19110d2b18ac91f1a2d7103c2fa990f"
+      "rev": "cf4bc9b04358663e34620c687a035e56a1a71f08"
     },
     "node-net": {
       "url": "https://github.com/0x000000000000000000001/purust-node-net.git",
-      "rev": "1c67bf36b49eb8500e6c2ed41ad5ba2090a9d3d0"
+      "rev": "287b225404bd292426c03c56446183160fa06a35"
     },
     "node-os": {
       "url": "https://github.com/0x000000000000000000001/purust-node-os.git",
-      "rev": "6c896a1544aa72d2508a46f51ec4f9a301d6bf12"
+      "rev": "c67424285a22dd08819eac4a2bcda99b465d22f9"
     },
     "node-path": {
       "url": "https://github.com/0x000000000000000000001/purust-node-path.git",
-      "rev": "fad8be59ee6f75fc2b1f4c2b32e927e417709d96"
+      "rev": "bbf101cb719f825abbf124d309f3c492bc406408"
     },
     "node-process": {
       "url": "https://github.com/0x000000000000000000001/purust-node-process.git",
-      "rev": "e952df6cfa117a87621b7bf9e500e006067179d8"
+      "rev": "6308d61ee61a4622f0ccd2ee12f0bc9e3c657ecc"
     },
     "node-streams": {
       "url": "https://github.com/0x000000000000000000001/purust-node-streams.git",
-      "rev": "903fd9d1d53a203d6fceb18173cbe5aa485442c9"
+      "rev": "1f740489d9cc92c44b0a6024dcf5990756625077"
     },
     "now": {
       "url": "https://github.com/0x000000000000000000001/purust-now.git",
-      "rev": "c4315fec26a6fbd0b9d72156b70c8b80323109d2"
+      "rev": "8550d6b034a4f0dc02163ce5e5ca6508590ae639"
     },
     "nullable": {
       "url": "https://github.com/0x000000000000000000001/purust-nullable.git",
-      "rev": "770d0980a58c63d2e6fd3f0d9183560b337e22e9"
+      "rev": "2d80472410f8b670dd9d2e610bb2868001d9e1a7"
     },
     "numbers": {
       "url": "https://github.com/0x000000000000000000001/purust-numbers.git",
-      "rev": "d2079a7d4b936ee410a15ca4a5feed49b37d83aa"
+      "rev": "18aaf7c0f040a377745ca972c91a19c47a40ae16"
     },
     "ordered-collections": {
       "url": "https://github.com/0x000000000000000000001/purust-ordered-collections.git",
-      "rev": "d22001efe6e23915e9d3c791e8443612ca0b5507"
+      "rev": "2d66ced6f55c8345d1efaacdf3d866f480a33af2"
     },
     "partial": {
       "url": "https://github.com/0x000000000000000000001/purust-partial.git",
-      "rev": "b165bbbd7524bb78769c86bd3843da27647350b6"
+      "rev": "9aaadefb8c7ccaca4adc6d5517ed1e3aedf4915d"
     },
     "prelude": {
       "url": "https://github.com/0x000000000000000000001/purust-prelude.git",
-      "rev": "786c793ff4568990ebd64ec8eed54781bc201bf4"
+      "rev": "e2e24f26bcd241c5f72e476d77a069cbc97acfeb"
     },
     "quickcheck": {
       "url": "https://github.com/0x000000000000000000001/purust-quickcheck.git",
-      "rev": "4cb2675d6512ed455261ba07dab8f2d5de9ae55f"
+      "rev": "7f03fdf9b75e0de8868f759221183da527097bee"
     },
     "random": {
       "url": "https://github.com/0x000000000000000000001/purust-random.git",
-      "rev": "0d82e765e9fb7ebe8459b0adda58e011de2db9b8"
+      "rev": "25baf245507583eb3f5bf01a7feb080b33b90452"
     },
     "record": {
       "url": "https://github.com/0x000000000000000000001/purust-record.git",
-      "rev": "4074cc353882bb22deb8b28d62d413781278dd3f"
+      "rev": "d1ed6d37bce8a46bb22f7bb4986ee917edb9fd11"
     },
     "refs": {
       "url": "https://github.com/0x000000000000000000001/purust-refs.git",
-      "rev": "85efb3d71ee6f9372e4dd7395f8e1439621e83a3"
+      "rev": "b4aa651eac00c14d36b8d500cdef82a9b60ac55b"
     },
     "run": {
       "url": "https://github.com/0x000000000000000000001/purust-run.git",
-      "rev": "a2a9ad3ef244b8e7564f69e065c6e1701a58512e"
+      "rev": "bc33ec40e67d233630cbb85109be0bfc462fbaa0"
     },
     "spec": {
       "url": "https://github.com/0x000000000000000000001/purust-spec.git",
-      "rev": "05bf7fc24c0a5ea920707062f18145c05bed0d46"
+      "rev": "9e7fceb4f7dab9362d6cb92a8ce73e40cf7fd602"
     },
     "spec-discovery": {
       "url": "https://github.com/0x000000000000000000001/purust-spec-discovery.git",
-      "rev": "5a2e0ee578d21885588147a292bb893bf0ff931c"
+      "rev": "60f50c93f45b20e2b796e67c67b1d39b232227c2"
     },
     "spec-node": {
       "url": "https://github.com/0x000000000000000000001/purust-spec-node.git",
-      "rev": "2aea9994373ded5ee33b287b6904867aac5fdd29"
+      "rev": "5db363bdf9601ce90fcb9e58e8f87cf36fb49c94"
     },
     "st": {
       "url": "https://github.com/0x000000000000000000001/purust-st.git",
-      "rev": "3ce8a128f53d77f874f31c1fa0dc5912494a4743"
+      "rev": "6407fd5b747c5bddd43ae23c67d80fc29b762c1a"
     },
     "strings": {
       "url": "https://github.com/0x000000000000000000001/purust-strings.git",
-      "rev": "5d71c4e8bb164f7d11d14b81766cfda89db88543"
+      "rev": "03fc1bc139b260a895c2fff5f258b32fdb1374ff"
     },
     "strings-extra": {
       "url": "https://github.com/0x000000000000000000001/purust-strings-extra.git",
-      "rev": "4dc22eea7377a4437f9f1a44623a073e9cba0ede"
+      "rev": "5a4acdd4c249a0b85313d640f33d2667f4dd1d34"
     },
     "unfoldable": {
       "url": "https://github.com/0x000000000000000000001/purust-unfoldable.git",
-      "rev": "e2b2bb1b25069af8872a01a1c9ac09af091aa5a9"
+      "rev": "7f7e0b8f9453bc4070e0e1e6b759136a54c8dfd7"
     },
     "unsafe-coerce": {
       "url": "https://github.com/0x000000000000000000001/purust-unsafe-coerce.git",
-      "rev": "845903eb6c828a521301b20652bad480fea07375"
+      "rev": "3b4339b9bd47a0418c85e3a7fdb0ec8dbdf7cf1a"
     },
     "uuid": {
       "url": "https://github.com/0x000000000000000000001/purust-uuid.git",
-      "rev": "838b2552ef52bec50c8749c027674765372f6598"
+      "rev": "6f6f7468f0ec9ef0adc58d457a259457848d5810"
     },
     "variant": {
       "url": "https://github.com/0x000000000000000000001/purust-variant.git",
-      "rev": "221c2045dbbe6881b9d79c7f3fb9e3b218dc89aa"
+      "rev": "4e369ef8c6a8a5a10c0829f3aea01ebc95d93450"
     },
     "yoga-json": {
       "url": "https://github.com/0x000000000000000000001/purust-yoga-json.git",
-      "rev": "3979601cb382f6e87dc7d49a6abc0d1da5c10228"
+      "rev": "45cac3dc15184ff13d01391bc351b34dbd4b29ee"
     }
   }
 }
