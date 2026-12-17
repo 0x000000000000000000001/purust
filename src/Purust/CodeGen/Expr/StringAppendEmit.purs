@@ -79,6 +79,7 @@ emitStringAppendChain emitExpr renames valueEnums currentMod allZeroArity reuseC
         matchCtorStrField sArg = case stripCodegenWrappers sArg of
           NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
             | Just bNm <- localVarName base
+            , not (Map.member bNm reuseContext.stackListParams)
             , Just bTy <- Map.lookup bNm bound ->
                 case Map.lookup bNm reuseContext.unboxedTupleElemVars of
                   Just wlEl | fieldIdx == 0 && wlEl.fstKind == WlString ->

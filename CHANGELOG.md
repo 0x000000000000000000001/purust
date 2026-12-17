@@ -6,35 +6,76 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Added
+## [1.0.0] - 2026-12-17
 
-- **Idiomatic `&mut H`, consuming `H`, and ergonomic `String` / `Array` Rust FFI (`Purust.Ffi.Handles`, `Purust.Ffi.AdaptReturn`)**:
-  - Automatic zero-`unsafe` handle wrappers based on per-module usage: read-only `&H` handles remain raw `Rc<H>` / `Arc<H>` (zero overhead); `&mut H` in `Effect` / `EffectFnN` / `EffectFnAff` wraps automatically in `std::cell::RefCell` (sync `Rc`), `std::sync::Mutex` (threaded `Arc` without async borrows), or `tokio::sync::Mutex` (when an `async fn` borrows `&H` / `&mut H`); non-`Clone` handles with both `&mut H` and by-value consumption (or explicit `// purust:consume`) wrap automatically in `Option<H>` with catchable `"already consumed"` errors and pre-`.await` lock release.
-  - Non-poisoning sync error guards, deadlock-free same-call `Rc::ptr_eq` / `Arc::ptr_eq` aliasing detection and callback reentrancy handling, `Option<&mut H>` support, 0-arg `Effect Unit` -> `impl Fn()` callbacks, and borrowed `&str` / `&[T]` return adaptation before lock guards drop.
-  - Zero-copy `&[i64]` / `&[i32]` / `&[f64]` / `&[Value]` / `Cow<'_, [T]>` slice borrowing, multi-form Rust `String` (`Cow<'_, str>`, `Box<str>`, `Rc<str>`, `Arc<str>`, `impl AsRef<str>`, `impl Into<String>`) and `Array` (`Box<[T]>`, `Rc<[T]>`, `Arc<[T]>`, `impl AsRef<[T]>`, `impl IntoIterator<Item = T>`) signatures, and explicit `compile_error!` diagnostics rejecting `&mut` in pure functions and `&mut [T]` / `&mut Vec<T>` on immutable PureScript `Array` values.
-
-### Performance
-
-- **General compiler and runtime optimization passes (`altbak.pub` 146/146 Stable: `16.27 ms`, `0.66× /C`, `G/C = 1.15×`, `μ/C = 1.64×`, `Q₂/C = 1.36×`, `Q₄/C = 7.67×`, `Q₄/JS = 0.98×`)**:
-  - **Scalar-delta TCO record return (`__rec_val` / `UnboxedScalarDelta`)**: self-recursive TCO functions that update scalar fields of a record parameter and return it emit a register-returning scalar-delta companion when callers only read record fields, eliminating heap allocation and unmodified-field copying and drops.
-  - **Zero-drop `Value::into_*` and `drop_fast` Copy fast paths**: `std::mem::forget(self)` on `Copy` variants (`Int`, `Number`, `Bool`, `Char`, `Unit`, `Null`) eliminates out-of-line `drop_in_place::<Value>` calls across all unboxings.
-  - **Compact flat `(Int, Int)` maps with arbitrary `Value` payloads (`__PurustPairMap::FlatVal`)**: extends flat sorted SoA `(i32, i32)` maps to general `Value` payloads up to 128 entries with unified single-call-site `#[inline(always)]` `alter_in_place_opt`, `std::mem::forget` placeholder writeback, and transparent promotion to `__PurustCowBTree`.
-  - **Alpha-equivalent PBO-inlined `Map.foldr` values lowering**: lowers inlined `Data.Array.fromFoldable` over `Map` directly to `__purust_map_values_to_array`.
-  - **Loop-invariant `Foreign.Object` lock hoisting, `SmallStr` / `InlineStrArray`, `CowMapMinMax`, nullary ADT singleton sharing, and generalized Rc/Arc regression tests** (`tests/codegen/optimizer-passes-rc-arc.mjs`), with 0 Spago warnings across all 147 modules.
-
-## [1.0.0] - 2026-12-09
-
-First official stable release of `purust`, the autonomous PureScript-to-Rust AOT compiler.
+First official stable release of `purust`, the self-hosted autonomous PureScript-to-Rust AOT compiler.
 
 ### Added
 
-- **Full 146/146 Stable `altbak.pub` benchmark suite (all 5 Rust columns)**:
-  all 146 benchmarks (14 core + 129 library & algorithmic macro benchmarks + 3
-  diagnostics) run with exact oracle validation (**146/146 Stable**, 0 WIP):
-  **`16.34 ms`** total (**`0.66×` vs C `-O3`**, **`0.051×` vs `purs` JS** /
-  **19.6× faster**, `G/JS = 0.025×`, `Q₂/JS = 0.028×`, `G/C = 1.76×`,
-  `Q₂/C = 1.58×`), #1 overall ahead of `gopurs` (`23.61 ms`) and `C -O3`
-  (`24.69 ms`).
+- **Full 151/151 Stable `altbak.pub` benchmark suite (0 WIP)**:
+  all 151 benchmarks (core, library, algorithmic, optics, MTL, RowToList,
+  Variant, existential fold, and diagnostics) run with exact oracle validation:
+  **`15.35 ms`** total (**`0.61x` vs C `-O3`**, **`0.045x` vs `purs` JS** /
+  **22.2x faster**, `G/C = 0.91x`, `μ/C = 1.19x`, `Q₂/C = 1.08x`,
+  `Q₄/C = 3.62x`, `G/JS = 0.013x`, `Q₂/JS = 0.019x`), #1 overall ahead of
+  `gopurs` (`23.24 ms`) and `C -O3` (`25.03 ms`).
+- **Self-hosted Rust native compiler (`tools/build-native.sh --self-host`)**:
+  `purust` compiles itself (`mu` + `purescript-backend-optimizer` + `purust`)
+  natively to Rust (`bin/purust-native`) with Stage 1 / Stage 2 byte-identical
+  fixed-point verification, requiring zero Node.js, zero `purs`, and zero Go.
+- **Zero-config root `Cargo.toml` crate integration & grouped Cargo workspaces
+  (`Purust.Workspace.Grouping`)**: pure PureScript apps and all 57 official
+  `purust-*` libraries need zero `Cargo.toml`; third-party crates live in a
+  single standard root `Cargo.toml` (with optional `Cargo.lock` and
+  `--cargo-toml <path>`). Modules are grouped into balanced Cargo workspace
+  crates for fast cold and incremental compilation (`b8x` 2,711 modules:
+  `27.11 s` total in `--dev`, `0.56x /JS`, with `5.98 s` across 3 incremental
+  edits).
+- **Idiomatic `&mut H`, consuming `H`, and ergonomic `String` / `Array` Rust FFI
+  (`Purust.Ffi.Handles`, `Purust.Ffi.AdaptReturn`)**:
+  - Automatic zero-`unsafe` handle wrappers based on per-module usage: read-only
+    `&H` handles remain raw `Rc<H>` / `Arc<H>` (zero overhead); `&mut H` in
+    `Effect` / `EffectFnN` / `EffectFnAff` wraps automatically in `RefCell`
+    (sync `Rc`), `std::sync::Mutex` (threaded `Arc` without async borrows), or
+    `tokio::sync::Mutex` (when an `async fn` borrows `&H` / `&mut H`);
+    non-`Clone` handles with both `&mut H` and by-value consumption (or explicit
+    `// purust:consume`) wrap automatically in `Option<H>` with catchable
+    `"already consumed"` errors and pre-`.await` lock release.
+  - Non-poisoning sync error guards, deadlock-free same-call `Rc::ptr_eq` /
+    `Arc::ptr_eq` aliasing detection and callback reentrancy handling,
+    `Option<&mut H>` support, 0-arg `Effect Unit` -> `impl Fn()` callbacks, and
+    borrowed `&str` / `&[T]` return adaptation before lock guards drop.
+  - Zero-copy `&[i64]` / `&[i32]` / `&[f64]` / `&[Value]` / `Cow<'_, [T]>`
+    slice borrowing, multi-form Rust `String` (`Cow<'_, str>`, `Box<str>`,
+    `Rc<str>`, `Arc<str>`, `impl AsRef<str>`, `impl Into<String>`) and `Array`
+    (`Box<[T]>`, `Rc<[T]>`, `Arc<[T]>`, `impl AsRef<[T]>`,
+    `impl IntoIterator<Item = T>`) signatures, and explicit `compile_error!`
+    diagnostics rejecting `&mut` in pure functions and `&mut [T]` / `&mut Vec<T>`
+    on immutable PureScript `Array` values.
+- **3-platform CI qualification and reviewed release pipeline
+  (`.github/workflows/ci.yml`, `.github/workflows/publish.yml`)**:
+  - Smart scope planner (`tools/ci/policy.mjs`), quick `linux-amd64` +
+    `arch-linux-arm64` checks on PRs/branches, and full 3-platform
+    (`linux-amd64`, `linux-arm64`, `darwin-arm64`) qualification on `v*` tags
+    and `workflow_dispatch` (`full=true`).
+  - Sharded upstream PureScript passing fixture runner (`tools/test-passing.mjs`,
+    309 active fixtures via embedded `mu` in both `--dev` and Release) and
+    sharded 57-library runner (`tools/test-libraries.mjs`, with git pin
+    verification).
+  - Deterministic npm packaging (`purust-1.0.0.tgz`, 0 runtime dependencies,
+    verified byte-identical across all 3 platforms), ELF/Mach-O native binary
+    verification, CycloneDX 1.6 SBOM, `actions/attest@v4` GitHub OIDC build
+    provenance and SBOM signing, offline packaged JS + native smoke suite
+    (`tools/release/release-smoke.mjs`), idempotent draft GitHub releases
+    (`tools/ci/release-draft.mjs`), and separate reviewed publication workflow
+    with post-publish registry verification.
+- **3-layer CI `altbak.pub` compile-time & runtime guardrail with same-runner
+  A/B comparison** (`tools/ci-benchmark-guard.mjs`, `tools/ci-benchmark-baseline.json`,
+  `--profile-build`, `--base-compiler`): blocks regressions on module
+  completeness, rewrite-limit warnings, incremental mtime preservation, emitted
+  Rust code size, structural codegen sentinels, exact oracle validation, compile
+  time ceilings, same-runner C11 `-O3` macro-40 ratio, calibrated total runtime,
+  and same-runner interleaved PR A/B execution.
 - **Idiomatic Rust FFI & `purust_core` FFI primitives**
   ([`docs/ffi-idiomatic.md`](docs/ffi-idiomatic.md)): write plain `pub fn`,
   `pub async fn`, `pub const`, polymorphic generics (`<T: Clone>`, `<A, B>`),
@@ -44,35 +85,21 @@ First official stable release of `purust`, the autonomous PureScript-to-Rust AOT
   `impl Fn` callbacks, `r#<kw>` / `// purust:export` / `#[purust(name = "...")]`
   keyword exports, and compile-time `compile_error!` arity diagnostics, with
   zero module prefixes or manual `Effect`/`EffectFnAff` boilerplate, while
-  remaining 100% backwards-compatible with legacy prefixed `.rs` files. Adds
-  `purust_core::Error` (`PurustExceptionError`), `try_catch`, `CancelToken`,
-  `purust_core::aff` (`from_future_with`, `from_sync_with`, `from_callback`,
-  `spawn_background`, `run_on_microtask`), and `Value` record/UTF-8 helpers.
-- **3-layer CI `altbak.pub` compile-time & runtime guardrail**
-  (`tools/ci-benchmark-guard.mjs`, `tools/ci-benchmark-baseline.json`,
-  `--profile-build`, `.github/workflows/ci.yml`): blocks regressions on module
-  completeness, rewrite-limit warnings, incremental mtime preservation, emitted
-  Rust code size, structural codegen sentinels, 143/143 exact oracles, compile
-  time ceilings, same-runner C11 `-O3` macro-40 ratio, and calibrated 143-case
-  runtime.
-- **Automated multi-platform release pipeline** (`.github/workflows/release.yml`,
-  `tools/release-smoke.mjs`, `tools/sync-docs.mjs`, `docs/release.md`): builds
-  checksummed native binaries for `linux-amd64`, `linux-arm64`, and
-  `darwin-arm64` with build provenance attestations.
+  remaining 100% backwards-compatible with legacy prefixed `.rs` files.
 - **Maintainable modular compiler architecture & convention checker**
   (`tools/check-conventions.mjs`, `docs/conventions.md`): decomposed
   `CodeGen.purs` (`39,137 -> 666` lines across acyclic `Purust.CodeGen.*` and
   `Purust.CodeGen.Expr.*` layers), `MapIntrinsics.purs` (`4,006 -> 348` lines
   + `Purust.MapIntrinsics.*`), `IdiomaticFfi.purs` (`Purust.Ffi.*`), and
-  `Main.purs` (`Main.Init`) with verified 598/598 byte-for-byte `AppAll` parity
-  and zero performance loss.
+  `Main.purs` (`Main.Init`) with verified byte-for-byte parity and zero
+  performance loss.
 - **Automatic concurrency selection (`Purust.Threading.detectThreadedReason`)**:
   automatically switches from zero-atomic single-threaded `Rc` to multi-threaded
   `Arc` + Tokio whenever `Effect.Aff`, `Effect.AVar`, async Node I/O, or
-  async/threaded Rust FFI (`pub async fn`, `CancelToken`, `purust_core::aff`,
-  `tokio::`, `thread::spawn`, `rayon::`) is reachable from `--main`, removing
-  the need for manual concurrency flags in everyday usage (`--threaded` /
-  `--single-threaded` remain accepted as internal overrides).
+  async/threaded Rust FFI (`pub async fn`, `tokio::`, `thread::spawn`, `rayon::`)
+  is reachable from `--main`, removing the need for manual concurrency flags in
+  everyday usage (`--threaded` / `--single-threaded` remain accepted as internal
+  overrides).
 - **Project scaffolding (`purust init [dir] [--force]`)**: generates a runnable
   zero-dependency PureScript + idiomatic Rust starter project (`spago.yaml`,
   `src/Main.purs`, `src/Main.rs`, `.gitignore`).
@@ -81,26 +108,19 @@ First official stable release of `purust`, the autonomous PureScript-to-Rust AOT
   `--build` compiles to `<output>/app`.
 - **Build profiles**: `--dev` (fast unoptimized Cargo dev profile) and
   `--release` (default, `opt-level = 3`, `lto = "thin"`, `debug = false`).
-- **Foreground watch mode (`--watch`)**: watches `.purs`, `.rs`,
-  `.rs.cargo.json`, `spago.yaml`, and `spago.lock` and triggers incremental
-  rebuilds on change.
+- **Foreground watch mode (`--watch`)**: watches `.purs`, `.rs`, `Cargo.toml`,
+  `spago.yaml`, and `spago.lock` and triggers incremental rebuilds on change.
 - **Verbosity & CLI ergonomics**: `-v` / `-V` / `--version`, `-q` / `--quiet`,
   `--verbose`, `--profile-build`, `--rewrite-limit <n>`, `--ffi` alias,
   auto-enabling test sources when `--main Test` / `--main Test.*` is passed,
   and automatic launcher fallback (`bin/purust` -> `bin/purust.js`) when
   `bin/purust-native` is absent.
-- **Reachable `--main` module pruning**: skips emitting modules unreachable from
-  `--main` (automatically disabled when `Test.Spec.Discovery` is reachable or
-  `PURUST_NO_PRUNE=1` is set).
-- **Incremental Cargo mtime preservation**: avoids rewriting unchanged `.rs` /
-  `Cargo.toml` files so `cargo build` skips recompiling untouched crates.
-- **Installer & pinned bootstrap manifest**: `install.sh`,
-  `bootstrap-sources.json`, and `tools/bootstrap-checksums.mjs`.
-- **Documentation, examples, and verification suites**: full user & internals
-  documentation under `docs/`, runnable `examples/hello-world` and idiomatic
-  `examples/hello-ffi`, `tools/check-docs.mjs`, `tools/check-conventions.mjs`,
-  `tools/check-package.mjs`, `tests/cli.mjs`, `tests/launcher.mjs`,
-  `tests/embed-runtime.mjs`, and `.github/workflows/{ci,release}.yml`.
+- **Reachable `--main` module pruning** and **incremental Cargo mtime
+  preservation**: skips emitting unreachable modules and avoids rewriting
+  unchanged `.rs` / `Cargo.toml` files so `cargo build` skips untouched crates.
+- **Installer, pinned manifest, docs, and examples**: `install.sh`,
+  `bootstrap-sources.json`, `tools/bootstrap-checksums.mjs`, full user &
+  internals docs under `docs/`, runnable `examples/{hello-world,hello-ffi,ffi-session,linearity-lab}`.
 
 ### Fixed
 

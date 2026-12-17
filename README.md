@@ -2,7 +2,7 @@
   <img src="assets/purust-logo-badge.png" alt="purust logo" height="80" />
 </p>
 
-<h1 align="center">🦀<br>purust (WIP)</h1>
+<h1 align="center">🦀<br>purust</h1>
 
 <p align="center">
   Compile PureScript to <strong>Rust</strong> and <strong>native executables</strong>.
@@ -20,7 +20,7 @@
 
 `purust` is a **self-hosted native binary** embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
 [`purescript-backend-optimizer`](https://github.com/aristanetworks/purescript-backend-optimizer), and typed Rust codegen.
-It emits a standalone Cargo workspace and invokes your **Rust / Cargo** toolchain (`cargo build`) to produce standalone zero-GC native executables.
+It emits a standalone Cargo workspace and invokes your **Rust 1.85+ / Cargo** toolchain (`cargo build`) to produce standalone zero-GC native executables.
 Targets **Linux amd64**, **Linux arm64**, and **macOS arm64**.
 
 ![purust single-binary pipeline: PureScript source through purust and cargo build into a standalone zero-GC native binary, with zero Node.js and zero purs](docs/assets/purust-funnel.png)
@@ -112,9 +112,14 @@ purust --from-corefn --source output --out output/purust_output --main Main
 PURUST_JS=1 ./bin/purust --help
 ```
 
-- **Cargo crate dependencies:** pure PureScript apps (including official `purust-*` libraries such as `Aff`, `UUID`, `Random`, `Yoga.JSON`, `JS.BigInt`, `Regex`, and `Node.*`) require zero `Cargo.toml`. When calling third-party crates, declare them in a single standard root `Cargo.toml` (with optional `Cargo.lock`), and `purust` wires `[workspace.dependencies]` automatically and flags missing crates at compile time.
 - **Adding PureScript libraries (`prelude`, `effect`, `console`, `aff`, ...):** see the [Libraries guide](docs/libraries.md) and [Quickstart](docs/quickstart.md#3-add-purescript-libraries).
 - **All CLI flags:** run `purust --help` or read the [CLI reference](docs/cli.md).
+
+<!-- purust:source-version:start -->
+For installation, start with the [latest published release](https://github.com/0x000000000000000000001/purust/releases/latest)
+and the guides at its tag. This guide targets the version in this checkout:
+`purust@1.0.0`.
+<!-- purust:source-version:end -->
 
 </details>
 
@@ -144,7 +149,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
   <img alt="Runtime comparison ratio vs purs JS: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-js-light.svg?v=70e8e96f">
 </picture>
 
-<sub>Source table: [N benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust)<br>Related tables: [Full-suite comparison](https://github.com/0x000000000000000000001/altbak.pub#c-reference) · [Extended (I/O, mutability, async)](https://github.com/0x000000000000000000001/altbak.pub#extended-results)</sub>
+<sub>Source table: [151 benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust)<br>Related tables: [Full-suite comparison](https://github.com/0x000000000000000000001/altbak.pub#c-reference) · [Parallelism](https://github.com/0x000000000000000000001/altbak.pub#extended-results) · [Applications](https://github.com/0x000000000000000000001/altbak.pub#application-results) · [Rewrites](https://github.com/0x000000000000000000001/altbak.pub#rewrite-benchmark-results)</sub>
 
 ### Compilation
 
@@ -176,7 +181,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
   <img alt="Incremental b8x compilation ratio vs purs JS (3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-inc-ratio-js-light.svg?v=084af5a8">
 </picture>
 
-<sub>Source table: [`b8x` JS vs Go vs PHP vs Rust](https://github.com/0x000000000000000000001/altbak.pub#focus-on-b8x-js-vs-go-vs-php-vs-rust-end-to-end-compilation-2711-modules-testmain)<br>Related table: [N projects cold (vs JS host)](https://github.com/0x000000000000000000001/altbak.pub#-to-rust)</sub>
+<sub>Source table: [`b8x` JS vs Go vs PHP vs Rust](https://github.com/0x000000000000000000001/altbak.pub#focus-on-b8x-js-vs-go-vs-php-vs-rust-end-to-end-compilation-2711-modules-testmain)<br>Related table: [58 projects cold (vs JS host)](https://github.com/0x000000000000000000001/altbak.pub#-to-rust)</sub>
 
 ## Using PureScript libraries (`purust-*`)
 
@@ -193,8 +198,8 @@ PureScript's type system pairs naturally with Rust's ownership model and Cargo e
 - **True multicore parallelism behind `Aff`**: synchronous code runs on zero-atomic `Rc`; whenever `Aff` or async FFI is reachable, `purust` automatically switches to multi-threaded `Arc` + Tokio with native `Drop`/`abort` cancellation ([`Parallelism` benchmark](https://github.com/0x000000000000000000001/altbak.pub#extended-results)).
 - **Ergonomic, idiomatic Rust and Cargo FFI**: bind ordinary Rust functions, `async fn`, generics, `Result`, `Option`, and tuples directly with zero `purust_core` imports, and pull in external crates from a standard root `Cargo.toml` (with official `purust-*` libraries requiring zero config).
 - **Exact PureScript semantics**: wrapping 32-bit `Int`, UTF-16 `String`/`Char`, and lazy, replayable `Effect` and `ST` evaluation.
-- **Zero Node.js, zero npm, zero `purs`**: just `purust` and Rust / Cargo.
-- **Thoroughly tested (`v1.0.0`)**: validated across the upstream PureScript fixture suite, `Rc` and `Arc` codegen suites, byte-identical native-vs-JS output parity, Rust-ported `purust-*` libraries, and CI regression guards ([Quality record](docs/quality.md)).
+- **Zero Node.js, zero npm, zero `purs`**: just `purust` and Rust 1.85+ / Cargo.
+- **Thoroughly tested (`v1.0.0`)**: verified through a fixed-point self-hosted Rust bootstrap, the upstream PureScript fixture suite in both Release and `--dev` profiles, `Rc` and `Arc` runtime and codegen suites, byte-identical native-vs-JS output parity, CI benchmark guardrails, 57 pinned `purust-*` library ports, and runnable example apps ([Quality record](docs/quality.md) · [Publication scope](docs/publication-scope.md)).
 
 ![purust automatic memory and concurrency mode: PureScript code routed to single-threaded Rc for sync code or multi-threaded Arc + Tokio when Aff or async FFI is reachable](docs/assets/purust-rc-arc.png)
 
@@ -271,11 +276,9 @@ export const fetchNameImpl = id => (onError, onSuccess) => {
 - **`Effect`** runs lazily with no manual thunk boilerplate, and any `Result<T, E>` (`E: Display`) raises a catchable PureScript error without `.map_err(...)`.
 - **`EffectFnAff`** (lifted into `Aff` via `fromEffectFnAff`) runs on **Tokio**, maps any `Result<T, E>` (`E: Display + Send + 'static`) to `Aff`, and cancels automatically via Tokio `abort()` / Rust `Drop` (or cooperatively via an optional leading `tokio::sync::oneshot::Receiver<()>` or `std::sync::Arc<AtomicBool>`).
 - **Opaque handles (`foreign import data H`)**: read-only `&H` stays unwrapped with zero overhead, while `&mut H` and consuming `H` by value in `Effect`/`EffectFnAff` get safe `RefCell`/`Mutex`/`Option` guards automatically.
-- **External Cargo crates** are declared in a single standard `Cargo.toml` at your project root (or `--cargo-toml <path>`, with optional `Cargo.lock`), while official `purust-*` libraries require zero config. Legacy `<Module>_<ident>` `.rs` files remain backwards-compatible.
+- **External Cargo crates:** pure PureScript apps (including official `purust-*` libraries) need **zero `Cargo.toml`**. To call third-party crates (`serde_json`, `tokio-postgres`, `lapin`, or path/git crates), declare them in a single standard root `Cargo.toml` (or `--cargo-toml <path>`, with optional `Cargo.lock`). `purust` scans your `.rs` files, wires `[workspace.dependencies]` automatically, respects version overrides, and fails fast if a referenced crate is missing ([Cargo Quickstart](docs/quickstart.md#4-use-cargo-crates) · [Cargo dependency reference](docs/ffi.md#adding-cargo-crate-dependencies)). Legacy `<Module>_<ident>` `.rs` files remain backwards-compatible.
 
 **Built for multi-backend PureScript.** Because `Effect` and `EffectFnAff` are standard PureScript contracts, each backend maps them to its own native async and cancellation model: `() =>` thunks, callbacks, and a manual `AbortController` canceler in JS, versus `async fn` on Tokio and automatic `abort()` / `Drop` in Rust.
-
-**Using Cargo crates:** pure PureScript apps using official `purust-*` libraries (including `Aff`, `UUID`, `Random`, `Yoga.JSON`, `JS.BigInt`, `Regex`, and `Node.*`) need **zero `Cargo.toml`**. To call third-party crates such as `serde_json`, `tokio-postgres`, `lapin`, or local path/git crates, declare them in a single standard `Cargo.toml` at your project root (or pass `--cargo-toml <path>`) and compile normally (`purust --main Main -o app`): `purust` scans your `.rs` FFI files, emits `[workspace.dependencies]` in the generated workspace, syncs any sibling `Cargo.lock`, respects your version overrides (merging required `Aff` features for `tokio`), and fails fast at compile time if a referenced crate is missing. See the [Cargo Quickstart](docs/quickstart.md#4-use-cargo-crates) and [Cargo dependency reference](docs/ffi.md#adding-cargo-crate-dependencies).
 
 Your `.rs` and `.js` files can live side by side next to the exact same `.purs` module, and your `.rs` file remains standard Rust you can check with `rust-analyzer`, `clippy`, and `cargo test`. See the [Idiomatic Rust FFI guide](docs/ffi-idiomatic.md), [FFI ownership & linearity guide](docs/ffi-ownership.md), [Low-level FFI & Cargo reference](docs/ffi.md), [Hello FFI](examples/hello-ffi/README.md), and [FFI session example](examples/ffi-session/README.md).
 
@@ -326,10 +329,11 @@ git clone https://github.com/0x000000000000000000001/purust.git && cd purust
 npm run build:native            # Self-hosted native Rust binary (mu + PBO + purust via purust)
 npm run build:native:go         # Alternative native binary via gopurs + Go
 npm run build                   # Or build the JS host (bin/purust.js)
-npm run check && npm test       # Verify docs/conventions and run codegen tests
+npm run check && npm test       # Verify docs/conventions/charts and run codegen tests
+npm run check:bench-guard       # Verify compile-time, code-size, oracle & runtime guardrails
 ```
 
-Contributions are very welcome (**AI-assisted contributions accepted**). See [development](docs/development.md), [contributing](CONTRIBUTING.md), [conventions](docs/conventions.md), [testing](docs/testing.md), [bootstrap](docs/bootstrap.md), and [changelog](CHANGELOG.md).
+Contributions are very welcome (**AI-assisted contributions accepted**). See [development](docs/development.md), [contributing](CONTRIBUTING.md), [conventions](docs/conventions.md), [testing](docs/testing.md), [bootstrap](docs/bootstrap.md), [release quickstart](docs/release-quickstart.md), [source manifest](bootstrap-sources.json), and [changelog](CHANGELOG.md).
 
 ## Credits and license
 

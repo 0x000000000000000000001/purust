@@ -67,7 +67,8 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
              else if unwrapType localTy == String then Tuple "" (nSan <> ".as_str()")
              else Tuple "" (nSan <> ".unwrap_string_ref()")
         NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
-          | not (tyNameStr == "Map" && (mbMod == Just (ModuleName "Data.Map.Internal") || (isNothing mbMod && currentMod == "Data_Map_Internal"))) ->
+          | isNothing (localVarName base >>= flip Map.lookup reuseContext.stackListParams)
+          , not (tyNameStr == "Map" && (mbMod == Just (ModuleName "Data.Map.Internal") || (isNothing mbMod && currentMod == "Data_Map_Internal"))) ->
           let modName = case mbMod of
                 Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                 Nothing -> currentMod

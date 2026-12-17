@@ -4,7 +4,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Either (Either(..))
-import Data.Foldable (foldl, foldr)
+import Data.Foldable (foldl, foldr, intercalate)
 import Data.FoldableWithIndex (foldlWithIndex)
 import Data.List (List(..))
 import Data.List as List
@@ -226,6 +226,28 @@ testFlatMapListFolds =
   in
     valSum + keyCount + filtSum + intKeySum + intValLen
 
+-- Both the original tail and a freshly pushed head must drive key borrows.
+walk :: Array String -> Array String
+walk names = go Set.empty Nil (List.fromFoldable names)
+  where
+  go _ result Nil = Array.fromFoldable (List.reverse result)
+  go seen result (Cons name rest)
+    | Set.member name seen = go seen result rest
+    | otherwise =
+        let extra = if name == "a" then ["x"] else []
+        in go (Set.insert name seen) (Cons name result) (foldr Cons rest extra)
+
+readKeys :: Map.Map String Int -> Array String -> Array String
+readKeys table names = go Nil (List.fromFoldable names)
+  where
+  go result Nil = Array.fromFoldable (List.reverse result)
+  go result (Cons name rest) =
+    let extra = if name == "a" then ["x"] else []
+        n = case Map.lookup name table of
+          Just v -> v
+          Nothing -> 0
+    in go (Cons ("[" <> show name <> "]=" <> show n <> ":" <> show (compare name "b")) result) (foldr Cons rest extra)
+
 main :: Effect Unit
 main = do
   let
@@ -251,3 +273,5 @@ main = do
   log ("revacc=" <> show testRevAccAndBoolFlag)
   log ("charat=" <> show testCharAt)
   log ("flatmapfold=" <> show testFlatMapListFolds)
+  log ("walk=" <> show (walk [ "a", "b", "b", "c" ]))
+  log ("keys=" <> intercalate "," (readKeys (Map.insert "x" 2 (Map.singleton "a" 1)) [ "a", "b", "c" ]))

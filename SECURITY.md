@@ -2,9 +2,9 @@
 
 ## Supported versions
 
-During `0.x`, security fixes target the latest development revision on `edge` /
-`main`. There is no LTS branch before `1.0.0`. Old checkouts, generated Cargo
-workspaces, and caches are not supported after a superseding release.
+During the `1.x` series, security fixes target the latest `1.x` release on
+`main`. Older minor/patch releases, generated Cargo workspaces, and build
+caches are not supported after a superseding release.
 
 ## Reporting a vulnerability
 
@@ -19,7 +19,7 @@ have had a chance to assess the report.
 Please include, when possible:
 
 - affected `purust` version or commit SHA;
-- host (`native`, `js`, or `rust`) and platform;
+- host (`native` or `js`) and platform (`linux-amd64`, `linux-arm64`, or `darwin-arm64`);
 - `rustc` / `cargo` and Node.js versions;
 - a minimal reproduction, generated Rust output, or corpus hash;
 - expected and actual impact;
@@ -45,8 +45,8 @@ personal data in any report.
 
 Reports are handled on a best-effort basis. Maintainers will acknowledge the
 report, reproduce it, agree on a disclosure timeline where practical, and credit
-the reporter unless anonymity is requested. No response-time SLA is offered for
-the `0.x` series.
+the reporter unless anonymity is requested. No formal response-time SLA is
+offered.
 
 ## Safe harbor
 

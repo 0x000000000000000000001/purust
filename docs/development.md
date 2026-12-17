@@ -41,15 +41,18 @@ paths can be overridden with the environment variables in
 
 ```bash
 npm ci                    # Includes the JS build via prepare
-npm run build             # Rebuild after source changes
-npm run check             # Conventions, docs, links, and version sync
+npm run build             # Rebuild bin/purust.js after source changes
+npm run build:native      # Rebuild the self-hosted Rust native compiler (add --self-host for fixed-point check)
+npm run check             # Conventions, docs, links, version sync, and README charts
+npm run test:ci-tools     # CI, release, and check tooling unit tests
 npm test                  # Code generation and FFI checks
 npm run test:runtime      # Pointer runtime, local and threaded builds
+npm run test:cli          # CLI end-to-end tests across JS and native hosts
+npm run check:identity    # Byte-for-byte JS vs native Rust emission identity
 npm run test:tast         # Fresh TAST through generated Rust
-npm run build:native      # Rebuild the default native compiler
-npm run test:native       # Compare JS/native output, then run a native application
-npm run test:smoke        # Release smoke test (init, hello-world, hello-ffi)
-npm run test:bench-guard  # 3-layer altbak.pub compile-time & runtime guardrail
+npm run test:native       # Compare JS/native output on 150+ TAST modules, then run app
+npm run release:smoke     # Release smoke test (init, idiomatic FFI, hello-world, hello-ffi)
+npm run check:bench-guard # 3-layer altbak.pub compile-time & runtime guardrail
 ```
 
 See [Codebase conventions](conventions.md) for module layering and size rules,
@@ -61,8 +64,8 @@ applications; upstream CoreFn is not interchangeable. Tests requiring the
 b8x integration environment have their own explicit command and prerequisites
 in [`tests/integration/`](../tests/integration/README.md).
 
-`npm run build:native:rust` builds the experimental self-hosted Rust compiler.
-Its contract tests are documented in [`tests/native/`](../tests/native/README.md).
+`npm run build:native:go` builds the optional Go-hosted native compiler fallback.
+Native host contract tests are documented in [`tests/native/`](../tests/native/README.md).
 Use [`bench/`](../bench/README.md) for profiling; performance comparisons use
 the official baselines in `altbak.pub/README.md`.
 

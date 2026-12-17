@@ -1,7 +1,7 @@
 // End-to-end verification of install.sh against --from-file and a local
 // loopback HTTP server (release download, SHA-256 verification, and tamper rejection).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -12,6 +12,34 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const script = join(root, "install.sh");
+
+function spawnAsync(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], ...opts });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => {
+      stdout += d;
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`Timed out: ${cmd} ${args.join(" ")}`));
+    }, opts.timeout ?? 15_000);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr });
+    });
+  });
+}
 
 function currentTarget() {
   const osId = platform() === "darwin" ? "darwin" : platform() === "linux" ? "linux" : null;
@@ -91,8 +119,7 @@ test("install.sh verifies SHA-256 checksums and rejects tampered binaries over H
   try {
     // 1. Valid latest redirect + checksum verification
     const goodDir = join(work, "good");
-    const ok = spawnSync("sh", [script, "--base-url", baseUrl, "--dir", goodDir], {
-      encoding: "utf8",
+    const ok = await spawnAsync("sh", [script, "--base-url", baseUrl, "--dir", goodDir], {
       env: { ...process.env, PURUST_VERSION: "" },
     });
     assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
@@ -102,9 +129,7 @@ test("install.sh verifies SHA-256 checksums and rejects tampered binaries over H
     // 2. Tampered checksum MUST fail and NOT install binary
     serveBadSum = true;
     const badDir = join(work, "bad");
-    const fail = spawnSync("sh", [script, "--base-url", baseUrl, "--version", version, "--dir", badDir], {
-      encoding: "utf8",
-    });
+    const fail = await spawnAsync("sh", [script, "--base-url", baseUrl, "--version", version, "--dir", badDir]);
     assert.notEqual(fail.status, 0, "Tampered checksum should have failed");
     assert.match(fail.stderr, /SHA-256 mismatch/);
     assert.equal(existsSync(join(badDir, "purust")), false, "Tampered binary must not be installed");

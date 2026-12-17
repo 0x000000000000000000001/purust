@@ -90,7 +90,7 @@ emitWorkspace { outDir, devMode, threaded, mainModule, cargoCatalog, ffiPaths, f
     metaByKey = Map.fromFoldable $ map (\(Module mod) ->
       let dotted = unwrap mod.name
           key = String.replaceAll (Pattern ".") (Replacement "_") dotted
-      in Tuple key { dotted, exports: map unwrap mod.exports, hasFfi: not (Map.isEmpty mod.foreign) }
+      in Tuple key { dotted, exports: map unwrap mod.exports, hasFfi: Map.member key ffiPaths }
     ) (List.toUnfoldable finalModules :: Array (Module Ann))
     wsMods = mapWithIndex (\k gen ->
       let hasFfi = fromMaybe true (map _.hasFfi (Map.lookup k metaByKey))

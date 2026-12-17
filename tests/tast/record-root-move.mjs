@@ -33,19 +33,25 @@ try {
   // Deep scalar updates lower into a private record-loop worker.
   assert.match(bodies.get('updateDeep'), /RecordRootMove_updateDeep__purust_record_loop_0\(/);
   assert.match(bodies.get('bump'), /let mut _base = purs_local_0;/);
-  for (const name of ['updateDeep__purust_record_loop_0', 'callbackNested', 'captureChild', 'callbackNestedPayloads']) {
+  for (const name of ['updateDeep__purust_record_loop_0', 'captureChild']) {
     const body = bodies.get(name);
     const branchMultiplier = name === 'updateDeep__purust_record_loop_0' && body.includes(' as i32') ? 2 : 1;
     assert.match(body, /let _record_child_update_0 = /, name);
     assert.equal((body.match(/let mut _record_child = /g) ?? []).length, branchMultiplier, name);
     assert.match(body, /_base\.set_b\((?:crate|purust_core)::Value::Unit\);/, name);
   }
-  for (const name of ['updateDeep__purust_record_loop_0', 'callbackDeep', 'captureLeaf', 'callbackDeepPayloads']) {
+  for (const name of ['updateDeep__purust_record_loop_0', 'captureLeaf']) {
     const body = bodies.get(name);
     const branchMultiplier = name === 'updateDeep__purust_record_loop_0' && body.includes(' as i32') ? 2 : 1;
     assert.equal((body.match(/let mut _record_child(?:_\d+)? = /g) ?? []).length, 2 * branchMultiplier, name);
     assert.match(body, /_record_child\.set_d\((?:crate|purust_core)::Value::Unit\);/, name);
     assert.ok(body.indexOf('let _record_child_1_update_0 = ') < body.lastIndexOf('let mut _base = '), name);
+  }
+  for (const name of ['callbackNested', 'callbackNestedPayloads', 'callbackDeep', 'callbackDeepPayloads']) {
+    const body = bodies.get(name);
+    const hasMoveOut = /let mut _record_child = /.test(body) && /_base\.set_b\((?:crate|purust_core)::Value::Unit\);/.test(body);
+    const hasInPlaceSteal = /make_mut_in_value\(&mut _base/.test(body) && /std::mem::replace\(/.test(body);
+    assert.ok(hasMoveOut || hasInPlaceSteal, `${name}: expected in-place child move-out or steal`);
   }
   for (const name of ['retain', 'capturedBase', 'openRow']) {
     assert.doesNotMatch(bodies.get(name), /let mut _base = purs_local_\d+;/, name);

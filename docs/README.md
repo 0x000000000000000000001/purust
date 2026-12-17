@@ -27,7 +27,7 @@ For contributors working on the compiler, runtime crates, or `purust-*` library 
 | Repository layout and development workflow | [Development](development.md) · [Conventions](conventions.md) |
 | Choose and run compiler, runtime, and library tests | [Testing](testing.md) |
 | Measure benchmarks and CI regression guardrails | [Benchmark protocol](benchmark-protocol.md) |
-| Review supported interfaces and release process | [Publication scope](publication-scope.md) · [Release process](release.md) |
+| Review supported interfaces and release process | [Publication scope](publication-scope.md) · [Release quickstart](release-quickstart.md) · [Release process](release.md) |
 | Inspect dated qualification results | [Quality record](quality.md) |
 
 ## Compiler internals

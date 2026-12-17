@@ -13,6 +13,7 @@ import {
 } from '../../output/Purust.Workspace.Grouping/index.js';
 import { renderCrateWorkspaceDeps } from '../../output/Purust.Cargo.Deps/index.js';
 import { transitiveImports } from '../../output/Purust.Dependencies/index.js';
+import { directRustDeps } from '../../output/Purust.Threading/index.js';
 import * as Set_ from '../../output/Data.Set/index.js';
 import { foldableArray } from '../../output/Data.Foldable/index.js';
 
@@ -213,4 +214,13 @@ test('wrapGroupedModuleSource never rewrites crate:: inside string literals, raw
   assert.ok(wrapped.includes('// comment mentioning crate::UnknownType'), 'preserves line comment');
   assert.ok(wrapped.includes('/* block /* nested */ crate::Value */'), 'preserves nested block comment');
   assert.ok(wrapped.includes('my_crate::keep_me()'), 'preserves identifier suffix crate::');
+});
+
+test('directRustDeps respects word boundaries and skips use Purs_ import lines', () => {
+  const allowed = ['Effect', 'Data_Array', 'Control_Extend'];
+  const src = [
+    'use Purs_Effect::*;',
+    'pub fn tryEffect_helper(x: i64) -> i64 { let isEffect_flag = x; Data_Array_length(isEffect_flag) }',
+  ].join('\n');
+  assert.deepEqual(directRustDeps(allowed)(src), ['Data_Array']);
 });

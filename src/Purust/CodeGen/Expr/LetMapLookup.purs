@@ -178,6 +178,7 @@ emitFusedMapLookup ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity
               Tuple "" (if fieldIdx == 0 && tv.kIsStr then tv.kVar else "(" <> (if fieldIdx == 0 then tv.kVar else tv.vVar) <> ").unwrap_string_ref()")
         NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
           | Just bNm <- localVarName base
+          , not (Map.member bNm reuseContext.stackListParams)
           , not (Map.member bNm reuseContext.unboxedVars)
           , Just bTy <- Map.lookup bNm bound ->
               let modName = case mbMod of

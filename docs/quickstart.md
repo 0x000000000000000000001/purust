@@ -6,7 +6,7 @@ Spago**.
 
 ## Prerequisites
 
-- **Rust toolchain (`rustc` + `cargo` 1.80+)** on `PATH` ([rustup.rs](https://rustup.rs/)): compiles the generated Cargo workspace into a standalone native binary.
+- **Rust toolchain (`rustc` + `cargo` 1.85+)** on `PATH` ([rustup.rs](https://rustup.rs/)): compiles the generated Cargo workspace into a standalone native binary.
 - **`purust`**: single native compiler binary embedding the [mu](https://github.com/0x000000000000000000001/mu) PureScript frontend, [`purescript-backend-optimizer`](https://github.com/aristanetworks/purescript-backend-optimizer), and Rust codegen.
 
 ## 1. Install or build purust
@@ -25,7 +25,7 @@ git clone https://github.com/0x000000000000000000001/purust.git && cd purust
 npm run build:native   # Builds bin/purust-native (add bin/ to your PATH)
 ```
 
-Or run the Node.js host (`bin/purust.js`) without Go/`gopurs`:
+Or run the Node.js host (`bin/purust.js`) directly:
 
 ```bash
 npm ci                 # Builds bin/purust.js

@@ -40,25 +40,26 @@ for (const name of ARCH_SENSITIVE_CODEGEN_TESTS) {
 }
 
 // Representative upstream PureScript passing fixtures run on every quick CI
-// check (full/tag runs execute all ~300+ active upstream passing fixtures
+// check (full/tag runs execute all 309 active upstream passing fixtures
 // across 4 shards in both Release and --dev profiles).
 export const QUICK_PASSING_FIXTURES = Object.freeze([
   "Fib.purs",
   "TCO.purs",
-  "Records.purs",
-  "Newtype.purs",
-  "CaseInDo.purs",
-  "Guards.purs",
+  "TCOCase.purs",
+  "TailCall.purs",
+  "Collatz.purs",
   "MutRec.purs",
-  "NumberLiterals.purs",
+  "NewtypeWithRecordUpdate.purs",
+  "CaseInDo.purs",
+  "CaseMultipleExpressions.purs",
+  "DeepCase.purs",
+  "Guards.purs",
+  "Deriving.purs",
   "Operators.purs",
-  "PatternMatching.purs",
-  "PolyLabels.purs",
   "Rank2Types.purs",
-  "Recursion.purs",
   "StringEscapes.purs",
   "ZeroFillShiftRight.purs",
-].filter((name) => name !== "PolyLabels.purs" && name !== "NumberLiterals.purs"));
+]);
 
 // Representative sibling purust-* libraries run on quick CI (full/tag runs
 // execute all 57 pinned purust-* libraries across 4 shards).

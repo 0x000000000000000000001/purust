@@ -60,12 +60,15 @@ const parseArgs = (argv) => {
     : path.resolve(ROOT, "../../altbak.pub");
   const opts = {
     bin: fs.existsSync(defaultNative) ? defaultNative : defaultJs,
+    baseCompiler: null,
     altbak: defaultAltbak,
+    cloneAltbak: null,
     libRoot: path.resolve(ROOT, ".."),
     summaryFile: process.env.GITHUB_STEP_SUMMARY || null,
     jsonOut: null,
     writeBaseline: false,
     skipDevRun: false,
+    warnOnly: false,
     maxCompileReleaseMs: 60000,
     maxCompileWarmMs: 25000,
     maxCompileDevMs: 45000,
@@ -81,19 +84,27 @@ const parseArgs = (argv) => {
     caseMultiplier: 5.0,
     caseMinBaselineUs: 150,
     caseMinDeltaUs: 2500,
+    abGeomeanFailRatio: 1.15,
+    abTotalFailRatio: 1.2,
+    abCaseFailRatio: 1.75,
+    abCaseMinBaseUs: 150,
+    abCaseMinDeltaUs: 1500,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === "--bin") opts.bin = path.resolve(argv[++i]);
+    if (a === "--bin" || a === "--compiler") opts.bin = path.resolve(argv[++i]);
+    else if (a === "--base-compiler") opts.baseCompiler = argv[++i] ? path.resolve(argv[i]) : null;
     else if (a === "--altbak") opts.altbak = path.resolve(argv[++i]);
+    else if (a === "--clone-altbak") opts.cloneAltbak = path.resolve(argv[++i]);
     else if (a === "--lib-root") opts.libRoot = path.resolve(argv[++i]);
-    else if (a === "--summary-file") opts.summaryFile = path.resolve(argv[++i]);
-    else if (a === "--json") opts.jsonOut = path.resolve(argv[++i]);
+    else if (a === "--summary-file" || a === "--markdown") opts.summaryFile = path.resolve(argv[++i]);
+    else if (a === "--json" || a === "--report") opts.jsonOut = path.resolve(argv[++i]);
     else if (a === "--write-baseline") opts.writeBaseline = true;
     else if (a === "--skip-dev-run") opts.skipDevRun = true;
+    else if (a === "--warn-only") opts.warnOnly = true;
     else if (a === "-h" || a === "--help") {
       console.log(
-        "Usage: node tools/ci-benchmark-guard.mjs [--bin <purust>] [--altbak <dir>] [--lib-root <dir>] [--summary-file <md>] [--json <file>] [--write-baseline] [--skip-dev-run]",
+        "Usage: node tools/ci-benchmark-guard.mjs [--compiler|--bin <purust>] [--base-compiler <purust>] [--altbak <dir> | --clone-altbak <dir>] [--lib-root <dir>] [--markdown|--summary-file <md>] [--report|--json <file>] [--write-baseline] [--skip-dev-run] [--warn-only]",
       );
       process.exit(0);
     } else {
@@ -341,12 +352,12 @@ const checkStructuralSentinels = (outDir) => {
   return failures;
 };
 
-const canonicalLabel = (label) =>
+export const canonicalLabel = (label) =>
   String(label)
     .replace(/\s*\([^)]*\)\s*:?\s*$/, "")
     .replace(/:$/, "");
 
-const parseBenchmarks = (stdout) => {
+export const parseBenchmarks = (stdout) => {
   const rowRe =
     /\(Test\)\s*\n\s*([^\n]+)\s*\n\s*\(Output & Warm-up\)\s*\n([\s\S]*?)\(Execution time - best of 10\)\s*\n\s*(\S+)\s+μs/g;
   const rows = [];
@@ -359,20 +370,108 @@ const parseBenchmarks = (stdout) => {
   return rows;
 };
 
-const geoMean = (ratios) => {
+export const geoMean = (ratios) => {
   if (ratios.length === 0) return 0;
   const sumLog = ratios.reduce((acc, r) => acc + Math.log(Math.max(r, 1e-9)), 0);
   return Math.exp(sumLog / ratios.length);
 };
 
+export const evaluateAbComparison = (baseMap, candMap, opts = {}) => {
+  const geomeanCap = opts.abGeomeanFailRatio ?? 1.15;
+  const totalCap = opts.abTotalFailRatio ?? 1.2;
+  const caseCap = opts.abCaseFailRatio ?? 1.75;
+  const minBaseUs = opts.abCaseMinBaseUs ?? 150;
+  const minDeltaUs = opts.abCaseMinDeltaUs ?? 1500;
+
+  const shared = Object.keys(candMap).filter((k) => typeof baseMap[k] === "number" && baseMap[k] > 0 && candMap[k] > 0);
+  const ratios = [];
+  const caseFailures = [];
+  let baseTotalUs = 0;
+  let candTotalUs = 0;
+  let worst = { label: "", ratio: 0, baseUs: 0, candUs: 0 };
+
+  for (const label of shared) {
+    const baseUs = baseMap[label];
+    const candUs = candMap[label];
+    baseTotalUs += baseUs;
+    candTotalUs += candUs;
+    const ratio = candUs / baseUs;
+    ratios.push(ratio);
+    if (ratio > worst.ratio) worst = { label, ratio: Number(ratio.toFixed(3)), baseUs, candUs };
+    if (baseUs >= minBaseUs && ratio > caseCap && candUs - baseUs > minDeltaUs) {
+      caseFailures.push(
+        `Layer 3 (same-runner A/B case): ${label} ${candUs.toFixed(1)} us vs base ${baseUs.toFixed(1)} us (${ratio.toFixed(2)}x > ${caseCap}x)`,
+      );
+    }
+  }
+
+  const geomeanRatio = Number(geoMean(ratios).toFixed(4));
+  const totalRatio = baseTotalUs > 0 ? Number((candTotalUs / baseTotalUs).toFixed(4)) : 1;
+  const failures = [];
+  if (shared.length > 0 && geomeanRatio > geomeanCap) {
+    failures.push(`Layer 3 (same-runner A/B): G(candidate/base) = ${geomeanRatio}x > cap ${geomeanCap}x`);
+  }
+  if (shared.length > 0 && totalRatio > totalCap) {
+    failures.push(
+      `Layer 3 (same-runner A/B): total ${(candTotalUs / 1000).toFixed(2)} ms vs base ${(baseTotalUs / 1000).toFixed(2)} ms (${totalRatio}x > ${totalCap}x)`,
+    );
+  }
+  failures.push(...caseFailures);
+  return {
+    casesCompared: shared.length,
+    geomeanRatio,
+    totalRatio,
+    baseTotalMs: Number((baseTotalUs / 1000).toFixed(3)),
+    candTotalMs: Number((candTotalUs / 1000).toFixed(3)),
+    worst,
+    failures,
+  };
+};
+
+const clonePinnedAltbak = (destination) => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "bootstrap-sources.json"), "utf8"));
+  const pin = manifest.benchmark?.altbak;
+  if (!pin?.url || !pin?.rev) {
+    throw new Error("bootstrap-sources.json is missing benchmark.altbak url/rev pin");
+  }
+  fs.rmSync(destination, { recursive: true, force: true });
+  fs.mkdirSync(destination, { recursive: true });
+  const git = (args) => {
+    const res = runCmd("git", ["-C", destination, ...args], { timeout: 180000 });
+    if (res.status !== 0) throw new Error(`git ${args.join(" ")} failed:\n${res.stderr || res.stdout}`);
+    return res.stdout.trim();
+  };
+  git(["init", "-q"]);
+  git(["remote", "add", "origin", pin.url]);
+  git(["fetch", "--depth", "1", "origin", pin.rev]);
+  git(["checkout", "-q", "FETCH_HEAD"]);
+  const actual = git(["rev-parse", "HEAD"]);
+  if (actual !== pin.rev) {
+    throw new Error(`Cloned altbak.pub revision ${actual} != pinned ${pin.rev}`);
+  }
+  return destination;
+};
+
+const mergeBestOfRuns = (runMaps) => {
+  const merged = {};
+  for (const m of runMaps) {
+    for (const [k, v] of Object.entries(m)) {
+      if (typeof merged[k] !== "number" || v < merged[k]) merged[k] = v;
+    }
+  }
+  return merged;
+};
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const failures = [];
-  const { work, entryModule, isUnified, expectedCount } = prepareWorkspace(opts.altbak, opts.libRoot);
+  const altbakDir = opts.cloneAltbak ? clonePinnedAltbak(opts.cloneAltbak) : opts.altbak;
+  const { work, entryModule, isUnified, expectedCount } = prepareWorkspace(altbakDir, opts.libRoot);
 
   try {
     console.log(`[bench-guard] purust: ${opts.bin}`);
-    console.log(`[bench-guard] altbak: ${opts.altbak} (entry: ${entryModule}, ${expectedCount} cases)`);
+    if (opts.baseCompiler) console.log(`[bench-guard] base:   ${opts.baseCompiler}`);
+    console.log(`[bench-guard] altbak: ${altbakDir} (entry: ${entryModule}, ${expectedCount} cases)`);
 
     // 1. Cold Release compile with --profile-build
     const relOut = path.join(work, "out-release");
@@ -476,12 +575,12 @@ function main() {
       throw new Error(`${entryModule} binary failed (exit ${runRes.status}):\n${runRes.stderr}`);
     }
 
-    const validatePy = path.join(opts.altbak, "bin/benchmark/validate.py");
+    const validatePy = path.join(altbakDir, "bin/benchmark/validate.py");
     const valArgs = isUnified
       ? [validatePy, "--mode", "pure", "--runtime", "rust", "--wip-included"]
       : [validatePy, "--mode", "pure"];
     const valRes = runCmd("python3", valArgs, {
-      cwd: opts.altbak,
+      cwd: altbakDir,
       input: runRes.stdout,
       timeout: 60000,
     });
@@ -503,9 +602,51 @@ function main() {
     const benchMap = Object.fromEntries(rows.map((r) => [r.label, r.us]));
     const allTotalMs = rows.reduce((s, r) => s + r.us, 0) / 1000;
 
-    // 6. Layer 3: Rust micro-loop calibration + C11 -O3 macro40 normalization
+    // 6. Layer 3: Rust micro-loop calibration + C11 -O3 macro40 normalization + optional same-runner A/B
     const rustCal = calibrateRustRunner(work);
-    const cMacro40 = runMacro40CReference(opts.altbak, work);
+    const cMacro40 = runMacro40CReference(altbakDir, work);
+
+    let abComparison = null;
+    if (opts.baseCompiler && fs.existsSync(opts.baseCompiler)) {
+      const baseOut = path.join(work, "out-base");
+      const baseCache = path.join(work, "out-base-cache");
+      const baseCompile = invokePurust(
+        opts.baseCompiler,
+        ["--spago", "--main", entryModule, "--out", baseOut, "--output", baseCache, "--force", "--profile-build"],
+        work,
+        180000,
+      );
+      if (baseCompile.status === 0) {
+        const baseCargo = runCmd("cargo", ["build", "--release"], { cwd: baseOut, timeout: opts.maxCargoBuildMs + 60000 });
+        if (baseCargo.status === 0) {
+          const baseBin = path.join(baseOut, "target/release/purust_output");
+          // Interleaved ABBA execution (cand run 1 already captured in benchMap).
+          const baseRun1 = runCmd(baseBin, [], { cwd: work, timeout: 180000 });
+          const baseRun2 = runCmd(baseBin, [], { cwd: work, timeout: 180000 });
+          const candRun2 = runCmd(binPath, [], { cwd: work, timeout: 180000 });
+          if (baseRun1.status === 0 && baseRun2.status === 0 && candRun2.status === 0) {
+            const baseMerged = mergeBestOfRuns([
+              Object.fromEntries(parseBenchmarks(baseRun1.stdout).map((r) => [r.label, r.us])),
+              Object.fromEntries(parseBenchmarks(baseRun2.stdout).map((r) => [r.label, r.us])),
+            ]);
+            const candMerged = mergeBestOfRuns([
+              benchMap,
+              Object.fromEntries(parseBenchmarks(candRun2.stdout).map((r) => [r.label, r.us])),
+            ]);
+            const evalAb = evaluateAbComparison(baseMerged, candMerged, opts);
+            const baseProf = parseCompileOutput(baseCompile.stderr).profile;
+            abComparison = {
+              ...evalAb,
+              baseCompileReleaseMs: Math.round(baseProf?.total_ms ?? baseCompile.wallMs),
+              candCompileReleaseMs: relCompileMs,
+            };
+            failures.push(...evalAb.failures);
+          }
+        }
+      }
+      fs.rmSync(baseOut, { recursive: true, force: true });
+      fs.rmSync(baseCache, { recursive: true, force: true });
+    }
 
     let macro40GeomeanVsC = null;
     const macro40Ratios = {};
@@ -629,6 +770,7 @@ function main() {
       cases_us: Object.fromEntries(rows.map((r) => [r.label, Number(r.us.toFixed(3))])),
       rust_cal_ms: rustCal.cal_ms,
       runner_scale: Number(scale.toFixed(3)),
+      ab_comparison: abComparison,
       failures,
     };
 
@@ -650,6 +792,11 @@ function main() {
       ...(macro40GeomeanVsC !== null
         ? [`| Macro-40 same-runner \`G(purust/C -O3)\` | ${macro40GeomeanVsC}x | ${baseline?.macro40_geomean_vs_c ? `baseline ${baseline.macro40_geomean_vs_c}x (cap ${(baseline.macro40_geomean_vs_c * opts.macroGeomeanMultiplier).toFixed(2)}x)` : "baseline written"} |`]
         : []),
+      ...(abComparison
+        ? [
+            `| Same-runner A/B \`G(candidate/base)\` (${abComparison.casesCompared} cases) | ${abComparison.geomeanRatio}x | <= ${opts.abGeomeanFailRatio}x (base ${abComparison.baseTotalMs} ms -> cand ${abComparison.candTotalMs} ms) |`,
+          ]
+        : []),
       "",
       ...(failures.length ? ["### Failures", ...failures.map((f) => `- ${f}`), ""] : []),
     ].join("\n");
@@ -659,9 +806,10 @@ function main() {
       fs.appendFileSync(opts.summaryFile, md + "\n", "utf8");
     }
     if (opts.jsonOut) {
+      fs.mkdirSync(path.dirname(opts.jsonOut), { recursive: true });
       fs.writeFileSync(opts.jsonOut, JSON.stringify(report, null, 2) + "\n", "utf8");
     }
-    if (failures.length > 0) {
+    if (failures.length > 0 && !opts.warnOnly) {
       process.exitCode = 1;
     }
   } finally {
@@ -669,4 +817,6 @@ function main() {
   }
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

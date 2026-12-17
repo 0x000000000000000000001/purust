@@ -64,6 +64,7 @@ emitLinearStringMapStrKey emitExpr renames valueEnums currentMod allZeroArity re
          else { bind: "let __lsm_ks_" <> tag <> ": purust_core::PursString = " <> emitBox String <> "; ", ref: "__lsm_ks_" <> tag <> ".as_str()" }
     NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
       | Just bNm <- localVarName base
+      , not (Map.member bNm reuseContext.stackListParams)
       , not (Map.member bNm reuseContext.unboxedVars)
       , Just bTy <- Map.lookup bNm bound ->
           let modName = case mbMod of

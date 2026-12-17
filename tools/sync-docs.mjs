@@ -96,9 +96,10 @@ const TARGETS = [
     path: "README.md",
     update: (text) =>
       replaceBlock(
-        text,
-        "install",
-        `Pin a specific version (\`${VERSION}\`; \`install.sh\` verifies SHA-256 automatically):
+        replaceBlock(
+          text,
+          "install",
+          `Pin a specific version (\`${VERSION}\`; \`install.sh\` verifies SHA-256 automatically):
 
 \`\`\`bash
 # Installer script
@@ -112,6 +113,11 @@ git clone https://github.com/0x000000000000000000001/purust.git && cd purust && 
 \`\`\`
 
 - **Manual binary:** download \`purust-${VERSION}-<target>\` and \`purust-${VERSION}-<target>-SHA256SUMS\` from [release \`v${VERSION}\`](https://github.com/0x000000000000000000001/purust/releases/tag/v${VERSION}) (or [all releases](https://github.com/0x000000000000000000001/purust/releases)), verify, \`chmod +x\`, and place on \`PATH\` as \`purust\`.`,
+        ),
+        "source-version",
+        `For installation, start with the [latest published release](${REPO}/releases/latest)
+and the guides at its tag. This guide targets the version in this checkout:
+\`purust@${VERSION}\`.`,
       ),
   },
   {

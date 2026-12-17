@@ -12,18 +12,19 @@ Application users need the standalone `purust` binary and a Rust toolchain
 (`cargo` / `rustc`) ([quickstart](docs/quickstart.md)). For compiler development
 and running the full repository test suites:
 
-- Rust (`rustc` + `cargo` 1.80+);
-- Node.js 24+ for the JavaScript host (`bin/purust.js`) and Node test runners;
-- Go 1.25+ and a local [`gopurs`](https://github.com/0x000000000000000000001/gopurs)
-  binary to build `bin/purust-native` via `npm run build:native`;
+- Rust (`rustc` + `cargo` 1.85+);
+- Node.js 22+ for the JavaScript host (`bin/purust.js`) and Node test runners;
 - Optional: the typed PureScript compiler fork (`PURUST_PURS` / `~/.local/bin/purs`)
-  for `--from-corefn` fixture runs (`./bin/test`).
+  for `--from-corefn` fixture runs (`./bin/test` and `npm run test:tast`);
+- Optional: Go 1.25+ and a local [`gopurs`](https://github.com/0x000000000000000000001/gopurs)
+  binary only if building the Go host fallback (`npm run build:native:go`).
 
 Install compiler development dependencies and rebuild hosts:
 
 ```bash
-npm ci                 # Build bin/purust.js
-npm run build:native   # Build bin/purust-native (mu + PBO + purust via gopurs)
+npm ci                               # Build bin/purust.js
+npm run build:native                 # Build self-hosted bin/purust-native (mu + PBO + purust -> Rust)
+bash tools/build-native.sh --self-host  # Optional: verify Stage 1 == Stage 2 byte-identical fixed point
 ```
 
 ## Checks
@@ -31,13 +32,16 @@ npm run build:native   # Build bin/purust-native (mu + PBO + purust via gopurs)
 Start with the fast checks that do not require sibling library checkouts:
 
 ```bash
-npm run check:docs
+npm run check
 npm run test:package
 npm run test:embed
 npm run test:launcher
-npm run test:codegen
+npm run test:install
+npm run test:ci-tools
 npm run test:runtime
+npm run test:codegen
 npm run test:cli
+npm run check:identity
 ```
 
 With the sibling checkouts (`purescript-backend-optimizer`, `mu`, and `purust-*`
@@ -60,7 +64,7 @@ See [docs/testing.md](docs/testing.md) for the complete test matrix.
 - Run `npm run check:docs` after editing documentation or adding/removing
   modules under `src/`.
 - Do not commit generated build artifacts, caches, Cargo `target/` directories,
-  or platform binaries (`bin/purust-native`, `bin/purust-rust`).
+  or platform native binaries (`bin/purust-native`).
 - Update `CHANGELOG.md` for user-visible changes.
 - Update `docs/publication-scope.md` when a public compatibility commitment
   changes.

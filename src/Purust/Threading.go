@@ -585,7 +585,7 @@ func DirectRustDeps(allowed []string, source string) []string {
 			continue
 		}
 		b := source[i]
-		if b >= 'A' && b <= 'Z' {
+		if b >= 'A' && b <= 'Z' && (i == 0 || !isWordByte(source[i-1])) {
 			start := i
 			i++
 			for i < n && isWordByte(source[i]) {

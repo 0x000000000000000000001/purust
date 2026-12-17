@@ -6,6 +6,51 @@ Dated qualification snapshot for `purust` (`1.0.0`).
 > Every number in this record reflects real commands executed on the host noted
 > below, with no extrapolated or estimated figures.
 
+## 2026-12-17: v1.0.0 Major Release Qualification (151/151 Stable + Self-Hosted Fixed Point + 3-Platform CI)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc 1.96.0 (ac68faa20 2026-05-25)` (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+- **TAST `purs`**: local typed CoreFn fork (`purs 0.15.17`)
+
+### `altbak.pub` 151-benchmark validated runtime & compilation summary
+
+Official published baselines in `altbak.pub/README.md` (**151 / 151 Stable**, 0 WIP):
+
+| Column | Cases | Total | `/C (-O3)` | `/JS (purs)` | `μ/C` | `G/C` | `Q₂/C` | `Q₄/C` | `G/JS` | `Q₄/JS` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`purust`** | **151 / 151** | **15.35 ms** | **`0.61×`** | **`0.045×`** | **`1.19×`** | **`0.91×`** | **`1.08×`** | **`3.62×`** | **`0.013×`** | **`0.93×`** |
+| `gopurs` (ref) | 151 / 151 | 23.24 ms | `0.93×` | `0.068×` | - | - | - | - | - | - |
+| `C -O3` + `simdjson` (ref) | 151 / 151 | 25.03 ms | `1.00×` | `0.073×` | `1.00×` | `1.00×` | `1.00×` | `1.00×` | - | - |
+| `Rust FFI (imp.)` | 151 / 151 | 51.62 ms | `2.06×` | `0.15×` | - | - | - | - | - | - |
+| `Rust FFI (FP)` | 151 / 151 | 102.95 ms | `4.11×` | `0.30×` | - | - | - | - | - | - |
+| `F#→Fable` | 151 / 151 | 181.89 ms | `7.27×` | `0.53×` | - | - | - | - | - | - |
+| `purs JS` (V8 ref) | 151 / 151 | 340.71 ms | `13.61×` | `1.00×` | - | - | - | - | `1.00×` | `1.00×` |
+
+- **`b8x` end-to-end compilation (2,711 modules, cold + 3 incremental edits)**:
+  `purust --dev`: **`27.11 s`** (`0.56× /JS` vs `purs 48.21 s`; `21.13 s` cold + `5.98 s` across 3 single-file edits, faster than Iris's `7.07 s` incremental total); `purust` Release: `158.66 s` (`109.17 s` cold + `49.49 s` across 3 edits, `1.76 s`–`1.77 s` single-file entry rebuilds).
+
+### Compiler, self-host fixed point, runtime, and release qualification suites
+
+| Suite | Command | Result |
+| --- | --- | --- |
+| Self-hosted Rust fixed point | `tools/build-native.sh --self-host` + JS vs native 598-module diff | **766 / 766** byte-identical `.rs` and `Cargo.toml` files (`bin/purust.js` == Stage 1 == Stage 2; 25.8 s backend compile) |
+| Conventions, docs, sync & charts | `npm run check` | **Pass** (290 PureScript modules, CodeGen hub=750 lines, 44 docs, 27 packaged files, 290/290 module rows, 14/14 SVGs) |
+| Bootstrap manifest & pins | `npm run checksums` + `fetch-bootstrap.mjs --verify-libs ..` | **Pass** (57 / 57 pinned `purust-*` libraries verified) |
+| npm package surface | `npm run test:package` | **Pass** (29 files, 1.58 MiB packed, 8.82 MiB unpacked, 0 runtime deps) |
+| Embedded runtime & launcher | `npm run test:embed && npm run test:launcher` | **Pass** (1/1 embed, 4/4 launcher including `PURUST_NATIVE` and fallback) |
+| Installer script | `npm run test:install` | **Pass** (3/3: `--help`, `--from-file`, loopback HTTP SHA-256 verification & tamper rejection) |
+| CI & release tooling | `npm run test:ci-tools` | **Pass** (18/18 unit tests across `tools/ci`, `tools/release`, `tools/checks`) |
+| Pointer runtime (`perceus_ptr`) | `npm run test:runtime` | **Pass** (9/9 local Rc + 11/11 threaded Arc) |
+| Codegen & idiomatic FFI suite | `npm run test:codegen` | **Pass** (**168 / 168** tests in Rc + Arc) |
+| CLI end-to-end suite | `npm run test:cli` | **Pass** (4/4 across JS and native hosts) |
+| Host output identity | `npm run check:identity -- --require-examples` | **Pass** (**330 / 330** byte-identical files across 7 scenarios + warm mtime preserved) |
+| TAST end-to-end suite | `npm run test:tast` | **Pass** (**47 / 47** suites across Rc + Arc) |
+| Native 152-module parity & smoke | `npm run test:native` | **Pass** (**312 / 312** byte-identical generated files + verified app execution) |
+| Autonomous passing fixtures (embedded `mu`) | `npm run test:passing -- --dev --jobs 4` | **309 / 309** active upstream passing fixtures passing natively with zero `purs` binary (53 `mu`-frontend exclusions + 6 JS-only exclusions documented in `tools/passing-fixtures.mjs`) |
+| Offline packaged release smoke | `release-prepare.mjs --preview` + `shasum -a 256 -c` + `release-smoke.mjs --package ... --native ... --hosts javascript,native --require-examples` | **Pass** (10/10 SHA-256 checksums, offline tarball install, JS + native hosts, `purust init`, warm mtime, `--threaded`, idiomatic FFI + error diagnostics, `hello-world`, `hello-ffi`) |
+| CI 3-layer benchmark guardrail | `npm run check:bench-guard -- --compiler bin/purust-native` | **Pass** (303 modules, 1894 ms cold Release, 980 ms `--dev`, 1821 ms warm mtime-preserved, 148/148 exact oracles, C11 macro-40 and calibrated runtime within budget) |
+
 ## 2026-12-10: General Optimization Campaign (146/146 Stable, `G/C = 1.15×`, `Q₄/JS = 0.98×`)
 
 - **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)

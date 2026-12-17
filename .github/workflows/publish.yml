@@ -1,0 +1,155 @@
+name: Publish reviewed release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Signed version tag whose CI draft has been reviewed (for example v1.0.0)
+        type: string
+        required: true
+      already_published:
+        description: Verify an existing npm version without republishing it, then publish the GitHub release
+        type: boolean
+        default: false
+
+concurrency:
+  group: purust-publication
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Verify and publish ${{ inputs.tag }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: read
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      ALREADY_PUBLISHED: ${{ inputs.already_published }}
+      GH_TOKEN: ${{ github.token }}
+      npm_config_registry: https://registry.npmjs.org
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate the requested tag and ref
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
+          test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
+          echo "RELEASE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Check out source at tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Setup Node.js and Rust toolchain
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify annotated signed tag and version alignment
+        run: |
+          test "$(git cat-file -t "$GITHUB_REF")" = tag
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+          node -e '
+            const fs = require("node:fs");
+            const ver = process.env.RELEASE_VERSION;
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+            if (pkg.version !== ver) throw new Error(`package.json version ${pkg.version} != ${ver}`);
+            if (lock.version !== ver || lock.packages?.[""]?.version !== ver) {
+              throw new Error(`package-lock.json version mismatch for ${ver}`);
+            }
+          '
+
+      - name: Download the draft produced by the successful CI matrix
+        run: |
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP/candidate"
+
+      - name: Verify OIDC attestations and SHA-256 checksums for all three targets
+        run: |
+          commit="$(git rev-parse HEAD)"
+          for target in linux-amd64 linux-arm64 darwin-arm64; do
+            prefix="purust-$RELEASE_VERSION-$target"
+            gh attestation verify "$RUNNER_TEMP/candidate/$prefix-SHA256SUMS" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+              --source-ref "refs/tags/$RELEASE_TAG" \
+              --source-digest "$commit" \
+              --deny-self-hosted-runners
+            (cd "$RUNNER_TEMP/candidate" && shasum -a 256 -c "$prefix-SHA256SUMS")
+          done
+
+      - name: Record registry dist-tags for publication or recovery
+        run: |
+          node --input-type=module <<'JS'
+          import { spawnSync } from 'node:child_process';
+          import { writeFileSync } from 'node:fs';
+          const result = spawnSync('npm', ['view', 'purust', 'dist-tags', '--json'], { encoding: 'utf8' });
+          const value = JSON.parse(result.stdout || '{}');
+          if (result.status !== 0 && value.error?.code !== 'E404') throw new Error(result.stderr);
+          const tags = result.status === 0 ? value : {};
+          const existing = process.env.ALREADY_PUBLISHED === 'true';
+          const channel = process.env.RELEASE_VERSION.includes('-rc.') ? 'next' : 'latest';
+          if (existing && tags[channel] !== process.env.RELEASE_VERSION) {
+            throw new Error(`Public npm channel ${channel} does not point at ${process.env.RELEASE_VERSION}`);
+          }
+          const name = existing ? 'observed-dist-tags.json' : 'previous-dist-tags.json';
+          writeFileSync(`${process.env.RUNNER_TEMP}/${name}`, JSON.stringify(tags, null, 2) + '\n');
+          writeFileSync(
+            `${process.env.RUNNER_TEMP}/publication-mode.json`,
+            JSON.stringify({ mode: existing ? 'verify-existing' : 'trusted-publish', version: process.env.RELEASE_VERSION, channel }, null, 2) + '\n',
+          );
+          JS
+
+      - name: Publish reviewed tarball to npm with OIDC provenance
+        if: inputs.already_published != true
+        run: |
+          channel=latest
+          if [[ "$RELEASE_VERSION" == *-rc.* ]]; then channel=next; fi
+          npm publish --provenance --access public --ignore-scripts \
+            --tag "$channel" "$RUNNER_TEMP/candidate/purust-$RELEASE_VERSION.tgz"
+
+      - name: Fetch published tarball from npm, verify byte identity, and repeat offline smoke
+        run: |
+          mkdir -p "$RUNNER_TEMP/registry"
+          deadline=$((SECONDS + 600))
+          until npm pack "purust@$RELEASE_VERSION" --ignore-scripts --pack-destination "$RUNNER_TEMP/registry"; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "Timed out waiting for purust@$RELEASE_VERSION to become available on npm" >&2
+              exit 1
+            fi
+            echo "Waiting for npm registry processing of purust@$RELEASE_VERSION..."
+            sleep 15
+          done
+          cmp "$RUNNER_TEMP/candidate/purust-$RELEASE_VERSION.tgz" "$RUNNER_TEMP/registry/purust-$RELEASE_VERSION.tgz"
+          node tools/release/release-smoke.mjs \
+            --package "$RUNNER_TEMP/registry/purust-$RELEASE_VERSION.tgz" \
+            --native "$RUNNER_TEMP/candidate/purust-$RELEASE_VERSION-linux-amd64" \
+            --hosts javascript,native \
+            --report "$RUNNER_TEMP/published-smoke.json"
+
+      - name: Publish the matching GitHub release
+        run: gh release edit "$RELEASE_TAG" --draft=false
+
+      - name: Archive publication and rollback evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: publication-${{ inputs.tag }}
+          path: |
+            ${{ runner.temp }}/previous-dist-tags.json
+            ${{ runner.temp }}/observed-dist-tags.json
+            ${{ runner.temp }}/publication-mode.json
+            ${{ runner.temp }}/published-smoke.json
+          if-no-files-found: warn
+          retention-days: 90

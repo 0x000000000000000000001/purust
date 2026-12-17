@@ -73,7 +73,7 @@ Refuses to overwrite existing files unless `--force` is passed.
 `purust` automatically compiles pure synchronous programs in single-threaded
 `Rc` mode and switches to multi-threaded `Arc` + Tokio whenever `Effect.Aff`,
 `Effect.AVar`, async Node I/O, or async/threaded Rust FFI (`pub async fn`,
-`CancelToken`, `purust_core::aff`, `tokio::`, `thread::spawn`, `rayon::`) is
+`tokio::`, `thread::spawn`, `rayon::`) is
 reachable from `--main`. Most projects never need manual concurrency flags.
 
 For compiler testing or unusual custom FFI setups, two internal override flags

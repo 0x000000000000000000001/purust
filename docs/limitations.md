@@ -7,7 +7,7 @@ The following platform and feature boundaries apply to `purust 1.0.0`:
 - Primary qualification platform: **macOS arm64 (Apple Silicon)** and **Linux
   x86_64/arm64**.
 - **Windows** and **32-bit targets** are not currently supported.
-- Building executables requires a local Rust toolchain (`rustc` + `cargo` 1.80+).
+- Building executables requires a local Rust toolchain (`rustc` + `cargo` 1.85+).
 
 ## Language and frontend
 
@@ -40,11 +40,12 @@ The following platform and feature boundaries apply to `purust 1.0.0`:
 
 ## Compilation speed and Cargo workspace layout
 
-- `purust` emits one Cargo crate per PureScript module (`Purs_<Module>`). While
-  unchanged `.rs` and `Cargo.toml` files preserve mtimes for fast incremental
-  rebuilds, a cold `--release` build with `lto = "thin"` on large multi-hundred
-  module applications spends most wall time in `rustc` / LLVM rather than
-  `purust`. Use `--dev` during edit/compile loops.
+- `purust` emits a standalone Cargo workspace (`output/purust_output/`), grouping
+  modules into balanced crates (`Purust.Workspace.Grouping`) while preserving
+  modification timestamps on unchanged `.rs` and `Cargo.toml` files for fast
+  incremental rebuilds. On large multi-hundred-module applications, a cold
+  `--release` build with `lto = "thin"` spends most wall time in `rustc` / LLVM
+  rather than `purust`. Use `--dev` during edit/compile loops.
 
 ## Ecosystem coverage
 

@@ -137,6 +137,8 @@ try {
     `revacc=${revAccExpected}`,
     'charat=542',
     `flatmapfold=${flatMapFoldExpected}`,
+    'walk=["a","x","b","c"]',
+    'keys=["a"]=1:LT,["x"]=2:GT,["b"]=0:EQ,["c"]=0:GT',
   ].join('\n') + '\n';
 
   for (const [mode, extraFlags] of [['normal', []], ['threaded', ['--threaded']]]) {

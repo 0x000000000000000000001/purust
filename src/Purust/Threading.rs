@@ -528,7 +528,7 @@ pub fn Purust_Threading_directRustDeps(allowed_val: Value, source: String) -> Va
             }
         }
         let b = bytes[i];
-        if b.is_ascii_uppercase() {
+        if b.is_ascii_uppercase() && (i == 0 || !purust_rust_word(bytes[i - 1])) {
             let start = i;
             i += 1;
             while i < n && purust_rust_word(bytes[i]) { i += 1; }

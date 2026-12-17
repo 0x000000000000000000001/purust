@@ -72,9 +72,10 @@ instantiations all the way into Rust code generation.
   and `{ workspace = true }` per crate, rebases relative `path`/`[patch.*]`
   entries, syncs sibling `Cargo.lock`, and fails fast on missing crates.
 - **Multi-host architecture**: All compiler logic lives in PureScript under
-  `src/` with thin `.js`, `.go`, and `.rs` host FFI shims, allowing identical
-  Rust code generation across the native binary (`bin/purust-native`), Node.js
-  (`bin/purust.js`), and experimental self-hosted Rust (`bin/purust-rust`).
+  `src/` with thin `.rs`, `.js`, and `.go` host FFI shims, allowing byte-for-byte
+  identical Rust code generation across the self-hosted native Rust binary
+  (`bin/purust-native`), the Node.js host (`bin/purust.js`), and the optional
+  Go host fallback (`npm run build:native:go`).
 
 See the [module map](internals/module-map.md) for a 1:1 responsibility index of
 every module in `src/`.

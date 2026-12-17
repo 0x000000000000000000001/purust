@@ -18,7 +18,7 @@
 `bin/purust.js` with a warning on stderr if `bin/purust-native` is absent:
 
 ```text
-[purust] note: bin/purust-native not found; falling back to Node.js host (bin/purust.js).
+[purust] Native compiler not found; using the JavaScript host. Run npm run build:native to build it.
 ```
 
 To build the native binary, run `npm run build:native` (see
@@ -125,7 +125,7 @@ with JavaScript FFI need their corresponding `purust-*` Rust port listed in
 Automatically. Pure synchronous programs compile to non-atomic `Rc` reference
 counting (zero atomic refcount overhead for CPU-bound workloads). As soon as
 `Effect.Aff`, `Effect.AVar`, async Node I/O, or async/threaded Rust FFI
-(`pub async fn`, `CancelToken`, `tokio::`, `thread::spawn`, `rayon::`) is
+(`pub async fn`, `tokio::`, `thread::spawn`, `rayon::`) is
 reachable from `--main`, `purust` automatically switches to `Arc` + Tokio.
 
 **Can I inspect or customize the generated Cargo workspace?**
