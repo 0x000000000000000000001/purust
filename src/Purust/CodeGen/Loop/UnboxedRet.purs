@@ -58,6 +58,8 @@ convertUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod s
         "{ match " <> code <> " { std::option::Option::Some(__uc_v) => std::option::Option::Some(" <> conv d s "__uc_v" <> "), std::option::Option::None => std::option::Option::None } }"
       UnboxedMaybeRef, UnboxedMaybe d ->
         "{ match " <> code <> " { std::option::Option::Some(__uc_v) => std::option::Option::Some(" <> conv d Any "(*__uc_v).clone()" <> "), std::option::Option::None => std::option::Option::None } }"
+      UnboxedMaybeStrRef, UnboxedMaybe d ->
+        "{ match " <> code <> " { std::option::Option::Some(__uc_v) => std::option::Option::Some(" <> conv d Any "purust_core::mk_shared_string(__uc_v.to_owned())" <> "), std::option::Option::None => std::option::Option::None } }"
       UnboxedMaybeAdtRef _, UnboxedMaybe d ->
         "{ match " <> code <> " { std::option::Option::Some(__uc_v) => std::option::Option::Some(" <> conv d Any "purust_core::Value::box_shared(std::rc::Rc::new((*__uc_v).clone()))" <> "), std::option::Option::None => std::option::Option::None } }"
       UnboxedRecord sfs, UnboxedRecord dfs
@@ -333,7 +335,12 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
       true, true, UnboxedAdt u1, UnboxedAdt u2 | u1.tyName == u2.tyName && u1.modName == u2.modName ->
         Just { uk: UnboxedAdt u1, hasLeft: true, hasRight: true }
       _, _, _, _ -> Nothing
-    optCallKind e = case matchFusedOptCall currentMod e of
+    isBorrowedMaybeUk = case _ of
+      UnboxedMaybeRef -> true
+      UnboxedMaybeStrRef -> true
+      UnboxedMaybeAdtRef _ -> true
+      _ -> false
+    optCallKindWith shadowed e = case matchFusedOptCall currentMod e of
       Just optCall | Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap ->
         case optCall of
           OptFromString _ -> Just (UnboxedMaybe Number)
@@ -342,25 +349,38 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
           OptCharToEnum _ -> Just (UnboxedMaybe Char)
           OptCharAt _ _ -> Just (UnboxedMaybe Char)
           OptArrayIndex arrExpr _ -> case localVarName arrExpr of
-            Just nm | Map.member nm reuseContext.intArraySliceVars -> Just (UnboxedMaybe Int)
-            Just nm | Map.member nm reuseContext.numArraySliceVars -> Just (UnboxedMaybe Number)
-            Just nm | Just ai <- Map.lookup nm reuseContext.adtArraySliceVars -> Just (UnboxedMaybeAdtRef ai.innerAdt)
-            Just nm | Map.member nm reuseContext.boxedArraySliceVars -> Just UnboxedMaybeRef
-            Just nm | Map.lookup nm reuseContext.unboxedVars == Just UnboxedStrArray -> Just UnboxedMaybeStrRef
+            Just nm | not (Set.member nm shadowed) ->
+              if Map.member nm reuseContext.intArraySliceVars then Just (UnboxedMaybe Int)
+              else if Map.member nm reuseContext.numArraySliceVars then Just (UnboxedMaybe Number)
+              else case Map.lookup nm reuseContext.adtArraySliceVars of
+                Just ai -> Just (UnboxedMaybeAdtRef ai.innerAdt)
+                Nothing ->
+                  if Map.member nm reuseContext.boxedArraySliceVars then Just UnboxedMaybeRef
+                  else if Map.lookup nm reuseContext.unboxedVars == Just UnboxedStrArray then Just UnboxedMaybeStrRef
+                  else Just (UnboxedMaybe Any)
             _ -> Just (UnboxedMaybe Any)
           OptForeignObjectLookup _ _ -> Just (UnboxedMaybe Any)
       _ -> Nothing
-    inferTree depth curBound curUnboxed e
+    optCallKind = optCallKindWith Set.empty
+    inferTree depth shadowed curBound curUnboxed e
       | depth <= 0 = Nothing
       | otherwise = case stripCodegenWrappers e of
-          NeutralExpr (App fn args) -> map (\uk -> { uk, hasLeft: true, hasRight: true }) (callKind fn (NonEmptyArray.toArray args))
-          NeutralExpr (UncurriedApp fn args) -> map (\uk -> { uk, hasLeft: true, hasRight: true }) (callKind fn args)
+          NeutralExpr (App fn args) ->
+            let mbUk = case callKind fn (NonEmptyArray.toArray args) of
+                  Just uk -> Just uk
+                  Nothing -> optCallKindWith shadowed e
+            in map (\uk -> { uk, hasLeft: true, hasRight: true }) mbUk
+          NeutralExpr (UncurriedApp fn args) ->
+            let mbUk = case callKind fn args of
+                  Just uk -> Just uk
+                  Nothing -> optCallKindWith shadowed e
+            in map (\uk -> { uk, hasLeft: true, hasRight: true }) mbUk
           NeutralExpr (Local _ _) -> localVarName e >>= \nm -> Map.lookup nm curUnboxed <#> \uk -> { uk, hasLeft: true, hasRight: true }
           NeutralExpr (CtorSaturated _ _ _ _ _) -> ctorKind curBound curUnboxed e
           NeutralExpr (Branch pairs def) -> do
             let arms = Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray pairs)) def
                 nonDiv = Array.filter (\a -> not (alwaysDiverges a)) arms
-            ks <- traverse (inferTree (depth - 1) curBound curUnboxed) nonDiv
+            ks <- traverse (inferTree (depth - 1) shadowed curBound curUnboxed) nonDiv
             case Array.uncons ks of
               Nothing -> Nothing
               Just { head: h, tail: t } -> Array.foldl (\acc x -> acc >>= \a -> mergeK a x) (Just h) t
@@ -369,8 +389,11 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
                   Just (Ident s) -> sanitizeIdent s
                   Nothing -> "lvl_" <> show (unwrap lvl)
                 vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
-                vUk = case optCallKind v of
-                  Just uk -> Just uk
+                vUk = case optCallKindWith shadowed v of
+                  Just uk ->
+                    -- Only propagate borrowed-ref Option kinds through a trivial `let x = opt in x`,
+                    -- which `emitLetArm` collapses directly into `opt` under `targetUnboxedRet`.
+                    if isBorrowedMaybeUk uk && localVarName b /= Just nm then Nothing else Just uk
                   Nothing -> case stripCodegenWrappers v of
                     NeutralExpr (App fn args) -> callKind fn (NonEmptyArray.toArray args)
                     NeutralExpr (UncurriedApp fn args) -> callKind fn args
@@ -378,7 +401,7 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
                 curUnboxed' = case vUk of
                   Just uk -> Map.insert nm uk curUnboxed
                   Nothing -> Map.delete nm curUnboxed
-            in inferTree (depth - 1) (Map.insert nm vTy curBound) curUnboxed' b
+            in inferTree (depth - 1) (Set.insert nm shadowed) (Map.insert nm vTy curBound) curUnboxed' b
           _ -> Nothing
     finalizeTree r =
       if not r.hasRight then
@@ -394,8 +417,8 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
     Nothing -> case stripCodegenWrappers expr of
       NeutralExpr (App fn args) -> callKind fn (NonEmptyArray.toArray args)
       NeutralExpr (UncurriedApp fn args) -> callKind fn args
-      NeutralExpr (Branch _ _) -> inferTree 8 bound reuseContext.unboxedVars expr >>= finalizeTree
-      NeutralExpr (Let _ _ _ _) -> inferTree 8 bound reuseContext.unboxedVars expr >>= finalizeTree
+      NeutralExpr (Branch _ _) -> inferTree 8 Set.empty bound reuseContext.unboxedVars expr >>= finalizeTree
+      NeutralExpr (Let _ _ _ _) -> inferTree 8 Set.empty bound reuseContext.unboxedVars expr >>= finalizeTree
       _ -> Nothing
 
 -- | Detect `UnboxedRecord` produced by a `Branch`, `Let`, or rank-2 parametric

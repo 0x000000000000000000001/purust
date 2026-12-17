@@ -10,5 +10,5 @@ module Purust.CodeGen.Expr.PrimEmit
 import Purust.CodeGen.Expr.ForeignObjEmit (emitForeignObjectIntrinsicCall) as ForeignObjEmitReExport
 import Purust.CodeGen.Expr.RecordPrimEmit (emitRecordIntrinsicCall) as RecordPrimEmitReExport
 import Purust.CodeGen.Expr.StringAppendEmit (emitStringAppendChain, tryEmitStackStrAppend) as StringAppendEmitReExport
-import Purust.CodeGen.Expr.FusedOptEmit (emitInlineOrdImplCall, emitFusedOptExpr) as FusedOptEmitReExport
+import Purust.CodeGen.Expr.FusedOptEmit (emitInlineOrdImplCall, emitFusedOptExpr, emitUnboxedFusedOptCall) as FusedOptEmitReExport
 import Purust.CodeGen.Expr.StringIntrinsicEmit (emitStringIntrinsicCall) as StringIntrinsicEmitReExport

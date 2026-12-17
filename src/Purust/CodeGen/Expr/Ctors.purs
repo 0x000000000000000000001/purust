@@ -137,6 +137,7 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
           | (case uk of
                UnboxedMaybe _ -> true
                UnboxedMaybeRef -> true
+               UnboxedMaybeStrRef -> true
                UnboxedMaybeAdtRef _ -> true
                _ -> false)
           , ctorModStr == "Data_Maybe" && sanitizeIdent ctorName == "Nothing"

@@ -337,9 +337,9 @@ unboxRet renames valueEnums globalClassFields currentMod uk code =
       in "{ let __ub_e = " <> code <> "; match std::rc::Rc::try_unwrap(__ub_e) { std::result::Result::Ok(" <> eitherPrefix <> "Either::Right(__ub_r)) => { let __ub_t = __ub_r.unwrap_class_shared::<" <> tuplePrefix <> "Tuple>(); match std::rc::Rc::try_unwrap(__ub_t) { std::result::Result::Ok(" <> tuplePrefix <> "Tuple::Tuple(__ub_0, __ub_1)) => std::result::Result::Ok((" <> fromAny t0 "__ub_0" <> ", " <> fromAny t1 "__ub_1" <> ")), std::result::Result::Err(__ub_tr) => match __ub_tr.as_ref() { " <> tuplePrefix <> "Tuple::Tuple(__ub_0, __ub_1) => std::result::Result::Ok((" <> fromAny t0 "__ub_0.clone()" <> ", " <> fromAny t1 "__ub_1.clone()" <> ")) } } }, std::result::Result::Ok(" <> eitherPrefix <> "Either::Left(__ub_l)) => std::result::Result::Err(" <> errVal "__ub_l" <> "), std::result::Result::Err(__ub_r) => match __ub_r.as_ref() { " <> eitherPrefix <> "Either::Right(__ub_rv) => { let " <> tuplePrefix <> "Tuple::Tuple(ref __ub_0, ref __ub_1) = *__ub_rv.unwrap_class::<" <> tuplePrefix <> "Tuple>(); std::result::Result::Ok((" <> fromAny t0 "__ub_0.clone()" <> ", " <> fromAny t1 "__ub_1.clone()" <> ")) }, " <> eitherPrefix <> "Either::Left(__ub_l) => std::result::Result::Err(" <> errVal "__ub_l.clone()" <> ") } } }"
     UnboxedMaybe t ->
       "{ let __ub_m = " <> code <> "; match std::rc::Rc::try_unwrap(__ub_m) { std::result::Result::Ok(" <> maybePrefix <> "Maybe::Just(__ub_v)) => std::option::Option::Some(" <> fromAny t "__ub_v" <> "), std::result::Result::Ok(" <> maybePrefix <> "Maybe::Nothing) => std::option::Option::None, std::result::Result::Err(__ub_r) => match __ub_r.as_ref() { " <> maybePrefix <> "Maybe::Just(__ub_v) => std::option::Option::Some(" <> fromAny t "__ub_v.clone()" <> "), " <> maybePrefix <> "Maybe::Nothing => std::option::Option::None } } }"
-    UnboxedMaybeRef -> "std::option::Option::None"
-    UnboxedMaybeStrRef -> "std::option::Option::None"
-    UnboxedMaybeAdtRef _ -> "std::option::Option::None"
+    UnboxedMaybeRef -> "compile_error!(\"purust internal error: unboxRet called for UnboxedMaybeRef\")"
+    UnboxedMaybeStrRef -> "compile_error!(\"purust internal error: unboxRet called for UnboxedMaybeStrRef\")"
+    UnboxedMaybeAdtRef _ -> "compile_error!(\"purust internal error: unboxRet called for UnboxedMaybeAdtRef\")"
     UnboxedRightTupleUnpacked _ _ _ -> "unreachable!()"
     UnboxedRecord fs ->
       let vals = map (\(Tuple k t) -> fromAny t ("(__ub_r).get_" <> fieldBase renames k <> "()")) fs

@@ -2,6 +2,7 @@
 module Purust.CodeGen.Expr.FusedOptEmit
   ( emitInlineOrdImplCall
   , emitFusedOptExpr
+  , emitUnboxedFusedOptCall
   ) where
 
 import Prelude
@@ -17,7 +18,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
-import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn)
+import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn, UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, classifyOrderingTag, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
@@ -233,3 +234,61 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
                      else Tuple ("let __purust_fo_o = " <> emitBoxed objTy alive objExpr <> "; ") "__purust_fo_o.as_ref()"
                 Nothing -> Tuple ("let __purust_fo_o = " <> emitBoxed objTy alive objExpr <> "; ") "__purust_fo_o.as_ref()"
           in Tuple (kBind <> oBind) (oRef <> ".get(" <> kRef <> ")")
+
+-- | Directly emit a fused Option-producing call (`OptArrayIndex`, `OptIntFromString`, etc.)
+-- | for an unboxed `targetUnboxedRet` without boxing into `Rc<Maybe>` and unboxing back.
+-- | Required for borrowed-ref targets (`UnboxedMaybeRef`, `UnboxedMaybeStrRef`, `UnboxedMaybeAdtRef`)
+-- | when a `Let` wrapper prevented `tryEmitUnboxedLet` from matching at the outer binding.
+emitUnboxedFusedOptCall
+  :: EmitExprFn -> Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Maybe LoopContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> UnboxedRetKind
+  -> FusedOptCall
+  -> Maybe String
+emitUnboxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive targetUk optCall =
+  let
+    emitIdx idxExpr =
+      let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false idxExpr
+      in boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxExpr) raw
+    emitDirectNative =
+      let Tuple optBind optExpr = emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive optCall
+      in Just (if optBind == "" then optExpr else "{ " <> optBind <> optExpr <> " }")
+  in case targetUk, optCall of
+    UnboxedMaybeRef, OptArrayIndex arrExpr idxExpr
+      | Just arrNm <- localVarName arrExpr
+      , Just sv <- Map.lookup arrNm boxCtx.boxedArraySliceVars ->
+          Just ("{ let __ba_i: i64 = " <> emitIdx idxExpr <> "; if __ba_i >= 0 { " <> sv <> ".get(__ba_i as usize) } else { std::option::Option::None } }")
+    UnboxedMaybeStrRef, OptArrayIndex arrExpr idxExpr
+      | Just arrNm <- localVarName arrExpr
+      , Map.lookup arrNm boxCtx.unboxedVars == Just UnboxedStrArray ->
+          Just (arrNm <> ".get_str(" <> emitIdx idxExpr <> ")")
+    UnboxedMaybeAdtRef _, OptArrayIndex arrExpr idxExpr
+      | Just arrNm <- localVarName arrExpr
+      , Just ai <- Map.lookup arrNm boxCtx.adtArraySliceVars ->
+          let getExpr = if ai.isScalarAdt then ai.sliceVar <> ".get(__ba_i as usize)" else ai.sliceVar <> ".get(__ba_i as usize).copied()"
+          in Just ("{ let __ba_i: i64 = " <> emitIdx idxExpr <> "; if __ba_i >= 0 { " <> getExpr <> " } else { std::option::Option::None } }")
+    UnboxedMaybe Int, OptArrayIndex arrExpr idxExpr
+      | Just arrNm <- localVarName arrExpr
+      , Just sv <- Map.lookup arrNm boxCtx.intArraySliceVars ->
+          let isI32 = Set.member arrNm boxCtx.int32SliceVars
+          in Just ("{ let __ia_i: i64 = " <> emitIdx idxExpr <> "; if __ia_i >= 0 { " <> sv <> ".get(__ia_i as usize)" <> (if isI32 then ".copied().map(|__x| __x as i64)" else ".copied()") <> " } else { std::option::Option::None } }")
+    UnboxedMaybe Number, OptArrayIndex arrExpr idxExpr
+      | Just arrNm <- localVarName arrExpr
+      , Just sv <- Map.lookup arrNm boxCtx.numArraySliceVars ->
+          Just ("{ let __na_i: i64 = " <> emitIdx idxExpr <> "; if __na_i >= 0 { " <> sv <> ".get(__na_i as usize).copied() } else { std::option::Option::None } }")
+    UnboxedMaybe targetTy, OptFromString _ | unwrapType targetTy == Number -> emitDirectNative
+    UnboxedMaybe targetTy, OptIntFromString _ _ | unwrapType targetTy == Int -> emitDirectNative
+    UnboxedMaybe targetTy, OptStrIndexOf _ _ | unwrapType targetTy == Int -> emitDirectNative
+    UnboxedMaybe targetTy, OptCharToEnum _ | unwrapType targetTy == Char -> emitDirectNative
+    UnboxedMaybe targetTy, OptCharAt _ _ | unwrapType targetTy == Char -> emitDirectNative
+    UnboxedMaybe targetTy, OptArrayIndex _ _ | unwrapType targetTy == Any -> emitDirectNative
+    UnboxedMaybe targetTy, OptForeignObjectLookup _ _ | unwrapType targetTy == Any -> emitDirectNative
+    _, _ -> Nothing

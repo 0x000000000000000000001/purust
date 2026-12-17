@@ -20,7 +20,7 @@ import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, cod
 import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, extractPeekImplCall, extractPopImplCall, inferTypeExpr, unboxRet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, directUncurriedEffectCall, matchFusedOptCall)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
-import Purust.CodeGen.Expr.PrimEmit (emitForeignObjectIntrinsicCall, emitFusedOptExpr, emitRecordIntrinsicCall)
+import Purust.CodeGen.Expr.PrimEmit (emitForeignObjectIntrinsicCall, emitFusedOptExpr, emitRecordIntrinsicCall, emitUnboxedFusedOptCall)
 import Purust.CodeGen.Map.Emit (emitMapIntrinsicCall)
 import Purust.CodeGen.Array.Emit (emitArrayIntrinsic)
 import Purust.CodeGen.Effect.Emit (emitSTArrPokeExpr, tryEmitSTWorkerCall)
@@ -66,19 +66,22 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
         mbFoCode = emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args
         mbOptCode = case matchFusedOptCall currentMod (NeutralExpr (UncurriedApp fn args)) of
           Just optCall | Map.member "Data_Maybe_Just" aritiesMap ->
-            let maybePrefix = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
-                maybeTy = ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
-                Tuple optBind optExpr = emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive optCall
-                optToMaybe = case optCall of
-                  OptFromString _ -> "match " <> optExpr <> " { std::option::Option::Some(__n) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_number(__n))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
-                  OptIntFromString _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
-                  OptStrIndexOf _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
-                  OptCharToEnum _ -> "match " <> optExpr <> " { std::option::Option::Some(__c) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::Char(__c))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
-                  OptCharAt _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__c) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::Char(__c))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
-                  OptArrayIndex _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
-                  OptForeignObjectLookup _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
-                rawOpt = if optBind == "" then optToMaybe else "{ " <> optBind <> optToMaybe <> " }"
-            in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy maybeTy rawOpt)
+            case reuseContext.targetUnboxedRet >>= \uk -> emitUnboxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive uk optCall of
+              Just unboxedOpt -> Just { code: unboxedOpt, alreadyUnboxed: true }
+              Nothing ->
+                let maybePrefix = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
+                    maybeTy = ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
+                    Tuple optBind optExpr = emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive optCall
+                    optToMaybe = case optCall of
+                      OptFromString _ -> "match " <> optExpr <> " { std::option::Option::Some(__n) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_number(__n))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                      OptIntFromString _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                      OptStrIndexOf _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                      OptCharToEnum _ -> "match " <> optExpr <> " { std::option::Option::Some(__c) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::Char(__c))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                      OptCharAt _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__c) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::Char(__c))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                      OptArrayIndex _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                      OptForeignObjectLookup _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }"
+                    rawOpt = if optBind == "" then optToMaybe else "{ " <> optBind <> optToMaybe <> " }"
+                in Just { code: boxUnbox renames valueEnums globalClassFields currentMod appTy maybeTy rawOpt, alreadyUnboxed: false }
           _ -> Nothing
         isUaSelfTco = case mbLoop of
           Just { name: ln, params: lp, tco: true } ->
@@ -172,7 +175,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
       Nothing, Nothing, Just arrCode, _, _, _, _ -> if uaArrDirectUnboxed then arrCode else wrapUa arrCode
       Nothing, Nothing, Nothing, Just foCode, _, _, _ -> wrapUa foCode
       Nothing, Nothing, Nothing, Nothing, Just recCode, _, _ -> wrapUa recCode
-      Nothing, Nothing, Nothing, Nothing, Nothing, Just optCode, _ -> wrapUa optCode
+      Nothing, Nothing, Nothing, Nothing, Nothing, Just optRes, _ -> if optRes.alreadyUnboxed then optRes.code else wrapUa optRes.code
       Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Just fullName
         | Just sig <- Map.lookup fullName reuseContext.uncurriedFns
         , Array.length args == Array.length sig.argTypes ->

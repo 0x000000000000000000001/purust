@@ -27,12 +27,12 @@ import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), ExprCtx, STArrElemKind(..), UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, hasTailSelfCall, inferTypeExpr, isClassDictType, isPureClosedExpr, matchBalancedSlabCall, shadowReuseVars, unboxRet)
-import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, directNowEffectCall, evalEffectCode, extractTailRecCallback, ownedFieldsPattern, tailRecEffectCall)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, directNowEffectCall, evalEffectCode, extractTailRecCallback, matchFusedOptCall, ownedFieldsPattern, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (betaReduceApp, expandLocalFnCaptures, inlineEffectLoopCall, inlineRefModifyCall, rewriteLazyDictApp, rewriteLazyForceApp)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
 import Purust.CodeGen.Loop.Analysis (ownedFieldSources, rewriteOwnedFields, tailRecPureCall, convertUnboxedRet)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
-import Purust.CodeGen.Expr.PrimEmit (emitForeignObjectIntrinsicCall, emitInlineOrdImplCall, emitRecordIntrinsicCall, emitStringIntrinsicCall)
+import Purust.CodeGen.Expr.PrimEmit (emitForeignObjectIntrinsicCall, emitInlineOrdImplCall, emitRecordIntrinsicCall, emitStringIntrinsicCall, emitUnboxedFusedOptCall)
 import Purust.CodeGen.Effect.ExceptionEmit (emitInlineCatchException)
 import Purust.CodeGen.List.Emit (emitListIntrinsicCall, emitStackListUpdate, emitTwoListQueueUpdate)
 import Purust.CodeGen.Map.Emit (emitMapIntrinsicCall)
@@ -738,11 +738,18 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                       _ -> case emitLocalDirectFn unit of
                         Just r | r.alreadyUnboxed -> Just r.code
                         _ -> Nothing
-                in case (if isJust mbUnboxedTraverseTarget then emitStateIdTraverse unit else Nothing), directUnboxedST unit, emitArrDirectUnboxed unit of
-                  Just stCode, _, _ -> stCode
-                  _, Just stUCode, _ -> stUCode
-                  _, _, Just arrUCode -> arrUCode
-                  _, _, _ -> case specialized unit of
+                  directUnboxedOpt _ =
+                    if isDev || not (Map.member "Data_Maybe_Just" aritiesMap) then Nothing
+                    else do
+                      uk <- reuseContext.targetUnboxedRet
+                      optCall <- matchFusedOptCall currentMod (NeutralExpr (App fn args))
+                      emitUnboxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive uk optCall
+                in case (if isJust mbUnboxedTraverseTarget then emitStateIdTraverse unit else Nothing), directUnboxedST unit, emitArrDirectUnboxed unit, directUnboxedOpt unit of
+                  Just stCode, _, _, _ -> stCode
+                  _, Just stUCode, _, _ -> stUCode
+                  _, _, Just arrUCode, _ -> arrUCode
+                  _, _, _, Just optUCode -> optUCode
+                  _, _, _, _ -> case specialized unit of
                     Just code -> case reuseContext.targetUnboxedRet of
                       Just uk -> unboxRet renames valueEnums globalClassFields currentMod uk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed uk) appTy code)
                       Nothing -> code
