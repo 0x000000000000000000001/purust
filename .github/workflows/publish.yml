@@ -51,7 +51,7 @@ jobs:
       - name: Setup Node.js and Rust toolchain
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.8.0"
 
       - uses: dtolnay/rust-toolchain@stable
 

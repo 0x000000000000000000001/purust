@@ -53,7 +53,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.8.0"
 
       - name: Verify documentation, conventions, and README charts
         run: |
@@ -110,7 +110,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.8.0"
           cache: npm
           cache-dependency-path: purust/purust/package-lock.json
 
@@ -130,7 +130,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/js-host/bin"
           cp bin/purust.js "$RUNNER_TEMP/js-host/bin/purust.js"
-          (cd "$RUNNER_TEMP/js-host" && shasum -a 256 bin/purust.js > SHA256SUMS)
+          find output -maxdepth 2 -name '*.js' | LC_ALL=C sort | tar -czf "$RUNNER_TEMP/js-host/output-js.tar.gz" -T -
+          (cd "$RUNNER_TEMP/js-host" && shasum -a 256 bin/purust.js output-js.tar.gz > SHA256SUMS)
 
       - name: Upload verified JS host
         uses: actions/upload-artifact@v4
@@ -188,7 +189,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.8.0"
           cache: npm
           cache-dependency-path: purust/purust/package-lock.json
 
@@ -212,9 +213,10 @@ jobs:
           (cd "$RUNNER_TEMP/js-host" && shasum -a 256 -c SHA256SUMS)
           if [[ "$PURUST_RELEASE_TARGET" == "linux-arm64" ]]; then
             # Official npm purescript has no prebuilt linux-arm64 binary; restore the verified JS host
-            # and populate .spago using pure-JS spago with a version shim.
+            # and compiled JS modules, then populate .spago using pure-JS spago with a version shim.
             npm ci --ignore-scripts
             cp "$RUNNER_TEMP/js-host/bin/purust.js" bin/purust.js
+            tar -xzf "$RUNNER_TEMP/js-host/output-js.tar.gz"
             shim="$RUNNER_TEMP/purs-shim"
             mkdir -p "$shim"
             printf '#!/bin/sh\necho 0.15.17\n' > "$shim/purs"
@@ -334,7 +336,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.8.0"
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -345,6 +347,7 @@ jobs:
           node tools/ci/select-artifact.mjs --prefix js-host --dir "$RUNNER_TEMP/js-host"
           (cd "$RUNNER_TEMP/js-host" && shasum -a 256 -c SHA256SUMS)
           cp "$RUNNER_TEMP/js-host/bin/purust.js" bin/purust.js
+          tar -xzf "$RUNNER_TEMP/js-host/output-js.tar.gz"
           node tools/ci/fetch-bootstrap.mjs --libs all
 
       - name: Run native linux-arm64 runtime, architecture-sensitive codegen, and smoke tests
@@ -392,7 +395,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.8.0"
           cache: npm
           cache-dependency-path: purust/purust/package-lock.json
 
@@ -510,7 +513,7 @@ jobs:
       - name: Setup Node.js and Rust toolchain
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.8.0"
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -590,7 +593,7 @@ jobs:
       - name: Setup Node.js and Rust toolchain
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.8.0"
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -675,7 +678,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.8.0"
 
       - name: Download candidate, 4 fixture shards, and 4 library shards
         run: |
@@ -715,6 +718,7 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: ${{ runner.temp }}/release/*
+          create-storage-record: false
 
       - name: Sign CycloneDX SBOM with GitHub OIDC
         id: sbom
@@ -725,6 +729,7 @@ jobs:
             ${{ runner.temp }}/release/purust-${{ steps.identity.outputs.version }}.tgz
             ${{ runner.temp }}/release/${{ steps.identity.outputs.prefix }}
           sbom-path: ${{ runner.temp }}/release/${{ steps.identity.outputs.prefix }}-sbom.cdx.json
+          create-storage-record: false
 
       - name: Retain portable Sigstore bundles alongside release artifacts
         if: startsWith(github.ref, 'refs/tags/')
@@ -773,7 +778,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.8.0"
 
       - name: Download signed release candidates for all three platforms
         run: |
