@@ -28,7 +28,7 @@
   "libraries": {
     "aff": {
       "url": "https://github.com/0x000000000000000000001/purust-aff.git",
-      "rev": "98de7a22ee168904a216693e1457840e4429bb0b"
+      "rev": "cf2ffbeb733f96c68aa9e8ff0e34e6ddafc2974b"
     },
     "argonaut-codecs": {
       "url": "https://github.com/0x000000000000000000001/purust-argonaut-codecs.git",
@@ -108,7 +108,7 @@
     },
     "js-bigints": {
       "url": "https://github.com/0x000000000000000000001/purust-js-bigints.git",
-      "rev": "db35e168ab01bb509ae141c2a32059cbcbe8d35f"
+      "rev": "b645b17aa1bf5d7f6b557446f5a2ea8324cb2014"
     },
     "js-date": {
       "url": "https://github.com/0x000000000000000000001/purust-js-date.git",
@@ -212,7 +212,7 @@
     },
     "spec": {
       "url": "https://github.com/0x000000000000000000001/purust-spec.git",
-      "rev": "9e7fceb4f7dab9362d6cb92a8ce73e40cf7fd602"
+      "rev": "b990b036fe9aef8165ab4ca84bcd84e06912ed83"
     },
     "spec-discovery": {
       "url": "https://github.com/0x000000000000000000001/purust-spec-discovery.git",

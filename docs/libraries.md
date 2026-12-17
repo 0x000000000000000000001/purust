@@ -43,7 +43,7 @@ workspace:
   extraPackages:
     aff:
       git: https://github.com/0x000000000000000000001/purust-aff.git
-      ref: 98de7a22ee168904a216693e1457840e4429bb0b
+      ref: cf2ffbeb733f96c68aa9e8ff0e34e6ddafc2974b
     argonaut-codecs:
       git: https://github.com/0x000000000000000000001/purust-argonaut-codecs.git
       ref: 3915e731d2ed98a51e857afd556844e77c47367c
@@ -103,7 +103,7 @@ workspace:
       ref: c639fd5295a6995256d10e22daa6729ea9280a99
     js-bigints:
       git: https://github.com/0x000000000000000000001/purust-js-bigints.git
-      ref: db35e168ab01bb509ae141c2a32059cbcbe8d35f
+      ref: b645b17aa1bf5d7f6b557446f5a2ea8324cb2014
     js-date:
       git: https://github.com/0x000000000000000000001/purust-js-date.git
       ref: d25f1dcad8acf3523eca160053d9bdd092e62b09
@@ -181,7 +181,7 @@ workspace:
       ref: bc33ec40e67d233630cbb85109be0bfc462fbaa0
     spec:
       git: https://github.com/0x000000000000000000001/purust-spec.git
-      ref: 9e7fceb4f7dab9362d6cb92a8ce73e40cf7fd602
+      ref: b990b036fe9aef8165ab4ca84bcd84e06912ed83
     spec-discovery:
       git: https://github.com/0x000000000000000000001/purust-spec-discovery.git
       ref: 60f50c93f45b20e2b796e67c67b1d39b232227c2
@@ -218,7 +218,7 @@ workspace:
 
 | Package | Repository | Pinned commit |
 | --- | --- | --- |
-| `aff` | [purust-aff](https://github.com/0x000000000000000000001/purust-aff) | `98de7a22ee16` |
+| `aff` | [purust-aff](https://github.com/0x000000000000000000001/purust-aff) | `cf2ffbeb733f` |
 | `argonaut-codecs` | [purust-argonaut-codecs](https://github.com/0x000000000000000000001/purust-argonaut-codecs) | `3915e731d2ed` |
 | `argonaut-core` | [purust-argonaut-core](https://github.com/0x000000000000000000001/purust-argonaut-core) | `b923c445309a` |
 | `arraybuffer-types` | [purust-arraybuffer-types](https://github.com/0x000000000000000000001/purust-arraybuffer-types) | `8cedc77cb785` |
@@ -238,7 +238,7 @@ workspace:
 | `free` | [purust-free](https://github.com/0x000000000000000000001/purust-free) | `8f03e10b3db2` |
 | `functions` | [purust-functions](https://github.com/0x000000000000000000001/purust-functions) | `2e1acf0f2acb` |
 | `integers` | [purust-integers](https://github.com/0x000000000000000000001/purust-integers) | `c639fd5295a6` |
-| `js-bigints` | [purust-js-bigints](https://github.com/0x000000000000000000001/purust-js-bigints) | `db35e168ab01` |
+| `js-bigints` | [purust-js-bigints](https://github.com/0x000000000000000000001/purust-js-bigints) | `b645b17aa1bf` |
 | `js-date` | [purust-js-date](https://github.com/0x000000000000000000001/purust-js-date) | `d25f1dcad8ac` |
 | `js-promise` | [purust-js-promise](https://github.com/0x000000000000000000001/purust-js-promise) | `b10971d13999` |
 | `js-promise-aff` | [purust-js-promise-aff](https://github.com/0x000000000000000000001/purust-js-promise-aff) | `412a74179d64` |
@@ -264,7 +264,7 @@ workspace:
 | `record` | [purust-record](https://github.com/0x000000000000000000001/purust-record) | `d1ed6d37bce8` |
 | `refs` | [purust-refs](https://github.com/0x000000000000000000001/purust-refs) | `b4aa651eac00` |
 | `run` | [purust-run](https://github.com/0x000000000000000000001/purust-run) | `bc33ec40e67d` |
-| `spec` | [purust-spec](https://github.com/0x000000000000000000001/purust-spec) | `9e7fceb4f7da` |
+| `spec` | [purust-spec](https://github.com/0x000000000000000000001/purust-spec) | `b990b036fe9a` |
 | `spec-discovery` | [purust-spec-discovery](https://github.com/0x000000000000000000001/purust-spec-discovery) | `60f50c93f45b` |
 | `spec-node` | [purust-spec-node](https://github.com/0x000000000000000000001/purust-spec-node) | `5db363bdf960` |
 | `st` | [purust-st](https://github.com/0x000000000000000000001/purust-st) | `6407fd5b747c` |
