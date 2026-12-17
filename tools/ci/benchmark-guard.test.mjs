@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   canonicalLabel,
+  computeMacro40RunnerScale,
   evaluateAbComparison,
   geoMean,
   parseBenchmarks,
@@ -62,4 +63,16 @@ test("geoMean and evaluateAbComparison detect regressions without false positive
   );
   assert.ok(regressed.failures.length >= 2);
   assert.match(regressed.failures.join("\n"), /same-runner A\/B/);
+});
+
+test("computeMacro40RunnerScale derives median cross-architecture scale from C reference timings", () => {
+  const baseline = {
+    cases_us: { a: 20, b: 30, c: 40 },
+    macro40_ratios_vs_c: { a: 2.0, b: 1.5, c: 1.0 },
+  };
+  // Derived baseline C timings: a=10us, b=20us, c=40us
+  const cMacro40 = { a: { us: 25 }, b: { us: 40 }, c: { us: 72 } };
+  // Ratios: [2.5, 2.0, 1.8] -> median = 2.0
+  assert.ok(Math.abs(computeMacro40RunnerScale(cMacro40, baseline) - 2.0) < 1e-9);
+  assert.equal(computeMacro40RunnerScale(null, baseline), 1.0);
 });

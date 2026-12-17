@@ -376,6 +376,34 @@ export const geoMean = (ratios) => {
   return Math.exp(sumLog / ratios.length);
 };
 
+// Cross-architecture runner speed normalization derived from the same-runner
+// C11 -O3 macro-40 reference suite. Unlike a tiny register-only integer loop
+// (which can auto-vectorize faster on x86_64 than ARM64 even on a slower VM),
+// the 40 real C workloads reflect memory, branching, and allocation throughput.
+export const computeMacro40RunnerScale = (cMacro40, baseline) => {
+  if (!cMacro40 || !baseline) return 1.0;
+  const baseCases = baseline.cases_us || {};
+  const baseRatios = baseline.macro40_ratios_vs_c || {};
+  const baseCMap = baseline.macro40_c_us || {};
+  const ratios = [];
+  for (const [label, cInfo] of Object.entries(cMacro40)) {
+    const curCUs = cInfo?.us;
+    if (typeof curCUs !== "number" || curCUs <= 0) continue;
+    const baseCUs =
+      typeof baseCMap[label] === "number" && baseCMap[label] > 0
+        ? baseCMap[label]
+        : typeof baseCases[label] === "number" && typeof baseRatios[label] === "number" && baseRatios[label] > 0
+          ? baseCases[label] / baseRatios[label]
+          : null;
+    if (baseCUs && baseCUs > 0) ratios.push(curCUs / baseCUs);
+  }
+  if (ratios.length === 0) return 1.0;
+  ratios.sort((a, b) => a - b);
+  const mid = Math.floor(ratios.length / 2);
+  const median = ratios.length % 2 === 1 ? ratios[mid] : (ratios[mid - 1] + ratios[mid]) / 2;
+  return Number.isFinite(median) && median > 0 ? median : 1.0;
+};
+
 export const evaluateAbComparison = (baseMap, candMap, opts = {}) => {
   const geomeanCap = opts.abGeomeanFailRatio ?? 1.15;
   const totalCap = opts.abTotalFailRatio ?? 1.2;
@@ -721,10 +749,10 @@ function main() {
         }
       }
 
-      // Layer 3B: Calibrated Rust micro-loop across all suite cases
-      if (baseline.rust_cal_ms > 0) {
-        scale = Math.min(4.0, Math.max(1.0, rustCal.cal_ms / baseline.rust_cal_ms));
-      }
+      // Layer 3B: Calibrated runner scale (max of Rust micro-loop and C11 -O3 macro40 median)
+      const rustScale = baseline.rust_cal_ms > 0 ? rustCal.cal_ms / baseline.rust_cal_ms : 1.0;
+      const cMacroScale = computeMacro40RunnerScale(cMacro40, baseline);
+      scale = Math.min(4.0, Math.max(1.0, rustScale, cMacroScale));
       const baseTotalMs = baseline.all_total_ms ?? baseline.all143_total_ms;
       const totalCapMs = baseTotalMs * scale * opts.totalMultiplier;
       if (allTotalMs > totalCapMs) {

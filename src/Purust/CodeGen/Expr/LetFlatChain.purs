@@ -200,6 +200,7 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
             , not (maybe false (\clb -> Set.member cName clb.boundedRoVars) reuseContext.countedLoopBounds)
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveAffineOffset currentMod clb chainValue)
             , not (isDeadPureNullary chainValue && not (exprMentionsVar cName chainBody))
+            , not (not reuseContext.devMode && isPureConstDictRecord chainValue)
             , not (maybe false (\v -> Set.member v reuseContext.borrowedStrVars || Set.member v reuseContext.borrowedAdtVars || Set.member v reuseContext.borrowedRefValVars || Map.member v reuseContext.intSTArrVars || Map.member v reuseContext.linearLoopMaps) (localVarName chainValue)) ->
                 let entry = { ident: chainIdent, level: chainLevel, value: chainValue, body: chainBody }
                     acc' = Cons entry acc

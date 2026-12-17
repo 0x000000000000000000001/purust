@@ -46,12 +46,15 @@ import Purust.Opt.ArenaRegion.Analysis (codegenTypeInArena, unboxedRetRustTypeIn
 shadowLetReuseContext :: String -> String -> NeutralExpr -> Maybe LoopContext -> ReuseContext -> ReuseContext
 shadowLetReuseContext currentMod name val newMbLoop reuseContext =
   let
-    needsConstDictTrack = not reuseContext.devMode && isPureConstDictRecord val
     hasConstDictShadow = not (Map.isEmpty reuseContext.localConstDicts)
       && (Map.member name reuseContext.localConstDicts
             || Array.any (\d -> Set.member name d.fvs) (Array.fromFoldable (Map.values reuseContext.localConstDicts)))
-    baseShadowed =
-      if Set.member name reuseContext.borrowedStrVars
+    addConstDict r =
+      if not reuseContext.devMode && isPureConstDictRecord val then
+        r { localConstDicts = Map.insert name { expr: val, fvs: freeVariables val } r.localConstDicts }
+      else r
+  in addConstDict $
+    if Set.member name reuseContext.borrowedStrVars
     || Set.member name reuseContext.stackStrVars
     || Set.member name reuseContext.borrowedAdtVars
     || Set.member name reuseContext.borrowedRcAdtVars
@@ -161,10 +164,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       , localConstDicts = if Map.isEmpty reuseContext.localConstDicts then reuseContext.localConstDicts else Map.filter (\d -> not (Set.member name d.fvs)) (Map.delete name reuseContext.localConstDicts)
       , activeScopedEnv = reuseContext.activeScopedEnv >>= \ase -> if ase.envParam == name then Nothing else Just ase
       }
-      else reuseContext
-  in if needsConstDictTrack then
-       baseShadowed { localConstDicts = Map.insert name { expr: val, fvs: freeVariables val } baseShadowed.localConstDicts }
-     else baseShadowed
+    else reuseContext
 
 tryEmitDeadCellTransfer :: ExprCtx -> NeutralExpr -> Maybe String
 tryEmitDeadCellTransfer { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } val =
