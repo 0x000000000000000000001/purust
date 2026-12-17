@@ -219,11 +219,21 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
   EffectDefer _ -> Any
   Branch branches def ->
     let defTy = inferTypeExpr currentMod aritiesMap globalClassFields bound def
+        isDiverging e = case stripCodegenWrappers e of
+          NeutralExpr (Fail _) -> true
+          _ -> false
+        armTys = Array.mapMaybe (\(Pair _ b) -> if isDiverging b then Nothing else Just (inferTypeExpr currentMod aritiesMap globalClassFields bound b)) (NonEmptyArray.toArray branches)
     in case defTy of
-      Any -> 
-        let Pair _ body = NonEmptyArray.head branches
-        in inferTypeExpr currentMod aritiesMap globalClassFields bound body
-      _ -> defTy
+      Any ->
+        if isDiverging def then fromMaybe Any (Array.head armTys)
+        else case Array.head armTys of
+          Just t -> case unwrapType t of
+            Func _ _ -> Any
+            _ -> t
+          Nothing -> Any
+      _ -> case unwrapType defTy of
+        Func _ _ | Array.any (\t -> unwrapType t == Any) armTys -> Any
+        _ -> defTy
   Typed ty inner ->
     -- Code generation also discards nested Typed wrappers. Infer from the same
     -- expression so an obsolete inner annotation cannot change its Rust shape.

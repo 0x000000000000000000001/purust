@@ -40,7 +40,7 @@ import Purust.CodeGen.Ir.KeyOrd (allDirectRecPropsValid, boxedTyForUnboxed, coll
 import Purust.CodeGen.Ir.TypeInfer (applicationResultType, containsIdentifier, dedupArgs, inferTypeExpr, printAST, replaceIdentifier) as TypeInferReExport
 import Purust.CodeGen.Ir.TypeInfer (inferTypeExpr)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
-import Purust.CodeGen.ReuseContextOps (isDeadPureNullary, shadowReuseVars, substLocalVar) as Purust.CodeGen.ReuseContextOps
+import Purust.CodeGen.ReuseContextOps (clearBranchTargets, clearNestedFnLocals, clearValueTargets, enterClosureScope, isDeadPureNullary, shadowLocalVars, shadowReuseVars, substLocalVar) as Purust.CodeGen.ReuseContextOps
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayView, LoopContext)
 import Purust.DataLayout (ValueEnums)

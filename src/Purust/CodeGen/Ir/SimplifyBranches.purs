@@ -3,6 +3,7 @@ module Purust.CodeGen.Ir.SimplifyBranches
   ( detectBoxedAdtSwitch
   , hoistBranchCtorFields
   , rewriteDeadRecordBaseAccesses
+  , rewriteDeadRecordBaseAccessesWith
   ) where
 
 import Prelude
@@ -348,7 +349,17 @@ rewriteDeadRecordBaseAccesses
   -> Set.Set String
   -> NeutralExpr
   -> Maybe { expr :: NeutralExpr, detached :: Set.Set String }
-rewriteDeadRecordBaseAccesses renames baseNm detachCandidates = go
+rewriteDeadRecordBaseAccesses renames baseNm detachCandidates =
+  let detachVarMap = Map.fromFoldable (map (\k -> Tuple k ("__purust_upd_" <> fieldBase renames k)) (Array.fromFoldable detachCandidates))
+  in rewriteDeadRecordBaseAccessesWith baseNm "_base" detachVarMap
+
+rewriteDeadRecordBaseAccessesWith
+  :: String
+  -> String
+  -> Map.Map String String
+  -> NeutralExpr
+  -> Maybe { expr :: NeutralExpr, detached :: Set.Set String }
+rewriteDeadRecordBaseAccessesWith baseNm newBaseVar detachVarMap = go
   where
   identNameOf mbId lvl = case mbId of
     Just (Ident n) -> sanitizeIdent n
@@ -359,16 +370,17 @@ rewriteDeadRecordBaseAccesses renames baseNm detachCandidates = go
   go e@(NeutralExpr syntax) = case syntax of
     Accessor base (GetProp k)
       | localVarName base == Just baseNm ->
-          if Set.member k detachCandidates then
-            Just
-              { expr: NeutralExpr (Local (Just (Ident ("__purust_upd_" <> fieldBase renames k))) (Level (-1)))
-              , detached: Set.singleton k
-              }
-          else
-            Just
-              { expr: NeutralExpr (Accessor (NeutralExpr (Local (Just (Ident "_base")) (Level (-1)))) (GetProp k))
-              , detached: Set.empty
-              }
+          case Map.lookup k detachVarMap of
+            Just detachVar ->
+              Just
+                { expr: NeutralExpr (Local (Just (Ident detachVar)) (Level (-1)))
+                , detached: Set.singleton k
+                }
+            Nothing ->
+              Just
+                { expr: NeutralExpr (Accessor (NeutralExpr (Local (Just (Ident newBaseVar)) (Level (-1)))) (GetProp k))
+                , detached: Set.empty
+                }
     Local mbId lvl ->
       if identNameOf mbId lvl == baseNm then Nothing
       else noChange e

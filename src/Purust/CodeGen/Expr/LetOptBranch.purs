@@ -544,7 +544,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                           , directRecPtrVars = Map.delete c.nextName reuseContext.directRecPtrVars
                           }
                         fbContCode = emitExpr renames valueEnums currentMod allZeroArity fbReuse contMbLoop aritiesMap globalClassFields contBound alive inEffectBlock c.nextBody
-                    in "{\n    let " <> idxVar <> ": i64 = " <> idxCode <> ";\n    if let std::option::Option::Some(purust_core::Value::" <> rec.structName <> "(ref " <> ptrVar <> ")) = " <> getOpt <> " {\n        " <> fastContCode <> "\n    } else {\n        let mut " <> c.nextName <> " = if let std::option::Option::Some(" <> somePat <> ") = " <> getOpt <> " {\n            " <> valBindCode <> justCode <> "\n        } else {\n            " <> nothingCode <> "\n        };\n        " <> fbContCode <> "\n    }\n}"
+                    in "{\n    let " <> idxVar <> ": i64 = " <> idxCode <> ";\n    if let std::option::Option::Some(" <> ptrVar <> ") = " <> getOpt <> ".and_then(purust_core::" <> rec.structName <> "::borrow_from_value) {\n        " <> fastContCode <> "\n    } else {\n        let mut " <> c.nextName <> " = if let std::option::Option::Some(" <> somePat <> ") = " <> getOpt <> " {\n            " <> valBindCode <> justCode <> "\n        } else {\n            " <> nothingCode <> "\n        };\n        " <> fbContCode <> "\n    }\n}"
                   Nothing ->
                     let fbVar = "__br_fb_" <> c.nextName
                         brReuse = reuseContext

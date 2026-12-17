@@ -21,12 +21,13 @@ import Purust.CodeGen.Expr.LetFlatChain (sinkShortCircuitLets, tryEmitAltJoinTco
 import Purust.CodeGen.Expr.LetFusedBranches (tryEmitFusedMapFindMinMax, tryEmitFusedRegexMatchLenBranch, tryEmitFusedSplitFold, tryEmitFusedUnconsBranch)
 import Purust.CodeGen.Expr.LetMapLookup (tryEmitFusedMapLookup)
 import Purust.CodeGen.Expr.LetOptBranch (tryEmitFusedOptBranch)
+import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectLetFn)
 import Purust.CodeGen.Expr.LetUnboxed (shadowLetReuseContext, tryEmitBorrowedRefOrAdtLet, tryEmitCuSliceOrStackStrLet, tryEmitDeadCellTransfer, tryEmitDeferredDirectEffLet, tryEmitLinearOrQueueLet, tryEmitRecDeltaOrDirectRecLet, tryEmitUnboxedFieldLet, tryEmitUnboxedLet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, canHitFailCtor, continuesLoop, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, tailRecEffectCall)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Simplify (inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.ReuseContextOps (firstLazyOr)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildren, exprMentionsVar, freeVariables, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildren, exprMentionsVar, freeVariables, inlineBranchAppLet, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx)
 import Purust.Opt.ArenaRegion.Analysis (letValProducesArena)
 import Purust.Opt.LocalSTArrayOpt (inlineReplicateIntoThawLet)
@@ -224,6 +225,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
         , \_ -> tryEmitDeferredDirectEffLet exprCtx bodyReuse name newBound newMbLoop aliveForVal val body
         , \_ -> tryEmitBorrowedRefOrAdtLet exprCtx bodyReuse name newBound newMbLoop bodyVars val body
         , \_ -> tryEmitRecDeltaOrDirectRecLet exprCtx bodyReuse name newBound newMbLoop bodyVars aliveForVal val body
+        , \_ -> if Set.member name bodyVars then tryEmitDirectLetFn exprCtx name val newMbLoop body else Nothing
         , \_ -> tryEmitFlatLetChain exprCtx newBound
         ] emitPlainFallback
   in firstLazyOr
@@ -240,6 +242,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineReplicateIntoThawLet currentMod name val body) else Nothing
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineEffectLetWith reuseContext currentMod name val body) else Nothing
     , \_ -> map reEmitInlined (inlineJoinThunk name val body)
+    , \_ -> map reEmitInlined (inlineBranchAppLet name val body)
     , tryInlinePartialApp
     , \_ -> if inEffectBlock || isJust reuseContext.altFailJoin then Nothing else map reEmitInlined (sinkShortCircuitLets mbId lvl val body)
     , \_ -> map reEmitInlined (inlineSingleStateTraverseLet currentMod reuseContext name val body)

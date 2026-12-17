@@ -40,7 +40,7 @@ import Purust.CodeGen.TypeRepr.Names (localIdentOfPure, sanitizeIdentPure)
 import Purust.CodeGen.TypeRepr.Render (getTyPrefix)
 
 exprMentionsVar :: String -> NeutralExpr -> Boolean
-exprMentionsVar target = go
+exprMentionsVar target expr = go expr
   where
   go (NeutralExpr syn) = case syn of
     Local mbId lvl -> localIdentOfPure mbId lvl == target

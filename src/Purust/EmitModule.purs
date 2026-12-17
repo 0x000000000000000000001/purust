@@ -261,7 +261,9 @@ generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns 
             }
             foreignArr
             input.ffiContent
-          content = adapted.code
+          content =
+            if String.contains (Pattern "\nmod __purust_ffi {\n") ("\n" <> adapted.code) then adapted.code
+            else "// __PURUST_FFI_BEGIN__\n" <> adapted.code <> "\n// __PURUST_FFI_END__"
           missingStubs = Array.foldMap (\tup -> case tup of
             Tuple name (Just ty) ->
               if Set.member (unwrap name) adapted.handledForeigns

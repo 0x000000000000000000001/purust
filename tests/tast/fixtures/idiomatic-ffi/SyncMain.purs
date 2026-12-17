@@ -206,4 +206,14 @@ main = do
   check (I.cowStrToBox "hi 🦀" == "cow:hi 🦀") "cowStrToBox"
   check (I.asRefIntoStr "foo" "bar" == "foo+bar") "asRefIntoStr"
   check (I.sumF64Slice [1.5, 2.25, 0.25] == 4.0) "sumF64Slice"
+  -- Phase 6: lossless UTF-16 &[u16] / Vec<u16>, generic <R> ADT return, and Box<dyn Any>
+  let loneSurrogate = SCU.singleton (fromMaybe 'x' (toEnum 0xD800))
+  let mixedUtf16 = "hi " <> loneSurrogate <> " 🦀"
+  check (I.utf16Echo mixedUtf16 == mixedUtf16) "utf16Echo preserves lone surrogates and emoji"
+  check (I.sumU16Array [10, 20, 30] == 60) "sumU16Array keeps Array Int semantics"
+  check (I.chooseEither Left Right 21 == Right 42) "chooseEither generic <R> Right"
+  check (I.chooseEither Left Right (-3) == Left "negative") "chooseEither generic <R> Left"
+  check (I.opaqueApply (\n -> Right (n + 1)) 41 == (Right 42 :: Either String Int)) "opaqueApply Int -> Either"
+  check (I.opaqueApply (\r -> { x: r.x + 1, s: r.s <> "!" }) { x: 5, s: "ok" } == { x: 6, s: "ok!" }) "opaqueApply Record"
+  check (I.opaqueApply (\x -> x * 2.0) (-0.0) == 0.0) "opaqueApply Number -0.0"
   log "IDIOMATIC_SYNC_OK"

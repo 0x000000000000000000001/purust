@@ -32,7 +32,7 @@ fn continuation_runs_once_per_loop_and_replays_shared_computations() {
         Func1::Shared(Rc::new(move |value: Value| {
             seen.fetch_add(1, Ordering::SeqCst);
             let n = value.unwrap_int();
-            FreeMonadRecProbe_fromStep(Rc::new(if n < 4 {
+            FreeMonadRecProbe_fromStep(purust_core::adt_new(if n < 4 {
                 Step::Loop(mk_int(n + 1))
             } else {
                 Step::Done(mk_string("finished"))

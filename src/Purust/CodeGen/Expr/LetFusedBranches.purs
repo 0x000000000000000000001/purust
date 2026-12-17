@@ -29,7 +29,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), UnboxedRetKind(..), LoopContext, ExprCtx)
 import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, stripCodegenWrappers, directCallName, arrayIntrinsicCall, localVarName, extractFoldStep2, freeVariables, fieldBase, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, extractFusedUnconsBranch)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, clearBranchTargets, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (continuesLoop, argLoopContext, extractFusedPeekBranch, evalEffectCode)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
 import Purust.CodeGen.Loop.Analysis (FusedRegexMatchMode(..), extractFusedRegexMatchFirstBranch)
@@ -211,7 +211,7 @@ tryEmitFusedMapFindMinMax exprCtx@{ emitExpr, renames, valueEnums, currentMod, a
                 , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
                 , Set.member k rec.fieldSet ->
                     let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-                    in Tuple ("let __fmm_m_cow: std::borrow::Cow<'_, crate::UnknownType> = match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" <> fieldBase renames k <> "()) }; ") ("__fmm_m_cow.unwrap_class::<" <> mapPrefix <> "Map>()")
+                    in Tuple ("let __fmm_m_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { std::borrow::Cow::Owned(__rb.get_" <> fieldBase renames k <> "()) } }; ") ("__fmm_m_cow.unwrap_class::<" <> mapPrefix <> "Map>()")
               _ -> Tuple ("let __fmm_m = " <> emitBoxed mapTy aliveAfter info.mp <> "; ") "__fmm_m.as_ref()"
             stripFA (ForAll _ inner) = stripFA inner
             stripFA t = t
@@ -317,7 +317,7 @@ tryEmitFusedMapFindMinMax exprCtx@{ emitExpr, renames, valueEnums, currentMod, a
                  Just fusedAlter -> fusedAlter
                  Nothing ->
                    let gAlive = Set.unions [ alive, freeVariables dg.thenArm, freeVariables dg.elseArm, Set.singleton info.kVar ]
-                       gRaw = emitExpr renames valueEnums currentMod allZeroArity (justReuse { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing }) (argLoopContext newMbLoop) aritiesMap globalClassFields justBound gAlive false dg.gCond
+                       gRaw = emitExpr renames valueEnums currentMod allZeroArity (clearBranchTargets justReuse) (argLoopContext newMbLoop) aritiesMap globalClassFields justBound gAlive false dg.gCond
                        gCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields justBound dg.gCond) gRaw
                        thenCode = genArmWith justReuse justBound dg.thenArm
                        elseCode = genArmWith justReuse justBound dg.elseArm

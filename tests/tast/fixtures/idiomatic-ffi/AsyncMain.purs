@@ -11,6 +11,7 @@ import Effect.Class (liftEffect)
 import Effect.Console (log)
 import Effect.Exception (error, message, throw)
 import Effect.Ref as Ref
+import Effect.Uncurried (mkEffectFn1)
 import IdiomaticAsync as A
 
 check :: Boolean -> String -> Aff Unit
@@ -149,5 +150,31 @@ main = launchAff_ do
   check (case coDup of
     Left e -> message e == "CommitOnlyTx already consumed"
     _ -> false) "CommitOnlyTx double finish rejected"
+
+  -- Phase 6: leak-free background Future + async microtask callback + BoxFuture + Arc<dyn Fn(Box<dyn Any>)>
+  seenIdioRef <- liftEffect (Ref.new [])
+  fromEffectFnAff (A.startStreamIdiomatic ["alpha", "beta", "gamma"] (mkEffectFn1 (\item -> Ref.modify_ (\xs -> Array.snoc xs item) seenIdioRef)))
+  delay (Milliseconds 50.0)
+  seenIdio <- liftEffect (Ref.read seenIdioRef)
+  check (seenIdio == ["alpha", "beta", "gamma"]) "startStreamIdiomatic order"
+
+  ackIdioFlag <- liftEffect A.newFlag
+  beforePoisonIdio <- liftEffect (Ref.new [])
+  fromEffectFnAff (A.startStreamIdiomaticAck ["ok", "poison", "after"] ackIdioFlag (mkEffectFn1 (\item -> do
+    when (item == "poison") (throw "reject-idio-poison")
+    Ref.modify_ (\xs -> Array.snoc xs item) beforePoisonIdio
+  )))
+  delay (Milliseconds 50.0)
+  ackedIdio <- liftEffect (A.readFlag ackIdioFlag)
+  keptIdio <- liftEffect (Ref.read beforePoisonIdio)
+  check (not ackedIdio && keptIdio == ["ok"]) "startStreamIdiomaticAck stops before ack"
+
+  bq <- liftEffect A.newQueue
+  br1 <- fromEffectFnAff (A.boxedFuturePush bq "x")
+  br2 <- fromEffectFnAff (A.boxedFuturePush bq "y")
+  check (br1 == "box:1:x" && br2 == "box:2:y") "boxedFuturePush"
+
+  check (A.routeAny (\n -> Right (n + 10)) 32 == Right 42) "routeAny Box<dyn Any + Send + Sync> -> Either"
+  check (A.routeAny (\str -> Left ("err:" <> str)) "bad" == Left "err:bad") "routeAny String -> Left"
 
   liftEffect (log "IDIOMATIC_ASYNC_OK")

@@ -681,7 +681,7 @@
     },
     "extra_packages": {
       "assert": {
-        "path": "../../gopurs/gopurs-assert"
+        "path": "../purust-assert"
       },
       "backend-optimizer": {
         "path": "../../purescript-backend-optimizer-purust"
@@ -690,10 +690,10 @@
         "path": "../../mu-purust"
       },
       "st": {
-        "path": "../../gopurs/gopurs-st"
+        "path": "../purust-st"
       },
       "unsafe-coerce": {
-        "path": "../../gopurs/gopurs-unsafe-coerce"
+        "path": "../purust-unsafe-coerce"
       }
     }
   },
@@ -1606,7 +1606,7 @@
     },
     "st": {
       "type": "local",
-      "path": "../../gopurs/gopurs-st",
+      "path": "../purust-st",
       "dependencies": [
         "partial",
         "prelude",
@@ -1713,7 +1713,7 @@
     },
     "unsafe-coerce": {
       "type": "local",
-      "path": "../../gopurs/gopurs-unsafe-coerce",
+      "path": "../purust-unsafe-coerce",
       "dependencies": []
     }
   }

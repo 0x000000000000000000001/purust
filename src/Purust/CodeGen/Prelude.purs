@@ -45,10 +45,6 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
     { recordStructs
     , inlineRecordVariants
     , inlineCopyPat
-    , boxedRecordVariants
-    , recordCloneArms
-    , recordPerceusRawArms
-    , recordIdentityArms
     , getMethods
     , dynamicGetMethod
     , dynamicBorrowMethod
@@ -91,7 +87,8 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
         "            Func" <> show arity <> "::Shared(rc) => rc.as_ref(),\n" <>
         "        }\n" <>
         "    }\n" <>
-        "}\n\n"
+        "}\n\n" <>
+        "impl<" <> typeParamsWithRet <> "> PurustFreeze for Func" <> show arity <> "<" <> typeParamsWithRet <> "> {}\n\n"
     ) (Array.range 1 maxNativeFunctionArity)
     funcVariants = Array.foldMap (\arity ->
       let typeParams = String.joinWith ", " (Array.replicate (arity + 1) "UnknownType")
@@ -102,13 +99,62 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
       "            Value::Func" <> show arity <> "(v) => Value::Func" <> show arity <> "(v.clone()),\n"
     ) (Array.range 5 maxNativeFunctionArity)
 
+    funcIgnorePat = String.joinWith " | " (map (\arity -> "Value::Func" <> show arity <> "(_)") (Array.range 1 maxNativeFunctionArity))
+
     funcUnwraps = Array.foldMap emitFuncUnwrapForArity (Array.range 1 maxNativeFunctionArity)
 
   in
   "#![allow(warnings)]\n\n" <>
-  "use perceus_ptr::PerceusPtr;\n" <>
+  "pub use perceus_ptr::PerceusPtr;\n" <>
   "pub use perceus_ptr::{LazyCell, LazyThunk};\n\n" <>
   "#[derive(Clone)]\npub enum Void {}\n\n" <>
+  "pub trait PurustSharedOps: Sized {\n" <>
+  "    type Inner: ?Sized;\n" <>
+  "    fn purust_try_unwrap(self) -> Result<Self::Inner, Self> where Self::Inner: Sized;\n" <>
+  "    fn purust_get_mut(&mut self) -> Option<&mut Self::Inner>;\n" <>
+  "    fn purust_unwrap_or_clone(self) -> Self::Inner where Self::Inner: Sized + Clone;\n" <>
+  "    fn purust_make_mut(&mut self) -> &mut Self::Inner where Self::Inner: Sized + Clone;\n" <>
+  "    fn purust_strong_count(&self) -> usize;\n" <>
+  "    fn purust_ptr_eq(a: &Self, b: &Self) -> bool;\n" <>
+  "}\n" <>
+  "impl<T: ?Sized> PurustSharedOps for std::sync::Arc<T> {\n" <>
+  "    type Inner = T;\n" <>
+  "    #[inline(always)] fn purust_try_unwrap(self) -> Result<T, Self> where T: Sized {\n" <>
+  "        if std::sync::Arc::strong_count(&self) != 1 { return Err(self); }\n" <>
+  "        std::sync::Arc::try_unwrap(self)\n" <>
+  "    }\n" <>
+  "    #[inline(always)] fn purust_get_mut(&mut self) -> Option<&mut T> {\n" <>
+  "        if std::sync::Arc::strong_count(self) != 1 { return None; }\n" <>
+  "        std::sync::Arc::get_mut(self)\n" <>
+  "    }\n" <>
+  "    #[inline(always)] fn purust_unwrap_or_clone(self) -> T where T: Sized + Clone {\n" <>
+  "        if std::sync::Arc::strong_count(&self) != 1 { return (*self).clone(); }\n" <>
+  "        std::sync::Arc::unwrap_or_clone(self)\n" <>
+  "    }\n" <>
+  "    #[inline(always)] fn purust_make_mut(&mut self) -> &mut T where T: Sized + Clone {\n" <>
+  "        std::sync::Arc::make_mut(self)\n" <>
+  "    }\n" <>
+  "    #[inline(always)] fn purust_strong_count(&self) -> usize { std::sync::Arc::strong_count(self) }\n" <>
+  "    #[inline(always)] fn purust_ptr_eq(a: &Self, b: &Self) -> bool { std::sync::Arc::ptr_eq(a, b) }\n" <>
+  "}\n" <>
+  "impl<T> PurustSharedOps for perceus_ptr::PerceusPtr<T> {\n" <>
+  "    type Inner = T;\n" <>
+  "    #[inline(always)] fn purust_try_unwrap(self) -> Result<T, Self> { perceus_ptr::PerceusPtr::try_unwrap(self) }\n" <>
+  "    #[inline(always)] fn purust_get_mut(&mut self) -> Option<&mut T> { perceus_ptr::PerceusPtr::get_mut(self) }\n" <>
+  "    #[inline(always)] fn purust_unwrap_or_clone(self) -> T where T: Clone { perceus_ptr::PerceusPtr::unwrap_or_clone(self) }\n" <>
+  "    #[inline(always)] fn purust_make_mut(&mut self) -> &mut T where T: Clone { perceus_ptr::PerceusPtr::make_mut(self) }\n" <>
+  "    #[inline(always)] fn purust_strong_count(&self) -> usize { perceus_ptr::PerceusPtr::strong_count(self) }\n" <>
+  "    #[inline(always)] fn purust_ptr_eq(a: &Self, b: &Self) -> bool { perceus_ptr::PerceusPtr::ptr_eq(a, b) }\n" <>
+  "}\n" <>
+  "#[inline(always)]\npub fn arc_try_unwrap_fast<S: PurustSharedOps>(arc: S) -> Result<S::Inner, S> where S::Inner: Sized {\n" <>
+  "    arc.purust_try_unwrap()\n" <>
+  "}\n" <>
+  "#[inline(always)]\npub fn arc_get_mut_fast<S: PurustSharedOps>(arc: &mut S) -> Option<&mut S::Inner> {\n" <>
+  "    arc.purust_get_mut()\n" <>
+  "}\n" <>
+  "#[inline(always)]\npub fn arc_unwrap_or_clone_fast<S: PurustSharedOps>(arc: S) -> S::Inner where S::Inner: Sized + Clone {\n" <>
+  "    arc.purust_unwrap_or_clone()\n" <>
+  "}\n\n" <>
   pursStringRuntimeSource <>
   "pub struct TypedFuncBox {\n" <>
   "    pub dynamic: Value,\n" <>
@@ -125,6 +171,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   -- An Arc/Rc-owned payload (a native ADT or class dictionary) is erased
   -- unsized. Boxing keeps the existing allocation instead of nesting a second
   -- Rc around the owner; unwrapping hands the owner back with one refcount.
+  "    FastPerceus(PurustPerceus),\n" <>
   "    FastClass(PurustShared),\n" <>
   "    ClassShared(std::rc::Rc<dyn std::any::Any>),\n" <>
   "    Class(std::rc::Rc<dyn std::any::Any>),\n" <>
@@ -135,14 +182,14 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    SharedString(PursString),\n" <>
   "    String(String),\n" <>
   funcVariants <>
-  "    TypedFunc(std::rc::Rc<TypedFuncBox>),\n" <>
+  "    TypedFunc(perceus_ptr::PerceusPtr<TypedFuncBox>),\n" <>
   "    NativeRecord(std::rc::Rc<dyn NativeRecord>),\n" <>
   "    NativeArray(std::rc::Rc<NativeArrayOwner>),\n" <>
   "    NativeElement(std::rc::Rc<NativeArrayOwner>, usize),\n" <>
   "    Thunk(perceus_ptr::PerceusPtr<Thunk>),\n" <>
   "    Record_a(perceus_ptr::PerceusPtr<Record_a>),\n" <>
   "    DynamicRecord(perceus_ptr::PerceusPtr<RecordFields>),\n" <>
-  boxedRecordVariants <>
+  "    Record(PurustRecord),\n" <>
   "}\n" <>
   "#[cfg(target_pointer_width = \"64\")]\n" <>
   "const _: () = assert!(std::mem::size_of::<Value>() == 24);\n\n" <>
@@ -150,12 +197,10 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    #[inline(always)]\n" <>
   "    fn clone(&self) -> Self {\n" <>
   "        if self.is_copy_value() { return unsafe { std::ptr::read(self) }; }\n" <>
-  "        if perceus_ptr::INLINE_PERCEUS_U32 {\n" <>
-  "            if let Some(ptr) = self.perceus_raw() {\n" <>
-  "                unsafe {\n" <>
-  "                    perceus_ptr::inc_raw_u32(ptr);\n" <>
-  "                    return std::ptr::read(self);\n" <>
-  "                }\n" <>
+  "        if let Some(ptr) = self.perceus_raw() {\n" <>
+  "            unsafe {\n" <>
+  "                perceus_ptr::inc_raw_u32(ptr);\n" <>
+  "                return std::ptr::read(self);\n" <>
   "            }\n" <>
   "        }\n" <>
   "        match self {\n" <>
@@ -171,7 +216,6 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::Func2(v) => Value::Func2(v.clone()),\n" <>
   "            Value::Func3(v) => Value::Func3(v.clone()),\n" <>
   "            Value::Func4(v) => Value::Func4(v.clone()),\n" <>
-  "            Value::TypedFunc(v) => Value::TypedFunc(std::rc::Rc::clone(v)),\n" <>
   "            _ => self.clone_slow(),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -184,27 +228,58 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    #[inline(always)]\n" <>
   "    fn perceus_raw(&self) -> Option<*mut u8> {\n" <>
   "        match self {\n" <>
+  "            Value::FastPerceus(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::TypedFunc(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::Thunk(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::Record_a(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::DynamicRecord(p) => Some(p.as_raw_u8()),\n" <>
-  recordPerceusRawArms <>
+  "            Value::Record(p) => Some(p.as_raw_u8()),\n" <>
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
-  "    pub fn ptr_identity(&self) -> Option<usize> {\n" <>
+  "    pub fn typed_ptr_identity(&self) -> Option<(u8, usize)> {\n" <>
   "        match self.resolve() {\n" <>
-  "            Value::FastClass(v) => Some(v.as_ptr() as usize),\n" <>
-  "            Value::ClassShared(v) => Some(std::rc::Rc::as_ptr(v) as *const () as usize),\n" <>
-  "            Value::Class(v) => Some(std::rc::Rc::as_ptr(v) as *const () as usize),\n" <>
-  "            Value::Array(v) => Some(std::rc::Rc::as_ptr(v) as usize),\n" <>
-  "            Value::Int32Array(v) => Some(std::rc::Rc::as_ptr(v) as usize),\n" <>
-  "            Value::IntArray(v) => Some(std::rc::Rc::as_ptr(v) as usize),\n" <>
-  "            Value::NumberArray(v) => Some(std::rc::Rc::as_ptr(v) as usize),\n" <>
-  "            Value::Record_a(p) => Some(p.as_identity_ptr()),\n" <>
-  "            Value::DynamicRecord(p) => Some(p.as_identity_ptr()),\n" <>
-  recordIdentityArms <>
-  "            _ => None,\n" <>
+  "            " <> inlineCopyPat <> "\n" <>
+  "            | Value::String(_) | Value::SharedString(_) | Value::Thunk(_)\n" <>
+  "            | " <> funcIgnorePat <> " | Value::TypedFunc(_)\n" <>
+  "            | Value::NativeElement(_, _) => None,\n" <>
+  "            Value::FastPerceus(v) => Some((3, v.as_ptr() as usize)),\n" <>
+  "            Value::FastClass(v) => Some((3, v.as_ptr() as usize)),\n" <>
+  "            Value::ClassShared(v) => Some((3, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
+  "            Value::Class(v) => Some((0, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
+  "            Value::Array(v) => Some((1, std::rc::Rc::as_ptr(v) as usize)),\n" <>
+  "            Value::IntArray(v) => Some((2, std::rc::Rc::as_ptr(v) as usize)),\n" <>
+  "            Value::Int32Array(v) => Some((4, std::rc::Rc::as_ptr(v) as usize)),\n" <>
+  "            Value::NumberArray(v) => Some((5, std::rc::Rc::as_ptr(v) as usize)),\n" <>
+  "            Value::NativeArray(v) => Some((6, std::rc::Rc::as_ptr(v) as usize)),\n" <>
+  "            Value::NativeRecord(v) => Some((7, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
+  "            Value::Record_a(p) => Some((8, p.as_identity_ptr())),\n" <>
+  "            Value::DynamicRecord(p) => Some((8, p.as_identity_ptr())),\n" <>
+  "            Value::Record(p) => Some((9, p.identity_ptr())),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn ptr_identity(&self) -> Option<usize> {\n" <>
+  "        self.typed_ptr_identity().map(|(_, ptr)| ptr)\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn same_identity(&self, other: &Self) -> bool {\n" <>
+  "        let a = self.resolve();\n" <>
+  "        let b = other.resolve();\n" <>
+  "        if let (Some(sa), Some(sb)) = (a.as_str(), b.as_str()) {\n" <>
+  "            return sa == sb;\n" <>
+  "        }\n" <>
+  "        match (a, b) {\n" <>
+  "            (Value::Unit, Value::Unit) | (Value::Null, Value::Null) => true,\n" <>
+  "            (Value::Int(x), Value::Int(y)) => x == y,\n" <>
+  "            (Value::Number(x), Value::Number(y)) => x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),\n" <>
+  "            (Value::Bool(x), Value::Bool(y)) => x == y,\n" <>
+  "            (Value::Char(x), Value::Char(y)) => x == y,\n" <>
+  "            _ => match (a.typed_ptr_identity(), b.typed_ptr_identity()) {\n" <>
+  "                (Some(pa), Some(pb)) => pa == pb,\n" <>
+  "                _ => false,\n" <>
+  "            },\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline(never)]\n" <>
@@ -218,7 +293,6 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::Thunk(v) => Value::Thunk(v.clone()),\n" <>
   "            Value::Record_a(v) => Value::Record_a(v.clone()),\n" <>
   "            Value::DynamicRecord(v) => Value::DynamicRecord(v.clone()),\n" <>
-  recordCloneArms <>
   "            _ => unreachable!(),\n" <>
   "        }\n" <>
   "    }\n" <>

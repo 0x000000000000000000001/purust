@@ -10,7 +10,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(.
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
@@ -22,7 +22,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, TrmcListFilterSpec)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, inlineJoinThunk, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (inferTypeExpr, substLocalVar)
+import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars, substLocalVar)
 import Purust.Opt.ArenaRegion.Analysis (exprAllocatesInArena)
 import Purust.Opt.ArenaRegion.Emit (emitArenaValueArg)
 
@@ -117,7 +117,7 @@ tryEmitEndoListFold emitExpr renames valueEnums currentMod allZeroArity reuseCon
               Just ab | ab.paramIdx == idx ->
                 case stripCodegenWrappers argExpr of
                   NeutralExpr (Local _ _) | Just vNm <- localVarName argExpr, Set.member vNm curReuse.borrowedAdtVars -> vNm
-                  NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ _ cId _ fIdx))
+                  NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ (ProperName tyStr) cId _ fIdx))
                     | Just bNm <- localVarName base, Set.member bNm curReuse.borrowedAdtVars ->
                         let bMod = case mbM of
                               Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
@@ -129,7 +129,11 @@ tryEmitEndoListFold emitExpr renames valueEnums currentMod allZeroArity reuseCon
                             fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false declFTy
                             bCtor = sanitizeIdent (unwrap cId)
                             matchPats = String.joinWith ", " (map (\j -> if j == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-                        in if fRepr == ab.adtRepr then
+                        in if bMod == "Data_Map_Internal" && sanitizeIdent tyStr == "Map" then
+                             let raw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields curBound curAlive false argExpr
+                                 act = inferTypeExpr currentMod aritiesMap globalClassFields curBound argExpr
+                             in "(" <> boxUnbox renames valueEnums globalClassFields currentMod expTy act raw <> ").as_ref()"
+                           else if fRepr == ab.adtRepr then
                              "{ match " <> bNm <> " { " <> ab.innerAdt <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf.as_ref(), _ => unreachable!() } }"
                            else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then
                              "{ match " <> bNm <> " { " <> ab.innerAdt <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf.unwrap_class::<" <> ab.innerAdt <> ">(), _ => unreachable!() } }"
@@ -284,13 +288,9 @@ emitTrmcListFilter
 emitTrmcListFilter emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields innerBound capturedArr fnName ltDecl allArgsCode retTyStr spec =
   let
     predBound = Array.foldl (\b c -> Map.insert c Int b) innerBound spec.hoistedIntCaps
-    predReuse = boxCtx
-      { borrowedAdtVars = Set.insert spec.paramName boxCtx.borrowedAdtVars
-      , borrowedRcAdtVars = Set.delete spec.paramName boxCtx.borrowedRcAdtVars
-      , linearLoopMaps = Map.delete spec.paramName boxCtx.linearLoopMaps
-      , stackListParams = Map.delete spec.paramName boxCtx.stackListParams
-      , unboxedVars = Map.delete spec.paramName boxCtx.unboxedVars
-      }
+    predReuse =
+      let shadowed = shadowReuseVars [ spec.paramName ] boxCtx
+      in shadowed { borrowedAdtVars = Set.insert spec.paramName shadowed.borrowedAdtVars }
     predAlive = Set.fromFoldable (map sanitizeIdent capturedArr)
     predRaw = emitExpr renames valueEnums currentMod allZeroArity predReuse Nothing aritiesMap globalClassFields predBound predAlive false spec.predExpr
     predTy = inferTypeExpr currentMod aritiesMap globalClassFields predBound spec.predExpr

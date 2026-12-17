@@ -12,8 +12,8 @@ fn typed_scalar_round_trips_and_instances() {
     let missing = NullableProbe_missing();
     assert_eq!(NullableProbe_decodeInt(41, missing.clone()), 41);
     assert_eq!(NullableProbe_decodeInt(41, NullableProbe_intValue(0)), 0);
-    assert!(matches!(NullableProbe_roundTrip(Rc::new(Maybe::Nothing)).as_ref(), Maybe::Nothing));
-    let present = NullableProbe_roundTrip(Rc::new(Maybe::Just(Value::Int(7))));
+    assert!(matches!(NullableProbe_roundTrip(purust_core::adt_new(Maybe::Nothing)).as_ref(), Maybe::Nothing));
+    let present = NullableProbe_roundTrip(purust_core::adt_new(Maybe::Just(Value::Int(7))));
     assert!(matches!(present.as_ref(), Maybe::Just(value) if value.unwrap_int() == 7));
     assert!(!NullableProbe_eqInt(missing.clone(), NullableProbe_intValue(7)));
     assert!(NullableProbe_eqInt(NullableProbe_intValue(7), NullableProbe_intValue(7)));
@@ -27,9 +27,9 @@ fn typed_nested_null_collapses_but_present_retains_its_type() {
     let missing = NullableProbe_missing();
     assert_eq!(NullableProbe_decodeNested(41, NullableProbe_nest(missing.clone())), 41);
     assert_eq!(NullableProbe_decodeNested(41, NullableProbe_nest(NullableProbe_intValue(7))), 7);
-    let collapsed = NullableProbe_roundTripNested(Rc::new(Maybe::Just(boxed(missing))));
+    let collapsed = NullableProbe_roundTripNested(purust_core::adt_new(Maybe::Just(boxed(missing))));
     assert!(matches!(collapsed.as_ref(), Maybe::Nothing));
-    let present = NullableProbe_roundTripNested(Rc::new(Maybe::Just(boxed(NullableProbe_intValue(7)))));
+    let present = NullableProbe_roundTripNested(purust_core::adt_new(Maybe::Just(boxed(NullableProbe_intValue(7)))));
     let Maybe::Just(inner) = present.as_ref() else { panic!("expected Just"); };
     assert_eq!(NullableProbe_decodeInt(41, inner.unwrap_class::<Rc<Nullable>>().clone()), 7);
 }
@@ -85,7 +85,7 @@ fn wrapped_callbacks_preserve_captures_and_repeatability() {
 
 #[test]
 fn wrapped_records_retain_copy_on_write() {
-    let value = Value::Record_value(perceus_ptr::PerceusPtr::new(purust_core::Record_value { value: Some(Value::Int(7)) }));
+    let value = purust_core::Record_value::into_value(purust_core::Record_value { value: Some(Value::Int(7)) });
     let wrapped = NullableProbe_recordValue(value);
     assert_eq!(NullableProbe_replaceRecord(wrapped.clone(), 19).get_value().unwrap_int(), 19);
     assert_eq!(NullableProbe_readRecord(wrapped), 7);

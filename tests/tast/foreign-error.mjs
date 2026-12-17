@@ -145,7 +145,7 @@ try {
     const cargo = ['--offline', '--manifest-path', join(rust, 'Cargo.toml'), '--target-dir', cache, '-p', 'Purs_ForeignProbe'];
     cargoRun(`check-${mode}`, ['check', ...cargo, '--lib']);
     const code = readFileSync(join(rust, 'Purs_Foreign/src/lib.rs'), 'utf8');
-    assert.match(code, new RegExp(`ErrorAtIndex\\(i64, std::${mode === 'threaded' ? 'sync::Arc' : 'rc::Rc'}<crate::ForeignError>\\)`));
+    assert.match(code, new RegExp(`ErrorAtIndex\\(i64, (?:${mode === 'threaded' ? 'std::sync::Arc|perceus_ptr::PerceusPtr' : 'std::rc::Rc'})<crate::ForeignError>\\)`));
     assert.ok(code.includes(mode === 'threaded' ? threadedRust(actualFFI) : actualFFI), 'Generated code must include the actual Foreign FFI');
     for (const name of t.foreign) assert.equal([...code.matchAll(new RegExp(`^pub fn Foreign_${name}\\(`, 'gm'))].length, 1, `Exactly one native ${name}`);
     const tests = join(rust, 'Purs_ForeignProbe/tests'); mkdirSync(tests);

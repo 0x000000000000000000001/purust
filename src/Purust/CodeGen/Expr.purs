@@ -52,9 +52,9 @@ codegenExpr_
 codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr@(NeutralExpr syn) =
   let
     boxCtx =
-      if isNothing reuseContext.targetUnboxedRet && not reuseContext.targetCowStr && isNothing reuseContext.targetUnboxedEffScalar && Map.isEmpty reuseContext.deadCellCandidates && isNothing reuseContext.targetArrayPush && isNothing reuseContext.altFailJoin
+      if isNothing reuseContext.targetUnboxedRet && not reuseContext.targetCowStr && isNothing reuseContext.targetUnboxedEffScalar && Map.isEmpty reuseContext.deadCellCandidates && isNothing reuseContext.targetArrayPush && isNothing reuseContext.altFailJoin && Map.isEmpty reuseContext.tailLocalFnCaps
         then reuseContext
-        else reuseContext { targetUnboxedRet = Nothing, targetCowStr = false, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing }
+        else reuseContext { targetUnboxedRet = Nothing, targetCowStr = false, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing, tailLocalFnCaps = Map.empty }
     exprCtx = { emitExpr: codegenExpr_, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr }
   in
     if isJust reuseContext.targetUnboxedRet && not (isTailUnboxedNode currentMod reuseContext boxCtx mbLoop aritiesMap expr) then
@@ -68,6 +68,8 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
       emitFallbackArrayPush exprCtx
     else if not (Map.isEmpty reuseContext.deadCellCandidates) && not (isTailDeadCellNode expr) then
       codegenExpr_ renames valueEnums currentMod allZeroArity (reuseContext { deadCellCandidates = Map.empty }) mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr
+    else if not (Map.isEmpty reuseContext.tailLocalFnCaps) && not (isTailLocalFnNode expr) then
+      codegenExpr_ renames valueEnums currentMod allZeroArity (reuseContext { tailLocalFnCaps = Map.empty }) mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr
     else if isEffectNode expr && not inEffectBlock then
       emitEffectClosure exprCtx
     else case syn of
@@ -185,6 +187,13 @@ isTailDeadCellNode expr = case stripCodegenWrappers expr of
   NeutralExpr (Let _ _ _ _) -> true
   NeutralExpr (CtorSaturated _ _ _ _ _) -> true
   NeutralExpr (Lit (LitRecord _)) -> true
+  _ -> false
+
+isTailLocalFnNode :: NeutralExpr -> Boolean
+isTailLocalFnNode expr = case stripCodegenWrappers expr of
+  NeutralExpr (Branch _ _) -> true
+  NeutralExpr (Let _ _ _ _) -> true
+  NeutralExpr (LetRec _ _ _) -> true
   _ -> false
 
 isTailArrayPushNode :: String -> ReuseContext -> Map.Map String ExprType -> Boolean -> NeutralExpr -> Boolean

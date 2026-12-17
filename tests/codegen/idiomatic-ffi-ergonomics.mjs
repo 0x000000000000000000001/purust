@@ -12,7 +12,7 @@ import { ordString } from '../../output/Data.Ord/index.js';
 import { Just } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
 import {
-  ADT, Any, Array as ArrTy, ForAll, Func, Int, Number as Num, String as Str, TypeVar,
+  ADT, Any, Array as ArrTy, Boolean as BoolTy, ForAll, Func, Int, Number as Num, String as Str, TypeVar,
 } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import { adaptFfi } from '../../output/Purust.IdiomaticFfi/index.js';
 
@@ -355,4 +355,111 @@ pub fn smartStr(a: Box<str>, b: Rc<str>, c: Arc<str>) -> Arc<str> { Arc::from(fo
   assert.match(res.code, /\.into_boxed_str\(\)/);
   assert.match(res.code, /std::sync::Arc::<str>::from/);
   assert.match(res.code, /std::rc::Rc::<str>::from/);
+});
+
+test('Phase 6: lossless UTF-16 &[u16] / Vec<u16> for Prim.String without breaking Array Int', () => {
+  const rust = `
+use std::borrow::Cow;
+
+pub fn utf16Echo(input: &[u16]) -> Vec<u16> { input.to_vec() }
+pub fn utf16Cow(input: Cow<'_, [u16]>) -> Box<[u16]> { input.into_owned().into_boxed_slice() }
+pub fn sumU16Array(xs: &[u16]) -> i64 { xs.iter().map(|&n| n as i64).sum() }
+`;
+  const foreigns = mkForeigns([
+    ['utf16Echo', new Func([Str.value], Str.value)],
+    ['utf16Cow', new Func([Str.value], Str.value)],
+    ['sumU16Array', new Func([new ArrTy(Int.value)], Int.value)],
+  ]);
+  const res = adaptFfi(baseCfg)(foreigns)(rust);
+  assert.equal(res.isIdiomatic, true);
+  assert.match(res.code, /purust_core::purust_string_to_utf16\(a0\.as_str\(\)\)/);
+  assert.match(res.code, /purust_core::purust_string_from_utf16\(\(__res\)\.as_slice\(\)\)/);
+  assert.match(res.code, /pub fn Demo_utf16Echo__pborrow\(a0: &purust_core::PursString\)/);
+  assert.match(res.code, /unwrap_array\(\)\.iter\(\)\.map\(\|__el\| \(\(__el\.clone\(\)\)\.unwrap_int\(\)\) as u16\)/);
+  assert.doesNotMatch(res.code, /fn __purust_to_json/);
+});
+
+test('Phase 6: serde_json::Value & Option<serde_json::Value> bridging and import-form resolution', () => {
+  const foreignTy = new ADT('Foreign', ['Foreign', 'Foreign'], []);
+  const eitherTy = (l, r) => new ADT('Either', ['Data', 'Either', 'Either'], [l, r]);
+  const nullableTy = (inner) => new ADT('Nullable', ['Data', 'Nullable', 'Nullable'], [inner]);
+  const rust = `
+use serde_json::Value;
+
+pub const jsonNull: Value = Value::Null;
+pub fn isNull(value: &Option<Value>) -> bool { matches!(value, Some(Value::Null)) }
+pub fn patch(value: Option<Value>) -> Option<Value> { value }
+pub fn maybeJson(value: Option<&Value>) -> Option<Value> { value.cloned() }
+pub fn nullableJson(value: Option<Value>) -> Option<Value> { value }
+pub fn parseJson<R>(left: impl Fn(&str) -> R, right: impl Fn(Value) -> R, input: &str) -> R {
+    match serde_json::from_str::<Value>(input) {
+        Ok(v) => right(v),
+        Err(e) => left(&e.to_string()),
+    }
+}
+`;
+  const foreigns = mkForeigns([
+    ['jsonNull', foreignTy],
+    ['isNull', new Func([foreignTy], BoolTy.value)],
+    ['patch', new Func([foreignTy], foreignTy)],
+    ['maybeJson', new Func([maybeTy(foreignTy)], maybeTy(foreignTy))],
+    ['nullableJson', new Func([nullableTy(foreignTy)], nullableTy(foreignTy))],
+    ['parseJson', new Func([new Func([Str.value], eitherTy(Str.value, foreignTy)), new Func([foreignTy], eitherTy(Str.value, foreignTy)), Str.value], eitherTy(Str.value, foreignTy))],
+  ]);
+  const res = adaptFfi(baseCfg)(foreigns)(rust);
+  assert.equal(res.isIdiomatic, true);
+  assert.match(res.code, /fn __purust_to_json\(v: &purust_core::Value\)/);
+  assert.match(res.code, /fn __purust_from_json\(j: serde_json::Value\)/);
+  // Option<Value> on Foreign maps undefined <-> None (NOT Maybe)
+  assert.match(res.code, /let __arg0_ref = __purust_to_json\(&\(a0\)\);/);
+  assert.match(res.code, /std::option::Option::Some\(__j\) => __purust_from_json\(__j\), std::option::Option::None => purust_core::Value::Unit/);
+  // Option<&Value> on Maybe Foreign still uses Data.Maybe
+  assert.match(res.code, /Purs_Data_Maybe::Maybe::Just\(__v\)/);
+  // Option<Value> on Nullable Foreign still uses Data.Nullable
+  assert.match(res.code, /Purs_Data_Nullable::Data_Nullable_notNull/);
+  // Generic <R> returning concrete Either unboxes via into_class_shared
+  assert.match(res.code, /\(__res\)\.into_class_shared::<Purs_Data_Either::Either>\(\)/);
+  assert.match(res.code, /__cb0: serde_json::Value/);
+});
+
+test('Phase 6: Box<dyn Any + Send + Sync>, async microtask callbacks, and background Future return', () => {
+  const tvA = new TypeVar('a');
+  const eitherTy = new ADT('Either', ['Data', 'Either', 'Either'], [Str.value, Int.value]);
+  const effFn1 = new ADT('EffectFn1', ['Effect', 'Uncurried', 'EffectFn1'], [Str.value, unitTy]);
+  const rust = `
+use std::any::Any;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+type Opaque = Box<dyn Any + Send + Sync>;
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+pub fn dispatch(handler: Arc<dyn Fn(Opaque) -> Opaque + Send + Sync>, payload: Opaque) -> Opaque {
+    handler(payload)
+}
+
+pub async fn consume(
+    cb: impl Fn(String) -> BoxFuture<Result<(), String>> + Send + Sync + 'static,
+) -> Result<BoxFuture<Result<(), BoxError>>, String> {
+    let cb = Arc::new(cb);
+    Ok(Box::pin(async move {
+        cb("hi".to_owned()).await?;
+        Ok(())
+    }))
+}
+`;
+  const foreigns = mkForeigns([
+    ['dispatch', new ForAll('a', new Func([new Func([tvA], eitherTy), tvA], eitherTy))],
+    ['consume', new Func([effFn1], affTy(unitTy))],
+  ]);
+  const res = adaptFfi({ ...baseCfg, threaded: true })(foreigns)(rust);
+  assert.equal(res.isIdiomatic, true);
+  assert.match(res.code, /__cb0: Box<dyn std::any::Any \+ Send \+ Sync>/);
+  assert.match(res.code, /Box::new\(a1\) as Box<dyn std::any::Any \+ Send \+ Sync>/);
+  assert.match(res.code, /\.downcast::<purust_core::Value>\(\)/);
+  assert.match(res.code, /\.into_class_shared::<Purs_Data_Either::Either>\(\)/);
+  assert.match(res.code, /purust_core::aff::run_on_microtask\(move \|\|/);
+  assert.match(res.code, /purust_core::aff::spawn_background\(__res\); purust_core::Value::Unit/);
 });

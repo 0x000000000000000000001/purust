@@ -146,10 +146,19 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
         newHoistedEntries =
           map (\nm -> Tuple nm { cellVar: "__purust_cell_" <> nm, isST: true }) stHoistVars
           <> map (\nm -> Tuple nm { cellVar: "__purust_cell_" <> nm, isST: false }) effHoistVars
-        loopReuseContext = baseReuse { hoistedRefs = Map.union (Map.fromFoldable newHoistedEntries) baseReuse.hoistedRefs }
+        loopReuseContext =
+          let baseLoop = baseReuse { hoistedRefs = Map.union (Map.fromFoldable newHoistedEntries) baseReuse.hoistedRefs }
+          in if inEffectBlock then baseLoop
+             else baseLoop
+               { borrowedRefValVars = Set.empty
+               , borrowedRcAdtVars = Set.empty
+               , borrowedStrVars = Set.empty
+               , lazySelfVars = Map.empty
+               }
+        refArgFor nm = if Set.member nm loopReuseContext.borrowedRefValVars then nm else "&" <> nm
         hoistDecls =
-          String.joinWith "" (map (\nm -> "    let __purust_cell_" <> nm <> " = " <> stPrefix <> "Control_Monad_ST_Internal_unwrap_cell(&" <> nm <> ");\n") stHoistVars)
-          <> String.joinWith "" (map (\nm -> "    let __purust_cell_" <> nm <> " = " <> effRefPrefix <> "Effect_Ref_unwrap_cell(&" <> nm <> ");\n") effHoistVars)
+          String.joinWith "" (map (\nm -> "    let __purust_cell_" <> nm <> " = " <> stPrefix <> "Control_Monad_ST_Internal_unwrap_cell(" <> refArgFor nm <> ");\n") stHoistVars)
+          <> String.joinWith "" (map (\nm -> "    let __purust_cell_" <> nm <> " = " <> effRefPrefix <> "Effect_Ref_unwrap_cell(" <> refArgFor nm <> ");\n") effHoistVars)
 
         genStepBody = emitTailRecStepBody
           { emitExpr
@@ -315,8 +324,19 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
           let
             expandedOuter = expandLocalFnCaptures baseReuse.localDirectFns outerFree
             captureVars = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable expandedOuter)
-            toCloneOutside = Array.filter (\v -> Set.member v alive) captureVars
-            outsideClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") toCloneOutside)
+            mustOwnOutside v =
+              Set.member v alive
+                || Set.member v baseReuse.borrowedRefValVars
+                || Set.member v baseReuse.borrowedRcAdtVars
+                || Set.member v baseReuse.borrowedStrVars
+            toCloneOutside = Array.filter mustOwnOutside captureVars
+            ownOutsideExpr v =
+              let sv = sanitizeIdent v
+              in if Set.member v baseReuse.borrowedRefValVars then "(*" <> sv <> ").clone()"
+                 else if Set.member v baseReuse.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
+                 else if Set.member v baseReuse.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
+                 else sv <> ".clone()"
+            outsideClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> ownOutsideExpr v <> ";\n") toCloneOutside)
             insideClones = String.joinWith "" (map (\v -> "        let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") captureVars)
           in
             "{\n" <> preludeCode <> deferredSeedDecls.outside <>

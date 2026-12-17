@@ -156,21 +156,47 @@ ffiRuntimeSource =
   "        Value::DynamicRecord(perceus_ptr::PerceusPtr::new(record))\n" <>
   "    }\n" <>
   "    pub fn any_record_fields(&self) -> Option<RecordFields> {\n" <>
-  "        if let Value::Class(native) | Value::ClassShared(native) = self.resolve() {\n" <>
-  "            if let Some(object) = native.downcast_ref::<std::rc::Rc<SharedRecord>>() {\n" <>
-  "                return Some(object.snapshot_fields());\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::FastClass(native) => {\n" <>
+  "                if let Some(object) = native.downcast_ref::<SharedRecord>() {\n" <>
+  "                    return Some(object.snapshot_fields());\n" <>
+  "                }\n" <>
   "            }\n" <>
+  "            Value::Class(native) | Value::ClassShared(native) => {\n" <>
+  "                if let Some(object) = native.downcast_ref::<std::rc::Rc<SharedRecord>>() {\n" <>
+  "                    return Some(object.snapshot_fields());\n" <>
+  "                }\n" <>
+  "                if let Some(object) = native.downcast_ref::<SharedRecord>() {\n" <>
+  "                    return Some(object.snapshot_fields());\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            _ => {}\n" <>
   "        }\n" <>
   "        self.__purust_record_fields()\n" <>
   "    }\n" <>
   "    pub fn with_record_field(&self, key: &str, value: Value) -> Value {\n" <>
   "        let raw_key = purust_string_from_utf8(key);\n" <>
-  "        if let Value::Class(native) | Value::ClassShared(native) = self.resolve() {\n" <>
-  "            if let Some(object) = native.downcast_ref::<std::rc::Rc<SharedRecord>>() {\n" <>
-  "                let next = object.snapshot();\n" <>
-  "                next.insert(raw_key, value);\n" <>
-  "                return Value::Class(std::rc::Rc::new(std::rc::Rc::new(next)));\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::FastClass(native) => {\n" <>
+  "                if let Some(object) = native.downcast_ref::<SharedRecord>() {\n" <>
+  "                    let next = object.snapshot();\n" <>
+  "                    next.insert(raw_key, value);\n" <>
+  "                    return Value::Class(std::rc::Rc::new(std::rc::Rc::new(next)));\n" <>
+  "                }\n" <>
   "            }\n" <>
+  "            Value::Class(native) | Value::ClassShared(native) => {\n" <>
+  "                if let Some(object) = native.downcast_ref::<std::rc::Rc<SharedRecord>>() {\n" <>
+  "                    let next = object.snapshot();\n" <>
+  "                    next.insert(raw_key, value);\n" <>
+  "                    return Value::Class(std::rc::Rc::new(std::rc::Rc::new(next)));\n" <>
+  "                }\n" <>
+  "                if let Some(object) = native.downcast_ref::<SharedRecord>() {\n" <>
+  "                    let next = object.snapshot();\n" <>
+  "                    next.insert(raw_key, value);\n" <>
+  "                    return Value::Class(std::rc::Rc::new(std::rc::Rc::new(next)));\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            _ => {}\n" <>
   "        }\n" <>
   "        self.clone().__purust_set_field(&raw_key, value)\n" <>
   "    }\n" <>

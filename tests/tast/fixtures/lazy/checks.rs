@@ -20,7 +20,7 @@ fn native_consumer_retains_and_reads_the_same_cell() {
 fn the_control_lazy_dictionary_wraps_the_foreign_lazy_payload() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let dictionary: Rc<Purs_Control_Lazy::Lazy> = Data_Lazy_lazyLazy();
+    let dictionary = Data_Lazy_lazyLazy();
     let boxed = (dictionary.defer)(Func1::Shared(Rc::new(move |_| {
         seen.fetch_add(1, Ordering::SeqCst);
         Value::Class(Rc::new(LazyProbe_construct(42)))

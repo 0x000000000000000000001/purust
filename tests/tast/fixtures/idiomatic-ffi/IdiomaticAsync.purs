@@ -1,8 +1,10 @@
 module IdiomaticAsync where
 
 import Prelude
+import Data.Either (Either)
 import Effect (Effect)
 import Effect.Aff.Compat (EffectFnAff)
+import Effect.Uncurried (EffectFn1)
 
 foreign import data CancelFlag :: Type
 foreign import data OrderedQueue :: Type
@@ -35,3 +37,7 @@ foreign import rollbackTx :: Tx -> EffectFnAff Unit
 foreign import newCommitOnly :: String -> Effect CommitOnlyTx
 foreign import appendCommitOnly :: CommitOnlyTx -> String -> Effect Unit
 foreign import finishCommitOnly :: CommitOnlyTx -> EffectFnAff String
+foreign import startStreamIdiomatic :: Array String -> EffectFn1 String Unit -> EffectFnAff Unit
+foreign import startStreamIdiomaticAck :: Array String -> CancelFlag -> EffectFn1 String Unit -> EffectFnAff Unit
+foreign import boxedFuturePush :: OrderedQueue -> String -> EffectFnAff String
+foreign import routeAny :: forall a. (a -> Either String Int) -> a -> Either String Int

@@ -126,7 +126,7 @@ emitTupleMapBatchPipeline emitExpr asFlatVec renames valueEnums currentMod allZe
         "        let mut __mb_tbl: std::collections::HashMap<(i64, " <> mapPrefix <> "__PurustFlatStrKey), " <> tblValTy <> ", purust_core::PurustFxBuildHasher> = std::collections::HashMap::with_capacity_and_hasher(" <> capExpr <> ", Default::default());\n"
       else
         "        let mut __mb_tbl: std::collections::HashMap<(i64, " <> mapPrefix <> "__PurustFlatStrKey), " <> tblValTy <> ", purust_core::PurustFxBuildHasher> = std::collections::HashMap::with_capacity_and_hasher(" <> capExpr <> ", Default::default());\n" <>
-        "        " <> mapPrefix <> "__purust_map_visit_entries(__mb_init.as_ref(), &mut |__k, __v| {\n" <>
+        "        " <> mapPrefix <> "__purust_map_visit_entries_all(__mb_init.as_ref(), &mut |__k, __v| {\n" <>
         "            let " <> tupleRust <> "::Tuple(ref __k0, ref __k1) = *__k.unwrap_class::<" <> tupleRust <> ">();\n" <>
         "            __mb_tbl.insert((__k0.unwrap_int(), " <> mapPrefix <> "__PurustFlatStrKey::from_str(__k1.unwrap_string_ref())), " <> (if asFlatVec then "__v.clone()" else "(__k.clone(), __v.clone())") <> ");\n" <>
         "        });\n"
@@ -245,7 +245,7 @@ emitTupleMapBatchPipeline emitExpr asFlatVec renames valueEnums currentMod allZe
     slowReturn =
       if asFlatVec then
         "        let mut __mb_fb: std::collections::HashMap<(i64, " <> mapPrefix <> "__PurustFlatStrKey), crate::UnknownType, purust_core::PurustFxBuildHasher> = std::collections::HashMap::with_capacity_and_hasher(" <> mapPrefix <> "__purust_map_sz(__fl_acc.as_ref()) as usize, Default::default());\n" <>
-        "        " <> mapPrefix <> "__purust_map_visit_entries(__fl_acc.as_ref(), &mut |__k, __v| {\n" <>
+        "        " <> mapPrefix <> "__purust_map_visit_entries_all(__fl_acc.as_ref(), &mut |__k, __v| {\n" <>
         "            let " <> tupleRust <> "::Tuple(ref __k0, ref __k1) = *__k.unwrap_class::<" <> tupleRust <> ">();\n" <>
         "            __mb_fb.insert((__k0.unwrap_int(), " <> mapPrefix <> "__PurustFlatStrKey::from_str(__k1.unwrap_string_ref())), __v.clone());\n" <>
         "        });\n" <>

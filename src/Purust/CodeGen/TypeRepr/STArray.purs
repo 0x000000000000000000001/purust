@@ -121,7 +121,7 @@ stArrGetOpt info idxCode =
 stArrGetOptTyped :: Maybe String -> { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean } -> String -> String
 stArrGetOptTyped mbRecStruct info idxCode = case info.elemKind, mbRecStruct of
   STArrBoxed, Just structName ->
-    "usize::try_from(" <> idxCode <> ").ok().and_then(|__i| " <> info.vecVar <> ".get(__i).map(|__v| match __v { purust_core::Value::" <> structName <> "(ref __rc) => purust_core::Value::" <> structName <> "(__rc.clone()), __o => __o.clone() }))"
+    "usize::try_from(" <> idxCode <> ").ok().and_then(|__i| " <> info.vecVar <> ".get(__i).map(|__v| purust_core::" <> structName <> "::clone_if_value(__v).unwrap_or_else(|| __v.clone())))"
   _, _ -> stArrGetOpt info idxCode
 
 isUnboxedRecordScalarTy :: ExprType -> Boolean

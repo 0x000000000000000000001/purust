@@ -46,16 +46,13 @@ isIdentCont c = isIdentStart c || (c >= '0' && c <= '9')
 isWs :: Char -> Boolean
 isWs c = c == ' ' || c == '\t' || c == '\n' || c == '\r'
 
-sliceAt :: Int -> Int -> String -> String
-sliceAt = SCU.slice
-
 tokenize :: String -> Array Token
 tokenize src = Array.fromFoldable (List.reverse (go 0 Nil))
   where
   chars = SCU.toCharArray src
   len = Array.length chars
   charAt idx = Array.index chars idx
-  startsWithAt pat idx = sliceAt idx (idx + SCU.length pat) src == pat
+  sliceRange start end = SCU.fromCharArray (Array.slice start end chars)
 
   go i acc
     | i >= len = acc
@@ -67,7 +64,7 @@ tokenize src = Array.fromFoldable (List.reverse (go 0 Nil))
           | c == '/' && charAt (i + 1) == Just '/' ->
               let
                 end = skipToNewline (i + 2)
-                body = String.trim (sliceAt (i + 2) end src)
+                body = String.trim (sliceRange (i + 2) end)
               in if body == "purust:consume" then
                 go end (Cons { kind: TokConsumeDirective, start: i, end } acc)
               else case String.stripPrefix (Pattern "purust:export ") body of
@@ -99,7 +96,7 @@ tokenize src = Array.fromFoldable (List.reverse (go 0 Nil))
           | c == 'r' && charAt (i + 1) == Just '#' && maybeIdentStart (charAt (i + 2)) ->
               let
                 end = skipIdent (i + 2)
-                clean = sliceAt (i + 2) end src
+                clean = sliceRange (i + 2) end
               in go end (Cons { kind: TokIdent ("r#" <> clean) clean, start: i, end } acc)
           -- Normal string "..."
           | c == '"' ->
@@ -113,17 +110,17 @@ tokenize src = Array.fromFoldable (List.reverse (go 0 Nil))
           | isIdentStart c ->
               let
                 end = skipIdent (i + 1)
-                ident = sliceAt i end src
+                ident = sliceRange i end
               in go end (Cons { kind: TokIdent ident ident, start: i, end } acc)
           -- Number literal
           | c >= '0' && c <= '9' ->
               let end = skipNumber (i + 1)
               in go end (Cons { kind: TokOther, start: i, end } acc)
           -- Two-char punctuation
-          | startsWithAt "::" i -> go (i + 2) (Cons { kind: TokPunct "::", start: i, end: i + 2 } acc)
-          | startsWithAt "->" i -> go (i + 2) (Cons { kind: TokPunct "->", start: i, end: i + 2 } acc)
-          | startsWithAt "=>" i -> go (i + 2) (Cons { kind: TokPunct "=>", start: i, end: i + 2 } acc)
-          | startsWithAt ".." i -> go (i + 2) (Cons { kind: TokPunct "..", start: i, end: i + 2 } acc)
+          | c == ':' && charAt (i + 1) == Just ':' -> go (i + 2) (Cons { kind: TokPunct "::", start: i, end: i + 2 } acc)
+          | c == '-' && charAt (i + 1) == Just '>' -> go (i + 2) (Cons { kind: TokPunct "->", start: i, end: i + 2 } acc)
+          | c == '=' && charAt (i + 1) == Just '>' -> go (i + 2) (Cons { kind: TokPunct "=>", start: i, end: i + 2 } acc)
+          | c == '.' && charAt (i + 1) == Just '.' -> go (i + 2) (Cons { kind: TokPunct "..", start: i, end: i + 2 } acc)
           | otherwise ->
               go (i + 1) (Cons { kind: TokPunct (SCU.singleton c), start: i, end: i + 1 } acc)
 
@@ -192,7 +189,7 @@ tokenize src = Array.fromFoldable (List.reverse (go 0 Nil))
           Tuple (idx + 3) TokChar
         else
           let end = skipIdent (idx + 2)
-          in Tuple end (TokLifetime (sliceAt idx end src))
+          in Tuple end (TokLifetime (sliceRange idx end))
       Just _ ->
         if charAt (idx + 2) == Just '\'' then Tuple (idx + 3) TokChar
         else Tuple (idx + 1) (TokPunct "'")

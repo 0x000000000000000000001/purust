@@ -41,7 +41,10 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       mkMapEmptyExpr mExpr =
         NeutralExpr (Typed Boolean (NeutralExpr (App (NeutralExpr (Var (Qualified (Just (ModuleName "Data.Map.Internal")) (Ident "isEmpty")))) (NonEmptyArray.singleton mExpr))))
       isFlatOrStd mExpr =
-        hasStandardMapIn aritiesMap
+        -- In dev mode ordinary calls bypass map intrinsics. Synthesizing
+        -- size/isEmpty there can turn their own definitions into self-calls.
+        -- Keep the branch and its representation-aware tag/field reads.
+        (not reuseContext.devMode && hasStandardMapIn aritiesMap)
           || fromMaybe false (map (\v -> Map.member v reuseContext.flatMapVars || Map.member v reuseContext.linearLoopMaps) (localVarName mExpr))
     in case matchInlinedMapSizeOrEmptyExpr currentMod expr of
       Just (InlinedMapSize mExpr) | not inEffectBlock && isFlatOrStd mExpr ->
@@ -257,9 +260,33 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               PrimOp (Op1 _ a) -> goT a
               PrimOp (Op2 _ l r) -> goT l <> goT r
               _ -> []
-          armAliveFor body = case effReuse.altFailJoin of
-            Just aj | canHitFailCtor aj.failCtor body -> Set.union alive aj.fbAlive
-            _ -> alive
+          pruneTailLocalFnAlive rCtx body baseAlive =
+            if Map.isEmpty rCtx.tailLocalFnCaps then Tuple rCtx baseAlive
+            else
+              let rawArmFvs = freeVariables body
+                  isReachable fnNm = Set.member fnNm rawArmFvs || Set.member fnNm baseAlive
+                  kept = Map.filterKeys isReachable rCtx.tailLocalFnCaps
+                  dropped = Map.filterKeys (not <<< isReachable) rCtx.tailLocalFnCaps
+              in if Map.isEmpty dropped then Tuple rCtx baseAlive
+                 else
+                   let keptCaps = Array.foldl Set.union Set.empty (Array.fromFoldable (Map.values kept))
+                       otherLiveCaps = Array.foldl (\acc (Tuple fnNm lf) ->
+                         if not (Map.member fnNm rCtx.tailLocalFnCaps) && isReachable fnNm
+                           then Set.union acc (Set.fromFoldable lf.captures)
+                           else acc
+                       ) Set.empty (Map.toUnfoldable rCtx.localDirectFns :: Array (Tuple String _))
+                       loopLiveCaps = case mbLoop of
+                         Just lp | isReachable lp.name -> Set.fromFoldable lp.captures
+                         _ -> Set.empty
+                       droppedCaps = Array.foldl Set.union Set.empty (Array.fromFoldable (Map.values dropped))
+                       toRemove = Set.difference droppedCaps (Set.unions [ keptCaps, otherLiveCaps, loopLiveCaps ])
+                   in Tuple (rCtx { tailLocalFnCaps = kept }) (Set.difference baseAlive toRemove)
+          armAliveFor body =
+            let base = case effReuse.altFailJoin of
+                  Just aj | canHitFailCtor aj.failCtor body -> Set.union alive aj.fbAlive
+                  _ -> alive
+            in case pruneTailLocalFnAlive effReuse body base of
+              Tuple _ a' -> a'
           armDeadCellsFor condsSoFar bodyFvs body =
             let tested = Array.nub (Array.concatMap testedRcAdtLocals condsSoFar)
                 effAlive = armAliveFor body
@@ -304,7 +331,8 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 (inferTypeExpr currentMod aritiesMap globalClassFields armBound body) raw
           genBranchBodyWith armReuse armBound body =
             let
-              cleanReuse = armReuse { deadCellCandidates = Map.empty, provenIntCtorVars = Map.empty }
+              Tuple prunedReuse prunedAlive = pruneTailLocalFnAlive armReuse body alive
+              cleanReuse = prunedReuse { deadCellCandidates = Map.empty, provenIntCtorVars = Map.empty, tailLocalFnCaps = Map.empty }
               shouldTryOutline =
                 isNothing mbLoop
                   && not (alwaysDiverges body)
@@ -314,17 +342,17 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      )
             in
               if not shouldTryOutline then
-                emitBranchBodyRaw armReuse armBound alive body
+                emitBranchBodyRaw prunedReuse armBound prunedAlive body
               else
                 let
                   inArr = Array.filter (_ /= "_") (Array.fromFoldable (freeVariables body))
                   allCapturable = Array.all (\v -> Map.member v armBound && not (isSpecialLocalVar cleanReuse v)) inArr
                 in
                   if not allCapturable then
-                    emitBranchBodyRaw armReuse armBound alive body
+                    emitBranchBodyRaw prunedReuse armBound prunedAlive body
                   else
                     let
-                      clones = Array.filter (\v -> Set.member v alive) inArr
+                      clones = Array.filter (\v -> Set.member v prunedAlive) inArr
                       innerCode = emitBranchBodyRaw cleanReuse armBound Set.empty body
                     in
                       if Array.null clones then

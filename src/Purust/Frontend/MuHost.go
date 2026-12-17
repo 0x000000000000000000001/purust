@@ -83,6 +83,8 @@ type PurustMuDagPlan struct {
 // File and directory I/O
 // ===========================================================================
 
+func EnableBatchMode() {}
+
 func ReadTextFile(path string) PurustMuReadResult {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -108,9 +110,9 @@ func ReadTextFilesPar(paths []string) []PurustMuReadFileItem {
 		}
 		return out
 	}
-	workers := runtime.GOMAXPROCS(0) * 2
-	if workers > 32 {
-		workers = 32
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
 	}
 	if workers > n {
 		workers = n
@@ -173,9 +175,9 @@ func StatFilesPar(paths []string) []PurustMuStatItem {
 		}
 		return out
 	}
-	workers := runtime.GOMAXPROCS(0) * 2
-	if workers > 32 {
-		workers = 32
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
 	}
 	if workers > n {
 		workers = n
@@ -223,9 +225,9 @@ func WriteFilesPar(items []PurustMuWriteFileItem) PurustMuWriteResult {
 		return PurustMuWriteResult{Ok: true, Error: ""}
 	}
 	errs := make([]string, n)
-	workers := runtime.GOMAXPROCS(0) * 2
-	if workers > 32 {
-		workers = 32
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
 	}
 	if workers > n {
 		workers = n
@@ -266,9 +268,9 @@ func WriteOutputsPar(outputDir string, quiet bool, items []PurustMuWriteOutputIt
 		return PurustMuWriteResult{Ok: false, Error: "mu: failed to create " + outputDir + ": " + err.Error()}
 	}
 	errs := make([]string, n)
-	workers := runtime.GOMAXPROCS(0) * 2
-	if workers > 32 {
-		workers = 32
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
 	}
 	if workers > n {
 		workers = n
@@ -846,17 +848,19 @@ func RunDag(
 			cursor[d]++
 		}
 	}
-	cpHeight := make([]int64, n)
 	cpWeight := make([]int64, n)
 	for i := n - 1; i >= 0; i-- {
-		maxH := int64(0)
+		maxW := int64(0)
 		for k := revOffsets[i]; k < revOffsets[i+1]; k++ {
-			if h := cpHeight[revFlat[k]]; h > maxH {
-				maxH = h
+			if w := cpWeight[revFlat[k]]; w > maxW {
+				maxW = w
 			}
 		}
-		cpHeight[i] = maxH + 1
-		cpWeight[i] = cpHeight[i]*10000000 + priorities[i]
+		selfW := priorities[i]
+		if selfW < 256 {
+			selfW = 256
+		}
+		cpWeight[i] = selfW + maxW
 	}
 	ready := make([]int, 0, n)
 	heapPush := func(node int) {

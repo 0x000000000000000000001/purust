@@ -4,6 +4,7 @@ module Purust.CodeGen.Prelude.Primitives
   ) where
 
 import Prelude
+import Purust.CodeGen.Prelude.PerceusAdt (perceusAdtRuntimeSource)
 import Purust.CodeGen.Prelude.StackStrings (stackStringsRuntimeSource)
 
 primitivesRuntimeSource :: String
@@ -621,6 +622,7 @@ primitivesRuntimeSource =
   "        unsafe { (self.vtable.drop_rc)(self.ptr.0); }\n" <>
   "    }\n" <>
   "}\n\n" <>
+  perceusAdtRuntimeSource <>
   "#[cold]\n#[inline(never)]\nfn purust_show_number_len_slow(abs_n: f64, sign_len: i64) -> i64 {\n" <>
   "    let mut out = String::with_capacity(24);\n" <>
   "    purust_show_number_into(&mut out, abs_n);\n" <>

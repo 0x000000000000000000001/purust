@@ -54,7 +54,8 @@ fn boxed_closed_rejects_invalid_arguments_before_entering_its_loop() {
 
 #[test]
 fn same_named_adt_and_ordinary_newtype_keep_their_representations() {
-    let payload: Rc<X> = PipesXProbe_Payload(42);
+    let payload = PipesXProbe_Payload(42);
+    let _: &X = payload.as_ref();
     assert_eq!(PipesXProbe_readPayload(payload), 42);
     let count: i64 = PipesXProbe_Count(42);
     assert_eq!(PipesXProbe_readCount(count), 42);

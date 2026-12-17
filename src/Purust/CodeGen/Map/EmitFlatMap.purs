@@ -76,7 +76,7 @@ emitFlatMapProducer emitExpr renames valueEnums currentMod allZeroArity reuseCon
                   if isBorrowedRef && localVarName valExpr == Just elParam then
                     case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes elTy of
                       Just rec ->
-                        "match " <> elParam <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => purust_core::Value::" <> rec.structName <> "(std::clone::Clone::clone(__rr)), __rb => __rb.clone() }"
+                        "purust_core::" <> rec.structName <> "::clone_if_value(" <> elParam <> ").unwrap_or_else(|| (" <> elParam <> ").clone())"
                       Nothing ->
                         let vRaw = emitExpr renames valueEnums currentMod allZeroArity curReuse Nothing aritiesMap globalClassFields elBound vAlive false valExpr
                         in boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields elBound valExpr) vRaw

@@ -5,26 +5,27 @@ use std::rc::Rc;
 use std::cell::RefCell;
 
 fn pair(a: i64, b: i64) -> Value {
-    Value::Record_a_b(PerceusPtr::new(Record_a_b { a: Some(mk_int(a)), b: Some(mk_int(b)) }))
+    Record_a_b::into_value(Record_a_b { a: Some(mk_int(a)), b: Some(mk_int(b)) })
 }
 fn values(r: &Value) -> [i64; 2] { [r.get_a().unwrap_int(), r.get_b().unwrap_int()] }
 fn address(r: &Value) -> usize {
-    let Value::Record_a_b(ptr) = r else { panic!("pair") };
-    &**ptr as *const Record_a_b as usize
+    let Some(ptr) = Record_a_b::borrow_from_value(r) else { panic!("pair") };
+    ptr as *const Record_a_b as usize
 }
 fn nested() -> Value {
-    Value::Record_a_b(PerceusPtr::new(Record_a_b {
-        a: Some(mk_int(5)), b: Some(Value::Record_c_d(PerceusPtr::new(Record_c_d {
+    Record_a_b::into_value(Record_a_b {
+        a: Some(mk_int(5)), b: Some(Record_c_d::into_value(Record_c_d {
             c: Some(mk_int(7)), d: Some(mk_int(11))
-        })))
-    }))
+        }))
+    })
 }
 fn nested_values(r: &Value) -> [i64; 3] {
     [r.get_a().unwrap_int(), r.get_b().get_c().unwrap_int(), r.get_b().get_d().unwrap_int()]
 }
 fn child_address(r: &Value) -> usize {
-    let Value::Record_c_d(ptr) = r.get_b() else { panic!("child") };
-    &*ptr as *const Record_c_d as usize
+    let b = r.get_b();
+    let Some(ptr) = Record_c_d::borrow_from_value(&b) else { panic!("child") };
+    ptr as *const Record_c_d as usize
 }
 fn check_child_reuse() {
     let plus = || Func1::Static(|x: i64| x + 1);
@@ -83,21 +84,22 @@ fn check_child_reuse() {
     assert_eq!(Rc::strong_count(&drops), 1, "Staged child values release their captures on panic");
 }
 fn deep() -> Value {
-    Value::Record_a_b(PerceusPtr::new(Record_a_b {
-        a: Some(mk_int(5)), b: Some(Value::Record_c_d(PerceusPtr::new(Record_c_d {
-            c: Some(mk_int(7)), d: Some(Value::Record_e_f(PerceusPtr::new(Record_e_f {
+    Record_a_b::into_value(Record_a_b {
+        a: Some(mk_int(5)), b: Some(Record_c_d::into_value(Record_c_d {
+            c: Some(mk_int(7)), d: Some(Record_e_f::into_value(Record_e_f {
                 e: Some(mk_int(11)), f: Some(mk_int(13))
-            })))
-        })))
-    }))
+            }))
+        }))
+    })
 }
 fn deep_values(r: &Value) -> [i64; 4] {
     [r.get_a().unwrap_int(), r.get_b().get_c().unwrap_int(),
      r.get_b().get_d().get_e().unwrap_int(), r.get_b().get_d().get_f().unwrap_int()]
 }
 fn leaf_address(r: &Value) -> usize {
-    let Value::Record_e_f(ptr) = r.get_b().get_d() else { panic!("leaf") };
-    &*ptr as *const Record_e_f as usize
+    let d = r.get_b().get_d();
+    let Some(ptr) = Record_e_f::borrow_from_value(&d) else { panic!("leaf") };
+    ptr as *const Record_e_f as usize
 }
 fn check_record_path() {
     for mask in 0..8 {
@@ -192,9 +194,9 @@ fn main() {
     assert_eq!(values(&RecordRootMove_fromCall(make, old.clone())), [6, 11]);
     assert_eq!(*calls.borrow(), [99]);
 
-    let old = Value::Record_a_b(PerceusPtr::new(Record_a_b {
+    let old = Record_a_b::into_value(Record_a_b {
         a: Some(mk_int(7)), b: Some(Value::Func1(Func1::Static(|_| mk_int(99))))
-    }));
+    });
     let changed = RecordRootMove_capture(old);
     assert_eq!(changed.get_a().unwrap_int(), 8);
     assert_eq!((changed.get_b().unwrap_func1())(Value::Unit).unwrap_int(), 7,

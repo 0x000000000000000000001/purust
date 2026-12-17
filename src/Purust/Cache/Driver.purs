@@ -56,7 +56,7 @@ import Purust.IdiomaticFfi (collectFfiDirectInfo)
 import Purust.Metrics as Metrics
 import Purust.Opt.AdtMonomorph (monomorphizeAdts)
 import Purust.Opt.DecoderSchemas (decoderSchemaDirectives)
-import Purust.Opt.Monomorphization (buildGlobalTypes, monomorphizeLocalConstrained)
+import Purust.Opt.Monomorphization (addModuleTypes, buildGlobalTypes, monomorphizeLocalConstrained)
 import Purust.Parallel as Parallel
 import Purust.Threading (detectThreadedReasonFromPrecomputed, scanPurustCoreUsageRaw)
 import Purust.Workspace (WorkspaceModule(..), emitWorkspaceIncremental)
@@ -592,9 +592,16 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
         ) preMonoArr
       monoList =
         if opts.devMode then rawList
-        else monomorphizeAdts (buildGlobalTypes (Array.fromFoldable mono1)) mono1
-        where
-        mono1 = monomorphizeLocalConstrained (buildGlobalTypes (Array.fromFoldable rawList)) rawList
+        else
+          let
+            gt0 = buildGlobalTypes preMonoArr
+            mono1 = monomorphizeLocalConstrained gt0 rawList
+            gt1 = Array.foldl (\acc mod@(Module m) ->
+              case Map.lookup (unwrap m.name) preMonoMap of
+                Just p | Array.length m.decls == p.declCount -> acc
+                _ -> addModuleTypes acc mod
+            ) gt0 (Array.fromFoldable mono1)
+          in monomorphizeAdts gt1 mono1
       finalArr = List.toUnfoldable monoList :: Array (Module Ann)
   inputsArr <- liftEffect $ Parallel.parMapEffect jobs (readModuleInput opts.ffiDir) finalArr
   let inputsMap = Map.fromFoldable inputsArr

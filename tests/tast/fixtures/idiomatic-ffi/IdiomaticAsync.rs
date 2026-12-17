@@ -218,3 +218,67 @@ pub async fn finishCommitOnly(tx: CommitOnlyTx) -> Result<String, String> {
     tokio::task::yield_now().await;
     Ok(tx.label)
 }
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+type BoxFuture<T> = std::pin::Pin<Box<dyn Future<Output = T> + Send>>;
+type Opaque = Box<dyn std::any::Any + Send + Sync>;
+
+// Leak-free background stream: async microtask callback + returned background Future
+pub async fn startStreamIdiomatic(
+    items: Vec<String>,
+    on_item: impl Fn(String) -> BoxFuture<Result<(), String>> + Send + Sync + 'static,
+) -> Result<BoxFuture<Result<(), BoxError>>, String> {
+    let on_item = Arc::new(on_item);
+    Ok(Box::pin(async move {
+        for item in items {
+            tokio::task::yield_now().await;
+            on_item(item).await?;
+        }
+        Ok(())
+    }))
+}
+
+pub async fn startStreamIdiomaticAck(
+    items: Vec<String>,
+    acked_after_throw: Arc<CancelFlag>,
+    on_item: impl Fn(String) -> BoxFuture<Result<(), String>> + Send + Sync + 'static,
+) -> Result<BoxFuture<Result<(), BoxError>>, String> {
+    let on_item = Arc::new(on_item);
+    Ok(Box::pin(async move {
+        for item in items {
+            tokio::task::yield_now().await;
+            let is_poison = item == "poison";
+            if on_item(item).await.is_err() {
+                return Ok(());
+            }
+            if is_poison {
+                acked_after_throw.flag.store(true, Ordering::Release);
+            }
+        }
+        Ok(())
+    }))
+}
+
+// Non-async fn returning Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+pub fn boxedFuturePush(
+    queue: &OrderedQueue,
+    label: &str,
+) -> BoxFuture<Result<String, String>> {
+    let seq = {
+        let mut items = queue.items.lock().unwrap();
+        items.push(label.to_owned());
+        format!("box:{}:{}", items.len(), label)
+    };
+    Box::pin(async move {
+        tokio::task::yield_now().await;
+        Ok(seq)
+    })
+}
+
+// Threaded Arc<dyn Fn(Box<dyn Any + Send + Sync>) -> Box<dyn Any + Send + Sync> + Send + Sync>
+pub fn routeAny(
+    handler: Arc<dyn Fn(Opaque) -> Opaque + Send + Sync>,
+    payload: Opaque,
+) -> Opaque {
+    handler(payload)
+}

@@ -249,7 +249,8 @@ test('structural assertions for inline records, FieldValueEnum, Ctors reuse, var
   const preludeSample = codegenPreludeWithRenamesAndLayouts(emptyMap)(typedLayouts)(['c,n,tag', 'flag,num,val', 'a,b,label']);
   assert.match(preludeSample, /Record_c_n_tag\(InlineRec<Record_c_n_tag>\)/, 'Record_c_n_tag (<= 16B) must be stored in InlineRec');
   assert.match(preludeSample, /Record_flag_num_val\(InlineRec<Record_flag_num_val>\)/, 'Record_flag_num_val (16B) must be stored in InlineRec');
-  assert.match(preludeSample, /Record_a_b_label\(perceus_ptr::PerceusPtr<Record_a_b_label>\)/, 'Record_a_b_label (> 16B) must stay boxed in PerceusPtr');
+  assert.doesNotMatch(preludeSample, /Record_a_b_label\(InlineRec<Record_a_b_label>\)/, 'Record_a_b_label (> 16B) must stay boxed in PurustRecord');
+  assert.match(preludeSample, /static __PURUST_VTABLE_Record_a_b_label: RecordVTable/, 'Record_a_b_label (> 16B) must emit a boxed PurustRecord vtable');
   assert.match(preludeSample, /pub tag: u8/, 'FieldValueEnum must be stored as u8 in closed record struct');
   assert.match(preludeSample, /pub n: i32/, 'FieldInt must be stored as i32 in closed record struct');
 

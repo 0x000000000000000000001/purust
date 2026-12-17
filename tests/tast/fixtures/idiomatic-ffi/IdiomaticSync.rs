@@ -332,6 +332,29 @@ pub fn sumF64Slice(xs: &[f64]) -> f64 {
     xs.iter().sum()
 }
 
+pub fn utf16Echo(input: &[u16]) -> Vec<u16> {
+    input.to_vec()
+}
+
+pub fn sumU16Array(xs: &[u16]) -> i64 {
+    xs.iter().map(|&n| n as i64).sum()
+}
+
+pub fn chooseEither<R>(left: impl Fn(&str) -> R, right: impl Fn(i64) -> R, n: i64) -> R {
+    if n < 0 {
+        left("negative")
+    } else {
+        right(n * 2)
+    }
+}
+
+pub fn opaqueApply(
+    f: impl Fn(Box<dyn std::any::Any>) -> Box<dyn std::any::Any>,
+    x: Box<dyn std::any::Any>,
+) -> Box<dyn std::any::Any> {
+    f(x)
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;

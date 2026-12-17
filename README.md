@@ -18,10 +18,12 @@
 
 ---
 
-`purust` is an **autonomous native binary** embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
+`purust` is a **self-hosted native binary** embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
 [`purescript-backend-optimizer`](https://github.com/aristanetworks/purescript-backend-optimizer), and typed Rust codegen.
 It emits a standalone Cargo workspace and invokes your **Rust / Cargo** toolchain (`cargo build`) to produce standalone zero-GC native executables.
 Targets **Linux amd64**, **Linux arm64**, and **macOS arm64**.
+
+![purust single-binary pipeline: PureScript source through purust and cargo build into a standalone zero-GC native binary, with zero Node.js and zero purs](docs/assets/purust-funnel.png)
 
 ## Try it and delete it (no global install)
 
@@ -74,12 +76,6 @@ purust --main Main -o app && ./app       # Release build (default)
 purust --dev --watch --main Main -o app  # Fast incremental dev loop
 ```
 
-### Using PureScript libraries (`purust-*`)
-
-- **Pure PureScript libraries** (no JavaScript FFI) work directly from the PureScript Registry with no override.
-- **Libraries with JavaScript FFI** (`prelude`, `effect`, `console`, `arrays`, `strings`, `aff`, `argonaut-core`, `node-*`, ...) use their official `purust-*` Rust port under `workspace.extraPackages` in `spago.yaml`, then `spago fetch` once (or local `path:` checkouts with zero Spago).
-- Official `purust-*` ports need **zero `Cargo.toml`** configuration (built-in crate defaults + automatic `Rc`/`Arc` + Tokio switching for `Aff`). See the **[Libraries guide](docs/libraries.md)** for all 57 pinned ports and a copy-pasteable `extraPackages` snippet.
-
 Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-lsp)).
 
 <details>
@@ -131,42 +127,62 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 **Faster** than `purs` JS, hand-written C (`-O3`), and imperative Rust FFI.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg?v=b132e0d3">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-light.svg?v=fa81b7f0">
-  <img alt="Runtime comparison: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-light.svg?v=fa81b7f0">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg?v=9cf700be">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-light.svg?v=214b591b">
+  <img alt="Runtime comparison: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-light.svg?v=214b591b">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-c-dark.svg?v=47e13a56">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-c-light.svg?v=5dc0266d">
-  <img alt="Runtime comparison ratio vs C (-O3): purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-c-light.svg?v=5dc0266d">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-c-dark.svg?v=71959d08">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-c-light.svg?v=f872f2e8">
+  <img alt="Runtime comparison ratio vs C (-O3): purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-c-light.svg?v=f872f2e8">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-js-dark.svg?v=850ccc2b">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-js-light.svg?v=b2c95632">
-  <img alt="Runtime comparison ratio vs purs JS: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-js-light.svg?v=b2c95632">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-js-dark.svg?v=285681e7">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-js-light.svg?v=70e8e96f">
+  <img alt="Runtime comparison ratio vs purs JS: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-js-light.svg?v=70e8e96f">
 </picture>
 
 <sub>Source table: [N benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust)<br>Related tables: [Full-suite comparison](https://github.com/0x000000000000000000001/altbak.pub#c-reference) · [Extended (I/O, mutability, async)](https://github.com/0x000000000000000000001/altbak.pub#extended-results)</sub>
 
 ### Compilation
 
-**Faster end-to-end than `purs → JS` in `--dev` (opt-in), including `cargo build` (even with its additional AOT compilation steps compared to JIT JS backends), with ~1.4 s single-file incremental rebuilds in full LLVM `-O3` release mode.**
+**Faster end-to-end than `purs → JS` in `--dev` (opt-in), including `cargo build` (even with its additional AOT compilation steps compared to JIT JS backends; cold + 3 incremental scenarios across 2,711 modules).**
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-dark.svg?v=3dab3ae4">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-light.svg?v=4ec95a97">
-  <img alt="End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-light.svg?v=4ec95a97">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-dark.svg?v=8bba1fe2">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-light.svg?v=c522f1a7">
+  <img alt="End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-light.svg?v=c522f1a7">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-ratio-js-dark.svg?v=e3e5c5ba">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-ratio-js-light.svg?v=a0390b3c">
-  <img alt="End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-ratio-js-light.svg?v=a0390b3c">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-ratio-js-dark.svg?v=1e1acb01">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-ratio-js-light.svg?v=b608195f">
+  <img alt="End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-ratio-js-light.svg?v=b608195f">
+</picture>
+
+**Incremental rebuilds (3 single-file edits across 2,711 modules: entry literal, entry structural export, and shared utility):** faster than [Iris](https://github.com/purefunctor/purescript-iris) and 3.7× faster than `purs → JS` in `--dev` (including `cargo build`), with ~1.8 s single-file entry rebuilds even in full LLVM `-O3` release mode.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-inc-dark.svg?v=f1c7cd6a">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-inc-light.svg?v=a7b5fff2">
+  <img alt="Incremental b8x compilation (3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-inc-light.svg?v=a7b5fff2">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-inc-ratio-js-dark.svg?v=c606af14">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-inc-ratio-js-light.svg?v=084af5a8">
+  <img alt="Incremental b8x compilation ratio vs purs JS (3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-inc-ratio-js-light.svg?v=084af5a8">
 </picture>
 
 <sub>Source table: [`b8x` JS vs Go vs PHP vs Rust](https://github.com/0x000000000000000000001/altbak.pub#focus-on-b8x-js-vs-go-vs-php-vs-rust-end-to-end-compilation-2711-modules-testmain)<br>Related table: [N projects cold (vs JS host)](https://github.com/0x000000000000000000001/altbak.pub#-to-rust)</sub>
+
+## Using PureScript libraries (`purust-*`)
+
+- **Pure PureScript libraries** (no JavaScript FFI) work directly from the PureScript Registry with no override.
+- **Libraries with JavaScript FFI** (`prelude`, `effect`, `console`, `arrays`, `strings`, `aff`, `argonaut-core`, `node-*`, ...) use their official `purust-*` Rust port under `workspace.extraPackages` in `spago.yaml`, then `spago fetch` once (or local `path:` checkouts with zero Spago).
+- Official `purust-*` ports need **zero `Cargo.toml`** configuration (built-in crate defaults + automatic `Rc`/`Arc` + Tokio switching for `Aff`). See the **[Libraries guide](docs/libraries.md)** for all 57 pinned ports and a copy-pasteable `extraPackages` snippet.
 
 ## Why purust?
 
@@ -179,6 +195,10 @@ PureScript's type system pairs naturally with Rust's ownership model and Cargo e
 - **Exact PureScript semantics**: wrapping 32-bit `Int`, UTF-16 `String`/`Char`, and lazy, replayable `Effect` and `ST` evaluation.
 - **Zero Node.js, zero npm, zero `purs`**: just `purust` and Rust / Cargo.
 - **Thoroughly tested (`v1.0.0`)**: validated across the upstream PureScript fixture suite, `Rc` and `Arc` codegen suites, byte-identical native-vs-JS output parity, Rust-ported `purust-*` libraries, and CI regression guards ([Quality record](docs/quality.md)).
+
+![purust automatic memory and concurrency mode: PureScript code routed to single-threaded Rc for sync code or multi-threaded Arc + Tokio when Aff or async FFI is reachable](docs/assets/purust-rc-arc.png)
+
+![purust true multicore parallelism: same PureScript Aff running on single-threaded JS event loop vs multicore Tokio worker threads with zero GC](docs/assets/purust-parallel.png)
 
 ## Idiomatic Rust FFI
 
@@ -303,8 +323,8 @@ PureScript allows unrestricted aliasing and replayable effects, so `purust` wrap
 
 ```bash
 git clone https://github.com/0x000000000000000000001/purust.git && cd purust
-npm run build:native            # Native binary (mu + PBO + purust via gopurs)
-npm run build:native:rust       # Experimental self-hosted Rust binary
+npm run build:native            # Self-hosted native Rust binary (mu + PBO + purust via purust)
+npm run build:native:go         # Alternative native binary via gopurs + Go
 npm run build                   # Or build the JS host (bin/purust.js)
 npm run check && npm test       # Verify docs/conventions and run codegen tests
 ```
@@ -313,6 +333,6 @@ Contributions are very welcome (**AI-assisted contributions accepted**). See [de
 
 ## Credits and license
 
-Built on [mu](https://github.com/0x000000000000000000001/mu) and [Arista's purescript-backend-optimizer](https://github.com/aristanetworks/purescript-backend-optimizer), compiled natively with [gopurs](https://github.com/0x000000000000000000001/gopurs), inspired by [purescript-native](https://github.com/andyarvanitis/purescript-native) ([dev log](https://discourse.purescript.org/t/leveraging-modern-low-level-a-rust-backend-for-purescript/5932)).
+Built on [mu](https://github.com/0x000000000000000000001/mu) and [Arista's purescript-backend-optimizer](https://github.com/aristanetworks/purescript-backend-optimizer), self-hosted natively in Rust, inspired by [purescript-native](https://github.com/andyarvanitis/purescript-native) ([dev log](https://discourse.purescript.org/t/leveraging-modern-low-level-a-rust-backend-for-purescript/5932)).
 
 [MIT license](LICENSE) · [NOTICE](NOTICE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)

@@ -36,8 +36,8 @@ func DefaultJobs() int64 {
 	if n < 1 {
 		return 1
 	}
-	if n > 8 {
-		return 8
+	if n > 16 {
+		return 16
 	}
 	return int64(n)
 }

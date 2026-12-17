@@ -24,8 +24,9 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
-import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, isEffectNode, leadingAbsArity, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, uncurriedFnSignature, unwrapType)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, isEffectNode, leadingAbsArity, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, uncurriedFnSignature, unwrapType)
+import Purust.CodeGen.Types (ArrayIntrinsic(..))
 import Purust.CodeGen.Expr.CtorHelperExpand (expandLocalCtorHelpers)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, hasTailSelfCall)
 import Purust.CodeGen.Ir.Analysis (copyScalarType)
@@ -543,6 +544,15 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
     identOf mbId lvl = case mbId of
       Just (Ident n) -> sanitizeIdent n
       Nothing -> "lvl_" <> show (unwrap lvl)
+    collectDirectCalls e@(NeutralExpr syn) = case syn of
+      App fn args ->
+        let s0 = maybe Set.empty Set.singleton (directCallName modNameStr fn)
+        in Array.foldl (\a x -> Set.union a (collectDirectCalls x)) (Set.union s0 (collectDirectCalls fn)) (NonEmptyArray.toArray args)
+      UncurriedApp fn args ->
+        let s0 = maybe Set.empty Set.singleton (directCallName modNameStr fn)
+        in Array.foldl (\a x -> Set.union a (collectDirectCalls x)) (Set.union s0 (collectDirectCalls fn)) args
+      _ -> Array.foldl (\a x -> Set.union a (collectDirectCalls x)) Set.empty (exprChildren e)
+    calledFns = Array.foldl (\acc g -> Array.foldl (\s (Tuple _ e) -> Set.union s (collectDirectCalls e)) acc g.bindings) Set.empty groups
     varCapturedInClosure target = goC
       where
       goC e@(NeutralExpr syn) = case syn of
@@ -552,6 +562,35 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
         LetRec _ _ _ -> exprMentionsVar target e
         Let mbId lvl v b -> goC v || (identOf mbId lvl /= target && goC b)
         _ -> Array.any goC (exprChildren e)
+    varConsumedForReuse target = goR
+      where
+      rootOf e = case stripCodegenWrappers e of
+        NeutralExpr (Accessor b (GetProp _)) -> rootOf b
+        _ -> localVarName e
+      isOwningCall fn args =
+        case arrayIntrinsicCall modNameStr false fn args of
+          Just (TraverseArray { arr }) | localVarName arr == Just target -> true
+          _ -> case directCallName modNameStr fn of
+            Just fnNm ->
+              (fnNm == "Data_Traversable_traverse" || fnNm == "Data_Traversable_traverseArrayImpl"
+                || fnNm == "Data_Array_updateAt" || fnNm == "Data_Array_modifyAt"
+                || fnNm == "Data_Array_snoc" || fnNm == "Data_Array_cons"
+                || fnNm == "Data_Array_deleteAt" || fnNm == "Data_Array_insertAt"
+                || fnNm == "Data_Array_reverse" || fnNm == "Data_Array_sortBy")
+                && Array.any (\a -> localVarName a == Just target) args
+            Nothing -> false
+      goR e@(NeutralExpr syn) = case syn of
+        Typed _ inner -> goR inner
+        Syn.TypeApp inner _ -> goR inner
+        Update base _ | rootOf base == Just target -> true
+        App fn as | isOwningCall fn (NonEmptyArray.toArray as) -> true
+        UncurriedApp fn as | isOwningCall fn as -> true
+        Let mbId lvl v b -> goR v || (identOf mbId lvl /= target && goR b)
+        Abs _ _ -> false
+        UncurriedAbs _ _ -> false
+        UncurriedEffectAbs _ _ -> false
+        LetRec _ _ _ -> false
+        _ -> Array.any goR (exprChildren e)
     hasValBorrowUse target = goU
       where
       isReadArrayCall fn args = case directCallName modNameStr fn of
@@ -583,7 +622,7 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
           innerExpr = case expr of
             NeutralExpr (Typed _ inner) -> inner
             _ -> expr
-      in if rawNm == "main" || Set.member identName excluded || Array.null argTypes || isEffectNode innerExpr then Nothing
+      in if rawNm == "main" || Set.member identName excluded || not (Set.member identName calledFns) || Array.null argTypes || isEffectNode innerExpr then Nothing
          else case extractAbsParams (Array.length argTypes) innerExpr of
            Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin 220 body ->
              let deduped = dedupArgs params
@@ -595,6 +634,7 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
                          && exprMentionsVar pSan body
                          && localVarName (stripCodegenWrappers body) /= Just pSan
                          && not (varCapturedInClosure pSan body)
+                         && not (varConsumedForReuse pSan body)
                          && hasValBorrowUse pSan body
                       then Just i
                       else Nothing

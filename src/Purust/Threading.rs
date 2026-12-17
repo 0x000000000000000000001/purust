@@ -4,8 +4,57 @@ fn purust_rust_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+// Matches ^'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|[^\r\n])|[^'\\\r\n])' in O(1).
+fn purust_match_char_literal(source: &str, i: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if bytes.get(i) != Some(&b'\'') || i + 2 >= bytes.len() {
+        return None;
+    }
+    let next = bytes[i + 1];
+    if next == b'\\' {
+        let mut p = i + 2;
+        if p >= bytes.len() {
+            return None;
+        }
+        match bytes[p] {
+            b'u' if bytes.get(p + 1) == Some(&b'{') => {
+                p += 2;
+                let start = p;
+                while p < bytes.len() && (bytes[p].is_ascii_hexdigit() || bytes[p] == b'_') {
+                    p += 1;
+                }
+                if p > start && bytes.get(p) == Some(&b'}') && bytes.get(p + 1) == Some(&b'\'') {
+                    return Some(p + 2);
+                }
+                None
+            }
+            b'x' => {
+                if p + 3 < bytes.len()
+                    && bytes[p + 1].is_ascii_hexdigit()
+                    && bytes[p + 2].is_ascii_hexdigit()
+                    && bytes[p + 3] == b'\''
+                {
+                    return Some(p + 4);
+                }
+                None
+            }
+            b'\r' | b'\n' => None,
+            _ => {
+                let ch = source[p..].chars().next()?;
+                p += ch.len_utf8();
+                if bytes.get(p) == Some(&b'\'') { Some(p + 1) } else { None }
+            }
+        }
+    } else if next == b'\'' || next == b'\r' || next == b'\n' {
+        None
+    } else {
+        let ch = source[i + 1..].chars().next()?;
+        let p = i + 1 + ch.len_utf8();
+        if bytes.get(p) == Some(&b'\'') { Some(p + 1) } else { None }
+    }
+}
+
 fn purust_visit_rust_code(source: &str, mut visit: impl FnMut(usize, usize)) {
-    static CHARACTER: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
     let bytes = source.as_bytes();
     let (mut start, mut i) = (0, 0);
     while i < bytes.len() {
@@ -47,10 +96,7 @@ fn purust_visit_rust_code(source: &str, mut visit: impl FnMut(usize, usize)) {
                 }
                 protected = Some(end);
             } else if protected.is_none() && bytes[i] == b'\'' {
-                let character = CHARACTER.get_or_init(|| fancy_regex::Regex::new(
-                    r"^'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|[^\r\n])|[^'\\\r\n])'"
-                ).unwrap());
-                protected = character.find(rest).unwrap().map(|m| i + m.end());
+                protected = purust_match_char_literal(source, i);
             }
         }
         if let Some(end) = protected {
@@ -76,10 +122,13 @@ fn purust_map_rust_code(source: &str, mut transform: impl FnMut(&str, &mut Strin
     result
 }
 
-fn purust_thread_ownership(code: &str, result: &mut String) {
+fn purust_thread_ownership(code: &str, arc_helper_prefix: &str, result: &mut String) {
     let replaced;
     let code = if code.contains("std::rc::Rc") {
         replaced = code.replace("use std::rc::Rc;", "use std::sync::Arc as Rc;")
+            .replace("std::rc::Rc::try_unwrap(", &format!("{}arc_try_unwrap_fast(", arc_helper_prefix))
+            .replace("std::rc::Rc::get_mut(", &format!("{}arc_get_mut_fast(", arc_helper_prefix))
+            .replace("std::rc::Rc::unwrap_or_clone(", &format!("{}arc_unwrap_or_clone_fast(", arc_helper_prefix))
             .replace("std::rc::Rc", "std::sync::Arc");
         replaced.as_str()
     } else { code };
@@ -99,14 +148,344 @@ fn purust_thread_ownership(code: &str, result: &mut String) {
     result.push_str(&code[copied..]);
 }
 
+fn purust_threaded_rust_impl(source: &str) -> String {
+    purust_map_rust_code(source, |code, result| purust_thread_ownership(code, "purust_core::", result))
+}
+
 pub fn Purust_Threading_threadedRust(source: String) -> String {
-    purust_map_rust_code(&source, purust_thread_ownership)
+    purust_threaded_rust_impl(&source)
+}
+
+fn purust_is_simple_ident(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(purust_rust_word)
+}
+
+fn purust_is_perceus_target(mod_key: &str, perceus_set: &std::collections::HashSet<&str>, raw: &str) -> bool {
+    let t = raw.trim();
+    let t = t.strip_prefix("super::").unwrap_or(t);
+    if let Some(rest) = t.strip_prefix("Purs_") {
+        if let Some(sep) = rest.find("::") {
+            let m = &rest[..sep];
+            let ty = rest[sep + 2..].trim();
+            if purust_is_simple_ident(m) && purust_is_simple_ident(ty) {
+                let mut key = String::with_capacity(m.len() + 2 + ty.len());
+                key.push_str(m); key.push_str("::"); key.push_str(ty);
+                return perceus_set.contains(key.as_str());
+            }
+        }
+        return false;
+    }
+    let ty = if let Some(rest) = t.strip_prefix("crate::") { rest.trim() }
+        else if let Some(rest) = t.strip_prefix("self::") { rest.trim() }
+        else { t };
+    if purust_is_simple_ident(ty) {
+        let mut key = String::with_capacity(mod_key.len() + 2 + ty.len());
+        key.push_str(mod_key); key.push_str("::"); key.push_str(ty);
+        return perceus_set.contains(key.as_str());
+    }
+    false
+}
+
+fn purust_rewrite_adt_new_calls(code: &str) -> String {
+    const NEEDLE: &str = "std::rc::Rc::new(";
+    if !code.contains(NEEDLE) { return code.to_owned(); }
+    const KEEP_PREFIXES: [&str; 10] = [
+        "::Shared(", "Value::Class(", "Value::ClassShared(",
+        "Value::Array(", "Value::IntArray(", "Value::Int32Array(",
+        "Value::NumberArray(", "Value::NativeRecord(", "Value::NativeArray(",
+        "PurustSTBuf::Boxed(",
+    ];
+    const KEEP_ARGS: [&str; 3] = ["std::vec::Vec", "vec!", "Vec::"];
+    let mut out = String::with_capacity(code.len() + 64);
+    let mut pos = 0usize;
+    while let Some(rel) = code[pos..].find(NEEDLE) {
+        let idx = pos + rel;
+        out.push_str(&code[pos..idx]);
+        let before = &code[idx.saturating_sub(24)..idx];
+        let after = &code[idx + NEEDLE.len()..];
+        let keep = KEEP_PREFIXES.iter().any(|p| before.ends_with(p))
+            || KEEP_ARGS.iter().any(|a| after.starts_with(a));
+        if keep { out.push_str(NEEDLE); } else { out.push_str("purust_core::adt_new("); }
+        pos = idx + NEEDLE.len();
+    }
+    out.push_str(&code[pos..]);
+    out
+}
+
+fn purust_transform_generated_perceus(
+    mod_key: &str,
+    perceus_set: &std::collections::HashSet<&str>,
+    rewrite_new: bool,
+    code: &str,
+    out_buf: &mut String,
+) {
+    let mut s = code.to_owned();
+    if s.contains("purust_core::purust_impl_adt!(") {
+        const M: &str = "purust_core::purust_impl_adt!(";
+        let mut next = String::with_capacity(s.len() + 64);
+        let mut pos = 0usize;
+        while let Some(rel) = s[pos..].find(M) {
+            let idx = pos + rel;
+            next.push_str(&s[pos..idx]);
+            let start = idx + M.len();
+            if let Some(end_rel) = s[start..].find(");") {
+                let ty = s[start..start + end_rel].trim();
+                let mut key = String::with_capacity(mod_key.len() + 2 + ty.len());
+                key.push_str(mod_key); key.push_str("::"); key.push_str(ty);
+                if purust_is_simple_ident(ty) && perceus_set.contains(key.as_str()) {
+                    next.push_str("purust_core::purust_impl_perceus_adt!(");
+                    next.push_str(ty);
+                    next.push_str(");");
+                } else {
+                    next.push_str(&s[idx..start + end_rel + 2]);
+                }
+                pos = start + end_rel + 2;
+            } else {
+                next.push_str(M);
+                pos = start;
+            }
+        }
+        next.push_str(&s[pos..]);
+        s = next;
+    }
+    if s.contains("std::rc::Rc<") {
+        const M: &str = "std::rc::Rc<";
+        let mut next = String::with_capacity(s.len() + 128);
+        let mut pos = 0usize;
+        while let Some(rel) = s[pos..].find(M) {
+            let idx = pos + rel;
+            next.push_str(&s[pos..idx]);
+            let start = idx + M.len();
+            if let Some(end_rel) = s[start..].find('>') {
+                let inner = &s[start..start + end_rel];
+                if !inner.contains('<') && !inner.contains('\n') && purust_is_perceus_target(mod_key, perceus_set, inner) {
+                    next.push_str("perceus_ptr::PerceusPtr<");
+                    next.push_str(inner);
+                    next.push('>');
+                    pos = start + end_rel + 1;
+                    continue;
+                }
+            }
+            next.push_str(M);
+            pos = start;
+        }
+        next.push_str(&s[pos..]);
+        s = next;
+    }
+    for (needle, repl) in [
+        (".unwrap_class_shared::<", ".unwrap_class_perceus::<"),
+        (".into_class_shared::<", ".into_class_perceus::<"),
+    ] {
+        if s.contains(needle) {
+            let mut next = String::with_capacity(s.len() + 64);
+            let mut pos = 0usize;
+            while let Some(rel) = s[pos..].find(needle) {
+                let idx = pos + rel;
+                next.push_str(&s[pos..idx]);
+                let start = idx + needle.len();
+                if let Some(end_rel) = s[start..].find('>') {
+                    let inner = &s[start..start + end_rel];
+                    if !inner.contains('<') && !inner.contains('\n') && purust_is_perceus_target(mod_key, perceus_set, inner) {
+                        next.push_str(repl);
+                        next.push_str(inner);
+                        next.push('>');
+                        pos = start + end_rel + 1;
+                        continue;
+                    }
+                }
+                next.push_str(needle);
+                pos = start;
+            }
+            next.push_str(&s[pos..]);
+            s = next;
+        }
+    }
+    if rewrite_new {
+        s = purust_rewrite_adt_new_calls(&s);
+    }
+    if s.contains("std::thread_local!") {
+        const TL_HEAD: &str = "std::thread_local! { static ";
+        if s.contains(TL_HEAD) {
+            let mut next = String::with_capacity(s.len() + 64);
+            let mut pos = 0usize;
+            while let Some(rel) = s[pos..].find(TL_HEAD) {
+                let idx = pos + rel;
+                next.push_str(&s[pos..idx]);
+                let name_start = idx + TL_HEAD.len();
+                let matched = (|| {
+                    let colon = name_start + s[name_start..].find(": perceus_ptr::PerceusPtr<")?;
+                    let cell_name = &s[name_start..colon];
+                    if !purust_is_simple_ident(cell_name) { return None; }
+                    let ty_start = colon + ": perceus_ptr::PerceusPtr<".len();
+                    let ty_end = ty_start + s[ty_start..].find("> = purust_core::adt_new(")?;
+                    let ty = &s[ty_start..ty_end];
+                    if ty.contains('<') || ty.contains('\n') { return None; }
+                    let expr_start = ty_end + "> = purust_core::adt_new(".len();
+                    let expr_end = expr_start + s[expr_start..].find("); }")?;
+                    let expr = &s[expr_start..expr_end];
+                    if expr.contains(';') || expr.contains('\n') { return None; }
+                    let after_brace = expr_end + "); }".len();
+                    let trimmed_off = s[after_brace..].bytes().take_while(|b| b.is_ascii_whitespace()).count();
+                    let with_start = after_brace + trimmed_off;
+                    let with_tail = format!("{}.with(std::rc::Rc::clone)", cell_name);
+                    if !s[with_start..].starts_with(&with_tail) { return None; }
+                    Some((cell_name, ty, expr, with_start + with_tail.len()))
+                })();
+                if let Some((cell_name, ty, expr, end_pos)) = matched {
+                    next.push_str("static ");
+                    next.push_str(cell_name);
+                    next.push_str(": std::sync::OnceLock<perceus_ptr::PerceusPtr<");
+                    next.push_str(ty);
+                    next.push_str(">> = std::sync::OnceLock::new(); ");
+                    next.push_str(cell_name);
+                    next.push_str(".get_or_init(|| perceus_ptr::PerceusPtr::new_immortal(");
+                    next.push_str(expr);
+                    next.push_str(")).clone()");
+                    pos = end_pos;
+                } else {
+                    next.push_str(TL_HEAD);
+                    pos = name_start;
+                }
+            }
+            next.push_str(&s[pos..]);
+            s = next;
+        }
+        const BOX_HEAD: &str = "std::thread_local! { static __PURUST_BOXED: [purust_core::Value; ";
+        const BOX_TAIL: &str = " ]; } __PURUST_BOXED.with(|arr| arr[self as usize].clone())";
+        if s.contains(BOX_HEAD) {
+            let mut next = String::with_capacity(s.len() + 64);
+            let mut pos = 0usize;
+            while let Some(rel) = s[pos..].find(BOX_HEAD) {
+                let idx = pos + rel;
+                next.push_str(&s[pos..idx]);
+                let cnt_start = idx + BOX_HEAD.len();
+                let matched = (|| {
+                    let cnt_end = cnt_start + s[cnt_start..].find("] = [ ")?;
+                    let cnt = &s[cnt_start..cnt_end];
+                    let items_start = cnt_end + "] = [ ".len();
+                    let items_end = items_start + s[items_start..].find(BOX_TAIL)?;
+                    Some((cnt, &s[items_start..items_end], items_end + BOX_TAIL.len()))
+                })();
+                if let Some((cnt, items, end_pos)) = matched {
+                    next.push_str("static __PURUST_BOXED: std::sync::OnceLock<[purust_core::Value; ");
+                    next.push_str(cnt);
+                    next.push_str("]> = std::sync::OnceLock::new(); __PURUST_BOXED.get_or_init(|| [ ");
+                    next.push_str(&items.replace("purust_core::adt_new(", "purust_core::adt_immortal("));
+                    next.push_str(" ])[self as usize].clone()");
+                    pos = end_pos;
+                } else {
+                    next.push_str(BOX_HEAD);
+                    pos = cnt_start;
+                }
+            }
+            next.push_str(&s[pos..]);
+            s = next;
+        }
+    }
+    if s.contains("module_values::Cell<perceus_ptr::PerceusPtr<") {
+        const MV_HEAD: &str = "static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<perceus_ptr::PerceusPtr<";
+        const MV_MID: &str = ">> = purust_core::module_values::Cell::new();\nlet slot = &__PURUST_MODULE_VALUE;\nslot.get_or_init(";
+        let mut next = String::with_capacity(s.len() + 64);
+        let mut pos = 0usize;
+        while let Some(rel) = s[pos..].find(MV_HEAD) {
+            let idx = pos + rel;
+            next.push_str(&s[pos..idx]);
+            let ty_start = idx + MV_HEAD.len();
+            if let Some(mid_rel) = s[ty_start..].find(MV_MID) {
+                let ty = &s[ty_start..ty_start + mid_rel];
+                if !ty.contains('<') && !ty.contains('\n') {
+                    next.push_str(MV_HEAD);
+                    next.push_str(ty);
+                    next.push_str(">> = purust_core::module_values::Cell::new();\nlet slot = &__PURUST_MODULE_VALUE;\nslot.get_or_init_immortal(");
+                    pos = ty_start + mid_rel + MV_MID.len();
+                    continue;
+                }
+            }
+            next.push_str(MV_HEAD);
+            pos = ty_start;
+        }
+        next.push_str(&s[pos..]);
+        s = next;
+    }
+    if s.contains("std::rc::Rc::") {
+        s = s.replace(".with(std::rc::Rc::clone)", ".with(purust_core::adt_clone)")
+            .replace("std::rc::Rc::clone(", "purust_core::adt_clone(")
+            .replace("std::rc::Rc::make_mut(", "purust_core::adt_make_mut(")
+            .replace("std::rc::Rc::strong_count(", "purust_core::adt_strong_count(")
+            .replace("std::rc::Rc::ptr_eq(", "purust_core::adt_ptr_eq(");
+    }
+    purust_thread_ownership(&s, "purust_core::", out_buf);
+}
+
+fn purust_find_line_marker(source: &str, line: &str) -> Option<usize> {
+    if source.starts_with(line) && source.as_bytes().get(line.len()) == Some(&b'\n') {
+        return Some(0);
+    }
+    let mut needle = String::with_capacity(line.len() + 2);
+    needle.push('\n');
+    needle.push_str(line);
+    needle.push('\n');
+    source.find(&needle).map(|i| i + 1)
+}
+
+fn purust_split_user_ffi(source: &str) -> (&str, &str, &str) {
+    if let Some(start) = purust_find_line_marker(source, "mod __purust_ffi {") {
+        const END_M: &str = "\n} // __purust_ffi_end";
+        if let Some(rel) = source[start..].find(END_M) {
+            let end = start + rel + END_M.len();
+            return (&source[..start], &source[start..end], &source[end..]);
+        }
+    }
+    if let Some(start) = purust_find_line_marker(source, "// __PURUST_FFI_BEGIN__") {
+        const END_M: &str = "\n// __PURUST_FFI_END__";
+        if let Some(rel) = source[start..].find(END_M) {
+            let end = start + rel + END_M.len();
+            return (&source[..start], &source[start..end], &source[end..]);
+        }
+    }
+    (source, "", "")
+}
+
+pub fn Purust_Threading_threadedModuleRust(
+    mod_key: String,
+    perceus_types_val: Value,
+    upgrade_ffi_rc: bool,
+    source: String,
+) -> String {
+    let arr = perceus_types_val.unwrap_array();
+    if arr.is_empty() {
+        return purust_threaded_rust_impl(&source);
+    }
+    let perceus_set: std::collections::HashSet<&str> = arr.iter().map(|v| v.unwrap_string_ref()).collect();
+    let (pre_ffi, user_ffi, post_ffi) = purust_split_user_ffi(&source);
+    let mut out = String::with_capacity(source.len() + 256);
+    out.push_str(&purust_map_rust_code(pre_ffi, |code, res| {
+        purust_transform_generated_perceus(&mod_key, &perceus_set, true, code, res);
+    }));
+    if !user_ffi.is_empty() {
+        out.push_str(&purust_map_rust_code(user_ffi, |code, res| {
+            if !upgrade_ffi_rc {
+                purust_thread_ownership(code, "purust_core::", res);
+            } else if code.contains("use std::rc::Rc;") {
+                let upgraded = code.replace("use std::rc::Rc;", "use ::perceus_ptr::PerceusPtr as Rc;");
+                purust_transform_generated_perceus(&mod_key, &perceus_set, false, &upgraded, res);
+            } else {
+                purust_transform_generated_perceus(&mod_key, &perceus_set, false, code, res);
+            }
+        }));
+    }
+    if !post_ffi.is_empty() {
+        out.push_str(&purust_map_rust_code(post_ffi, |code, res| {
+            purust_transform_generated_perceus(&mod_key, &perceus_set, false, code, res);
+        }));
+    }
+    out
 }
 
 pub fn Purust_Threading_threadedPrelude(source: String) -> String {
     purust_map_rust_code(&source, |code, result| {
         let mut owned = String::with_capacity(code.len());
-        purust_thread_ownership(code, &mut owned);
+        purust_thread_ownership(code, "crate::", &mut owned);
         result.push_str(&owned.replace(") -> R>),", ") -> R + Send + Sync>),")
             .replace("dyn std::any::Any>", "dyn std::any::Any + Send + Sync>"));
     })

@@ -243,10 +243,10 @@ fn main() {
 
     // 2. Record Update TCO loop with i32 narrowing (both normal wrap-around and out-of-i32 fallback)
     for (n, a0, b0) in [(0_i64, 10_i64, 20_i64), (1, i32::MAX as i64, 1), (50, 123456, -789), (5, 2_147_483_648_i64, 3)] {
-        let r0 = Value::Record_a_b(perceus_ptr::PerceusPtr::new(Record_a_b {
+        let r0 = Record_a_b::into_value(Record_a_b {
             a: Some(mk_int(a0)),
             b: Some(mk_int(b0)),
-        }));
+        });
         let out = ClosureRecordPasses_recStep(n, r0);
         let (mut ea, mut eb) = (a0, b0);
         for _ in 0..n {

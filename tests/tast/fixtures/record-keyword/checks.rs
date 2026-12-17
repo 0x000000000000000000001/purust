@@ -62,11 +62,11 @@ fn self_field_is_renamed_at_the_native_field_site() {
 
 #[test]
 fn self_field_keeps_the_logical_dynamic_key() {
-    let mut value = purust_core::Value::Record_other_self_kw(perceus_ptr::PerceusPtr::new(purust_core::Record_other_self_kw {
+    let mut value = purust_core::Record_other_self_kw::into_value(purust_core::Record_other_self_kw {
         self_kw: Some(purust_core::mk_int(7)),
         other: Some(purust_core::mk_int(11)),
         ..Default::default()
-    }));
+    });
     assert_eq!(value.get_self_kw().unwrap_int(), 7);
     assert_eq!(value.__purust_borrow_self_kw().unwrap_int(), 7);
     assert_eq!(value.__purust_get_field("self").unwrap().unwrap_int(), 7);
@@ -103,11 +103,11 @@ fn keyword_and_twin_fields_get_distinct_rust_names() {
 
 #[test]
 fn collision_fields_keep_the_purescript_dynamic_keys() {
-    let mut value = purust_core::Value::Record_gen_kw_gen_kw_1(perceus_ptr::PerceusPtr::new(purust_core::Record_gen_kw_gen_kw_1 {
+    let mut value = purust_core::Record_gen_kw_gen_kw_1::into_value(purust_core::Record_gen_kw_gen_kw_1 {
         gen_kw: Some(purust_core::mk_int(7)),
         gen_kw_1: Some(purust_core::mk_int(11)),
         ..Default::default()
-    }));
+    });
     assert_eq!(value.get_gen_kw().unwrap_int(), 7);
     assert_eq!(value.get_gen_kw_1().unwrap_int(), 11);
     assert_eq!(value.__purust_get_field("gen").unwrap().unwrap_int(), 7);
@@ -136,12 +136,12 @@ fn numeric_fields_get_valid_rust_names() {
 
 #[test]
 fn numeric_dynamic_keys_keep_the_purescript_spelling() {
-    let mut value = purust_core::Value::Record__01__2_other(perceus_ptr::PerceusPtr::new(purust_core::Record__01__2_other {
+    let mut value = purust_core::Record__01__2_other::into_value(purust_core::Record__01__2_other {
         _01: Some(purust_core::mk_int(7)),
         _2: Some(purust_core::mk_int(11)),
         other: Some(purust_core::mk_int(13)),
         ..Default::default()
-    }));
+    });
     assert_eq!(value.get__01().unwrap_int(), 7);
     assert_eq!(value.__purust_borrow__01().unwrap_int(), 7);
     assert_eq!(value.get__2().unwrap_int(), 11);

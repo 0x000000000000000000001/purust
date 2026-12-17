@@ -10,8 +10,8 @@ use Purs_Effect_Class::*;
 
 #[test]
 fn native_monad_aff_dictionary_preserves_the_real_aff_abi() {
-    let dictionary: Arc<MonadAff> = Effect_Aff_Class_monadAffAff();
-    let parent: Arc<MonadEffect> = (dictionary.MonadEffect0)(Value::Unit);
+    let dictionary = Effect_Aff_Class_monadAffAff();
+    let parent = (dictionary.MonadEffect0)(Value::Unit);
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let effect = Value::Func1(Func1::Shared(Arc::new(move |_| {

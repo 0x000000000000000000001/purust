@@ -35,9 +35,12 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | --- | --- | --- |
 | `Purust.IdiomaticFfi`<br>`src/Purust/IdiomaticFfi.purs` | Emit | Public facade delegating idiomatic Rust FFI parsing and bridge synthesis to `Purust.Ffi.*`. |
 | `Purust.Ffi.Lexer`<br>`src/Purust/Ffi/Lexer.purs` | Emit | Lightweight Rust token scanner for idiomatic `.rs` FFI files (attributes, comments, raw strings, literals). |
+| `Purust.Ffi.TypeParser`<br>`src/Purust/Ffi/TypeParser.purs` | Emit | Rust type-expression AST (`RustTy`) and token-level parser for idiomatic FFI signatures. |
 | `Purust.Ffi.Parser`<br>`src/Purust/Ffi/Parser.purs` | Emit | Parses `pub fn`, `pub async fn`, `pub const`, `pub struct`, generics, tuples, and export attributes from `.rs` FFI modules. |
 | `Purust.Ffi.Types`<br>`src/Purust/Ffi/Types.purs` | Emit | PureScript type classifiers, record-struct field matching, and Rust type-alias/generic parameter resolution. |
 | `Purust.Ffi.Handles`<br>`src/Purust/Ffi/Handles.purs` | Emit | Opaque handle mutability, synchronization (`RefCell`/`Mutex`), consumption analysis, and lock/aliasing helpers. |
+| `Purust.Ffi.Json`<br>`src/Purust/Ffi/Json.purs` | Emit | Bridge helpers and inline conversion emitters for idiomatic `serde_json::Value` FFI boundaries. |
+| `Purust.Ffi.Callbacks`<br>`src/Purust/Ffi/Callbacks.purs` | Emit | Callback and async microtask closure adaptation from PureScript functions to Rust `Fn` traits. |
 | `Purust.Ffi.LegacyString`<br>`src/Purust/Ffi/LegacyString.purs` | Emit | Automatically bridges legacy `.rs` FFI definitions using `std::string::String` to `purust_core::PursString`. |
 | `Purust.Ffi.Adapt`<br>`src/Purust/Ffi/Adapt.purs` | Emit | Parameter, callback, struct, tuple, zero-copy slice, and handle adaptation from PureScript ABI to Rust. |
 | `Purust.Ffi.AdaptReturn`<br>`src/Purust/Ffi/AdaptReturn.purs` | Emit | Return value adaptation from idiomatic Rust types (`Result`, `Option`, `&[T]`, `Cow`, handles, structs) to PureScript ABI. |
@@ -146,6 +149,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.TypeRepr.ExprUtils`<br>`src/Purust/CodeGen/TypeRepr/ExprUtils.purs` | Emit | Neutral-IR traversal, free-variable collection, wrapper stripping, and direct call-name utilities. |
 | `Purust.CodeGen.TypeRepr.AlphaSubst`<br>`src/Purust/CodeGen/TypeRepr/AlphaSubst.purs` | Emit | Capture-avoiding variable substitution and alpha-renaming on `NeutralExpr`. |
 | `Purust.CodeGen.TypeRepr.InlineJoin`<br>`src/Purust/CodeGen/TypeRepr/InlineJoin.purs` | Emit | Single-use join-point and local thunk inlining helpers on neutral IR. |
+| `Purust.CodeGen.TypeRepr.InlineJoinCalls`<br>`src/Purust/CodeGen/TypeRepr/InlineJoinCalls.purs` | Emit | Multi-call join substitution and branch-application let pushing on neutral IR. |
 | `Purust.CodeGen.TypeRepr.InlinePartialApp`<br>`src/Purust/CodeGen/TypeRepr/InlinePartialApp.purs` | Emit | Local partial-application eta-expansion and saturation helpers. |
 | `Purust.CodeGen.TypeRepr.InlineCtorBranch`<br>`src/Purust/CodeGen/TypeRepr/InlineCtorBranch.purs` | Emit | Known-constructor branch beta-reduction and constructor-field inlining helpers. |
 | `Purust.CodeGen.TypeRepr.Matchers`<br>`src/Purust/CodeGen/TypeRepr/Matchers.purs` | Emit | Structural matchers for `Maybe`, `Either`, `Tuple`, `Order`, `ST`, and standard-library calls. |
@@ -267,7 +271,8 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Expr.LetRec`<br>`src/Purust/CodeGen/Expr/LetRec.purs` | Emit | Expression-level local `LetRec` dispatcher for singleton/group loops and general recursive bindings. |
 | `Purust.CodeGen.Expr.LetRecRefine`<br>`src/Purust/CodeGen/Expr/LetRecRefine.purs` | Emit | Local `LetRec` worker type refinement, ADT borrow analysis, cyclic view loops, and strided `i32` loops. |
 | `Purust.CodeGen.Expr.LetRecFoldEmit`<br>`src/Purust/CodeGen/Expr/LetRecFoldEmit.purs` | Emit | Specialized map-fold worker and direct entry call emission for local `LetRec` loops. |
-| `Purust.CodeGen.Expr.LetRecGroup`<br>`src/Purust/CodeGen/Expr/LetRecGroup.purs` | Emit | Expression-level mutually recursive `LetRec` group emission, loop lifting, and state-machine lowering. |
+| `Purust.CodeGen.Expr.LetRecGeneral`<br>`src/Purust/CodeGen/Expr/LetRecGeneral.purs` | Emit | General thunk-based `LetRec` emission and inlined `Map.mapValues` `LetRec` emitter. |
+| `Purust.CodeGen.Expr.LetRecGroup`<br>`src/Purust/CodeGen/Expr/LetRecGroup.purs` | Emit | Expression-level direct mutually recursive `LetRec` group emission and worker lifting. |
 | `Purust.CodeGen.Expr.Ops`<br>`src/Purust/CodeGen/Expr/Ops.purs` | Emit | Facade re-exporting record update, branch, and unary/binary primitive operator emitters. |
 | `Purust.CodeGen.Expr.Update`<br>`src/Purust/CodeGen/Expr/Update.purs` | Emit | Record update arm emission (unboxed record state and in-place closed-record reuse). |
 | `Purust.CodeGen.Expr.Branch`<br>`src/Purust/CodeGen/Expr/Branch.purs` | Emit | Conditional branch and boxed ADT switch emission. |
@@ -275,7 +280,8 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Expr.PrimOp2`<br>`src/Purust/CodeGen/Expr/PrimOp2.purs` | Emit | Binary primitive operator emission (arithmetic, comparisons, bitwise, and array/string ops). |
 | `Purust.CodeGen.Expr.Accessors`<br>`src/Purust/CodeGen/Expr/Accessors.purs` | Emit | Expression-level record field access, update, and projection emitters with borrowed scalar fast paths. |
 | `Purust.Emission`<br>`src/Purust/Emission.purs` | Emit | Parallel per-module Rust emission harness across compiler hosts. |
-| `Purust.Threading`<br>`src/Purust/Threading.purs` | Emit | Detects reachable async/threaded modules or FFI and rewrites emitted Rust and prelude sources between `Rc` and `Arc` / Tokio. |
+| `Purust.PerceusLowering`<br>`src/Purust/PerceusLowering.purs` | Emit | Computes which generated ADTs and dictionaries can safely use `PerceusPtr` in threaded workspaces while preserving FFI `Arc` compatibility. |
+| `Purust.Threading`<br>`src/Purust/Threading.purs` | Emit | Detects reachable async/threaded modules or FFI and rewrites emitted Rust and prelude sources between `Rc`, `PerceusPtr`, and `Arc` / Tokio. |
 | `Purust.Workspace`<br>`src/Purust/Workspace.purs` | Emit | Emits the standalone Cargo workspace manifest, crate files, FFI wiring, and `main.rs`. |
 | `Purust.Workspace.Grouping`<br>`src/Purust/Workspace/Grouping.purs` | Emit | Partitions large module DAGs into shallow acyclic Cargo crate groups with persistent incremental stability and zero-rewrite submodule headers. |
 
@@ -288,6 +294,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Prelude.Records`<br>`src/Purust/CodeGen/Prelude/Records.purs` | Runtime | Generates typed `Record_*` structs, `Func1`..`Func10` closures, and `RecordA` dynamic-record helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ValueImpl`<br>`src/Purust/CodeGen/Prelude/ValueImpl.purs` | Runtime | Generates the core `Value` enum, unwrapper methods, `Debug`/`PartialEq`/`Display`, and `Thunk` helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ArrayShow`<br>`src/Purust/CodeGen/Prelude/ArrayShow.purs` | Runtime | Generates typed `Int32Array`/`NumberArray` runtime helpers and `Show` formatting kernels in `purust_core`. |
+| `Purust.CodeGen.Prelude.PerceusAdt`<br>`src/Purust/CodeGen/Prelude/PerceusAdt.purs` | Runtime | Generates `PurustPerceus`, `PurustFreeze`, `PurustBoxedType`, and `PurustBoxable` runtime glue inside `purust_core`. |
 | `Purust.CodeGen.Prelude.Primitives`<br>`src/Purust/CodeGen/Prelude/Primitives.purs` | Runtime | Generates low-level numeric, string, formatting, and slice primitives inside `purust_core`. |
 | `Purust.CodeGen.Prelude.PursString`<br>`src/Purust/CodeGen/Prelude/PursString.purs` | Runtime | Generates the 16-byte immutable `PursString` runtime (SSO, static literals, O(1) zero-copy slicing, cached ASCII/unshifted flags, and COW append) inside `purust_core`. |
 | `Purust.CodeGen.Prelude.StackStrings`<br>`src/Purust/CodeGen/Prelude/StackStrings.purs` | Runtime | Generates stack-allocated `StackStr` and `PackedStr7` compact string types inside `purust_core`. |
@@ -312,7 +319,8 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Opt.MapCowHelpers`<br>`src/Purust/Opt/MapCowHelpers.purs` | Emit | Standard `Map` ADT guards plus inlined `Map.size`, `Map.isEmpty`, and `Map.map` IR matchers. |
 | `Purust.MapIntrinsics.FlatMaps`<br>`src/Purust/MapIntrinsics/FlatMaps.purs` | Emit | Emits flat `HashMap` / `HashSet` helpers for read-only integer and string maps. |
 | `Purust.MapIntrinsics.LinearMaps`<br>`src/Purust/MapIntrinsics/LinearMaps.purs` | Emit | Emits small linear-scan and borrowed-key helpers for compact integer maps and sets. |
-| `Purust.MapIntrinsics.LinearStringMaps`<br>`src/Purust/MapIntrinsics/LinearStringMaps.purs` | Emit | Emits open-addressed inline-key linear and read-only string map/set helpers for loop lowering. |
+| `Purust.MapIntrinsics.LinearStringMaps`<br>`src/Purust/MapIntrinsics/LinearStringMaps.purs` | Emit | Emits open-addressed inline-key linear string map/set helpers for loop lowering. |
+| `Purust.MapIntrinsics.RoStrHashMap`<br>`src/Purust/MapIntrinsics/RoStrHashMap.purs` | Emit | Emits the adaptive read-only string hash map (`__PurustRoStrHashMap`) for loop-invariant lookups. |
 | `Purust.MapIntrinsics.ScopedMaps`<br>`src/Purust/MapIntrinsics/ScopedMaps.purs` | Emit | Emits stack-trailed scoped map environment runtime types (`__PurustScopedStrScalarEnv`, `__PurustScopedStrEnv`, `__PurustScopedIntScalarEnv`, `__PurustScopedIntEnv`). |
 | `Purust.ModuleValues`<br>`src/Purust/ModuleValues.purs` | Runtime | Identifies eligible zero-arity module values and emits thread-local memoization cells. |
 | `Purust.NativeArrays`<br>`src/Purust/NativeArrays.purs` | Runtime | Embedded Rust runtime helpers for native `Array` operations. |

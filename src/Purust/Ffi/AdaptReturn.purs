@@ -14,16 +14,21 @@ import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import Purust.CodeGen (recordFieldIdent, recordStructName)
+import Purust.DataLayout (isValueEnum)
 import Purust.Ffi.Handles (HandleModes, wrapHandleExpr)
+import Purust.Ffi.Json (adaptJsonOptionReturn, adaptJsonReturn)
 import Purust.Ffi.Parser (ParsedRustFile, RustTy(..))
 import Purust.Ffi.Types
   ( IdiomaticFfiConfig
+  , adtModAndName
+  , asAdt
   , asArrayElem
   , asClosedRecord
   , asEither
   , asMaybe
   , asNullable
   , asTuple
+  , isPsString
   , matchStructFields
   , opaqueHandleSet
   , resolveAliasWith
@@ -107,31 +112,30 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
           in "purust_core::mk_array((" <> expr <> ").into_iter().map(|__el| " <> elExpr <> ").collect())"
 
     RValue _ ->
-      if targetIsBoxed || targetAbiTy == "crate::UnknownType" || targetAbiTy == "purust_core::Value" then expr
-      else case targetAbiTy of
-        "i64" -> "(" <> expr <> ").unwrap_int()"
-        "f64" -> "(" <> expr <> ").unwrap_number()"
-        "bool" -> "(" <> expr <> ").unwrap_bool()"
-        "char" -> "(" <> expr <> ").unwrap_char()"
-        "String" -> "(" <> expr <> ").unwrap_string()"
-        "purust_core::PursString" -> "(" <> expr <> ").unwrap_purs_string()"
-        "()" -> "{ let _ = " <> expr <> "; () }"
-        _ -> expr
+      if targetIsBoxed then expr
+      else unboxValueToAbi cfg psTy targetAbiTy expr
+
+    RJsonValue _ ->
+      let valExpr = adaptJsonReturn expr
+      in if targetIsBoxed then valExpr else unboxValueToAbi cfg psTy targetAbiTy valExpr
 
     ROption innerRust ->
-      case asNullable psTy of
-        Just innerPs ->
+      case asNullable psTy, asMaybe psTy, resolveAliasWith opaqueHandles parsed innerRust of
+        Nothing, Nothing, RJsonValue _ ->
+          let valExpr = adaptJsonOptionReturn expr
+          in if targetIsBoxed then valExpr else unboxValueToAbi cfg psTy targetAbiTy valExpr
+        Just innerPs, _, _ ->
           let
             nullPrefix = if cfg.modName == "Data_Nullable" then "crate::" else "Purs_Data_Nullable::"
             someExpr = adaptReturn cfg parsed handleModes innerPs true "crate::UnknownType" innerRust "__v"
             rcExpr = "match " <> expr <> " { std::option::Option::Some(__v) => " <> nullPrefix <> "Data_Nullable_notNull(" <> someExpr <> "), std::option::Option::None => " <> nullPrefix <> "Data_Nullable_null() }"
           in if targetIsBoxed then "purust_core::Value::Class(std::rc::Rc::new(" <> rcExpr <> "))" else rcExpr
-        Nothing ->
+        Nothing, _, _ ->
           let
             innerPs = fromMaybe Any (asMaybe psTy)
             maybePath = if cfg.modName == "Data_Maybe" then "crate::Maybe" else "Purs_Data_Maybe::Maybe"
             someExpr = adaptReturn cfg parsed handleModes innerPs true "crate::UnknownType" innerRust "__v"
-            rcExpr = "match " <> expr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePath <> "::Just(" <> someExpr <> ")), std::option::Option::None => std::rc::Rc::new(" <> maybePath <> "::Nothing) }"
+            rcExpr = "match " <> expr <> " { std::option::Option::Some(__v) => purust_core::adt_new(" <> maybePath <> "::Just(" <> someExpr <> ")), std::option::Option::None => purust_core::adt_new(" <> maybePath <> "::Nothing) }"
           in if targetIsBoxed then "purust_core::Value::box_shared(" <> rcExpr <> ")" else rcExpr
 
     RResult okRust errRust ->
@@ -140,8 +144,11 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
         eitherPath = if cfg.modName == "Data_Either" then "crate::Either" else "Purs_Data_Either::Either"
         okExpr = adaptReturn cfg parsed handleModes right true "crate::UnknownType" okRust "__v"
         errExpr = adaptReturn cfg parsed handleModes left true "crate::UnknownType" errRust "__e"
-        rcExpr = "match " <> expr <> " { std::result::Result::Ok(__v) => std::rc::Rc::new(" <> eitherPath <> "::Right(" <> okExpr <> ")), std::result::Result::Err(__e) => std::rc::Rc::new(" <> eitherPath <> "::Left(" <> errExpr <> ")) }"
+        rcExpr = "match " <> expr <> " { std::result::Result::Ok(__v) => purust_core::adt_new(" <> eitherPath <> "::Right(" <> okExpr <> ")), std::result::Result::Err(__e) => purust_core::adt_new(" <> eitherPath <> "::Left(" <> errExpr <> ")) }"
       in if targetIsBoxed then "purust_core::Value::box_shared(" <> rcExpr <> ")" else rcExpr
+
+    RVec RU16 | isPsString psTy ->
+      utf16SliceRet ("(" <> expr <> ").as_slice()")
 
     RVec elemRust ->
       let elemPs = fromMaybe Any (asArrayElem psTy)
@@ -152,6 +159,9 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
         _ ->
           let elExpr = adaptReturn cfg parsed handleModes elemPs true "crate::UnknownType" elemRust "__el"
           in "purust_core::mk_array((" <> expr <> ").into_iter().map(|__el| " <> elExpr <> ").collect())"
+
+    RSlice RU16 | isPsString psTy ->
+      utf16SliceRet expr
 
     RSlice elemRust ->
       let elemPs = fromMaybe Any (asArrayElem psTy)
@@ -181,11 +191,19 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
         tuplePath = if cfg.modName == "Data_Tuple" then "crate::Tuple" else "Purs_Data_Tuple::Tuple"
         aExpr = adaptReturn cfg parsed handleModes fst true "crate::UnknownType" aRust "__t0"
         bExpr = adaptReturn cfg parsed handleModes snd true "crate::UnknownType" bRust "__t1"
-        rcExpr = "{ let (__t0, __t1) = " <> expr <> "; std::rc::Rc::new(" <> tuplePath <> "::Tuple(" <> aExpr <> ", " <> bExpr <> ")) }"
+        rcExpr = "{ let (__t0, __t1) = " <> expr <> "; purust_core::adt_new(" <> tuplePath <> "::Tuple(" <> aExpr <> ", " <> bExpr <> ")) }"
       in if targetIsBoxed then "purust_core::Value::box_shared(" <> rcExpr <> ")" else rcExpr
 
     RSmartPtr { kind, inner } ->
       case resolveAliasWith opaqueHandles parsed inner of
+        RAny _ ->
+          let
+            valExpr =
+              if kind == "Box" then
+                "*(" <> expr <> ").downcast::<purust_core::Value>().expect(\"purust FFI: expected bridged PureScript value in Box<dyn Any>\")"
+              else
+                "(" <> expr <> ").downcast_ref::<purust_core::Value>().expect(\"purust FFI: expected bridged PureScript value in smart pointer to dyn Any\").clone()"
+          in if targetIsBoxed then valExpr else unboxValueToAbi cfg psTy targetAbiTy valExpr
         RNamed "str" [] -> strRet ("&*(" <> expr <> ")")
         RUnsizedSlice elemRust ->
           if kind == "Box" then
@@ -220,8 +238,45 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
   strOwnedRet sOwned =
     let enc = "purust_core::PursString::from_utf8_owned(" <> sOwned <> ")"
     in if targetIsBoxed then "purust_core::Value::SharedString(" <> enc <> ")" else enc
+  utf16SliceRet sliceExpr =
+    let raw = "purust_core::purust_string_from_utf16(" <> sliceExpr <> ")"
+    in if targetIsBoxed then
+         "purust_core::Value::SharedString(purust_core::PursString::from_std_string(" <> raw <> "))"
+       else if targetAbiTy == "String" then raw
+       else "purust_core::PursString::from_std_string(" <> raw <> ")"
   intSliceRet e =
     "purust_core::Value::IntArray(std::rc::Rc::new((" <> e <> ").iter().map(|__el| (*__el) as i64).collect()))"
+
+unboxValueToAbi :: IdiomaticFfiConfig -> ExprType -> String -> String -> String
+unboxValueToAbi cfg psTy targetAbiTy expr = case targetAbiTy of
+  "crate::UnknownType" -> expr
+  "purust_core::Value" -> expr
+  "i64" -> "(" <> expr <> ").unwrap_int()"
+  "f64" -> "(" <> expr <> ").unwrap_number()"
+  "bool" -> "(" <> expr <> ").unwrap_bool()"
+  "char" -> "(" <> expr <> ").unwrap_char()"
+  "String" -> "(" <> expr <> ").unwrap_string()"
+  "purust_core::PursString" -> "(" <> expr <> ").unwrap_purs_string()"
+  "()" -> "{ let _ = " <> expr <> "; () }"
+  _ ->
+    case asAdt psTy of
+      Just adt ->
+        let Tuple m n = adtModAndName adt
+        in if m == "Foreign_Object" && n == "Object" then
+          "(" <> expr <> ").__purust_foreign_object_into()"
+        else if isValueEnum cfg.valueEnums m n then
+          targetAbiTy <> "::__purust_unbox(&(" <> expr <> "))"
+        else case stripRcWrapper targetAbiTy of
+          Just innerTy -> "(" <> expr <> ").into_class_shared::<" <> innerTy <> ">()"
+          Nothing -> expr
+      Nothing -> case stripRcWrapper targetAbiTy of
+        Just innerTy -> "(" <> expr <> ").into_class_shared::<" <> innerTy <> ">()"
+        Nothing -> expr
+
+stripRcWrapper :: String -> Maybe String
+stripRcWrapper s = do
+  rest <- String.stripPrefix (Pattern "std::rc::Rc<") s
+  String.stripSuffix (Pattern ">") rest
 
 emitStructToRecord
   :: IdiomaticFfiConfig
@@ -243,7 +298,7 @@ emitStructToRecord cfg parsed handleModes matched expr =
           let v = adaptReturn cfg parsed handleModes f.psTy true "crate::UnknownType" f.rustTy ("__rec." <> f.rustField)
           in recordFieldIdent cfg.fieldRenames f.psName <> ": std::option::Option::Some(" <> v <> ")"
         ) matched
-      in "{ let __rec = " <> expr <> "; purust_core::Value::" <> shapeName <> "(perceus_ptr::PerceusPtr::new(purust_core::" <> shapeName <> " { " <> String.joinWith ", " inits <> " })) }"
+      in "{ let __rec = " <> expr <> "; purust_core::" <> shapeName <> "::into_value(purust_core::" <> shapeName <> " { " <> String.joinWith ", " inits <> " }) }"
     else
       let
         pairs = map (\f ->

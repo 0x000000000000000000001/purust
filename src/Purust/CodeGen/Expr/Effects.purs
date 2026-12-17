@@ -392,7 +392,7 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                             fastRestRaw = emitExpr renames valueEnums currentMod allZeroArity drReuse restMbLoop aritiesMap globalClassFields restBound alive inEffectBlock pl.rest
                             fastRestCode = if restContinues || restExecutesInline || isEffectNode pl.rest || isJust reuseContext.targetUnboxedEffScalar then fastRestRaw else evalEffectCode fastRestRaw
                             fallbackArm = "{\n    let mut " <> pl.letName <> ": " <> letTyStr <> " = { let mut " <> fieldVar <> ": " <> stArrLogicalRustType ps.elemKind <> " = " <> stArrLoadVal ps.elemKind (slotExpr <> ".clone()") <> "; " <> justCode <> " };\n" <> deadCode <> "    " <> restCode <> "\n}"
-                        pure ("if let purust_core::Value::" <> rec.structName <> "(ref " <> ptrVar <> ") = " <> slotExpr <> " {\n    " <> fastRestCode <> "\n} else " <> fallbackArm)
+                        pure ("if let std::option::Option::Some(" <> ptrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> slotExpr <> ") {\n    " <> fastRestCode <> "\n} else " <> fallbackArm)
                   case roDirectRec of
                     Just fast -> Just fast
                     Nothing ->
@@ -445,17 +445,16 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                   fastRestCode = if restContinues || restExecutesInline || isEffectNode pl.rest || isJust reuseContext.targetUnboxedEffScalar then fastRestRaw else evalEffectCode fastRestRaw
                   fallbackPeekOpt = stArrGetOptTyped mbPeekRecStruct stInfo idxVar
                   fallbackBlock = "{\n    let mut " <> pl.letName <> ": " <> letTyStr <> " = if let std::option::Option::Some(mut " <> fieldVar <> ") = " <> fallbackPeekOpt <> " {\n        " <> justCode <> "\n    } else {\n        " <> nothingCode <> "\n    };\n" <> deadCode <> "    " <> restCode <> "\n}"
-              in Just ("{\n    let " <> idxVar <> ": i64 = " <> idxCode <> ";\n    if let std::option::Option::Some(purust_core::Value::" <> rec.structName <> "(ref " <> ptrVar <> ")) = usize::try_from(" <> idxVar <> ").ok().and_then(|__i| " <> stInfo.vecVar <> ".get(__i)) {\n        " <> fastRestCode <> "\n    } else " <> fallbackBlock <> "\n}")
+              in Just ("{\n    let " <> idxVar <> ": i64 = " <> idxCode <> ";\n    if let std::option::Option::Some(" <> ptrVar <> ") = usize::try_from(" <> idxVar <> ").ok().and_then(|__i| " <> stInfo.vecVar <> ".get(__i)).and_then(purust_core::" <> rec.structName <> "::borrow_from_value) {\n        " <> fastRestCode <> "\n    } else " <> fallbackBlock <> "\n}")
             else if not stInfo.readOnly && canDirectSlotMutate currentMod restMbLoop arrNm peekCall.idx pl.letName rec.fieldSet pl.rest then
               let idxVar = "__dr_idx_" <> pl.letName
-                  rrVar = "__dr_rr_" <> pl.letName
                   ptrVar = "__dr_rm_" <> pl.letName
                   drReuse = restReuse { directRecPtrVars = Map.insert pl.letName { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar, isMut: true, stSlot: Just { arrNm, idxExpr: peekCall.idx } } restReuse.directRecPtrVars }
                   fastRestRaw = emitExpr renames valueEnums currentMod allZeroArity drReuse restMbLoop aritiesMap globalClassFields restBound alive inEffectBlock pl.rest
                   fastRestCode = if restContinues || restExecutesInline || isEffectNode pl.rest || isJust reuseContext.targetUnboxedEffScalar then fastRestRaw else evalEffectCode fastRestRaw
                   fallbackPeekOpt = stArrGetOptTyped mbPeekRecStruct stInfo idxVar
                   fallbackBlock = "{\n    let mut " <> pl.letName <> ": " <> letTyStr <> " = if let std::option::Option::Some(mut " <> fieldVar <> ") = " <> fallbackPeekOpt <> " {\n        " <> justCode <> "\n    } else {\n        " <> nothingCode <> "\n    };\n" <> deadCode <> "    " <> restCode <> "\n}"
-              in Just ("{\n    let " <> idxVar <> ": i64 = " <> idxCode <> ";\n    if let std::option::Option::Some(purust_core::Value::" <> rec.structName <> "(ref mut " <> rrVar <> ")) = usize::try_from(" <> idxVar <> ").ok().and_then(|__i| " <> stInfo.vecVar <> ".get_mut(__i)) {\n        let " <> ptrVar <> " = purust_core::RecordSlot::rec_make_mut(" <> rrVar <> ");\n        " <> fastRestCode <> "\n    } else " <> fallbackBlock <> "\n}")
+              in Just ("{\n    let " <> idxVar <> ": i64 = " <> idxCode <> ";\n    if let std::option::Option::Some(" <> ptrVar <> ") = usize::try_from(" <> idxVar <> ").ok().and_then(|__i| " <> stInfo.vecVar <> ".get_mut(__i)).and_then(purust_core::" <> rec.structName <> "::make_mut_in_value) {\n        " <> fastRestCode <> "\n    } else " <> fallbackBlock <> "\n}")
             else Nothing
           sameIdxScalarPokeLet = do
             guard inEffectBlock
@@ -761,9 +760,10 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                       in "{\n" <>
                          "    let " <> valVar <> " = " <> valExpr <> ";\n" <>
                          "    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
-                         "    let " <> ptrVar <> ": &" <> rec.structName <> " = match &" <> valVar <> " {\n" <>
-                         "        purust_core::Value::" <> rec.structName <> "(ref __r) => &**__r,\n" <>
-                         "        __other => { " <> slowVar <> " = std::option::Option::Some(__other.clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() }\n" <>
+                         "    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> valVar <> ") {\n" <>
+                         "        __r\n" <>
+                         "    } else {\n" <>
+                         "        " <> slowVar <> " = std::option::Option::Some(" <> valVar <> ".clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap()\n" <>
                          "    };\n" <>
                          "    " <> drBodyCode <> "\n" <>
                          "}"

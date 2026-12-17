@@ -606,36 +606,41 @@ emitUnboxedVarAs renames valueEnums currentMod globalClassFields unboxedVars ali
     in if raw == "" then Nothing else Just (conv raw)
 
 matchUnboxedVarBorrowedAdt :: ValueEnums -> String -> Map String UnboxedRetKind -> NeutralExpr -> String -> (String -> String) -> Maybe String
-matchUnboxedVarBorrowedAdt valueEnums currentMod unboxedVars target enumName onRef = do
-  acc <- matchUnboxedVarAccess currentMod unboxedVars target
-  case acc.kind, acc.path of
-    UnboxedMaybeAdtRef inner, "some" | inner == enumName ->
-      Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => " <> onRef "__uf" <> ", _ => unreachable!() } }")
-    _, _ -> do
-      fTy <- unboxedAccessFieldTy acc
-      let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod true fTy
-          tupExpr = case acc.kind of
-            UnboxedRightTupleUnpacked tv _ _ -> tv
-            _ -> acc.varName
-          borrowRef vExpr =
-            if fRepr == "std::rc::Rc<" <> enumName <> ">" then Just (vExpr <> ".as_ref()")
-            else if unwrapType fTy == Any then Just (vExpr <> ".unwrap_class::<" <> enumName <> ">()")
-            else Nothing
-      case acc.path of
-        "t0" -> map onRef (borrowRef ("(" <> tupExpr <> ".0)"))
-        "t1" -> map onRef (borrowRef ("(" <> tupExpr <> ".1)"))
-        "some" ->
-          if acc.kind == UnboxedMaybeRef then
-            map (\b -> "{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
-          else
-            map (\b -> "{ match " <> acc.varName <> " { std::option::Option::Some(ref __uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
-        "left" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Err(ref __uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
-        "right" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok(ref __uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
-        "rt0" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok((ref __uf, _)) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
-        "rt1" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
-        _ -> case acc.kind of
-          UnboxedAdt u -> borrowRef "(__uf)" >>= \b -> adtMatchArm u acc.path acc.varName true (onRef b)
-          _ -> Nothing
+matchUnboxedVarBorrowedAdt valueEnums currentMod unboxedVars target enumName onRef =
+  case localVarName target >>= \v -> map (Tuple v) (Map.lookup v unboxedVars) of
+    Just (Tuple v (UnboxedAdt u))
+      | (if u.modName == currentMod then "crate::" <> u.tyName else "Purs_" <> u.modName <> "::" <> u.tyName) == enumName ->
+          Just (onRef ("(&" <> v <> ")"))
+    _ -> do
+      acc <- matchUnboxedVarAccess currentMod unboxedVars target
+      case acc.kind, acc.path of
+        UnboxedMaybeAdtRef inner, "some" | inner == enumName ->
+          Just ("{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => " <> onRef "__uf" <> ", _ => unreachable!() } }")
+        _, _ -> do
+          fTy <- unboxedAccessFieldTy acc
+          let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod true fTy
+              tupExpr = case acc.kind of
+                UnboxedRightTupleUnpacked tv _ _ -> tv
+                _ -> acc.varName
+              borrowRef vExpr =
+                if fRepr == "std::rc::Rc<" <> enumName <> ">" then Just (vExpr <> ".as_ref()")
+                else if unwrapType fTy == Any then Just (vExpr <> ".unwrap_class::<" <> enumName <> ">()")
+                else Nothing
+          case acc.path of
+            "t0" -> map onRef (borrowRef ("(" <> tupExpr <> ".0)"))
+            "t1" -> map onRef (borrowRef ("(" <> tupExpr <> ".1)"))
+            "some" ->
+              if acc.kind == UnboxedMaybeRef then
+                map (\b -> "{ match " <> acc.varName <> " { std::option::Option::Some(__uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+              else
+                map (\b -> "{ match " <> acc.varName <> " { std::option::Option::Some(ref __uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+            "left" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Err(ref __uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+            "right" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok(ref __uf) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+            "rt0" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok((ref __uf, _)) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+            "rt1" -> map (\b -> "{ match " <> acc.varName <> " { std::result::Result::Ok((_, ref __uf)) => " <> onRef b <> ", _ => unreachable!() } }") (borrowRef "(__uf)")
+            _ -> case acc.kind of
+              UnboxedAdt u -> borrowRef "(__uf)" >>= \b -> adtMatchArm u acc.path acc.varName true (onRef b)
+              _ -> Nothing
 
 matchUnboxedVarField :: Map String String -> ValueEnums -> String -> Map String (Array (Tuple String ExprType)) -> Map String UnboxedRetKind -> Set String -> NeutralExpr -> Maybe String
 matchUnboxedVarField renames valueEnums currentMod globalClassFields unboxedVars alive expr = do

@@ -449,7 +449,7 @@ fn main() {
                     expected_tags.push(4);
                 }
                 _ => {
-                    let rec = Value::Record_a_b(PerceusPtr::new(Record_a_b { a: Some(mk_int(i)), b: Some(mk_bool(i % 2 == 0)) }));
+                    let rec = Record_a_b::into_value(Record_a_b { a: Some(mk_int(i)), b: Some(mk_bool(i % 2 == 0)) });
                     st.push_val(5, rec);
                     expected_tags.push(5);
                 }
@@ -538,7 +538,7 @@ fn main() {
             (1, true, mk_number(f64::NAN)),
             (2, false, mk_number(-0.0)),
             (3, true, mk_string("hello_🌍")),
-            (4, false, Value::Record_a_b(PerceusPtr::new(Record_a_b { a: Some(mk_int(7)), b: Some(mk_bool(true)) }))),
+            (4, false, Record_a_b::into_value(Record_a_b { a: Some(mk_int(7)), b: Some(mk_bool(true)) })),
             (-17, false, mk_string("neg_key")),
             (4096, true, mk_number(f64::INFINITY)),
         ];

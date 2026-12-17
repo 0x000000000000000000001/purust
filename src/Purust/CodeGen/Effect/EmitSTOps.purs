@@ -132,7 +132,7 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
                               emitRecordFieldMut (lookupRecordFieldKind boxCtx.typedRecordLayouts rec.structName m.key) "__rm" (recordFieldIdent renames m.key) m.sTy ("__st_u_" <> show m.idx)
                             ) stagedMeta
                             directStr = String.joinWith " " directAssigns
-                        in "match (&mut *__slot, " <> baseNm <> ") { (purust_core::Value::" <> rec.structName <> "(ref mut __sr), purust_core::Value::" <> rec.structName <> "(__br)) if std::ptr::eq(&**__sr, &*__br) => { drop(__br); let __rm = purust_core::RecordSlot::rec_make_mut(__sr); " <> directStr <> " } (__s, mut _base) => { *__s = purust_core::Value::Unit; if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = _base { let __rm = purust_core::RecordSlot::rec_make_mut(__rr); " <> directStr <> " } else { " <> String.joinWith " " fallbackSetters <> " } std::mem::forget(std::mem::replace(__s, _base)); } }"
+                        in "{ let mut _base = " <> baseNm <> "; if purust_core::" <> rec.structName <> "::ptr_eq_values(&*__slot, &_base) { drop(_base); let __rm = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut *__slot).unwrap(); " <> directStr <> " } else { *__slot = purust_core::Value::Unit; if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut _base) { " <> directStr <> " } else { " <> String.joinWith " " fallbackSetters <> " } std::mem::forget(std::mem::replace(&mut *__slot, _base)); } }"
                       _ ->
                         "*__slot = purust_core::Value::Unit; let mut _base = " <> baseNm <> "; " <> String.joinWith " " fallbackSetters <> " std::mem::forget(std::mem::replace(__slot, _base));"
                 in "{ let __st_i: i64 = " <> idxInt <> "; " <> String.joinWith " " stagedVals <> " if let std::result::Result::Ok(__u) = usize::try_from(__st_i) { if let std::option::Option::Some(__slot) = " <> stInfo.vecVar <> ".get_mut(__u) { " <> slotBody <> " " <> retTrue <> " }" <> elseArm <> " }" <> elseArm <> " }"
@@ -218,7 +218,7 @@ tryEmitSTWorkerCall emitExpr renames valueEnums currentMod allZeroArity reuseCon
                                            Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fIdx)
                                            Nothing -> Any
                                          fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
-                                     in if fRepr == ab.adtRepr then
+                                     in if not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && fRepr == ab.adtRepr then
                                           "{ match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf.as_ref(), _ => unreachable!() } }"
                                         else "(" <> emitOwnedArg <> ").as_ref()"
                                _ -> "(" <> emitOwnedArg <> ").as_ref()"

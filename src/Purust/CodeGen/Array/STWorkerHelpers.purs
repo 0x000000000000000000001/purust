@@ -255,13 +255,13 @@ hoistUntouchedPropsForBoxedPoke typedLayouts renames valueEnums currentMod known
                                          if fieldKindMatchesType fldKind fieldTy then fieldKindReadExpr currentMod fldKind ("__rr." <> recordFieldIdent renames k)
                                          else fieldKindBoxExpr fldKind ("__rr." <> recordFieldIdent renames k) <> um
                                        Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> um
-                                 in "match &(" <> baseNm <> ") { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fk <> "_slow())" <> um <> " }"
+                                 in "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&(" <> baseNm <> ")) { " <> directVal <> " } else { ((&(" <> baseNm <> ")).__purust_borrow_" <> fk <> "_slow())" <> um <> " }"
                                Just um, _ -> "(&(" <> baseNm <> ")).__purust_borrow_" <> fk <> "()" <> um
                                Nothing, Just rec | Set.member k rec.fieldSet ->
                                  let directVal = case lookupRecordFieldKind typedLayouts rec.structName k of
                                        Just fldKind -> fieldKindBoxExpr fldKind ("__rr." <> recordFieldIdent renames k)
                                        Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().clone()"
-                                 in "match &(" <> baseNm <> ") { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => __rb.get_" <> fk <> "() }"
+                                 in "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&(" <> baseNm <> ")) { " <> directVal <> " } else { (&(" <> baseNm <> ")).get_" <> fk <> "() }"
                                Nothing, _ -> "(" <> baseNm <> ").get_" <> fk <> "()"
                          in { vn, fieldTy, decl: "    let mut " <> vn <> " = " <> readExpr <> ";\n" }
                        ) propList

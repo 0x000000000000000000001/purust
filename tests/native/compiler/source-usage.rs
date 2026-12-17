@@ -82,38 +82,38 @@ fn boxed_shared_rc<T: std::any::Any + Send + Sync + 'static>(value: Rc<T>) -> Va
 }
 
 fn source_id(module: &str, id: i64) -> Value {
-    Value::Record_bindingId_moduleName(PerceusPtr::new(purust_core::Record_bindingId_moduleName {
+    purust_core::Record_bindingId_moduleName::into_value(purust_core::Record_bindingId_moduleName {
         moduleName: Some(string(module)),
         bindingId: Some(Value::Int(id)),
-    }))
+    })
 }
 
 fn binding_usage(module: &str, id: i64) -> Value {
-    Value::Record_binding_hasEscapingUseContext_maxUses(PerceusPtr::new(
+    purust_core::Record_binding_hasEscapingUseContext_maxUses::into_value(
         purust_core::Record_binding_hasEscapingUseContext_maxUses {
             binding: Some(source_id(module, id)),
             maxUses: Some(maybe(None)),
             hasEscapingUseContext: Some(maybe(None)),
         },
-    ))
+    )
 }
 
 fn variable_use(module: &str, id: i64) -> Value {
-    Value::Record_binding_lastLocalUse(PerceusPtr::new(purust_core::Record_binding_lastLocalUse {
+    purust_core::Record_binding_lastLocalUse::into_value(purust_core::Record_binding_lastLocalUse {
         binding: Some(source_id(module, id)),
         lastLocalUse: Some(maybe(None)),
-    }))
+    })
 }
 
 fn ann_source(source_usage: Value) -> Value {
-    Value::Record_meta_sourceUsage_span_type_kw(PerceusPtr::new(
+    purust_core::Record_meta_sourceUsage_span_type_kw::into_value(
         purust_core::Record_meta_sourceUsage_span_type_kw {
             span: Some(PureScript_Backend_Optimizer_CoreFn_emptySpan()),
             meta: Some(maybe(None)),
             type_kw: Some(maybe(None)),
             sourceUsage: Some(source_usage),
         },
-    ))
+    )
 }
 
 fn ann() -> Value {
@@ -121,12 +121,12 @@ fn ann() -> Value {
 }
 
 fn usage_value(binding_usage_field: Option<Value>, variable_use_field: Option<Value>) -> Value {
-    Value::Record_bindingUsage_variableUse(PerceusPtr::new(
+    purust_core::Record_bindingUsage_variableUse::into_value(
         purust_core::Record_bindingUsage_variableUse {
             bindingUsage: Some(maybe(binding_usage_field)),
             variableUse: Some(maybe(variable_use_field)),
         },
-    ))
+    )
 }
 
 fn ann_full(binding: Option<(&str, i64)>, variable: Option<(&str, i64)>) -> Value {
@@ -144,29 +144,29 @@ fn ann_variable(module: &str, id: i64) -> Value {
 }
 
 fn binding_usage_shared(module: &str, id: i64) -> Value {
-    Value::Record_binding_hasEscapingUseContext_maxUses(PerceusPtr::new(
+    purust_core::Record_binding_hasEscapingUseContext_maxUses::into_value(
         purust_core::Record_binding_hasEscapingUseContext_maxUses {
             binding: Some(source_id(module, id)),
             maxUses: Some(maybe_shared(None)),
             hasEscapingUseContext: Some(maybe_shared(None)),
         },
-    ))
+    )
 }
 
 fn variable_use_shared(module: &str, id: i64) -> Value {
-    Value::Record_binding_lastLocalUse(PerceusPtr::new(purust_core::Record_binding_lastLocalUse {
+    purust_core::Record_binding_lastLocalUse::into_value(purust_core::Record_binding_lastLocalUse {
         binding: Some(source_id(module, id)),
         lastLocalUse: Some(maybe_shared(None)),
-    }))
+    })
 }
 
 fn usage_value_shared(binding_usage_field: Option<Value>, variable_use_field: Option<Value>) -> Value {
-    Value::Record_bindingUsage_variableUse(PerceusPtr::new(
+    purust_core::Record_bindingUsage_variableUse::into_value(
         purust_core::Record_bindingUsage_variableUse {
             bindingUsage: Some(maybe_shared(binding_usage_field)),
             variableUse: Some(maybe_shared(variable_use_field)),
         },
-    ))
+    )
 }
 
 fn ann_full_shared(binding: Option<(&str, i64)>, variable: Option<(&str, i64)>) -> Value {
@@ -250,15 +250,13 @@ fn import(annotation: Value) -> Value {
 }
 
 fn module(name: &str, imports: Vec<Value>, decls: Vec<Value>) -> Value {
-    Value::Record_classDecls_comments_dataDecls_decls_exports_foreign_imports_name_path_reExports_span(
-        PerceusPtr::new(
-            purust_core::Record_classDecls_comments_dataDecls_decls_exports_foreign_imports_name_path_reExports_span {
-                name: Some(string(name)),
-                imports: Some(mk_array(imports)),
-                decls: Some(mk_array(decls)),
-                ..Default::default()
-            },
-        ),
+    purust_core::Record_classDecls_comments_dataDecls_decls_exports_foreign_imports_name_path_reExports_span::into_value(
+        purust_core::Record_classDecls_comments_dataDecls_decls_exports_foreign_imports_name_path_reExports_span {
+            name: Some(string(name)),
+            imports: Some(mk_array(imports)),
+            decls: Some(mk_array(decls)),
+            ..Default::default()
+        },
     )
 }
 

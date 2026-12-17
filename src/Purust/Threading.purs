@@ -1,6 +1,7 @@
 -- | Multi-threaded `Rc` -> `Arc` / Tokio source rewriting and automatic reachability-based `--threaded` detection.
 module Purust.Threading
   ( threadedRust
+  , threadedModuleRust
   , threadedPrelude
   , rustModules
   , directRustDeps
@@ -26,6 +27,7 @@ import Data.Tuple (Tuple(..))
 
 -- The Rust scanner preserves literals and comments, including user strings.
 foreign import threadedRust :: String -> String
+foreign import threadedModuleRust :: String -> Array String -> Boolean -> String -> String
 foreign import threadedPrelude :: String -> String
 foreign import rustModules :: String -> Array String
 foreign import directRustDeps :: Array String -> String -> Array String

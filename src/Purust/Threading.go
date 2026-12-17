@@ -124,19 +124,424 @@ func replaceStaticBounds(code string) string {
 	return b.String()
 }
 
-func ownership(code string) string {
+func ownershipWithPrefix(code string, arcHelperPrefix string) string {
 	s := strings.ReplaceAll(code, "use std::rc::Rc;", "use std::sync::Arc as Rc;")
+	s = strings.ReplaceAll(s, "std::rc::Rc::try_unwrap(", arcHelperPrefix+"arc_try_unwrap_fast(")
+	s = strings.ReplaceAll(s, "std::rc::Rc::get_mut(", arcHelperPrefix+"arc_get_mut_fast(")
+	s = strings.ReplaceAll(s, "std::rc::Rc::unwrap_or_clone(", arcHelperPrefix+"arc_unwrap_or_clone_fast(")
 	s = strings.ReplaceAll(s, "std::rc::Rc", "std::sync::Arc")
 	return replaceStaticBounds(s)
 }
 
 func ThreadedRust(source string) string {
-	return mapCode(source, ownership)
+	return mapCode(source, func(code string) string {
+		return ownershipWithPrefix(code, "purust_core::")
+	})
+}
+
+func isSimpleIdent(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isWordByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPerceusTarget(modKey string, perceusSet map[string]struct{}, raw string) bool {
+	t := strings.TrimSpace(raw)
+	t = strings.TrimPrefix(t, "super::")
+	if strings.HasPrefix(t, "Purs_") {
+		rest := t[5:]
+		sep := strings.Index(rest, "::")
+		if sep < 0 {
+			return false
+		}
+		m := rest[:sep]
+		ty := strings.TrimSpace(rest[sep+2:])
+		if isSimpleIdent(m) && isSimpleIdent(ty) {
+			_, ok := perceusSet[m+"::"+ty]
+			return ok
+		}
+		return false
+	}
+	ty := t
+	if strings.HasPrefix(t, "crate::") {
+		ty = strings.TrimSpace(t[7:])
+	} else if strings.HasPrefix(t, "self::") {
+		ty = strings.TrimSpace(t[6:])
+	}
+	if isSimpleIdent(ty) {
+		_, ok := perceusSet[modKey+"::"+ty]
+		return ok
+	}
+	return false
+}
+
+var keepRcNewPrefixes = []string{
+	"::Shared(", "Value::Class(", "Value::ClassShared(",
+	"Value::Array(", "Value::IntArray(", "Value::Int32Array(",
+	"Value::NumberArray(", "Value::NativeRecord(", "Value::NativeArray(",
+	"PurustSTBuf::Boxed(",
+}
+
+var keepRcNewArgs = []string{"std::vec::Vec", "vec!", "Vec::"}
+
+func rewriteAdtNewCalls(code string) string {
+	const needle = "std::rc::Rc::new("
+	if !strings.Contains(code, needle) {
+		return code
+	}
+	var b strings.Builder
+	b.Grow(len(code) + 64)
+	pos := 0
+	for {
+		rel := strings.Index(code[pos:], needle)
+		if rel < 0 {
+			b.WriteString(code[pos:])
+			break
+		}
+		idx := pos + rel
+		b.WriteString(code[pos:idx])
+		startBefore := idx - 24
+		if startBefore < 0 {
+			startBefore = 0
+		}
+		before := code[startBefore:idx]
+		after := code[idx+len(needle):]
+		keep := false
+		for _, p := range keepRcNewPrefixes {
+			if strings.HasSuffix(before, p) {
+				keep = true
+				break
+			}
+		}
+		if !keep {
+			for _, a := range keepRcNewArgs {
+				if strings.HasPrefix(after, a) {
+					keep = true
+					break
+				}
+			}
+		}
+		if keep {
+			b.WriteString(needle)
+		} else {
+			b.WriteString("purust_core::adt_new(")
+		}
+		pos = idx + len(needle)
+	}
+	return b.String()
+}
+
+func transformGeneratedPerceus(modKey string, perceusSet map[string]struct{}, rewriteNew bool, code string) string {
+	s := code
+	if strings.Contains(s, "purust_core::purust_impl_adt!(") {
+		const m = "purust_core::purust_impl_adt!("
+		var b strings.Builder
+		b.Grow(len(s) + 64)
+		pos := 0
+		for {
+			rel := strings.Index(s[pos:], m)
+			if rel < 0 {
+				b.WriteString(s[pos:])
+				break
+			}
+			idx := pos + rel
+			b.WriteString(s[pos:idx])
+			start := idx + len(m)
+			endRel := strings.Index(s[start:], ");")
+			if endRel >= 0 {
+				ty := strings.TrimSpace(s[start : start+endRel])
+				if _, ok := perceusSet[modKey+"::"+ty]; isSimpleIdent(ty) && ok {
+					b.WriteString("purust_core::purust_impl_perceus_adt!(")
+					b.WriteString(ty)
+					b.WriteString(");")
+				} else {
+					b.WriteString(s[idx : start+endRel+2])
+				}
+				pos = start + endRel + 2
+			} else {
+				b.WriteString(m)
+				pos = start
+			}
+		}
+		s = b.String()
+	}
+	if strings.Contains(s, "std::rc::Rc<") {
+		const m = "std::rc::Rc<"
+		var b strings.Builder
+		b.Grow(len(s) + 128)
+		pos := 0
+		for {
+			rel := strings.Index(s[pos:], m)
+			if rel < 0 {
+				b.WriteString(s[pos:])
+				break
+			}
+			idx := pos + rel
+			b.WriteString(s[pos:idx])
+			start := idx + len(m)
+			endRel := strings.IndexByte(s[start:], '>')
+			if endRel >= 0 {
+				inner := s[start : start+endRel]
+				if !strings.ContainsAny(inner, "<\n") && isPerceusTarget(modKey, perceusSet, inner) {
+					b.WriteString("perceus_ptr::PerceusPtr<")
+					b.WriteString(inner)
+					b.WriteByte('>')
+					pos = start + endRel + 1
+					continue
+				}
+			}
+			b.WriteString(m)
+			pos = start
+		}
+		s = b.String()
+	}
+	for _, pair := range [][2]string{
+		{".unwrap_class_shared::<", ".unwrap_class_perceus::<"},
+		{".into_class_shared::<", ".into_class_perceus::<"},
+	} {
+		needle, repl := pair[0], pair[1]
+		if !strings.Contains(s, needle) {
+			continue
+		}
+		var b strings.Builder
+		b.Grow(len(s) + 64)
+		pos := 0
+		for {
+			rel := strings.Index(s[pos:], needle)
+			if rel < 0 {
+				b.WriteString(s[pos:])
+				break
+			}
+			idx := pos + rel
+			b.WriteString(s[pos:idx])
+			start := idx + len(needle)
+			endRel := strings.IndexByte(s[start:], '>')
+			if endRel >= 0 {
+				inner := s[start : start+endRel]
+				if !strings.ContainsAny(inner, "<\n") && isPerceusTarget(modKey, perceusSet, inner) {
+					b.WriteString(repl)
+					b.WriteString(inner)
+					b.WriteByte('>')
+					pos = start + endRel + 1
+					continue
+				}
+			}
+			b.WriteString(needle)
+			pos = start
+		}
+		s = b.String()
+	}
+	if rewriteNew {
+		s = rewriteAdtNewCalls(s)
+	}
+	if strings.Contains(s, "std::thread_local!") {
+		const tlHead = "std::thread_local! { static "
+		if strings.Contains(s, tlHead) {
+			var b strings.Builder
+			b.Grow(len(s) + 64)
+			pos := 0
+			for {
+				rel := strings.Index(s[pos:], tlHead)
+				if rel < 0 {
+					b.WriteString(s[pos:])
+					break
+				}
+				idx := pos + rel
+				b.WriteString(s[pos:idx])
+				nameStart := idx + len(tlHead)
+				ok := false
+				if colRel := strings.Index(s[nameStart:], ": perceus_ptr::PerceusPtr<"); colRel >= 0 {
+					cellName := s[nameStart : nameStart+colRel]
+					if isSimpleIdent(cellName) {
+						tyStart := nameStart + colRel + len(": perceus_ptr::PerceusPtr<")
+						if midRel := strings.Index(s[tyStart:], "> = purust_core::adt_new("); midRel >= 0 {
+							ty := s[tyStart : tyStart+midRel]
+							if !strings.ContainsAny(ty, "<\n") {
+								exprStart := tyStart + midRel + len("> = purust_core::adt_new(")
+								if exprRel := strings.Index(s[exprStart:], "); }"); exprRel >= 0 {
+									expr := s[exprStart : exprStart+exprRel]
+									if !strings.ContainsAny(expr, ";\n") {
+										after := exprStart + exprRel + len("); }")
+										ws := after
+										for ws < len(s) && (s[ws] == ' ' || s[ws] == '\t' || s[ws] == '\n' || s[ws] == '\r') {
+											ws++
+										}
+										withTail := cellName + ".with(std::rc::Rc::clone)"
+										if strings.HasPrefix(s[ws:], withTail) {
+											b.WriteString("static ")
+											b.WriteString(cellName)
+											b.WriteString(": std::sync::OnceLock<perceus_ptr::PerceusPtr<")
+											b.WriteString(ty)
+											b.WriteString(">> = std::sync::OnceLock::new(); ")
+											b.WriteString(cellName)
+											b.WriteString(".get_or_init(|| perceus_ptr::PerceusPtr::new_immortal(")
+											b.WriteString(expr)
+											b.WriteString(")).clone()")
+											pos = ws + len(withTail)
+											ok = true
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+				if !ok {
+					b.WriteString(tlHead)
+					pos = nameStart
+				}
+			}
+			s = b.String()
+		}
+		const boxHead = "std::thread_local! { static __PURUST_BOXED: [purust_core::Value; "
+		const boxTail = " ]; } __PURUST_BOXED.with(|arr| arr[self as usize].clone())"
+		if strings.Contains(s, boxHead) {
+			var b strings.Builder
+			b.Grow(len(s) + 64)
+			pos := 0
+			for {
+				rel := strings.Index(s[pos:], boxHead)
+				if rel < 0 {
+					b.WriteString(s[pos:])
+					break
+				}
+				idx := pos + rel
+				b.WriteString(s[pos:idx])
+				cntStart := idx + len(boxHead)
+				ok := false
+				if cntRel := strings.Index(s[cntStart:], "] = [ "); cntRel >= 0 {
+					cnt := s[cntStart : cntStart+cntRel]
+					itemsStart := cntStart + cntRel + len("] = [ ")
+					if itemsRel := strings.Index(s[itemsStart:], boxTail); itemsRel >= 0 {
+						items := strings.ReplaceAll(s[itemsStart:itemsStart+itemsRel], "purust_core::adt_new(", "purust_core::adt_immortal(")
+						b.WriteString("static __PURUST_BOXED: std::sync::OnceLock<[purust_core::Value; ")
+						b.WriteString(cnt)
+						b.WriteString("]> = std::sync::OnceLock::new(); __PURUST_BOXED.get_or_init(|| [ ")
+						b.WriteString(items)
+						b.WriteString(" ])[self as usize].clone()")
+						pos = itemsStart + itemsRel + len(boxTail)
+						ok = true
+					}
+				}
+				if !ok {
+					b.WriteString(boxHead)
+					pos = cntStart
+				}
+			}
+			s = b.String()
+		}
+	}
+	if strings.Contains(s, "module_values::Cell<perceus_ptr::PerceusPtr<") {
+		const mvHead = "static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<perceus_ptr::PerceusPtr<"
+		const mvMid = ">> = purust_core::module_values::Cell::new();\nlet slot = &__PURUST_MODULE_VALUE;\nslot.get_or_init("
+		var b strings.Builder
+		b.Grow(len(s) + 64)
+		pos := 0
+		for {
+			rel := strings.Index(s[pos:], mvHead)
+			if rel < 0 {
+				b.WriteString(s[pos:])
+				break
+			}
+			idx := pos + rel
+			b.WriteString(s[pos:idx])
+			tyStart := idx + len(mvHead)
+			if midRel := strings.Index(s[tyStart:], mvMid); midRel >= 0 {
+				ty := s[tyStart : tyStart+midRel]
+				if !strings.ContainsAny(ty, "<\n") {
+					b.WriteString(mvHead)
+					b.WriteString(ty)
+					b.WriteString(">> = purust_core::module_values::Cell::new();\nlet slot = &__PURUST_MODULE_VALUE;\nslot.get_or_init_immortal(")
+					pos = tyStart + midRel + len(mvMid)
+					continue
+				}
+			}
+			b.WriteString(mvHead)
+			pos = tyStart
+		}
+		s = b.String()
+	}
+	if strings.Contains(s, "std::rc::Rc::") {
+		s = strings.ReplaceAll(s, ".with(std::rc::Rc::clone)", ".with(purust_core::adt_clone)")
+		s = strings.ReplaceAll(s, "std::rc::Rc::clone(", "purust_core::adt_clone(")
+		s = strings.ReplaceAll(s, "std::rc::Rc::make_mut(", "purust_core::adt_make_mut(")
+		s = strings.ReplaceAll(s, "std::rc::Rc::strong_count(", "purust_core::adt_strong_count(")
+		s = strings.ReplaceAll(s, "std::rc::Rc::ptr_eq(", "purust_core::adt_ptr_eq(")
+	}
+	return ownershipWithPrefix(s, "purust_core::")
+}
+
+func findLineMarker(source, line string) int {
+	if strings.HasPrefix(source, line+"\n") {
+		return 0
+	}
+	if idx := strings.Index(source, "\n"+line+"\n"); idx >= 0 {
+		return idx + 1
+	}
+	return -1
+}
+
+func splitUserFfi(source string) (string, string, string) {
+	if start := findLineMarker(source, "mod __purust_ffi {"); start >= 0 {
+		const endM = "\n} // __purust_ffi_end"
+		if rel := strings.Index(source[start:], endM); rel >= 0 {
+			end := start + rel + len(endM)
+			return source[:start], source[start:end], source[end:]
+		}
+	}
+	if start := findLineMarker(source, "// __PURUST_FFI_BEGIN__"); start >= 0 {
+		const endM = "\n// __PURUST_FFI_END__"
+		if rel := strings.Index(source[start:], endM); rel >= 0 {
+			end := start + rel + len(endM)
+			return source[:start], source[start:end], source[end:]
+		}
+	}
+	return source, "", ""
+}
+
+func ThreadedModuleRust(modKey string, perceusTypes []string, upgradeFfiRc bool, source string) string {
+	if len(perceusTypes) == 0 {
+		return ThreadedRust(source)
+	}
+	perceusSet := make(map[string]struct{}, len(perceusTypes))
+	for _, t := range perceusTypes {
+		perceusSet[t] = struct{}{}
+	}
+	preFfi, userFfi, postFfi := splitUserFfi(source)
+	var out strings.Builder
+	out.Grow(len(source) + 256)
+	out.WriteString(mapCode(preFfi, func(code string) string {
+		return transformGeneratedPerceus(modKey, perceusSet, true, code)
+	}))
+	if len(userFfi) > 0 {
+		out.WriteString(mapCode(userFfi, func(code string) string {
+			if !upgradeFfiRc {
+				return ownershipWithPrefix(code, "purust_core::")
+			}
+			c := code
+			if strings.Contains(c, "use std::rc::Rc;") {
+				c = strings.ReplaceAll(c, "use std::rc::Rc;", "use ::perceus_ptr::PerceusPtr as Rc;")
+			}
+			return transformGeneratedPerceus(modKey, perceusSet, false, c)
+		}))
+	}
+	if len(postFfi) > 0 {
+		out.WriteString(mapCode(postFfi, func(code string) string {
+			return transformGeneratedPerceus(modKey, perceusSet, false, code)
+		}))
+	}
+	return out.String()
 }
 
 func ThreadedPrelude(source string) string {
 	return mapCode(source, func(code string) string {
-		s := ownership(code)
+		s := ownershipWithPrefix(code, "crate::")
 		s = strings.ReplaceAll(s, ") -> R>),", ") -> R + Send + Sync>),")
 		s = strings.ReplaceAll(s, "dyn std::any::Any>", "dyn std::any::Any + Send + Sync>")
 		return s

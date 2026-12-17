@@ -21,6 +21,7 @@ function createFixture(t, { withNative = true } = {}) {
   writeFileSync(join(bin, "purust.js"), "// stub\n");
   const baseEnv = { ...process.env, PATH: tools + delimiter + process.env.PATH };
   delete baseEnv.PURUST_JS;
+  delete baseEnv.PURUST_NATIVE;
   return {
     root,
     bin,
@@ -73,5 +74,19 @@ test("launcher resolves symlinks and forwards exit status", t => {
   const res = f.run({ TEST_EXIT: "23" }, ["--version"], link);
   assert.equal(res.status, 23);
   assert.equal(res.value.host, "native");
+  assert.deepEqual(res.value.args, ["--version"]);
+});
+
+test("launcher honors PURUST_NATIVE override", t => {
+  const f = createFixture(t, { withNative: false });
+  const custom = join(f.root, "custom-purust");
+  writeFileSync(
+    custom,
+    `#!${process.execPath}\nconsole.log(JSON.stringify({host:"custom",args:process.argv.slice(2)}));\n`,
+    { mode: 0o755 },
+  );
+  const res = f.run({ PURUST_NATIVE: custom }, ["--version"]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.value.host, "custom");
   assert.deepEqual(res.value.args, ["--version"]);
 });

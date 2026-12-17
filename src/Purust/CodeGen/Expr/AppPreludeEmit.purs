@@ -81,7 +81,7 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
                               if fieldKindMatchesType fk expected then fieldKindReadExpr modNameStr fk ("__rr." <> recordFieldIdent renames f)
                               else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames f) <> "." <> um <> "()"
                             Nothing -> "__rr." <> recordFieldIdent renames f <> ".as_ref().unwrap()." <> um <> "()"
-                      in "match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames f <> "_slow())." <> um <> "() }"
+                      in "{ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> directVal <> " } else { (__rb.__purust_borrow_" <> fieldBase renames f <> "_slow())." <> um <> "() } }"
                     _ -> "(" <> refE <> ".__purust_borrow_" <> fieldBase renames f <> "())." <> um <> "()"
                 Nothing -> fallback
         _ -> fallback
@@ -188,7 +188,7 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
                             Nothing -> Any
                           fR = codegenExprTypeWithValueEnums valueEnums modNameStr false fTy
                           mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-                      in if not (isValueEnum valueEnums mN tyStr) && (fR == "std::rc::Rc<" <> expectedEnum <> ">" || fR == "crate::UnknownType" || fR == "purust_core::Value") then
+                      in if not (mN == "Data_Map_Internal" && sanitizeIdent tyStr == "Map") && not (isValueEnum valueEnums mN tyStr) && (fR == "std::rc::Rc<" <> expectedEnum <> ">" || fR == "crate::UnknownType" || fR == "purust_core::Value") then
                            map (\bRef ->
                              let leaf = if fR == "std::rc::Rc<" <> expectedEnum <> ">" then "(__bf).as_ref()" else "(__bf).unwrap_class::<" <> expectedEnum <> ">()"
                              in "{ match " <> bRef <> " { " <> eN <> "::" <> cSan <> "(" <> mArgs <> ") => " <> leaf <> ", _ => unreachable!() } }"

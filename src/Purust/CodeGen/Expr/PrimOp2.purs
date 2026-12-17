@@ -18,7 +18,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32MulWith, isLargeIntMulLiteral, isNativeInt32ExprWith, literalPositiveInt32, literalPowerOfTwoMask, viewSliceOf)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, isBorrowableLocal)
@@ -428,10 +428,50 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
               in case localVarName sl.sArg >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
                 Just av -> "{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_eq_ascii(__sl_b, __sl_e, " <> sRef <> ", " <> nRef <> ", " <> av <> ") }"
                 Nothing -> "{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_eq(__sl_b, __sl_e, " <> sRef <> ", " <> nRef <> ") }"
-        in case matchSlice a, matchSlice b of
-          Just sl, Nothing -> emitSliceEq sl b bTy bStrStr
-          Nothing, Just sl -> emitSliceEq sl a aTy aStrStr
-          _, _ -> "(" <> strOrdOperand aCanBorrowStr a aTy aStrStr <> " == " <> strOrdOperand true b bTy bStrStr <> ")"
+            matchArrIdxStrLit x y = case stripCodegenWrappers x, stripCodegenWrappers y of
+              NeutralExpr (Accessor arrBase (GetIndex idx)), NeutralExpr (Lit (LitString lit)) | idx >= 0 -> Just { arrBase, idx, lit }
+              NeutralExpr (PrimOp (Op2 OpArrayIndex arrBase idxE)), NeutralExpr (Lit (LitString lit))
+                | NeutralExpr (Lit (LitInt idx)) <- stripCodegenWrappers idxE, idx >= 0 -> Just { arrBase, idx, lit }
+              _, _ -> Nothing
+            emitBorrowedArrStrEq { arrBase, idx, lit } =
+              let callSuffix = ".array_get_str_eq(" <> show idx <> ", " <> rustStrLiteral lit <> ")"
+              in case stripCodegenWrappers arrBase of
+                NeutralExpr (Accessor recBase (GetProp k))
+                  | Just bNm <- localVarName recBase
+                  , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+                  , Set.member k dr.fieldSet
+                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+                      Just ("(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> callSuffix <> ")")
+                NeutralExpr (Accessor recBase (GetProp k))
+                  | Just bNm <- localVarName recBase
+                  , not (Map.member bNm reuseContext.unboxedVars)
+                  , not (Map.member bNm reuseContext.unboxedRecStateVars)
+                  , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+                  , codegenExprTypeWithValueEnums valueEnums currentMod false recBaseTy == "crate::UnknownType"
+                  , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
+                  , Set.member k rec.fieldSet
+                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+                      let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+                      in Just ("({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> callSuffix <> " } else { __rb.__purust_borrow_" <> fieldBase renames k <> "()" <> callSuffix <> " } })")
+                _ -> case localVarName arrBase of
+                  Just aNm
+                    | not (Map.member aNm reuseContext.unboxedVars)
+                    , not (Map.member aNm reuseContext.snocVecParams)
+                    , not (Map.member aNm reuseContext.snocStrParams)
+                    , not (Map.member aNm reuseContext.stackListParams)
+                    , not (Map.member aNm reuseContext.twoListQueues)
+                    , codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound arrBase) == "crate::UnknownType" ->
+                        Just ("((" <> aNm <> ")" <> callSuffix <> ")")
+                  _ -> Nothing
+            mbArrStrEq = case matchArrIdxStrLit a b of
+              Just m -> emitBorrowedArrStrEq m
+              Nothing -> matchArrIdxStrLit b a >>= emitBorrowedArrStrEq
+        in case mbArrStrEq of
+          Just eqCode -> eqCode
+          Nothing -> case matchSlice a, matchSlice b of
+            Just sl, Nothing -> emitSliceEq sl b bTy bStrStr
+            Nothing, Just sl -> emitSliceEq sl a aTy aStrStr
+            _, _ -> "(" <> strOrdOperand aCanBorrowStr a aTy aStrStr <> " == " <> strOrdOperand true b bTy bStrStr <> ")"
       OpStringOrd OpNotEq ->
         let matchSlice e = case stripCodegenWrappers e of
               NeutralExpr (App sFn sArgs)

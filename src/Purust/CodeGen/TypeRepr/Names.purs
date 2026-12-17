@@ -104,7 +104,7 @@ localIdentOfPure Nothing lvl = "lvl_" <> show (unwrap lvl)
 foreign import sanitizeIdentFastImpl :: (String -> String) -> String -> String
 
 sanitizeIdentPure :: String -> String
-sanitizeIdentPure = sanitizeIdentFastImpl sanitizeIdentReference
+sanitizeIdentPure s = sanitizeIdentFastImpl sanitizeIdentReference s
 
 sanitizeIdentReference :: String -> String
 sanitizeIdentReference s =

@@ -68,7 +68,7 @@ try {
   run(process.execPath, ['--stack-size=65536', join(root, 'bin/purust.js'),
     '--source', tast, '--out', rust, '--main', 'AffClassProbe', '--threaded']);
   const code = readFileSync(join(rust, 'Purs_Effect_Aff_Class/src/lib.rs'), 'utf8');
-  assert.match(code, /pub fn Effect_Aff_Class_monadAffAff\(\) -> std::sync::Arc<crate::MonadAff>/);
+  assert.match(code, /pub fn Effect_Aff_Class_monadAffAff\(\) -> (?:std::sync::Arc|perceus_ptr::PerceusPtr)<crate::MonadAff>/);
   assert.ok(readFileSync(join(rust, 'Purs_Effect_Aff/src/lib.rs'), 'utf8').includes(threadedRust(ffi)));
   const manifest = join(rust, 'Cargo.toml');
   run('cargo', ['check', '--offline', '--manifest-path', manifest, '-p', 'Purs_AffClassProbe']);

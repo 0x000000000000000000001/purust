@@ -143,7 +143,7 @@ function main() {
     ...walk(join(ROOT, "tools")),
     ...walk(join(ROOT, "bench")),
     ...walk(join(ROOT, "examples")),
-    ...walk(join(ROOT, "docs")).filter((f) => !toPosix(relative(ROOT, f)).startsWith("docs/archive/") && !f.endsWith(".svg")),
+    ...walk(join(ROOT, "docs")).filter((f) => !toPosix(relative(ROOT, f)).startsWith("docs/archive/") && !/\.(?:svg|png|jpe?g|webp|gif|ico)$/i.test(f)),
     ...["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md"]
       .map((name) => join(ROOT, name))
       .filter(existsSync),

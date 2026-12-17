@@ -52,13 +52,15 @@ adaptLegacyStringFfi modPrefix legacyNames rustSource =
         rustSource
       else
         let
+          chars = SCU.toCharArray rustSource
+          totalLen = Array.length chars
           renames = Array.sortBy (\a b -> compare a.start b.start) $
             map (\fn -> { start: fn.nameStart, end: fn.nameEnd, rep: "__purust_legacy_" <> fn.rustName }) toWrap
-          step { pos, out } r =
-            if r.start < pos then { pos, out }
-            else { pos: r.end, out: out <> SCU.slice pos r.start rustSource <> r.rep }
-          rewritten = foldl step { pos: 0, out: "" } renames
-          body = rewritten.out <> SCU.slice rewritten.pos (SCU.length rustSource) rustSource
+          step { pos, parts } r =
+            if r.start < pos then { pos, parts }
+            else { pos: r.end, parts: Array.snoc (Array.snoc parts (SCU.fromCharArray (Array.slice pos r.start chars))) r.rep }
+          rewritten = foldl step { pos: 0, parts: [] } renames
+          body = String.joinWith "" (Array.snoc rewritten.parts (SCU.fromCharArray (Array.slice rewritten.pos totalLen chars)))
           wrappers = String.joinWith "\n\n" (map (emitLegacyWrapper rustSource) toWrap)
         in
           body <> "\n\n" <> wrappers <> "\n"
@@ -385,13 +387,15 @@ rewriteIdiomaticPursFuncStrings rustSource fns
                    ) fn.params
                  }
              ) fns
+             chars = SCU.toCharArray rustSource
+             totalLen = Array.length chars
              reps = collectParamStringReps rustSource toks matchMap
              sortedReps = Array.sortBy (\a b -> compare a.start b.start) reps
-             step { pos, out } r =
-               if r.start < pos then { pos, out }
-               else { pos: r.end, out: out <> SCU.slice pos r.start rustSource <> r.rep }
-             rewritten = foldl step { pos: 0, out: "" } sortedReps
-             newSource = rewritten.out <> SCU.slice rewritten.pos (SCU.length rustSource) rustSource
+             step { pos, parts } r =
+               if r.start < pos then { pos, parts }
+               else { pos: r.end, parts: Array.snoc (Array.snoc parts (SCU.fromCharArray (Array.slice pos r.start chars))) r.rep }
+             rewritten = foldl step { pos: 0, parts: [] } sortedReps
+             newSource = String.joinWith "" (Array.snoc rewritten.parts (SCU.fromCharArray (Array.slice rewritten.pos totalLen chars)))
            in { source: newSource, fns: updatedFns }
 
 collectParamStringReps

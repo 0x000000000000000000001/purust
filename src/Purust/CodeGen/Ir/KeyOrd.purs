@@ -345,7 +345,7 @@ unboxRet renames valueEnums globalClassFields currentMod uk code =
       let vals = map (\(Tuple k t) -> fromAny t ("(__ub_r).get_" <> fieldBase renames k <> "()")) fs
       in "{ let __ub_r = " <> code <> "; (" <> String.joinWith ", " vals <> (if Array.length vals == 1 then ",)" else ")") <> " }"
     UnboxedClosedRecord sn ->
-      "{ match " <> code <> " { purust_core::Value::" <> sn <> "(ref __ub_r) => (**__ub_r).clone(), __ub_o => *__ub_o.__purust_materialize_" <> sn <> "() } }"
+      "{ let __ub_v = " <> code <> "; if let std::option::Option::Some(__ub_r) = purust_core::" <> sn <> "::borrow_from_value(&__ub_v) { (*__ub_r).clone() } else { *__ub_v.__purust_materialize_" <> sn <> "() } }"
     UnboxedScalarDelta _ -> "unreachable!()"
     UnboxedStrArray -> "purust_core::InlineStrArray::from_value(" <> code <> ")"
     UnboxedAdt _ ->

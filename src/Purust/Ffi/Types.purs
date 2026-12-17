@@ -14,6 +14,8 @@ module Purust.Ffi.Types
   , asTuple
   , asArrayElem
   , asClosedRecord
+  , isPsString
+  , isPsUnit
   , matchStructFields
   , resolveAlias
   , resolveAliasWith
@@ -182,6 +184,23 @@ asClosedRecord ty = case peelForAll ty of
         if Array.any (\(Tuple k' _) -> k' == k) acc then acc else Array.snoc acc (Tuple k v)
     in foldl step [] fs
 
+isPsString :: ExprType -> Boolean
+isPsString ty = case peelForAll ty of
+  String -> true
+  other -> case asAdt other of
+    Just adt -> adtModAndName adt == Tuple "Prim" "String"
+    Nothing -> false
+
+isPsUnit :: ExprType -> Boolean
+isPsUnit ty = case peelForAll ty of
+  Unit -> true
+  other -> case asAdt other of
+    Just adt -> case adtModAndName adt of
+      Tuple "Data_Unit" "Unit" -> true
+      Tuple "Prim" "Unit" -> true
+      _ -> false
+    Nothing -> false
+
 --------------------------------------------------------------------------------
 -- Field Name Matching (exact camelCase OR unambiguous snake_case)
 --------------------------------------------------------------------------------
@@ -260,6 +279,7 @@ resolveRustTyWith opaqueHandles tpSet parsed = go 6
     RTuple a b -> RTuple (go (n - 1) a) (go (n - 1) b)
     RRef inner -> case go (n - 1) inner of
       RValue _ -> RValue true
+      RJsonValue _ -> RJsonValue true
       RRawString _ -> RRawString true
       RCancelToken _ -> RCancelToken true
       other -> RRef other

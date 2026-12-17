@@ -625,6 +625,8 @@ function main() {
       expected_cases: expectedCount,
       all_total_ms: Number(allTotalMs.toFixed(3)),
       macro40_geomean_vs_c: macro40GeomeanVsC,
+      macro40_ratios_vs_c: macro40Ratios,
+      cases_us: Object.fromEntries(rows.map((r) => [r.label, Number(r.us.toFixed(3))])),
       rust_cal_ms: rustCal.cal_ms,
       runner_scale: Number(scale.toFixed(3)),
       failures,

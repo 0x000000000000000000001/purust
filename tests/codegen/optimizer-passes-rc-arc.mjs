@@ -495,11 +495,11 @@ fn main() {
     assert_eq!(pmv.get_cow(&(1, 0)).unwrap().unwrap_string_ref(), "m:v1");
 
     // 9. TcoRecordParam __rec_val stack return with shared input record
-    let orig_rec = purust_core::Value::Record_a_b_c(perceus_ptr::PerceusPtr::new(Record_a_b_c {
+    let orig_rec = purust_core::Record_a_b_c::into_value(Record_a_b_c {
         a: Some(mk_string("tag")),
         b: Some(mk_int(20)),
         c: Some(mk_int(30)),
-    }));
+    });
     let rec_sum = OptimizerPassesRcArc_useStepRec(5, orig_rec.clone());
     // r2 = { a: "tag", b: 25, c: 40 }, orig.b = 20 => 25 + 40 + 20 = 85
     assert_eq!(rec_sum, 85);

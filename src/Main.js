@@ -7,3 +7,5 @@ export const stopCpuProfile = () => {};
 export const exitFailure = () => {
   process.exit(1);
 };
+
+export const exitSuccess = () => {};

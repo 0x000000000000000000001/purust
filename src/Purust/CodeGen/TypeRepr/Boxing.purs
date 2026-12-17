@@ -235,10 +235,10 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                          "(" <> show field <> ", " <>
                            boxUnboxPure renames valueEnums globalClassFields currentMod Any fieldType
                              ("(__purust_boxed)." <> recordFieldIdentReference renames field <> ".clone()") <> ")") fields)
-                 in "{ let __purust_boxed = " <> code <> "; purust_core::Value::" <> shape <>
+                 in "{ let __purust_boxed = " <> code <> "; " <>
                     (if shape == "Record_a"
-                       then "(perceus_ptr::PerceusPtr::new(purust_core::Record_a::from_fields(vec![" <> fieldPairs <> "])))"
-                       else "(perceus_ptr::PerceusPtr::new(purust_core::" <> shape <> " { " <> fieldInits <> " }))") <> " }"
+                       then "purust_core::Value::Record_a(perceus_ptr::PerceusPtr::new(purust_core::Record_a::from_fields(vec![" <> fieldPairs <> "])))"
+                       else "purust_core::" <> shape <> "::into_value(purust_core::" <> shape <> " { " <> fieldInits <> " })") <> " }"
                Nothing ->
                  let
                     -- Foreign data handles keep the legacy carrier consumed by
@@ -316,7 +316,7 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                         in recordFieldIdentReference renames field <> ": " <> converted
                       ) fields
                   in "{ let __purust_class_value = " <> code <> "; " <>
-                     "if matches!(__purust_class_value.resolve(), purust_core::Value::FastClass(_) | purust_core::Value::Class(_) | purust_core::Value::ClassShared(_)) { " <>
+                     "if matches!(__purust_class_value.resolve(), purust_core::Value::FastPerceus(_) | purust_core::Value::FastClass(_) | purust_core::Value::Class(_) | purust_core::Value::ClassShared(_)) { " <>
                      downcast "__purust_class_value" <> " } else { std::rc::Rc::new(" <>
                      nativeName <> " { " <> String.joinWith ", " fieldValues <> " }) } }"
             _ -> downcast code

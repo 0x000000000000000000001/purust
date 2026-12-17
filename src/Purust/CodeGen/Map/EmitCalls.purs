@@ -529,7 +529,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                                                , initPair: fIdent <> ": " <> initRhs
                                                }
                                           ) props
-                                      in Just ("|__rk_old| { " <> String.joinWith "" (map _.decl staged) <> "if let std::option::Option::Some(purust_core::Value::" <> sn <> "(mut __rr)) = __rk_old { let __rm = purust_core::RecordSlot::rec_make_mut(&mut __rr); " <> String.joinWith " " (map _.mutStmt staged) <> " purust_core::Value::" <> sn <> "(__rr) } else { purust_core::" <> sn <> "::into_value(" <> sn <> " { " <> String.joinWith ", " (map _.initPair staged) <> ", ..Default::default() }) } }")
+                                      in Just ("|__rk_old| { " <> String.joinWith "" (map _.decl staged) <> "if let std::option::Option::Some(mut __rv) = __rk_old { if let std::option::Option::Some(__rm) = purust_core::" <> sn <> "::make_mut_in_value(&mut __rv) { " <> String.joinWith " " (map _.mutStmt staged) <> " __rv } else { purust_core::" <> sn <> "::into_value(" <> sn <> " { " <> String.joinWith ", " (map _.initPair staged) <> ", ..Default::default() }) } } else { purust_core::" <> sn <> "::into_value(" <> sn <> " { " <> String.joinWith ", " (map _.initPair staged) <> ", ..Default::default() }) } }")
                                 NeutralExpr (CtorSaturated (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) fields)
                                   | not (Array.null fields)
                                   , isNothing reuseContext.activeArena
@@ -578,7 +578,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                                               "if let " <> ctorEnum <> "::" <> cClean <> "(" <> String.joinWith ", " (map _.slotVar staged) <> ") = __slot { " <> String.joinWith "" (map _.assignStmt staged) <> "} else { *__slot = " <> ctorExpr <> "; }"
                                             else
                                               "*__slot = " <> ctorExpr <> ";"
-                                      in Just ("|__rk_old| { " <> String.joinWith "" (map _.decl staged) <> "if let std::option::Option::Some(purust_core::Value::FastClass(__ps)) = __rk_old { if let std::result::Result::Ok(mut __rc) = __ps.into_rc::<" <> ctorEnum <> ">() { if let std::option::Option::Some(__slot) = std::rc::Rc::get_mut(&mut __rc) { " <> inPlaceBody <> " return purust_core::Value::box_shared(__rc); } } } purust_core::Value::box_shared(std::rc::Rc::new(" <> ctorExpr <> ")) }")
+                                      in Just ("|__rk_old| { " <> String.joinWith "" (map _.decl staged) <> "if let std::option::Option::Some(std::result::Result::Ok(mut __rc)) = __rk_old.map(purust_core::adt_try_from_value::<" <> ctorEnum <> ">) { if let std::option::Option::Some(__slot) = std::rc::Rc::get_mut(&mut __rc) { " <> inPlaceBody <> " return purust_core::Value::box_shared(__rc); } } purust_core::Value::box_shared(std::rc::Rc::new(" <> ctorExpr <> ")) }")
                                 _ -> Nothing
                           in case reuseMakerMb of
                             Just maker ->

@@ -74,6 +74,26 @@ fn main() {
     assert_eq!(purust_string_to_utf8_lossy(&joined), "😀");
     let native = "😀é\\u{e000}";
     assert_eq!(purust_string_to_utf8_lossy(&purust_string_from_utf8(native)), native);
+    // Scoped concatenations can stay in a StackStr when CodeUnits.length
+    // borrows the result. A supplementary character contributes two units.
+    let mut buffer = StackStr::<64>::new();
+    assert_eq!(buffer.cu_len(), 0_i64);
+    buffer.push('x');
+    assert_eq!(buffer.cu_len(), 1);
+    let piece = purust_string_from_utf8("é😀\\u{ffff}");
+    buffer.push_str(&piece);
+    assert!(matches!(buffer, StackStr::Inline { .. }));
+    assert_eq!(buffer.len(), 1 + piece.len());
+    assert_eq!(buffer.cu_len(), 5);
+    assert_eq!(StackStr::<4>::from_str_inline(buffer.as_str()).cu_len(), 5);
+    buffer.push(purust_char_from_code_unit(0xd800));
+    assert_eq!(buffer.cu_len(), 6);
+    buffer.push_str(&piece.repeat(8));
+    assert!(matches!(buffer, StackStr::Heap(_)));
+    assert_eq!(buffer.cu_len(), 38);
+    assert_eq!(buffer.cu_len(), buffer.to_purs_string().cu_len());
+    buffer.clear();
+    assert_eq!(buffer.cu_len(), 0);
     let action = Effect_Console_log(Utf16Values_sample3());
     action.unwrap_func1()(Value::Unit);
 }

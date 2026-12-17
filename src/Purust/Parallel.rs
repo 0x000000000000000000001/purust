@@ -1,43 +1,64 @@
 use purust_core::Value;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
 
-struct Sem {
-    state: Mutex<usize>,
+type Task = Box<dyn FnOnce() + Send + 'static>;
+
+struct GlobalPool {
+    workers: usize,
+    queue: Mutex<VecDeque<Task>>,
     cond: Condvar,
 }
 
-impl Sem {
-    fn new(permits: usize) -> Self {
-        Self {
-            state: Mutex::new(permits),
+impl GlobalPool {
+    fn new(workers: usize) -> Self {
+        let pool = Self {
+            workers,
+            queue: Mutex::new(VecDeque::with_capacity(workers * 8 + 16)),
             cond: Condvar::new(),
-        }
-    }
-
-    fn acquire(&self) {
-        let mut g = self.state.lock().unwrap();
-        while *g == 0 {
-            g = self.cond.wait(g).unwrap();
-        }
-        *g -= 1;
-    }
-
-    fn release(&self) {
-        let mut g = self.state.lock().unwrap();
-        *g += 1;
-        self.cond.notify_one();
+        };
+        pool
     }
 }
 
-struct SemGuard(Arc<Sem>);
-impl Drop for SemGuard {
-    fn drop(&mut self) {
-        self.0.release();
-    }
+static GLOBAL_POOL: OnceLock<Arc<GlobalPool>> = OnceLock::new();
+
+fn global_pool() -> &'static Arc<GlobalPool> {
+    GLOBAL_POOL.get_or_init(|| {
+        let n = std::thread::available_parallelism()
+            .map(|p| p.get().clamp(2, 16))
+            .unwrap_or(2);
+        let pool = Arc::new(GlobalPool::new(n));
+        for _ in 0..n {
+            let p = pool.clone();
+            std::thread::Builder::new()
+                .stack_size(WORKER_STACK_BYTES)
+                .spawn(move || loop {
+                    let task = {
+                        let mut q = p.queue.lock().unwrap();
+                        while q.is_empty() {
+                            q = p.cond.wait(q).unwrap();
+                        }
+                        q.pop_front()
+                    };
+                    if let Some(t) = task {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(t));
+                    }
+                })
+                .expect("spawn persistent purust worker");
+        }
+        pool
+    })
+}
+
+fn push_global_task(task: Task) {
+    let pool = global_pool();
+    let mut q = pool.queue.lock().unwrap();
+    q.push_back(task);
+    pool.cond.notify_one();
 }
 
 enum PoolResult {
@@ -45,10 +66,59 @@ enum PoolResult {
     Panic(String),
 }
 
+struct JobSched {
+    cap: usize,
+    in_flight: usize,
+    pending: VecDeque<Task>,
+}
+
 struct JobPoolInner {
-    sem: Arc<Sem>,
+    sched: Mutex<JobSched>,
     results: Mutex<VecDeque<PoolResult>>,
     cond: Condvar,
+}
+
+struct JobSlotGuard(Arc<JobPoolInner>);
+
+impl Drop for JobSlotGuard {
+    fn drop(&mut self) {
+        let next = {
+            let mut s = self.0.sched.lock().unwrap();
+            if let Some(task) = s.pending.pop_front() {
+                Some(task)
+            } else {
+                s.in_flight -= 1;
+                None
+            }
+        };
+        if let Some(task) = next {
+            let inner = self.0.clone();
+            push_global_task(Box::new(move || {
+                let _guard = JobSlotGuard(inner);
+                task();
+            }));
+        }
+    }
+}
+
+fn submit_job(inner: &Arc<JobPoolInner>, task: Task) {
+    let run_now = {
+        let mut s = inner.sched.lock().unwrap();
+        if s.in_flight < s.cap {
+            s.in_flight += 1;
+            Some(task)
+        } else {
+            s.pending.push_back(task);
+            None
+        }
+    };
+    if let Some(task) = run_now {
+        let inner_clone = inner.clone();
+        push_global_task(Box::new(move || {
+            let _guard = JobSlotGuard(inner_clone);
+            task();
+        }));
+    }
 }
 
 #[derive(Clone)]
@@ -93,7 +163,7 @@ pub fn defaultJobs() -> i64 {
         }
     }
     std::thread::available_parallelism()
-        .map(|n| (n.get().min(8)) as i64)
+        .map(|n| (n.get().min(16)) as i64)
         .unwrap_or(1)
 }
 
@@ -101,7 +171,11 @@ pub fn newJobPool(jobs: i64) -> JobPool {
     let cap = jobs.max(1) as usize;
     JobPool {
         inner: Arc::new(JobPoolInner {
-            sem: Arc::new(Sem::new(cap)),
+            sched: Mutex::new(JobSched {
+                cap,
+                in_flight: 0,
+                pending: VecDeque::with_capacity(cap * 4 + 16),
+            }),
             results: Mutex::new(VecDeque::with_capacity(cap * 4 + 16)),
             cond: Condvar::new(),
         }),
@@ -109,13 +183,10 @@ pub fn newJobPool(jobs: i64) -> JobPool {
 }
 
 pub fn forkRaw(pool: &JobPool, action: impl Fn() + Send + Sync + 'static) {
-    pool.inner.sem.acquire();
     let inner = pool.inner.clone();
-    let sem = inner.sem.clone();
-    std::thread::Builder::new()
-        .stack_size(WORKER_STACK_BYTES)
-        .spawn(move || {
-            let _guard = SemGuard(sem);
+    submit_job(
+        &pool.inner,
+        Box::new(move || {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 action();
             }));
@@ -124,8 +195,8 @@ pub fn forkRaw(pool: &JobPool, action: impl Fn() + Send + Sync + 'static) {
                 q.push_back(PoolResult::Panic(panic_payload_string(payload)));
                 inner.cond.notify_one();
             }
-        })
-        .expect("spawn job pool worker");
+        }),
+    );
 }
 
 pub fn completeJobImpl(pool: &JobPool, val: Value) {
@@ -163,13 +234,10 @@ pub fn spawnFutureImpl(
             cond: Condvar::new(),
         }),
     };
-    let sem = pool.inner.sem.clone();
     let fut_inner = fut.inner.clone();
-    std::thread::Builder::new()
-        .stack_size(WORKER_STACK_BYTES)
-        .spawn(move || {
-            sem.acquire();
-            let _guard = SemGuard(sem);
+    submit_job(
+        &pool.inner,
+        Box::new(move || {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| thunk(())));
             let mut st = fut_inner.state.lock().unwrap();
             *st = match res {
@@ -177,8 +245,8 @@ pub fn spawnFutureImpl(
                 Err(payload) => FutureState::Panicked(panic_payload_string(payload)),
             };
             fut_inner.cond.notify_all();
-        })
-        .expect("spawn future worker");
+        }),
+    );
     fut
 }
 
@@ -195,9 +263,83 @@ pub fn awaitFutureImpl(fut: &AnyFuture) -> Value {
     }
 }
 
+struct ParSlotCell(std::cell::UnsafeCell<Option<Value>>);
+unsafe impl Sync for ParSlotCell {}
+
+struct ParCtx<'a, F> {
+    f: &'a F,
+    xs: &'a [Value],
+    slots: &'a [ParSlotCell],
+    first_panic: Mutex<Option<String>>,
+}
+
+struct ParBatch {
+    next: AtomicUsize,
+    n: usize,
+    active: Mutex<usize>,
+    done: Condvar,
+    run_loop: unsafe fn(&ParBatch),
+    ctx: usize,
+}
+
+struct ParWorkerGuard(Arc<ParBatch>);
+impl Drop for ParWorkerGuard {
+    fn drop(&mut self) {
+        let mut a = self.0.active.lock().unwrap();
+        *a -= 1;
+        if *a == 0 {
+            self.0.done.notify_one();
+        }
+    }
+}
+
+struct ParCallerGuard<'a>(&'a ParBatch);
+impl Drop for ParCallerGuard<'_> {
+    fn drop(&mut self) {
+        let mut a = self.0.active.lock().unwrap();
+        while *a > 0 {
+            a = self.0.done.wait(a).unwrap();
+        }
+    }
+}
+
+unsafe fn run_par_loop<F: Fn(Value) -> Value + Send + Sync>(batch: &ParBatch) {
+    let ctx = &*(batch.ctx as *const ParCtx<'_, F>);
+    loop {
+        let i = batch.next.fetch_add(1, Ordering::Relaxed);
+        if i >= batch.n {
+            break;
+        }
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (ctx.f)(ctx.xs[i].clone())
+        }));
+        match res {
+            Ok(v) => {
+                *ctx.slots[i].0.get() = Some(v);
+            }
+            Err(payload) => {
+                let mut g = ctx.first_panic.lock().unwrap();
+                if g.is_none() {
+                    *g = Some(panic_payload_string(payload));
+                }
+                batch.next.store(batch.n, Ordering::Relaxed);
+                break;
+            }
+        }
+    }
+}
+
 pub fn parMapEffectImpl(
     jobs: i64,
     f: impl Fn(Value) -> Value + Send + Sync,
+    xs: &[Value],
+) -> Vec<Value> {
+    par_map_effect_generic(jobs, f, xs)
+}
+
+fn par_map_effect_generic<F: Fn(Value) -> Value + Send + Sync>(
+    jobs: i64,
+    f: F,
     xs: &[Value],
 ) -> Vec<Value> {
     let n = xs.len();
@@ -207,56 +349,46 @@ pub fn parMapEffectImpl(
     if n == 1 || jobs <= 1 {
         return xs.iter().map(|x| f(x.clone())).collect();
     }
-    let workers = (jobs as usize).min(n);
-    let next = AtomicUsize::new(0);
-    let first_panic: Mutex<Option<String>> = Mutex::new(None);
-    let f_ref = &f;
-    let next_ref = &next;
-    let panic_ref = &first_panic;
-
-    let chunks: Vec<Vec<(usize, Value)>> = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            handles.push(
-                std::thread::Builder::new()
-                    .stack_size(WORKER_STACK_BYTES)
-                    .spawn_scoped(s, move || {
-                        let mut local = Vec::with_capacity(n / workers + 2);
-                        loop {
-                            let i = next_ref.fetch_add(1, Ordering::Relaxed);
-                            if i >= n {
-                                break;
-                            }
-                            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                f_ref(xs[i].clone())
-                            }));
-                            match res {
-                                Ok(v) => local.push((i, v)),
-                                Err(payload) => {
-                                    let mut g = panic_ref.lock().unwrap();
-                                    if g.is_none() {
-                                        *g = Some(panic_payload_string(payload));
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                        local
-                    })
-                    .expect("spawn parMapEffect worker"),
-            );
-        }
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    let pool = global_pool();
+    let workers = (jobs as usize).min(n).min(pool.workers + 1);
+    let helpers = workers.saturating_sub(1);
+    let slots: Vec<ParSlotCell> = (0..n)
+        .map(|_| ParSlotCell(std::cell::UnsafeCell::new(None)))
+        .collect();
+    let ctx = ParCtx {
+        f: &f,
+        xs,
+        slots: &slots,
+        first_panic: Mutex::new(None),
+    };
+    let batch = Arc::new(ParBatch {
+        next: AtomicUsize::new(0),
+        n,
+        active: Mutex::new(helpers),
+        done: Condvar::new(),
+        run_loop: run_par_loop::<F>,
+        ctx: (&ctx as *const ParCtx<'_, F>) as usize,
     });
-
-    if let Some(msg) = first_panic.into_inner().unwrap() {
+    // Guard ensures every helper finishes touching `ctx` before this frame exits.
+    let _wait_helpers = ParCallerGuard(&batch);
+    if helpers > 0 {
+        let mut q = pool.queue.lock().unwrap();
+        for _ in 0..helpers {
+            let b = batch.clone();
+            q.push_back(Box::new(move || {
+                let _wg = ParWorkerGuard(b.clone());
+                unsafe { (b.run_loop)(&b) };
+            }));
+        }
+        pool.cond.notify_all();
+    }
+    unsafe { (batch.run_loop)(&batch) };
+    drop(_wait_helpers);
+    if let Some(msg) = ctx.first_panic.into_inner().unwrap() {
         panic!("{msg}");
     }
-    let mut slots: Vec<Option<Value>> = (0..n).map(|_| None).collect();
-    for local in chunks {
-        for (i, v) in local {
-            slots[i] = Some(v);
-        }
-    }
-    slots.into_iter().map(|s| s.unwrap()).collect()
+    slots
+        .into_iter()
+        .map(|c| c.0.into_inner().unwrap())
+        .collect()
 }

@@ -1,5 +1,5 @@
 -- | Embeds the lazy memoized module-value runtime helper (`OnceCell` / `OnceLock`).
-module Purust.ModuleValues (eligibleValues, memoizedBody, runtime) where
+module Purust.ModuleValues (eligibleValues, memoizedBody, memoizedWithRef, runtime) where
 
 import Prelude
 import Data.Array as Array
@@ -64,5 +64,23 @@ memoizedBody threaded name ty body =
     "std::thread_local! { static __PURUST_MODULE_VALUE: " <> cell
       <> " = const { purust_core::module_values::Cell::new() }; }\n"
       <> "__PURUST_MODULE_VALUE.with(|slot| " <> get <> ")"
+
+memoizedWithRef :: Boolean -> String -> String -> String -> String -> String -> String
+memoizedWithRef threaded name ty body refVar useExpr =
+  let
+    cell = "purust_core::module_values::Cell<" <> ty <> ">"
+    get = "slot.get_or_init(\"" <> name <> "\", || {\n" <> body <> "\n})"
+  in if threaded then
+    "static __PURUST_MODULE_VALUE: " <> cell <> " = purust_core::module_values::Cell::new();\n"
+      <> "let slot = &__PURUST_MODULE_VALUE;\n"
+      <> "let " <> refVar <> ": &" <> ty <> " = " <> get <> ";\n"
+      <> useExpr
+  else
+    "std::thread_local! { static __PURUST_MODULE_VALUE: " <> cell
+      <> " = const { purust_core::module_values::Cell::new() }; }\n"
+      <> "__PURUST_MODULE_VALUE.with(|slot| {\n"
+      <> "    let " <> refVar <> ": &" <> ty <> " = " <> get <> ";\n"
+      <> "    " <> useExpr <> "\n"
+      <> "})"
 
 foreign import runtime :: String

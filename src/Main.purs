@@ -60,6 +60,7 @@ foreign import cliArgs :: Effect (Array String)
 foreign import startCpuProfile :: Effect Unit
 foreign import stopCpuProfile :: Effect Unit
 foreign import exitFailure :: Effect Unit
+foreign import exitSuccess :: Effect Unit
 
 main :: Effect Unit
 main = do
@@ -76,7 +77,9 @@ main = do
       runAff_ onComplete $ runCli args
   where
   onComplete = case _ of
-    Right _ -> stopCpuProfile
+    Right _ -> do
+      stopCpuProfile
+      exitSuccess
     Left err -> do
       stopCpuProfile
       error ("[purust] error: " <> Exception.message err)
@@ -97,7 +100,8 @@ runCli args = do
       , cargoToml: opts.cargoToml
       }
       (Metrics.measure "backend total" \_ -> runMain opts)
-  else
+  else do
+    liftEffect MuHost.enableBatchMode
     Metrics.measure "backend total" \_ -> runMain opts
 
 runMain :: CliOptions -> Aff Unit
@@ -294,7 +298,7 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
         in { name: dotted, imports: map (unwrap <<< importName) m.imports, ffiContent }
       ) finalModulesArr
     threaded = threadedFlag || (not singleThreadedFlag && isJust autoThreadedReason)
-    ffiDirectInfos = if devMode then [] else Array.mapMaybe (\(Module m) ->
+    ffiDirectInfos = if devMode then [] else Array.catMaybes (MuHost.parMap (\(Module m) ->
       let dotted = unwrap m.name
           modName = String.replaceAll (Pattern ".") (Replacement "_") dotted
           ffiContent = fromMaybe "" (map _.ffiContent (Map.lookup dotted moduleInputs))
@@ -305,7 +309,7 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
            , fieldRenames: fieldRenameMap, knownRecordShapes, foreignDataNames: foreignUnboundTypes source ""
            }
            m.foreign ffiContent
-    ) finalModulesArr
+    ) finalModulesArr)
     ffiDirectEffFns = Map.fromFoldable $ Array.concatMap (\info ->
       map (\d -> Tuple d.name
         { effName: d.effName, argTypes: d.argTypes, isST: d.noFastExn

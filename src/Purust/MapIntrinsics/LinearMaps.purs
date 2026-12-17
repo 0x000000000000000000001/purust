@@ -18,7 +18,7 @@ linearMapLines =
   , "        match m {"
   , "            crate::Map::IntWin(w) => w.visit_entries(&mut |k, _| { s.insert(k); }),"
   , "            crate::Map::IntTree(t) => t.visit_entries(&mut |k, _| { s.insert(k); }),"
-  , "            _ => __purust_map_visit_entries(m, &mut |__k, _| { s.insert(__k.unwrap_int()); }),"
+  , "            _ => __purust_map_visit_entries_all(m, &mut |__k, _| { s.insert(__k.unwrap_int()); }),"
   , "        }"
   , "        s"
   , "    }"

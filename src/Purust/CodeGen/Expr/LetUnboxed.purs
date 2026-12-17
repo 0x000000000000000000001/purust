@@ -37,7 +37,7 @@ import Purust.CodeGen.List.Emit (emitTwoListQueueUpdate)
 import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, emitUnboxedVarAs, onlyBorrowedRefPropUsesInEff, ownedFieldSources, rewriteOwnedFields)
 import Purust.CodeGen.Loop.TcoRecordParam (matchTcoRecValCall, substRecordDeltaReads)
 import Purust.CodeGen.Map.BatchEmit (emitLinearMapUpdate)
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, fieldBase, freeVariables, getTyPrefix, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, fieldBase, freeVariables, getTyPrefix, isEffectNode, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), CountedAffineIdx(..), ExprCtx, FusedOptCall(..), LinearLoopMapKind(..), LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
 import Purust.Opt.ArenaRegion.Analysis (codegenTypeInArena, unboxedRetRustTypeInArena)
@@ -139,6 +139,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       , hoParamVars = Map.delete name reuseContext.hoParamVars
       , knownValPayloadTys = Map.delete name reuseContext.knownValPayloadTys
       , localDirectFns = Map.filter (\lf -> not (Array.elem name lf.captures)) (Map.delete name reuseContext.localDirectFns)
+      , tailLocalFnCaps = Map.mapMaybe (\cs -> let cs' = Set.delete name cs in if Set.isEmpty cs' then Nothing else Just cs') (Map.delete name reuseContext.tailLocalFnCaps)
       , stWorkerSpecs = Map.filter (\sw -> not (Array.elem name sw.captures)) (Map.delete name reuseContext.stWorkerSpecs)
       , deadCellCandidates = Map.filter (\nm -> not (Set.member nm valFvsForDead)) reuseContext.deadCellCandidates
       , provenIntCtorVars = Map.filter (\p -> not (Set.member p.varName valFvsForDead)) reuseContext.provenIntCtorVars
@@ -235,17 +236,19 @@ tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZero
         _ -> Set.empty
       capturedByClosure target = goC
         where
+        checkFn mbExtracted fE = case mbExtracted of
+          Just (Tuple ps b) -> not (Array.elem target ps) && goC b
+          Nothing -> exprMentionsVar target fE
         checkArrayIntr intr = case intr of
-          MapArray { fn: fE, arr: arE } -> goC arE || fromMaybe true (map (\(Tuple _ b) -> goC b) (extractDirectAbsParams 1 fE))
-          FilterArray { pred: fE, arr: arE } -> goC arE || fromMaybe true (map (\(Tuple _ b) -> goC b) (extractDirectAbsParams 1 fE))
-          MapMaybeArray { fn: fE, arr: arE } -> goC arE || fromMaybe true (map (\(Tuple _ b) -> goC b) (extractDirectAbsParams 1 fE))
-          ArrayBindArray { fn: fE, arr: arE } -> goC arE || fromMaybe true (map (\(Tuple _ b) -> goC b) (extractDirectAbsParams 1 fE))
-          FoldArray { fn: fE, init: iE, arr: arE } -> goC iE || goC arE || fromMaybe true (map (\(Tuple _ b) -> goC b) (extractFoldStep2 fE))
-          FoldWithIndexArray { fn: fE, init: iE, arr: arE } -> goC iE || goC arE || fromMaybe true (map (\(Tuple _ b) -> goC b) (extractAbsParams 3 fE))
+          MapArray { fn: fE, arr: arE } -> goC arE || checkFn (extractDirectAbsParams 1 fE) fE
+          FilterArray { pred: fE, arr: arE } -> goC arE || checkFn (extractDirectAbsParams 1 fE) fE
+          MapMaybeArray { fn: fE, arr: arE } -> goC arE || checkFn (extractDirectAbsParams 1 fE) fE
+          ArrayBindArray { fn: fE, arr: arE } -> goC arE || checkFn (extractDirectAbsParams 1 fE) fE
+          FoldArray { fn: fE, init: iE, arr: arE } -> goC iE || goC arE || checkFn (extractFoldStep2 fE) fE
+          FoldWithIndexArray { fn: fE, init: iE, arr: arE } -> goC iE || goC arE || checkFn (extractAbsParams 3 fE) fE
           _ -> true
         goC e =
-          if not (Set.member target (freeVariables e)) then false
-          else if isEffectNode e then true
+          if isEffectNode e then exprMentionsVar target e
           else case stripCodegenWrappers e of
             NeutralExpr (App aFn aArgs) -> case arrayIntrinsicCall currentMod false aFn (NonEmptyArray.toArray aArgs) of
               Just intr@(MapArray _) -> checkArrayIntr intr
@@ -263,10 +266,12 @@ tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZero
               Just intr@(FoldArray _) -> checkArrayIntr intr
               Just intr@(FoldWithIndexArray _) -> checkArrayIntr intr
               _ -> goC aFn || Array.any goC aArgs
-            NeutralExpr (Abs _ _) -> true
-            NeutralExpr (UncurriedAbs _ _) -> true
-            NeutralExpr (UncurriedEffectAbs _ _) -> true
-            NeutralExpr (LetRec _ _ _) -> true
+            NeutralExpr (Let mbId lvl v b) ->
+              goC v || (localIdentOf mbId lvl /= target && goC b)
+            NeutralExpr (Abs _ _) -> exprMentionsVar target e
+            NeutralExpr (UncurriedAbs _ _) -> exprMentionsVar target e
+            NeutralExpr (UncurriedEffectAbs _ _) -> exprMentionsVar target e
+            NeutralExpr (LetRec _ _ _) -> exprMentionsVar target e
             _ -> Array.any goC (exprChildren e)
       mbCuSliceBorrow = do
         cs <- matchCu val
@@ -660,7 +665,7 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
                     UncurriedEffectAbs _ _ -> false
                     LetRec _ _ _ -> false
                     _ -> Array.all onlyBorrowedUse (exprChildren e)
-            in if String.indexOf (Pattern "std::rc::Rc<") fRepr == Just 0 && SCU.takeRight 1 fRepr == ">" && onlyBorrowedUse body then
+            in if not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") && String.indexOf (Pattern "std::rc::Rc<") fRepr == Just 0 && SCU.takeRight 1 fRepr == ">" && onlyBorrowedUse body then
               let innerAdt = SCU.dropRight 1 (SCU.drop 12 fRepr)
                   matchPats = String.joinWith ", " (map (\idx -> if idx == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
                   baReuse = bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }
@@ -722,20 +727,18 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
               bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields deltaBound alive inEffectBlock rwBody
           in if not isBorrowed && not (Set.member rInNm alive) && exprSizeWithin 140 rwBody then
                "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n" <>
-               "    match " <> rInNm <> " {\n" <>
-               "        purust_core::Value::" <> rec.structName <> "(ref __r) => {\n" <>
-               "            let " <> ptrVar <> ": &" <> rec.structName <> " = &**__r;\n" <>
-               "            " <> bodyCode <> "\n        }\n" <>
-               "        __other => {\n" <>
-               "            let " <> slowVar <> " = __other.__purust_materialize_" <> rec.structName <> "();\n" <>
-               "            let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n" <>
-               "            " <> bodyCode <> "\n        }\n    }\n}"
+               "    if let std::option::Option::Some(" <> ptrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> rInNm <> ") {\n" <>
+               "        " <> bodyCode <> "\n    } else {\n" <>
+               "        let " <> slowVar <> " = " <> rInNm <> ".__purust_materialize_" <> rec.structName <> "();\n" <>
+               "        let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n" <>
+               "        " <> bodyCode <> "\n    }\n}"
              else
                let hoistPrefix =
                      "    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
-                     "    let " <> ptrVar <> ": &" <> rec.structName <> " = match " <> refExpr <> " {\n" <>
-                     "        purust_core::Value::" <> rec.structName <> "(ref __r) => &**__r,\n" <>
-                     "        __other => { " <> slowVar <> " = std::option::Option::Some(__other.clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() }\n" <>
+                     "    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refExpr <> ") {\n" <>
+                     "        __r\n" <>
+                     "    } else {\n" <>
+                     "        " <> slowVar <> " = std::option::Option::Some((" <> refExpr <> ").clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap()\n" <>
                      "    };\n"
                in "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n" <> hoistPrefix <> "    " <> bodyCode <> "\n}"
         Nothing ->
@@ -752,12 +755,13 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
         let valExpr = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val
             bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
         in if exprSizeWithin 65 body then
-             "match " <> valExpr <> " {\n    purust_core::Value::" <> rec.structName <> "(ref __r) => {\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &**__r;\n        " <> bodyCode <> "\n    }\n    __other => {\n        let " <> slowVar <> " = __other.__purust_materialize_" <> rec.structName <> "();\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n        " <> bodyCode <> "\n    }\n}"
+             "{\n    let " <> valVar <> " = " <> valExpr <> ";\n    if let std::option::Option::Some(" <> ptrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> valVar <> ") {\n        " <> bodyCode <> "\n    } else {\n        let " <> slowVar <> " = " <> valVar <> ".__purust_materialize_" <> rec.structName <> "();\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n        " <> bodyCode <> "\n    }\n}"
            else
              "{\n    let " <> valVar <> " = " <> valExpr <> ";\n" <>
              "    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n" <>
-             "    let " <> ptrVar <> ": &" <> rec.structName <> " = match &" <> valVar <> " {\n" <>
-             "        purust_core::Value::" <> rec.structName <> "(ref __r) => &**__r,\n" <>
-             "        __other => { " <> slowVar <> " = std::option::Option::Some(__other.clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() }\n" <>
+             "    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> valVar <> ") {\n" <>
+             "        __r\n" <>
+             "    } else {\n" <>
+             "        " <> slowVar <> " = std::option::Option::Some(" <> valVar <> ".clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap()\n" <>
              "    };\n    " <> bodyCode <> "\n}"
     ) mbDirectRecLet

@@ -35,7 +35,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, directCallName, exprChildren, extractDirectAbsParams, extractFoldStep2, freeVariables, getTyPrefix, inlineJoinThunk, isEffectNode, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, directCallName, exprChildren, exprMentionsVar, extractDirectAbsParams, extractFoldStep2, freeVariables, getTyPrefix, inlineJoinThunk, isEffectNode, localIdentOf, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..))
 import Purust.Opt.BalancedLoop (BalancedSlabPair)
 
@@ -251,30 +251,42 @@ isPureClosedExpr aritiesMap allZeroArity bound root =
 
 shouldUseStackStr :: String -> Map.Map String ExprType -> Map.Map String (Set.Set Int) -> String -> NeutralExpr -> Boolean
 shouldUseStackStr currentMod aritiesMap strFns name body =
-  let capturedByClosure e =
-        if not (Set.member name (freeVariables e)) then false
-        else if isEffectNode e then true
+  let checkFn mbExtracted fE = case mbExtracted of
+        Just (Tuple ps b) -> not (Array.elem name ps) && capturedByClosure b
+        Nothing -> exprMentionsVar name fE
+      checkIntr = case _ of
+        MapArray { fn: fE, arr: arE } -> capturedByClosure arE || checkFn (extractDirectAbsParams 1 fE) fE
+        FilterArray { pred: fE, arr: arE } -> capturedByClosure arE || checkFn (extractDirectAbsParams 1 fE) fE
+        MapMaybeArray { fn: fE, arr: arE } -> capturedByClosure arE || checkFn (extractDirectAbsParams 1 fE) fE
+        ArrayBindArray { fn: fE, arr: arE } -> capturedByClosure arE || checkFn (extractDirectAbsParams 1 fE) fE
+        FoldArray { fn: fE, init: iE, arr: arE } -> capturedByClosure iE || capturedByClosure arE || checkFn (extractFoldStep2 fE) fE
+        _ -> false
+      capturedByClosure e =
+        if isEffectNode e then exprMentionsVar name e
         else case stripCodegenWrappers e of
           NeutralExpr (App aFn aArgs) ->
-            case arrayIntrinsicCall currentMod false aFn (NonEmptyArray.toArray aArgs) of
-              Just (MapArray { fn: fE, arr: arE }) -> capturedByClosure arE || fromMaybe true (map (\(Tuple _ b) -> capturedByClosure b) (extractDirectAbsParams 1 fE))
-              Just (FilterArray { pred: fE, arr: arE }) -> capturedByClosure arE || fromMaybe true (map (\(Tuple _ b) -> capturedByClosure b) (extractDirectAbsParams 1 fE))
-              Just (MapMaybeArray { fn: fE, arr: arE }) -> capturedByClosure arE || fromMaybe true (map (\(Tuple _ b) -> capturedByClosure b) (extractDirectAbsParams 1 fE))
-              Just (ArrayBindArray { fn: fE, arr: arE }) -> capturedByClosure arE || fromMaybe true (map (\(Tuple _ b) -> capturedByClosure b) (extractDirectAbsParams 1 fE))
-              Just (FoldArray { fn: fE, init: iE, arr: arE }) -> capturedByClosure iE || capturedByClosure arE || fromMaybe true (map (\(Tuple _ b) -> capturedByClosure b) (extractFoldStep2 fE))
-              _ -> capturedByClosure aFn || Array.any capturedByClosure (NonEmptyArray.toArray aArgs)
+            let arr = NonEmptyArray.toArray aArgs
+            in case arrayIntrinsicCall currentMod false aFn arr of
+              Just intr@(MapArray _) -> checkIntr intr
+              Just intr@(FilterArray _) -> checkIntr intr
+              Just intr@(MapMaybeArray _) -> checkIntr intr
+              Just intr@(ArrayBindArray _) -> checkIntr intr
+              Just intr@(FoldArray _) -> checkIntr intr
+              _ -> capturedByClosure aFn || Array.any capturedByClosure arr
           NeutralExpr (UncurriedApp aFn aArgs) ->
             case arrayIntrinsicCall currentMod false aFn aArgs of
-              Just (MapArray { fn: fE, arr: arE }) -> capturedByClosure arE || fromMaybe true (map (\(Tuple _ b) -> capturedByClosure b) (extractDirectAbsParams 1 fE))
-              Just (FilterArray { pred: fE, arr: arE }) -> capturedByClosure arE || fromMaybe true (map (\(Tuple _ b) -> capturedByClosure b) (extractDirectAbsParams 1 fE))
-              Just (MapMaybeArray { fn: fE, arr: arE }) -> capturedByClosure arE || fromMaybe true (map (\(Tuple _ b) -> capturedByClosure b) (extractDirectAbsParams 1 fE))
-              Just (ArrayBindArray { fn: fE, arr: arE }) -> capturedByClosure arE || fromMaybe true (map (\(Tuple _ b) -> capturedByClosure b) (extractDirectAbsParams 1 fE))
-              Just (FoldArray { fn: fE, init: iE, arr: arE }) -> capturedByClosure iE || capturedByClosure arE || fromMaybe true (map (\(Tuple _ b) -> capturedByClosure b) (extractFoldStep2 fE))
+              Just intr@(MapArray _) -> checkIntr intr
+              Just intr@(FilterArray _) -> checkIntr intr
+              Just intr@(MapMaybeArray _) -> checkIntr intr
+              Just intr@(ArrayBindArray _) -> checkIntr intr
+              Just intr@(FoldArray _) -> checkIntr intr
               _ -> capturedByClosure aFn || Array.any capturedByClosure aArgs
-          NeutralExpr (Abs _ _) -> true
-          NeutralExpr (UncurriedAbs _ _) -> true
-          NeutralExpr (UncurriedEffectAbs _ _) -> true
-          NeutralExpr (LetRec _ _ _) -> true
+          NeutralExpr (Let mbId lvl v b) ->
+            capturedByClosure v || (localIdentOf mbId lvl /= name && capturedByClosure b)
+          NeutralExpr (Abs _ _) -> exprMentionsVar name e
+          NeutralExpr (UncurriedAbs _ _) -> exprMentionsVar name e
+          NeutralExpr (UncurriedEffectAbs _ _) -> exprMentionsVar name e
+          NeutralExpr (LetRec _ _ _) -> exprMentionsVar name e
           _ -> Array.any capturedByClosure (exprChildren e)
   in if capturedByClosure body then false
      else if strVarIsBorrowSafe currentMod aritiesMap strFns Nothing name body then true

@@ -107,6 +107,7 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
               , bMod <- case mbM of
                   Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                   Nothing -> currentMod
+              , not (bMod == "Data_Map_Internal" && sanitizeIdent tyStr == "Map")
               , not (isValueEnum valueEnums bMod tyStr)
               , Just innerAdt <- sharedAdtUnboxInner valueEnums currentMod globalClassFields (inferTypeExpr currentMod aritiesMap globalClassFields bound base) ->
                   let cFqn = bMod <> "_" <> sanitizeIdent (unwrap cIdent)
@@ -369,7 +370,7 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
             in boxUnbox renames valueEnums globalClassFields currentMod targetTy ty raw
 
           emitBorrowedCtorArrField curReuse curBound arrExpr = case stripCodegenWrappers arrExpr of
-            NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ _ cIdent _ fIdx))
+            NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyStr) cIdent _ fIdx))
               | Just bNm <- localVarName base
               , Just bTy <- Map.lookup bNm curBound
               , Just innerAdt <- sharedAdtUnboxInner valueEnums currentMod globalClassFields bTy ->
@@ -384,7 +385,7 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
                       bRef = if Set.member bNm curReuse.borrowedAdtVars then bNm else "(" <> bNm <> ").as_ref()"
                       bCtor = sanitizeIdent (unwrap cIdent)
                       matchPats = String.joinWith ", " (map (\i -> if i == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-                  in if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then
+                  in if not (bMod == "Data_Map_Internal" && sanitizeIdent tyStr == "Map") && (fRepr == "crate::UnknownType" || fRepr == "purust_core::Value") then
                        Just ("{ match " <> bRef <> " { " <> innerAdt <> "::" <> bCtor <> "(" <> matchPats <> ") => __bf, _ => unreachable!() } }")
                      else Nothing
             _ -> Nothing

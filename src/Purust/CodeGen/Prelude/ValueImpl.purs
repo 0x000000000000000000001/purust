@@ -10,7 +10,7 @@ valueCoreMethodsSource :: String -> String
 valueCoreMethodsSource funcUnwraps =
   "    #[inline(always)]\n" <>
   "    pub fn mk_typed_func<F: Clone + 'static>(dynamic: Value, typed: F) -> Value {\n" <>
-  "        Value::TypedFunc(std::rc::Rc::new(TypedFuncBox { dynamic, typed: Box::new(typed) }))\n" <>
+  "        Value::TypedFunc(perceus_ptr::PerceusPtr::new(TypedFuncBox { dynamic, typed: Box::new(typed) }))\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn try_unwrap_typed_func<F: Clone + 'static>(&self) -> Option<F> {\n" <>
@@ -398,6 +398,14 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn array_get_str_eq(&self, index: usize, target: &str) -> bool {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::Array(v) => v[index].unwrap_string_ref() == target,\n" <>
+  "            Value::NativeArray(v) => native_array_item(v, index).unwrap_string_ref() == target,\n" <>
+  "            _ => panic!(\"Expected Array\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
   -- An `Array Int` read that already knows its element representation copies
   -- the integer instead of cloning the boxed element.
   "    #[inline(always)]\n" <>
@@ -424,11 +432,14 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   funcUnwraps <>
   "    #[inline(always)]\n" <>
-  "    pub fn box_shared<T: std::any::Any + 'static>(rc: std::rc::Rc<T>) -> Value {\n" <>
-  "        Value::FastClass(PurustShared::from_rc(rc))\n" <>
+  "    pub fn box_shared<P: PurustBoxable>(rc: P) -> Value {\n" <>
+  "        rc.purust_box_value()\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn try_unwrap_class<T: 'static>(&self) -> Option<&T> {\n" <>
+  "        if let Value::FastPerceus(ref v) = *self {\n" <>
+  "            return v.downcast_ref::<T>();\n" <>
+  "        }\n" <>
   "        if let Value::FastClass(ref v) = *self {\n" <>
   "            return v.downcast_ref::<T>();\n" <>
   "        }\n" <>
@@ -438,15 +449,19 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline(never)]\n" <>
   "    fn try_unwrap_class_slow<T: 'static>(&self) -> Option<&T> {\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::FastPerceus(v) => v.downcast_ref::<T>(),\n" <>
   "            Value::FastClass(v) => v.downcast_ref::<T>(),\n" <>
   "            Value::ClassShared(v) => v.downcast_ref::<T>(),\n" <>
-  "            Value::Class(v) => match v.downcast_ref::<T>() { Some(r) => Some(r), None => v.downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref()) },\n" <>
-  "            Value::NativeElement(v, index) => match v.class(*index).downcast_ref::<T>() { Some(r) => Some(r), None => v.class(*index).downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref()) },\n" <>
+  "            Value::Class(v) => v.downcast_ref::<T>().or_else(|| v.downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref())).or_else(|| v.downcast_ref::<perceus_ptr::PerceusPtr<T>>().map(|p| p.as_ref())),\n" <>
+  "            Value::NativeElement(v, index) => { let c = v.class(*index); c.downcast_ref::<T>().or_else(|| c.downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref())).or_else(|| c.downcast_ref::<perceus_ptr::PerceusPtr<T>>().map(|p| p.as_ref())) },\n" <>
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn unwrap_class<T: 'static>(&self) -> &T {\n" <>
+  "        if let Value::FastPerceus(ref v) = *self {\n" <>
+  "            if let Some(r) = v.downcast_ref::<T>() { return r; }\n" <>
+  "        }\n" <>
   "        if let Value::FastClass(ref v) = *self {\n" <>
   "            if let Some(r) = v.downcast_ref::<T>() { return r; }\n" <>
   "        }\n" <>
@@ -456,11 +471,41 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline(never)]\n" <>
   "    fn unwrap_class_slow<T: 'static>(&self) -> &T {\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::FastPerceus(v) => v.downcast_ref::<T>().unwrap(),\n" <>
   "            Value::FastClass(v) => v.downcast_ref::<T>().unwrap(),\n" <>
   "            Value::ClassShared(v) => v.downcast_ref::<T>().unwrap(),\n" <>
-  "            Value::Class(v) => match v.downcast_ref::<T>() { Some(r) => r, None => v.downcast_ref::<std::rc::Rc<T>>().expect(\"Expected Class\").as_ref() },\n" <>
-  "            Value::NativeElement(v, index) => match v.class(*index).downcast_ref::<T>() { Some(r) => r, None => v.class(*index).downcast_ref::<std::rc::Rc<T>>().expect(\"Expected Class\").as_ref() },\n" <>
+  "            Value::Class(v) => v.downcast_ref::<T>().or_else(|| v.downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref())).or_else(|| v.downcast_ref::<perceus_ptr::PerceusPtr<T>>().map(|p| p.as_ref())).expect(\"Expected Class\"),\n" <>
+  "            Value::NativeElement(v, index) => { let c = v.class(*index); c.downcast_ref::<T>().or_else(|| c.downcast_ref::<std::rc::Rc<T>>().map(|rc| rc.as_ref())).or_else(|| c.downcast_ref::<perceus_ptr::PerceusPtr<T>>().map(|p| p.as_ref())).expect(\"Expected Class\") },\n" <>
   "            _ => panic!(\"Expected Class\"),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_class_perceus<T: std::any::Any + 'static>(&self) -> perceus_ptr::PerceusPtr<T> {\n" <>
+  "        if let Value::FastPerceus(ref v) = *self {\n" <>
+  "            if let Some(r) = v.clone_perceus::<T>() { return r; }\n" <>
+  "        }\n" <>
+  "        self.unwrap_class_perceus_slow::<T>()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_class_perceus<T: std::any::Any + 'static>(self) -> perceus_ptr::PerceusPtr<T> {\n" <>
+  "        let mut this = std::mem::ManuallyDrop::new(self);\n" <>
+  "        if let Value::FastPerceus(v) = &mut *this {\n" <>
+  "            let owned = unsafe { std::ptr::read(v) };\n" <>
+  "            match owned.into_perceus::<T>() {\n" <>
+  "                Ok(r) => return r,\n" <>
+  "                Err(v) => return Value::FastPerceus(v).unwrap_class_perceus_slow::<T>(),\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        std::mem::ManuallyDrop::into_inner(this).unwrap_class_perceus_slow::<T>()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn unwrap_class_perceus_slow<T: std::any::Any + 'static>(&self) -> perceus_ptr::PerceusPtr<T> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::FastPerceus(v) => v.clone_perceus::<T>().unwrap_or_else(|| panic!(\"Expected FastPerceus\")),\n" <>
+  "            Value::Class(v) => v.downcast_ref::<perceus_ptr::PerceusPtr<T>>().expect(\"Expected Perceus Class\").clone(),\n" <>
+  "            Value::NativeElement(v, index) => v.class(*index).downcast_ref::<perceus_ptr::PerceusPtr<T>>().expect(\"Expected Perceus Class element\").clone(),\n" <>
+  "            _ => panic!(\"Expected Perceus Class\"),\n" <>
   "        }\n" <>
   "    }\n" <>
   -- Return the owner stored by `FastClass`/`ClassShared` without allocating a second Rc.

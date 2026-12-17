@@ -6,11 +6,11 @@ fn empty_record() -> Value {
 }
 
 fn native_record() -> Value {
-    Value::Record_failed_passed_pending(PerceusPtr::new(Record_failed_passed_pending {
+    Record_failed_passed_pending::into_value(Record_failed_passed_pending {
         failed: Some(mk_int(1)),
         passed: Some(mk_int(2)),
         pending: Some(mk_int(3)),
-    }))
+    })
 }
 
 #[test]
@@ -22,7 +22,7 @@ fn insert_into_empty_and_replace_native_fields_without_mutating_aliases() {
     assert!(matches!(&added, Value::Record_a(_)));
     let original = native_record();
     let changed = Record_Unsafe_unsafeSet("passed".into(), mk_int(9), original.clone());
-    assert!(matches!(&changed, Value::Record_failed_passed_pending(_)));
+    assert!(Record_failed_passed_pending::is_value(&changed));
     assert_eq!(original.get_passed().unwrap_int(), 2);
     assert_eq!(changed.get_passed().unwrap_int(), 9);
     assert_eq!(changed.get_failed().unwrap_int(), 1);
@@ -79,9 +79,9 @@ fn runtime_only_keys_are_not_lost_or_confused_with_reserved_names() {
         99
     );
     // A reserved label in a native shape must survive widening too.
-    let tagged = Value::Record_tag(PerceusPtr::new(Record_tag {
+    let tagged = Record_tag::into_value(Record_tag {
         tag: Some(mk_int(8)),
-    }));
+    });
     let extended = Record_Unsafe_unsafeSet("new-key".into(), mk_int(9), tagged);
     assert_eq!(
         Record_Unsafe_unsafeGet("tag".into(), extended).unwrap_int(),

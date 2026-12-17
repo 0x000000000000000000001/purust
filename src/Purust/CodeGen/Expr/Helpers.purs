@@ -78,7 +78,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                     if fieldKindMatchesType fk expected then fieldKindReadExpr currentMod fk ("__rr." <> recordFieldIdent renames field)
                     else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames field) <> "." <> method <> "()"
                   Nothing -> "__rr." <> recordFieldIdent renames field <> ".as_ref().unwrap()." <> method <> "()"
-                innerMatch = "match __rf { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> fieldBase renames field <> "_slow())." <> method <> "() }"
+                innerMatch = "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rf) { " <> directVal <> " } else { (__rf.__purust_borrow_" <> fieldBase renames field <> "_slow())." <> method <> "() }"
             in Just (emitBorrowedAdt ctorBase modName tyNameStr matchEnumName alive (\refExpr ->
                  "/* purust record: ctor direct scalar */{ match " <> refExpr <> " { " <> matchEnumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> innerMatch <> ", _ => unreachable!() } }"))
       NeutralExpr (Accessor recBase (GetProp k))
@@ -98,7 +98,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                   Just rec | Set.member k rec.fieldSet -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
                     Just fk | fieldKindMatchesType fk expected ->
                       let refE = if Set.member name reuseContext.borrowedRefValVars then name else "&(" <> name <> ")"
-                      in Just ("/* purust record: direct enum */(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => " <> fieldKindReadExpr currentMod fk ("__rr." <> recordFieldIdent renames k) <> ", __rb => " <> fieldKindUnwrapFromValue currentMod fk ("__rb.__purust_borrow_" <> fieldBase renames k <> "_slow()") <> " })")
+                      in Just ("/* purust record: direct enum */({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> fieldKindReadExpr currentMod fk ("__rr." <> recordFieldIdent renames k) <> " } else { " <> fieldKindUnwrapFromValue currentMod fk ("__rb.__purust_borrow_" <> fieldBase renames k <> "_slow()") <> " } })")
                     _ -> Nothing
                   _ -> Nothing
       NeutralExpr (Accessor _ (GetProp _)) -> do
@@ -140,7 +140,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                         if fieldKindMatchesType fk expected then fieldKindReadExpr currentMod fk (rrVar <> "." <> fIdent)
                         else fieldKindBoxExpr fk (rrVar <> "." <> fIdent) <> "." <> method <> "()"
                       Nothing -> rrVar <> "." <> fIdent <> ".as_ref().unwrap()." <> method <> "()"
-                in Just ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> directVal <> ", __rb => (__rb.__purust_borrow_" <> sf <> "_slow())." <> method <> "() })")
+                in Just ("({ let __rb" <> show depth <> " = " <> refE <> "; if let std::option::Option::Some(" <> rrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(__rb" <> show depth <> ") { " <> directVal <> " } else { (__rb" <> show depth <> ".__purust_borrow_" <> sf <> "_slow())." <> method <> "() } })")
               else do
                 guard (isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k))
                 nextTy <- case unwrapType curTy of
@@ -148,7 +148,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                   _ -> Nothing
                 innerCode <- emitChainedDirectScalar (rrVar <> "." <> fIdent <> ".as_ref().unwrap()") nextTy rest (depth + 1)
                 let slowRest = Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
-                pure ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> innerCode <> ", __rb => (__rb.__purust_borrow_" <> sf <> "_slow()" <> slowRest <> ")." <> method <> "() })")
+                pure ("({ let __rb" <> show depth <> " = " <> refE <> "; if let std::option::Option::Some(" <> rrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(__rb" <> show depth <> ") { " <> innerCode <> " } else { (__rb" <> show depth <> ".__purust_borrow_" <> sf <> "_slow()" <> slowRest <> ")." <> method <> "() } })")
             Nothing -> Nothing
           unboxedCtorChain e = case stripCodegenWrappers e of
             NeutralExpr (Accessor base (GetProp f)) -> do
@@ -409,7 +409,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                    let recRef = if Set.member recNm reuseContext.borrowedRefValVars then recNm else "&" <> recNm
                        fIdent = recordFieldIdent renames propK
                        sf = fieldBase renames propK
-                   in "{ let __purust_rf_cow: std::borrow::Cow<'_, crate::UnknownType> = match " <> recRef <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" <> sf <> "()) }; " <> onRef ("__purust_rf_cow.unwrap_class::<" <> enumName <> ">()") <> " }"
+                   in "{ let __purust_rf_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> recRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()) } else { std::borrow::Cow::Owned(__rb.get_" <> sf <> "()) } }; " <> onRef ("__purust_rf_cow.unwrap_class::<" <> enumName <> ">()") <> " }"
              NeutralExpr (Accessor _ (GetProp _))
                | not reuseContext.devMode
                , Just proj <-
@@ -452,14 +452,14 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                               rrVar = "__rr" <> show depth
                               fieldRef = "(" <> rrVar <> "." <> fIdent <> ".as_ref().unwrap())"
                           if Array.null rest then
-                            Just ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> onRef (fieldRef <> ".unwrap_class::<" <> enumName <> ">()") <> ", __rb => " <> onRef ("(__rb.__purust_borrow_" <> sf <> "_slow()).unwrap_class::<" <> enumName <> ">()") <> " })")
+                            Just ("({ let __rb" <> show depth <> " = " <> refE <> "; if let std::option::Option::Some(" <> rrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(__rb" <> show depth <> ") { " <> onRef (fieldRef <> ".unwrap_class::<" <> enumName <> ">()") <> " } else { " <> onRef ("(__rb" <> show depth <> ".__purust_borrow_" <> sf <> "_slow()).unwrap_class::<" <> enumName <> ">()") <> " } })")
                           else do
                             nextTy <- case unwrapType curTy of
                               Record (Row rowFs _) -> map (\(Tuple _ t) -> t) (Array.find (\(Tuple fk _) -> fk == k) rowFs)
                               _ -> Nothing
                             innerCode <- emitChainedAdtRef fieldRef nextTy rest (depth + 1)
                             let slowRest = Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
-                            pure ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> innerCode <> ", __rb => " <> onRef ("(__rb.__purust_borrow_" <> sf <> "_slow()" <> slowRest <> ").unwrap_class::<" <> enumName <> ">()") <> " })")
+                            pure ("({ let __rb" <> show depth <> " = " <> refE <> "; if let std::option::Option::Some(" <> rrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(__rb" <> show depth <> ") { " <> innerCode <> " } else { " <> onRef ("(__rb" <> show depth <> ".__purust_borrow_" <> sf <> "_slow()" <> slowRest <> ").unwrap_class::<" <> enumName <> ">()") <> " } })")
                         Nothing -> Nothing
                       rootTy = inferTypeExpr currentMod aritiesMap globalClassFields bound proj.root
                     in case Map.lookup recNm reuseContext.directRecPtrVars, Array.uncons proj.fields of
@@ -527,7 +527,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                    let recRef = if Set.member recNm reuseContext.borrowedRefValVars then recNm else "&" <> recNm
                        fIdent = recordFieldIdent renames propK
                        sf = fieldBase renames propK
-                   in "{ let __purust_rf_cow: std::borrow::Cow<'_, crate::UnknownType> = match " <> recRef <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()), __rb => std::borrow::Cow::Owned(__rb.get_" <> sf <> "()) }; " <> onRef ("__purust_rf_cow.unwrap_class::<" <> enumName <> ">()") <> " }"
+                   in "{ let __purust_rf_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> recRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()) } else { std::borrow::Cow::Owned(__rb.get_" <> sf <> "()) } }; " <> onRef ("__purust_rf_cow.unwrap_class::<" <> enumName <> ">()") <> " }"
              NeutralExpr (Accessor _ (GetProp _))
                | not reuseContext.devMode
                , Just proj <-
@@ -570,14 +570,14 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                               rrVar = "__rr" <> show depth
                               fieldRef = "(" <> rrVar <> "." <> fIdent <> ".as_ref().unwrap())"
                           if Array.null rest then
-                            Just ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> onRef (fieldRef <> ".unwrap_class::<" <> enumName <> ">()") <> ", __rb => " <> onRef ("(__rb.__purust_borrow_" <> sf <> "_slow()).unwrap_class::<" <> enumName <> ">()") <> " })")
+                            Just ("({ let __rb" <> show depth <> " = " <> refE <> "; if let std::option::Option::Some(" <> rrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(__rb" <> show depth <> ") { " <> onRef (fieldRef <> ".unwrap_class::<" <> enumName <> ">()") <> " } else { " <> onRef ("(__rb" <> show depth <> ".__purust_borrow_" <> sf <> "_slow()).unwrap_class::<" <> enumName <> ">()") <> " } })")
                           else do
                             nextTy <- case unwrapType curTy of
                               Record (Row rowFs _) -> map (\(Tuple _ t) -> t) (Array.find (\(Tuple fk _) -> fk == k) rowFs)
                               _ -> Nothing
                             innerCode <- emitChainedAdtRef fieldRef nextTy rest (depth + 1)
                             let slowRest = Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
-                            pure ("(match " <> refE <> " { purust_core::Value::" <> rec.structName <> "(ref " <> rrVar <> ") => " <> innerCode <> ", __rb => " <> onRef ("(__rb.__purust_borrow_" <> sf <> "_slow()" <> slowRest <> ").unwrap_class::<" <> enumName <> ">()") <> " })")
+                            pure ("({ let __rb" <> show depth <> " = " <> refE <> "; if let std::option::Option::Some(" <> rrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(__rb" <> show depth <> ") { " <> innerCode <> " } else { " <> onRef ("(__rb" <> show depth <> ".__purust_borrow_" <> sf <> "_slow()" <> slowRest <> ").unwrap_class::<" <> enumName <> ">()") <> " } })")
                         Nothing -> Nothing
                       rootTy = inferTypeExpr currentMod aritiesMap globalClassFields bound proj.root
                     in case Map.lookup recNm reuseContext.directRecPtrVars, Array.uncons proj.fields of

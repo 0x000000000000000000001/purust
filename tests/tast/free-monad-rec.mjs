@@ -70,7 +70,9 @@ try {
     assert.ok(code.includes('pub enum Free {') && code.includes('pub enum FreeView {'));
     assert.ok(
       code.includes('into_class_shared::<Purs_Control_Monad_Rec_Class::Step>()')
+        || code.includes('into_class_perceus::<Purs_Control_Monad_Rec_Class::Step>()')
         || code.includes('unwrap_class_shared::<Purs_Control_Monad_Rec_Class::Step>()')
+        || code.includes('unwrap_class_perceus::<Purs_Control_Monad_Rec_Class::Step>()')
         || code.includes('unwrap_class::<Purs_Control_Monad_Rec_Class::Step>()'),
       'The existential carrier must be checked before matching the native Step.',
     );

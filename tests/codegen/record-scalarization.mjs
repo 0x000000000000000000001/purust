@@ -175,14 +175,14 @@ unsafe impl GlobalAlloc for Counter {
 }
 #[global_allocator] static ALLOCATOR: Counter = Counter;
 fn seed(v: [i64;4]) -> Value {
-    Value::Record_a_b_keep_z(perceus_ptr::PerceusPtr::new(Record_a_b_keep_z {
+    Record_a_b_keep_z::into_value(Record_a_b_keep_z {
         a: Some(mk_int(v[0])), keep: Some(mk_int(99)), z: Some(mk_int(777)),
-        b: Some(Value::Record_c_d(perceus_ptr::PerceusPtr::new(Record_c_d {
-            c: Some(mk_int(v[1])), d: Some(Value::Record_e_f(perceus_ptr::PerceusPtr::new(Record_e_f {
+        b: Some(Record_c_d::into_value(Record_c_d {
+            c: Some(mk_int(v[1])), d: Some(Record_e_f::into_value(Record_e_f {
                 e: Some(mk_int(v[2])), f: Some(mk_int(v[3]))
-            })))
-        })))
-    }))
+            }))
+        }))
+    })
 }
 fn values(r: &Value) -> [i64;4] {
     [r.__purust_borrow_a().unwrap_int(), r.__purust_borrow_b().__purust_borrow_c().unwrap_int(),
@@ -197,9 +197,9 @@ fn main() {
     assert_eq!(values(&ScalarRecords_throughConstant(0,initial.clone())),[4,8,12,16]);
     assert_eq!(values(&ScalarRecords_throughConstant(31,initial.clone())),[7,8,12,16]);
     assert_eq!(values(&initial),[4,8,12,16]);
-    let wide=Value::Record_${wideShape}(perceus_ptr::PerceusPtr::new(Record_${wideShape} {
+    let wide=Record_${wideShape}::into_value(Record_${wideShape} {
         ${wideLabels.map((label, index) => `${label}:Some(mk_int(${index}))`).join(',')}
-    }));
+    });
     let result=ScalarRecords_wideLoop(31,wide);
     ${wideLabels.map((label, index) => `assert_eq!(result.get_${label}().unwrap_int(),${index + 31});`).join('\n')}
     for n in [0,1,2,3,4,5,31,1000] {
@@ -226,16 +226,16 @@ fn main() {
         ALLOCS.store(0,Ordering::Relaxed); TRACK.store(true,Ordering::Relaxed);
         let result=fun(0,arg); TRACK.store(false,Ordering::Relaxed);
         assert_eq!(ALLOCS.load(Ordering::Relaxed),0,"zero iterations must not allocate");
-        if let (Value::Record_a_b_keep_z(a),Value::Record_a_b_keep_z(b))=(&original,&result) {
-            assert!(std::ptr::eq(&**a,&**b));
+        if let (Some(a),Some(b))=(Record_a_b_keep_z::borrow_from_value(&original),Record_a_b_keep_z::borrow_from_value(&result)) {
+            assert!(std::ptr::eq(a,b));
         } else { panic!("root shape changed"); }
         let owned=seed([0,0,0,0]);
-        let address=if let Value::Record_a_b_keep_z(p)=&owned { &**p as *const _ } else { unreachable!() };
+        let address=if let Some(p)=Record_a_b_keep_z::borrow_from_value(&owned) { p as *const _ } else { unreachable!() };
         ALLOCS.store(0,Ordering::Relaxed); TRACK.store(true,Ordering::Relaxed);
         let result=fun(100,owned); TRACK.store(false,Ordering::Relaxed);
         assert_eq!(ALLOCS.load(Ordering::Relaxed),0,"a unique input must remain reusable after wrapper extraction");
         assert_eq!(values(&result),expected(100,[0,0,0,0]));
-        if let Value::Record_a_b_keep_z(p)=&result { assert_eq!(&**p as *const _,address); }
+        if let Some(p)=Record_a_b_keep_z::borrow_from_value(&result) { assert_eq!(p as *const _,address); }
         else { panic!("root shape changed"); }
     }
 }

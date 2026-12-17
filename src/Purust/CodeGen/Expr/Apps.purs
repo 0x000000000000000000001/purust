@@ -23,6 +23,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), ExprCtx, STArrElemKind(..), UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, hasTailSelfCall, inferTypeExpr, isClassDictType, isPureClosedExpr, matchBalancedSlabCall, shadowReuseVars, unboxRet)
@@ -66,9 +67,9 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
             rcellBound = case Map.lookup fields.source bound of
               Just srcTy -> Map.insert rcellVar srcTy movedBound
               Nothing -> movedBound
-            fallbackFor cellName = "{ let " <> ownedFieldsPattern fields <> " = std::rc::Rc::unwrap_or_clone(" <> cellName <> ") else { unreachable!() }; " <>
-              emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields movedBound alive inEffectBlock rewritten <> " }"
-            fallback = fallbackFor fields.source
+            emitRewritten _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields movedBound alive inEffectBlock rewritten
+            fallbackWithCode cellName rwCode = "{ let " <> ownedFieldsPattern fields <> " = std::rc::Rc::unwrap_or_clone(" <> cellName <> ") else { unreachable!() }; " <> rwCode <> " }"
+            fallbackFor cellName = fallbackWithCode cellName (emitRewritten unit)
             directName (NeutralExpr (Typed _ inner)) = directName inner
             directName (NeutralExpr (Syn.TypeApp inner _)) = directName inner
             directName (NeutralExpr (Var qualified@(Qualified _ (Ident name)))) = Just (Tuple qualified (getTyPrefix currentMod qualified <> sanitizeIdent name))
@@ -105,7 +106,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
               Typed _ inner | representation value == representation inner -> stripCall inner
               Syn.TypeApp inner _ | representation value == representation inner -> stripCall inner
               _ -> value
-            childPlan = do
+            mkChildPlan _ = do
               Tuple _ fullName <- directName fn
               cases <- Map.lookup fullName reuseContext.childCases
               guard (Set.member ("std::rc::Rc<" <> fields.nativeType <> ">") reuseContext.plainTrees)
@@ -127,7 +128,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         aritiesMap globalClassFields bound (Set.insert fields.source alive) false test
                   pure (if condition.matches then "(" <> code <> ")" else "!(" <> code <> ")")) branch.guards
                 pure { update, guards }) cases)
-            postChildPlan = do
+            mkPostChildPlan _ = do
               Tuple _ fullName <- directName fn
               post <- Map.lookup fullName reuseContext.postChildCases
               guard (Set.member ("std::rc::Rc<" <> fields.nativeType <> ">") reuseContext.plainTrees)
@@ -152,17 +153,18 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                 pure (NeutralExpr (Typed ty (NeutralExpr (Local (Just (Ident name)) (Level (-1))))))) argumentFields
               afterCall <- workerWithArgs computedArgs
               pure { update, name: post.name, permutation: post.permutation, argumentFields, afterCall }
-            reuseCall call = "{ let mut " <> rcellVar <> " = " <> fields.source <> "; " <>
+            reuseCallWith fbRcell call = "{ let mut " <> rcellVar <> " = " <> fields.source <> "; " <>
               "let _taken = std::rc::Rc::get_mut(&mut " <> rcellVar <> ").and_then(|node| node.__purust_take()); " <>
               "match _taken { std::option::Option::Some(" <> ownedFieldsPattern fields <> ") => " <> call <> ", " <>
-              "std::option::Option::None => " <> fallbackFor rcellVar <> ", _ => unreachable!() } }"
+              "std::option::Option::None => " <> fbRcell <> ", _ => unreachable!() } }"
+            reuseCall call = reuseCallWith (fallbackFor rcellVar) call
             -- TCO self-call Perceus reuse: when a tail-recursive step destructures
             -- an owned `Rc<Adt>` and constructs a single same-ADT `CtorSaturated`
             -- as one of the next loop arguments (e.g. `go (Cons h acc) t`), reuse
             -- the unique `Rc<Adt>` allocation in place instead of `unwrap_or_clone`
             -- followed by `Rc::new`.
             hasSpecialTcoParam = isJust reuseContext.activeScopedEnv || isJust reuseContext.activeArena || not (Map.isEmpty reuseContext.unboxedRecStateVars) || not (Map.isEmpty reuseContext.worklistTupleParams) || not (Map.isEmpty reuseContext.snocVecParams) || not (Map.isEmpty reuseContext.snocStrParams) || not (Set.isEmpty reuseContext.stackStrAccParams) || not (Set.isEmpty reuseContext.borrowedStrVars) || not (Set.isEmpty reuseContext.borrowedAdtVars) || not (Set.isEmpty reuseContext.borrowedRcAdtVars)
-            tcoReuseCode = if hasSpecialTcoParam then Nothing else case mbLoop, rewritten of
+            mkTcoReuseCode _ = if hasSpecialTcoParam then Nothing else case mbLoop, rewritten of
               Just loop@{ tco: true }, NeutralExpr (App rFn rArgsNea)
                 | not (Set.member fields.source (freeVariables rewritten))
                 , Just rFnName <- case localVarName rFn of
@@ -272,7 +274,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                     _ -> Nothing
               _, _ -> Nothing
         in case workerCall of
-          Nothing -> case tcoReuseCode of
+          Nothing -> case mkTcoReuseCode unit of
             Just tc -> tc
             Nothing ->
               let appHelperFor qualified@(Qualified _ (Ident ctor)) (ProperName typeName) = do
@@ -284,11 +286,13 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                     else do
                       reused <- reuseNestedConstructor typeRepresentation appHelperFor appIsBuilder ("std::rc::Rc<" <> fields.nativeType <> ">") rcellVar rewritten
                       pure (reuseCall (emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields rcellBound alive inEffectBlock reused))
-              in fromMaybe fallback nestedBuilderReuse
+              in case nestedBuilderReuse of
+                   Just nb -> nb
+                   Nothing -> fallbackFor fields.source
           Just call ->
-            let normal = reuseCall call
-                postNormal = case postChildPlan of
-                  Nothing -> normal
+            let fbRcell = fallbackFor rcellVar
+                mkPostNormal _ = case mkPostChildPlan unit of
+                  Nothing -> reuseCallWith fbRcell call
                   Just post ->
                     let replacement = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing
                           aritiesMap globalClassFields movedBound alive false post.update.replacement
@@ -311,9 +315,9 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                       "let _purust_post_child = " <> replacement <> "; *" <> reference post.update.index <> " = _purust_post_child; " <>
                       "if " <> predicate <> " { " <> rcellVar <> " }" <> permutation <> " else { " <>
                       "let std::option::Option::Some(" <> ownedFieldsPattern fields <> ") = _purust_post_slot.__purust_take() else { unreachable!() }; " <>
-                      post.afterCall <> " } } else " <> fallbackFor rcellVar <> " }"
-            in case childPlan of
-              Nothing -> postNormal
+                      post.afterCall <> " } } else " <> fbRcell <> " }"
+            in case mkChildPlan unit of
+              Nothing -> mkPostNormal unit
               Just { update, guards } ->
                 let replacement = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing
                       aritiesMap globalClassFields movedBound alive false update.replacement
@@ -330,9 +334,9 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                       "let " <> pattern <> " = _purust_child_slot else { unreachable!() }; " <> copiedScalars <> " " <>
                       "let mut " <> childName <> " = std::mem::replace(" <> reference update.index <> ", (*" <> reference update.sibling <> ").clone()); " <>
                       "let _purust_new_child = " <> replacement <> "; *" <> reference update.index <> " = _purust_new_child; " <>
-                      rcellVar <> " } else " <> fallbackFor rcellVar <> " }"
+                      rcellVar <> " } else " <> fbRcell <> " }"
                 in if Array.null guards then fast else
-                  "if " <> String.joinWith " && " guards <> " { " <> fast <> " } else { " <> postNormal <> " }"
+                  "if " <> String.joinWith " && " guards <> " { " <> fast <> " } else { " <> mkPostNormal unit <> " }"
       Nothing ->
         let argsArr = NonEmptyArray.toArray args
             mbDirectFn = directCallName currentMod fn
@@ -506,7 +510,44 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                     else do
                       lNm <- localVarName fn
                       lInfo <- Map.lookup lNm reuseContext.localDirectFns
-                      if Array.length argsArr /= Array.length lInfo.paramTypes then Nothing
+                      if Array.length argsArr < Array.length lInfo.paramTypes then
+                        let arity = Array.length lInfo.paramTypes
+                            passedCount = Array.length argsArr
+                            missingCount = arity - passedCount
+                        in if lInfo.isEffect || isJust lInfo.unboxedRet || not (Set.isEmpty lInfo.intSliceCaps) || not (Set.isEmpty lInfo.boxedSliceCaps) || passedCount == 0 || missingCount > maxNativeFunctionArity then Nothing
+                           else
+                             let argsFree = map freeVariables argsArr
+                                 argCodes = Array.mapWithIndex (\i arg ->
+                                   let subsequent = Array.drop (i + 1) argsFree
+                                       aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                                       argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
+                                       argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
+                                       expectedArgTy = fromMaybe Any (Array.index lInfo.paramTypes i)
+                                   in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
+                                 ) argsArr
+                                 capBinds = Array.mapWithIndex (\i c ->
+                                   "let mut __ldf_c_" <> show i <> " = " <>
+                                   (if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
+                                    else if Set.member c reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> c <> ")"
+                                    else if Set.member c reuseContext.borrowedRefValVars then "(*" <> c <> ").clone()"
+                                    else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
+                                    else c <> ".clone()") <> ";") lInfo.captures
+                                 argBinds = Array.mapWithIndex (\i a -> "let mut __ldf_a_" <> show i <> " = " <> a <> ";") argCodes
+                                 capPass = Array.mapWithIndex (\i c ->
+                                   if Set.member c lInfo.borrowedStrCaps then "__ldf_c_" <> show i <> ".as_str()"
+                                   else if Set.member c lInfo.borrowedRefCaps || Set.member c lInfo.borrowedRcCaps then "&__ldf_c_" <> show i
+                                   else "__ldf_c_" <> show i <> ".clone()"
+                                 ) lInfo.captures
+                                 passedPass = Array.mapWithIndex (\i _ -> "__ldf_a_" <> show i <> ".clone()") argCodes
+                                 missingParamTys = Array.drop passedCount lInfo.paramTypes
+                                 etaDecls = Array.mapWithIndex (\i ty -> "mut __ldf_e_" <> show i <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false ty) missingParamTys
+                                 etaArgs = Array.mapWithIndex (\i _ -> "__ldf_e_" <> show i) missingParamTys
+                                 retTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true lInfo.retType
+                                 closCode = "{\n    " <> String.joinWith "\n    " (capBinds <> argBinds) <>
+                                   "\n    purust_core::Func" <> show missingCount <> "::Shared(std::rc::Rc::new(move |" <> String.joinWith ", " etaDecls <> "| -> " <> retTyStr <> " {\n        " <>
+                                   lInfo.fnName <> "(" <> String.joinWith ", " (capPass <> passedPass <> etaArgs) <> ")\n    }))\n}"
+                             in Just { code: boxUnbox renames valueEnums globalClassFields currentMod appTy (Func missingParamTys lInfo.retType) closCode, alreadyUnboxed: false }
+                      else if Array.length argsArr /= Array.length lInfo.paramTypes then Nothing
                       else
                         let argsFree = map freeVariables argsArr
                             capExpr mbBorrowedRefs c =
@@ -530,9 +571,10 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         in case mbStCall of
                           Just stRes -> Just stRes
                           Nothing ->
-                            let argCodes = Array.mapWithIndex (\i arg ->
+                            let lInfoCaps = Set.fromFoldable lInfo.captures
+                                argCodes = Array.mapWithIndex (\i arg ->
                                   let subsequent = Array.drop (i + 1) argsFree
-                                      aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                                      aliveForArg = Set.union (Set.union alive lInfoCaps) (Array.foldl Set.union Set.empty subsequent)
                                       argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
                                       argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
                                       expectedArgTy = fromMaybe Any (Array.index lInfo.paramTypes i)
@@ -616,13 +658,22 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                     , provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing
                                     , localArenaRecLoops = Map.empty, localInt32Vars = Set.empty
                                     , smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing
+                                    , linearLoopMaps = Map.empty, borrowedRefValVars = Set.empty, borrowedRcAdtVars = Set.empty
+                                    , borrowedStrVars = Set.empty, lazySelfVars = Map.empty
                                     }
                                   bodyRaw = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
                                   bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
                                   boxedBody = boxUnbox renames valueEnums globalClassFields currentMod Any bodyTy bodyRaw
                                   pBind = if p0 /= "_" && Set.member p0 bodyFvs then "let mut " <> sanitizeIdent p0 <> ": () = (); " else ""
-                                  toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection capturedVars (Set.union alive (Set.union (Map.keys reuseContext.intArraySliceVars) (Map.keys reuseContext.boxedArraySliceVars)))))
-                                  outsideClones = String.joinWith "" (map (\v -> "let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone(); ") toCloneOutside)
+                                  mustCloneLazy = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.boxedArraySliceVars, Map.keys reuseContext.linearLoopMaps, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedStrVars ]
+                                  toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection capturedVars mustCloneLazy))
+                                  outsideClones = String.joinWith "" (map (\v ->
+                                    let sv = sanitizeIdent v
+                                        rhs = if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+                                              else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
+                                              else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
+                                              else sv <> ".clone()"
+                                    in "let mut " <> sv <> " = " <> rhs <> "; ") toCloneOutside)
                                   callCode = prefix <> "Data_Lazy_defer_fn(move || -> crate::UnknownType { " <> pBind <> boxedBody <> " })"
                                   rawDefer = if Array.null toCloneOutside then callCode else "{ " <> outsideClones <> callCode <> " }"
                                   lazyAdt = ADT "Lazy" [ "Data", "Lazy", "Lazy" ] []

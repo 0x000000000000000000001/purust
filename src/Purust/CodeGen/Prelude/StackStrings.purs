@@ -151,6 +151,16 @@ stackStringsRuntimeSource =
   "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub fn cu_len(&self) -> i64 {\n" <>
+  "        if let StackStr::Inline { len, ascii: 1, .. } = self { return *len as i64; }\n" <>
+  "        str_cu_length(self.as_str())\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn cp_len(&self) -> i64 {\n" <>
+  "        if let StackStr::Inline { len, ascii: 1, .. } = self { return *len as i64; }\n" <>
+  "        str_cp_length(self.as_str())\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn is_empty(&self) -> bool { self.len() == 0 }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn into_string(mut self) -> String {\n" <>

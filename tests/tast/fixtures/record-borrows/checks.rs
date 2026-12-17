@@ -10,16 +10,18 @@ fn values(root: &Value) -> [i64; 5] {
         root.get_middle().get_leaf().get_ref_tally().unwrap_int()]
 }
 fn root_address(root: &Value) -> usize {
-    let Value::Record_middle_seed_title(pointer) = root else { panic!("root") };
-    &**pointer as *const _ as usize
+    let Some(pointer) = Record_middle_seed_title::borrow_from_value(root) else { panic!("root") };
+    pointer as *const _ as usize
 }
 fn middle_address(root: &Value) -> usize {
-    let Value::Record_leaf_offset(pointer) = root.get_middle() else { panic!("middle") };
-    &*pointer as *const _ as usize
+    let middle = root.get_middle();
+    let Some(pointer) = Record_leaf_offset::borrow_from_value(&middle) else { panic!("middle") };
+    pointer as *const _ as usize
 }
 fn leaf_address(root: &Value) -> usize {
-    let Value::Record_action_flag_glyph_note_ratio_ref_tally_tally_tally_ref(pointer) = root.get_middle().get_leaf() else { panic!("leaf") };
-    &*pointer as *const _ as usize
+    let leaf = root.get_middle().get_leaf();
+    let Some(pointer) = Record_action_flag_glyph_note_ratio_ref_tally_tally_tally_ref::borrow_from_value(&leaf) else { panic!("leaf") };
+    pointer as *const _ as usize
 }
 fn check_scalars(root: &Value, seed: i64) {
     assert_eq!(RecordBorrows_readRoot(root.clone()), seed);

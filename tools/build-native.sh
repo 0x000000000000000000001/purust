@@ -21,24 +21,53 @@ LIB_ROOT="${PURUST_LIBRARY_ROOT:-$HTDOCS/purust}"
 SPAGO_CACHE="${PURUST_SPAGO_CACHE:-$ROOT/.spago}"
 WORK="${PURUST_NATIVE_WORK:-/tmp/purust-native-build}"
 OUT_BIN="${PURUST_NATIVE_OUTPUT:-$ROOT/bin/purust-native}"
-LTO_MODE="${PURUST_NATIVE_LTO:-off}"
+LTO_MODE="${PURUST_NATIVE_LTO:-thin}"
 TARGET=""
 PROFILE_FLAG=""
 KEEP_WORKSPACE=0
+SELF_HOST=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dev) PROFILE_FLAG="--dev"; shift ;;
     --keep-workspace) KEEP_WORKSPACE=1; shift ;;
+    --self-host) SELF_HOST=1; shift ;;
     --output) OUT_BIN="$2"; shift 2 ;;
     --target) TARGET="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: build-native.sh [--dev] [--keep-workspace] [--target <rust-triple>] [--output <path>]"
+      echo "Usage: build-native.sh [--dev] [--self-host] [--keep-workspace] [--target <platform|rust-triple>] [--output <path>]"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
+
+# Accept release platform names (linux-amd64, linux-arm64, darwin-arm64) as well
+# as explicit Rust triples. Omit --target to build natively for the host runner.
+case "$TARGET" in
+  "") ;;
+  linux-amd64)
+    if [[ "$(uname -s)" == "Linux" && ("$(uname -m)" == "x86_64" || "$(uname -m)" == "amd64") ]]; then
+      TARGET=""
+    else
+      TARGET="x86_64-unknown-linux-gnu"
+    fi
+    ;;
+  linux-arm64)
+    if [[ "$(uname -s)" == "Linux" && ("$(uname -m)" == "aarch64" || "$(uname -m)" == "arm64") ]]; then
+      TARGET=""
+    else
+      TARGET="aarch64-unknown-linux-gnu"
+    fi
+    ;;
+  darwin-arm64)
+    if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
+      TARGET=""
+    else
+      TARGET="aarch64-apple-darwin"
+    fi
+    ;;
+esac
 
 if command -v node >/dev/null 2>&1 && [[ -f "$ROOT/tools/embed-native-runtime.mjs" ]]; then
   node "$ROOT/tools/embed-native-runtime.mjs"
@@ -97,7 +126,7 @@ fi
 
 (
   cd "$WORK"
-  "${SEED_CMD[@]}" "${flags[@]}"
+  PURUST_RELEASE_LTO="$LTO_MODE" "${SEED_CMD[@]}" "${flags[@]}"
 )
 
 cf_count="$(find "$WORK/output" -name 'corefn.json' | wc -l | tr -d ' ')"
@@ -126,6 +155,44 @@ else
 fi
 
 CARGO_PROFILE_RELEASE_LTO="$LTO_MODE" cargo "${CARGO_ARGS[@]}"
+
+if [[ "$SELF_HOST" == "1" ]]; then
+  echo "=== Verifying self-hosted fixed point (Stage 1 purust-native -> Stage 2 Rust) ==="
+  mkdir -p "$WORK/stage2-output"
+  (
+    cd "$WORK"
+    PURUST_RELEASE_LTO="$LTO_MODE" "$BUILT_BIN" --rust-only --output "$WORK/stage2-output" --main Main ${PROFILE_FLAG:+"$PROFILE_FLAG"}
+  )
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const [leftRoot, rightRoot] = process.argv.slice(1);
+    function collect(root, prefix = "") {
+      const out = [];
+      for (const e of fs.readdirSync(path.join(root, prefix), { withFileTypes: true })) {
+        if (e.name === "target" || e.name === "Cargo.lock") continue;
+        const rel = prefix ? `${prefix}/${e.name}` : e.name;
+        if (e.isDirectory()) out.push(...collect(root, rel));
+        else if (e.name.endsWith(".rs") || e.name === "Cargo.toml") out.push(rel);
+      }
+      return out.sort();
+    }
+    const left = collect(leftRoot);
+    const right = collect(rightRoot);
+    if (left.length === 0) throw new Error("No generated Rust files found in stage 1");
+    const leftSet = new Set(left);
+    const rightSet = new Set(right);
+    const diffs = [...new Set([...left, ...right])].filter((rel) =>
+      !leftSet.has(rel) || !rightSet.has(rel) ||
+      !fs.readFileSync(path.join(leftRoot, rel)).equals(fs.readFileSync(path.join(rightRoot, rel)))
+    );
+    if (diffs.length > 0) {
+      throw new Error(`Stage 1 vs Stage 2 Rust mismatch (${diffs.length} files):\n${diffs.slice(0, 20).join("\n")}`);
+    }
+    console.log(`Self-hosted fixed point verified: ${left.length}/${left.length} generated Rust files and Cargo manifests are byte-identical.`);
+  ' "$WORK/output/purust_output" "$WORK/stage2-output/purust_output"
+fi
+
 cp "$BUILT_BIN" "$tmp_bin"
 if [[ -z "$PROFILE_FLAG" ]] && command -v strip >/dev/null 2>&1; then
   strip "$tmp_bin" || true

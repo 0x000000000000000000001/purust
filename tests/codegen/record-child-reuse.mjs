@@ -62,7 +62,10 @@ const bodies = new Map(generated.split(/^pub fn /m).slice(1).map(body => [body.m
 for (const name of ['plain', 'wrapped', 'twoChildren']) {
   const body = bodies.get(name);
   assert.match(body, /let _record_child_update_0 = /, name);
-  assert.ok(body.indexOf('let _record_child_update_0') < body.lastIndexOf('let mut _base = '), name);
+  assert.ok(body.indexOf('let _record_child_update_0') < body.indexOf('let mut _record_child = '), name);
+  if (name !== 'twoChildren') {
+    assert.ok(body.indexOf('let _record_child_update_0') < body.lastIndexOf('let mut _base = '), name);
+  }
   assert.equal((body.match(/let mut _record_child = /g) ?? []).length, 1, name);
   assert.match(body, /_base\.set_b\(purust_core::Value::Unit\);/, name);
   assert.match(body, /_record_child\.set_c\(_record_child_update_0\);/, name);

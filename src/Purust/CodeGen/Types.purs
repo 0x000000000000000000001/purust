@@ -464,6 +464,7 @@ type ReuseContext =
   , directEffFns :: Map String DirectEffFnInfo
   , deferredDirectEffVars :: Map String { effName :: String, arity :: Int, isST :: Boolean }
   , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, boxedSliceCaps :: Set String, borrowedStrCaps :: Set String, borrowedRefCaps :: Set String, borrowedRcCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
+  , tailLocalFnCaps :: Map String (Set String)
   , stWorkerSpecs :: Map String STWorkerSpec
   , deadCellCandidates :: Map String String
   , knownValPayloadTys :: Map String ExprType

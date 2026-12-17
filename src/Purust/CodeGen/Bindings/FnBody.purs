@@ -30,8 +30,8 @@ import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec, wrapClosedLoopCellWithS
 import Purust.CodeGen.Loop.InvariantRecHoist (hoistInvariantRecordFields)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
-import Purust.CodeGen.ReuseContextOps (firstLazy, firstLazyOr)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, leadingAbsArity, sanitizeIdent, stripCodegenWrappers, uncurriedFnSignature)
+import Purust.CodeGen.ReuseContextOps (clearBranchTargets, firstLazy, firstLazyOr)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, leadingAbsArity, sanitizeIdent, stripCodegenWrappers, uncurriedFnSignature, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.ModuleValues as ModuleValues
@@ -122,7 +122,7 @@ emitCurriedEffWorker { emitExpr, renames, valueEnums, modNameStr, allZeroArity, 
       if Array.null hoisted.decls then wrappedEffLoop
       else case hoisted.peelExit of
         Just pe ->
-          let condReuse = fnReuseContext { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing }
+          let condReuse = clearBranchTargets fnReuseContext
               condAlive = Set.union (freeVariables pe.exitArm) (freeVariables hoisted.body)
               cRaw = emitExpr renames valueEnums modNameStr allZeroArity condReuse Nothing workerArities globalClassFields workerBound0 condAlive false pe.exitCond
               cTy = inferTypeExpr modNameStr workerArities globalClassFields workerBound0 pe.exitCond
@@ -315,7 +315,7 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
       let inner = topInvRec.declsCode <> topSrInitCode <> loopCore
       in case topInvRec.peelExit of
         Just pe | not (Array.null topInvRec.decls) ->
-          let condReuse = ufnReuseContext { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing }
+          let condReuse = clearBranchTargets ufnReuseContext
               condAlive = Set.union (freeVariables pe.exitArm) (freeVariables topInvRec.body)
               cRaw = emitExpr renames valueEnums modNameStr allZeroArity condReuse Nothing mergedArities globalClassFields bound condAlive false pe.exitCond
               cTy = inferTypeExpr modNameStr mergedArities globalClassFields bound pe.exitCond
@@ -529,10 +529,18 @@ emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity,
       in if isCafFnExpr then
            let actualFnTy = inferTypeExpr modNameStr mergedArities globalClassFields Map.empty expr
                fnCodeForCell = boxUnbox renames valueEnums globalClassFields modNameStr fnTy actualFnTy fnCode
-               memoCell = ModuleValues.memoizedBody threaded identName fnRustTy fnCodeForCell
                Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr argsCodeAndType fnTy "__purust_caf_fn" 0
                finalCall = boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode
-           in Tuple ("{\n    let __purust_caf_fn: " <> fnRustTy <> " = {\n" <> memoCell <> "\n    };\n    " <> finalCall <> "\n}") false
+               canInvokeByRef = case unwrapType fnTy of
+                 Func fArgs _ ->
+                   let ar = Array.length fArgs
+                   in ar > 0 && ar <= maxNativeFunctionArity && Array.length argsCodeAndType >= ar
+                 _ -> false
+           in if canInvokeByRef then
+                Tuple ("{\n" <> ModuleValues.memoizedWithRef threaded identName fnRustTy fnCodeForCell "__purust_caf_fn" finalCall <> "\n}") false
+              else
+                let memoCell = ModuleValues.memoizedBody threaded identName fnRustTy fnCodeForCell
+                in Tuple ("{\n    let __purust_caf_fn: " <> fnRustTy <> " = {\n" <> memoCell <> "\n    };\n    " <> finalCall <> "\n}") false
          else
            let Tuple actualRetTy callCode = buildCallBindingGroupAt renames valueEnums globalClassFields modNameStr argsCodeAndType fnTy fnCode 0
            in Tuple (boxUnbox renames valueEnums globalClassFields modNameStr retType actualRetTy callCode) false

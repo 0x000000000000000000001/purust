@@ -18,8 +18,8 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level)
 import Purust.CodeGen.Array.Analysis (intViewCandidate, wrapHoistedLoopArraySlices)
 import Purust.CodeGen.Expr.LetRecFoldEmit (emitAnyMapFoldWorker, emitFlatMapFoldWorker, emitLetRecDirectCall)
-import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectGroupLetRec, tryEmitInlinedMapMapValues)
-import Purust.CodeGen.Expr.LetRecGroup (emitGeneralLetRec) as LetRecGroup
+import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectGroupLetRec)
+import Purust.CodeGen.Expr.LetRecGeneral (emitGeneralLetRec, tryEmitInlinedMapMapValues)
 import Purust.CodeGen.Expr.LetRecRefine (collectSelfCalls, findWorkerAdtBorrowParam, refineLetRecSignature, renderCyclicViewLoop, selectBorrowedCaps, tryEmitStridedI32Loop)
 import Purust.CodeGen.Ir.Analysis (allNonRecLeavesHaveCtor, continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapInt32LoopBodies)
 import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, refinedRetMatchesUnboxed, unboxRet)
@@ -30,7 +30,7 @@ import Purust.CodeGen.List.FilterAnalysis (analyzeTrmcListFilter)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet, extractLetRecAbs)
 import Purust.CodeGen.Map.Analysis (analyzeLinearLoopMap, emitLinearLoopMapInit, extractInOrderMapFoldLetRec)
 import Purust.CodeGen.Map.RoAnalysis (analyzeRoDenseIntMaps)
-import Purust.CodeGen.ReuseContextOps (firstLazyOr)
+import Purust.CodeGen.ReuseContextOps (clearNestedFnLocals, firstLazyOr)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, freeVariables, inlineLeadingJoins, localIdentOf, localVarName, sanitizeIdent, selfStrArgsOutliveLoop, strVarIsBorrowSafe, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, UnboxedRetKind(..))
 import Purust.Opt.FusedInlineStrLoop (analyzeFusedInlineStr)
@@ -77,7 +77,7 @@ emitLetRecArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity,
         let boxed = emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr
             actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
         in unboxRet renames valueEnums globalClassFields currentMod uk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed uk) actualTy boxed)
-      Nothing -> LetRecGroup.emitGeneralLetRec exprCtx bindsArray newMbLoop body
+      Nothing -> emitGeneralLetRec exprCtx bindsArray newMbLoop body
   in firstLazyOr
     [ tryNonRecSingleton
     , \_ -> tryEmitInlinedMapMapValues exprCtx bindsArray body
@@ -241,7 +241,6 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       Nothing -> false
     hasBorrowedStr = not (Set.isEmpty workerStrBorrowParams) || Array.any (\c -> Set.member c reuseContext.borrowedStrVars) capturedArr
     hasBorrowedAdt = isJust workerAdtBorrowParam
-    hasRoStrMapCap = Array.any isRoStrMapCap capturedArr
     hasArenaLt = isJust arenaWorkerInfo
     workerAsciiParams =
       if not noSpecialContainer || not (Map.member "Data_String_CodeUnits__charAt" aritiesMap || Map.member "Data_String_CodeUnits_slice" aritiesMap) || Set.isEmpty workerStrBorrowParams then []
@@ -254,7 +253,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       [], [ i ] -> Just ("__PURUST_ASCII_W_" <> show i)
       _, _ -> Nothing
     constAsciiTurbofish = maybe "" (\ca -> "::<" <> ca <> ">") constAsciiName
-    ltParts = (if hasArenaLt then [ "'__a" ] else []) <> (if hasBorrowedStr then [ "'__ps" ] else []) <> (if hasBorrowedAdt then [ "'__pa" ] else []) <> (if hasRoStrMapCap then [ "'__ro" ] else []) <> Array.fromFoldable (map (\ca -> "const " <> ca <> ": bool") constAsciiName)
+    ltParts = (if hasArenaLt then [ "'__a" ] else []) <> (if hasBorrowedStr then [ "'__ps" ] else []) <> (if hasBorrowedAdt then [ "'__pa" ] else []) <> Array.fromFoldable (map (\ca -> "const " <> ca <> ": bool") constAsciiName)
     ltDecl = if Array.null ltParts then "" else "<" <> String.joinWith ", " ltParts <> ">"
     strTyRef = if hasBorrowedStr then "&'__ps str" else "&str"
     capPairs = map (\c -> Tuple c (fromMaybe Any (Map.lookup c bound))) capturedArr
@@ -294,19 +293,14 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
             Just ca, [ c ] -> Map.singleton c ca
             _, _ -> Map.fromFoldable (map (\c -> Tuple c ("__purust_cap_ascii_" <> sanitizeIdent c)) capAsciiParams)
           workerUnboxedVars = Map.filter (not <<< isBorrowedUnboxedCap) boxCtx.unboxedVars
-          fnBaseCtx = boxCtx
+          fnBaseCtx = (clearNestedFnLocals boxCtx)
             { knownAsciiStrVars = capAsciiMap
             , unboxedVars = workerUnboxedVars
             , localCapAsciiLoops = if Array.null capAsciiParams then boxCtx.localCapAsciiLoops else Map.insert nSan capAsciiParams boxCtx.localCapAsciiLoops
-            , borrowedRefValVars = Set.union directBor.refCaps boxCtx.borrowedRefValVars
-            , borrowedRcAdtVars = Set.union directBor.rcCaps boxCtx.borrowedRcAdtVars
-            , borrowedTupleVars = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty
-            , sliceOnlyIntVars = Set.empty, numArraySliceVars = Map.empty, boxedArraySliceVars = Map.empty, adtArraySliceVars = Map.empty
-            , countedLoopBounds = Nothing, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty
-            , provenIntCtorVars = Map.empty, loopAlwaysOkCtor = Map.empty, altFailJoin = Nothing, inPlaceCompact = Nothing, suffixCopySpec = Nothing
-            , unwrappedUncurriedVars = Map.empty, lazySelfVars = Map.empty
+            , borrowedRefValVars = directBor.refCaps
+            , borrowedRcAdtVars = directBor.rcCaps
             , snocVecParams = snocVecNames, snocStrParams = snocStrNames, stackStrAccParams = stackStrAccSet
-            , stackStrVars = Set.union boxCtx.stackStrVars stackStrAccSet, worklistTupleParams = worklistTupleMap, worklistNextVars = Map.empty, spineInitVec = Nothing
+            , stackStrVars = Set.union boxCtx.stackStrVars stackStrAccSet, worklistTupleParams = worklistTupleMap
             }
           r1 = if Set.isEmpty workerStrBorrowParams then fnBaseCtx else fnBaseCtx { borrowedStrVars = Set.union fnBaseCtx.borrowedStrVars workerStrBorrowNames, localStrBorrowLoops = Map.insert nSan workerStrBorrowParams fnBaseCtx.localStrBorrowLoops, localStrAsciiLoops = if Array.null workerAsciiParams then fnBaseCtx.localStrAsciiLoops else Map.insert nSan workerAsciiParams fnBaseCtx.localStrAsciiLoops, knownAsciiStrVars = Map.union workerAsciiMap capAsciiMap }
           r2 = case workerAdtBorrowParam of
@@ -347,7 +341,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       let tyStr = case arenaWorkerInfo of
             Just aw | Set.member c aw.arenaCapNames -> aw.workerAr.arenaRefTy
             _ -> if Set.member c reuseContext.borrowedStrVars then strTyRef
-                 else if isRoStrMapCap c then "&'__ro " <> (if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::") <> "__PurustRoStrHashMap<'__ro>"
+                 else if isRoStrMapCap c then "&" <> (if currentMod == "Data_Map_Internal" then "crate::" else "Purs_Data_Map_Internal::") <> "__PurustRoStrHashMap<'_>"
                  else case Map.lookup c reuseContext.unboxedVars of
                    Just uk | not (isBorrowedUnboxedCap uk) -> unboxedRetRustType valueEnums currentMod uk
                    _ -> codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))
@@ -498,10 +492,16 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       _ -> capturedArgs
     viewAllArgsCode = String.joinWith ", " (viewCapturedArgs <> funcArgs)
     shouldInlineFn = isJust inPlaceCompactSpec || isJust fusedInlineStrSpec || (exprSizeWithin 90 innerExpr && hasTailSelfCall currentMod workerLoop innerExpr)
+    specWorkerBoxCtx = (clearNestedFnLocals boxCtx)
+      { borrowedRefValVars = directBor.refCaps
+      , borrowedRcAdtVars = directBor.rcCaps
+      , unboxedVars = Map.filter (not <<< isBorrowedUnboxedCap) boxCtx.unboxedVars
+      }
+    specWorkerCtx = exprCtx { boxCtx = specWorkerBoxCtx }
     fnCode = firstLazyOr
-      [ \_ -> map (emitFlatMapFoldWorker exprCtx paramPairs refinedArgTypes refinedRetType capturedArgs loopBodyAlive fnName retTyStr) flatMapFoldSpec
-      , \_ -> map (emitAnyMapFoldWorker exprCtx dedupedParams refinedArgTypes refinedRetType loopBodyAlive fnName ltDecl allArgsCode retTyStr) anyMapFoldSpec
-      , \_ -> map (emitTrmcListFilter emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields innerBound capturedArr fnName ltDecl allArgsCode retTyStr) trmcListFilterSpec
+      [ \_ -> map (emitFlatMapFoldWorker specWorkerCtx paramPairs refinedArgTypes refinedRetType capturedArgs loopBodyAlive fnName retTyStr) flatMapFoldSpec
+      , \_ -> map (emitAnyMapFoldWorker specWorkerCtx dedupedParams refinedArgTypes refinedRetType loopBodyAlive fnName ltDecl allArgsCode retTyStr) anyMapFoldSpec
+      , \_ -> map (emitTrmcListFilter emitExpr renames valueEnums currentMod allZeroArity specWorkerBoxCtx aritiesMap globalClassFields innerBound capturedArr fnName ltDecl allArgsCode retTyStr) trmcListFilterSpec
       ] (\_ -> (if shouldInlineFn then "#[inline]\n    " else "") <> "fn " <> fnName <> ltDecl <> "(" <> effAllArgsCode <> ") -> " <> retTyStr <> " {\n        " <> linearMapInitCode <> workerMainBody <> "\n    }")
     viewFnCode =
       fromMaybe "" (map (\(Tuple a b) -> "fn " <> fnName <> "_view32" <> ltDecl <> "(__purust_view: &[i32], " <> viewAllArgsCode <> ") -> " <> retTyStr <> " {\n        " <> wrapInt32LoopBodies i32Names b a <> "\n    }\n    ") boxedView32BodyMb)

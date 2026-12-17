@@ -50,7 +50,7 @@ import Purust.CodeGen.TypeRepr.Boxing (balancedInside, boxUnboxPure, isClosedSta
 import Purust.CodeGen.TypeRepr.Boxing (boxUnboxPure)
 import Purust.CodeGen.TypeRepr.ExprUtils (boundNames, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractCheapAbsParams, extractDirectAbsParams, extractFoldStep2, extractFusedUnconsBranch, extractIsSymbolLabel, extractShowRecordFields, freeVariables, isCheapHoistableLetVal, isEffectNode, leadingAbsArity, localVarName, onlyReadsOtherRecordFields, stageNeutralFuncType, stripCodegenWrappers) as ExprUtilsReExport
 import Purust.CodeGen.TypeRepr.InlineCtorBranch (inlineCtorBranchLet) as InlineCtorBranchReExport
-import Purust.CodeGen.TypeRepr.InlineJoin (inlineJoinCalls, inlineJoinThunk, inlineLeadingJoins, inlineSingleLambdaCall) as InlineJoinReExport
+import Purust.CodeGen.TypeRepr.InlineJoin (inlineBranchAppLet, inlineJoinCalls, inlineJoinThunk, inlineLeadingJoins, inlineSingleLambdaCall) as InlineJoinReExport
 import Purust.CodeGen.TypeRepr.InlinePartialApp (inlinePartialAppLet, rewritePartialCalls) as InlinePartialAppReExport
 import Purust.CodeGen.TypeRepr.Matchers (arrayIntrinsicCall, classifyEqElemDict, classifyEqElemFn, classifyOrderingTag, classifySortCompareFn, classifySortOrdDict, extractSortByKeyFn, isMapValuesFoldrExpr) as MatchersReExport
 import Purust.CodeGen.TypeRepr.Names (fieldBasePure, fieldBaseReference, fieldRenames, rawFieldKeywords, recordFieldIdentReference, recordStructNameReference, sanitizeIdentPure, shapeLabels, unrawableFieldKeywords) as NamesReExport

@@ -3,13 +3,14 @@ module Purust.CodeGen.TypeRepr.InlineJoin
   ( inlineLeadingJoins
   , inlineJoinThunk
   , inlineSingleLambdaCall
-  , inlineJoinCalls
+  , module Purust.CodeGen.TypeRepr.InlineJoinCalls
   ) where
 
 import Prelude
-import Control.Alternative (guard)
+import Control.Monad.ST as ST
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
+import Data.Array.ST as STArray
 import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Newtype (unwrap)
@@ -19,8 +20,9 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendEffect(..), BackendOperator(..), BackendSyntax(..), Level, Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.CodeGen.TypeRepr.AlphaSubst (betaReduceImmediateApps, betaReduceWithCaptureAvoid, inlineableDupJoinBody, inlineableSmallEffLambda, inlineableSmallPureLambda, isTrivialPureArg)
+import Purust.CodeGen.TypeRepr.AlphaSubst (betaReduceImmediateApps, betaReduceWithCaptureAvoid, inlineableDupJoinBody, inlineableSmallEffLambda, inlineableSmallPureLambda)
 import Purust.CodeGen.TypeRepr.ExprUtils (exprMentionsVar, freeVariables, isEffectNode, localVarName, stripCodegenWrappers)
+import Purust.CodeGen.TypeRepr.InlineJoinCalls (inlineBranchAppLet, inlineJoinCalls)
 import Purust.CodeGen.TypeRepr.Names (localIdentOfPure, sanitizeIdentPure)
 import Purust.CodeGen.TypeRepr.Render (extractAllArgTypes)
 
@@ -185,21 +187,54 @@ inlineSingleLambdaCall
   -> NeutralExpr
   -> NeutralExpr
   -> Maybe { count :: Int, expr :: NeutralExpr }
-inlineSingleLambdaCall maxUses allowInsideLoop onlyEffPos isUncurried joinName paramArr paramTys bodyOuterFvs joinBody root = go false 0 root
+inlineSingleLambdaCall maxUses allowInsideLoop onlyEffPos isUncurried joinName paramArr paramTys bodyOuterFvs joinBody root = go false false 0 root
   where
   arity = Array.length paramArr
-  identNameOf mbId lvl = case mbId of
-    Just (Ident n) -> sanitizeIdentPure n
-    Nothing -> "lvl_" <> show (unwrap lvl)
+  identNameOf mbId lvl = localIdentOfPure mbId lvl
+
+  applyUpdates :: forall a. Array a -> Array (Tuple Int a) -> Array a
+  applyUpdates xs updates = case updates of
+    [] -> xs
+    [ Tuple idx val ] -> fromMaybe xs (Array.updateAt idx val xs)
+    _ -> ST.run do
+      mut <- STArray.thaw xs
+      let len = Array.length updates
+          writeLoop i =
+            if i >= len then pure unit
+            else case Array.index updates i of
+              Just (Tuple idx val) -> do
+                _ <- STArray.poke idx val mut
+                writeLoop (i + 1)
+              Nothing -> pure unit
+      writeLoop 0
+      STArray.unsafeFreeze mut
 
   combineList :: forall a. (Int -> a -> Maybe { count :: Int, expr :: a }) -> Int -> Array a -> Maybe { count :: Int, expr :: Array a }
-  combineList f startIdx xs = Array.foldl (\mbAcc x -> do
-      acc <- mbAcc
-      r <- f (startIdx + acc.count) x
-      let total = acc.count + r.count
-      guard (total <= maxUses)
-      pure { count: total, expr: Array.snoc acc.expr r.expr }
-    ) (Just { count: 0, expr: [] }) xs
+  combineList f startIdx xs = scan 0
+    where
+    len = Array.length xs
+    scan i =
+      if i >= len then Just { count: 0, expr: xs }
+      else case Array.index xs i of
+        Nothing -> Just { count: 0, expr: xs }
+        Just x -> case f startIdx x of
+          Nothing -> Nothing
+          Just r ->
+            if r.count == 0 then scan (i + 1)
+            else if r.count > maxUses then Nothing
+            else collect (i + 1) r.count [ Tuple i r.expr ]
+    collect i cnt updates =
+      if i >= len then Just { count: cnt, expr: applyUpdates xs updates }
+      else case Array.index xs i of
+        Nothing -> Just { count: cnt, expr: applyUpdates xs updates }
+        Just x -> case f (startIdx + cnt) x of
+          Nothing -> Nothing
+          Just r ->
+            if r.count == 0 then collect (i + 1) cnt updates
+            else
+              let total = cnt + r.count
+              in if total > maxUses then Nothing
+                 else collect (i + 1) total (Array.snoc updates (Tuple i r.expr))
 
   betaReduce siteIdx args =
     if onlyEffPos then
@@ -232,15 +267,21 @@ inlineSingleLambdaCall maxUses allowInsideLoop onlyEffPos isUncurried joinName p
       in { head: inner.head, args: inner.args <> NonEmptyArray.toArray as }
     other -> { head: other, args: [] }
 
-  go inEff siteIdx (NeutralExpr (Typed ty inner)) = map (\r -> { count: r.count, expr: NeutralExpr (Typed ty r.expr) }) (go inEff siteIdx inner)
-  go inEff siteIdx (NeutralExpr (Syn.TypeApp inner tys)) = map (\r -> { count: r.count, expr: NeutralExpr (Syn.TypeApp r.expr tys) }) (go inEff siteIdx inner)
-  go inEff siteIdx e@(NeutralExpr syntax) = case peelAppChain e of
+  go captured inEff siteIdx e@(NeutralExpr (Typed ty inner)) = case go captured inEff siteIdx inner of
+    Nothing -> Nothing
+    Just r -> if r.count == 0 then Just { count: 0, expr: e } else Just { count: r.count, expr: NeutralExpr (Typed ty r.expr) }
+  go captured inEff siteIdx e@(NeutralExpr (Syn.TypeApp inner tys)) = case go captured inEff siteIdx inner of
+    Nothing -> Nothing
+    Just r -> if r.count == 0 then Just { count: 0, expr: e } else Just { count: r.count, expr: NeutralExpr (Syn.TypeApp r.expr tys) }
+  go captured inEff siteIdx e@(NeutralExpr syntax) = case peelAppChain e of
     pa | localVarName pa.head == Just joinName
        , Array.length pa.args == arity
        , not onlyEffPos || inEff
-       , not (Array.any (\a -> exprMentionsVar joinName a) pa.args) -> do
-           reduced <- betaReduce siteIdx pa.args
-           pure { count: 1, expr: reduced }
+       , not (Array.any (\a -> exprMentionsVar joinName a) pa.args) ->
+           if captured then Nothing
+           else case betaReduce siteIdx pa.args of
+             Nothing -> Nothing
+             Just reduced -> Just { count: 1, expr: reduced }
     _ -> case syntax of
       Local mbId lvl ->
         if identNameOf mbId lvl == joinName then Nothing
@@ -250,267 +291,197 @@ inlineSingleLambdaCall maxUses allowInsideLoop onlyEffPos isUncurried joinName p
       PrimUndefined -> Just { count: 0, expr: e }
       Fail _ -> Just { count: 0, expr: e }
       Lit lit -> case lit of
-        LitArray xs -> map (\r -> { count: r.count, expr: NeutralExpr (Lit (LitArray r.expr)) }) (combineList (go false) siteIdx xs)
-        LitRecord ps -> map (\r -> { count: r.count, expr: NeutralExpr (Lit (LitRecord r.expr)) }) (combineList (\si (Prop k v) -> map (\rv -> { count: rv.count, expr: Prop k rv.expr }) (go false si v)) siteIdx ps)
+        LitArray xs -> case combineList (go captured false) siteIdx xs of
+          Nothing -> Nothing
+          Just r -> if r.count == 0 then Just { count: 0, expr: e } else Just { count: r.count, expr: NeutralExpr (Lit (LitArray r.expr)) }
+        LitRecord ps -> case combineList (\si p@(Prop k v) -> case go captured false si v of
+            Nothing -> Nothing
+            Just rv -> if rv.count == 0 then Just { count: 0, expr: p } else Just { count: rv.count, expr: Prop k rv.expr }
+          ) siteIdx ps of
+          Nothing -> Nothing
+          Just r -> if r.count == 0 then Just { count: 0, expr: e } else Just { count: r.count, expr: NeutralExpr (Lit (LitRecord r.expr)) }
         _ -> Just { count: 0, expr: e }
-      App fn args -> do
-        rf <- go false siteIdx fn
-        ra <- combineList (go false) (siteIdx + rf.count) (NonEmptyArray.toArray args)
-        let total = rf.count + ra.count
-        guard (total <= maxUses)
-        argsNe <- NonEmptyArray.fromArray ra.expr
-        pure { count: total, expr: NeutralExpr (App rf.expr argsNe) }
-      UncurriedApp fn args -> do
-        rf <- go false siteIdx fn
-        ra <- combineList (go false) (siteIdx + rf.count) args
-        let total = rf.count + ra.count
-        guard (total <= maxUses)
-        pure { count: total, expr: NeutralExpr (UncurriedApp rf.expr ra.expr) }
-      UncurriedEffectApp fn args -> do
-        rf <- go false siteIdx fn
-        ra <- combineList (go false) (siteIdx + rf.count) args
-        let total = rf.count + ra.count
-        guard (total <= maxUses)
-        pure { count: total, expr: NeutralExpr (UncurriedEffectApp rf.expr ra.expr) }
-      Accessor base acc -> map (\r -> { count: r.count, expr: NeutralExpr (Accessor r.expr acc) }) (go false siteIdx base)
-      Update base props -> do
-        rb <- go false siteIdx base
-        rp <- combineList (\si (Prop k v) -> map (\rv -> { count: rv.count, expr: Prop k rv.expr }) (go false si v)) (siteIdx + rb.count) props
-        let total = rb.count + rp.count
-        guard (total <= maxUses)
-        pure { count: total, expr: NeutralExpr (Update rb.expr rp.expr) }
-      CtorSaturated q ct tn cn fields ->
-        map (\rf -> { count: rf.count, expr: NeutralExpr (CtorSaturated q ct tn cn rf.expr) })
-          (combineList (\si (Tuple k v) -> map (\rv -> { count: rv.count, expr: Tuple k rv.expr }) (go false si v)) siteIdx fields)
+      App fn args -> case go captured false siteIdx fn of
+        Nothing -> Nothing
+        Just rf -> case combineList (go captured false) (siteIdx + rf.count) (NonEmptyArray.toArray args) of
+          Nothing -> Nothing
+          Just ra ->
+            let total = rf.count + ra.count
+            in if total > maxUses then Nothing
+               else if total == 0 then Just { count: 0, expr: e }
+               else case NonEmptyArray.fromArray ra.expr of
+                 Nothing -> Nothing
+                 Just argsNe -> Just { count: total, expr: NeutralExpr (App rf.expr argsNe) }
+      UncurriedApp fn args -> case go captured false siteIdx fn of
+        Nothing -> Nothing
+        Just rf -> case combineList (go captured false) (siteIdx + rf.count) args of
+          Nothing -> Nothing
+          Just ra ->
+            let total = rf.count + ra.count
+            in if total > maxUses then Nothing
+               else if total == 0 then Just { count: 0, expr: e }
+               else Just { count: total, expr: NeutralExpr (UncurriedApp rf.expr ra.expr) }
+      UncurriedEffectApp fn args -> case go captured false siteIdx fn of
+        Nothing -> Nothing
+        Just rf -> case combineList (go captured false) (siteIdx + rf.count) args of
+          Nothing -> Nothing
+          Just ra ->
+            let total = rf.count + ra.count
+            in if total > maxUses then Nothing
+               else if total == 0 then Just { count: 0, expr: e }
+               else Just { count: total, expr: NeutralExpr (UncurriedEffectApp rf.expr ra.expr) }
+      Accessor base acc -> case go captured false siteIdx base of
+        Nothing -> Nothing
+        Just r -> if r.count == 0 then Just { count: 0, expr: e } else Just { count: r.count, expr: NeutralExpr (Accessor r.expr acc) }
+      Update base props -> case go captured false siteIdx base of
+        Nothing -> Nothing
+        Just rb -> case combineList (\si p@(Prop k v) -> case go captured false si v of
+            Nothing -> Nothing
+            Just rv -> if rv.count == 0 then Just { count: 0, expr: p } else Just { count: rv.count, expr: Prop k rv.expr }
+          ) (siteIdx + rb.count) props of
+          Nothing -> Nothing
+          Just rp ->
+            let total = rb.count + rp.count
+            in if total > maxUses then Nothing
+               else if total == 0 then Just { count: 0, expr: e }
+               else Just { count: total, expr: NeutralExpr (Update rb.expr rp.expr) }
+      CtorSaturated q ct tn cn fields -> case combineList (\si f@(Tuple k v) -> case go captured false si v of
+          Nothing -> Nothing
+          Just rv -> if rv.count == 0 then Just { count: 0, expr: f } else Just { count: rv.count, expr: Tuple k rv.expr }
+        ) siteIdx fields of
+        Nothing -> Nothing
+        Just rf -> if rf.count == 0 then Just { count: 0, expr: e } else Just { count: rf.count, expr: NeutralExpr (CtorSaturated q ct tn cn rf.expr) }
       PrimOp op -> case op of
-        Op1 op1 a -> map (\ra -> { count: ra.count, expr: NeutralExpr (PrimOp (Op1 op1 ra.expr)) }) (go false siteIdx a)
-        Op2 op2 a b -> do
-          ra <- go false siteIdx a
-          rb <- go false (siteIdx + ra.count) b
-          let total = ra.count + rb.count
-          guard (total <= maxUses)
-          pure { count: total, expr: NeutralExpr (PrimOp (Op2 op2 ra.expr rb.expr)) }
+        Op1 op1 a -> case go captured false siteIdx a of
+          Nothing -> Nothing
+          Just ra -> if ra.count == 0 then Just { count: 0, expr: e } else Just { count: ra.count, expr: NeutralExpr (PrimOp (Op1 op1 ra.expr)) }
+        Op2 op2 a b -> case go captured false siteIdx a of
+          Nothing -> Nothing
+          Just ra -> case go captured false (siteIdx + ra.count) b of
+            Nothing -> Nothing
+            Just rb ->
+              let total = ra.count + rb.count
+              in if total > maxUses then Nothing
+                 else if total == 0 then Just { count: 0, expr: e }
+                 else Just { count: total, expr: NeutralExpr (PrimOp (Op2 op2 ra.expr rb.expr)) }
       PrimEffect eff -> case eff of
-        EffectRefNew a -> map (\r -> { count: r.count, expr: NeutralExpr (PrimEffect (EffectRefNew r.expr)) }) (go false siteIdx a)
-        EffectRefRead a -> map (\r -> { count: r.count, expr: NeutralExpr (PrimEffect (EffectRefRead r.expr)) }) (go false siteIdx a)
-        EffectRefWrite a b -> do
-          ra <- go false siteIdx a
-          rb <- go false (siteIdx + ra.count) b
-          let total = ra.count + rb.count
-          guard (total <= maxUses)
-          pure { count: total, expr: NeutralExpr (PrimEffect (EffectRefWrite ra.expr rb.expr)) }
-      Branch branches def -> do
-        rbs <- combineList (\si (Pair c b) -> do
-          rc <- go false si c
-          rb <- go inEff (si + rc.count) b
-          let t = rc.count + rb.count
-          guard (t <= maxUses)
-          pure { count: t, expr: Pair rc.expr rb.expr }
-        ) siteIdx (NonEmptyArray.toArray branches)
-        rd <- go inEff (siteIdx + rbs.count) def
-        let total = rbs.count + rd.count
-        guard (total <= maxUses)
-        bsNe <- NonEmptyArray.fromArray rbs.expr
-        pure { count: total, expr: NeutralExpr (Branch bsNe rd.expr) }
-      EffectDefer inner -> map (\r -> { count: r.count, expr: NeutralExpr (EffectDefer r.expr) }) (go true siteIdx inner)
-      EffectPure inner -> map (\r -> { count: r.count, expr: NeutralExpr (EffectPure r.expr) }) (go false siteIdx inner)
-      EffectBind mbId lvl v b -> do
-        rv <- go true siteIdx v
-        let bName = identNameOf mbId lvl
-        if bName == joinName then pure { count: rv.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr b) }
-        else do
-          guard (not (Set.member bName bodyOuterFvs && exprMentionsVar joinName b))
-          rb <- go true (siteIdx + rv.count) b
-          let total = rv.count + rb.count
-          guard (total <= maxUses)
-          pure { count: total, expr: NeutralExpr (EffectBind mbId lvl rv.expr rb.expr) }
-      Let mbId lvl v b -> do
-        rv <- go false siteIdx v
-        let bName = identNameOf mbId lvl
-        if bName == joinName then pure { count: rv.count, expr: NeutralExpr (Let mbId lvl rv.expr b) }
-        else do
-          guard (not (Set.member bName bodyOuterFvs && exprMentionsVar joinName b))
-          rb <- go inEff (siteIdx + rv.count) b
-          let total = rv.count + rb.count
-          guard (total <= maxUses)
-          pure { count: total, expr: NeutralExpr (Let mbId lvl rv.expr rb.expr) }
+        EffectRefNew a -> case go captured false siteIdx a of
+          Nothing -> Nothing
+          Just r -> if r.count == 0 then Just { count: 0, expr: e } else Just { count: r.count, expr: NeutralExpr (PrimEffect (EffectRefNew r.expr)) }
+        EffectRefRead a -> case go captured false siteIdx a of
+          Nothing -> Nothing
+          Just r -> if r.count == 0 then Just { count: 0, expr: e } else Just { count: r.count, expr: NeutralExpr (PrimEffect (EffectRefRead r.expr)) }
+        EffectRefWrite a b -> case go captured false siteIdx a of
+          Nothing -> Nothing
+          Just ra -> case go captured false (siteIdx + ra.count) b of
+            Nothing -> Nothing
+            Just rb ->
+              let total = ra.count + rb.count
+              in if total > maxUses then Nothing
+                 else if total == 0 then Just { count: 0, expr: e }
+                 else Just { count: total, expr: NeutralExpr (PrimEffect (EffectRefWrite ra.expr rb.expr)) }
+      Branch branches def -> case combineList (\si p@(Pair c b) -> case go captured false si c of
+          Nothing -> Nothing
+          Just rc -> case go captured inEff (si + rc.count) b of
+            Nothing -> Nothing
+            Just rb ->
+              let t = rc.count + rb.count
+              in if t > maxUses then Nothing
+                 else if t == 0 then Just { count: 0, expr: p }
+                 else Just { count: t, expr: Pair rc.expr rb.expr }
+        ) siteIdx (NonEmptyArray.toArray branches) of
+        Nothing -> Nothing
+        Just rbs -> case go captured inEff (siteIdx + rbs.count) def of
+          Nothing -> Nothing
+          Just rd ->
+            let total = rbs.count + rd.count
+            in if total > maxUses then Nothing
+               else if total == 0 then Just { count: 0, expr: e }
+               else case NonEmptyArray.fromArray rbs.expr of
+                 Nothing -> Nothing
+                 Just bsNe -> Just { count: total, expr: NeutralExpr (Branch bsNe rd.expr) }
+      EffectDefer inner -> case go captured true siteIdx inner of
+        Nothing -> Nothing
+        Just r -> if r.count == 0 then Just { count: 0, expr: e } else Just { count: r.count, expr: NeutralExpr (EffectDefer r.expr) }
+      EffectPure inner -> case go captured false siteIdx inner of
+        Nothing -> Nothing
+        Just r -> if r.count == 0 then Just { count: 0, expr: e } else Just { count: r.count, expr: NeutralExpr (EffectPure r.expr) }
+      EffectBind mbId lvl v b -> case go captured true siteIdx v of
+        Nothing -> Nothing
+        Just rv ->
+          let bName = identNameOf mbId lvl
+          in if bName == joinName then
+               if rv.count == 0 then Just { count: 0, expr: e }
+               else Just { count: rv.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr b) }
+             else
+               let captured' = captured || Set.member bName bodyOuterFvs
+               in case go captured' true (siteIdx + rv.count) b of
+                 Nothing -> Nothing
+                 Just rb ->
+                   let total = rv.count + rb.count
+                   in if total > maxUses then Nothing
+                      else if total == 0 then Just { count: 0, expr: e }
+                      else Just { count: total, expr: NeutralExpr (EffectBind mbId lvl rv.expr rb.expr) }
+      Let mbId lvl v b -> case go captured false siteIdx v of
+        Nothing -> Nothing
+        Just rv ->
+          let bName = identNameOf mbId lvl
+          in if bName == joinName then
+               if rv.count == 0 then Just { count: 0, expr: e }
+               else Just { count: rv.count, expr: NeutralExpr (Let mbId lvl rv.expr b) }
+             else
+               let captured' = captured || Set.member bName bodyOuterFvs
+               in case go captured' inEff (siteIdx + rv.count) b of
+                 Nothing -> Nothing
+                 Just rb ->
+                   let total = rv.count + rb.count
+                   in if total > maxUses then Nothing
+                      else if total == 0 then Just { count: 0, expr: e }
+                      else Just { count: total, expr: NeutralExpr (Let mbId lvl rv.expr rb.expr) }
       LetRec lvl binds b | allowInsideLoop ->
         let bindsArr = NonEmptyArray.toArray binds
             bindNames = map (\(Tuple (Ident n) _) -> sanitizeIdentPure n) bindsArr
         in if Array.elem joinName bindNames then Just { count: 0, expr: e }
-           else if Array.any (\bn -> Set.member bn bodyOuterFvs) bindNames && exprMentionsVar joinName e then Nothing
-           else do
-             rbs <- combineList (\si (Tuple i v) -> map (\rv -> { count: rv.count, expr: Tuple i rv.expr }) (go false si v)) siteIdx bindsArr
-             rb <- go inEff (siteIdx + rbs.count) b
-             let total = rbs.count + rb.count
-             guard (total <= maxUses)
-             bsNe <- NonEmptyArray.fromArray rbs.expr
-             pure { count: total, expr: NeutralExpr (LetRec lvl bsNe rb.expr) }
+           else
+             let captured' = captured || Array.any (\bn -> Set.member bn bodyOuterFvs) bindNames
+             in case combineList (\si pair@(Tuple i v) -> case go captured' false si v of
+                 Nothing -> Nothing
+                 Just rv -> if rv.count == 0 then Just { count: 0, expr: pair } else Just { count: rv.count, expr: Tuple i rv.expr }
+               ) siteIdx bindsArr of
+               Nothing -> Nothing
+               Just rbs -> case go captured' inEff (siteIdx + rbs.count) b of
+                 Nothing -> Nothing
+                 Just rb ->
+                   let total = rbs.count + rb.count
+                   in if total > maxUses then Nothing
+                      else if total == 0 then Just { count: 0, expr: e }
+                      else case NonEmptyArray.fromArray rbs.expr of
+                        Nothing -> Nothing
+                        Just bsNe -> Just { count: total, expr: NeutralExpr (LetRec lvl bsNe rb.expr) }
       Abs ps b | allowInsideLoop ->
         let pNames = map (\(Tuple m l) -> identNameOf m l) (NonEmptyArray.toArray ps)
         in if Array.elem joinName pNames then Just { count: 0, expr: e }
-           else if Array.any (\pn -> Set.member pn bodyOuterFvs) pNames && exprMentionsVar joinName b then Nothing
-           else map (\rb -> { count: rb.count, expr: NeutralExpr (Abs ps rb.expr) }) (go (isEffectNode b) siteIdx b)
+           else
+             let captured' = captured || Array.any (\pn -> Set.member pn bodyOuterFvs) pNames
+             in case go captured' (isEffectNode b) siteIdx b of
+               Nothing -> Nothing
+               Just rb -> if rb.count == 0 then Just { count: 0, expr: e } else Just { count: rb.count, expr: NeutralExpr (Abs ps rb.expr) }
       UncurriedAbs ps b | allowInsideLoop ->
         let pNames = map (\(Tuple m l) -> identNameOf m l) ps
         in if Array.elem joinName pNames then Just { count: 0, expr: e }
-           else if Array.any (\pn -> Set.member pn bodyOuterFvs) pNames && exprMentionsVar joinName b then Nothing
-           else map (\rb -> { count: rb.count, expr: NeutralExpr (UncurriedAbs ps rb.expr) }) (go (isEffectNode b) siteIdx b)
+           else
+             let captured' = captured || Array.any (\pn -> Set.member pn bodyOuterFvs) pNames
+             in case go captured' (isEffectNode b) siteIdx b of
+               Nothing -> Nothing
+               Just rb -> if rb.count == 0 then Just { count: 0, expr: e } else Just { count: rb.count, expr: NeutralExpr (UncurriedAbs ps rb.expr) }
       UncurriedEffectAbs ps b | allowInsideLoop ->
         let pNames = map (\(Tuple m l) -> identNameOf m l) ps
         in if Array.elem joinName pNames then Just { count: 0, expr: e }
-           else if Array.any (\pn -> Set.member pn bodyOuterFvs) pNames && exprMentionsVar joinName b then Nothing
-           else map (\rb -> { count: rb.count, expr: NeutralExpr (UncurriedEffectAbs ps rb.expr) }) (go true siteIdx b)
+           else
+             let captured' = captured || Array.any (\pn -> Set.member pn bodyOuterFvs) pNames
+             in case go captured' true siteIdx b of
+               Nothing -> Nothing
+               Just rb -> if rb.count == 0 then Just { count: 0, expr: e } else Just { count: rb.count, expr: NeutralExpr (UncurriedEffectAbs ps rb.expr) }
       -- Never inline a non-pure or lifted-let lambda inside a closure or recursive loop.
       _ -> if exprMentionsVar joinName e then Nothing else Just { count: 0, expr: e }
 
-inlineJoinCalls :: Int -> String -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe { count :: Int, expr :: NeutralExpr }
-inlineJoinCalls maxDup joinName joinFvs joinBody = go
-  where
-  identNameOf mbId lvl = case mbId of
-    Just (Ident n) -> sanitizeIdentPure n
-    Nothing -> "lvl_" <> show (unwrap lvl)
-
-  combineList :: forall a. (a -> Maybe { count :: Int, expr :: a }) -> Array a -> Maybe { count :: Int, expr :: Array a }
-  combineList f xs = Array.foldl (\mbAcc x -> do
-      acc <- mbAcc
-      r <- f x
-      let total = acc.count + r.count
-      guard (total <= maxDup)
-      pure { count: total, expr: Array.snoc acc.expr r.expr }
-    ) (Just { count: 0, expr: [] }) xs
-
-  go e@(NeutralExpr syntax) = case syntax of
-    App fn args
-      | localVarName fn == Just joinName
-      , [ arg ] <- NonEmptyArray.toArray args
-      , isTrivialPureArg arg ->
-          Just { count: 1, expr: joinBody }
-    Local mbId lvl ->
-      if identNameOf mbId lvl == joinName then Nothing
-      else Just { count: 0, expr: e }
-    Var _ -> Just { count: 0, expr: e }
-    CtorDef _ _ _ _ -> Just { count: 0, expr: e }
-    PrimUndefined -> Just { count: 0, expr: e }
-    Fail _ -> Just { count: 0, expr: e }
-    Lit lit -> case lit of
-      LitArray xs -> do
-        r <- combineList go xs
-        pure { count: r.count, expr: NeutralExpr (Lit (LitArray r.expr)) }
-      LitRecord ps -> do
-        r <- combineList (\(Prop k v) -> map (\rv -> { count: rv.count, expr: Prop k rv.expr }) (go v)) ps
-        pure { count: r.count, expr: NeutralExpr (Lit (LitRecord r.expr)) }
-      _ -> Just { count: 0, expr: e }
-    App fn args -> do
-      rf <- go fn
-      ra <- combineList go (NonEmptyArray.toArray args)
-      let total = rf.count + ra.count
-      guard (total <= maxDup)
-      argsNe <- NonEmptyArray.fromArray ra.expr
-      pure { count: total, expr: NeutralExpr (App rf.expr argsNe) }
-    UncurriedApp fn args -> do
-      rf <- go fn
-      ra <- combineList go args
-      let total = rf.count + ra.count
-      guard (total <= maxDup)
-      pure { count: total, expr: NeutralExpr (UncurriedApp rf.expr ra.expr) }
-    UncurriedEffectApp fn args -> do
-      rf <- go fn
-      ra <- combineList go args
-      let total = rf.count + ra.count
-      guard (total <= maxDup)
-      pure { count: total, expr: NeutralExpr (UncurriedEffectApp rf.expr ra.expr) }
-    Accessor base acc -> do
-      rb <- go base
-      pure { count: rb.count, expr: NeutralExpr (Accessor rb.expr acc) }
-    Update base props -> do
-      rb <- go base
-      rp <- combineList (\(Prop k v) -> map (\rv -> { count: rv.count, expr: Prop k rv.expr }) (go v)) props
-      let total = rb.count + rp.count
-      guard (total <= maxDup)
-      pure { count: total, expr: NeutralExpr (Update rb.expr rp.expr) }
-    CtorSaturated q ct tn cn fields -> do
-      rf <- combineList (\(Tuple k v) -> map (\rv -> { count: rv.count, expr: Tuple k rv.expr }) (go v)) fields
-      pure { count: rf.count, expr: NeutralExpr (CtorSaturated q ct tn cn rf.expr) }
-    PrimOp op -> case op of
-      Op1 op1 a -> do
-        ra <- go a
-        pure { count: ra.count, expr: NeutralExpr (PrimOp (Op1 op1 ra.expr)) }
-      Op2 op2 a b -> do
-        ra <- go a
-        rb <- go b
-        let total = ra.count + rb.count
-        guard (total <= maxDup)
-        pure { count: total, expr: NeutralExpr (PrimOp (Op2 op2 ra.expr rb.expr)) }
-    PrimEffect eff -> case eff of
-      EffectRefNew a -> map (\r -> { count: r.count, expr: NeutralExpr (PrimEffect (EffectRefNew r.expr)) }) (go a)
-      EffectRefRead a -> map (\r -> { count: r.count, expr: NeutralExpr (PrimEffect (EffectRefRead r.expr)) }) (go a)
-      EffectRefWrite a b -> do
-        ra <- go a
-        rb <- go b
-        let total = ra.count + rb.count
-        guard (total <= maxDup)
-        pure { count: total, expr: NeutralExpr (PrimEffect (EffectRefWrite ra.expr rb.expr)) }
-    Branch branches def -> do
-      rbs <- combineList (\(Pair c b) -> do
-        rc <- go c
-        rb <- go b
-        let t = rc.count + rb.count
-        guard (t <= maxDup)
-        pure { count: t, expr: Pair rc.expr rb.expr }
-      ) (NonEmptyArray.toArray branches)
-      rd <- go def
-      let total = rbs.count + rd.count
-      guard (total <= maxDup)
-      bsNe <- NonEmptyArray.fromArray rbs.expr
-      pure { count: total, expr: NeutralExpr (Branch bsNe rd.expr) }
-    Typed ty inner -> map (\r -> { count: r.count, expr: NeutralExpr (Typed ty r.expr) }) (go inner)
-    Syn.TypeApp inner tys -> map (\r -> { count: r.count, expr: NeutralExpr (Syn.TypeApp r.expr tys) }) (go inner)
-    EffectDefer inner -> map (\r -> { count: r.count, expr: NeutralExpr (EffectDefer r.expr) }) (go inner)
-    EffectPure inner -> map (\r -> { count: r.count, expr: NeutralExpr (EffectPure r.expr) }) (go inner)
-    EffectBind mbId lvl v b -> do
-      rv <- go v
-      let bName = identNameOf mbId lvl
-      if bName == joinName then pure { count: rv.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr b) }
-      else do
-        guard (not (Set.member bName joinFvs && exprMentionsVar joinName b))
-        rb <- go b
-        let total = rv.count + rb.count
-        guard (total <= maxDup)
-        pure { count: total, expr: NeutralExpr (EffectBind mbId lvl rv.expr rb.expr) }
-    Let mbId lvl v b -> do
-      rv <- go v
-      let bName = identNameOf mbId lvl
-      if bName == joinName then pure { count: rv.count, expr: NeutralExpr (Let mbId lvl rv.expr b) }
-      else do
-        guard (not (Set.member bName joinFvs && exprMentionsVar joinName b))
-        rb <- go b
-        let total = rv.count + rb.count
-        guard (total <= maxDup)
-        pure { count: total, expr: NeutralExpr (Let mbId lvl rv.expr rb.expr) }
-    LetRec lvl binds b ->
-      let names = map (\(Tuple (Ident n) _) -> sanitizeIdentPure n) (NonEmptyArray.toArray binds)
-      in if Array.elem joinName names then Just { count: 0, expr: e }
-         else if Array.any (\n -> Set.member n joinFvs) names && exprMentionsVar joinName e then Nothing
-         else do
-           rbs <- combineList (\(Tuple i v) -> map (\rv -> { count: rv.count, expr: Tuple i rv.expr }) (go v)) (NonEmptyArray.toArray binds)
-           rb <- go b
-           let total = rbs.count + rb.count
-           guard (total <= maxDup)
-           bsNe <- NonEmptyArray.fromArray rbs.expr
-           pure { count: total, expr: NeutralExpr (LetRec lvl bsNe rb.expr) }
-    Abs params b ->
-      let names = map (\(Tuple mbId lvl) -> identNameOf mbId lvl) (NonEmptyArray.toArray params)
-      in if Array.elem joinName names then Just { count: 0, expr: e }
-         else if Array.any (\n -> Set.member n joinFvs) names && exprMentionsVar joinName b then Nothing
-         else map (\r -> { count: r.count, expr: NeutralExpr (Abs params r.expr) }) (go b)
-    UncurriedAbs params b ->
-      let names = map (\(Tuple mbId lvl) -> identNameOf mbId lvl) params
-      in if Array.elem joinName names then Just { count: 0, expr: e }
-         else if Array.any (\n -> Set.member n joinFvs) names && exprMentionsVar joinName b then Nothing
-         else map (\r -> { count: r.count, expr: NeutralExpr (UncurriedAbs params r.expr) }) (go b)
-    UncurriedEffectAbs params b ->
-      let names = map (\(Tuple mbId lvl) -> identNameOf mbId lvl) params
-      in if Array.elem joinName names then Just { count: 0, expr: e }
-         else if Array.any (\n -> Set.member n joinFvs) names && exprMentionsVar joinName b then Nothing
-         else map (\r -> { count: r.count, expr: NeutralExpr (UncurriedEffectAbs params r.expr) }) (go b)

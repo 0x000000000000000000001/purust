@@ -2,6 +2,11 @@
 module Purust.CodeGen.ReuseContextOps
   ( emptyReuseContext
   , shadowReuseVars
+  , shadowLocalVars
+  , clearValueTargets
+  , clearBranchTargets
+  , clearNestedFnLocals
+  , enterClosureScope
   , hasOutlineBlockingContext
   , isSpecialLocalVar
   , firstLazy
@@ -45,6 +50,76 @@ firstLazyOr :: forall a. Array (Unit -> Maybe a) -> (Unit -> a) -> a
 firstLazyOr fns fallback = case firstLazy fns of
   Just x -> x
   Nothing -> fallback unit
+
+shadowLocalVars :: Array String -> ReuseContext -> ReuseContext
+shadowLocalVars = shadowReuseVars
+
+-- | Clear all active return/output-buffer targets when emitting a sub-expression
+-- | that evaluates to a normal Rust value (e.g. a call argument or condition).
+clearValueTargets :: ReuseContext -> ReuseContext
+clearValueTargets ctx = ctx
+  { targetArrayPush = Nothing
+  , targetUnboxedRet = Nothing
+  , targetUnboxedEffScalar = Nothing
+  , targetStrOut = Nothing
+  , targetCowStr = false
+  }
+
+-- | Clear output targets plus branch-only escape state (`deadCellCandidates`,
+-- | `altFailJoin`) when evaluating a guard or branch condition.
+clearBranchTargets :: ReuseContext -> ReuseContext
+clearBranchTargets ctx = (clearValueTargets ctx)
+  { deadCellCandidates = Map.empty
+  , altFailJoin = Nothing
+  , tailLocalFnCaps = Map.empty
+  }
+
+-- | Clear stack/loop/slice/downcast local context that cannot remain valid
+-- | inside a nested Rust `fn` item (before installing that worker's own params).
+clearNestedFnLocals :: ReuseContext -> ReuseContext
+clearNestedFnLocals ctx = (clearBranchTargets ctx)
+  { borrowedTupleVars = Map.empty
+  , directRecPtrVars = Map.empty
+  , intArraySliceVars = Map.empty
+  , int32SliceVars = Set.empty
+  , sliceOnlyIntVars = Set.empty
+  , numArraySliceVars = Map.empty
+  , boxedArraySliceVars = Map.empty
+  , adtArraySliceVars = Map.empty
+  , countedLoopBounds = Nothing
+  , localInt32Vars = Set.empty
+  , smallMulIntVars = Set.empty
+  , smallMulMaybeIntVars = Set.empty
+  , downcastAdtVars = Map.empty
+  , downcastMaybeAdtVars = Map.empty
+  , hoistedCtorFields = Map.empty
+  , provenIntCtorVars = Map.empty
+  , loopAlwaysOkCtor = Map.empty
+  , inPlaceCompact = Nothing
+  , suffixCopySpec = Nothing
+  , fusedInlineStr = Nothing
+  , unwrappedUncurriedVars = Map.empty
+  , lazySelfVars = Map.empty
+  , worklistNextVars = Map.empty
+  , spineInitVec = Nothing
+  }
+
+-- | Transition `ReuseContext` across a Rust `move ||` closure boundary: shadow
+-- | the closure's parameters and strip every borrowed/stack/loop/arena/target
+-- | representation that cannot escape into the closure body.
+enterClosureScope :: Array String -> ReuseContext -> ReuseContext
+enterClosureScope params ctx =
+  let shadowed = shadowReuseVars params ctx
+  in (clearNestedFnLocals shadowed)
+    { unwrappedUncurriedVars = shadowed.unwrappedUncurriedVars
+    , activeArena = Nothing
+    , localArenaRecLoops = Map.empty
+    , activeScopedEnv = Nothing
+    , linearLoopMaps = Map.empty
+    , borrowedRefValVars = Set.empty
+    , borrowedRcAdtVars = Set.empty
+    , borrowedStrVars = Set.empty
+    }
 
 shadowReuseVars :: Array String -> ReuseContext -> ReuseContext
 shadowReuseVars names ctx =
@@ -109,9 +184,17 @@ shadowReuseVars names ctx =
           || Set.member s r.smallMulIntVars
           || Set.member s r.smallMulMaybeIntVars
           || not (Map.isEmpty r.localRangeFns)
+          || Map.member s r.hoistedRefs
+          || Map.member s r.unboxedLocalRecs
+          || Map.member s r.unwrappedUncurriedVars
+          || Map.member s r.deadCellCandidates
           || maybe false (\ase -> ase.envParam == s) r.activeScopedEnv then
           r
-            { borrowedStrVars = Set.delete s r.borrowedStrVars
+            { hoistedRefs = Map.delete s r.hoistedRefs
+            , unboxedLocalRecs = Map.delete s r.unboxedLocalRecs
+            , unwrappedUncurriedVars = Map.delete s r.unwrappedUncurriedVars
+            , deadCellCandidates = Map.delete s r.deadCellCandidates
+            , borrowedStrVars = Set.delete s r.borrowedStrVars
             , stackStrVars = Set.delete s r.stackStrVars
             , packedStr7Vars = Map.delete s r.packedStr7Vars
             , knownAsciiStrVars = Map.delete s r.knownAsciiStrVars
@@ -161,6 +244,7 @@ shadowReuseVars names ctx =
             , knownValPayloadTys = Map.delete s r.knownValPayloadTys
             , deferredDirectEffVars = Map.delete s r.deferredDirectEffVars
             , localDirectFns = Map.filter (\lf -> not (Array.elem s lf.captures)) (Map.delete s r.localDirectFns)
+            , tailLocalFnCaps = Map.mapMaybe (\cs -> let cs' = Set.delete s cs in if Set.isEmpty cs' then Nothing else Just cs') (Map.delete s r.tailLocalFnCaps)
             , stWorkerSpecs = Map.filter (\sw -> not (Array.elem s sw.captures)) (Map.delete s r.stWorkerSpecs)
             , inPlaceCompact = r.inPlaceCompact >>= \ip -> if s == ip.arrVar || s == ip.svParam || s == ip.idxParam then Nothing else Just ip
             , suffixCopySpec = r.suffixCopySpec >>= \ip -> if s == ip.arrVar || s == ip.svParam || s == ip.idxParam then Nothing else Just ip
@@ -420,6 +504,7 @@ emptyReuseContext =
   , directEffFns: Map.empty
   , deferredDirectEffVars: Map.empty
   , localDirectFns: Map.empty
+  , tailLocalFnCaps: Map.empty
   , stWorkerSpecs: Map.empty
   , deadCellCandidates: Map.empty
   , knownValPayloadTys: Map.empty

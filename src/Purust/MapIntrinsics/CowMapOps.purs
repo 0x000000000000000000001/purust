@@ -109,7 +109,7 @@ cowMapOpsLines =
   , "            if v.is_empty() { return std::borrow::Cow::Owned(crate::Map::Leaf); }"
   , "            v.iter().map(|(pk, val)| (purust_core::Value::String(__purust_unpack_str7_be(*pk)), crate::mk_int(*val))).collect()"
   , "        }"
-  , "        _ => return std::borrow::Cow::Borrowed(m),"
+  , "        crate::Map::Leaf | crate::Map::Node(..) => return std::borrow::Cow::Borrowed(m),"
   , "    };"
   , "    let rc = __purust_map_from_sorted_slice(&mut entries);"
   , "    std::borrow::Cow::Owned(std::rc::Rc::try_unwrap(rc).unwrap_or_else(|r| (*r).clone()))"

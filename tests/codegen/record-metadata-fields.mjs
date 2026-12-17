@@ -21,9 +21,9 @@ for (const threaded of [false, true]) {
 extern crate self as purust_core;
 #[path = ${JSON.stringify(runtime)}] mod perceus_ptr;
 fn main() {
-    let closed = Value::Record_call_clone_tag_vals(perceus_ptr::PerceusPtr::new(Record_call_clone_tag_vals {
+    let closed = Record_call_clone_tag_vals::into_value(Record_call_clone_tag_vals {
         call: Some(mk_int(1)), clone: Some(mk_int(2)), tag: Some(mk_int(3)), vals: Some(mk_int(4))
-    }));
+    });
     assert_eq!(closed.get_tag().unwrap_int(), 3);
     assert_eq!(closed.__purust_borrow_tag().unwrap_int(), 3);
     assert_eq!(closed.get_call().unwrap_int(), 1);

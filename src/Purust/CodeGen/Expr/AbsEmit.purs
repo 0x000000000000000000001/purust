@@ -26,7 +26,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (ReuseContext, LoopContext, EmitExprFn)
 import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, extractFinalRetType, extractCheapAbsParams, stripCodegenWrappers, directCallName, isEffectNode, inlineJoinThunk, arrayIntrinsicCall, freeVariables, sanitizeIdent)
-import Purust.CodeGen.Ir.Core (literalPowerOfTwoMask, literalPositiveInt32, isExactInt32MulWith, inferTypeExpr, shadowReuseVars)
+import Purust.CodeGen.Ir.Core (literalPowerOfTwoMask, literalPositiveInt32, isExactInt32MulWith, inferTypeExpr, enterClosureScope)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
 
@@ -100,6 +100,25 @@ emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext m
       in String.joinWith " else " branchCode <> " else { " <> go alive def <> " }"
     _ -> fallback alive e
 
+closureMustCloneOutside :: ReuseContext -> Set.Set String -> Set.Set String
+closureMustCloneOutside reuseContext alive =
+  Set.unions
+    [ alive
+    , Map.keys reuseContext.intArraySliceVars
+    , Map.keys reuseContext.linearLoopMaps
+    , reuseContext.borrowedRefValVars
+    , reuseContext.borrowedRcAdtVars
+    , reuseContext.borrowedStrVars
+    ]
+
+closureCloneOutsideExpr :: ReuseContext -> String -> String
+closureCloneOutsideExpr reuseContext v =
+  let sv = sanitizeIdent v
+  in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+     else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
+     else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
+     else sv <> ".clone()"
+
 genAbs :: EmitExprFn -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext -> Maybe LoopContext -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String ExprType -> Set.Set String -> Array String -> ExprType -> NeutralExpr -> String
 genAbs emitExpr renames valueEnums = genAbsWithEffect emitExpr renames false valueEnums
 
@@ -116,7 +135,8 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
       (genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive ["_"] callbackTy body)
 genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroArity reuseContext _ aritiesMap globalClassFields bound alive paramsArr fnTy body =
     let
-      capturedVars = expandLocalFnCaptures reuseContext.localDirectFns (Set.difference (freeVariables body) (Set.fromFoldable paramsArr))
+      absReuse = enterClosureScope paramsArr reuseContext
+      capturedVars = expandLocalFnCaptures absReuse.localDirectFns (Set.difference (freeVariables body) (Set.fromFoldable paramsArr))
       expectedArgTys = extractAllArgTypes fnTy
       expectedRetTy = extractFinalRetType fnTy
 
@@ -127,14 +147,8 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
 
       arity = Array.length paramsArr
       isFuncN = arity > 0 && arity <= maxNativeFunctionArity && arity == Array.length expectedArgTys
-      absReuse = (shadowReuseVars paramsArr reuseContext) { downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, linearLoopMaps = Map.empty, borrowedRefValVars = Set.empty, borrowedRcAdtVars = Set.empty, borrowedStrVars = Set.empty, lazySelfVars = Map.empty }
-      mustCloneOutside = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.linearLoopMaps, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedStrVars ]
-      cloneOutsideExpr v =
-        let sv = sanitizeIdent v
-        in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
-           else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
-           else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
-           else sv <> ".clone()"
+      mustCloneOutside = closureMustCloneOutside reuseContext alive
+      cloneOutsideExpr = closureCloneOutsideExpr reuseContext
     in if isFuncN then
       let
         bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
@@ -186,7 +200,7 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
     else
       let
         initialState = { 
-          freeVars: expandLocalFnCaptures reuseContext.localDirectFns (freeVariables body), 
+          freeVars: expandLocalFnCaptures absReuse.localDirectFns (freeVariables body), 
           isInnermost: true, 
           code: 
             let bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
@@ -250,21 +264,16 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
 genAdaptedAbs :: EmitExprFn -> Map.Map String String -> Boolean -> ValueEnums -> String -> Set.Set String -> ReuseContext -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String ExprType -> Set.Set String -> Array String -> Array ExprType -> Array ExprType -> ExprType -> NeutralExpr -> String
 genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive paramsArr innerArgTys outerArgTys outerRetTy body =
   let
-    bodyFvs = expandLocalFnCaptures reuseContext.localDirectFns (freeVariables body)
-    capturedVars = Set.difference bodyFvs (Set.fromFoldable paramsArr)
+    rawBodyFvs = freeVariables body
+    absReuse = enterClosureScope paramsArr reuseContext
+    capturedVars = expandLocalFnCaptures absReuse.localDirectFns (Set.difference rawBodyFvs (Set.fromFoldable paramsArr))
     arity = Array.length paramsArr
     newBound = Array.foldr (\(Tuple i p) b ->
       let pTy = fromMaybe Any (Array.index innerArgTys i)
       in if p == "_" then b else Map.insert (sanitizeIdent p) pTy b
     ) bound (Array.mapWithIndex Tuple paramsArr)
-    absReuse = (shadowReuseVars paramsArr reuseContext) { downcastAdtVars = Map.empty, downcastMaybeAdtVars = Map.empty, hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing, localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, linearLoopMaps = Map.empty, borrowedRefValVars = Set.empty, borrowedRcAdtVars = Set.empty, borrowedStrVars = Set.empty, lazySelfVars = Map.empty }
-    mustCloneOutside = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.linearLoopMaps, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedStrVars ]
-    cloneOutsideExpr v =
-      let sv = sanitizeIdent v
-      in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
-         else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
-         else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
-         else sv <> ".clone()"
+    mustCloneOutside = closureMustCloneOutside reuseContext alive
+    cloneOutsideExpr = closureCloneOutsideExpr reuseContext
     boxedBody = if executeEffect then
         let rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
         in boxUnbox renames valueEnums globalClassFields currentMod outerRetTy Any ("(" <> rawCode <> ").unwrap_func1()(purust_core::Value::Unit)")
@@ -281,7 +290,7 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
         { code: st.code <> "    drop(_a" <> show i <> ");\n", bound: st.bound }
       else
         let boundParams = Set.insert p st.bound
-        in if Set.member p bodyFvs then
+        in if Set.member p rawBodyFvs then
              let innerTy = fromMaybe Any (Array.index innerArgTys i)
                  outerTy = fromMaybe Any (Array.index outerArgTys i)
                  converted = boxUnbox renames valueEnums globalClassFields currentMod innerTy outerTy ("_a" <> show i)

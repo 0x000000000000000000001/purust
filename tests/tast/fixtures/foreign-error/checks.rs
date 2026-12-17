@@ -3,10 +3,11 @@ use Purs_Foreign::ForeignError;
 use Purs_Data_Ordering::Ordering::{LT, EQ, GT};
 use purust_core::{Value, Func1, PursString, purust_string_from_utf8 as ps};
 use std::rc::Rc;
-fn msg(s: &str) -> Rc<ForeignError> { ForeignProbe_message(PursString::from_std_string(ps(s))) }
-fn index(i: i64, e: Rc<ForeignError>) -> Rc<ForeignError> { ForeignProbe_atIndex(i, e) }
-fn property(s: &str, e: Rc<ForeignError>) -> Rc<ForeignError> { ForeignProbe_atProperty(PursString::from_std_string(ps(s)), e) }
-fn four() -> Vec<Rc<ForeignError>> { vec![msg("bad"), ForeignProbe_mismatch("String".into(), "Number".into()), index(2, msg("bad")), property("é🙂", msg("bad"))] }
+type ErrPtr = <ForeignError as purust_core::PurustBoxedType>::Ptr;
+fn msg(s: &str) -> ErrPtr { ForeignProbe_message(PursString::from_std_string(ps(s))) }
+fn index(i: i64, e: ErrPtr) -> ErrPtr { ForeignProbe_atIndex(i, e) }
+fn property(s: &str, e: ErrPtr) -> ErrPtr { ForeignProbe_atProperty(PursString::from_std_string(ps(s)), e) }
+fn four() -> Vec<ErrPtr> { vec![msg("bad"), ForeignProbe_mismatch("String".into(), "Number".into()), index(2, msg("bad")), property("é🙂", msg("bad"))] }
 #[test]
 fn constructors_and_patterns_are_native() {
     for (i, e) in four().iter().enumerate() { assert_eq!(ForeignProbe_tag(e.clone()), i as i64); }

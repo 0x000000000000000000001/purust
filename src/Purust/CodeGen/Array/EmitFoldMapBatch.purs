@@ -27,7 +27,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.Analysis.RecordLayouts (resolveSpecializedRecordStruct)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LinearLoopMapKind(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, recordStructName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (inferTypeExpr)
+import Purust.CodeGen.Ir.Core (clearValueTargets, inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Map.Analysis (extractMapAlterOpt, isLinearStringMapBody, matchTupleMapBatchPipelineFrom, matchTupleMapBatchStep)
 import Purust.CodeGen.Map.Emit (emitLinearStringMapStandaloneLeaf)
 import Purust.CodeGen.Map.BatchEmit (emitTupleMapBatchPipeline)
@@ -264,7 +264,7 @@ tryEmitLinearStrMapFoldBuild emitExpr renames valueEnums currentMod allZeroArity
             elTy = fromMaybe Any (Array.index fnArgTys 1)
             accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
             elTyStr = codegenExprTypeWithValueEnums valueEnums currentMod false elTy
-            boxCtx = reuseContext { targetArrayPush = Nothing, targetUnboxedRet = Nothing }
+            boxCtx = clearValueTargets reuseContext
             boxToWithAlive targetTy curBound curAlive expr =
               let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields curBound curAlive false expr
               in boxUnbox renames valueEnums globalClassFields currentMod targetTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound expr) raw
@@ -277,14 +277,7 @@ tryEmitLinearStrMapFoldBuild emitExpr renames valueEnums currentMod allZeroArity
             borrowStrEl = elParam /= "_" && unwrapType elTy == String && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing elParam body
             borrowRecordEl = false
             borrowAdtTy = Nothing
-            cleanedReuse = boxCtx
-              { borrowedStrVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedStrVars)
-              , borrowedAdtVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedAdtVars)
-              , borrowedRcAdtVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedRcAdtVars)
-              , borrowedRefValVars = Set.delete accParam (Set.delete elParam boxCtx.borrowedRefValVars)
-              , stackStrVars = Set.delete accParam (Set.delete elParam boxCtx.stackStrVars)
-              , unboxedVars = Map.delete accParam (Map.delete elParam boxCtx.unboxedVars)
-              }
+            cleanedReuse = shadowReuseVars [ accParam, elParam ] boxCtx
             stepReuseContext = if borrowStrEl then cleanedReuse { borrowedStrVars = Set.insert elParam cleanedReuse.borrowedStrVars } else cleanedReuse
             boxedBindEl = if elParam /= "_" then "        let mut " <> elParam <> ": " <> elTyStr <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_el" <> ";\n" else ""
             sliceBindEl = if elParam /= "_" then "            let " <> elParam <> " = __fl_el;\n" else ""
@@ -389,7 +382,7 @@ tryEmitFoldMapBatch fc =
             "    let __fl_arr = " <> arrCode <> ";\n" <>
             "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
             "        let mut __mb_tbl: std::collections::HashMap<(i64, &str), (crate::UnknownType, crate::UnknownType), purust_core::PurustFxBuildHasher> = std::collections::HashMap::with_capacity_and_hasher(__fl_slice.len(), Default::default());\n" <>
-            "        " <> mapPrefix <> "__purust_map_visit_entries(__mb_init.as_ref(), &mut |__k, __v| {\n" <>
+            "        " <> mapPrefix <> "__purust_map_visit_entries_all(__mb_init.as_ref(), &mut |__k, __v| {\n" <>
             "            let " <> tupleRust <> "::Tuple(ref __k0, ref __k1) = *__k.unwrap_class::<" <> tupleRust <> ">();\n" <>
             "            __mb_tbl.insert((__k0.unwrap_int(), __k1.unwrap_string_ref()), (__k.clone(), __v.clone()));\n" <>
             "        });\n" <>
@@ -576,12 +569,29 @@ tryEmitFoldCompose fc =
                     _ -> false
                   capVars = Array.filter (\v -> v /= "__comp_v" && v /= elParam && not (Map.member v aritiesMap) && not (Set.member v allZeroArity))
                     (Array.fromFoldable (freeVariables stepExpr))
-                  toCloneOutside = Array.filter (\v -> Set.member v alive) capVars
-                  outClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") toCloneOutside)
+                  mustOwnOutside v =
+                    Set.member v alive
+                      || Set.member v stepReuseContext.borrowedRefValVars
+                      || Set.member v stepReuseContext.borrowedRcAdtVars
+                      || Set.member v stepReuseContext.borrowedStrVars
+                  toCloneOutside = Array.filter mustOwnOutside capVars
+                  ownOutsideExpr v =
+                    let sv = sanitizeIdent v
+                    in if Set.member v stepReuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+                       else if Set.member v stepReuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
+                       else if Set.member v stepReuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
+                       else sv <> ".clone()"
+                  outClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> ownOutsideExpr v <> ";\n") toCloneOutside)
                   inClones = String.joinWith "" (map (\v -> "        let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") capVars)
                   compBound = Map.insert "__comp_v" tOut (if elParam /= "_" then Map.insert elParam elTy bound else bound)
                   compAlive = Set.delete elParam (Set.delete "__comp_v" (Set.fromFoldable capVars))
-                  compStepRaw = emitExpr renames valueEnums currentMod allZeroArity stepReuseContext Nothing aritiesMap globalClassFields compBound compAlive false stepExpr
+                  compReuseContext = stepReuseContext
+                    { borrowedRefValVars = if borrowRecordEl then Set.singleton elParam else Set.empty
+                    , borrowedRcAdtVars = Set.empty
+                    , borrowedStrVars = Set.empty
+                    , lazySelfVars = Map.empty
+                    }
+                  compStepRaw = emitExpr renames valueEnums currentMod allZeroArity compReuseContext Nothing aritiesMap globalClassFields compBound compAlive false stepExpr
                   compStepTy = inferTypeExpr currentMod aritiesMap globalClassFields compBound stepExpr
                   compStepCode = boxUnbox renames valueEnums globalClassFields currentMod tOut compStepTy compStepRaw
                   compLoop =

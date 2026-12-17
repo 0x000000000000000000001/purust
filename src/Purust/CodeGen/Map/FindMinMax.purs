@@ -19,7 +19,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType)
-import Purust.CodeGen.Ir.Core (inferTypeExpr)
+import Purust.CodeGen.Ir.Core (clearBranchTargets, inferTypeExpr)
 import Purust.CodeGen.Loop.Analysis (detectUnboxedLetKind)
 import Purust.CodeGen.TypeRepr (localIdentOf, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, ReuseContext, UnboxedRetKind(..))
@@ -284,12 +284,7 @@ tryEmitFusedFindMinMaxAlter ctx justReuse justBound newMbLoop spec = do
   let outerFvs0 = freeVariables upd.outerCont
   guard (not (Set.member spec.vVar outerFvs0))
   -- Build alter-body context and classify leading Let bindings.
-  let alterBaseReuse = justReuse
-        { targetUnboxedRet = Nothing
-        , targetUnboxedEffScalar = Nothing
-        , deadCellCandidates = Map.empty
-        , targetArrayPush = Nothing
-        }
+  let alterBaseReuse = clearBranchTargets justReuse
       stepLet acc lt = do
         let valTy = inferTypeExpr ctx.currentMod ctx.aritiesMap ctx.globalClassFields acc.b lt.val
             mbUk = detectUnboxedLetKind ctx.valueEnums ctx.currentMod acc.r ctx.aritiesMap ctx.globalClassFields acc.b lt.val
@@ -414,8 +409,7 @@ tryEmitFusedFindMinMaxAlter ctx justReuse justBound newMbLoop spec = do
       "    let mut __fmm_base = " <> recNm <> ";\n" <>
       "    let __fmm_guard = |mut " <> spec.kVar <> ": i64| " <> gCode <> ";\n" <>
       "    let __fmm_alter = |mut " <> spec.kVar <> ": i64, mut " <> spec.vVar <> ": crate::UnknownType| { " <> letsCode <> "let __fmm_nv: std::option::Option<crate::UnknownType> = " <> nvCode <> "; (__fmm_nv, " <> extraTupleExpr <> ") };\n" <>
-      "    let __fmm_res = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = __fmm_base {\n" <>
-      "        let __rm = purust_core::RecordSlot::rec_make_mut(__rr);\n" <>
+      "    let __fmm_res = if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut __fmm_base) {\n" <>
       "        let __fmm_m = __rm." <> rField <> ".take().unwrap();\n" <>
       "        let (__fmm_new_m, __fmm_r) = " <> spec.mapPrefix <> alterFn <> "(__fmm_guard, __fmm_alter, (__fmm_m).into_class_shared::<" <> spec.mapPrefix <> "Map>());\n" <>
       "        std::mem::forget(std::mem::replace(&mut __rm." <> rField <> ", std::option::Option::Some(purust_core::Value::box_shared(__fmm_new_m))));\n" <>
@@ -556,8 +550,7 @@ tryEmitFusedFindMinMaxPop ctx justReuse justBound spec = do
     Nothing ->
       "{\n" <>
       "    let mut __fmm_base = " <> recNm <> ";\n" <>
-      "    let __fmm_opt = if let purust_core::Value::" <> rec.structName <> "(ref mut __rr) = __fmm_base {\n" <>
-      "        let __rm = purust_core::RecordSlot::rec_make_mut(__rr);\n" <>
+      "    let __fmm_opt = if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut __fmm_base) {\n" <>
       "        let __fmm_m = __rm." <> rField <> ".take().unwrap();\n" <>
       "        let (__fmm_new_m, __fmm_o) = " <> spec.mapPrefix <> popFn <> "((__fmm_m).into_class_shared::<" <> spec.mapPrefix <> "Map>());\n" <>
       "        std::mem::forget(std::mem::replace(&mut __rm." <> rField <> ", std::option::Option::Some(purust_core::Value::box_shared(__fmm_new_m))));\n" <>

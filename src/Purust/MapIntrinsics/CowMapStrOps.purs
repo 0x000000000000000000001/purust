@@ -38,7 +38,7 @@ cowMapStrOpsLines =
   , "        }"
   , "        crate::Map::Leaf => return std::option::Option::None,"
   , "        crate::Map::Node(..) => {}"
-  , "        _ => return std::option::Option::None,"
+  , "        crate::Map::IntWin(_) | crate::Map::IntTree(_) | crate::Map::PairTree(_) | crate::Map::FlatStr7Int(_) => return std::option::Option::None,"
   , "    }"
   , "    while let crate::Map::Node(_, _, ref mk, ref mv, ref l, ref r) = *cur {"
   , "        match k.cmp(mk.unwrap_string_ref()) {"

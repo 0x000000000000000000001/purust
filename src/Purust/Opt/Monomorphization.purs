@@ -9,7 +9,8 @@
 -- | Ported from the Go backend integration (`Gopurs.Monomorphization`), which
 -- | runs the same pass in production.
 module Purust.Opt.Monomorphization
-  ( buildGlobalTypes
+  ( addModuleTypes
+  , buildGlobalTypes
   , monomorphizeLocalConstrained
   , monomorphizeModules
   ) where

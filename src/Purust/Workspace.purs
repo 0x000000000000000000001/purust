@@ -26,6 +26,7 @@ import Effect (Effect)
 import Effect.Exception as Exception
 import Node.Encoding (Encoding(..))
 import Node.FS.Sync as FS
+import Node.Process as Process
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Module(..))
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts, valueEnumFieldsFromLayouts)
 import Purust.Cache.Bin as Bin
@@ -34,8 +35,9 @@ import Purust.CodeGen.TypeRepr (codegenPreludeWithRenamesLayoutsAndUsage)
 import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
 import Purust.Dependencies as Dependencies
 import Purust.Parallel as Parallel
+import Purust.PerceusLowering as PerceusLowering
 import Purust.Runtime (writeRuntime, writeTextFileIfChanged, runtimeDependency, microtasksSource)
-import Purust.Threading (CoreUsageFilter, directRustDeps, parseCoreUsageTokens, scanPurustCoreUsageRaw, threadedRust, threadedPrelude)
+import Purust.Threading (CoreUsageFilter, directRustDeps, parseCoreUsageTokens, scanPurustCoreUsageRaw, threadedModuleRust, threadedRust, threadedPrelude)
 import Purust.Workspace.Grouping as Grouping
 
 type GeneratedModule = { code :: String, imports :: Array String, cargo :: String }
@@ -222,9 +224,14 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
           Set.toUnfoldable (Grouping.reachableModules (Array.cons mainModuleSanitized extraRootModKeys) allGroupNodes) :: Array String
         else
           Array.fromFoldable (Map.keys resolvedAll)
-      releaseProfileExtra =
-        if Array.length activeModKeys <= 1024 then "lto = \"thin\"\n"
-        else "incremental = true\ncodegen-units = 64\nlto = \"off\"\n"
+  releaseLtoEnv <- Process.lookupEnv "PURUST_RELEASE_LTO"
+  let releaseProfileExtra = case releaseLtoEnv of
+        Just "thin" -> "lto = \"thin\"\nincremental = false\ncodegen-units = 16\n"
+        Just "fat" -> "lto = \"fat\"\nincremental = false\ncodegen-units = 1\n"
+        Just "off" -> "incremental = true\ncodegen-units = 64\nlto = \"off\"\n"
+        _ ->
+          if Array.length activeModKeys <= 512 then "lto = \"thin\"\n"
+          else "incremental = true\ncodegen-units = 64\nlto = \"off\"\n"
       crateRefs = Array.mapMaybe (\k ->
         map (\r -> { modKey: k, ffiPath: Map.lookup k ffiPaths, crates: decodeCrateList r.cargo }) (Map.lookup k resolvedAll)
       ) activeModKeys
@@ -323,11 +330,36 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
 
   emitCoreCrate outDir threaded allCoreTokens (if useGrouped then Just coreUsage else Nothing) fieldRenameMap typedRecordLayouts allShapes
 
+  { perceusPlan, perceusChanged } <-
+    if not threaded then
+      pure { perceusPlan: { perceusTypes: [], pureFfiMods: Set.empty, planKey: "" }, perceusChanged: false }
+    else do
+      mbSaved <- PerceusLowering.loadPerceusCache outDir
+      let savedMods = case mbSaved of
+            Just s -> s.modules
+            Nothing -> Map.empty
+          resolvedArr = Map.toUnfoldable resolvedAll :: Array (Tuple String ResolvedMeta)
+      infoArr <- Parallel.parMapEffect jobs (\(Tuple k r) -> case r.fresh of
+        Just g -> pure $ Just $ Tuple k (PerceusLowering.extractModulePerceusInfo k g.code)
+        Nothing -> case Map.lookup k savedMods of
+          Just info -> pure $ Just $ Tuple k info
+          Nothing -> do
+            mbG <- loadCachedRust k
+            pure $ map (\g -> Tuple k (PerceusLowering.extractModulePerceusInfo k g.code)) mbG
+      ) resolvedArr
+      let infoMap = Map.fromFoldable (Array.catMaybes infoArr)
+          planP = PerceusLowering.computePerceusPlan infoMap
+          changed = case mbSaved of
+            Just s -> s.planKey /= planP.planKey
+            Nothing -> true
+      when changed (PerceusLowering.savePerceusCache outDir planP.planKey infoMap)
+      pure { perceusPlan: planP, perceusChanged: changed }
+
   case mbGroupPlan of
     Nothing ->
-      emitUngroupedCrates jobs outDir threaded resolvedCargo.cargoKeyByIdent freshResolvedArr
+      emitUngroupedCrates jobs outDir threaded perceusPlan perceusChanged resolvedCargo.cargoKeyByIdent resolvedAll freshResolvedArr loadCachedRust
     Just plan ->
-      emitGroupedCrates jobs outDir threaded resolvedCargo.cargoKeyByIdent mainModuleSanitized plan resolvedAll loadCachedRust
+      emitGroupedCrates jobs outDir threaded perceusPlan perceusChanged resolvedCargo.cargoKeyByIdent mainModuleSanitized plan resolvedAll loadCachedRust
 
 emitCoreCrate
   :: String
@@ -365,7 +397,7 @@ emitCoreCrate outDir threaded allCoreTokens mbCoreUsage fieldRenameMap typedReco
         -- trait check (e.g. Box/Arc<dyn Any + Send + Sync>).
         threadedValueSendSync =
           if threaded then
-            "\nunsafe impl Send for Value {}\nunsafe impl Sync for Value {}\nconst _: fn() = || {\n    fn assert_send_sync<T: Send + Sync>() {}\n    assert_send_sync::<PurustShared>();\n    assert_send_sync::<PursString>();\n    assert_send_sync::<TypedFuncBox>();\n    assert_send_sync::<std::sync::Arc<dyn NativeRecord>>();\n    assert_send_sync::<std::sync::Arc<NativeArrayOwner>>();\n    assert_send_sync::<perceus_ptr::PerceusPtr<Thunk>>();\n    assert_send_sync::<perceus_ptr::PerceusPtr<RecordFields>>();\n};\n"
+            "\nunsafe impl Send for Value {}\nunsafe impl Sync for Value {}\nconst _: fn() = || {\n    fn assert_send_sync<T: Send + Sync>() {}\n    assert_send_sync::<PurustShared>();\n    assert_send_sync::<PurustPerceus>();\n    assert_send_sync::<PursString>();\n    assert_send_sync::<TypedFuncBox>();\n    assert_send_sync::<std::sync::Arc<dyn NativeRecord>>();\n    assert_send_sync::<std::sync::Arc<NativeArrayOwner>>();\n    assert_send_sync::<perceus_ptr::PerceusPtr<Thunk>>();\n    assert_send_sync::<perceus_ptr::PerceusPtr<RecordFields>>();\n};\n"
           else ""
     writeTextFileIfChanged coreLibPath (preludeRsContent <> threadedValueSendSync <> "\npub mod microtasks {\n"
       <> (if threaded then threadedRust microtasksSource else microtasksSource) <> "\n}\n")
@@ -375,41 +407,56 @@ emitUngroupedCrates
   :: Int
   -> String
   -> Boolean
+  -> PerceusLowering.PerceusPlan
+  -> Boolean
   -> Map String String
+  -> Map String ResolvedMeta
   -> Array (Tuple String ResolvedMeta)
+  -> (String -> Effect (Maybe GeneratedModule))
   -> Effect (Map String WrittenCrateShas)
-emitUngroupedCrates jobs outDir threaded cargoKeyByIdent freshResolvedArr = do
-  written <- Parallel.parMapEffect jobs (\(Tuple k r) -> case r.fresh of
-    Nothing -> pure Nothing
-    Just g -> do
-      let modDir = outDir <> "/Purs_" <> k
-      ensureDir modDir
-      ensureDir (modDir <> "/src")
-      let extDeps = renderCrateWorkspaceDeps cargoKeyByIdent (decodeCrateList r.cargo)
-          pursDeps = String.joinWith "" (map (\i -> "Purs_" <> i <> " = { path = \"../Purs_" <> i <> "\" }\n") r.directDeps)
-          modDeps = "purust_core = { path = \"../purust_core\" }\n"
-            <> runtimeDependency threaded "../perceus_ptr"
-            <> extDeps
-            <> pursDeps
-          modCargoToml = "[package]\nname = \"Purs_" <> k <> "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> modDeps
-      writeTextFileIfChanged (modDir <> "/Cargo.toml") modCargoToml
-      let newImportsRust = String.joinWith "\n" (map (\i -> "use Purs_" <> i <> "::*;") r.directDeps)
-          strippedV = stripExistingPursImports g.code
-          finalCode = (if threaded then threadedRust else identity)
-            (String.replace (Pattern "use purust_core::*;\n") (Replacement ("use purust_core::*;\n" <> newImportsRust <> "\n")) strippedV)
-      writeTextFileIfChanged (modDir <> "/src/lib.rs") finalCode
-      pure $ Just $ Tuple k
-        { libRsSha: Bin.sha256Utf8 finalCode
-        , cargoTomlSha: Bin.sha256Utf8 modCargoToml
-        , directDeps: r.directDeps
-        , codeSize: r.codeSize
-        }
-  ) freshResolvedArr
+emitUngroupedCrates jobs outDir threaded perceusPlan perceusChanged cargoKeyByIdent resolvedAll freshResolvedArr loadCachedRust = do
+  let targets =
+        if perceusChanged then (Map.toUnfoldable resolvedAll :: Array (Tuple String ResolvedMeta))
+        else freshResolvedArr
+  written <- Parallel.parMapEffect jobs (\(Tuple k r) -> do
+    mbGen <- case r.fresh of
+      Just g -> pure (Just g)
+      Nothing -> loadCachedRust k
+    case mbGen of
+      Nothing -> pure Nothing
+      Just g -> do
+        let modDir = outDir <> "/Purs_" <> k
+        ensureDir modDir
+        ensureDir (modDir <> "/src")
+        let extDeps = renderCrateWorkspaceDeps cargoKeyByIdent (decodeCrateList r.cargo)
+            pursDeps = String.joinWith "" (map (\i -> "Purs_" <> i <> " = { path = \"../Purs_" <> i <> "\" }\n") r.directDeps)
+            modDeps = "purust_core = { path = \"../purust_core\" }\n"
+              <> runtimeDependency threaded "../perceus_ptr"
+              <> extDeps
+              <> pursDeps
+            modCargoToml = "[package]\nname = \"Purs_" <> k <> "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> modDeps
+        writeTextFileIfChanged (modDir <> "/Cargo.toml") modCargoToml
+        let newImportsRust = String.joinWith "\n" (map (\i -> "use Purs_" <> i <> "::*;") r.directDeps)
+            strippedV = stripExistingPursImports g.code
+            withImports = String.replace (Pattern "use purust_core::*;\n") (Replacement ("use purust_core::*;\n" <> newImportsRust <> "\n")) strippedV
+            finalCode =
+              if threaded then threadedModuleRust k perceusPlan.perceusTypes (Set.member k perceusPlan.pureFfiMods) withImports
+              else withImports
+        writeTextFileIfChanged (modDir <> "/src/lib.rs") finalCode
+        pure $ Just $ Tuple k
+          { libRsSha: Bin.sha256Utf8 finalCode
+          , cargoTomlSha: Bin.sha256Utf8 modCargoToml
+          , directDeps: r.directDeps
+          , codeSize: r.codeSize
+          }
+  ) targets
   pure (Map.fromFoldable (Array.catMaybes written))
 
 emitGroupedCrates
   :: Int
   -> String
+  -> Boolean
+  -> PerceusLowering.PerceusPlan
   -> Boolean
   -> Map String String
   -> String
@@ -417,14 +464,15 @@ emitGroupedCrates
   -> Map String ResolvedMeta
   -> (String -> Effect (Maybe GeneratedModule))
   -> Effect (Map String WrittenCrateShas)
-emitGroupedCrates jobs outDir threaded cargoKeyByIdent mainKey plan resolvedAll loadCachedRust = do
+emitGroupedCrates jobs outDir threaded perceusPlan perceusChanged cargoKeyByIdent mainKey plan resolvedAll loadCachedRust = do
   let soloMainName = "Purs_" <> mainKey
+      reemitAll = plan.repartitioned || perceusChanged
       dirtyGroups = Set.fromFoldable $ Array.mapMaybe (\(Tuple k r) -> case r.fresh of
         Just _ -> Map.lookup k plan.modToGroup
         Nothing -> Nothing
       ) (Map.toUnfoldable resolvedAll :: Array (Tuple String ResolvedMeta))
       groupsToUpdate =
-        if plan.repartitioned then plan.groupOrder
+        if reemitAll then plan.groupOrder
         else Array.filter (\g -> Set.member g dirtyGroups) plan.groupOrder
   -- 1. Emit Cargo.toml and src/lib.rs for updated (or all, when repartitioned) group crates in parallel.
   groupTomlShasArr <- Parallel.parMapEffect jobs (\gname -> do
@@ -478,7 +526,7 @@ emitGroupedCrates jobs outDir threaded cargoKeyByIdent mainKey plan resolvedAll 
             }
       ) allResolvedArr
       toWrite =
-        if plan.repartitioned then activeResolvedArr
+        if reemitAll then activeResolvedArr
         else Array.filter (\(Tuple _ r) -> case r.fresh of
           Just _ -> true
           Nothing -> false
@@ -496,7 +544,9 @@ emitGroupedCrates jobs outDir threaded cargoKeyByIdent mainKey plan resolvedAll 
               if isSubmod then outDir <> "/" <> gname <> "/src/mods/Purs_" <> k <> ".rs"
               else outDir <> "/" <> gname <> "/src/lib.rs"
             wrapped = Grouping.wrapGroupedModuleSource k gname isSubmod r.directDeps plan.modToGroup g.code
-            finalCode = if threaded then threadedRust wrapped else wrapped
+            finalCode =
+              if threaded then threadedModuleRust k perceusPlan.perceusTypes (Set.member k perceusPlan.pureFfiMods) wrapped
+              else wrapped
         writeTextFileIfChanged targetPath finalCode
         pure $ Just $ Tuple k
           { libRsSha: Bin.sha256Utf8 finalCode

@@ -41,14 +41,177 @@ function mapCode(source, transform) {
   return result + transform(source.slice(start));
 }
 
-function ownership(code) {
+function ownershipWithPrefix(code, arcHelperPrefix) {
   return code.replaceAll("use std::rc::Rc;", "use std::sync::Arc as Rc;")
+    .replaceAll("std::rc::Rc::try_unwrap(", arcHelperPrefix + "arc_try_unwrap_fast(")
+    .replaceAll("std::rc::Rc::get_mut(", arcHelperPrefix + "arc_get_mut_fast(")
+    .replaceAll("std::rc::Rc::unwrap_or_clone(", arcHelperPrefix + "arc_unwrap_or_clone_fast(")
     .replaceAll("std::rc::Rc", "std::sync::Arc")
     .replace(/(?<!\b(?:Send|Sync)) \+ 'static/g, " + Send + Sync + 'static");
 }
 
-export const threadedRust = source => mapCode(source, ownership);
-export const threadedPrelude = source => mapCode(source, code => ownership(code)
+export const threadedRust = source => mapCode(source, code => ownershipWithPrefix(code, "purust_core::"));
+
+function isSimpleIdent(s) {
+  return /^[A-Za-z0-9_]+$/.test(s);
+}
+
+function isPerceusTarget(modKey, perceusSet, raw) {
+  let t = raw.trim();
+  if (t.startsWith("super::")) t = t.slice(7);
+  if (t.startsWith("Purs_")) {
+    const sep = t.indexOf("::");
+    if (sep < 0) return false;
+    const m = t.slice(5, sep);
+    const ty = t.slice(sep + 2).trim();
+    return isSimpleIdent(m) && isSimpleIdent(ty) && perceusSet.has(m + "::" + ty);
+  }
+  if (t.startsWith("crate::")) {
+    const ty = t.slice(7).trim();
+    return isSimpleIdent(ty) && perceusSet.has(modKey + "::" + ty);
+  }
+  if (t.startsWith("self::")) {
+    const ty = t.slice(6).trim();
+    return isSimpleIdent(ty) && perceusSet.has(modKey + "::" + ty);
+  }
+  return isSimpleIdent(t) && perceusSet.has(modKey + "::" + t);
+}
+
+const KEEP_RC_NEW_PREFIXES = [
+  "::Shared(",
+  "Value::Class(",
+  "Value::ClassShared(",
+  "Value::Array(",
+  "Value::IntArray(",
+  "Value::Int32Array(",
+  "Value::NumberArray(",
+  "Value::NativeRecord(",
+  "Value::NativeArray(",
+  "PurustSTBuf::Boxed(",
+];
+
+const KEEP_RC_NEW_ARGS = [
+  "std::vec::Vec",
+  "vec!",
+  "Vec::",
+];
+
+function rewriteAdtNewCalls(code) {
+  const needle = "std::rc::Rc::new(";
+  if (!code.includes(needle)) return code;
+  let out = "", pos = 0;
+  while (true) {
+    const idx = code.indexOf(needle, pos);
+    if (idx < 0) { out += code.slice(pos); break; }
+    out += code.slice(pos, idx);
+    const before = code.slice(Math.max(0, idx - 24), idx);
+    const after = code.slice(idx + needle.length, idx + needle.length + 16);
+    const keep = KEEP_RC_NEW_PREFIXES.some(p => before.endsWith(p))
+      || KEEP_RC_NEW_ARGS.some(a => after.startsWith(a));
+    out += keep ? needle : "purust_core::adt_new(";
+    pos = idx + needle.length;
+  }
+  return out;
+}
+
+function transformGeneratedForPerceus(modKey, perceusSet, rewriteNew, code) {
+  let s = code;
+  if (s.includes("purust_core::purust_impl_adt!(")) {
+    s = s.replace(/purust_core::purust_impl_adt!\(([A-Za-z0-9_]+)\);/g, (m, ty) =>
+      perceusSet.has(modKey + "::" + ty) ? `purust_core::purust_impl_perceus_adt!(${ty});` : m
+    );
+  }
+  if (s.includes("std::rc::Rc<")) {
+    s = s.replace(/std::rc::Rc<([^<>\n]+)>/g, (m, inner) =>
+      isPerceusTarget(modKey, perceusSet, inner) ? `perceus_ptr::PerceusPtr<${inner}>` : m
+    );
+  }
+  if (s.includes("unwrap_class_shared::<") || s.includes("into_class_shared::<")) {
+    s = s.replace(/\.(unwrap_class_shared|into_class_shared)::<([^<>\n]+)>/g, (m, fn, inner) => {
+      if (!isPerceusTarget(modKey, perceusSet, inner)) return m;
+      const rep = fn === "unwrap_class_shared" ? "unwrap_class_perceus" : "into_class_perceus";
+      return `.${rep}::<${inner}>`;
+    });
+  }
+  if (rewriteNew) {
+    s = rewriteAdtNewCalls(s);
+  }
+  if (s.includes("std::thread_local!")) {
+    s = s.replace(
+      /std::thread_local! \{ static ([A-Za-z0-9_]+): perceus_ptr::PerceusPtr<([^<>\n]+)> = purust_core::adt_new\(([^;\n]+)\); \}\s*\1\.with\(std::rc::Rc::clone\)/g,
+      "static $1: std::sync::OnceLock<perceus_ptr::PerceusPtr<$2>> = std::sync::OnceLock::new(); $1.get_or_init(|| perceus_ptr::PerceusPtr::new_immortal($3)).clone()"
+    );
+    s = s.replace(
+      /std::thread_local! \{ static __PURUST_BOXED: \[purust_core::Value; (\d+)\] = \[ ([^\]]+) \]; \} __PURUST_BOXED\.with\(\|arr\| arr\[self as usize\]\.clone\(\)\)/g,
+      (_m, cnt, items) => {
+        const imm = items.replaceAll("purust_core::adt_new(", "purust_core::adt_immortal(");
+        return `static __PURUST_BOXED: std::sync::OnceLock<[purust_core::Value; ${cnt}]> = std::sync::OnceLock::new(); __PURUST_BOXED.get_or_init(|| [ ${imm} ])[self as usize].clone()`;
+      }
+    );
+  }
+  if (s.includes("module_values::Cell<perceus_ptr::PerceusPtr<")) {
+    s = s.replace(
+      /(static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<perceus_ptr::PerceusPtr<[^<>\n]+>> = purust_core::module_values::Cell::new\(\);\nlet slot = &__PURUST_MODULE_VALUE;\nslot\.)get_or_init\(/g,
+      "$1get_or_init_immortal("
+    );
+  }
+  if (s.includes("std::rc::Rc::")) {
+    s = s.replaceAll(".with(std::rc::Rc::clone)", ".with(purust_core::adt_clone)")
+      .replaceAll("std::rc::Rc::clone(", "purust_core::adt_clone(")
+      .replaceAll("std::rc::Rc::make_mut(", "purust_core::adt_make_mut(")
+      .replaceAll("std::rc::Rc::strong_count(", "purust_core::adt_strong_count(")
+      .replaceAll("std::rc::Rc::ptr_eq(", "purust_core::adt_ptr_eq(");
+  }
+  return ownershipWithPrefix(s, "purust_core::");
+}
+
+function findLineMarker(source, line) {
+  if (source.startsWith(line + "\n")) return 0;
+  const idx = source.indexOf("\n" + line + "\n");
+  return idx >= 0 ? idx + 1 : -1;
+}
+
+function splitUserFfi(source) {
+  const idiomaticStart = findLineMarker(source, "mod __purust_ffi {");
+  if (idiomaticStart >= 0) {
+    const endMarker = "\n} // __purust_ffi_end";
+    const endIdx = source.indexOf(endMarker, idiomaticStart);
+    if (endIdx >= 0) {
+      const splitEnd = endIdx + endMarker.length;
+      return [source.slice(0, idiomaticStart), source.slice(idiomaticStart, splitEnd), source.slice(splitEnd)];
+    }
+  }
+  const legacyStart = findLineMarker(source, "// __PURUST_FFI_BEGIN__");
+  if (legacyStart >= 0) {
+    const endMarker = "\n// __PURUST_FFI_END__";
+    const endIdx = source.indexOf(endMarker, legacyStart);
+    if (endIdx >= 0) {
+      const splitEnd = endIdx + endMarker.length;
+      return [source.slice(0, legacyStart), source.slice(legacyStart, splitEnd), source.slice(splitEnd)];
+    }
+  }
+  return [source, "", ""];
+}
+
+export const threadedModuleRust = modKey => perceusTypes => upgradeFfiRc => source => {
+  if (!perceusTypes.length) return threadedRust(source);
+  const perceusSet = new Set(perceusTypes);
+  const [preFfi, userFfi, postFfi] = splitUserFfi(source);
+  const preOut = mapCode(preFfi, code => transformGeneratedForPerceus(modKey, perceusSet, true, code));
+  const ffiOut = userFfi
+    ? mapCode(userFfi, code => {
+        if (!upgradeFfiRc) return ownershipWithPrefix(code, "purust_core::");
+        const c = code.replaceAll("use std::rc::Rc;", "use ::perceus_ptr::PerceusPtr as Rc;");
+        return transformGeneratedForPerceus(modKey, perceusSet, false, c);
+      })
+    : "";
+  const postOut = postFfi
+    ? mapCode(postFfi, code => transformGeneratedForPerceus(modKey, perceusSet, false, code))
+    : "";
+  return preOut + ffiOut + postOut;
+};
+
+export const threadedPrelude = source => mapCode(source, code => ownershipWithPrefix(code, "crate::")
   .replaceAll(") -> R>),", ") -> R + Send + Sync>),")
   .replaceAll("dyn std::any::Any>", "dyn std::any::Any + Send + Sync>"));
 

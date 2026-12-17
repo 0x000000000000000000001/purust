@@ -42,6 +42,17 @@ pub mod module_values {
         state: Mutex<State>,
         ready: Condvar,
     }
+    impl<T> Cell<super::PerceusPtr<T>> {
+        #[inline(always)]
+        pub fn get_or_init_immortal(&self, name: &'static str, init: impl FnOnce() -> super::PerceusPtr<T>) -> &super::PerceusPtr<T> {
+            if let Some(value) = self.value.get() { return value; }
+            self.init_slow(name, move || {
+                let v = init();
+                v.mark_immortal();
+                v
+            })
+        }
+    }
     impl<T> Cell<T> {
         pub const fn new() -> Self {
             Self { value: OnceLock::new(), state: Mutex::new(State::Empty), ready: Condvar::new() }

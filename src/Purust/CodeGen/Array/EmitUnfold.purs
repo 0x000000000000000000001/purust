@@ -464,14 +464,32 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
         capVars = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable freeSet)
         innerBound = Map.insert "__purust_pf_arr" Any bound
         innerAlive = Set.fromFoldable capVars
-        innerCode = emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity (reuseContext { hoistedCtorFields = Map.empty }) argLoop aritiesMap globalClassFields innerBound innerAlive accTy
+        innerReuse = reuseContext
+          { hoistedCtorFields = Map.empty
+          , borrowedRefValVars = Set.empty
+          , borrowedRcAdtVars = Set.empty
+          , borrowedStrVars = Set.empty
+          , lazySelfVars = Map.empty
+          }
+        innerCode = emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity innerReuse argLoop aritiesMap globalClassFields innerBound innerAlive accTy
           (FoldWithIndexArray { isRight, fn: fExpr, init, arr: arrLocal })
         fnCode =
           if Array.null capVars then
             "purust_core::Func1::Static(|mut __purust_pf_arr: crate::UnknownType| -> " <> accTyStr <> " {\n    " <> innerCode <> "\n} as fn(crate::UnknownType) -> " <> accTyStr <> ")"
           else
-            let toCloneOutside = Array.filter (\v -> Set.member v alive) capVars
-                outClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") toCloneOutside)
+            let mustOwn v =
+                  Set.member v alive
+                    || Set.member v reuseContext.borrowedRefValVars
+                    || Set.member v reuseContext.borrowedRcAdtVars
+                    || Set.member v reuseContext.borrowedStrVars
+                toCloneOutside = Array.filter mustOwn capVars
+                ownExpr v =
+                  let sv = sanitizeIdent v
+                  in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+                     else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
+                     else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
+                     else sv <> ".clone()"
+                outClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> ownExpr v <> ";\n") toCloneOutside)
                 inClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") capVars)
             in "{\n" <> outClones <> "    purust_core::Func1::Shared(std::rc::Rc::new(move |mut __purust_pf_arr: crate::UnknownType| -> " <> accTyStr <> " {\n" <> inClones <> "    " <> innerCode <> "\n}))\n}"
       in boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ Any ] accTy) fnCode

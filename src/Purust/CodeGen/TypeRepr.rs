@@ -64,35 +64,14 @@ fn purust_codegen_string_array(value: &Value) -> Option<&std::rc::Rc<Vec<Value>>
     }
 }
 
-// Map keys are boxed shared ADTs. `ClassShared` erases the owner unsized, so
-// the borrow reaches it through one downcast; legacy `Class` boxes still nest
-// the Rc and are dereferenced one level further.
 fn purust_codegen_tuple(value: &Value) -> Option<&Purs_Data_Tuple::Tuple> {
-    match value.resolve() {
-        Value::Class(payload) => payload
-            .downcast_ref::<std::rc::Rc<Purs_Data_Tuple::Tuple>>()
-            .map(|tuple| &**tuple),
-        Value::FastClass(payload) => payload.downcast_ref::<Purs_Data_Tuple::Tuple>(),
-        Value::ClassShared(payload) => payload.downcast_ref::<Purs_Data_Tuple::Tuple>(),
-        _ => None,
-    }
+    value.try_unwrap_class::<Purs_Data_Tuple::Tuple>()
 }
 
 fn purust_codegen_boxed_type(
     value: &Value,
 ) -> Option<&Purs_PureScript_Backend_Optimizer_CoreFn::ExprType> {
-    match value.resolve() {
-        Value::Class(payload) => payload
-            .downcast_ref::<std::rc::Rc<Purs_PureScript_Backend_Optimizer_CoreFn::ExprType>>()
-            .map(|ty| &**ty),
-        Value::FastClass(payload) => {
-            payload.downcast_ref::<Purs_PureScript_Backend_Optimizer_CoreFn::ExprType>()
-        }
-        Value::ClassShared(payload) => {
-            payload.downcast_ref::<Purs_PureScript_Backend_Optimizer_CoreFn::ExprType>()
-        }
-        _ => None,
-    }
+    value.try_unwrap_class::<Purs_PureScript_Backend_Optimizer_CoreFn::ExprType>()
 }
 
 // Compare the virtual key `"$opaque$" <> type_name` with the stored node name
@@ -570,40 +549,11 @@ pub fn Purust_CodeGen_TypeRepr_boxUnboxImpl(
     }
 }
 
-// A constant keyword Set in generated PureScript is a getter, not a native
-// static: rebuilding its AVL tree for each emitted field is avoidable. Keep
-// the exact spelling rules here and borrow the compilation-wide rename map.
-fn purust_codegen_string_lookup<'a>(mut map: &'a Purs_Data_Map_Internal::Map, key: &str) -> Option<Option<&'a str>> {
-    use Purs_Data_Map_Internal::Map;
-    loop {
-        match map {
-            Map::Leaf => return Some(None),
-            Map::Node(_, _, node_key, value, left, right) => {
-                let Some(node_key) = node_key.as_str() else { return None; };
-                match key.cmp(node_key) {
-                    std::cmp::Ordering::Less => map = left,
-                    std::cmp::Ordering::Greater => map = right,
-                    std::cmp::Ordering::Equal => return match value.as_str() {
-                        Some(v) => Some(Some(v)), None => None,
-                    },
-                }
-            }
-            Map::FlatStr(entries) => {
-                let mut lo = 0usize;
-                let mut hi = entries.len();
-                while lo < hi {
-                    let mid = lo + ((hi - lo) >> 1);
-                    let Some(mid_k) = entries[mid].0.as_str() else { return None; };
-                    match key.cmp(mid_k) {
-                        std::cmp::Ordering::Less => hi = mid,
-                        std::cmp::Ordering::Greater => lo = mid + 1,
-                        std::cmp::Ordering::Equal => return entries[mid].1.as_str().map(Some),
-                    }
-                }
-                return Some(None);
-            }
-            _ => return None,
-        }
+// Delegate string-keyed rename lookup to MapIntrinsics (covers Leaf, Node, FlatStr, FlatStr7).
+fn purust_codegen_string_lookup<'a>(map: &'a Purs_Data_Map_Internal::Map, key: &str) -> Option<Option<&'a str>> {
+    match Purs_Data_Map_Internal::__purust_map_lookup_str_ref(key, map) {
+        Some(value) => value.as_str().map(Some),
+        None => Some(None),
     }
 }
 

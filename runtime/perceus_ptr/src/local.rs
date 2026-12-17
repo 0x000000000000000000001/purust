@@ -251,6 +251,24 @@ struct PerceusBox<T> {
 /// Whether `PerceusPtr<T>` uses the local `#[repr(C)]` leading `u32` refcount header.
 pub const INLINE_PERCEUS_U32: bool = true;
 
+/// Mark a raw `PerceusPtr` header pointer as immortal (never decremented or freed).
+/// Returns `true` if this call transitioned the allocation from mutable to immortal,
+/// or `false` if it was already immortal.
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
+pub unsafe fn mark_immortal_raw_u32(ptr: *mut u8) -> bool {
+    unsafe {
+        let count_ptr = ptr as *mut u32;
+        if *count_ptr == u32::MAX {
+            return false;
+        }
+        *count_ptr = u32::MAX;
+        true
+    }
+}
+
 /// Increment the refcount of a raw `PerceusPtr` payload pointer directly.
 ///
 /// # Safety
@@ -345,6 +363,118 @@ impl<T> PerceusPtr<T> {
         self.ptr.as_ptr() as usize
     }
 
+    /// Consume this pointer and return its raw header address without changing the refcount.
+    #[inline(always)]
+    pub fn into_raw(self) -> *mut u8 {
+        let raw = self.ptr.as_ptr() as *mut u8;
+        std::mem::forget(self);
+        raw
+    }
+
+    /// Reconstruct a `PerceusPtr` from a raw header pointer produced by `into_raw`.
+    #[inline(always)]
+    pub unsafe fn from_raw(raw: *mut u8) -> Self {
+        Self {
+            ptr: unsafe { NonNull::new_unchecked(raw as *mut PerceusBox<T>) },
+        }
+    }
+
+    /// Borrow `T` mutably if this pointer is uniquely owned.
+    #[inline(always)]
+    pub fn get_mut(this: &mut Self) -> Option<&mut T> {
+        if this.is_unique() {
+            Some(unsafe { &mut (*this.ptr.as_ptr()).data })
+        } else {
+            None
+        }
+    }
+
+    /// Unwrap `T` without cloning if this pointer is uniquely owned.
+    #[inline(always)]
+    pub fn try_unwrap(this: Self) -> Result<T, Self> {
+        if this.is_unique() {
+            let ptr = this.ptr.as_ptr();
+            std::mem::forget(this);
+            unsafe {
+                let val = std::ptr::read(&(*ptr).data);
+                dealloc(ptr as *mut u8, Layout::new::<PerceusBox<T>>());
+                Ok(val)
+            }
+        } else {
+            Err(this)
+        }
+    }
+
+    /// Increment the reference count of a raw pointer produced by `into_raw`.
+    #[inline(always)]
+    pub unsafe fn clone_raw(raw: *mut u8) {
+        unsafe { inc_raw_u32(raw); }
+    }
+
+    /// Decrement the reference count of a raw pointer and free `T` when it reaches zero.
+    #[inline]
+    pub unsafe fn drop_raw(raw: *mut u8) {
+        unsafe {
+            drop(PerceusPtr::<T> {
+                ptr: NonNull::new_unchecked(raw as *mut PerceusBox<T>),
+            });
+        }
+    }
+
+    /// Drop and deallocate a raw pointer whose reference count has already reached unique ownership.
+    #[cold]
+    #[inline(never)]
+    pub unsafe fn drop_unique_raw(raw: *mut u8) {
+        unsafe { drop_perceus_slow(raw as *mut PerceusBox<T>); }
+    }
+
+    /// Borrow `T` from a raw pointer produced by `into_raw`.
+    #[inline(always)]
+    pub unsafe fn ref_from_raw<'a>(raw: *mut u8) -> &'a T {
+        unsafe { &(*(raw as *const PerceusBox<T>)).data }
+    }
+
+    /// Borrow `T` mutably if uniquely owned (`count == 1`), or immutably if shared.
+    #[inline(always)]
+    pub unsafe fn try_unique_mut_raw<'a>(slot: &'a mut *mut u8) -> Result<&'a mut T, &'a T> {
+        let p = *slot as *mut PerceusBox<T>;
+        if unsafe { (*p).count == 1 } {
+            Ok(unsafe { &mut (*p).data })
+        } else {
+            Err(unsafe { &(*p).data })
+        }
+    }
+
+    /// Transition this allocation to immortal (returns `true` on first freeze).
+    #[inline(always)]
+    pub fn mark_immortal(&self) -> bool {
+        unsafe { mark_immortal_raw_u32(self.ptr.as_ptr() as *mut u8) }
+    }
+
+    /// Return whether this allocation is immortal.
+    #[inline(always)]
+    pub fn is_immortal(&self) -> bool {
+        self.count() == Self::STICKY_COUNT
+    }
+
+    /// Borrow the contained value (matching `Rc::as_ref`).
+    #[inline(always)]
+    pub fn as_ref(&self) -> &T {
+        unsafe { &self.ptr.as_ref().data }
+    }
+
+    /// Pointer-identity equality (matching `Rc::ptr_eq`).
+    #[inline(always)]
+    pub fn ptr_eq(a: &Self, b: &Self) -> bool {
+        a.ptr == b.ptr
+    }
+
+    /// Current reference count as `usize` (matching `Rc::strong_count`).
+    #[inline(always)]
+    pub fn strong_count(this: &Self) -> usize {
+        this.count() as usize
+    }
+
     /// Return whether this pointer is uniquely owned (enabling FBIP reuse).
     #[inline(always)]
     pub fn is_unique(&self) -> bool {
@@ -371,6 +501,15 @@ impl<T: Clone> PerceusPtr<T> {
         *this = PerceusPtr::new((**this).clone());
     }
 
+    /// Consume `this`, unwrapping in place when unique or cloning when shared.
+    #[inline(always)]
+    pub fn unwrap_or_clone(this: Self) -> T {
+        match Self::try_unwrap(this) {
+            Ok(v) => v,
+            Err(p) => (*p).clone(),
+        }
+    }
+
     #[inline(always)]
     pub fn make_mut(this: &mut Self) -> &mut T {
         if !this.is_unique() {
@@ -383,6 +522,26 @@ impl<T: Clone> PerceusPtr<T> {
     #[inline(always)]
     pub unsafe fn force_mut(this: &mut Self) -> &mut T {
         unsafe { &mut (*this.ptr.as_ptr()).data }
+    }
+
+    #[cold]
+    #[inline(never)]
+    unsafe fn make_mut_raw_slow(slot: &mut *mut u8) {
+        let old = *slot;
+        let cloned = unsafe { (*((*slot) as *const PerceusBox<T>)).data.clone() };
+        let fresh = PerceusPtr::new(cloned).into_raw();
+        *slot = fresh;
+        unsafe { Self::drop_raw(old); }
+    }
+
+    /// Copy-on-write mutable borrow on a raw pointer slot (panic-safe).
+    #[inline(always)]
+    pub unsafe fn make_mut_raw<'a>(slot: &'a mut *mut u8) -> &'a mut T {
+        let p = *slot as *mut PerceusBox<T>;
+        if unsafe { (*p).count != 1 } {
+            unsafe { Self::make_mut_raw_slow(slot); }
+        }
+        unsafe { &mut (*(*slot as *mut PerceusBox<T>)).data }
     }
 }
 
@@ -426,6 +585,48 @@ unsafe fn drop_perceus_slow<T>(b: *mut PerceusBox<T>) {
     }
 }
 
+impl<T> AsRef<T> for PerceusPtr<T> {
+    #[inline(always)]
+    fn as_ref(&self) -> &T {
+        unsafe { &self.ptr.as_ref().data }
+    }
+}
+
+impl<T: PartialEq> PartialEq for PerceusPtr<T> {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        self.ptr == other.ptr || **self == **other
+    }
+}
+
+impl<T: Eq> Eq for PerceusPtr<T> {}
+
+impl<T: PartialOrd> PartialOrd for PerceusPtr<T> {
+    #[inline(always)]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        (**self).partial_cmp(&**other)
+    }
+}
+
+impl<T: Ord> Ord for PerceusPtr<T> {
+    #[inline(always)]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (**self).cmp(&**other)
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for PerceusPtr<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl<T: std::hash::Hash> std::hash::Hash for PerceusPtr<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (**self).hash(state)
+    }
+}
+
 impl<T> Deref for PerceusPtr<T> {
     type Target = T;
     #[inline(always)]
@@ -441,6 +642,7 @@ mod tests {
 
     use std::sync::Arc;
 
+    #[derive(Clone)]
     struct DropTracker(Arc<AtomicUsize>);
 
     impl Drop for DropTracker {
@@ -584,5 +786,71 @@ mod tests {
             });
         }
         assert_eq!(dropped.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn test_raw_pointer_cow_and_drop() {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let mut raw = PerceusPtr::new((vec![1_i64, 2], DropTracker(dropped.clone()))).into_raw();
+        unsafe {
+            assert_eq!(PerceusPtr::<(Vec<i64>, DropTracker)>::ref_from_raw(raw).0, vec![1, 2]);
+            match PerceusPtr::<(Vec<i64>, DropTracker)>::try_unique_mut_raw(&mut raw) {
+                Ok(m) => m.0.push(3),
+                Err(_) => panic!("expected unique"),
+            }
+            let addr_unique = raw;
+            PerceusPtr::<(Vec<i64>, DropTracker)>::make_mut_raw(&mut raw).0.push(4);
+            assert_eq!(raw, addr_unique, "unique make_mut_raw mutates in place");
+
+            // Clone raw -> shared; make_mut_raw clones into a fresh allocation.
+            let raw2 = raw;
+            PerceusPtr::<(Vec<i64>, DropTracker)>::clone_raw(raw2);
+            assert!(PerceusPtr::<(Vec<i64>, DropTracker)>::try_unique_mut_raw(&mut raw).is_err());
+            PerceusPtr::<(Vec<i64>, DropTracker)>::make_mut_raw(&mut raw).0.push(5);
+            assert_ne!(raw, raw2);
+            assert_eq!(PerceusPtr::<(Vec<i64>, DropTracker)>::ref_from_raw(raw).0, vec![1, 2, 3, 4, 5]);
+            assert_eq!(PerceusPtr::<(Vec<i64>, DropTracker)>::ref_from_raw(raw2).0, vec![1, 2, 3, 4]);
+            assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+            PerceusPtr::<(Vec<i64>, DropTracker)>::drop_raw(raw);
+            assert_eq!(dropped.load(Ordering::SeqCst), 1);
+            PerceusPtr::<(Vec<i64>, DropTracker)>::drop_raw(raw2);
+            assert_eq!(dropped.load(Ordering::SeqCst), 2);
+        }
+    }
+
+    #[test]
+    fn test_from_raw_get_mut_and_try_unwrap() {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let raw = PerceusPtr::new((String::from("hi"), DropTracker(dropped.clone()))).into_raw();
+        let mut p = unsafe { PerceusPtr::<(String, DropTracker)>::from_raw(raw) };
+        let shared = p.clone();
+        assert!(PerceusPtr::get_mut(&mut p).is_none());
+        let p = PerceusPtr::try_unwrap(p).err().expect("shared must not unwrap");
+        drop(shared);
+        let mut p = p;
+        PerceusPtr::get_mut(&mut p).expect("unique must get_mut").0.push_str("!");
+        let (s, tracker) = PerceusPtr::try_unwrap(p).ok().expect("unique must unwrap");
+        assert_eq!(s, "hi!");
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        drop(tracker);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_mark_immortal_and_rc_compat() {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let p = PerceusPtr::new((7_i64, DropTracker(dropped.clone())));
+        assert!(!p.is_immortal());
+        assert_eq!(PerceusPtr::strong_count(&p), 1);
+        assert!(p.mark_immortal());
+        assert!(!p.mark_immortal());
+        assert!(p.is_immortal());
+        let p2 = p.clone();
+        assert!(PerceusPtr::ptr_eq(&p, &p2));
+        assert_eq!(p.as_ref().0, 7);
+        drop(p2);
+        drop(p);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
     }
 }

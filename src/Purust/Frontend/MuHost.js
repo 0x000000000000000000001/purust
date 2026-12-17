@@ -493,3 +493,4 @@ export const saveFastSpagoScope = (cachePath) => (scopeKey) => (spagoYaml) => (s
 
 export const newMuLock = () => ({});
 export const withMuLockImpl = (_lock) => (action) => () => action()();
+export const enableBatchMode = () => {};

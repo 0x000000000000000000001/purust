@@ -27,22 +27,22 @@
   <text x="186" y="246" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#656d76">2,711 modules</text>
   <text x="186" y="48.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#424a53">PS → IR, mu</text>
   <rect x="200" y="32.0" width="632" height="24" rx="6" fill="#f3f4f6"/>
-  <rect x="200" y="32.0" width="13.1" height="24" rx="6" fill="url(#grad-green)"/>
-  <text x="223.1" y="48.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#424a53">4.16 s</text>
+  <rect x="200" y="32.0" width="8.5" height="24" rx="6" fill="url(#grad-green)"/>
+  <text x="218.5" y="48.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#424a53">2.68 s</text>
   <text x="186" y="88.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#424a53">PS → JS, iris</text>
   <rect x="200" y="72.0" width="632" height="24" rx="6" fill="#f3f4f6"/>
-  <rect x="200" y="72.0" width="31.0" height="24" rx="6" fill="url(#grad-green)"/>
-  <text x="241.0" y="88.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#424a53">9.80 s</text>
+  <rect x="200" y="72.0" width="30.9" height="24" rx="6" fill="url(#grad-green)"/>
+  <text x="240.9" y="88.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#424a53">9.79 s</text>
   <text x="186" y="128.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328">PS → Rust, purust --dev</text>
   <rect x="200" y="112.0" width="632" height="24" rx="6" fill="#f3f4f6"/>
-  <rect x="200" y="112.0" width="96.3" height="24" rx="6" fill="url(#grad-green)"/>
-  <text x="306.3" y="128.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#1f2328">30.49 s</text>
+  <rect x="200" y="112.0" width="85.7" height="24" rx="6" fill="url(#grad-green)"/>
+  <text x="295.7" y="128.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#1f2328">27.11 s</text>
   <text x="186" y="168.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#424a53">PS → JS, purs</text>
   <rect x="200" y="152.0" width="632" height="24" rx="6" fill="#f3f4f6"/>
   <rect x="200" y="152.0" width="152.3" height="24" rx="6" fill="url(#grad-lime)"/>
   <text x="362.3" y="168.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#424a53">48.21 s</text>
   <text x="186" y="208.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328">PS → Rust, purust</text>
   <rect x="200" y="192.0" width="632" height="24" rx="6" fill="#f3f4f6"/>
-  <rect x="200" y="192.0" width="478.8" height="24" rx="6" fill="url(#grad-red)"/>
-  <text x="688.8" y="208.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#1f2328">151.53 s</text>
+  <rect x="200" y="192.0" width="501.4" height="24" rx="6" fill="url(#grad-red)"/>
+  <text x="711.4" y="208.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#1f2328">158.66 s</text>
 </svg>

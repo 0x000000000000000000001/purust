@@ -93,4 +93,9 @@ foreign import smartSlicesLen :: Array Int -> Array Int -> Array Int -> Int
 foreign import cowStrToBox :: String -> String
 foreign import asRefIntoStr :: String -> String -> String
 foreign import sumF64Slice :: Array Number -> Number
+foreign import utf16Echo :: String -> String
+foreign import sumU16Array :: Array Int -> Int
+foreign import chooseEither :: (String -> Either String Int) -> (Int -> Either String Int) -> Int -> Either String Int
+foreign import opaqueApply :: forall a b. (a -> b) -> a -> b
+
 

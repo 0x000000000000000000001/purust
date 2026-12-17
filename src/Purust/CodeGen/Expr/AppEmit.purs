@@ -721,7 +721,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                   argNames = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__rc_a" <> show i) argsCodeArray)
                   fIdent = recordFieldIdent renames k
                   fBase = fieldBase renames k
-                  callExpr = "{ " <> String.joinWith "" argBinds <> "match " <> baseRef <> " { purust_core::Value::" <> rec.structName <> "(ref __rr) => __rr." <> fIdent <> ".as_ref().unwrap().call_func" <> show m <> "(" <> argNames <> "), __rb => purust_core::cold_call(|| (__rb.__purust_borrow_" <> fBase <> "()).call_func" <> show m <> "(" <> argNames <> ")) } }"
+                  callExpr = "{ " <> String.joinWith "" argBinds <> "let __rb = " <> baseRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().call_func" <> show m <> "(" <> argNames <> ") } else { purust_core::cold_call(|| (__rb.__purust_borrow_" <> fBase <> "()).call_func" <> show m <> "(" <> argNames <> ")) } }"
               in Just (wrapTargetBoxed (boxUnbox renames valueEnums globalClassFields modNameStr appTy Any callExpr))
         _ -> Nothing
     ] (\_ -> let pr = emitPlainResult unit in if isAnyTcoCall then pr else wrapTargetBoxed pr)

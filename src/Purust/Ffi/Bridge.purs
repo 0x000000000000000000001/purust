@@ -32,6 +32,7 @@ import Purust.Ffi.Handles
   , emitHandleWrapper
   , fnUsesManagedHandle
   )
+import Purust.Ffi.Json (jsonHelpersSource, moduleUsesJson)
 import Purust.Ffi.LegacyString (adaptLegacyStringFfi, rewriteIdiomaticPursFuncStrings)
 import Purust.Ffi.Parser (ParsedRustFile, RustConst, RustFn, RustParam, RustTy(..), parseRustFile)
 import Purust.Ffi.Types (IdiomaticFfiConfig) as FfiTypes
@@ -41,6 +42,8 @@ import Purust.Ffi.Types
   , asEffectFnAff
   , asUncurriedEffectFn
   , asUncurriedPureFn
+  , isPsString
+  , isPsUnit
   , opaqueHandleSet
   , resolveAliasWith
   , resolveRustTyWith
@@ -70,12 +73,14 @@ stripSourceSpans src spans
   | Array.null spans = src
   | otherwise =
       let
+        chars = SCU.toCharArray src
+        totalLen = Array.length chars
         sorted = Array.sortBy (\a b -> compare a.start b.start) spans
-        step { pos, out } sp =
-          if sp.start < pos then { pos, out }
-          else { pos: sp.end, out: out <> SCU.slice pos sp.start src }
-        final = foldl step { pos: 0, out: "" } sorted
-      in final.out <> SCU.slice final.pos (SCU.length src) src
+        step { pos, parts } sp =
+          if sp.start < pos then { pos, parts }
+          else { pos: sp.end, parts: Array.snoc parts (SCU.fromCharArray (Array.slice pos sp.start chars)) }
+        final = foldl step { pos: 0, parts: [] } sorted
+      in String.joinWith "" (Array.snoc final.parts (SCU.fromCharArray (Array.slice final.pos totalLen chars)))
 
 --------------------------------------------------------------------------------
 -- Main Entry Point: adaptFfi
@@ -133,14 +138,17 @@ adaptFfi cfg foreignMap rustSource =
           handled = Set.fromFoldable (map _.rawName bridgeResults)
           directEffs = Array.mapMaybe _.directEff bridgeResults
           pborrowFns = Map.fromFoldable (Array.mapMaybe _.pborrow bridgeResults)
+          usesJson = Array.any _.usesJson bridgeResults
           bridgesCode = String.joinWith "\n\n" (map _.code bridgeResults)
           reexportCode = if Array.null reexports then "" else String.joinWith "\n" reexports <> "\n\n"
+          jsonHelpersCode = if usesJson then jsonHelpersSource <> "\n" else ""
           wrappedCode =
             "#[allow(non_snake_case, dead_code, unused_imports, unused_variables)]\n" <>
             "mod __purust_ffi {\n" <>
             cleanedSource <>
             "\n} // __purust_ffi_end\n\n" <>
             reexportCode <>
+            jsonHelpersCode <>
             bridgesCode <> "\n"
         in
           { isIdiomatic: true
@@ -173,7 +181,7 @@ collectFfiDirectEffs cfg foreigns rustSource =
 -- Per-Foreign Bridge Emission
 --------------------------------------------------------------------------------
 
-type BridgeOutput = { rawName :: String, code :: String, directEff :: Maybe FfiDirectEff, pborrow :: Maybe (Tuple String (Set Int)) }
+type BridgeOutput = { rawName :: String, code :: String, directEff :: Maybe FfiDirectEff, pborrow :: Maybe (Tuple String (Set Int)), usesJson :: Boolean }
 
 tyHasCallable :: ExprType -> Boolean
 tyHasCallable = case _ of
@@ -212,12 +220,14 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
     Just cItem | Array.null argTypes ->
       let
         body = adaptReturn cfg parsed handleModes retType (abiRetTy == "crate::UnknownType") abiRetTy cItem.ty ("__purust_ffi::" <> cItem.rustName)
-      in Just { rawName, code: sig <> " {\n    " <> body <> "\n}", directEff: Nothing, pborrow: Nothing }
+        usesJson = moduleUsesJson opaqueHandles parsed [ cItem.ty ]
+      in Just { rawName, code: sig <> " {\n    " <> body <> "\n}", directEff: Nothing, pborrow: Nothing, usesJson }
     _ -> case lookupEither rawName cleanName pubFnMap of
       Nothing -> Nothing
       Just fn ->
         let
           resolvedFn = resolveFnTypes opaqueHandles parsed fn
+          usesJson = moduleUsesJson opaqueHandles parsed (Array.snoc (map _.ty resolvedFn.params) resolvedFn.retTy)
         in case asEffectFnAff retType, asEffect cfg retType of
           Nothing, Just effInner | Array.length argTypes == Array.length resolvedFn.params && abiRetTy == "crate::UnknownType" ->
             let
@@ -240,7 +250,7 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
               hasManaged = fnUsesManagedHandle handleModes resolvedFn
               noFastExn = not srcMentionsFastExn && not isResultRet && not hasFnParam && not hasManaged && not (Array.any tyHasCallable argTypes)
               code = effSig <> " {\n" <> directBody <> "\n}\n\n" <> sig <> " {\n" <> thunkBody <> "\n}"
-            in Just { rawName, code, directEff: Just { name: bridgeName, effName, argTypes, noFastExn }, pborrow: Nothing }
+            in Just { rawName, code, directEff: Just { name: bridgeName, effName, argTypes, noFastExn }, pborrow: Nothing, usesJson }
           _, _ ->
             let
               body = emitFnBridgeBody cfg parsed handleModes rawName resolvedFn argTypes abiArgTys retType abiRetTy
@@ -256,13 +266,15 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
               pborrowIdxs =
                 if not isPureSync then Set.empty
                 else Set.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i rp ->
-                  case Array.index abiArgTys i, resolveAliasWith opaqueHandles parsed rp.ty of
+                  let psArg = fromMaybe Any (Array.index argTypes i)
+                  in case Array.index abiArgTys i, resolveAliasWith opaqueHandles parsed rp.ty of
                     Just "purust_core::PursString", RStr -> Just i
                     Just "purust_core::PursString", RImplAsRef (RNamed "str" []) -> Just i
+                    Just "purust_core::PursString", RSlice RU16 | isPsString psArg -> Just i
                     _, _ -> Nothing
                 ) resolvedFn.params
             in if Set.isEmpty pborrowIdxs then
-              Just { rawName, code: sig <> " {\n" <> body <> "\n}", directEff: Nothing, pborrow: Nothing }
+              Just { rawName, code: sig <> " {\n" <> body <> "\n}", directEff: Nothing, pborrow: Nothing, usesJson }
             else
               let
                 pborrowParams = Array.mapWithIndex (\i abiTy ->
@@ -273,7 +285,7 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
                   (if Set.member i pborrowIdxs then "&a" else "a") <> show i
                 ) abiArgTys
                 pborrowCode = pborrowSig <> " {\n" <> body <> "\n}\n\n" <> sig <> " {\n    " <> bridgeName <> "__pborrow(" <> String.joinWith ", " pborrowCallArgs <> ")\n}"
-              in Just { rawName, code: pborrowCode, directEff: Nothing, pborrow: Just (Tuple bridgeName pborrowIdxs) }
+              in Just { rawName, code: pborrowCode, directEff: Nothing, pborrow: Just (Tuple bridgeName pborrowIdxs), usesJson }
 
 resolveFnTypes :: Set String -> ParsedRustFile -> RustFn -> RustFn
 resolveFnTypes opaqueHandles parsed fn =
@@ -425,14 +437,20 @@ emitEffectFnAffBody cfg parsed handleModes rawName fn argTypes abiArgTys affInne
   in case compileErrorBody adapted.pre of
     Just errBody -> errBody
     Nothing ->
-      if fn.isAsync then
+      let
+        encodeAffResult okTy = case isPsUnit affInner, resolveAliasWith opaqueHandles parsed okTy of
+          true, RFuture bgOut -> case resolveAliasWith opaqueHandles parsed bgOut of
+            RResult _ _ -> "{ purust_core::aff::spawn_background(__res); purust_core::Value::Unit }"
+            _ -> "{ purust_core::aff::spawn_background(async move { let _ = __res.await; std::result::Result::<(), purust_core::Error>::Ok(()) }); purust_core::Value::Unit }"
+          _, _ -> adaptReturn cfg parsed handleModes affInner true "crate::UnknownType" okTy "__res"
+      in if fn.isAsync then
         let
           Tuple okTy callWithAwait = case retTyResolved of
             RResult okT _ ->
               Tuple okT (rawCall <> ".await.map_err(purust_core::PurustExceptionError::new)")
             other ->
               Tuple other ("std::result::Result::<_, purust_core::Error>::Ok(" <> rawCall <> ".await)")
-          encodeBody = adaptReturn cfg parsed handleModes affInner true "crate::UnknownType" okTy "__res"
+          encodeBody = encodeAffResult okTy
           preLines = map (\l -> "                " <> l) (cancelPre <> adapted.pre)
           guardKeep = case cancelParam of
             CancelOneshot -> "                let _ = &__cancel_guard;\n"
@@ -461,7 +479,7 @@ emitEffectFnAffBody cfg parsed handleModes rawName fn argTypes abiArgTys affInne
             Tuple okTy isResFut = case resolveAliasWith opaqueHandles parsed futOut of
               RResult okT _ -> Tuple okT true
               other -> Tuple other false
-            encodeBody = adaptReturn cfg parsed handleModes affInner true "crate::UnknownType" okTy "__res"
+            encodeBody = encodeAffResult okTy
           in if hasManaged then
             let
               iifePre = map (\l -> "                " <> l) (cancelPre <> adapted.pre)
@@ -511,14 +529,14 @@ emitEffectFnAffBody cfg parsed handleModes rawName fn argTypes abiArgTys affInne
             preLines = map (\l -> "            " <> l) adapted.pre
             syncBody = case otherRet of
               RResult okT _ ->
-                let enc = adaptReturn cfg parsed handleModes affInner true "crate::UnknownType" okT "__res"
+                let enc = encodeAffResult okT
                 in
                   "            match " <> rawCall <> " {\n" <>
                   "                std::result::Result::Ok(__res) => { let __out = " <> enc <> "; std::result::Result::Ok(__out) }\n" <>
                   "                std::result::Result::Err(__e) => std::result::Result::Err(purust_core::PurustExceptionError::new(__e)),\n" <>
                   "            }\n"
               other ->
-                let enc = adaptReturn cfg parsed handleModes affInner true "crate::UnknownType" other "__res"
+                let enc = encodeAffResult other
                 in
                   "            let __res = " <> rawCall <> ";\n" <>
                   "            let __out = " <> enc <> ";\n" <>

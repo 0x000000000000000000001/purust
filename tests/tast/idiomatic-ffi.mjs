@@ -1,7 +1,7 @@
 // End-to-end TAST verification of idiomatic Rust FFI (sync Rc/Arc + async Aff).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -143,6 +143,106 @@ try {
   const asyncRes = run('cargo', ['run', '--offline', '--quiet'], asyncOut);
   assert.equal(asyncRes.stdout, 'IDIOMATIC_ASYNC_OK\n', `async output mismatch:\n${asyncRes.stdout}`);
   console.log('idiomatic async (auto-detected threaded Aff + CancelToken + abort + microtask stream + tokio::Mutex handles + killFiber rollback): passed');
+
+  // 4. End-to-end serde_json::Value & Option<serde_json::Value> runtime test (both Rc and Arc modes)
+  const jsonInput = join(directory, 'json-input');
+  mkdirSync(jsonInput, { recursive: true });
+  writeFileSync(join(jsonInput, 'Cargo.toml'), '[dependencies]\nserde_json = "=1.0.150"\n');
+  writeFileSync(join(jsonInput, 'JsonFfi.purs'), [
+    'module JsonFfi where',
+    'import Prelude',
+    'import Data.Either (Either)',
+    'import Data.Maybe (Maybe)',
+    'foreign import data JsonForeign :: Type',
+    'foreign import jsonNull :: JsonForeign',
+    'foreign import jsonUndef :: JsonForeign',
+    'foreign import isNull :: JsonForeign -> Boolean',
+    'foreign import isUndef :: JsonForeign -> Boolean',
+    'foreign import patchMissing :: JsonForeign -> JsonForeign',
+    'foreign import parseJsonImpl :: (String -> Either String JsonForeign) -> (JsonForeign -> Either String JsonForeign) -> String -> Either String JsonForeign',
+    'foreign import stringifyJson :: JsonForeign -> String',
+    'foreign import maybeJsonEcho :: Maybe JsonForeign -> Maybe JsonForeign',
+    'foreign import toForeign :: forall a. a -> JsonForeign',
+  ].join('\n') + '\n');
+  writeFileSync(join(jsonInput, 'JsonFfi.rs'), [
+    'use serde_json::Value;',
+    'pub const jsonNull: Value = Value::Null;',
+    'pub fn jsonUndef() -> Option<Value> { None }',
+    'pub fn isNull(value: &Option<Value>) -> bool { matches!(value, Some(Value::Null)) }',
+    'pub fn isUndef(value: &Option<Value>) -> bool { value.is_none() }',
+    'pub fn patchMissing(mut value: Option<Value>) -> Option<Value> {',
+    '    if let Some(Value::Object(ref mut map)) = value {',
+    '        if map.get("type").is_some_and(|t| t.is_string()) && !map.contains_key("value") {',
+    '            map.insert("value".to_owned(), Value::Null);',
+    '        }',
+    '    }',
+    '    value',
+    '}',
+    'pub fn parseJsonImpl<R>(left: impl Fn(&str) -> R, right: impl Fn(Value) -> R, input: &str) -> R {',
+    '    match serde_json::from_str::<Value>(input) {',
+    '        Ok(v) => right(v),',
+    '        Err(e) => left(&format!("SyntaxError: {e}")),',
+    '    }',
+    '}',
+    'pub fn stringifyJson(value: &Option<Value>) -> String {',
+    '    match value { Some(v) => v.to_string(), None => "undefined".to_owned() }',
+    '}',
+    'pub fn maybeJsonEcho(value: Option<&Value>) -> Option<Value> { value.cloned() }',
+    'pub fn toForeign<T>(x: T) -> T { x }',
+  ].join('\n') + '\n');
+  writeFileSync(join(jsonInput, 'JsonMain.purs'), [
+    'module JsonMain where',
+    'import Prelude',
+    'import Data.Either (Either(..))',
+    'import Data.Maybe (Maybe(..))',
+    'import Effect (Effect)',
+    'import Effect.Console (log)',
+    'import JsonFfi as J',
+    'check :: Boolean -> String -> Effect Unit',
+    'check true _ = pure unit',
+    'check false label = log ("FAIL:" <> label)',
+    'main :: Effect Unit',
+    'main = do',
+    '  check (J.isNull J.jsonNull && not (J.isUndef J.jsonNull)) "jsonNull"',
+    '  check (J.isUndef J.jsonUndef && not (J.isNull J.jsonUndef)) "jsonUndef"',
+    '  check (not (J.isNull (J.toForeign 0)) && not (J.isNull (J.toForeign false)) && not (J.isNull (J.toForeign ""))) "primitives not null"',
+    '  check (J.stringifyJson (J.patchMissing (J.toForeign { type: "None" })) == "{\\"type\\":\\"None\\",\\"value\\":null}") "patchMissing inserts null"',
+    '  check (J.stringifyJson (J.patchMissing (J.toForeign { type: "Some", value: 7 })) == "{\\"type\\":\\"Some\\",\\"value\\":7}") "patchMissing keeps existing"',
+    '  check (case J.parseJsonImpl Left Right "{\\"a\\":42,\\"b\\":[true,null,\\"hi\\"]}" of',
+    '    Right v -> J.stringifyJson v == "{\\"a\\":42,\\"b\\":[true,null,\\"hi\\"]}"',
+    '    Left _ -> false) "parseJsonImpl Right"',
+    '  check (case J.parseJsonImpl Left Right "{" of',
+    '    Left e -> e /= ""',
+    '    Right _ -> false) "parseJsonImpl Left"',
+    '  check (case J.maybeJsonEcho (Just (J.toForeign 9)) of',
+    '    Just v -> J.stringifyJson v == "9"',
+    '    Nothing -> false) "maybeJsonEcho Just"',
+    '  check (case J.maybeJsonEcho Nothing of',
+    '    Nothing -> true',
+    '    Just _ -> false) "maybeJsonEcho Nothing"',
+    '  log "IDIOMATIC_JSON_OK"',
+  ].join('\n') + '\n');
+  const jsonSources = selectClosure(purs, [
+    join(jsonInput, 'JsonFfi.purs'),
+    join(jsonInput, 'JsonMain.purs'),
+    ...libSources,
+  ], ['JsonMain']);
+  const jsonTast = join(directory, 'json-tast');
+  run(purs, ['compile', ...jsonSources, '--codegen', 'corefn', '--output', jsonTast]);
+  for (const threaded of [false, true]) {
+    const mode = threaded ? 'threaded' : 'normal';
+    const jsonOut = join(directory, `json-${mode}`);
+    mkdirSync(jsonOut, { recursive: true });
+    run(process.execPath, [
+      '--stack-size=65536', bundle,
+      '--source', jsonTast, '--out', jsonOut, '--main', 'JsonMain',
+      '--cargo-toml', join(jsonInput, 'Cargo.toml'),
+      ...(threaded ? ['--threaded'] : []),
+    ]);
+    const jRes = run('cargo', ['run', '--offline', '--quiet'], jsonOut);
+    assert.equal(jRes.stdout, 'IDIOMATIC_JSON_OK\n', `json ${mode} output mismatch:\n${jRes.stdout}`);
+    console.log(`idiomatic serde_json (${mode}): passed`);
+  }
 } finally {
   if (process.env.PURUST_IDIOMATIC_FFI_KEEP) console.log(`Retained: ${directory}`);
   else rmSync(directory, { recursive: true, force: true });

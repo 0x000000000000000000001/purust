@@ -164,7 +164,11 @@ emitBorrowedStrArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
               mbLeaf = if fRepr == "purust_core::PursString" || fRepr == "String" then Just "(&**__bf)"
                        else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then Just "__bf.unwrap_string_ref()"
                        else Nothing
-          in case mbBRef, mbLeaf of
+          in if bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map" then
+               let raw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false arg
+                   ty = inferTypeExpr modNameStr aritiesMap globalClassFields bound arg
+               in "(" <> boxUnbox renames valueEnums globalClassFields modNameStr String ty raw <> ").as_str()"
+             else case mbBRef, mbLeaf of
             Just bRef, Just leaf -> "{ match " <> bRef <> " { " <> bEnum <> "::" <> bCtor <> "(" <> mArgs <> ") => " <> leaf <> ", _ => unreachable!() } }"
             _, _ ->
               let raw = emitExpr renames valueEnums modNameStr allZeroArity argBaseCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false arg
@@ -217,8 +221,12 @@ emitBorrowedAdtArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
     Nothing ->
       let
         peelCtorChain acc cur = case stripCodegenWrappers cur of
-          NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx)) ->
-            peelCtorChain (Array.cons { mbMod, bTy, bCn, fIdx } acc) base
+          NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
+            | bMod <- case mbMod of
+                Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                Nothing -> modNameStr
+            , not (bMod == "Data_Map_Internal" && sanitizeIdent bTy == "Map") ->
+              peelCtorChain (Array.cons { mbMod, bTy, bCn, fIdx } acc) base
           other ->
             if Array.null acc then Nothing else Just { root: other, steps: acc }
         stepInfo s =

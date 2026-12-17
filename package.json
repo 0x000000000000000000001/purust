@@ -12,6 +12,15 @@
     "url": "https://github.com/0x000000000000000000001/purust/issues"
   },
   "homepage": "https://github.com/0x000000000000000000001/purust#readme",
+  "keywords": [
+    "purescript",
+    "rust",
+    "compiler",
+    "backend",
+    "aot",
+    "perceus",
+    "native"
+  ],
   "engines": {
     "node": ">=22.0.0"
   },
@@ -35,6 +44,7 @@
     "docs/publication-scope.md",
     "docs/quickstart.md",
     "docs/release.md",
+    "docs/release-quickstart.md",
     "docs/string-representation.md",
     "docs/troubleshooting.md",
     "CHANGELOG.md",
@@ -47,36 +57,47 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "node tools/embed-native-runtime.mjs && spago build && spago bundle --module Main --platform node --outfile bin/purust.js --bundle-type app",
+    "build": "node tools/embed-native-runtime.mjs && spago build && spago bundle --module Main --platform node --outfile bin/purust.js --bundle-type app --minify",
     "build:native": "bash tools/build-native.sh",
     "build:native:go": "bash tools/build-native-go.sh",
     "build:native:rust": "node tools/build-native.mjs",
     "checksums": "node tools/bootstrap-checksums.mjs",
-    "check": "npm run check:conventions && npm run check:docs && node tools/sync-docs.mjs --check",
+    "check": "npm run check:conventions && npm run check:docs && npm run check:charts",
+    "check:charts": "node tools/gen-readme-charts.mjs --check",
     "check:conventions": "node tools/check-conventions.mjs",
-    "check:docs": "node tools/check-docs.mjs",
+    "check:docs": "npm run docs:check && node tools/check-docs.mjs",
+    "check:identity": "node tools/checks/check-output-identity.mjs",
+    "check:bench-guard": "node tools/ci-benchmark-guard.mjs",
+    "docs:check": "node tools/sync-docs.mjs --check",
+    "docs:sync": "node tools/sync-docs.mjs --write",
     "sync:docs": "node tools/sync-docs.mjs --write",
+    "release:prepare": "node tools/release/release-prepare.mjs",
+    "release:quality": "node tools/release/release-quality.mjs",
+    "release:smoke": "node tools/release/release-smoke.mjs",
     "test": "npm run test:codegen",
-    "test:all": "npm run check:conventions && npm run check:docs && npm run test:package && npm run test:embed && npm run test:launcher && npm run test:runtime && npm run test:codegen && npm run test:cli && npm run test:tast && npm run test:native",
+    "test:all": "npm run check && npm run test:package && npm run test:embed && npm run test:launcher && npm run test:install && npm run test:ci-tools && npm run test:runtime && npm run test:codegen && npm run test:cli && npm run test:tast && npm run test:native",
     "test:bench-guard": "node tools/ci-benchmark-guard.mjs",
+    "test:ci-tools": "node --test tools/ci/*.test.mjs tools/release/*.test.mjs tools/checks/*.test.mjs",
     "test:cli": "node --test tests/cli.mjs",
     "test:codegen": "node --test tests/codegen/*.mjs",
     "test:embed": "node --test tests/embed-runtime.mjs",
+    "test:install": "node --test tests/install-script.mjs",
     "test:launcher": "node --test tests/launcher.mjs",
+    "test:libraries": "node tools/test-libraries.mjs",
     "test:package": "node tools/check-package.mjs",
-    "test:smoke": "node tools/release-smoke.mjs",
-    "test:tast": "node --test tests/tast/*.mjs",
+    "test:passing": "node tools/test-passing.mjs",
+    "test:smoke": "node tools/release/release-smoke.mjs",
+    "test:tast": "node tools/run-tast-tests.mjs",
     "test:runtime": "cargo test --manifest-path runtime/perceus_ptr/Cargo.toml && cargo test --manifest-path runtime/perceus_ptr/Cargo.toml --features threaded",
     "test:native": "node tests/native/smoke.mjs",
     "test:integration": "node --test tests/integration/*.mjs",
+    "version": "npm run docs:sync && git add -- README.md docs/quickstart.md docs/libraries.md docs/migration.md docs/publication-scope.md install.sh",
     "prepare": "npm run build"
   },
-  "dependencies": {
-    "esbuild": "^0.28.1",
-    "purs-backend-es": "^1.4.3"
-  },
   "devDependencies": {
-    "purescript": "github:0x000000000000000000001/purescript-npm",
+    "esbuild": "^0.28.1",
+    "purescript": "0.15.16",
+    "purs-backend-es": "^1.4.3",
     "spago": "1.0.3"
   }
 }

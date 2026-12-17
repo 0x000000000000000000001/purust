@@ -275,15 +275,15 @@ fn main() {
     assert!(rf.get("exactly_23_bytes_key!!!").is_none());
 
     // 3. Invariant record hoisting + TCO scalar record swap (0-iter peel + simultaneous swap)
-    let cfg = Value::Record_label_step(perceus_ptr::PerceusPtr::new(Record_label_step {
+    let cfg = Record_label_step::into_value(Record_label_step {
         label: Some(Value::String("ok".to_string())),
         step: Some(mk_int(3)),
-    }));
-    let st0 = Value::Record_r0_r1_tag(perceus_ptr::PerceusPtr::new(Record_r0_r1_tag {
+    });
+    let st0 = Record_r0_r1_tag::into_value(Record_r0_r1_tag {
         r0: Some(mk_int(10)),
         r1: Some(mk_int(20)),
         tag: Some(Value::String("keep".to_string())),
-    }));
+    });
     // 0-iter peel must not inspect cfg (even a dummy Value::Unit) and must not allocate!
     ALLOCS.store(0, Ordering::Relaxed);
     TRACK.store(true, Ordering::Relaxed);

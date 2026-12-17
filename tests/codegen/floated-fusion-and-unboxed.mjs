@@ -455,7 +455,7 @@ fn main() {
     assert_eq!(${M}_foreignObjFromSTSum(pairs_int), 160);
 
     // Foreign.Object.runST fusion: indexed RecordFields with multi-type values (Int, NaN, -0.0, +Inf, String, Record, duplicate)
-    let rec_val = Value::Record_k_v(PerceusPtr::new(Record_k_v { k: Some(mk_int(7)), v: Some(mk_number(-0.0)) }));
+    let rec_val = Record_k_v::into_value(Record_k_v { k: Some(mk_int(7)), v: Some(mk_number(-0.0)) });
     let pairs_multi = mk_array(vec![
         mk_pair("int", mk_int(42)),
         mk_pair("nan", mk_number(f64::NAN)),
@@ -500,7 +500,7 @@ fn main() {
     assert!(got_inf.is_infinite() && got_inf.is_sign_negative());
 
     assert!(matches!(${M}_peekForwardAny(mk_array(vec![])).as_ref(), Purs_Data_Maybe::Maybe::Nothing));
-    let rec_item = Value::Record_k_v(PerceusPtr::new(Record_k_v { k: Some(mk_int(55)), v: Some(mk_number(2.5)) }));
+    let rec_item = Record_k_v::into_value(Record_k_v { k: Some(mk_int(55)), v: Some(mk_number(2.5)) });
     match ${M}_peekForwardAny(mk_array(vec![rec_item])).as_ref() {
         Purs_Data_Maybe::Maybe::Just(v) => {
             assert_eq!(v.get_k().unwrap_int(), 55);

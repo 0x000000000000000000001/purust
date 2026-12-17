@@ -1,4 +1,4 @@
--- | 16-byte immutable PureScript String runtime (SSO <= 15B, zero-alloc &'static str, O(1) sliceable Rc<PursStrBuf>, COW append).
+-- | 16-byte immutable PureScript String runtime (SSO <= 15B, zero-alloc &'static str, O(1) sliceable PerceusPtr<PursStrBuf>, COW append).
 module Purust.CodeGen.Prelude.PursString
   ( pursStringRuntimeSource
   ) where
@@ -136,7 +136,7 @@ pursStringRuntimeSource =
   "#[repr(C, align(8))]\n" <>
   "pub struct PursString {\n" <>
   "    raw: [u8; 16],\n" <>
-  "    _marker: std::marker::PhantomData<std::rc::Rc<PursStrBuf>>,\n" <>
+  "    _marker: std::marker::PhantomData<perceus_ptr::PerceusPtr<PursStrBuf>>,\n" <>
   "}\n" <>
   "#[cfg(target_pointer_width = \"64\")]\n" <>
   "const _: () = assert!(std::mem::size_of::<PursString>() == 16);\n" <>
@@ -173,10 +173,10 @@ pursStringRuntimeSource =
   "                let owned = unsafe { self.buf_ref().data.get_unchecked(new_start..new_start + len) }.to_owned();\n" <>
   "                return Self::from_std_string(owned);\n" <>
   "            }\n" <>
-  "            let ptr = self.ptr_raw() as *const PursStrBuf;\n" <>
-  "            unsafe { std::rc::Rc::increment_strong_count(ptr); }\n" <>
+  "            let ptr = self.ptr_raw() as *mut u8;\n" <>
+  "            unsafe { perceus_ptr::inc_raw_u32(ptr); }\n" <>
   "            let mut raw = [0u8; 16];\n" <>
-  "            raw[0..8].copy_from_slice(&(ptr as u64).to_le_bytes());\n" <>
+  "            raw[0..8].copy_from_slice(&(ptr as usize as u64).to_le_bytes());\n" <>
   "            raw[8..12].copy_from_slice(&(new_start as u32).to_le_bytes());\n" <>
   "            raw[12..16].copy_from_slice(&((len as u32) | 0x8000_0000).to_le_bytes());\n" <>
   "            return Self { raw, _marker: std::marker::PhantomData };\n" <>
@@ -208,7 +208,7 @@ pursStringRuntimeSource =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    unsafe fn buf_ref(&self) -> &PursStrBuf {\n" <>
-  "        &*(self.ptr_raw() as *const PursStrBuf)\n" <>
+  "        perceus_ptr::PerceusPtr::<PursStrBuf>::ref_from_raw(self.ptr_raw() as *mut u8)\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    fn from_inline_bytes(bytes: &[u8], ascii: bool) -> Self {\n" <>
@@ -218,55 +218,51 @@ pursStringRuntimeSource =
   "        Self { raw, _marker: std::marker::PhantomData }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
-  "    fn from_rc_slice(buf: std::rc::Rc<PursStrBuf>, start: u32, len: u32) -> Self {\n" <>
-  "        let ptr = (std::rc::Rc::into_raw(buf) as usize as u64).to_le_bytes();\n" <>
-  "        let st = start.to_le_bytes();\n" <>
-  "        let ln = (len | 0x8000_0000).to_le_bytes();\n" <>
-  "        Self {\n" <>
-  "            raw: [ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[5], ptr[6], ptr[7], st[0], st[1], st[2], st[3], ln[0], ln[1], ln[2], ln[3]],\n" <>
-  "            _marker: std::marker::PhantomData,\n" <>
-  "        }\n" <>
+  "    fn from_rc_slice(buf: perceus_ptr::PerceusPtr<PursStrBuf>, start: u32, len: u32) -> Self {\n" <>
+  "        let (p, st, ln) = ((buf.into_raw() as usize as u64).to_le_bytes(), start.to_le_bytes(), (len | 0x8000_0000).to_le_bytes());\n" <>
+  "        Self { raw: [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], st[0], st[1], st[2], st[3], ln[0], ln[1], ln[2], ln[3]], _marker: std::marker::PhantomData }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
-  "    fn from_rc_large(buf: std::rc::Rc<PursStrBuf>) -> Self {\n" <>
-  "        let ptr = (std::rc::Rc::into_raw(buf) as usize as u64).to_le_bytes();\n" <>
-  "        Self {\n" <>
-  "            raw: [ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[5], ptr[6], ptr[7], 0, 0, 0, 0, 0, 0, 0, 0xE0],\n" <>
-  "            _marker: std::marker::PhantomData,\n" <>
-  "        }\n" <>
+  "    fn from_rc_large(buf: perceus_ptr::PerceusPtr<PursStrBuf>) -> Self {\n" <>
+  "        let p = (buf.into_raw() as usize as u64).to_le_bytes();\n" <>
+  "        Self { raw: [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], 0, 0, 0, 0, 0, 0, 0, 0xE0], _marker: std::marker::PhantomData }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub const fn from_static_inline_ascii(s: &'static str) -> Self {\n" <>
+  "        let (bytes, mut raw, mut i) = (s.as_bytes(), [0u8; 16], 0);\n" <>
+  "        while i < bytes.len() { raw[i] = bytes[i]; i += 1; }\n" <>
+  "        raw[15] = (bytes.len() as u8) | 0x40;\n" <>
+  "        Self { raw, _marker: std::marker::PhantomData }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn from_static_ref_ascii(s: &'static str) -> Self {\n" <>
+  "        let (bytes, p, ln) = (s.as_bytes(), (s.as_ptr() as usize as u64).to_le_bytes(), ((s.len() as u32) | 0xC000_0000).to_le_bytes());\n" <>
+  "        let _ = bytes;\n" <>
+  "        Self { raw: [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], 1, 0, 0, 0, ln[0], ln[1], ln[2], ln[3]], _marker: std::marker::PhantomData }\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
   "    pub fn from_static(s: &'static str) -> Self {\n" <>
   "        let bytes = s.as_bytes();\n" <>
-  "        if bytes.len() <= PURS_STR_INLINE_CAP {\n" <>
-  "            return Self::from_inline_bytes(bytes, s.is_ascii());\n" <>
-  "        }\n" <>
+  "        if bytes.len() <= PURS_STR_INLINE_CAP { return Self::from_inline_bytes(bytes, s.is_ascii()); }\n" <>
   "        if bytes.len() <= PURS_STR_MAX_STATIC_LEN {\n" <>
-  "            let ptr = (bytes.as_ptr() as usize as u64).to_le_bytes();\n" <>
-  "            let ln = ((bytes.len() as u32) | 0xC000_0000).to_le_bytes();\n" <>
-  "            let ascii_flag = if s.is_ascii() { 1 } else { 0 };\n" <>
-  "            return Self {\n" <>
-  "                raw: [ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[5], ptr[6], ptr[7], ascii_flag, 0, 0, 0, ln[0], ln[1], ln[2], ln[3]],\n" <>
-  "                _marker: std::marker::PhantomData,\n" <>
-  "            };\n" <>
+  "            let (p, ln, f) = ((bytes.as_ptr() as usize as u64).to_le_bytes(), ((bytes.len() as u32) | 0xC000_0000).to_le_bytes(), if s.is_ascii() { 1 } else { 0 });\n" <>
+  "            return Self { raw: [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], f, 0, 0, 0, ln[0], ln[1], ln[2], ln[3]], _marker: std::marker::PhantomData };\n" <>
   "        }\n" <>
   "        Self::from_std_string(s.to_owned())\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn from_str_slice(s: &str) -> Self {\n" <>
   "        let bytes = s.as_bytes();\n" <>
-  "        if bytes.len() <= PURS_STR_INLINE_CAP {\n" <>
-  "            return Self::from_inline_bytes(bytes, s.is_ascii());\n" <>
-  "        }\n" <>
+  "        if bytes.len() <= PURS_STR_INLINE_CAP { return Self::from_inline_bytes(bytes, s.is_ascii()); }\n" <>
   "        Self::from_std_string(s.to_owned())\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn from_std_string(s: String) -> Self {\n" <>
   "        let len = s.len();\n" <>
   "        if len <= PURS_STR_INLINE_CAP {\n" <>
   "            return Self::from_inline_bytes(s.as_bytes(), s.is_ascii());\n" <>
   "        }\n" <>
-  "        let buf = std::rc::Rc::new(PursStrBuf::from_string(s));\n" <>
+  "        let buf = perceus_ptr::PerceusPtr::new(PursStrBuf::from_string(s));\n" <>
   "        if len <= PURS_STR_MAX_SLICE_LEN {\n" <>
   "            Self::from_rc_slice(buf, 0, len as u32)\n" <>
   "        } else {\n" <>
@@ -283,7 +279,7 @@ pursStringRuntimeSource =
   "        }\n" <>
   "        let flag = if s.is_ascii() { 1u8 } else if str_is_unshifted_utf8(&s) { 2u8 } else { 0u8 };\n" <>
   "        if flag != 0 {\n" <>
-  "            let buf = std::rc::Rc::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(flag), cu_index: std::sync::OnceLock::new() });\n" <>
+  "            let buf = perceus_ptr::PerceusPtr::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(flag), cu_index: std::sync::OnceLock::new() });\n" <>
   "            return if len <= PURS_STR_MAX_SLICE_LEN { Self::from_rc_slice(buf, 0, len as u32) } else { Self::from_rc_large(buf) };\n" <>
   "        }\n" <>
   "        Self::from_std_string(purust_string_from_utf8(&s))\n" <>
@@ -537,32 +533,30 @@ pursStringRuntimeSource =
   "        let stop_cu = if end < 0 { (cu_len + end).max(0) } else { end.min(cu_len) } as usize;\n" <>
   "        if stop_cu <= start_cu { return Self::EMPTY; }\n" <>
   "        if self.is_shared_slice() {\n" <>
-  "            let ptr = self.ptr_raw() as *const PursStrBuf;\n" <>
+  "            let ptr = self.ptr_raw() as *mut u8;\n" <>
   "            let base = self.start_raw() as usize;\n" <>
   "            let len = (self.len_word() & 0x3FFF_FFFF) as usize;\n" <>
-  "            let (f, cap_len, b_off, e_off) = unsafe {\n" <>
-  "                let buf = &*ptr;\n" <>
-  "                let f = buf.flags();\n" <>
-  "                let (b, e) = if f == 1 {\n" <>
-  "                    (start_cu, stop_cu)\n" <>
-  "                } else {\n" <>
-  "                    let b = buf.byte_offset_in_range(base, base + len, start_cu);\n" <>
-  "                    let e = b + buf.byte_offset_in_range(base + b, base + len, stop_cu - start_cu);\n" <>
-  "                    (b, e)\n" <>
-  "                };\n" <>
-  "                (f, buf.data.len(), b, e)\n" <>
+  "            let buf = unsafe { perceus_ptr::PerceusPtr::<PursStrBuf>::ref_from_raw(ptr) };\n" <>
+  "            let f = buf.flags();\n" <>
+  "            let (b_off, e_off) = if f == 1 {\n" <>
+  "                (start_cu, stop_cu)\n" <>
+  "            } else {\n" <>
+  "                let b = buf.byte_offset_in_range(base, base + len, start_cu);\n" <>
+  "                let e = b + buf.byte_offset_in_range(base + b, base + len, stop_cu - start_cu);\n" <>
+  "                (b, e)\n" <>
   "            };\n" <>
+  "            let cap_len = buf.data.len();\n" <>
   "            let new_start = base + b_off;\n" <>
   "            let new_len = e_off - b_off;\n" <>
   "            if new_len <= PURS_STR_INLINE_CAP {\n" <>
-  "                let slice = unsafe { (&*ptr).data.as_bytes().get_unchecked(new_start..new_start + new_len) };\n" <>
+  "                let slice = unsafe { buf.data.as_bytes().get_unchecked(new_start..new_start + new_len) };\n" <>
   "                return Self::from_inline_bytes(slice, f == 1 || slice.is_ascii());\n" <>
   "            }\n" <>
   "            if new_len <= 64 && cap_len >= 4096 && new_len.saturating_mul(64) < cap_len {\n" <>
-  "                let owned = unsafe { (&*ptr).data.get_unchecked(new_start..new_start + new_len) }.to_owned();\n" <>
+  "                let owned = unsafe { buf.data.get_unchecked(new_start..new_start + new_len) }.to_owned();\n" <>
   "                return Self::from_std_string(owned);\n" <>
   "            }\n" <>
-  "            unsafe { std::rc::Rc::increment_strong_count(ptr); }\n" <>
+  "            unsafe { perceus_ptr::inc_raw_u32(ptr); }\n" <>
   "            let mut out_raw = self.raw;\n" <>
   "            out_raw[8..12].copy_from_slice(&(new_start as u32).to_le_bytes());\n" <>
   "            out_raw[12..16].copy_from_slice(&((new_len as u32) | 0x8000_0000).to_le_bytes());\n" <>
@@ -592,10 +586,10 @@ pursStringRuntimeSource =
   "            return Self { raw, _marker: std::marker::PhantomData };\n" <>
   "        }\n" <>
   "        if self.is_shared_slice() && new_len <= PURS_STR_MAX_SLICE_LEN && self.start_raw() == 0 {\n" <>
-  "            let ptr = self.ptr_raw() as *const PursStrBuf;\n" <>
-  "            let mut rc = unsafe { std::rc::Rc::from_raw(ptr) };\n" <>
+  "            let ptr = self.ptr_raw() as *mut u8;\n" <>
+  "            let mut rc = unsafe { perceus_ptr::PerceusPtr::<PursStrBuf>::from_raw(ptr) };\n" <>
   "            std::mem::forget(self);\n" <>
-  "            if let Some(buf) = std::rc::Rc::get_mut(&mut rc) {\n" <>
+  "            if let Some(buf) = perceus_ptr::PerceusPtr::get_mut(&mut rc) {\n" <>
   "                if buf.data.len() == lhs_len {\n" <>
   "                    let f = buf.flags.load(std::sync::atomic::Ordering::Relaxed);\n" <>
   "                    if f == 1 && !rhs.is_ascii() {\n" <>
@@ -622,10 +616,10 @@ pursStringRuntimeSource =
   "    pub fn with_append<F: FnOnce(&mut String)>(self, f: F) -> Self {\n" <>
   "        if self.is_shared_slice() && self.start_raw() == 0 {\n" <>
   "            let lhs_len = (self.len_word() & 0x3FFF_FFFF) as usize;\n" <>
-  "            let ptr = self.ptr_raw() as *const PursStrBuf;\n" <>
-  "            let mut rc = unsafe { std::rc::Rc::from_raw(ptr) };\n" <>
+  "            let ptr = self.ptr_raw() as *mut u8;\n" <>
+  "            let mut rc = unsafe { perceus_ptr::PerceusPtr::<PursStrBuf>::from_raw(ptr) };\n" <>
   "            std::mem::forget(self);\n" <>
-  "            if let Some(buf) = std::rc::Rc::get_mut(&mut rc) {\n" <>
+  "            if let Some(buf) = perceus_ptr::PerceusPtr::get_mut(&mut rc) {\n" <>
   "                if buf.data.len() == lhs_len {\n" <>
   "                    buf.flags.store(0, std::sync::atomic::Ordering::Relaxed);\n" <>
   "                    buf.cu_index.take();\n" <>
@@ -653,11 +647,11 @@ pursStringRuntimeSource =
   "        if self.is_shared_slice() || self.is_large() {\n" <>
   "            let start = if self.is_shared_slice() { self.start_raw() as usize } else { 0 };\n" <>
   "            let len = self.len();\n" <>
-  "            let ptr = self.ptr_raw() as *const PursStrBuf;\n" <>
-  "            let rc = unsafe { std::rc::Rc::from_raw(ptr) };\n" <>
+  "            let ptr = self.ptr_raw() as *mut u8;\n" <>
+  "            let rc = unsafe { perceus_ptr::PerceusPtr::<PursStrBuf>::from_raw(ptr) };\n" <>
   "            std::mem::forget(self);\n" <>
   "            if start == 0 && len == rc.data.len() {\n" <>
-  "                return match std::rc::Rc::try_unwrap(rc) {\n" <>
+  "                return match perceus_ptr::PerceusPtr::try_unwrap(rc) {\n" <>
   "                    Ok(buf) => buf.data,\n" <>
   "                    Err(rc) => rc.data.clone(),\n" <>
   "                };\n" <>
@@ -671,8 +665,8 @@ pursStringRuntimeSource =
   "    #[inline(always)]\n" <>
   "    fn clone(&self) -> Self {\n" <>
   "        if self.is_shared_slice() || self.is_large() {\n" <>
-  "            let ptr = self.ptr_raw() as *const PursStrBuf;\n" <>
-  "            unsafe { std::rc::Rc::increment_strong_count(ptr); }\n" <>
+  "            let ptr = self.ptr_raw() as *mut u8;\n" <>
+  "            unsafe { perceus_ptr::inc_raw_u32(ptr); }\n" <>
   "        }\n" <>
   "        Self { raw: self.raw, _marker: std::marker::PhantomData }\n" <>
   "    }\n" <>
@@ -681,8 +675,12 @@ pursStringRuntimeSource =
   "    #[inline(always)]\n" <>
   "    fn drop(&mut self) {\n" <>
   "        if self.is_shared_slice() || self.is_large() {\n" <>
-  "            let ptr = self.ptr_raw() as *const PursStrBuf;\n" <>
-  "            unsafe { drop(std::rc::Rc::from_raw(ptr)); }\n" <>
+  "            let ptr = self.ptr_raw() as *mut u8;\n" <>
+  "            unsafe {\n" <>
+  "                if !perceus_ptr::dec_shared_raw_u32(ptr) {\n" <>
+  "                    perceus_ptr::PerceusPtr::<PursStrBuf>::drop_unique_raw(ptr);\n" <>
+  "                }\n" <>
+  "            }\n" <>
   "        }\n" <>
   "    }\n" <>
   "}\n" <>

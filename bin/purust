@@ -10,10 +10,12 @@ while [[ -L "$SOURCE" ]]; do
 done
 DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 
+NATIVE_BIN="${PURUST_NATIVE:-$DIR/purust-native}"
+
 # A source install builds the JavaScript compiler by default. Keep the
 # launcher usable when the native bootstrap has not been run, and make the
 # fallback explicit on stderr.
-if [[ "${PURUST_JS:-0}" != "1" && ! -x "$DIR/purust-native" ]]; then
+if [[ "${PURUST_JS:-0}" != "1" && ! -x "$NATIVE_BIN" ]]; then
   export PURUST_JS=1
   echo "[purust] Native compiler not found; using the JavaScript host. Run npm run build:native to build it." >&2
 fi
@@ -27,6 +29,4 @@ if [[ "${PURUST_JS:-0}" == "1" ]]; then
   exec "$NODE_BIN" --expose-gc --stack-size=65536 --max-old-space-size=16384 "$DIR/purust.js" "$@"
 fi
 
-export GOGC="${GOGC:-800}"
-export GOMEMLIMIT="${GOMEMLIMIT:-16GiB}"
-exec "$DIR/purust-native" "$@"
+exec "$NATIVE_BIN" "$@"

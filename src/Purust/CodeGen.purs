@@ -42,6 +42,7 @@ import Purust.Opt.ArenaRegion.Emit (emitArenaAdtDefs, emitArenaCompanions)
 import Purust.Opt.ScopedEnvMap (collectScopedEnvFns)
 import Purust.Opt.GenericFusion (optimizeGenericInstances)
 import Purust.Opt.EndoWorkers (optimizeEndoWorkers)
+import Purust.PerceusLowering (emitClassFreezeAndAdt, emitEnumFreezeAndAdt)
 import Purust.Opt.CatamorphismFusion (optimizeCatamorphismFusion)
 import Purust.ListIntrinsics as ListIntrinsics
 import Purust.Opt.LoopVecOpt (computeConstCharArrays, computeRoStrMapForeachStrFns)
@@ -196,16 +197,15 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
               "impl " <> enumName <> " { #[inline] pub fn __purust_box(self) -> purust_core::Value { purust_core::Value::box_shared(std::rc::Rc::new(self)) } }\n"
           else ""
         nullarySingletons = String.joinWith "" $ Array.mapMaybe (\ctor ->
-          if Array.null ctor.fields then
-            let c = sanitizeIdent ctor.name
-            in Just (" #[inline] pub fn __purust_ctor_" <> c <> "() -> std::rc::Rc<Self> { std::thread_local! { static __CELL: std::rc::Rc<" <> enumName <> "> = std::rc::Rc::new(" <> enumName <> "::" <> c <> "); } __CELL.with(std::rc::Rc::clone) }")
-          else Nothing
+          if not (Array.null ctor.fields) then Nothing
+          else let c = sanitizeIdent ctor.name in Just (" #[inline] pub fn __purust_ctor_" <> c <> "() -> std::rc::Rc<crate::" <> enumName <> "> { std::thread_local! { static __CELL: std::rc::Rc<crate::" <> enumName <> "> = std::rc::Rc::new(" <> enumName <> "::" <> c <> "); } __CELL.with(std::rc::Rc::clone) }")
         ) decl.constructors
         takeMethod = if isValueEnum valueEnums modNameStr decl.name then valueEnumBoxMethod else
           "impl " <> enumName <> " { #[inline(always)] pub fn __purust_take(&mut self) -> std::option::Option<Self> { " <> takeBody <> " }" <> nullarySingletons <> " }\n"
+        adtGlue = emitEnumFreezeAndAdt enumName (hasStandardMap && decl.name == "Map") (isValueEnum valueEnums modNameStr decl.name) (map (\c -> { ctorName: sanitizeIdent c.name, arity: Array.length c.fields }) decl.constructors)
       in
         (if isValueEnum valueEnums modNameStr decl.name then "#[derive(Clone, Copy)]" else "#[derive(Clone)]") <>
-        "\npub enum " <> enumName <> " {\n" <> String.joinWith ",\n" ctors <> "\n}\n" <> takeMethod
+        "\npub enum " <> enumName <> " {\n" <> String.joinWith ",\n" ctors <> "\n}\n" <> takeMethod <> adtGlue
     ) moduleDataDecls
 
     -- Type class dictionary structs
@@ -222,8 +222,9 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
         ) classDecl.methods
         
         fieldsCode = String.joinWith ",\n" (Array.concat [superFields, methFields])
+        allFieldNames = map (\(Tuple n _) -> recordFieldIdent renames n) (Array.concat [superclassFields classDecl, classDecl.methods])
       in
-        "#[derive(Clone)]\npub struct " <> className <> " {\n" <> fieldsCode <> "\n}\n"
+        "#[derive(Clone)]\npub struct " <> className <> " {\n" <> fieldsCode <> "\n}\n" <> emitClassFreezeAndAdt className allFieldNames
     ) coreFnMod.classDecls
 
     -- Internal workers receive a consumed cell as their final argument. Their

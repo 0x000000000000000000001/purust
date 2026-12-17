@@ -126,9 +126,10 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
               in case mbStCall of
                 Just stRes -> Just stRes
                 Nothing ->
-                  let argCodes = Array.mapWithIndex (\i rawArg ->
+                  let lInfoCaps = Set.fromFoldable lInfo.captures
+                      argCodes = Array.mapWithIndex (\i rawArg ->
                         let subsequent = Array.drop (i + 1) argsFree
-                            aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
+                            aliveForArg = Set.union (Set.union alive lInfoCaps) (Array.foldl Set.union Set.empty subsequent)
                             expectedArgTy = fromMaybe Any (Array.index lInfo.paramTypes i)
                             arg = stripRedundantAnyTyped expectedArgTy rawArg
                             argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg

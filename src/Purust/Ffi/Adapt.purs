@@ -11,16 +11,15 @@ import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
-import Purust.CodeGen (codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType)
 import Purust.DataLayout (isForeignHandle, isValueEnum)
 import Purust.Ffi.AdaptReturn (adaptReturn) as ReturnExport
-import Purust.Ffi.AdaptReturn (adaptReturn)
+import Purust.Ffi.Callbacks (adaptCallback)
 import Purust.Ffi.Handles
   ( CallCtx(..)
   , HandleMode(..)
@@ -34,6 +33,7 @@ import Purust.Ffi.Handles
   , emitAsyncAliasChecks
   , isManagedMode
   )
+import Purust.Ffi.Json (adaptJsonOptionParam, adaptJsonParam)
 import Purust.Ffi.LegacyString (adaptIdiomaticFuncN)
 import Purust.Ffi.Parser (ParsedRustFile, RustParam, RustStruct, RustTy(..))
 import Purust.Ffi.Types
@@ -42,13 +42,11 @@ import Purust.Ffi.Types
   , asAdt
   , asArrayElem
   , asClosedRecord
-  , asEffect
   , asEither
   , asMaybe
   , asNullable
   , asTuple
-  , asUncurriedEffectFn
-  , asUncurriedPureFn
+  , isPsString
   , matchStructFields
   , opaqueHandleSet
   , resolveAliasWith
@@ -215,6 +213,10 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
         else { pre: ["let " <> tmp <> "_val = " <> val <> ";"], expr: "&" <> tmp <> "_val" }
       else { pre: [], expr: val }
 
+    RJsonValue isRef ->
+      let valExpr = boxAbiToValue cfg psTy abiTy varExpr
+      in adaptJsonParam isRef valExpr tmp
+
     RCow inner -> case resolveAliasWith opaqueHandles parsed inner of
       RNamed "str" [] ->
         if abiTy == "purust_core::PursString" then
@@ -225,11 +227,15 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
           { pre: ["let " <> tmp <> "_raw = (" <> varExpr <> ").unwrap_string();"]
           , expr: "purust_core::purust_string_to_utf8_cow(&" <> tmp <> "_raw)"
           }
+      RUnsizedSlice RU16 | isPsString psTy ->
+        { pre: [], expr: "std::borrow::Cow::Owned(purust_core::purust_string_to_utf16(" <> rawStrRef abiTy varExpr <> "))" }
       RUnsizedSlice elemRust -> adaptCowSlice cfg parsed handleModes ctx psTy elemRust varExpr tmp
       _ -> { pre: [], expr: varExpr }
 
     RImplAsRef inner -> case resolveAliasWith opaqueHandles parsed inner of
       RNamed "str" [] -> adaptStrRef abiTy varExpr tmp
+      RUnsizedSlice RU16 | isPsString psTy ->
+        { pre: [], expr: "purust_core::purust_string_to_utf16(" <> rawStrRef abiTy varExpr <> ")" }
       RUnsizedSlice elemRust -> adaptZeroCopySlice cfg parsed handleModes ctx psTy elemRust varExpr tmp
       _ -> { pre: [], expr: varExpr }
 
@@ -257,8 +263,16 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
         , expr: "match " <> rcEither <> " { " <> eitherPath <> "::Right(__v) => std::result::Result::Ok(" <> okExpr <> "), " <> eitherPath <> "::Left(__e) => std::result::Result::Err(" <> errExpr <> ") }"
         }
 
+    RVec RU16 | isPsString psTy ->
+      { pre: [], expr: "purust_core::purust_string_to_utf16(" <> rawStrRef abiTy varExpr <> ")" }
+
     RVec elemRust ->
       { pre: [], expr: adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp }
+
+    RSlice RU16 | isPsString psTy ->
+      { pre: [ "let " <> tmp <> "_u16 = purust_core::purust_string_to_utf16(" <> rawStrRef abiTy varExpr <> ");" ]
+      , expr: tmp <> "_u16.as_slice()"
+      }
 
     RSlice elemRust ->
       adaptZeroCopySlice cfg parsed handleModes ctx psTy elemRust varExpr tmp
@@ -281,7 +295,7 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
 
     RImplFn { args: cbRustArgs, ret: cbRustRet } ->
       { pre: []
-      , expr: adaptCallback cfg parsed handleModes psTy abiTy cbRustArgs cbRustRet varExpr tmp
+      , expr: adaptCallback cfg parsed handleModes (adaptInlineArg cfg parsed handleModes) psTy abiTy cbRustArgs cbRustRet varExpr tmp
       }
 
     RFuncN f -> { pre: [], expr: adaptIdiomaticFuncN f.arity f.args f.ret abiTy varExpr }
@@ -289,11 +303,22 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
     RSmartPtr { kind, inner } ->
       case resolveAliasWith opaqueHandles parsed inner of
         RImplFn { args: cbRustArgs, ret: cbRustRet } ->
-          let cbExpr = adaptCallback cfg parsed handleModes psTy abiTy cbRustArgs cbRustRet varExpr tmp
+          let cbExpr = adaptCallback cfg parsed handleModes (adaptInlineArg cfg parsed handleModes) psTy abiTy cbRustArgs cbRustRet varExpr tmp
           in { pre: [], expr: wrapSmartPtr kind cbExpr }
+        RAny sendSync ->
+          let
+            base = boxAbiToValue cfg psTy abiTy varExpr
+            traitTy = if sendSync then "dyn std::any::Any + Send + Sync" else "dyn std::any::Any"
+            wrapped = case kind of
+              "Arc" -> "std::sync::Arc::new(" <> base <> ") as std::sync::Arc<" <> traitTy <> ">"
+              "Rc" -> "std::rc::Rc::new(" <> base <> ") as std::rc::Rc<" <> traitTy <> ">"
+              _ -> "Box::new(" <> base <> ") as Box<" <> traitTy <> ">"
+          in { pre: [], expr: wrapped }
         RNamed "str" [] ->
           let utf8 = "purust_core::purust_string_to_utf8_lossy(" <> rawStrRef abiTy varExpr <> ")"
           in { pre: [], expr: smartPtrFromStr kind utf8 }
+        RUnsizedSlice RU16 | isPsString psTy ->
+          { pre: [], expr: smartPtrFromVec kind ("purust_core::purust_string_to_utf16(" <> rawStrRef abiTy varExpr <> ")") }
         RUnsizedSlice elemRust ->
           let vecExpr = adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp
           in { pre: [], expr: smartPtrFromVec kind vecExpr }
@@ -435,6 +460,9 @@ adaptOptionArg cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy r
       adaptOptHandle name (fromMaybe HandleRaw (Map.lookup name handleModes)) OptHandleRef
     RNamed name _ | maybe false isManagedMode (Map.lookup name handleModes) ->
       adaptOptHandle name (fromMaybe HandleRaw (Map.lookup name handleModes)) OptHandleOwned
+    RJsonValue isRef | isNothing (asNullable psTy) && isNothing (asMaybe psTy) ->
+      let valExpr = boxAbiToValue cfg psTy abiTy varExpr
+      in adaptJsonOptionParam isRef valExpr tmp
     innerRust ->
       let
         Tuple ownedInner borrowMethod = case innerRust of
@@ -442,6 +470,7 @@ adaptOptionArg cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy r
           RSlice elem -> Tuple (RVec elem) (Just ".as_deref()")
           RRawString true -> Tuple (RRawString false) (Just ".as_ref()")
           RValue true -> Tuple (RValue false) (Just ".as_ref()")
+          RJsonValue true -> Tuple (RJsonValue false) (Just ".as_ref()")
           RRef inner -> Tuple inner (Just ".as_ref()")
           other -> Tuple other Nothing
         optExpr = case asNullable psTy of
@@ -654,95 +683,6 @@ adaptRecordToStruct cfg parsed handleModes ctx psTy st varExpr tmp =
             in f.rustField <> ": " <> valExpr
           ) matched
         in "__purust_ffi::" <> st.name <> " { " <> String.joinWith ", " fieldInits <> " }"
-
-adaptCallback
-  :: IdiomaticFfiConfig
-  -> ParsedRustFile
-  -> HandleModes
-  -> ExprType
-  -> String
-  -> Array RustTy
-  -> RustTy
-  -> String
-  -> String
-  -> String
-adaptCallback cfg parsed handleModes psTy abiTy cbRustArgs cbRustRet varExpr tmp =
-  let
-    info = case asUncurriedEffectFn psTy of
-      Just u -> { isUncurried: true, isEffectRet: false, arity: u.arity, psArgs: u.args, psRet: u.ret }
-      Nothing -> case asUncurriedPureFn psTy of
-        Just u -> { isUncurried: true, isEffectRet: false, arity: u.arity, psArgs: u.args, psRet: u.ret }
-        Nothing ->
-          let
-            psArgs = extractAllArgTypes psTy
-            psRet0 = extractFinalRetType psTy
-          in case asEffect cfg psRet0 of
-            Just effInner ->
-              { isUncurried: false, isEffectRet: true, arity: Array.length psArgs, psArgs, psRet: effInner }
-            Nothing ->
-              { isUncurried: false, isEffectRet: false, arity: Array.length psArgs, psArgs, psRet: psRet0 }
-    cbParams = Array.mapWithIndex (\i rTy -> "__cb" <> show i <> ": " <> renderRustParamType rTy) cbRustArgs
-    convertedArgs = Array.mapWithIndex (\i rTy ->
-      let
-        psArgTy = fromMaybe Any (Array.index info.psArgs i)
-        targetAbi =
-          if info.isUncurried || abiTy == "crate::UnknownType" then "crate::UnknownType"
-          else codegenExprTypeWithValueEnums cfg.valueEnums cfg.modName false psArgTy
-        boxed = info.isUncurried || targetAbi == "crate::UnknownType"
-      in adaptReturn cfg parsed handleModes psArgTy boxed targetAbi rTy ("__cb" <> show i)
-    ) cbRustArgs
-    afterInvoke =
-      if info.arity == 0 && info.isEffectRet then
-        "let __cb_raw = (" <> varExpr <> ").unwrap_func1()(purust_core::Value::Unit);"
-      else
-        let
-          invokeExpr =
-            if info.isUncurried || abiTy == "crate::UnknownType" then
-              "(" <> varExpr <> ").unwrap_func" <> show info.arity <> "()(" <> String.joinWith ", " convertedArgs <> ")"
-            else
-              "(" <> varExpr <> ")(" <> String.joinWith ", " convertedArgs <> ")"
-        in if info.isEffectRet then
-          "let __cb_eff = " <> invokeExpr <> "; let __cb_raw = __cb_eff.unwrap_func1()(purust_core::Value::Unit);"
-        else
-          "let __cb_raw = " <> invokeExpr <> ";"
-    retAbi =
-      if info.isUncurried || info.isEffectRet || abiTy == "crate::UnknownType" then "crate::UnknownType"
-      else codegenExprTypeWithValueEnums cfg.valueEnums cfg.modName true info.psRet
-    retAdapt = case cbRustRet of
-      RUnit -> "let _ = __cb_raw;"
-      _ -> adaptInlineArg cfg parsed handleModes CtxPure info.psRet retAbi cbRustRet "__cb_raw" (tmp <> "_ret")
-  in
-    "move |" <> String.joinWith ", " cbParams <> "| { " <> afterInvoke <> " " <> retAdapt <> " }"
-
-renderRustParamType :: RustTy -> String
-renderRustParamType = case _ of
-  RUnit -> "()"
-  RBool -> "bool"
-  RChar -> "char"
-  RI64 -> "i64"
-  RI32 -> "i32"
-  RIsize -> "isize"
-  RU64 -> "u64"
-  RU32 -> "u32"
-  RU16 -> "u16"
-  RU8 -> "u8"
-  RUsize -> "usize"
-  RF64 -> "f64"
-  RF32 -> "f32"
-  RStr -> "&str"
-  RString -> "String"
-  RRawString true -> "&purust_core::RawString"
-  RRawString false -> "purust_core::RawString"
-  RValue true -> "&purust_core::Value"
-  RValue false -> "purust_core::Value"
-  ROption inner -> "std::option::Option<" <> renderRustParamType inner <> ">"
-  RVec inner -> "Vec<" <> renderRustParamType inner <> ">"
-  RSlice inner -> "&[" <> renderRustParamType inner <> "]"
-  RTuple a b -> "(" <> renderRustParamType a <> ", " <> renderRustParamType b <> ")"
-  RRef inner -> "&" <> renderRustParamType inner
-  RMutRef inner -> "&mut " <> renderRustParamType inner
-  RNamed n _ -> "__purust_ffi::" <> n
-  _ -> "_"
 
 unboxHandleRc :: IdiomaticFfiConfig -> ParsedRustFile -> String -> String -> String -> String
 unboxHandleRc _ _ handleName abiTy varExpr =

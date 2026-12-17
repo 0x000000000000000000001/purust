@@ -2,8 +2,16 @@ package Main
 
 import (
 	"os"
+	"runtime/debug"
 	"runtime/pprof"
 )
+
+func init() {
+	if os.Getenv("GOGC") == "" && os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetGCPercent(800)
+		debug.SetMemoryLimit(16 << 30)
+	}
+}
 
 var cpuProfileFile *os.File
 
@@ -44,4 +52,9 @@ func StopCpuProfile() {
 func ExitFailure() {
 	StopCpuProfile()
 	os.Exit(1)
+}
+
+func ExitSuccess() {
+	StopCpuProfile()
+	os.Exit(0)
 }

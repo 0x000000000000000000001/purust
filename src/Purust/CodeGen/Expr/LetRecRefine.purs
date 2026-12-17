@@ -44,7 +44,7 @@ selectBorrowedCaps
   -> Array String
   -> Array NeutralExpr
   -> { refCaps :: Set.Set String, rcCaps :: Set.Set String }
-selectBorrowedCaps valueEnums currentMod reuseContext bound excluded capturedArr bodies =
+selectBorrowedCaps valueEnums currentMod reuseContext bound excluded capturedArr _bodies =
   let
     blocked = Set.unions
       [ excluded
@@ -75,7 +75,7 @@ selectBorrowedCaps valueEnums currentMod reuseContext bound excluded capturedArr
       , Map.keys reuseContext.deferredDirectEffVars
       , Map.keys reuseContext.borrowedTupleVars
       ]
-    canBorrow c = not (Set.member c blocked) && Array.all (\b -> not (isVarCapturedByClosure c b)) bodies
+    canBorrow c = not (Set.member c blocked)
     reprOf c = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))
     refCaps = Set.fromFoldable (Array.filter (\c -> canBorrow c && reprOf c == "crate::UnknownType") capturedArr)
     rcCaps = Set.fromFoldable (Array.filter (\c ->
