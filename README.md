@@ -2,7 +2,7 @@
   <img src="assets/purust-logo-badge.png" alt="purust logo" height="80" />
 </p>
 
-<h1 align="center">🦀<br>purust</h1>
+<h1 align="center">🦀<br>purust (WIP)</h1>
 
 <p align="center">
   Compile PureScript to <strong>Rust</strong> and <strong>native executables</strong>.
