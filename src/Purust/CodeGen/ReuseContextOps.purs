@@ -102,6 +102,7 @@ clearNestedFnLocals ctx = (clearBranchTargets ctx)
   , lazySelfVars = Map.empty
   , worklistNextVars = Map.empty
   , spineInitVec = Nothing
+  , localConstDicts = Map.filter (\d -> Set.isEmpty d.fvs) ctx.localConstDicts
   }
 
 -- | Transition `ReuseContext` across a Rust `move ||` closure boundary: shadow
@@ -188,6 +189,7 @@ shadowReuseVars names ctx =
           || Map.member s r.unboxedLocalRecs
           || Map.member s r.unwrappedUncurriedVars
           || Map.member s r.deadCellCandidates
+          || (not (Map.isEmpty r.localConstDicts) && (Map.member s r.localConstDicts || Array.any (\d -> Set.member s d.fvs) (Array.fromFoldable (Map.values r.localConstDicts))))
           || maybe false (\ase -> ase.envParam == s) r.activeScopedEnv then
           r
             { hoistedRefs = Map.delete s r.hoistedRefs
@@ -257,6 +259,7 @@ shadowReuseVars names ctx =
             , smallMulIntVars = Set.delete s r.smallMulIntVars
             , smallMulMaybeIntVars = Set.delete s r.smallMulMaybeIntVars
             , localRangeFns = Map.filter (\lr -> not (Set.member s (freeVariables lr.loExpr))) (Map.delete s r.localRangeFns)
+            , localConstDicts = if Map.isEmpty r.localConstDicts then r.localConstDicts else Map.filter (\d -> not (Set.member s d.fvs)) (Map.delete s r.localConstDicts)
             , activeScopedEnv = r.activeScopedEnv >>= \ase -> if ase.envParam == s then Nothing else Just ase
             }
         else r
@@ -476,6 +479,7 @@ emptyReuseContext =
   , valBorrowFns: Map.empty
   , localStateIdApps: Set.empty
   , phantomFunctors: Set.empty
+  , localConstDicts: Map.empty
   , localTraversables: Map.empty
   , localCtorHelpers: Map.empty
   , localFoldStepFns: Map.empty

@@ -90,6 +90,9 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                   || nm == "Data_Int_floor" || nm == "Data_Int_ceil" || nm == "Data_Int_round"
                   || nm == "Data_Number_sqrt" || nm == "Data_Number_abs" || nm == "Data_Number_sin" || nm == "Data_Number_cos"
                   || nm == "Data_String_CodeUnits_length" || nm == "Data_Char_toCharCode" || nm == "Data_Enum_fromEnum"
+                  || nm == "Data_Ord_ordIntImpl" || nm == "Data_Ord_ordNumberImpl"
+                  || nm == "Data_Ord_ordCharImpl" || nm == "Data_Ord_ordBooleanImpl"
+                  || nm == "Data_Ord_ordStringImpl"
                 Nothing -> false
           in pureFn && Array.all goP argsArr
         UncurriedApp fn args ->
@@ -98,6 +101,9 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                 Nothing -> false
               pureFn = isPureLocal || isJust (matchFusedOptCall currentMod (NeutralExpr syn)) || case directCallName currentMod fn of
                 Just nm -> nm == "Data_Array_unsafeIndexImpl" || nm == "Data_Array_indexImpl"
+                  || nm == "Data_Ord_ordIntImpl" || nm == "Data_Ord_ordNumberImpl"
+                  || nm == "Data_Ord_ordCharImpl" || nm == "Data_Ord_ordBooleanImpl"
+                  || nm == "Data_Ord_ordStringImpl"
                 Nothing -> false
           in pureFn && Array.all goP args
         _ -> false

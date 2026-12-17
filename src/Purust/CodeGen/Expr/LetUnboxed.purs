@@ -28,6 +28,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.Analysis.ReturnCells (reuseNestedConstructor)
+import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
 import Purust.CodeGen.Expr.LetFlatChain (matchDeferredDirectEffLet)
 import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr, tryEmitStackStrAppend)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, countedUsizeExpr, matchBoundedLocalExpr, matchFusedOptCall, matchUnboxedVarAccess, ownedFieldsPattern, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, resolveInvariantOffsetWith, unboxedAccessFieldTy, varUsesTagOrField)
@@ -44,7 +45,13 @@ import Purust.Opt.ArenaRegion.Analysis (codegenTypeInArena, unboxedRetRustTypeIn
 
 shadowLetReuseContext :: String -> String -> NeutralExpr -> Maybe LoopContext -> ReuseContext -> ReuseContext
 shadowLetReuseContext currentMod name val newMbLoop reuseContext =
-  if Set.member name reuseContext.borrowedStrVars
+  let
+    needsConstDictTrack = not reuseContext.devMode && isPureConstDictRecord val
+    hasConstDictShadow = not (Map.isEmpty reuseContext.localConstDicts)
+      && (Map.member name reuseContext.localConstDicts
+            || Array.any (\d -> Set.member name d.fvs) (Array.fromFoldable (Map.values reuseContext.localConstDicts)))
+    baseShadowed =
+      if Set.member name reuseContext.borrowedStrVars
     || Set.member name reuseContext.stackStrVars
     || Set.member name reuseContext.borrowedAdtVars
     || Set.member name reuseContext.borrowedRcAdtVars
@@ -83,6 +90,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
     || Set.member name reuseContext.localInt32Vars
     || Set.member name reuseContext.smallMulIntVars
     || Set.member name reuseContext.smallMulMaybeIntVars
+    || hasConstDictShadow
     || maybe false (\ase -> ase.envParam == name) reuseContext.activeScopedEnv then
     let valFvsForDead = Set.insert name (freeVariables val)
     in reuseContext
@@ -150,9 +158,13 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       , localInt32Vars = Set.delete name reuseContext.localInt32Vars
       , smallMulIntVars = Set.delete name reuseContext.smallMulIntVars
       , smallMulMaybeIntVars = Set.delete name reuseContext.smallMulMaybeIntVars
+      , localConstDicts = if Map.isEmpty reuseContext.localConstDicts then reuseContext.localConstDicts else Map.filter (\d -> not (Set.member name d.fvs)) (Map.delete name reuseContext.localConstDicts)
       , activeScopedEnv = reuseContext.activeScopedEnv >>= \ase -> if ase.envParam == name then Nothing else Just ase
       }
-  else reuseContext
+      else reuseContext
+  in if needsConstDictTrack then
+       baseShadowed { localConstDicts = Map.insert name { expr: val, fvs: freeVariables val } baseShadowed.localConstDicts }
+     else baseShadowed
 
 tryEmitDeadCellTransfer :: ExprCtx -> NeutralExpr -> Maybe String
 tryEmitDeadCellTransfer { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } val =

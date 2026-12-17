@@ -436,6 +436,7 @@ type ReuseContext =
   , valBorrowFns :: Map String (Set Int)
   , localStateIdApps :: Set String
   , phantomFunctors :: Set String
+  , localConstDicts :: Map String { expr :: NeutralExpr, fvs :: Set String }
   , localTraversables :: Map String { appParam :: String, fParam :: String, xParam :: String, xTy :: ExprType, body :: NeutralExpr }
   , localCtorHelpers :: Map String { params :: Array String, argTypes :: Array ExprType, body :: NeutralExpr }
   , localFoldStepFns :: Map String { params :: Array String, argTypes :: Array ExprType, body :: NeutralExpr }

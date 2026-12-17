@@ -2,6 +2,7 @@
 module Purust.CodeGen.Array.EmitConstTraverse
   ( computeModulePhantomFunctors
   , emitConstArrayTraverse
+  , isPureConstDictRecord
   ) where
 
 import Prelude
@@ -88,12 +89,23 @@ hasEffectSyntax e = case stripCodegenWrappers e of
   NeutralExpr (UncurriedEffectApp _ _) -> true
   _ -> Array.any hasEffectSyntax (exprChildren e)
 
+-- | True when a pure `Let` RHS is a dictionary record (`Apply`, `Applicative`,
+-- | or `Functor`) that `matchConstApplicative` may need to resolve across outer
+-- | `Let` bindings (for example when a dictionary is hoisted/shared across branches).
+isPureConstDictRecord :: NeutralExpr -> Boolean
+isPureConstDictRecord e = case stripCodegenWrappers e of
+  NeutralExpr (Lit (LitRecord props)) ->
+    Array.any (\(Prop k _) -> k == "apply" || k == "Apply0" || k == "map") props
+      && not (hasEffectSyntax e)
+  _ -> false
+
 matchConstApplicative
   :: String
   -> Set.Set String
+  -> Map.Map String { expr :: NeutralExpr, fvs :: Set.Set String }
   -> NeutralExpr
   -> Maybe { emptyBody :: NeutralExpr, combineExpr :: NeutralExpr }
-matchConstApplicative currentMod phantomFunctors dictExpr =
+matchConstApplicative currentMod phantomFunctors localConstDicts dictExpr =
   let
     peelLets env peeled e = case stripCodegenWrappers e of
       NeutralExpr (Let mbId lvl v b) | not (hasEffectSyntax v) ->
@@ -105,8 +117,12 @@ matchConstApplicative currentMod phantomFunctors dictExpr =
     { env: letEnv, peeled: peeledNames, body: dictBody } = peelLets Map.empty Set.empty dictExpr
     resolve depth e
       | depth > 8 = e
-      | otherwise = case localVarName e >>= \nm -> Map.lookup nm letEnv of
-          Just v -> resolve (depth + 1) v
+      | otherwise = case localVarName e of
+          Just nm -> case Map.lookup nm letEnv of
+            Just v -> resolve (depth + 1) v
+            Nothing -> case Map.lookup nm localConstDicts of
+              Just d -> resolve (depth + 1) d.expr
+              Nothing -> e
           Nothing -> e
     findProp k props = case Array.find (\(Prop pk _) -> pk == k) props of
       Just (Prop _ v) -> Just v
@@ -228,7 +244,7 @@ emitConstArrayTraverse emitExpr renames valueEnums currentMod allZeroArity reuse
       , directCallName currentMod travDict == Just "Data_TraversableWithIndex_traversableWithIndexArray" ->
           Just { withIndex: true, appDict, fExpr, arr }
     _, _ -> Nothing
-  { emptyBody, combineExpr } <- matchConstApplicative currentMod reuseContext.phantomFunctors spec.appDict
+  { emptyBody, combineExpr } <- matchConstApplicative currentMod reuseContext.phantomFunctors reuseContext.localConstDicts spec.appDict
   let
     arity = if spec.withIndex then 2 else 1
     argLoop = argLoopContext mbLoop

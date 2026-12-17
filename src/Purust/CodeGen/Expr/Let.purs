@@ -14,6 +14,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident, Literal(..), Pr
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level, Pair(..))
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
+import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
 import Purust.CodeGen.Array.EmitTraverseCow (tryEmitCowTraverseMaybe)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
@@ -24,7 +25,7 @@ import Purust.CodeGen.Expr.LetOptBranch (tryEmitFusedOptBranch)
 import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectLetFn)
 import Purust.CodeGen.Expr.LetUnboxed (shadowLetReuseContext, tryEmitBorrowedRefOrAdtLet, tryEmitCuSliceOrStackStrLet, tryEmitDeadCellTransfer, tryEmitDeferredDirectEffLet, tryEmitLinearOrQueueLet, tryEmitRecDeltaOrDirectRecLet, tryEmitUnboxedFieldLet, tryEmitUnboxedLet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, canHitFailCtor, continuesLoop, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, tailRecEffectCall)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, shadowReuseVars, unboxRet)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, containsIdentifier, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.ReuseContextOps (firstLazyOr)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildren, exprMentionsVar, freeVariables, inlineBranchAppLet, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, stripCodegenWrappers, unwrapType)
@@ -223,9 +224,13 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                       Just ar | letValProducesArena ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound val ->
                         bodyReuse { activeArena = Just (ar { localArenaVars = Set.insert name ar.localArenaVars, rcInParams = Set.delete name ar.rcInParams }) }
                       _ -> bodyReuse
-                in "{\n    let mut " <> name <> " = " <> emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val <> ";\n" <>
-                   deadCode <>
-                   "    " <> emitExpr renames valueEnums currentMod allZeroArity plainBodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
+                    plainBodyCode = emitExpr renames valueEnums currentMod allZeroArity plainBodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
+                in if not reuseContext.devMode && isPureConstDictRecord val && not (containsIdentifier name plainBodyCode) then
+                     plainBodyCode
+                   else
+                     "{\n    let mut " <> name <> " = " <> emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val <> ";\n" <>
+                     deadCode <>
+                     "    " <> plainBodyCode <> "\n}"
       in firstLazyOr
         [ \_ -> tryEmitUnboxedLet exprCtx bodyReuse name newBound newMbLoop aliveForValOf deadCode val body
         , \_ -> tryEmitUnboxedFieldLet exprCtx bodyReuse name newBound newMbLoop usedInBody aliveForValOf val body

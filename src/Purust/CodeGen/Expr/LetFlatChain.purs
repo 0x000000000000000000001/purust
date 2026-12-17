@@ -28,6 +28,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
+import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.LetFusedBranches (matchRegexMatchVal, matchSplitFoldLet, matchUnconsVal)
 import Purust.CodeGen.Expr.LetMapLookup (isMapFindMinMaxExpr, isMapLookupExpr)
@@ -242,8 +243,16 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                 chainMbLoop = case st.mbLoop of
                   Just l | l.name == chainName -> Nothing
                   _ -> st.mbLoop
-                nextReuse = shadowReuseVars [ chainName ] st.reuse
-                nextBoxReuse = shadowReuseVars [ chainName ] st.boxReuse
+                nextReuse0 = shadowReuseVars [ chainName ] st.reuse
+                nextBoxReuse0 = shadowReuseVars [ chainName ] st.boxReuse
+                trackDict = not st.reuse.devMode && isPureConstDictRecord chainLet.value
+                dictEntry = if trackDict then Just { expr: chainLet.value, fvs: freeVariables chainLet.value } else Nothing
+                nextReuse = case dictEntry of
+                  Just d -> nextReuse0 { localConstDicts = Map.insert chainName d nextReuse0.localConstDicts }
+                  Nothing -> nextReuse0
+                nextBoxReuse = case dictEntry of
+                  Just d -> nextBoxReuse0 { localConstDicts = Map.insert chainName d nextBoxReuse0.localConstDicts }
+                  Nothing -> nextBoxReuse0
                 line = indent <> "let mut " <> chainName <> " = " <> chainValCode <> ";\n" <> chainDead
             in { lines: Cons line st.lines, bound: Map.insert chainName chainValTy st.bound, mbLoop: chainMbLoop, reuse: nextReuse, boxReuse: nextBoxReuse }
           initStep = { lines: Nil, bound, mbLoop, reuse: reuseContext, boxReuse: boxCtx }
