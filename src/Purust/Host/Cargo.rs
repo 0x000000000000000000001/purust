@@ -19,6 +19,9 @@ pub fn buildCargoBinary(
     if quiet {
         cmd.arg("--quiet");
     }
+    if std::env::var_os("RUST_MIN_STACK").is_none() {
+        cmd.env("RUST_MIN_STACK", "33554432");
+    }
     let output = match cmd.output() {
         Ok(o) => o,
         Err(e) => return format!("failed to execute cargo: {}", e),

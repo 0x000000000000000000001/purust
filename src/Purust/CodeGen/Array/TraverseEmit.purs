@@ -18,7 +18,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), EmitExprFn, LoopContext, PayloadGuess(..), ReuseContext, SortOrdKind(..), UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFoldStep2, freeVariables, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, extractStateValueBody, inferTypeExpr, isNativeInt32Expr, matchIntRefRead, unsafeInt32Vars)
+import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, extractStateValueBody, inferTypeExpr, isNativeInt32Expr, matchIntRefRead, shadowReuseVars, unsafeInt32Vars)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, stripEffectLambda, mergePayload, evalEffectCode)
 import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
@@ -51,8 +51,9 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
     boxTo targetTy curBound expr =
       let raw = emitExpr renames valueEnums currentMod allZeroArity baseCtx argLoop aritiesMap globalClassFields curBound alive false expr
       in boxUnbox renames valueEnums globalClassFields currentMod targetTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound expr) raw
-    boxToWithAlive targetTy curBound curAlive expr =
-      let raw = emitExpr renames valueEnums currentMod allZeroArity baseCtx argLoop aritiesMap globalClassFields curBound curAlive false expr
+    boxToWithAlive = boxWith baseCtx
+    boxWith ctx targetTy curBound curAlive expr =
+      let raw = emitExpr renames valueEnums currentMod allZeroArity ctx argLoop aritiesMap globalClassFields curBound curAlive false expr
       in boxUnbox renames valueEnums globalClassFields currentMod targetTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound expr) raw
   in case spec of
     TraverseArray { kind, withIndex, fn: fExpr, arr } ->
@@ -131,7 +132,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
                      if executesInEffectBlock currentMod realEff then
                        emitExpr renames valueEnums currentMod allZeroArity stepReuse Nothing aritiesMap globalClassFields curBound curAlive true realEff
                      else
-                       evalEffectCode (boxToWithAlive Any curBound curAlive realEff)
+                       evalEffectCode (boxWith stepReuse Any curBound curAlive realEff)
                in if outElemTy == Int then "(" <> effCode <> ").unwrap_int()" else effCode
         unboxedMaybe = case kind, reuseContext.targetUnboxedRet of
           ArrayMonadMaybe, Just (UnboxedMaybe Any) -> true
@@ -176,13 +177,13 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
           ArrayMonadEffect -> genEffVal stepReuse outElemTy curBound curAlive stepExpr
           ArrayMonadMaybe -> case stripCodegenWrappers stepExpr of
             NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Just") [ Tuple _ v ]) ->
-              boxToWithAlive outElemTy curBound curAlive v
+              boxWith stepReuse outElemTy curBound curAlive v
             NeutralExpr (Branch bs def) ->
               let bsArr = NonEmptyArray.toArray bs
                   parts = Array.mapWithIndex (\i (Pair c b) ->
                     let rest = Array.drop (i + 1) bsArr
                         vRest = Array.foldl (\acc (Pair rc rb) -> Set.union acc (Set.union (freeVariables rc) (freeVariables rb))) (freeVariables def) rest
-                        cCode = boxToWithAlive Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
+                        cCode = boxWith stepReuse Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
                     in "if " <> cCode <> " { " <> genInfallibleVal stepReuse outElemTy curBound curAlive b <> " }"
                   ) bsArr
               in String.joinWith " else " parts <> " else { " <> genInfallibleVal stepReuse outElemTy curBound curAlive def <> " }"
@@ -194,18 +195,18 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
                   vCode = emitExpr renames valueEnums currentMod allZeroArity stepReuse Nothing aritiesMap globalClassFields curBound (Set.union curAlive bVars) false v
                   vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
                   dead = if Set.member nm bVars then "" else "drop(" <> nm <> "); "
-              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genInfallibleVal stepReuse outElemTy (Map.insert nm vTy curBound) curAlive b <> " }"
+              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genInfallibleVal (shadowReuseVars [ nm ] stepReuse) outElemTy (Map.insert nm vTy curBound) curAlive b <> " }"
             NeutralExpr (Fail _) -> "unimplemented!()"
             _ -> "unreachable!()"
           ArrayMonadEither -> case stripCodegenWrappers stepExpr of
             NeutralExpr (CtorSaturated _ _ (ProperName "Either") (Ident "Right") [ Tuple _ v ]) ->
-              boxToWithAlive outElemTy curBound curAlive v
+              boxWith stepReuse outElemTy curBound curAlive v
             NeutralExpr (Branch bs def) ->
               let bsArr = NonEmptyArray.toArray bs
                   parts = Array.mapWithIndex (\i (Pair c b) ->
                     let rest = Array.drop (i + 1) bsArr
                         vRest = Array.foldl (\acc (Pair rc rb) -> Set.union acc (Set.union (freeVariables rc) (freeVariables rb))) (freeVariables def) rest
-                        cCode = boxToWithAlive Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
+                        cCode = boxWith stepReuse Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
                     in "if " <> cCode <> " { " <> genInfallibleVal stepReuse outElemTy curBound curAlive b <> " }"
                   ) bsArr
               in String.joinWith " else " parts <> " else { " <> genInfallibleVal stepReuse outElemTy curBound curAlive def <> " }"
@@ -217,7 +218,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
                   vCode = emitExpr renames valueEnums currentMod allZeroArity stepReuse Nothing aritiesMap globalClassFields curBound (Set.union curAlive bVars) false v
                   vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
                   dead = if Set.member nm bVars then "" else "drop(" <> nm <> "); "
-              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genInfallibleVal stepReuse outElemTy (Map.insert nm vTy curBound) curAlive b <> " }"
+              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genInfallibleVal (shadowReuseVars [ nm ] stepReuse) outElemTy (Map.insert nm vTy curBound) curAlive b <> " }"
             NeutralExpr (Fail _) -> "unimplemented!()"
             _ -> "unreachable!()"
         genStep stepReuse outElemTy pushFn isInt32 curBound curAlive stepExpr = case kind of
@@ -225,7 +226,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
             pushFn isInt32 (genEffVal stepReuse outElemTy curBound curAlive stepExpr)
           ArrayMonadMaybe -> case stripCodegenWrappers stepExpr of
             NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Just") [ Tuple _ v ]) ->
-              pushFn isInt32 (boxToWithAlive outElemTy curBound curAlive v)
+              pushFn isInt32 (boxWith stepReuse outElemTy curBound curAlive v)
             NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Nothing") []) ->
               breakNothing
             NeutralExpr (Branch bs def) ->
@@ -233,7 +234,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
                   parts = Array.mapWithIndex (\i (Pair c b) ->
                     let rest = Array.drop (i + 1) bsArr
                         vRest = Array.foldl (\acc (Pair rc rb) -> Set.union acc (Set.union (freeVariables rc) (freeVariables rb))) (freeVariables def) rest
-                        cCode = boxToWithAlive Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
+                        cCode = boxWith stepReuse Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
                     in "if " <> cCode <> " { " <> genStep stepReuse outElemTy pushFn isInt32 curBound curAlive b <> " }"
                   ) bsArr
               in String.joinWith " else " parts <> " else { " <> genStep stepReuse outElemTy pushFn isInt32 curBound curAlive def <> " }"
@@ -245,23 +246,23 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
                   vCode = emitExpr renames valueEnums currentMod allZeroArity stepReuse Nothing aritiesMap globalClassFields curBound (Set.union curAlive bVars) false v
                   vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
                   dead = if Set.member nm bVars then "" else "drop(" <> nm <> "); "
-              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genStep stepReuse outElemTy pushFn isInt32 (Map.insert nm vTy curBound) curAlive b <> " }"
+              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genStep (shadowReuseVars [ nm ] stepReuse) outElemTy pushFn isInt32 (Map.insert nm vTy curBound) curAlive b <> " }"
             NeutralExpr (Fail _) -> "unimplemented!()"
             _ ->
-              let mCode = boxToWithAlive maybeAdt curBound curAlive stepExpr
+              let mCode = boxWith stepReuse maybeAdt curBound curAlive stepExpr
                   justVal = if isInt32 then "__tv.unwrap_int()" else "__tv.clone()"
               in "{ let __tm: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; match __tm.as_ref() { " <> maybePrefix <> "Maybe::Just(__tv) => " <> pushFn isInt32 justVal <> ", " <> maybePrefix <> "Maybe::Nothing => " <> breakNothing <> " } }"
           ArrayMonadEither -> case stripCodegenWrappers stepExpr of
             NeutralExpr (CtorSaturated _ _ (ProperName "Either") (Ident "Right") [ Tuple _ v ]) ->
-              pushFn isInt32 (boxToWithAlive outElemTy curBound curAlive v)
+              pushFn isInt32 (boxWith stepReuse outElemTy curBound curAlive v)
             NeutralExpr (CtorSaturated _ _ (ProperName "Either") (Ident "Left") [ Tuple _ e ]) ->
-              breakLeft (boxToWithAlive Any curBound curAlive e)
+              breakLeft (boxWith stepReuse Any curBound curAlive e)
             NeutralExpr (Branch bs def) ->
               let bsArr = NonEmptyArray.toArray bs
                   parts = Array.mapWithIndex (\i (Pair c b) ->
                     let rest = Array.drop (i + 1) bsArr
                         vRest = Array.foldl (\acc (Pair rc rb) -> Set.union acc (Set.union (freeVariables rc) (freeVariables rb))) (freeVariables def) rest
-                        cCode = boxToWithAlive Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
+                        cCode = boxWith stepReuse Boolean curBound (Set.union curAlive (Set.union (freeVariables b) vRest)) c
                     in "if " <> cCode <> " { " <> genStep stepReuse outElemTy pushFn isInt32 curBound curAlive b <> " }"
                   ) bsArr
               in String.joinWith " else " parts <> " else { " <> genStep stepReuse outElemTy pushFn isInt32 curBound curAlive def <> " }"
@@ -273,10 +274,10 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
                   vCode = emitExpr renames valueEnums currentMod allZeroArity stepReuse Nothing aritiesMap globalClassFields curBound (Set.union curAlive bVars) false v
                   vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
                   dead = if Set.member nm bVars then "" else "drop(" <> nm <> "); "
-              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genStep stepReuse outElemTy pushFn isInt32 (Map.insert nm vTy curBound) curAlive b <> " }"
+              in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genStep (shadowReuseVars [ nm ] stepReuse) outElemTy pushFn isInt32 (Map.insert nm vTy curBound) curAlive b <> " }"
             NeutralExpr (Fail _) -> "unimplemented!()"
             _ ->
-              let eCode = boxToWithAlive eitherAdt curBound curAlive stepExpr
+              let eCode = boxWith stepReuse eitherAdt curBound curAlive stepExpr
                   rightVal = if isInt32 then "__tv.unwrap_int()" else "__tv.clone()"
               in "{ let __te: std::rc::Rc<" <> eitherPrefix <> "Either> = " <> eCode <> "; match __te.as_ref() { " <> eitherPrefix <> "Either::Right(__tv) => " <> pushFn isInt32 rightVal <> ", " <> eitherPrefix <> "Either::Left(__tl) => " <> breakLeft "__tl.clone()" <> " } }"
         wrapResult outWrap bodyStmt = case kind of
@@ -320,8 +321,9 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
               bindIdx = if withIndex && idxParam /= "_" then "            let mut " <> idxParam <> ": i64 = __trav_i as i64;\n" else ""
               bindElBoxed = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__trav_el" <> ";\n" else ""
               bindElInt = if elParam /= "_" then if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __trav_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__trav_el)" <> ";\n" else ""
-              emitLoopWith stepReuse =
-                if not (bodyCanFail body) && (unwrapType elTy == Int || unwrapType elTy == Any) then
+              emitLoopWith ctx =
+                let stepReuse = shadowReuseVars [ idxParam, elParam ] ctx
+                in if not (bodyCanFail body) && (unwrapType elTy == Int || unwrapType elTy == Any) then
                   let effValRaw = genInfallibleVal stepReuse outElemTy loopBound loopAlive body
                       effVal = if outIsInt then "(" <> effValRaw <> ") as i32" else effValRaw
                       int32MapExpr =

@@ -110,10 +110,12 @@ isVarCapturedByClosure target = go
     UncurriedAbs _ _ -> Set.member target (freeVariables e)
     UncurriedEffectAbs _ _ -> Set.member target (freeVariables e)
     EffectDefer _ -> Set.member target (freeVariables e)
+    EffectBind _ _ _ _ -> Set.member target (freeVariables e)
+    EffectPure _ -> Set.member target (freeVariables e)
+    PrimEffect _ -> Set.member target (freeVariables e)
+    UncurriedEffectApp _ _ -> Set.member target (freeVariables e)
     LetRec _ _ _ -> Set.member target (freeVariables e)
     Let mbId lvl v b ->
-      go v || (localIdentOf mbId lvl /= target && go b)
-    EffectBind mbId lvl v b ->
       go v || (localIdentOf mbId lvl /= target && go b)
     _ -> Array.any go (exprChildren e)
 

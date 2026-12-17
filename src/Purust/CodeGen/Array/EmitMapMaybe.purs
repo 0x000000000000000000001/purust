@@ -4,7 +4,7 @@ module Purust.CodeGen.Array.EmitMapMaybe
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustCharLiteral, rustStrLiteral)
@@ -20,7 +20,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), EmitExprFn, EqElemKind(..), LoopContext, PayloadGuess(..), ReuseContext, SortOrdKind(..))
 import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, extractAllArgTypes, extractDirectAbsParams, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (inferTypeExpr, shouldUseStackStr)
+import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars, shouldUseStackStr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, mergePayload)
 import Purust.CodeGen.Expr.PrimEmit (tryEmitStackStrAppend)
 import Purust.CodeGen.Expr.StrTemplateOpt (collectStrCharTemplates, extractStrCharStr, onlyPacked7StrUses)
@@ -56,6 +56,9 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
           let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound fExpr)
               elParam = fromMaybe "_" (Array.index params 0)
               elTy = fromMaybe Any (Array.index argTys 0)
+              -- The fused callback binds an owned element, even if its
+              -- name shadows a borrowed capture of the enclosing helper.
+              bodyReuse = shadowReuseVars [ elParam ] baseCtx
               loopBound = if elParam /= "_" then Map.insert elParam elTy bound else bound
               outerFree = Set.delete elParam (freeVariables body)
               loopAlive = Set.delete elParam (Set.union alive outerFree)
@@ -145,10 +148,14 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                     let nm = case mbId of
                           Just (Ident n) -> sanitizeIdent n
                           Nothing -> "lvl_" <> show (unwrap lvl)
+                        bodyCtx = shadowReuseVars [ nm ] curCtx
                         bVars = freeVariables b
                         vAlive = Set.union curAlive bVars
+                        isStrAppendV = case stripCodegenWrappers v of
+                          NeutralExpr (PrimOp (Op2 OpStringAppend _ _)) -> true
+                          _ -> false
                         mbSS =
-                          if Set.member nm bVars && shouldUseStackStr currentMod aritiesMap curCtx.strBorrowFns nm b then
+                          if isStrAppendV && Set.member nm bVars && shouldUseStackStr currentMod aritiesMap curCtx.strBorrowFns nm b then
                             tryEmitStackStrAppend emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound vAlive v
                           else Nothing
                     in case mbSS, Map.lookup nm tplMap of
@@ -157,39 +164,26 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                         , localVarName t.ch == Just elParam
                         , onlyPacked7StrUses currentMod curCtx nm b ->
                             let pkVar = "__purust_pk_" <> nm
-                                pkCtx = curCtx
-                                  { packedStr7Vars = Map.insert nm pkVar curCtx.packedStr7Vars
-                                  , stackStrVars = Set.delete nm curCtx.stackStrVars
-                                  , borrowedStrVars = Set.delete nm curCtx.borrowedStrVars
-                                  }
-                                ssCtx = curCtx
-                                  { stackStrVars = Set.insert nm curCtx.stackStrVars
-                                  , borrowedStrVars = Set.delete nm curCtx.borrowedStrVars
-                                  , packedStr7Vars = Map.delete nm curCtx.packedStr7Vars
-                                  }
+                                pkCtx = bodyCtx { packedStr7Vars = Map.insert nm pkVar bodyCtx.packedStr7Vars }
+                                ssCtx = bodyCtx { stackStrVars = Set.insert nm bodyCtx.stackStrVars }
                                 chExpr = if unwrapType elTy == Char then elParam else "(" <> elParam <> ").unwrap_char()"
                                 fastArm = genStep Map.empty pkCtx (Map.insert nm String curBound) curAlive b
                                 slowArm = genStep Map.empty ssCtx (Map.insert nm String curBound) curAlive b
                                 coldShadow = if unwrapType elTy == Char then "let mut " <> elParam <> " = " <> elParam <> "; " else ""
                             in "{ let " <> pkVar <> ": u64 = " <> tplVar <> ".pack_char(" <> chExpr <> "); if " <> pkVar <> " != 0 { " <> fastArm <> " } else { " <> coldShadow <> "purust_core::cold_call(|| { let mut " <> nm <> " = " <> ssCode <> "; " <> slowArm <> " }); } }"
                       Just ssCode, _ ->
-                        let nextCtx = curCtx
-                              { stackStrVars = Set.insert nm curCtx.stackStrVars
-                              , borrowedStrVars = Set.delete nm curCtx.borrowedStrVars
-                              , packedStr7Vars = Map.delete nm curCtx.packedStr7Vars
-                              }
+                        let nextCtx = bodyCtx { stackStrVars = Set.insert nm bodyCtx.stackStrVars }
                         in "{ let mut " <> nm <> " = " <> ssCode <> "; " <> genStep (Map.delete nm tplMap) nextCtx (Map.insert nm String curBound) curAlive b <> " }"
                       Nothing, _ ->
                         let vCode = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound vAlive false v
                             vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
                             dead = if Set.member nm bVars then "" else "drop(" <> nm <> "); "
-                            nextCtx = curCtx { stackStrVars = Set.delete nm curCtx.stackStrVars, packedStr7Vars = Map.delete nm curCtx.packedStr7Vars }
-                        in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genStep (Map.delete nm tplMap) nextCtx (Map.insert nm vTy curBound) curAlive b <> " }"
+                        in "{ let mut " <> nm <> " = " <> vCode <> "; " <> dead <> genStep (Map.delete nm tplMap) bodyCtx (Map.insert nm vTy curBound) curAlive b <> " }"
                   NeutralExpr (Fail _) -> "unimplemented!()"
                   _ ->
                     let mCode = boxStepWith maybeAdt curBound curAlive stepExpr
                     in "{ let __mm_m: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; if let " <> maybePrefix <> "Maybe::Just(__mm_v) = __mm_m.as_ref() { " <> emitMmPushVal "__mm_v" <> " } }"
-              stepCode = genStep Map.empty baseCtx loopBound loopAlive body
+              stepCode = genStep Map.empty bodyReuse loopBound loopAlive body
               bindElInt = if elParam /= "_" then if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __mm_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__mm_el)" <> ";\n" else ""
               bindElBoxed = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__mm_el" <> ";\n" else ""
               mbConstChars = case directCallName currentMod arr >>= \fnNm -> Map.lookup fnNm reuseContext.constCharArrays of
@@ -241,7 +235,7 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                       ) rawTpls
                       tplMap = Map.fromFoldable (map (\t -> Tuple t.letName t.tv) hoistedTpls)
                       tplDecls = String.joinWith "" (map _.decl hoistedTpls)
-                      charStepCode = if Map.isEmpty tplMap then stepCode else genStep tplMap baseCtx loopBound loopAlive body
+                      charStepCode = if Map.isEmpty tplMap then stepCode else genStep tplMap bodyReuse loopBound loopAlive body
                       charLoop =
                         tplDecls <>
                         "    for __mm_ch in [" <> String.joinWith ", " (map rustCharLiteral cs) <> "] {\n" <>

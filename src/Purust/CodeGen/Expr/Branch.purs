@@ -260,11 +260,10 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               PrimOp (Op1 _ a) -> goT a
               PrimOp (Op2 _ l r) -> goT l <> goT r
               _ -> []
-          pruneTailLocalFnAlive rCtx body baseAlive =
+          pruneTailLocalFnAlive rCtx rawArmFvs baseAlive =
             if Map.isEmpty rCtx.tailLocalFnCaps then Tuple rCtx baseAlive
             else
-              let rawArmFvs = freeVariables body
-                  isReachable fnNm = Set.member fnNm rawArmFvs || Set.member fnNm baseAlive
+              let isReachable fnNm = Set.member fnNm rawArmFvs || Set.member fnNm baseAlive
                   kept = Map.filterKeys isReachable rCtx.tailLocalFnCaps
                   dropped = Map.filterKeys (not <<< isReachable) rCtx.tailLocalFnCaps
               in if Map.isEmpty dropped then Tuple rCtx baseAlive
@@ -281,15 +280,15 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                        droppedCaps = Array.foldl Set.union Set.empty (Array.fromFoldable (Map.values dropped))
                        toRemove = Set.difference droppedCaps (Set.unions [ keptCaps, otherLiveCaps, loopLiveCaps ])
                    in Tuple (rCtx { tailLocalFnCaps = kept }) (Set.difference baseAlive toRemove)
-          armAliveFor body =
+          armAliveFor bodyFvs body =
             let base = case effReuse.altFailJoin of
                   Just aj | canHitFailCtor aj.failCtor body -> Set.union alive aj.fbAlive
                   _ -> alive
-            in case pruneTailLocalFnAlive effReuse body base of
+            in case pruneTailLocalFnAlive effReuse bodyFvs base of
               Tuple _ a' -> a'
           armDeadCellsFor condsSoFar bodyFvs body =
             let tested = Array.nub (Array.concatMap testedRcAdtLocals condsSoFar)
-                effAlive = armAliveFor body
+                effAlive = armAliveFor bodyFvs body
                 addCand acc nm =
                   if Set.member nm effAlive
                     || Set.member nm bodyFvs
@@ -329,9 +328,9 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               let raw = emitExpr renames valueEnums currentMod allZeroArity armReuse mbLoop aritiesMap globalClassFields armBound armAlive false body
               in boxUnbox renames valueEnums globalClassFields currentMod branchTy
                 (inferTypeExpr currentMod aritiesMap globalClassFields armBound body) raw
-          genBranchBodyWith armReuse armBound body =
+          genBranchBodyWith armReuse armBound armFvs body =
             let
-              Tuple prunedReuse prunedAlive = pruneTailLocalFnAlive armReuse body alive
+              Tuple prunedReuse prunedAlive = pruneTailLocalFnAlive armReuse armFvs alive
               cleanReuse = prunedReuse { deadCellCandidates = Map.empty, provenIntCtorVars = Map.empty, tailLocalFnCaps = Map.empty }
               shouldTryOutline =
                 isNothing mbLoop
@@ -543,13 +542,13 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                                 _ -> NeutralExpr (map goS syn')
                         in do
                           m <- mbMatch
-                          guard (not (Set.member ufVar (boundNames body)))
-                          guard (not (Set.member ufVar (freeVariables body)))
                           guard (not (Set.member ufVar alive))
                           guard (not (Map.member ufVar effBound))
+                          guard (not (Set.member ufVar bodyFv))
+                          guard (not (Set.member ufVar (boundNames body)))
                           uses <- analyzeUses body
                           guard (uses.count >= 1)
-                          let effAlive = armAliveFor body
+                          let effAlive = armAliveFor bodyFv body
                               xIsAlive = Set.member xNm effAlive
                               rustRepr = codegenExprTypeWithValueEnums valueEnums currentMod false m.payloadTy
                               candBoundTy = case boundFromVar of
@@ -621,7 +620,7 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                               guard (not (Map.member vNm armReuse1.stackListParams))
                               guard (onlyBorrowedInCond vNm cond)
                               let isBorrowedRc = Set.member vNm armReuse1.borrowedRcAdtVars
-                              guard (isBorrowedRc || not (Set.member vNm (freeVariables body)))
+                              guard (isBorrowedRc || not (Set.member vNm bodyFv))
                               ty <- Map.lookup vNm effBound
                               let repr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
                               guard (String.indexOf (Pattern "std::rc::Rc<crate::") repr == Just 0 || String.indexOf (Pattern "std::rc::Rc<Purs_") repr == Just 0)
@@ -645,11 +644,11 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 aliveForCond = Set.unions [ alive, bodyFv, varsSubsequent, deadCandSet, provenIntVars, ajCondAlive ]
                 condTy = inferTypeExpr currentMod aritiesMap globalClassFields effBound cond
                 condFinal = effScalarOperand Boolean cond condTy (\_ -> emitExpr renames valueEnums currentMod allZeroArity effBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields effBound aliveForCond false cond)
-            in "if " <> condFinal <> " {\n        " <> armDecls <> genBranchBodyWith armReuse armBound armBody <> "\n    }") branchesArr
+            in "if " <> condFinal <> " {\n        " <> armDecls <> genBranchBodyWith armReuse armBound bodyFv armBody <> "\n    }") branchesArr
           allConds = map (\(Pair c _) -> c) branchesArr
           defDeadCands = armDeadCellsFor allConds defFv effDef
           defReuse = effReuse { deadCellCandidates = defDeadCands }
-          defCode = "{\n        " <> genBranchBodyWith defReuse effBound effDef <> "\n    }"
+          defCode = "{\n        " <> genBranchBodyWith defReuse effBound defFv effDef <> "\n    }"
           chainCode = String.joinWith " else " branchCode <> " else " <> defCode
           preludeBinds = fromMaybe "" (map _.bindStmt mbDeadBoxedAdt) <> fromMaybe "" (map _.bindStmt mbAdtSwitch)
         in if preludeBinds /= "" then "{\n    " <> preludeBinds <> chainCode <> "\n}"

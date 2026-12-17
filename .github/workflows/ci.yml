@@ -19,6 +19,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  RUST_MIN_STACK: "33554432"
+
 jobs:
   plan:
     name: Select and verify CI scope

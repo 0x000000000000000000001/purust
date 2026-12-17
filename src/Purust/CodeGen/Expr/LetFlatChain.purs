@@ -198,7 +198,7 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveBoundedRoIdx clb chainValue)
             , not (maybe false (\clb -> Set.member cName clb.boundedRoVars) reuseContext.countedLoopBounds)
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveAffineOffset currentMod clb chainValue)
-            , not (isDeadPureNullary chainValue && not (Set.member cName (freeVariables chainBody)))
+            , not (isDeadPureNullary chainValue && not (exprMentionsVar cName chainBody))
             , not (maybe false (\v -> Set.member v reuseContext.borrowedStrVars || Set.member v reuseContext.borrowedAdtVars || Set.member v reuseContext.borrowedRefValVars || Map.member v reuseContext.intSTArrVars || Map.member v reuseContext.linearLoopMaps) (localVarName chainValue)) ->
                 let entry = { ident: chainIdent, level: chainLevel, value: chainValue, body: chainBody }
                     acc' = Cons entry acc
@@ -412,10 +412,10 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
     Just chain | Array.length chain.lets >= 2 -> Just (genFlatChain chain)
     _ -> Nothing
 
-tryEmitFlatMapLet :: ExprCtx -> String -> Map.Map String ExprType -> Maybe LoopContext -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe String
-tryEmitFlatMapLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newBound newMbLoop aliveForVal val body =
+tryEmitFlatMapLet :: ExprCtx -> String -> Map.Map String ExprType -> Maybe LoopContext -> (Unit -> Set.Set String) -> NeutralExpr -> NeutralExpr -> Maybe String
+tryEmitFlatMapLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newBound newMbLoop aliveForValOf val body =
   map (\fm ->
-    let fmProd = emitFlatMapProducer emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound aliveForVal name fm
+    let fmProd = emitFlatMapProducer emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound (aliveForValOf unit) name fm
         fmReuse = reuseContext
           { flatMapVars = Map.insert name fm.kind reuseContext.flatMapVars
           , borrowedStrVars = Set.delete name reuseContext.borrowedStrVars

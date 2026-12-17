@@ -235,12 +235,16 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      Just _ -> Just (Tuple (renderLoopBody bviewLoop) (if Array.null i32Names then "" else renderLoopBody (map (\l -> l { int32Vars = i32Set }) bviewLoop)))
                      Nothing -> Nothing
                    allEmittedBodies = boxedBody <> boxedBodyI32 <> fromMaybe "" (map (\(Tuple a b) -> a <> b) boxedView32BodyMb) <> fromMaybe "" (map (\(Tuple a b) -> a <> b) boxedViewBodyMb) <> fromMaybe "" (map (\(Tuple a b) -> a <> b) boxedBViewBodyMb)
-                   innerCapturedClones = String.joinWith "\n        " (map (\c -> "let mut " <> sanitizeIdent c <> " = " <> (if useLazySelf then "(*" <> sanitizeIdent c <> ").clone();" else sanitizeIdent c <> ".clone();")) capturedArr)
-                   selfBindingCode = if useLazySelf then
-                     if containsIdentifier mkSelfFn allEmittedBodies then "#[cold]\n        #[inline(never)]\n        fn " <> mkSelfFn <> "(" <> capRefDecls <> ") -> crate::UnknownType {\n            " <> innerCapturedClones <> "\n            " <> finalBridgeCode <> "\n        }\n        " else ""
-                     else if rebuildSelf && containsIdentifier (sanitizeIdent n) allEmittedBodies then
-                     "let mut " <> sanitizeIdent n <> " = {\n        " <> innerCapturedClones <> "\n        " <> finalBridgeCode <> "\n    };\n        "
+                   mkSelfCapturedClones = String.joinWith "\n        " (map (\c -> "let mut " <> sanitizeIdent c <> " = (*" <> sanitizeIdent c <> ").clone();") capturedArr)
+                   directCapturedClones = String.joinWith "\n        " (map (\c -> let cs = sanitizeIdent c in "let mut " <> cs <> " = " <> (if isGenBor c then "(*" <> cs <> ").clone();" else cs <> ".clone();")) capturedArr)
+                   directSelfBind =
+                     if rebuildSelf && containsIdentifier (sanitizeIdent n) allEmittedBodies then
+                       "let mut " <> sanitizeIdent n <> " = {\n        " <> directCapturedClones <> "\n        " <> finalBridgeCode <> "\n    };\n        "
                      else ""
+                   selfBindingCode = if useLazySelf then
+                     (if containsIdentifier mkSelfFn allEmittedBodies then "#[cold]\n        #[inline(never)]\n        fn " <> mkSelfFn <> "(" <> capRefDecls <> ") -> crate::UnknownType {\n            " <> mkSelfCapturedClones <> "\n            " <> finalBridgeCode <> "\n        }\n        " else "")
+                     <> directSelfBind
+                     else directSelfBind
                    wrapBridgeLoop bodyI32 bodyI64 =
                      wrapInt32LoopBodies i32Names
                        (if Array.null i32Names then "" else "loop {\n            " <> stackListPopCode <> "break " <> bodyI32 <> ";\n        }")

@@ -129,21 +129,20 @@ inlineJoinThunk joinName joinVal cont =
       { params: paramArr, body: rawJoinBody, isUncurried } = peelAbs [] [] joinVal
   in if Array.null paramArr then Nothing
      else
-       let unusedSingle = case stripCodegenWrappers joinVal of
+       let unusedCheck = case stripCodegenWrappers joinVal of
              NeutralExpr (Abs ps jb)
                | [ Tuple pMbId pLvl ] <- NonEmptyArray.toArray ps ->
                    let pName = localIdentOfPure pMbId pLvl
                        maxDup = if inlineableDupJoinBody 64 jb then 4 else 1
-                   in if not (usesInRange maxDup cont) then Nothing
+                   in if not (usesInRange maxDup cont) then { res: Nothing, failedRange: maxDup }
+                      else if (pName /= "_" && exprMentionsVar pName jb) || exprMentionsVar joinName jb then { res: Nothing, failedRange: 0 }
                       else
                         let jbFvs = freeVariables jb
-                        in if (pName == "_" || not (Set.member pName jbFvs)) && not (Set.member joinName jbFvs) then
-                             case inlineJoinCalls maxDup joinName jbFvs jb cont of
-                               Just { count, expr: rewritten } | count >= 1 && count <= maxDup -> Just rewritten
-                               _ -> Nothing
-                           else Nothing
-             _ -> Nothing
-       in case unusedSingle of
+                        in case inlineJoinCalls maxDup joinName jbFvs jb cont of
+                          Just { count, expr: rewritten } | count >= 1 && count <= maxDup -> { res: Just rewritten, failedRange: 0 }
+                          _ -> { res: Nothing, failedRange: 0 }
+             _ -> { res: Nothing, failedRange: 0 }
+       in case unusedCheck.res of
          Just r -> Just r
          Nothing ->
            let isDirectPureLambda = case stripCodegenWrappers joinVal of
@@ -160,7 +159,14 @@ inlineJoinThunk joinName joinVal cont =
                  if isDirectPureLambda then (if Array.length paramArr <= 4 then 6 else 4)
                  else if isDirectEffLambda then 4
                  else 1
-           in if Array.length paramArr >= 1 && Array.length paramArr <= 8 && usesInRange maxUses cont then
+               -- Small lambdas (<= 140 nodes) compute freeVariables in microseconds, so go
+               -- straight into inlineSingleLambdaCall (which already short-circuits on count > maxUses)
+               -- instead of scanning a potentially huge continuation twice.
+               rangeOk =
+                 if maxUses <= unusedCheck.failedRange then false
+                 else if isDirectPureLambda || isDirectEffLambda then true
+                 else usesInRange maxUses cont
+           in if Array.length paramArr >= 1 && Array.length paramArr <= 8 && rangeOk then
                 let joinFvs = freeVariables joinBody
                     paramNames = map (\(Tuple mbId lvl) -> localIdentOfPure mbId lvl) paramArr
                     paramSet = Set.fromFoldable paramNames

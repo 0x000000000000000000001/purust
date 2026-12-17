@@ -107,8 +107,18 @@ Options:
     ...process.env,
     PURUST_BIN: opts.bin,
     CARGO_INCREMENTAL: "0",
+    RUST_MIN_STACK: process.env.RUST_MIN_STACK || "33554432",
     PATH: `${path.join(rootDir, "node_modules/.bin")}${path.delimiter}${process.env.PATH ?? ""}`,
   };
+
+  function restoreTrackedSpagoLock(dir) {
+    const tracked = spawnSync("git", ["-C", dir, "ls-files", "--error-unmatch", "spago.lock"], {
+      encoding: "utf8",
+    });
+    if (tracked.status === 0) {
+      spawnSync("git", ["-C", dir, "checkout", "--", "spago.lock"], { encoding: "utf8" });
+    }
+  }
 
   for (const name of names) {
     const dir = path.join(opts.libRoot, `purust-${name}`);
@@ -129,6 +139,7 @@ Options:
     });
     const ms = Math.round(performance.now() - t0);
     pruneCargoTargets(dir);
+    restoreTrackedSpagoLock(dir);
     const ok = !res.error && res.status === 0;
     if (ok) {
       console.log(`  [PASS] purust-${name} (${ms} ms)`);

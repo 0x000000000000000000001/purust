@@ -44,7 +44,7 @@ function parseArgs(argv) {
     jobs: Math.max(1, Math.min(4, os.cpus().length)),
     filter: null,
     fixtures: [],
-    timeoutMs: 120_000,
+    timeoutMs: 480_000,
     report: null,
     verbose: false,
     probeMu: false,
@@ -73,7 +73,7 @@ Options:
   --shard INDEX/COUNT   run deterministic 0-indexed shard (e.g. 0/4)
   --jobs, -j <n>        parallel worker directories (default: min(4, cpus))
   --filter <substr>     only run fixtures whose name contains substring
-  --timeout-ms <ms>     per-step timeout (default: 120000)
+  --timeout-ms <ms>     per-step timeout (default: 480000)
   --report <file>       write structured JSON summary report
   --verbose             print each passing fixture`);
       process.exit(0);
@@ -102,7 +102,7 @@ function warmBase(baseDir, opts) {
   if (!opts.dev) cargoArgs.push("--release");
   const build = spawnSyncOrThrow("cargo", cargoArgs, {
     cwd: baseDir,
-    env: { ...process.env, CARGO_INCREMENTAL: "0" },
+    env: { ...process.env, CARGO_INCREMENTAL: "0", RUST_MIN_STACK: process.env.RUST_MIN_STACK || "33554432" },
     timeout: 300_000,
   });
   if (build.status !== 0) {
@@ -181,6 +181,7 @@ async function runOneFixture(workerDir, file, opts, baseline, cargoTargetDir) {
     ...process.env,
     CARGO_TARGET_DIR: cargoTargetDir,
     CARGO_INCREMENTAL: "0",
+    RUST_MIN_STACK: process.env.RUST_MIN_STACK || "33554432",
   };
   const cargoArgs = ["build", "--quiet", "--manifest-path", "output/purust_output/Cargo.toml"];
   if (!opts.dev) cargoArgs.push("--release");

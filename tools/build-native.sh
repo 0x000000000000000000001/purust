@@ -3,6 +3,7 @@
 # ZERO Node.js (when a seed binary is present), ZERO purs TAST fork, ZERO iris, ZERO spago CLI.
 # Requires only purust (seed binary, or JS fallback) and cargo/rustc.
 set -euo pipefail
+export RUST_MIN_STACK="${RUST_MIN_STACK:-33554432}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HTDOCS="$(cd "$ROOT/../.." && pwd)"

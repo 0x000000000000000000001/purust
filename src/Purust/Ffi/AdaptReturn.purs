@@ -31,6 +31,7 @@ import Purust.Ffi.Types
   , isPsString
   , matchStructFields
   , opaqueHandleSet
+  , peelForAll
   , resolveAliasWith
   )
 
@@ -58,15 +59,16 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
       if targetIsBoxed then "purust_core::Value::Char(" <> expr <> ")" else expr
 
     RI64 ->
-      if targetIsBoxed then "purust_core::Value::Int(" <> expr <> ")" else expr
+      let i = if isPsIntReturn then "((" <> expr <> ") as i32) as i64" else expr
+      in if targetIsBoxed then "purust_core::Value::Int(" <> i <> ")" else i
 
     RI32 -> intRet expr
-    RIsize -> intRet expr
-    RU64 -> intRet expr
-    RU32 -> intRet expr
+    RIsize -> intWideRet expr
+    RU64 -> intWideRet expr
+    RU32 -> intWideRet expr
     RU16 -> intRet expr
     RU8 -> intRet expr
-    RUsize -> intRet expr
+    RUsize -> intWideRet expr
 
     RF64 ->
       if targetIsBoxed then "purust_core::Value::Number(" <> expr <> ")" else expr
@@ -229,8 +231,12 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
 
     _ -> expr
   where
+  isPsIntReturn = peelForAll psTy == Int || targetAbiTy == "i64"
   intRet e =
     let i = "(" <> e <> ") as i64"
+    in if targetIsBoxed then "purust_core::Value::Int(" <> i <> ")" else i
+  intWideRet e =
+    let i = if isPsIntReturn then "((" <> e <> ") as i32) as i64" else "(" <> e <> ") as i64"
     in if targetIsBoxed then "purust_core::Value::Int(" <> i <> ")" else i
   strRet sRef =
     let enc = "purust_core::PursString::from_utf8_slice(" <> sRef <> ")"

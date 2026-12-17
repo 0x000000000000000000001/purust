@@ -183,16 +183,18 @@ tryEmitDeadCellTransfer { emitExpr, renames, valueEnums, currentMod, allZeroArit
   ) (Array.head (Array.mapMaybe transfer candidates))
 
 tryEmitLinearOrQueueLet
-  :: ExprCtx -> String -> Map.Map String ExprType -> Maybe LoopContext -> Set.Set String -> String -> NeutralExpr -> NeutralExpr -> Maybe String
-tryEmitLinearOrQueueLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newBound newMbLoop aliveForVal deadCode val body =
+  :: ExprCtx -> String -> Map.Map String ExprType -> Maybe LoopContext -> (Unit -> Set.Set String) -> String -> NeutralExpr -> NeutralExpr -> Maybe String
+tryEmitLinearOrQueueLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newBound newMbLoop aliveForValOf deadCode val body =
   case matchLinearLetUpdate currentMod reuseContext.localOrdKinds reuseContext.linearLoopMaps val body, matchTwoListQueueLetUpdate currentMod reuseContext.twoListQueues val body, localVarName val of
     Just lu, _, _ ->
-      let nextReuse = reuseContext { linearLoopMaps = Map.insert name lu.lm reuseContext.linearLoopMaps }
+      let aliveForVal = aliveForValOf unit
+          nextReuse = reuseContext { linearLoopMaps = Map.insert name lu.lm reuseContext.linearLoopMaps }
       in Just $ case emitLinearMapUpdate emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal lu.lm ("let_" <> name) val of
         Just upd -> "{\n    " <> upd.prep <> upd.apply <> "\n    " <> emitExpr renames valueEnums currentMod allZeroArity nextReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
         Nothing -> "{\n    let mut " <> name <> " = " <> emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val <> ";\n" <> deadCode <> "    " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
     Nothing, Just qu, _ ->
-      let nextReuse = reuseContext { twoListQueues = Map.insert name qu.ql reuseContext.twoListQueues }
+      let aliveForVal = aliveForValOf unit
+          nextReuse = reuseContext { twoListQueues = Map.insert name qu.ql reuseContext.twoListQueues }
       in Just $ case emitTwoListQueueUpdate emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal qu.ql ("let_" <> name) val of
         Just upd -> "{\n    " <> upd.prep <> upd.apply <> "\n    " <> emitExpr renames valueEnums currentMod allZeroArity nextReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
         Nothing -> "{\n    let mut " <> name <> " = " <> emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val <> ";\n" <> deadCode <> "    " <> emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
@@ -218,8 +220,8 @@ tryEmitLinearOrQueueLet { emitExpr, renames, valueEnums, currentMod, allZeroArit
     _, _, _ -> Nothing
 
 tryEmitCuSliceOrStackStrLet
-  :: ExprCtx -> String -> Maybe LoopContext -> Set.Set String -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe String
-tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newMbLoop bodyVars aliveForVal val body =
+  :: ExprCtx -> String -> Maybe LoopContext -> Boolean -> (Unit -> Set.Set String) -> NeutralExpr -> NeutralExpr -> Maybe String
+tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newMbLoop usedInBody aliveForValOf val body =
   let isKnownAscii sE = (localVarName sE >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars) == Just "true"
       matchCu e = case stripCodegenWrappers e of
         NeutralExpr (App cFn cArgs) -> case directCallName currentMod cFn, NonEmptyArray.toArray cArgs of
@@ -285,7 +287,7 @@ tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZero
         pure { base: cs.base, isAscii: cs.isAscii, nE: cs.nE, sNm, sRef: if sIsBorrowed then sNm else sNm <> ".as_str()" }
   in case mbCuSliceBorrow of
     Just cs ->
-      let nRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.insert cs.sNm aliveForVal) false cs.nE
+      let nRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.insert cs.sNm (aliveForValOf unit)) false cs.nE
           nCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound cs.nE) nRaw
           callCode =
             if cs.isAscii then "unsafe { " <> cs.base <> "_ascii_unchecked(" <> nCode <> ", " <> cs.sRef <> ") }"
@@ -294,15 +296,18 @@ tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZero
           nextReuse = reuseContext { borrowedStrVars = Set.insert name reuseContext.borrowedStrVars, stackStrVars = Set.delete name reuseContext.stackStrVars, knownAsciiStrVars = nextAscii, unboxedVars = Map.delete name reuseContext.unboxedVars }
       in Just ("{\n    let mut " <> name <> ": &str = " <> callCode <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity nextReuse newMbLoop aritiesMap globalClassFields (Map.insert name String bound) (Set.insert cs.sNm alive) inEffectBlock body <> "\n}")
     Nothing ->
-      if not (Set.member name bodyVars) || not (shouldUseStackStr currentMod aritiesMap reuseContext.strBorrowFns name body) then Nothing
+      let isStrAppendVal = case stripCodegenWrappers val of
+            NeutralExpr (PrimOp (Op2 OpStringAppend _ _)) -> true
+            _ -> false
+      in if not isStrAppendVal || not usedInBody || not (shouldUseStackStr currentMod aritiesMap reuseContext.strBorrowFns name body) then Nothing
       else map (\ssCode ->
         let nextReuse = reuseContext { stackStrVars = Set.insert name reuseContext.stackStrVars, borrowedStrVars = Set.delete name reuseContext.borrowedStrVars, knownAsciiStrVars = Map.delete name reuseContext.knownAsciiStrVars, unboxedVars = Map.delete name reuseContext.unboxedVars }
         in "{\n    let mut " <> name <> " = " <> ssCode <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity nextReuse newMbLoop aritiesMap globalClassFields (Map.insert name String bound) alive inEffectBlock body <> "\n}"
-      ) (tryEmitStackStrAppend emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal val)
+      ) (tryEmitStackStrAppend emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) val)
 
 tryEmitUnboxedLet
-  :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Set.Set String -> String -> NeutralExpr -> NeutralExpr -> Maybe String
-tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bodyReuse name newBound newMbLoop aliveForVal deadCode val body =
+  :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> (Unit -> Set.Set String) -> String -> NeutralExpr -> NeutralExpr -> Maybe String
+tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bodyReuse name newBound newMbLoop aliveForValOf deadCode val body =
   let isLeftTagOf targetVar cond = case stripCodegenWrappers cond of
         NeutralExpr (PrimOp (Op1 (OpIsTag (Qualified mbM (Ident cn))) a)) ->
           localVarName a == Just targetVar
@@ -391,7 +396,8 @@ tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                   Just (UnboxedTuple Int Int)
             _ -> Nothing
   in map (\uk ->
-    let emitIdx idxExpr =
+    let aliveForVal = aliveForValOf unit
+        emitIdx idxExpr =
           let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false idxExpr
           in boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxExpr) idxRaw
         Tuple isSmallMulMaybe (Tuple optPre optValCode) = case uk, matchFusedOptCall currentMod val of
@@ -507,9 +513,9 @@ tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
   ) mbUnboxedVal
 
 tryEmitUnboxedFieldLet
-  :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Set.Set String -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe String
-tryEmitUnboxedFieldLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bodyReuse name newBound newMbLoop bodyVars aliveForVal val body = do
-  guard (Set.member name bodyVars)
+  :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Boolean -> (Unit -> Set.Set String) -> NeutralExpr -> NeutralExpr -> Maybe String
+tryEmitUnboxedFieldLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bodyReuse name newBound newMbLoop usedInBody aliveForValOf val body = do
+  guard usedInBody
   acc <- matchUnboxedVarAccess currentMod reuseContext.unboxedVars val
   fTy <- unboxedAccessFieldTy acc
   let identOf' mbId (Level lvl) = case mbId of
@@ -557,7 +563,7 @@ tryEmitUnboxedFieldLet { emitExpr, renames, valueEnums, currentMod, allZeroArity
         rawBody = emitExpr renames valueEnums currentMod allZeroArity bodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
     pure ("{\n    let mut " <> name <> " = " <> moveCode <> ";\n    " <> rawBody <> "\n}")
   else do
-    let effAlive = if canPartialMove then Set.delete acc.varName aliveForVal else aliveForVal
+    let effAlive = if canPartialMove then Set.delete acc.varName (aliveForValOf unit) else aliveForValOf unit
     uCode <- emitUnboxedVarAs renames valueEnums currentMod globalClassFields reuseContext.unboxedVars effAlive fTy val
     let refinedBound = Map.insert name fTy bound
         fieldBodyReuse = case bodyReuse.activeArena of
@@ -573,10 +579,11 @@ tryEmitUnboxedFieldLet { emitExpr, renames, valueEnums, currentMod, allZeroArity
     pure ("{\n    let mut " <> name <> ": " <> codegenTypeInArena bodyReuse.activeArena valueEnums currentMod true fTy <> " = " <> uCode <> ";\n    " <> finalBody <> "\n}")
 
 tryEmitDeferredDirectEffLet
-  :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe String
-tryEmitDeferredDirectEffLet ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bodyReuse name newBound newMbLoop aliveForVal val body =
+  :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> (Unit -> Set.Set String) -> NeutralExpr -> NeutralExpr -> Maybe String
+tryEmitDeferredDirectEffLet ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bodyReuse name newBound newMbLoop aliveForValOf val body =
   map (\{ effInfo, args: dArgsArr } ->
-    let dArgsFree = map freeVariables dArgsArr
+    let aliveForVal = aliveForValOf unit
+        dArgsFree = map freeVariables dArgsArr
         dArgCodes = Array.mapWithIndex (\i arg ->
           let aliveForArg = Set.union aliveForVal (Array.foldl Set.union Set.empty (Array.drop (i + 1) dArgsFree))
               argRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
@@ -607,16 +614,16 @@ tryEmitDeferredDirectEffLet ctx@{ emitExpr, renames, valueEnums, currentMod, all
   ) (matchDeferredDirectEffLet ctx name val body)
 
 tryEmitBorrowedRefOrAdtLet
-  :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe String
-tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, alive, inEffectBlock } bodyReuse name newBound newMbLoop bodyVars val body =
+  :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Boolean -> NeutralExpr -> NeutralExpr -> Maybe String
+tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, alive, inEffectBlock } bodyReuse name newBound newMbLoop usedInBody val body =
   case localVarName val of
-    Just srcNm | Set.member srcNm reuseContext.borrowedRefValVars && Set.member name bodyVars && onlyBorrowedRefPropUsesInEff inEffectBlock name body ->
+    Just srcNm | Set.member srcNm reuseContext.borrowedRefValVars && usedInBody && onlyBorrowedRefPropUsesInEff inEffectBlock name body ->
       Just ("{\n    let " <> name <> " = " <> srcNm <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity (bodyReuse { borrowedRefValVars = Set.insert name bodyReuse.borrowedRefValVars }) newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}")
-    Just srcNm | Set.member srcNm reuseContext.borrowedAdtVars && Set.member name bodyVars ->
+    Just srcNm | Set.member srcNm reuseContext.borrowedAdtVars && usedInBody ->
       Just ("{\n    let " <> name <> " = " <> srcNm <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity (bodyReuse { borrowedAdtVars = Set.insert name bodyReuse.borrowedAdtVars }) newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}")
     _ -> case stripCodegenWrappers val of
       NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName bTy) (Ident bCn) _ fIdx))
-        | Set.member name bodyVars
+        | usedInBody
         , Just bNm <- localVarName base
         , Set.member bNm reuseContext.borrowedAdtVars
         , not (Map.member bNm reuseContext.unboxedVars) ->
@@ -674,11 +681,11 @@ tryEmitBorrowedRefOrAdtLet { emitExpr, renames, valueEnums, currentMod, allZeroA
       _ -> Nothing
 
 tryEmitRecDeltaOrDirectRecLet
-  :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Set.Set String -> Set.Set String -> NeutralExpr -> NeutralExpr -> Maybe String
-tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bodyReuse name newBound newMbLoop bodyVars aliveForVal val body =
+  :: ExprCtx -> ReuseContext -> String -> Map.Map String ExprType -> Maybe LoopContext -> Boolean -> (Unit -> Set.Set String) -> NeutralExpr -> NeutralExpr -> Maybe String
+tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bodyReuse name newBound newMbLoop usedInBody aliveForValOf val body =
   let mbRecValCall = matchTcoRecValCall currentMod reuseContext.tcoRecValFns val
       mbRecDeltaLet = do
-        guard (Set.member name bodyVars)
+        guard usedInBody
         m <- mbRecValCall
         dfs <- m.deltaFields
         recArg <- Array.index m.args m.recIdx
@@ -686,7 +693,7 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
         guard (rInNm /= name && not (Set.member rInNm (boundNames body)) && onlyBorrowedRefPropUsesInEff inEffectBlock name body)
         pure { dfs, recArg }
       mbDirectRecLet = do
-        guard (Set.member name bodyVars)
+        guard usedInBody
         let vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
         rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes vTy
         guard (rec.structName /= "Record_a" && codegenExprTypeWithValueEnums valueEnums currentMod false vTy == "crate::UnknownType")
@@ -749,10 +756,10 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
           slowVar = "__purust_dr_slow_" <> name
           drReuse = bodyReuse { directRecPtrVars = Map.insert name { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar, isMut: false, stSlot: Nothing } bodyReuse.directRecPtrVars }
       in if isRv then
-        let valExpr = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord rec.structName) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val
+        let valExpr = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord rec.structName) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val
         in "{\n    let " <> valVar <> ": " <> rec.structName <> " = " <> valExpr <> ";\n    let " <> ptrVar <> ": &" <> rec.structName <> " = &" <> valVar <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
       else
-        let valExpr = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false val
+        let valExpr = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val
             bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
         in if exprSizeWithin 65 body then
              "{\n    let " <> valVar <> " = " <> valExpr <> ";\n    if let std::option::Option::Some(" <> ptrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> valVar <> ") {\n        " <> bodyCode <> "\n    } else {\n        let " <> slowVar <> " = " <> valVar <> ".__purust_materialize_" <> rec.structName <> "();\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n        " <> bodyCode <> "\n    }\n}"

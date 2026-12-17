@@ -170,7 +170,7 @@ const runMacro40CReference = (altbakDir, workDir) => {
   if (!fs.existsSync(cSrc)) return null;
   const cc = process.env.CC || "cc";
   const binPath = path.join(workDir, "macro40_c");
-  const comp = runCmd(cc, ["-O3", "-std=c11", cSrc, "-o", binPath, "-lm"], { timeout: 60000 });
+  const comp = runCmd(cc, ["-O3", "-std=gnu11", cSrc, "-o", binPath, "-lm"], { timeout: 60000 });
   if (comp.status !== 0) {
     throw new Error(`C reference macro40.c compile failed (${cc}):\n${comp.stderr}`);
   }

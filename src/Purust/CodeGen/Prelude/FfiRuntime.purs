@@ -2,6 +2,8 @@
 module Purust.CodeGen.Prelude.FfiRuntime (ffiRuntimeSource) where
 
 import Prelude
+import Data.Array as Array
+import Data.String as String
 
 -- | Level-B FFI runtime primitives emitted into `purust_core`:
 -- | - `PurustExceptionError` / `Error` + `try_catch` (shared with `Purs_Effect_Exception`)
@@ -120,6 +122,7 @@ ffiRuntimeSource =
   "        },\n" <>
   "    }\n" <>
   "}\n\n" <>
+  ffiFastExnGuardsSource <>
   "impl Value {\n" <>
   "    #[inline]\n" <>
   "    pub fn from_utf8(s: &str) -> Value {\n" <>
@@ -559,3 +562,53 @@ ffiRuntimeSource =
   "        })\n" <>
   "    }\n" <>
   "}\n"
+
+ffiFastExnGuardsSource :: String
+ffiFastExnGuardsSource =
+  "pub mod ffi_fast_exn {\n" <>
+  "    use super::{fast_exn, Value};\n" <>
+  "    #[inline]\n" <>
+  "    pub fn guard_effect_thunk(eff: Value) -> Value {\n" <>
+  "        Value::Func1(super::Func1::Shared(std::rc::Rc::new(move |_| {\n" <>
+  "            let _pure = fast_exn::PureBoundaryGuard::enter();\n" <>
+  "            eff.call_effect_ref()\n" <>
+  "        })))\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn guard_effect_thunk_nested(eff: Value) -> Value {\n" <>
+  "        Value::Func1(super::Func1::Shared(std::rc::Rc::new(move |_| {\n" <>
+  "            let inner = {\n" <>
+  "                let _pure = fast_exn::PureBoundaryGuard::enter();\n" <>
+  "                eff.call_effect_ref()\n" <>
+  "            };\n" <>
+  "            guard_effect_thunk(inner)\n" <>
+  "        })))\n" <>
+  "    }\n" <>
+  String.joinWith "" (map emitArityGuards (Array.range 1 10)) <>
+  "}\n\n"
+  where
+  emitArityGuards n =
+    let
+      s = show n
+      params = String.joinWith ", " (map (\i -> "a" <> show i <> ": Value") (Array.range 0 (n - 1)))
+      args = String.joinWith ", " (map (\i -> "a" <> show i) (Array.range 0 (n - 1)))
+    in
+      "    #[inline]\n" <>
+      "    pub fn guard_effect_fn_" <> s <> "(f: Value) -> Value {\n" <>
+      "        Value::Func" <> s <> "(super::Func" <> s <> "::Shared(std::rc::Rc::new(move |" <> params <> "| {\n" <>
+      "            let _pure = fast_exn::PureBoundaryGuard::enter();\n" <>
+      "            f.call_func" <> s <> "(" <> args <> ")\n" <>
+      "        })))\n" <>
+      "    }\n" <>
+      "    #[inline]\n" <>
+      "    pub fn guard_fn_effect_thunk_" <> s <> "(f: Value) -> Value {\n" <>
+      "        Value::Func" <> s <> "(super::Func" <> s <> "::Shared(std::rc::Rc::new(move |" <> params <> "| {\n" <>
+      "            guard_effect_thunk(f.call_func" <> s <> "(" <> args <> "))\n" <>
+      "        })))\n" <>
+      "    }\n" <>
+      "    #[inline]\n" <>
+      "    pub fn guard_fn_effect_thunk_nested_" <> s <> "(f: Value) -> Value {\n" <>
+      "        Value::Func" <> s <> "(super::Func" <> s <> "::Shared(std::rc::Rc::new(move |" <> params <> "| {\n" <>
+      "            guard_effect_thunk_nested(f.call_func" <> s <> "(" <> args <> "))\n" <>
+      "        })))\n" <>
+      "    }\n"

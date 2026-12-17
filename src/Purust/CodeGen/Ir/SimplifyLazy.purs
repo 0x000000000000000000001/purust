@@ -199,23 +199,22 @@ inlineSingleUseLazyLet currentMod targetName val body =
               , [ dict, lf, la ] <- args, isLazyDict "applyLazy" dict -> isPureLazyThunk lf && isPureLazyThunk la
               | otherwise -> false
 
-    valFrees = freeVariables val
     combine u1 u2 = { safeForces: u1.safeForces + u2.safeForces, unsafe: u1.unsafe || u2.unsafe }
     emptyU = { safeForces: 0, unsafe: false }
     unsafeU = { safeForces: 0, unsafe: true }
 
-    countUsage inDefer shadowed e = case stripCodegenWrappers e of
+    countUsage valFrees inDefer shadowed e = case stripCodegenWrappers e of
       NeutralExpr (Local mbId lvl) ->
         if identOf mbId lvl == targetName then unsafeU else emptyU
       NeutralExpr (Let mbId lvl rhs inner) ->
         let nm = identOf mbId lvl
-            ru = countUsage inDefer shadowed rhs
-            iu = if nm == targetName then emptyU else countUsage inDefer (Set.insert nm shadowed) inner
+            ru = countUsage valFrees inDefer shadowed rhs
+            iu = if nm == targetName then emptyU else countUsage valFrees inDefer (Set.insert nm shadowed) inner
         in combine ru iu
       NeutralExpr (EffectBind mbId lvl rhs inner) ->
         let nm = identOf mbId lvl
-            ru = countUsage inDefer shadowed rhs
-            iu = if nm == targetName then emptyU else countUsage inDefer (Set.insert nm shadowed) inner
+            ru = countUsage valFrees inDefer shadowed rhs
+            iu = if nm == targetName then emptyU else countUsage valFrees inDefer (Set.insert nm shadowed) inner
         in combine ru iu
       NeutralExpr (App _ _) ->
         let Tuple fn args = collectAppSpine e
@@ -224,22 +223,22 @@ inlineSingleUseLazyLet currentMod targetName val body =
                Just { head, tail } | localVarName head == Just targetName ->
                  let captured = not (Set.isEmpty (Set.intersection shadowed valFrees))
                      here = if not captured then { safeForces: 1, unsafe: false } else unsafeU
-                 in Array.foldl (\acc a -> combine acc (countUsage inDefer shadowed a)) here tail
+                 in Array.foldl (\acc a -> combine acc (countUsage valFrees inDefer shadowed a)) here tail
                _ ->
-                 Array.foldl (\acc a -> combine acc (countUsage inDefer shadowed a)) (countUsage inDefer shadowed fn) args
+                 Array.foldl (\acc a -> combine acc (countUsage valFrees inDefer shadowed a)) (countUsage valFrees inDefer shadowed fn) args
            else if directCallName currentMod fn == Just "Data_Lazy_defer" then
              case args of
                [ thunk ] -> case stripCodegenWrappers thunk of
                  NeutralExpr (Abs ps inner)
                    | [ Tuple mbP pLvl ] <- NonEmptyArray.toArray ps ->
                        let pNm = identOf mbP pLvl
-                       in if Set.member pNm (freeVariables inner) then countUsage false shadowed thunk
+                       in if Set.member pNm (freeVariables inner) then countUsage valFrees false shadowed thunk
                           else if pNm == targetName then emptyU
-                          else countUsage true (Set.insert pNm shadowed) inner
-                 _ -> countUsage false shadowed thunk
-               _ -> Array.foldl (\acc a -> combine acc (countUsage inDefer shadowed a)) emptyU args
+                          else countUsage valFrees true (Set.insert pNm shadowed) inner
+                 _ -> countUsage valFrees false shadowed thunk
+               _ -> Array.foldl (\acc a -> combine acc (countUsage valFrees inDefer shadowed a)) emptyU args
            else
-             Array.foldl (\acc a -> combine acc (countUsage inDefer shadowed a)) (countUsage inDefer shadowed fn) args
+             Array.foldl (\acc a -> combine acc (countUsage valFrees inDefer shadowed a)) (countUsage valFrees inDefer shadowed fn) args
       NeutralExpr (Abs ps inner) ->
         if Array.any (\(Tuple mbP pLvl) -> identOf mbP pLvl == targetName) (NonEmptyArray.toArray ps) then emptyU
         else if Set.member targetName (freeVariables inner) then unsafeU else emptyU
@@ -254,7 +253,7 @@ inlineSingleUseLazyLet currentMod targetName val body =
       NeutralExpr (LetRec _ _ _) ->
         if Set.member targetName (freeVariables e) then unsafeU else emptyU
       NeutralExpr syn ->
-        Array.foldl (\acc ch -> combine acc (countUsage inDefer shadowed ch)) emptyU (Array.fromFoldable syn)
+        Array.foldl (\acc ch -> combine acc (countUsage valFrees inDefer shadowed ch)) emptyU (Array.fromFoldable syn)
 
     substLocal e@(NeutralExpr syn) = case syn of
       Local mbId lvl | identOf mbId lvl == targetName -> val
@@ -284,7 +283,7 @@ inlineSingleUseLazyLet currentMod targetName val body =
       _ -> NeutralExpr (map substLocal syn)
   in if not (isPureLazyThunk val) then Nothing
      else
-       let usage = countUsage false Set.empty body
+       let usage = countUsage (freeVariables val) false Set.empty body
        in if not usage.unsafe && usage.safeForces == 1 then
             Just (substLocal body)
           else Nothing

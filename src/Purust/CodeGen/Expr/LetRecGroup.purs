@@ -21,7 +21,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, STWorkerSpec)
-import Purust.CodeGen.TypeRepr (stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, codegenExprTypeWithValueEnums, boxUnbox, exprChildren, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
+import Purust.CodeGen.TypeRepr (stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, codegenExprTypeWithValueEnums, boxUnbox, exprChildren, exprMentionsVar, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
 import Purust.CodeGen.Ir.Core (clearNestedFnLocals, dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
@@ -39,7 +39,7 @@ tryEmitDirectGroupLetRec ctx bindsArray newMbLoop body =
 
 tryEmitDirectLetFn :: ExprCtx -> String -> NeutralExpr -> Maybe LoopContext -> NeutralExpr -> Maybe String
 tryEmitDirectLetFn ctx name val newMbLoop body =
-  if isJust ctx.reuseContext.targetArrayPush || sanitizeIdent name /= name || Set.member name (freeVariables val) then Nothing
+  if isJust ctx.reuseContext.targetArrayPush || sanitizeIdent name /= name || exprMentionsVar name val then Nothing
   else tryEmitDirectGroupLetRecWith false false ctx [ Tuple (Ident name) val ] newMbLoop body
 
 tryEmitDirectGroupLetRecWith :: Boolean -> Boolean -> ExprCtx -> Array (Tuple Ident NeutralExpr) -> Maybe LoopContext -> NeutralExpr -> Maybe String
@@ -62,8 +62,9 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
             in case mbLrInfo of
               Just lrInfo ->
                 let dedupedParams = dedupArgs lrInfo.params
-                    innerExpr = inlineLeadingJoins lrInfo.body
-                in Just { nSan, val, lrInfo, dedupedParams, innerExpr }
+                    innerExpr = if allowEscaping || allowEffect then inlineLeadingJoins lrInfo.body else lrInfo.body
+                    valFvs = freeVariables val
+                in Just { nSan, val, valFvs, lrInfo, dedupedParams, innerExpr }
               Nothing -> Nothing
           ) bindsArray
         in case parsedItems of
@@ -101,7 +102,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                   in if kept == stSet then stSet else refineGroupST (depth + 1) kept
               stNamesSet = refineGroupST 0 initSTNames
               rawGroupFvs = Array.foldl (\acc it ->
-                Set.union acc (Set.difference (freeVariables it.val) (Set.union groupNamesSet (Set.fromFoldable it.dedupedParams)))
+                Set.union acc (Set.difference it.valFvs (Set.union groupNamesSet (Set.fromFoldable it.dedupedParams)))
               ) Set.empty items
               expandedCaps = expandLocalFnCaptures reuseContext.localDirectFns rawGroupFvs
               groupCaptures = Array.filter (\v -> not (Set.member v groupNamesSet) && not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable expandedCaps)
@@ -112,10 +113,9 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                       && Array.all (\it -> allGroupEffCallsDirect currentMod effNamesSet (Set.member it.nSan effNamesSet) it.innerExpr) items)
               localDirectSliceCompatible isBoxed c =
                 Array.all (\it ->
-                  let fvs = freeVariables it.val
-                  in Array.all (\(Tuple lNm lInfo) ->
-                       not (Set.member lNm fvs) || not (Array.elem c lInfo.captures) || Set.member c (if isBoxed then lInfo.boxedSliceCaps else lInfo.intSliceCaps)
-                     ) (Map.toUnfoldable reuseContext.localDirectFns :: Array (Tuple String _))
+                  Array.all (\(Tuple lNm lInfo) ->
+                    not (Set.member lNm it.valFvs) || not (Array.elem c lInfo.captures) || Set.member c (if isBoxed then lInfo.boxedSliceCaps else lInfo.intSliceCaps)
+                  ) (Map.toUnfoldable reuseContext.localDirectFns :: Array (Tuple String _))
                 ) items
               rawSliceCands = Set.fromFoldable (Array.filter (\c ->
                 Map.member c reuseContext.intArraySliceVars || Map.member c reuseContext.boxedArraySliceVars
@@ -224,7 +224,10 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                   let pSet = Set.fromFoldable (map (\(Tuple m l) -> nameOf' m l) ps)
                   in checkGroupUses (Set.union shadowed pSet) b
                 _ -> combineEsc (checkGroupUses shadowed) (exprChildren node)
-              mbEscapingNames = case combineEsc (\it -> checkGroupUses (Set.fromFoldable it.dedupedParams) it.innerExpr) items, checkGroupUses Set.empty body of
+              itemsEscCheck =
+                if not allowEscaping && Array.length items == 1 then Just Set.empty
+                else combineEsc (\it -> checkGroupUses (Set.fromFoldable it.dedupedParams) it.innerExpr) items
+              mbEscapingNames = case itemsEscCheck, checkGroupUses Set.empty body of
                 Just s1, Just s2 -> Just (Set.union s1 s2)
                 _, _ -> Nothing
               escapingNames = fromMaybe Set.empty mbEscapingNames
@@ -273,7 +276,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                    intSliceArgName c = "__purust_isl_" <> sanitizeIdent c
                    boxedSliceArgName c = "__purust_bsl_" <> sanitizeIdent c
                    itemUnboxedMap = Map.fromFoldable (Array.mapMaybe (\it ->
-                     if Set.member it.nSan effNamesSet || Set.member it.nSan escapingNames || not (Set.member it.nSan (freeVariables it.val)) then Nothing
+                     if Set.member it.nSan effNamesSet || Set.member it.nSan escapingNames || not (Set.member it.nSan it.valFvs) then Nothing
                      else map (Tuple it.nSan) (analyzeDirectGroupUnboxedRecRet reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes it.nSan (Array.length it.lrInfo.argTypes) it.lrInfo.retType it.innerExpr)
                    ) items)
                    borrowedStrCapSet = Set.fromFoldable (Array.filter (\c -> Set.member c reuseContext.borrowedStrVars) groupCaptures)
@@ -394,7 +397,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                            , stWorkerSpecs = groupReuse.stWorkerSpecs
                            , localRangeFns = groupReuse.localRangeFns
                            })
-                         isSelfRec = Set.member it.nSan (freeVariables it.val)
+                         isSelfRec = Set.member it.nSan it.valFvs
                          workerLoop =
                            if isSelfRec then
                              Just { name: it.nSan, params: it.dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: if isEff then Any else it.lrInfo.retType, paramTypes: it.lrInfo.argTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: grpBor.refCaps, borrowedRcCaps: grpBor.rcCaps }, captures: groupCaptures, int32Vars: Set.empty }

@@ -261,6 +261,8 @@ matchLinearLetUpdate
   -> NeutralExpr
   -> Maybe { lm :: LinearLoopMapInfo }
 matchLinearLetUpdate currentMod localOrdKinds linearMaps val body =
+  if Map.isEmpty linearMaps then Nothing
+  else
   let isRoKind k = k == LinearRoDenseIntMap || k == LinearRoStrHashMap
       findLm e = localVarName e >>= \nm -> case Map.lookup nm linearMaps of
         Just lm | not (isRoKind lm.kind) -> Just lm

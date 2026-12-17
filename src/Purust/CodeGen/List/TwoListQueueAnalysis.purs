@@ -293,6 +293,8 @@ matchTwoListQueueLetUpdate
   -> NeutralExpr
   -> Maybe { ql :: TwoListQueueInfo }
 matchTwoListQueueLetUpdate currentMod twoListQueues val body =
+  if Map.isEmpty twoListQueues then Nothing
+  else
   let bodyFvs = freeVariables body
   in Array.findMap (\ql ->
     let aliases = queueAliasesFor ql twoListQueues

@@ -13,6 +13,7 @@ export const buildCargoBinary = outDir => binName => release => outputPath => qu
     encoding: "utf8",
     stdio: quiet ? ["ignore", "pipe", "pipe"] : ["ignore", "inherit", "pipe"],
     maxBuffer: 32 * 1024 * 1024,
+    env: { ...process.env, RUST_MIN_STACK: process.env.RUST_MIN_STACK || "33554432" },
   });
   if (result.error) {
     return `failed to execute cargo: ${result.error.message}`;

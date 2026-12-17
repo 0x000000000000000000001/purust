@@ -1,7 +1,9 @@
--- | Automatic zero-boilerplate PursString <-> std::string::String bridge for legacy `.rs` FFI files.
+-- | Automatic zero-boilerplate PursString <-> std::string::String and fast_exn boundary bridge for legacy `.rs` FFI files.
 module Purust.Ffi.LegacyString
-  ( adaptLegacyStringFfi
+  ( adaptLegacyFfi
+  , adaptLegacyStringFfi
   , adaptIdiomaticFuncN
+  , isFastExnSafeMod
   , rewriteIdiomaticPursFuncStrings
   ) where
 
@@ -9,16 +11,20 @@ import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl)
+import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), isJust)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType, Ident(..))
+import Purust.CodeGen (extractAllArgTypes, extractFinalRetType, sanitizeIdent)
 import Purust.Ffi.Lexer (TokKind(..), Token, tokenize)
 import Purust.Ffi.Parser (RustFn, RustTy(..), parseRustType)
+import Purust.Ffi.Types (IdiomaticFfiConfig, asEffect, asUncurriedEffectFn, asUncurriedPureFn)
 
 type LegacyParam =
   { ty :: RustTy
@@ -34,6 +40,107 @@ type LegacyFn =
   , retTy :: RustTy
   , rawRetTy :: String
   }
+
+data LegacyFastExnGuard
+  = NoFastExnGuard
+  | GuardEffect
+  | GuardEffectNested
+  | GuardEffectFn Int
+  | GuardFnEffect Int
+  | GuardFnEffectNested Int
+
+isFastExnSafeMod :: String -> Boolean
+isFastExnSafeMod modName =
+  modName == "Effect"
+    || modName == "Effect_Exception"
+    || modName == "Effect_Uncurried"
+    || modName == "Effect_Ref"
+    || modName == "Effect_Unsafe"
+    || modName == "Control_Monad_ST_Internal"
+    || modName == "Data_Array_ST"
+    || modName == "Foreign_Object_ST"
+
+classifyLegacyFastExnGuard :: IdiomaticFfiConfig -> ExprType -> Int -> LegacyFastExnGuard
+classifyLegacyFastExnGuard cfg psTy rustParamCount =
+  let
+    argTypes = extractAllArgTypes psTy
+    retType = extractFinalRetType psTy
+  in if Array.length argTypes /= rustParamCount then NoFastExnGuard
+     else case asEffect cfg retType of
+       Just inner ->
+         if isJust (asEffect cfg inner) then GuardEffectNested else GuardEffect
+       Nothing -> case asUncurriedEffectFn retType of
+         Just { arity } | arity >= 1 && arity <= 10 -> GuardEffectFn arity
+         _ -> case asUncurriedPureFn retType of
+           Just { arity, ret } | arity >= 1 && arity <= 10 ->
+             case asEffect cfg ret of
+               Just inner ->
+                 if isJust (asEffect cfg inner) then GuardFnEffectNested arity else GuardFnEffect arity
+               Nothing -> NoFastExnGuard
+           _ -> NoFastExnGuard
+
+isValueRetTy :: RustTy -> Boolean
+isValueRetTy = case _ of
+  RValue false -> true
+  _ -> false
+
+guardForFn :: IdiomaticFfiConfig -> Boolean -> Map String ExprType -> LegacyFn -> LegacyFastExnGuard
+guardForFn cfg enableFastExnGuard psTyByRustName fn =
+  if not enableFastExnGuard || not (isValueRetTy fn.retTy) then NoFastExnGuard
+  else case Map.lookup fn.rustName psTyByRustName of
+    Just psTy -> classifyLegacyFastExnGuard cfg psTy (Array.length fn.params)
+    Nothing -> NoFastExnGuard
+
+hasGuard :: LegacyFastExnGuard -> Boolean
+hasGuard = case _ of
+  NoFastExnGuard -> false
+  _ -> true
+
+-- | Adapt legacy `.rs` FFI files for both `PursString` <-> `String` signatures
+-- | and `fast_exn` `PureBoundaryGuard` isolation on foreign `Effect` boundaries.
+adaptLegacyFfi :: IdiomaticFfiConfig -> Map Ident (Maybe ExprType) -> Set String -> String -> String
+adaptLegacyFfi cfg foreignMap legacyNames rustSource =
+  let
+    enableFastExnGuard =
+      not (isFastExnSafeMod cfg.modName)
+        && not (String.contains (Pattern "fast_exn") rustSource)
+    psTyByRustName = Map.fromFoldable $
+      Array.mapMaybe (\(Tuple (Ident rawName) mbTy) ->
+        map (\ty -> Tuple (cfg.modPrefix <> sanitizeIdent rawName) ty) mbTy
+      ) (Map.toUnfoldable foreignMap :: Array (Tuple Ident (Maybe ExprType)))
+    hasAnyEffectForeign = enableFastExnGuard && Array.any (\psTy ->
+      let retType = extractFinalRetType psTy
+      in isJust (asEffect cfg retType)
+           || isJust (asUncurriedEffectFn retType)
+           || (case asUncurriedPureFn retType of
+                 Just { ret } -> isJust (asEffect cfg ret)
+                 Nothing -> false)
+    ) (Array.fromFoldable (Map.values psTyByRustName))
+  in if not (String.contains (Pattern "String") rustSource) && not hasAnyEffectForeign then
+    rustSource
+  else
+    let
+      toks = tokenize rustSource
+      fns = scanLegacyFns cfg.modPrefix legacyNames rustSource toks
+      annotated = map (\fn -> { fn, guard: guardForFn cfg enableFastExnGuard psTyByRustName fn }) fns
+      toWrap = Array.filter (\item -> needsStringWrap item.fn || hasGuard item.guard) annotated
+    in
+      if Array.null toWrap then
+        rustSource
+      else
+        let
+          chars = SCU.toCharArray rustSource
+          totalLen = Array.length chars
+          renames = Array.sortBy (\a b -> compare a.start b.start) $
+            map (\{ fn } -> { start: fn.nameStart, end: fn.nameEnd, rep: "__purust_legacy_" <> fn.rustName }) toWrap
+          step { pos, parts } r =
+            if r.start < pos then { pos, parts }
+            else { pos: r.end, parts: Array.snoc (Array.snoc parts (SCU.fromCharArray (Array.slice pos r.start chars))) r.rep }
+          rewritten = foldl step { pos: 0, parts: [] } renames
+          body = String.joinWith "" (Array.snoc rewritten.parts (SCU.fromCharArray (Array.slice rewritten.pos totalLen chars)))
+          wrappers = String.joinWith "\n\n" (map (\item -> emitLegacyWrapper rustSource item.guard item.fn) toWrap)
+        in
+          body <> "\n\n" <> wrappers <> "\n"
 
 -- | Wrap legacy `pub fn <modPrefix><name>` definitions whose signature uses
 -- | `std::string::String` so callers using `purust_core::PursString` (and legacy
@@ -61,7 +168,7 @@ adaptLegacyStringFfi modPrefix legacyNames rustSource =
             else { pos: r.end, parts: Array.snoc (Array.snoc parts (SCU.fromCharArray (Array.slice pos r.start chars))) r.rep }
           rewritten = foldl step { pos: 0, parts: [] } renames
           body = String.joinWith "" (Array.snoc rewritten.parts (SCU.fromCharArray (Array.slice rewritten.pos totalLen chars)))
-          wrappers = String.joinWith "\n\n" (map (emitLegacyWrapper rustSource) toWrap)
+          wrappers = String.joinWith "\n\n" (map (emitLegacyWrapper rustSource NoFastExnGuard) toWrap)
         in
           body <> "\n\n" <> wrappers <> "\n"
 
@@ -90,20 +197,27 @@ needsStringWrap :: LegacyFn -> Boolean
 needsStringWrap fn =
   isRString fn.retTy || Array.any (_.ty >>> tyHasLegacyString) fn.params
 
-emitLegacyWrapper :: String -> LegacyFn -> String
-emitLegacyWrapper rustSource fn =
+emitLegacyWrapper :: String -> LegacyFastExnGuard -> LegacyFn -> String
+emitLegacyWrapper rustSource exnGuard fn =
   let
     legacyTarget = "__purust_legacy_" <> fn.rustName
     adaptedParams = Array.mapWithIndex (adaptLegacyParam rustSource) fn.params
     paramDecls = String.joinWith ", " (map _.decl adaptedParams)
     callArgs = String.joinWith ", " (map _.callArg adaptedParams)
     callExpr = legacyTarget <> "(" <> callArgs <> ")"
+    guardedCallExpr = case exnGuard of
+      NoFastExnGuard -> callExpr
+      GuardEffect -> "purust_core::ffi_fast_exn::guard_effect_thunk(" <> callExpr <> ")"
+      GuardEffectNested -> "purust_core::ffi_fast_exn::guard_effect_thunk_nested(" <> callExpr <> ")"
+      GuardEffectFn arity -> "purust_core::ffi_fast_exn::guard_effect_fn_" <> show arity <> "(" <> callExpr <> ")"
+      GuardFnEffect arity -> "purust_core::ffi_fast_exn::guard_fn_effect_thunk_" <> show arity <> "(" <> callExpr <> ")"
+      GuardFnEffectNested arity -> "purust_core::ffi_fast_exn::guard_fn_effect_thunk_nested_" <> show arity <> "(" <> callExpr <> ")"
     Tuple retDecl retBody = case fn.retTy of
       RString -> Tuple " -> purust_core::PursString" ("purust_core::PursString::from_std_string(" <> callExpr <> ")")
       RUnit -> Tuple "" callExpr
       _ ->
-        if fn.rawRetTy == "" then Tuple "" callExpr
-        else Tuple (" -> " <> fn.rawRetTy) callExpr
+        if fn.rawRetTy == "" then Tuple "" guardedCallExpr
+        else Tuple (" -> " <> fn.rawRetTy) guardedCallExpr
   in
     "#[inline(always)]\n" <>
     "pub fn " <> fn.rustName <> "(" <> paramDecls <> ")" <> retDecl <> " {\n" <>

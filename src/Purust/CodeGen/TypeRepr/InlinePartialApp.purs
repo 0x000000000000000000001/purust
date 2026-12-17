@@ -18,7 +18,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendEffect(..), BackendOperator(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.TypeRepr.AlphaSubst (isTrivialPureArg)
-import Purust.CodeGen.TypeRepr.ExprUtils (directCallName, freeVariables, localVarName, stripCodegenWrappers)
+import Purust.CodeGen.TypeRepr.ExprUtils (directCallName, exprMentionsVar, freeVariables, localVarName, stripCodegenWrappers)
 import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
 import Purust.CodeGen.TypeRepr.Render (extractAllArgTypes, unwrapType)
 
@@ -31,32 +31,84 @@ inlinePartialAppLet currentMod aritiesMap bound letName letVal cont = case strip
   NeutralExpr (Abs params lamBody)
     | paramsArr <- NonEmptyArray.toArray params
     , paramNames <- map (\(Tuple m l) -> identNameOf m l) paramsArr
-    , Array.length (Array.nub paramNames) == Array.length paramNames
-    , lamFvs <- Set.difference (freeVariables lamBody) (Set.fromFoldable paramNames)
-    , not (Set.member letName lamFvs) ->
-        let paramTys = case letVal of
-              NeutralExpr (Typed t _) -> extractAllArgTypes t
-              _ -> []
-            Tuple targetName targetCont = case cont of
+    , Array.length (Array.nub paramNames) == Array.length paramNames ->
+        let usedExactlyOnce target root =
+              let go rem (NeutralExpr syn)
+                    | rem < 0 = -1
+                    | otherwise = case syn of
+                        Local m l -> if identNameOf m l == target then rem - 1 else rem
+                        Var _ -> rem
+                        CtorDef _ _ _ _ -> rem
+                        PrimUndefined -> rem
+                        Fail _ -> rem
+                        Typed _ inner -> go rem inner
+                        Syn.TypeApp inner _ -> go rem inner
+                        Accessor base _ -> go rem base
+                        EffectPure v -> go rem v
+                        EffectDefer inner -> go rem inner
+                        PrimOp (Op1 _ a) -> go rem a
+                        PrimOp (Op2 _ a b) -> let r1 = go rem a in if r1 < 0 then -1 else go r1 b
+                        PrimEffect eff -> case eff of
+                          EffectRefNew a -> go rem a
+                          EffectRefRead a -> go rem a
+                          EffectRefWrite a b -> let r1 = go rem a in if r1 < 0 then -1 else go r1 b
+                        App fn as -> let r1 = go rem fn in if r1 < 0 then -1 else goArr r1 (NonEmptyArray.toArray as)
+                        UncurriedApp fn as -> let r1 = go rem fn in if r1 < 0 then -1 else goArr r1 as
+                        UncurriedEffectApp fn as -> let r1 = go rem fn in if r1 < 0 then -1 else goArr r1 as
+                        Let m l v b -> let r1 = go rem v in if r1 < 0 || identNameOf m l == target then r1 else go r1 b
+                        EffectBind m l v b -> let r1 = go rem v in if r1 < 0 || identNameOf m l == target then r1 else go r1 b
+                        Abs ps b -> if Array.any (\(Tuple m l) -> identNameOf m l == target) (NonEmptyArray.toArray ps) then rem else go rem b
+                        UncurriedAbs ps b -> if Array.any (\(Tuple m l) -> identNameOf m l == target) ps then rem else go rem b
+                        UncurriedEffectAbs ps b -> if Array.any (\(Tuple m l) -> identNameOf m l == target) ps then rem else go rem b
+                        LetRec _ bs b ->
+                          let arr = NonEmptyArray.toArray bs
+                          in if Array.any (\(Tuple (Ident n) _) -> sanitizeIdentPure n == target) arr then rem
+                             else let r1 = Array.foldl (\r (Tuple _ v) -> if r < 0 then -1 else go r v) rem arr in if r1 < 0 then -1 else go r1 b
+                        Branch bs d ->
+                          let r1 = Array.foldl (\r (Pair c b) -> if r < 0 then -1 else let r' = go r c in if r' < 0 then -1 else go r' b) rem (NonEmptyArray.toArray bs)
+                          in if r1 < 0 then -1 else go r1 d
+                        Update base ps ->
+                          let r1 = go rem base
+                          in if r1 < 0 then -1 else Array.foldl (\r (Prop _ v) -> if r < 0 then -1 else go r v) r1 ps
+                        CtorSaturated _ _ _ _ fs -> Array.foldl (\r (Tuple _ v) -> if r < 0 then -1 else go r v) rem fs
+                        Lit (LitArray xs) -> goArr rem xs
+                        Lit (LitRecord ps) -> Array.foldl (\r (Prop _ v) -> if r < 0 then -1 else go r v) rem ps
+                        Lit _ -> rem
+                  goArr rem = Array.foldl (\r ch -> if r < 0 then -1 else go r ch) rem
+              in go 1 root == 0
+            mbAlias = case cont of
               NeutralExpr (Let mbA aLvl aVal aBody)
                 | localVarName aVal == Just letName
                 , aNm <- identNameOf mbA aLvl
                 , aNm /= letName
-                , not (Set.member letName (freeVariables aBody))
-                , not (Set.member aNm lamFvs) -> Tuple aNm aBody
-              _ -> Tuple letName cont
-        in case rewriteSingleAbsCall targetName lamFvs paramTys paramsArr paramNames lamBody targetCont of
-          Just { count: 1, expr: rewritten } -> Just rewritten
-          _ -> Nothing
+                , not (exprMentionsVar letName aBody) -> Just { aNm, aBody }
+              _ -> Nothing
+            preCheckOk = case mbAlias of
+              Just al -> usedExactlyOnce al.aNm al.aBody
+              Nothing -> usedExactlyOnce letName cont
+        in if not preCheckOk then Nothing
+           else
+             let lamFvs = Set.difference (freeVariables lamBody) (Set.fromFoldable paramNames)
+             in if Set.member letName lamFvs then Nothing
+                else
+                  let paramTys = case letVal of
+                        NeutralExpr (Typed t _) -> extractAllArgTypes t
+                        _ -> []
+                      Tuple targetName targetCont = case mbAlias of
+                        Just al | not (Set.member al.aNm lamFvs) -> Tuple al.aNm al.aBody
+                        _ -> Tuple letName cont
+                  in case rewriteSingleAbsCall targetName lamFvs paramTys paramsArr paramNames lamBody targetCont of
+                    Just { count: 1, expr: rewritten } -> Just rewritten
+                    _ -> Nothing
   NeutralExpr (App fn partialArgs)
     | pArr <- NonEmptyArray.toArray partialArgs
+    , isEligibleHead fn (Array.length pArr)
     , allTrivial <- Array.all isTrivialPureArg pArr
     , allTrivialOrLocal <- Array.all (\a -> isTrivialPureArg a || isJust (localVarName a)) pArr
     , allPure <- allTrivialOrLocal || Array.all (\a -> isTrivialPureArg a || isJust (localVarName a) || isPureAbsArg a || isLocalFieldAccess a) pArr
     , allPure
     , pFvs <- Set.union (freeVariables fn) (Array.foldl (\a e -> Set.union a (freeVariables e)) Set.empty pArr)
-    , not (Set.member letName pFvs)
-    , isEligibleHead fn (Array.length pArr) ->
+    , not (Set.member letName pFvs) ->
         let isLocalHead = isNothing (directCallName currentMod fn)
             maxDup = if allTrivial && not isLocalHead then 2 else 1
             allowInside = allTrivialOrLocal && not isLocalHead

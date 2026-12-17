@@ -28,7 +28,7 @@
   "libraries": {
     "aff": {
       "url": "https://github.com/0x000000000000000000001/purust-aff.git",
-      "rev": "0ed9eb57ceca3d4e642334f3df4195abcb730154"
+      "rev": "98de7a22ee168904a216693e1457840e4429bb0b"
     },
     "argonaut-codecs": {
       "url": "https://github.com/0x000000000000000000001/purust-argonaut-codecs.git",
@@ -52,7 +52,7 @@
     },
     "avar": {
       "url": "https://github.com/0x000000000000000000001/purust-avar.git",
-      "rev": "bb5a469cbff9d3b8830c0f4be013c0a77cf6e6da"
+      "rev": "eabd8c7c4a174d7160a18a93c4f0e9b1501ca617"
     },
     "catenable-lists": {
       "url": "https://github.com/0x000000000000000000001/purust-catenable-lists.git",

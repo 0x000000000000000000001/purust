@@ -33,7 +33,7 @@ import Purust.Ffi.Handles
   , fnUsesManagedHandle
   )
 import Purust.Ffi.Json (jsonHelpersSource, moduleUsesJson)
-import Purust.Ffi.LegacyString (adaptLegacyStringFfi, rewriteIdiomaticPursFuncStrings)
+import Purust.Ffi.LegacyString (adaptLegacyFfi, isFastExnSafeMod, rewriteIdiomaticPursFuncStrings)
 import Purust.Ffi.Parser (ParsedRustFile, RustConst, RustFn, RustParam, RustTy(..), parseRustFile)
 import Purust.Ffi.Types (IdiomaticFfiConfig) as FfiTypes
 import Purust.Ffi.Types
@@ -94,13 +94,13 @@ adaptFfi cfg foreignMap rustSource =
     legacyNames = Set.fromFoldable legacyNameList
     hasLegacyQuick = Array.any (\legacy -> String.contains (Pattern ("fn " <> legacy)) rustSource) legacyNameList
   in if Array.null foreignList || hasLegacyQuick then
-    { isIdiomatic: false, code: adaptLegacyStringFfi cfg.modPrefix legacyNames rustSource, handledForeigns: Set.empty, directEffs: [], pborrowFns: Map.empty }
+    { isIdiomatic: false, code: adaptLegacyFfi cfg foreignMap legacyNames rustSource, handledForeigns: Set.empty, directEffs: [], pborrowFns: Map.empty }
   else
     let
       parsed = parseRustFile rustSource
       hasLegacyFn = Array.any (\fn -> Set.member fn.rustName legacyNames) parsed.fns
     in if hasLegacyFn then
-      { isIdiomatic: false, code: adaptLegacyStringFfi cfg.modPrefix legacyNames rustSource, handledForeigns: Set.empty, directEffs: [], pborrowFns: Map.empty }
+      { isIdiomatic: false, code: adaptLegacyFfi cfg foreignMap legacyNames rustSource, handledForeigns: Set.empty, directEffs: [], pborrowFns: Map.empty }
     else
       let
         pubFnMap = Map.fromFoldable $
@@ -232,7 +232,8 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
           Nothing, Just effInner | Array.length argTypes == Array.length resolvedFn.params && abiRetTy == "crate::UnknownType" ->
             let
               effName = bridgeName <> "__eff"
-              directBody = emitEffectDirectBody cfg parsed handleModes resolvedFn argTypes abiArgTys effInner
+              guardFastExn = not srcMentionsFastExn && not (isFastExnSafeMod cfg.modName)
+              directBody = emitEffectDirectBody cfg parsed handleModes guardFastExn resolvedFn argTypes abiArgTys effInner
               effSig = "#[inline(always)]\npub fn " <> effName <> "(" <> String.joinWith ", " sigParams <> ") -> crate::UnknownType"
               callArgs = Array.mapWithIndex (\i _ -> "a" <> show i <> ".clone()") argTypes
               thunkBody =
@@ -253,7 +254,8 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
             in Just { rawName, code, directEff: Just { name: bridgeName, effName, argTypes, noFastExn }, pborrow: Nothing, usesJson }
           _, _ ->
             let
-              body = emitFnBridgeBody cfg parsed handleModes rawName resolvedFn argTypes abiArgTys retType abiRetTy
+              guardFastExn = not srcMentionsFastExn && not (isFastExnSafeMod cfg.modName)
+              body = emitFnBridgeBody cfg parsed handleModes guardFastExn rawName resolvedFn argTypes abiArgTys retType abiRetTy
               isPureSync =
                 isNothing (asEffectFnAff retType)
                   && isNothing (asEffect cfg retType)
@@ -350,6 +352,7 @@ emitFnBridgeBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
   -> HandleModes
+  -> Boolean
   -> String
   -> RustFn
   -> Array ExprType
@@ -357,19 +360,19 @@ emitFnBridgeBody
   -> ExprType
   -> String
   -> String
-emitFnBridgeBody cfg parsed handleModes rawName fn argTypes abiArgTys retType abiRetTy =
+emitFnBridgeBody cfg parsed handleModes guardFastExn rawName fn argTypes abiArgTys retType abiRetTy =
   case asEffectFnAff retType of
     Just affInner ->
-      emitEffectFnAffBody cfg parsed handleModes rawName fn argTypes abiArgTys affInner
+      emitEffectFnAffBody cfg parsed handleModes guardFastExn rawName fn argTypes abiArgTys affInner
     Nothing -> case asEffect cfg retType of
       Just effInner ->
-        emitEffectBody cfg parsed handleModes rawName fn argTypes abiArgTys effInner
+        emitEffectBody cfg parsed handleModes guardFastExn rawName fn argTypes abiArgTys effInner
       Nothing -> case asUncurriedEffectFn retType of
         Just unc ->
-          emitUncurriedBody cfg parsed handleModes rawName true fn argTypes abiArgTys unc.arity unc.args unc.ret
+          emitUncurriedBody cfg parsed handleModes guardFastExn rawName true fn argTypes abiArgTys unc.arity unc.args unc.ret
         Nothing -> case asUncurriedPureFn retType of
           Just unc ->
-            emitUncurriedBody cfg parsed handleModes rawName false fn argTypes abiArgTys unc.arity unc.args unc.ret
+            emitUncurriedBody cfg parsed handleModes guardFastExn rawName false fn argTypes abiArgTys unc.arity unc.args unc.ret
           Nothing ->
             emitPureBody cfg parsed handleModes rawName fn argTypes abiArgTys retType abiRetTy
 
@@ -385,13 +388,14 @@ emitEffectFnAffBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
   -> HandleModes
+  -> Boolean
   -> String
   -> RustFn
   -> Array ExprType
   -> Array String
   -> ExprType
   -> String
-emitEffectFnAffBody cfg parsed handleModes rawName fn argTypes abiArgTys affInner =
+emitEffectFnAffBody cfg parsed handleModes guardFastExn rawName fn argTypes abiArgTys affInner =
   let
     opaqueHandles = opaqueHandleSet cfg
     retTyResolved = resolveAliasWith opaqueHandles parsed fn.retTy
@@ -544,6 +548,7 @@ emitEffectFnAffBody cfg parsed handleModes rawName fn argTypes abiArgTys affInne
           in
             "    purust_core::aff::from_sync(\n" <>
             "        move || {\n" <>
+            (if guardFastExn then "            let _pure = purust_core::fast_exn::PureBoundaryGuard::enter();\n" else "") <>
             joinLines clones <>
             joinLines preLines <>
             syncBody <>
@@ -555,13 +560,14 @@ emitSyncEffectCore
   :: IdiomaticFfiConfig
   -> ParsedRustFile
   -> HandleModes
+  -> Boolean
   -> String
   -> RustFn
   -> Array String
   -> String
   -> ExprType
   -> String
-emitSyncEffectCore cfg parsed handleModes indent fn adaptedPre rawCall effInner =
+emitSyncEffectCore cfg parsed handleModes guardFastExn indent fn adaptedPre rawCall effInner =
   let
     opaqueHandles = opaqueHandleSet cfg
     hasManaged = fnUsesManagedHandle handleModes fn
@@ -569,6 +575,7 @@ emitSyncEffectCore cfg parsed handleModes indent fn adaptedPre rawCall effInner 
     let
       innerInd = indent <> "    "
       preLines = map (\l -> innerInd <> l) adaptedPre
+      pureGuard = if guardFastExn then innerInd <> "let _pure = purust_core::fast_exn::PureBoundaryGuard::enter();\n" else ""
       callLines = case resolveAliasWith opaqueHandles parsed fn.retTy of
         RResult okTy _ ->
           innerInd <> "let __res = match " <> rawCall <> " {\n" <>
@@ -583,6 +590,7 @@ emitSyncEffectCore cfg parsed handleModes indent fn adaptedPre rawCall effInner 
           innerInd <> "std::result::Result::Ok(__out)\n"
     in
       indent <> "let __call_res: std::result::Result<crate::UnknownType, purust_core::PurustExceptionError> = (|| {\n" <>
+      pureGuard <>
       joinLines preLines <>
       callLines <>
       indent <> "})();\n" <>
@@ -593,6 +601,7 @@ emitSyncEffectCore cfg parsed handleModes indent fn adaptedPre rawCall effInner 
   else
     let
       preLines = map (\l -> indent <> l) adaptedPre
+      pureGuard = if guardFastExn then indent <> "let _pure = purust_core::fast_exn::PureBoundaryGuard::enter();\n" else ""
       callLines = case resolveAliasWith opaqueHandles parsed fn.retTy of
         RResult okTy _ ->
           indent <> "let __res = match " <> rawCall <> " {\n" <>
@@ -604,36 +613,38 @@ emitSyncEffectCore cfg parsed handleModes indent fn adaptedPre rawCall effInner 
           indent <> "let __res = " <> rawCall <> ";\n" <>
           indent <> adaptReturn cfg parsed handleModes effInner true "crate::UnknownType" otherTy "__res"
     in
-      joinLines preLines <> callLines
+      pureGuard <> joinLines preLines <> callLines
 
 emitEffectDirectBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
   -> HandleModes
+  -> Boolean
   -> RustFn
   -> Array ExprType
   -> Array String
   -> ExprType
   -> String
-emitEffectDirectBody cfg parsed handleModes fn argTypes abiArgTys effInner =
+emitEffectDirectBody cfg parsed handleModes guardFastExn fn argTypes abiArgTys effInner =
   let
     adapted = adaptParamList cfg parsed handleModes CtxSyncEff argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
     rawCall = "__purust_ffi::" <> fn.rustName <> "(" <> String.joinWith ", " adapted.exprs <> ")"
   in case compileErrorBody adapted.pre of
     Just errBody -> errBody
-    Nothing -> emitSyncEffectCore cfg parsed handleModes "    " fn adapted.pre rawCall effInner
+    Nothing -> emitSyncEffectCore cfg parsed handleModes guardFastExn "    " fn adapted.pre rawCall effInner
 
 emitEffectBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
   -> HandleModes
+  -> Boolean
   -> String
   -> RustFn
   -> Array ExprType
   -> Array String
   -> ExprType
   -> String
-emitEffectBody cfg parsed handleModes rawName fn argTypes abiArgTys effInner =
+emitEffectBody cfg parsed handleModes guardFastExn rawName fn argTypes abiArgTys effInner =
   if Array.length argTypes /= Array.length fn.params then
     arityMismatchBody cfg.modName rawName fn.rustName (Array.length argTypes) (Array.length fn.params)
   else
@@ -644,7 +655,7 @@ emitEffectBody cfg parsed handleModes rawName fn argTypes abiArgTys effInner =
   in case compileErrorBody adapted.pre of
     Just errBody -> errBody
     Nothing ->
-      let coreBody = emitSyncEffectCore cfg parsed handleModes "        " fn adapted.pre rawCall effInner
+      let coreBody = emitSyncEffectCore cfg parsed handleModes guardFastExn "        " fn adapted.pre rawCall effInner
       in
         if Array.null argTypes then
           "    purust_core::Value::Func1(purust_core::Func1::Static(|_| {\n" <>
@@ -661,6 +672,7 @@ emitUncurriedBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
   -> HandleModes
+  -> Boolean
   -> String
   -> Boolean -- isEffect
   -> RustFn
@@ -670,7 +682,7 @@ emitUncurriedBody
   -> Array ExprType
   -> ExprType
   -> String
-emitUncurriedBody cfg parsed handleModes rawName isEffect fn outerArgTys outerAbiTys arity uncArgTys uncRet =
+emitUncurriedBody cfg parsed handleModes guardFastExn rawName isEffect fn outerArgTys outerAbiTys arity uncArgTys uncRet =
   let
     allPsTys = outerArgTys <> uncArgTys
   in if Array.length allPsTys /= Array.length fn.params then
@@ -691,7 +703,7 @@ emitUncurriedBody cfg parsed handleModes rawName isEffect fn outerArgTys outerAb
       let
         coreBody =
           if isEffect then
-            emitSyncEffectCore cfg parsed handleModes "        " fn adapted.pre rawCall uncRet
+            emitSyncEffectCore cfg parsed handleModes guardFastExn "        " fn adapted.pre rawCall uncRet
           else
             let
               preLines = map (\l -> "        " <> l) adapted.pre

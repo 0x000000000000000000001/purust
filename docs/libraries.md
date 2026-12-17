@@ -43,7 +43,7 @@ workspace:
   extraPackages:
     aff:
       git: https://github.com/0x000000000000000000001/purust-aff.git
-      ref: 0ed9eb57ceca3d4e642334f3df4195abcb730154
+      ref: 98de7a22ee168904a216693e1457840e4429bb0b
     argonaut-codecs:
       git: https://github.com/0x000000000000000000001/purust-argonaut-codecs.git
       ref: 3915e731d2ed98a51e857afd556844e77c47367c
@@ -61,7 +61,7 @@ workspace:
       ref: 95eeb4f515dcfb42d4794068c196bf499cd1195f
     avar:
       git: https://github.com/0x000000000000000000001/purust-avar.git
-      ref: bb5a469cbff9d3b8830c0f4be013c0a77cf6e6da
+      ref: eabd8c7c4a174d7160a18a93c4f0e9b1501ca617
     catenable-lists:
       git: https://github.com/0x000000000000000000001/purust-catenable-lists.git
       ref: e1ed2f2a53d9bedbc06327b2bad87dcc820ec08e
@@ -218,13 +218,13 @@ workspace:
 
 | Package | Repository | Pinned commit |
 | --- | --- | --- |
-| `aff` | [purust-aff](https://github.com/0x000000000000000000001/purust-aff) | `0ed9eb57ceca` |
+| `aff` | [purust-aff](https://github.com/0x000000000000000000001/purust-aff) | `98de7a22ee16` |
 | `argonaut-codecs` | [purust-argonaut-codecs](https://github.com/0x000000000000000000001/purust-argonaut-codecs) | `3915e731d2ed` |
 | `argonaut-core` | [purust-argonaut-core](https://github.com/0x000000000000000000001/purust-argonaut-core) | `b923c445309a` |
 | `arraybuffer-types` | [purust-arraybuffer-types](https://github.com/0x000000000000000000001/purust-arraybuffer-types) | `8cedc77cb785` |
 | `arrays` | [purust-arrays](https://github.com/0x000000000000000000001/purust-arrays) | `1c35709c900a` |
 | `assert` | [purust-assert](https://github.com/0x000000000000000000001/purust-assert) | `95eeb4f515dc` |
-| `avar` | [purust-avar](https://github.com/0x000000000000000000001/purust-avar) | `bb5a469cbff9` |
+| `avar` | [purust-avar](https://github.com/0x000000000000000000001/purust-avar) | `eabd8c7c4a17` |
 | `catenable-lists` | [purust-catenable-lists](https://github.com/0x000000000000000000001/purust-catenable-lists) | `e1ed2f2a53d9` |
 | `console` | [purust-console](https://github.com/0x000000000000000000001/purust-console) | `ae4f0510649d` |
 | `datetime` | [purust-datetime](https://github.com/0x000000000000000000001/purust-datetime) | `448bd9aa87eb` |

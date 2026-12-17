@@ -271,6 +271,10 @@ hasDisqualifyingFfiPattern hasUseRc s =
         , "Value::IntArray("
         , "Value::Int32Array("
         , "Value::NumberArray("
+        , "Value::NativeRecord("
+        , "Value::NativeArray("
+        , "PurustSTBuf::Boxed("
+        , "::Shared("
         ]
       else
         -- Without `use std::rc::Rc;`, we only rewrite explicit `std::rc::Rc<T>`

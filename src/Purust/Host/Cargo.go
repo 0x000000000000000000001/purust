@@ -23,6 +23,9 @@ func BuildCargoBinary(outDir string, binName string, release bool, outputPath st
 	}
 
 	cmd := exec.Command("cargo", args...)
+	if os.Getenv("RUST_MIN_STACK") == "" {
+		cmd.Env = append(os.Environ(), "RUST_MIN_STACK=33554432")
+	}
 	var stderrBuf bytes.Buffer
 	var stdoutBuf bytes.Buffer
 	if quiet {

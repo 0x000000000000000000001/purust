@@ -222,17 +222,19 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
         isDiverging e = case stripCodegenWrappers e of
           NeutralExpr (Fail _) -> true
           _ -> false
-        armTys = Array.mapMaybe (\(Pair _ b) -> if isDiverging b then Nothing else Just (inferTypeExpr currentMod aritiesMap globalClassFields bound b)) (NonEmptyArray.toArray branches)
+        branchArr = NonEmptyArray.toArray branches
+        firstNonDivArmTy _ =
+          Array.findMap (\(Pair _ b) -> if isDiverging b then Nothing else Just (inferTypeExpr currentMod aritiesMap globalClassFields bound b)) branchArr
     in case defTy of
       Any ->
-        if isDiverging def then fromMaybe Any (Array.head armTys)
-        else case Array.head armTys of
+        if isDiverging def then fromMaybe Any (firstNonDivArmTy unit)
+        else case firstNonDivArmTy unit of
           Just t -> case unwrapType t of
             Func _ _ -> Any
             _ -> t
           Nothing -> Any
       _ -> case unwrapType defTy of
-        Func _ _ | Array.any (\t -> unwrapType t == Any) armTys -> Any
+        Func _ _ | Array.any (\(Pair _ b) -> not (isDiverging b) && unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound b) == Any) branchArr -> Any
         _ -> defTy
   Typed ty inner ->
     -- Code generation also discards nested Typed wrappers. Infer from the same
