@@ -112,11 +112,14 @@ Options:
   };
 
   function restoreTrackedSpagoLock(dir) {
-    const tracked = spawnSync("git", ["-C", dir, "ls-files", "--error-unmatch", "spago.lock"], {
+    const tracked = spawnSync("git", ["-C", dir, "ls-files", "-z", "--", "spago.lock", "*/spago.lock"], {
       encoding: "utf8",
     });
-    if (tracked.status === 0) {
-      spawnSync("git", ["-C", dir, "checkout", "--", "spago.lock"], { encoding: "utf8" });
+    if (tracked.status === 0 && tracked.stdout) {
+      const files = tracked.stdout.split("\0").filter(Boolean);
+      if (files.length > 0) {
+        spawnSync("git", ["-C", dir, "checkout", "--", ...files], { encoding: "utf8" });
+      }
     }
   }
 
