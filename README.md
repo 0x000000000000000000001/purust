@@ -200,7 +200,7 @@ PureScript's type system pairs naturally with Rust's ownership model and Cargo e
 - **Ergonomic, idiomatic Rust and Cargo FFI**: bind ordinary Rust functions, `async fn`, generics, `Result`, `Option`, and tuples directly with zero `purust_core` imports, and pull in external crates from a standard root `Cargo.toml` (with official `purust-*` libraries requiring zero config).
 - **Exact PureScript semantics**: wrapping 32-bit `Int`, UTF-16 `String`/`Char`, and lazy, replayable `Effect` and `ST` evaluation.
 - **Zero Node.js, zero npm, zero `purs`**: just `purust` and Rust 1.85+ / Cargo.
-- **Thoroughly tested (`v1.0.0`)**: verified through a fixed-point self-hosted Rust bootstrap, the upstream PureScript fixture suite in both Release and `--dev` profiles, `Rc` and `Arc` runtime and codegen suites, byte-identical native-vs-JS output parity, CI benchmark guardrails, 57 pinned `purust-*` library ports, and runnable example apps ([Quality record](docs/quality.md) · [Publication scope](docs/publication-scope.md)).
+- **Thoroughly tested (`v1.0.0`)**: validated by a self-hosted Rust bootstrap, the upstream PureScript fixture suite, `Rc`/`Arc` runtime and codegen suites, 57 `purust-*` library ports, CI benchmark guardrails, and runnable example apps ([Quality record](docs/quality.md) · [Publication scope](docs/publication-scope.md)).
 
 ![purust automatic memory and concurrency mode: PureScript code routed to single-threaded Rc for sync code or multi-threaded Arc + Tokio when Aff or async FFI is reachable](docs/assets/purust-rc-arc.png)
 
