@@ -154,7 +154,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 ### Compilation
 
-**Faster end-to-end than `purs → JS` in `--dev` (opt-in), including `cargo build` (even with its additional AOT compilation steps compared to JIT JS backends; cold + 3 incremental scenarios across 2,711 modules).**
+**Faster end-to-end** than `purs → JS` in `--dev`, including `cargo build` (even with full AOT native compilation compared to JIT JS backends; cold + incremental rebuilds on `b8x`).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-dark.svg?v=8bba1fe2">
@@ -168,7 +168,7 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
   <img alt="End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-ratio-js-light.svg?v=b608195f">
 </picture>
 
-**Incremental rebuilds (3 single-file edits across 2,711 modules: entry literal, entry structural export, and shared utility):** faster than [Iris](https://github.com/purefunctor/purescript-iris) and 3.7× faster than `purs → JS` in `--dev` (including `cargo build`), with ~1.8 s single-file entry rebuilds even in full LLVM `-O3` release mode.
+**Incremental rebuilds:** **faster** than [Iris](https://github.com/purefunctor/purescript-iris) and `purs → JS` in `--dev` (including `cargo build`), with fast single-file entry rebuilds even in full LLVM `-O3` release mode.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-inc-dark.svg?v=f1c7cd6a">
@@ -270,31 +270,38 @@ export const fetchNameImpl = id => (onError, onSuccess) => {
 };
 ```
 
-**How `purust` bridges the types automatically (zero `purust_core` imports required):**
+**How `purust` bridges the types automatically:**
 
-- **Pure functions & standard Rust types** stay unboxed and direct: UTF-8 `&str`/`String`, zero-copy `&[T]` slices (`Array`), `Option<T>` (`Maybe`/`Nullable`), `Result<T, E>` (`Either`), `(A, B)` (`Tuple`), and local `pub struct`s matching PureScript records.
-- **Polymorphic functions** (`forall a.`) map straight to **Rust generics** (`<T>`).
-- **`Effect`** runs lazily with no manual thunk boilerplate, and any `Result<T, E>` (`E: Display`) raises a catchable PureScript error without `.map_err(...)`.
-- **`EffectFnAff`** (lifted into `Aff` via `fromEffectFnAff`) runs on **Tokio**, maps any `Result<T, E>` (`E: Display + Send + 'static`) to `Aff`, and cancels automatically via Tokio `abort()` / Rust `Drop` (or cooperatively via an optional leading `tokio::sync::oneshot::Receiver<()>` or `std::sync::Arc<AtomicBool>`).
-- **Opaque handles (`foreign import data H`)**: read-only `&H` stays unwrapped with zero overhead, while `&mut H` and consuming `H` by value in `Effect`/`EffectFnAff` get safe `RefCell`/`Mutex`/`Option` guards automatically.
-- **External Cargo crates:** pure PureScript apps (including official `purust-*` libraries) need **zero `Cargo.toml`**. To call third-party crates (`serde_json`, `tokio-postgres`, `lapin`, or path/git crates), declare them in a single standard root `Cargo.toml` (or `--cargo-toml <path>`, with optional `Cargo.lock`). `purust` scans your `.rs` files, wires `[workspace.dependencies]` automatically, respects version overrides, and fails fast if a referenced crate is missing ([Cargo Quickstart](docs/quickstart.md#4-use-cargo-crates) · [Cargo dependency reference](docs/ffi.md#adding-cargo-crate-dependencies)). Legacy `<Module>_<ident>` `.rs` files remain backwards-compatible.
+- **Pure functions** stay unboxed and direct (`&str`/`String`, `&[T]`, `Option<T>`, `Result<T, E>`, `(A, B)`, and local `pub struct`s).
+- **Polymorphic functions** (`forall a.`) map straight to **Rust generics** (`<T>`), with zero `purust_core` imports.
+- **`Effect`** runs lazily with no thunk boilerplate, and any `Result<T, E>` raises a catchable PureScript error.
+- **`EffectFnAff`** runs on **Tokio**, maps `Result<T, E>` to `Aff`, and cancels automatically via `abort()` / `Drop` (or cooperatively via an optional leading `oneshot::Receiver<()>` / `Arc<AtomicBool>`).
 
 **Built for multi-backend PureScript.** Because `Effect` and `EffectFnAff` are standard PureScript contracts, each backend maps them to its own native async and cancellation model: `() =>` thunks, callbacks, and a manual `AbortController` canceler in JS, versus `async fn` on Tokio and automatic `abort()` / `Drop` in Rust.
 
-Your `.rs` and `.js` files can live side by side next to the exact same `.purs` module, and your `.rs` file remains standard Rust you can check with `rust-analyzer`, `clippy`, and `cargo test`. See the [Idiomatic Rust FFI guide](docs/ffi-idiomatic.md), [FFI ownership & linearity guide](docs/ffi-ownership.md), [Low-level FFI & Cargo reference](docs/ffi.md), [Hello FFI](examples/hello-ffi/README.md), and [FFI session example](examples/ffi-session/README.md).
+**Using Cargo crates:** pure PureScript apps (including official `purust-*` libraries) need zero `Cargo.toml`. To call third-party crates (`serde_json`, `tokio-postgres`, `lapin`, ...), declare them in a root `Cargo.toml` (or `--cargo-toml <path>`): `purust` scans your `.rs` files, wires dependencies automatically, and fails fast if a crate is missing ([Cargo Quickstart](docs/quickstart.md#4-use-cargo-crates) · [Cargo reference](docs/ffi.md#adding-cargo-crate-dependencies)).
+
+Your `.rs` and `.js` files can live side by side next to the exact same `.purs` module, and your `.rs` file remains standard Rust you can check with `rust-analyzer`, `clippy`, and `cargo test`. Legacy `<Module>_<ident>` `.rs` files remain backwards-compatible. See the [Idiomatic Rust FFI guide](docs/ffi-idiomatic.md), [Hello FFI](examples/hello-ffi/README.md), and [FFI session example](examples/ffi-session/README.md).
 
 ## Ownership, mutability, and linearity
 
-PureScript allows unrestricted aliasing and replayable effects, so `purust` wraps `foreign import data H` values in `Rc<H>` (or `Arc<H>` when `Aff` / async is reachable). Read-only `&H` handles have zero wrapper overhead, while `&mut H` and non-`Clone` by-value `H` moves in `Effect` / `EffectFnAff` are guarded automatically with **100% safe Rust (zero `unsafe`)** and **standard PureScript**, along four progressive patterns:
+PureScript values can be aliased and effects replayed, so `purust` handles Rust ownership in **100% safe Rust (zero `unsafe`)** and **standard PureScript**, progressively:
 
-| Case | Pattern | Guarantees |
+| Case | Pattern | Guarantee |
 | --- | --- | --- |
-| Shared handles, pure data, `async fn` (~90% of crates) | [Direct idiomatic FFI](docs/ffi-ownership.md#case-1-shared-handles-pure-data-and-async-functions) (`&H`, `Result`, Tokio) | Zero wrapper overhead + automatic `Aff` cancellation |
-| Non-`Clone` resources (`&mut H`, `commit(tx: Tx)`) | [Automatic `&mut H` / `H` + `generalBracket`](docs/ffi-ownership.md#case-2-mutable-borrows-and-consuming-methods) (`RefCell` / `Mutex<Option<H>>`, `// purust:consume`) | Zero manual lock boilerplate; leak-free cleanup on success, exception, and cancel; clean error on aliasing or escaped use |
-| Compile-time anti-escape with ordinary `do` | [`ST`-style rank-2 region (`TxM s`)](docs/ffi-ownership.md#case-3-compile-time-anti-escape-with-normal-do-notation) | Compile-time `EscapedSkolem` on handle escape + `generalBracket` cleanup |
-| Strict intra-block state machines (`Open -> Closed`) | [Ad-hoc `QualifiedDo` indexed monad](docs/ffi-ownership.md#case-4-strict-intra-block-state-transitions) (~15 lines, 0 deps) | Compile-time state transitions + `generalBracket` fallback cleanup |
+| Shared handles (~90% of crates) | [Direct `&H` / `async fn`](docs/ffi-ownership.md#case-1-shared-handles-pure-data-and-async-functions) | Zero wrapper overhead + Tokio cancellation |
+| Mutable or one-shot (`&mut H`, `commit(tx)`) | [Automatic guards + `generalBracket`](docs/ffi-ownership.md#case-2-mutable-borrows-and-consuming-methods) | Safe `RefCell` / `Mutex<Option<H>>`, no manual locks |
+| Compile-time anti-escape (`do` notation) | [`ST`-style rank-2 region (`TxM s`)](docs/ffi-ownership.md#case-3-compile-time-anti-escape-with-normal-do-notation) | Compile error if a handle escapes its scope |
+| Strict state machines (`Open -> Closed`) | [`QualifiedDo` indexed monad](docs/ffi-ownership.md#case-4-strict-intra-block-state-transitions) (~15 lines) | Compile-time state transitions, 0 deps |
 
-**Why no linear types or `purescript-substructural` core library?** Our executable [linearity lab](examples/linearity-lab/README.md) showed that substructural combinators (`a -* b`) work on `purust` without compiler changes, but investing in them as a general FFI layer is premature today: point-free routing hurts ergonomics, linear encodings only cover normal return paths (still needing `generalBracket` for exceptions and `Aff` cancellation), and extensible interpreters are not zero-cost. The four patterns above already cover practical Cargo crates cleanly; see the full `.purs` / `.rs` walkthrough in [Ownership, mutability, and linearity in Rust FFI](docs/ffi-ownership.md).
+<details>
+<summary>Why no linear types or <code>purescript-substructural</code> core library?</summary>
+
+Like Lean 4, `purust` keeps ordinary PureScript semantics instead of imposing linear annotations across the ecosystem. Our executable [linearity lab](examples/linearity-lab/README.md) showed that substructural combinators (`a -* b`) work on `purust` without compiler changes, but making them the default FFI layer hurts ergonomics, only covers normal return paths (exceptions and `Aff` cancellation still need `generalBracket` and `Drop`), and adds interpreter overhead.
+
+</details>
+
+See the full `.purs` / `.rs` walkthrough in [Ownership, mutability, and linearity in Rust FFI](docs/ffi-ownership.md).
 
 ## Guides
 
