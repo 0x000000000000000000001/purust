@@ -112,6 +112,7 @@ purust --from-corefn --source output --out output/purust_output --main Main
 PURUST_JS=1 ./bin/purust --help
 ```
 
+- **Nix flake:** install or enter a reproducible Rust + Spago + PureScript LSP shell with `nix develop` (zero `purs-tast` / GHC build; see the [Nix guide](docs/nix.md)).
 - **Adding PureScript libraries (`prelude`, `effect`, `console`, `aff`, ...):** see the [Libraries guide](docs/libraries.md) and [Quickstart](docs/quickstart.md#3-add-purescript-libraries).
 - **All CLI flags:** run `purust --help` or read the [CLI reference](docs/cli.md).
 
@@ -300,6 +301,7 @@ PureScript allows unrestricted aliasing and replayable effects, so `purust` wrap
 | I want to… | Read |
 | --- | --- |
 | Build my first app (`purust init`, libraries, Cargo crates) | [Quickstart](docs/quickstart.md) |
+| Install or develop reproducibly with Nix (zero `purs-tast`) | [Nix guide](docs/nix.md) |
 | Use PureScript libraries (`purust-*` ports & `extraPackages`) | [Libraries guide](docs/libraries.md) |
 | Migrate an existing JS or Go PureScript project | [Migration guide](docs/migration.md#from-a-javascript-project) |
 | Call Rust functions & Cargo crates from PureScript | [Idiomatic Rust FFI](docs/ffi-idiomatic.md) · [FFI ownership & linearity](docs/ffi-ownership.md) · [Low-level FFI reference](docs/ffi.md) |

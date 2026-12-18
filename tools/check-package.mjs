@@ -30,6 +30,7 @@ const required = [
   "docs/libraries.md",
   "docs/limitations.md",
   "docs/migration.md",
+  "docs/nix.md",
   "docs/publication-scope.md",
   "docs/quickstart.md",
   "docs/release.md",

@@ -1,0 +1,79 @@
+name: Nix
+
+on:
+  push:
+    branches: [main, edge]
+    paths:
+      - flake.nix
+      - flake.lock
+      - shell.nix
+      - "nix/**"
+      - spago.yaml
+      - spago.lock
+      - package.json
+      - bootstrap-sources.json
+      - "src/**"
+      - "runtime/**"
+      - tools/embed-native-runtime.mjs
+      - .github/workflows/nix.yml
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - shell.nix
+      - "nix/**"
+      - spago.yaml
+      - spago.lock
+      - package.json
+      - bootstrap-sources.json
+      - "src/**"
+      - "runtime/**"
+      - tools/embed-native-runtime.mjs
+      - .github/workflows/nix.yml
+  workflow_dispatch:
+
+concurrency:
+  group: nix-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    name: Nix flake check and devShells (linux-amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out purust
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Verify flake evaluation across all supported systems
+        run: nix flake show --all-systems --no-update-lock-file
+
+      - name: Run Nix flake checks (build, CLI smoke, offline mu + Cargo app)
+        run: nix flake check --no-update-lock-file --print-build-logs
+
+      - name: Verify default and application devShells
+        run: |
+          nix develop .#default --no-update-lock-file --command bash -euo pipefail -c '
+            rustc --version
+            cargo --version
+            spago --version
+            purs --version
+            purescript-language-server --version
+            node --version
+          '
+          nix develop .#application --no-update-lock-file --command bash -euo pipefail -c '
+            purust --version
+            rustc --version
+            cargo --version
+            spago --version
+            purescript-language-server --version
+          '

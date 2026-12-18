@@ -22,3 +22,5 @@ src/Purust/NativeArrays.rs
 src/Purust/ModuleValues.rs
 src/Purust/Utf16.rs
 target/
+result
+result-*

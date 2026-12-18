@@ -7,6 +7,7 @@ Choose a guide for your task. These pages describe this checkout of `purust`.
 | Task | Guide |
 | --- | --- |
 | Build `purust` and compile your first executable | [Quickstart](quickstart.md) |
+| Install or develop reproducibly with Nix (Rust + Spago + LSP) | [Nix](nix.md) |
 | Use PureScript libraries (`purust-*` ports & `extraPackages`) | [Libraries](libraries.md) |
 | Move an existing JS or Go PureScript project to Rust | [Migration](migration.md#from-a-javascript-project) |
 | Write idiomatic Rust FFI modules (`pub fn`, `pub async fn`, structs, `Result`/`Option`) | [Idiomatic Rust FFI](ffi-idiomatic.md) |
