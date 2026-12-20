@@ -1,6 +1,7 @@
 -- | Direct lowering of standard Prelude Ord, Eq, Semiring, Ring, and local Eq dictionary method calls.
 module Purust.CodeGen.Expr.AppPreludeEmit
-  ( tryEmitPreludeDictCall
+  ( isKnownPreludeDict
+  , tryEmitPreludeDictCall
   ) where
 
 import Prelude
@@ -19,10 +20,29 @@ import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindMatchesType, fi
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32Mul)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers)
-import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext)
+import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums, isValueEnum)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr)
 import Purust.Opt.ArenaRegion.Emit (emitArenaValueArg)
+
+isKnownPreludeDict :: String -> NeutralExpr -> Boolean
+isKnownPreludeDict currentMod e = case directCallName currentMod e of
+  Just "Data_Ord_ordInt" -> true
+  Just "Data_Ord_ordNumber" -> true
+  Just "Data_Ord_ordChar" -> true
+  Just "Data_Ord_ordBoolean" -> true
+  Just "Data_Ord_ordString" -> true
+  Just "Data_Eq_eqInt" -> true
+  Just "Data_Eq_eqNumber" -> true
+  Just "Data_Eq_eqChar" -> true
+  Just "Data_Eq_eqBoolean" -> true
+  Just "Data_Eq_eqString" -> true
+  Just "Data_Semiring_semiringInt" -> true
+  Just "Data_Semiring_semiringNumber" -> true
+  Just "Data_Ring_ringInt" -> true
+  Just "Data_Ring_ringNumber" -> true
+  Just "Data_HeytingAlgebra_heytingAlgebraBoolean" -> true
+  _ -> false
 
 tryEmitPreludeDictCall
   :: EmitExprFn
@@ -43,9 +63,15 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
   let
     operandType operand = codegenExprTypeWithValueEnums valueEnums modNameStr false
       (inferTypeExpr modNameStr aritiesMap globalClassFields bound operand)
+    resolvePreludeDict dictBase = case directCallName modNameStr dictBase of
+      Just d -> Just d
+      Nothing ->
+        localVarName dictBase >>= \nm ->
+          Map.lookup nm reuseContext.localConstDicts >>= \entry ->
+            directCallName modNameStr entry.expr
     preludeDictTarget = case stripCodegenWrappers fn of
       NeutralExpr (Accessor dictBase (GetProp meth)) ->
-        map (\d -> Tuple d meth) (directCallName modNameStr dictBase)
+        map (\d -> Tuple d meth) (resolvePreludeDict dictBase)
       _ ->
         directCallName modNameStr fn >>= \aliasFqn ->
           map (\dictFqn -> Tuple dictFqn "eq") (Map.lookup aliasFqn reuseContext.localEqAliases)
@@ -124,6 +150,8 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
           Just (Tuple Boolean ("(" <> emitBorrowedScalar Char a0 a0Alive <> " == " <> emitBorrowedScalar Char a1 alive <> ")"))
         Just "Data_Eq_eqBoolean", "eq" ->
           Just (Tuple Boolean ("(" <> emitBorrowedScalar Boolean a0 a0Alive <> " == " <> emitBorrowedScalar Boolean a1 alive <> ")"))
+        Just "Data_Eq_eqString", "eq" ->
+          Just (Tuple Boolean ("((" <> emitBorrowedScalar String a0 a0Alive <> ").as_str() == (" <> emitBorrowedScalar String a1 alive <> ").as_str())"))
         Just "Data_Semiring_semiringInt", "add" ->
           Just (Tuple Int ("(((" <> emitBorrowedScalar Int a0 a0Alive <> " as i32).wrapping_add(" <> emitBorrowedScalar Int a1 alive <> " as i32)) as i64)"))
         Just "Data_Semiring_semiringInt", "mul" ->
@@ -153,6 +181,7 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
                 _ -> Nothing
               isVirtualVar v =
                 Map.member v reuseContext.borrowedTupleVars
+                  || Map.member v reuseContext.unboxedVars
                   || Map.member v reuseContext.unboxedTupleElemVars
                   || Map.member v reuseContext.stackListParams
                   || Map.member v reuseContext.flatMapVars
@@ -177,23 +206,30 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
                         Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                         Nothing -> modNameStr
                       cSan = sanitizeIdent cNm
-                  in case localVarName base >>= \bv -> Map.lookup bv reuseContext.borrowedTupleVars of
-                    Just tv | mN == "Data_Tuple" && cSan == "Tuple" && ((fIdx == 0 && not tv.kIsStr) || fIdx == 1) ->
-                      Just ("(" <> (if fIdx == 0 then tv.kVar else tv.vVar) <> ").unwrap_class::<" <> expectedEnum <> ">()")
-                    _ ->
-                      let eN = if mN == modNameStr then "crate::" <> sanitizeIdent tyStr else "Purs_" <> mN <> "::" <> sanitizeIdent tyStr
-                          cFqn = mN <> "_" <> cSan
-                          fTy = case Map.lookup cFqn aritiesMap of
-                            Just cT -> fromMaybe Any (Array.index (extractAllArgTypes cT) fIdx)
-                            Nothing -> Any
-                          fR = codegenExprTypeWithValueEnums valueEnums modNameStr false fTy
-                          mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
-                      in if not (mN == "Data_Map_Internal" && sanitizeIdent tyStr == "Map") && not (isValueEnum valueEnums mN tyStr) && (fR == "std::rc::Rc<" <> expectedEnum <> ">" || fR == "crate::UnknownType" || fR == "purust_core::Value") then
-                           map (\bRef ->
-                             let leaf = if fR == "std::rc::Rc<" <> expectedEnum <> ">" then "(__bf).as_ref()" else "(__bf).unwrap_class::<" <> expectedEnum <> ">()"
-                             in "{ match " <> bRef <> " { " <> eN <> "::" <> cSan <> "(" <> mArgs <> ") => " <> leaf <> ", _ => unreachable!() } }"
-                           ) (borrowChain eN base)
+                  in case localVarName base >>= \bv -> Map.lookup bv reuseContext.unboxedVars of
+                    Just (UnboxedMaybe innerTy) | mN == "Data_Maybe" && cSan == "Just" && fIdx == 0 ->
+                      let bv = fromMaybe "" (localVarName base)
+                          iR = codegenExprTypeWithValueEnums valueEnums modNameStr false innerTy
+                      in if iR == "std::rc::Rc<" <> expectedEnum <> ">" then Just ("(" <> bv <> ").as_ref().unwrap().as_ref()")
+                         else if iR == "crate::UnknownType" || iR == "purust_core::Value" then Just ("(" <> bv <> ").as_ref().unwrap().unwrap_class::<" <> expectedEnum <> ">()")
                          else Nothing
+                    _ -> case localVarName base >>= \bv -> Map.lookup bv reuseContext.borrowedTupleVars of
+                      Just tv | mN == "Data_Tuple" && cSan == "Tuple" && ((fIdx == 0 && not tv.kIsStr) || fIdx == 1) ->
+                        Just ("(" <> (if fIdx == 0 then tv.kVar else tv.vVar) <> ").unwrap_class::<" <> expectedEnum <> ">()")
+                      _ ->
+                        let eN = if mN == modNameStr then "crate::" <> sanitizeIdent tyStr else "Purs_" <> mN <> "::" <> sanitizeIdent tyStr
+                            cFqn = mN <> "_" <> cSan
+                            fTy = case Map.lookup cFqn aritiesMap of
+                              Just cT -> fromMaybe Any (Array.index (extractAllArgTypes cT) fIdx)
+                              Nothing -> Any
+                            fR = codegenExprTypeWithValueEnums valueEnums modNameStr false fTy
+                            mArgs = String.joinWith ", " (map (\i -> if i == fIdx then "ref __bf" else "_") (Array.range 0 fIdx)) <> ", .."
+                        in if not (mN == "Data_Map_Internal" && sanitizeIdent tyStr == "Map") && not (isValueEnum valueEnums mN tyStr) && (fR == "std::rc::Rc<" <> expectedEnum <> ">" || fR == "crate::UnknownType" || fR == "purust_core::Value") then
+                             map (\bRef ->
+                               let leaf = if fR == "std::rc::Rc<" <> expectedEnum <> ">" then "(__bf).as_ref()" else "(__bf).unwrap_class::<" <> expectedEnum <> ">()"
+                               in "{ match " <> bRef <> " { " <> eN <> "::" <> cSan <> "(" <> mArgs <> ") => " <> leaf <> ", _ => unreachable!() } }"
+                             ) (borrowChain eN base)
+                           else Nothing
                 _ -> Nothing
               emitEqRef targetExpr targetAlive =
                 case borrowChain eqW.enumName targetExpr of

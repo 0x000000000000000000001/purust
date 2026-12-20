@@ -387,7 +387,13 @@ refinedRetMatchesUnboxed valueEnums currentMod aritiesMap retTy uk =
     UnboxedRecord fs ->
       case unwrapType retTy of
         Record (Row ps Nothing) ->
-          Array.sort (map (\(Tuple k _) -> k) ps) == map (\(Tuple k _) -> k) fs
+          let sortedPs = Array.sortWith (\(Tuple k _) -> k) ps
+              fieldOk (Tuple pk pTy) (Tuple fk fTy) =
+                pk == fk &&
+                  let pRepr = codegenExprTypeWithValueEnums valueEnums currentMod true pTy
+                      fRepr = codegenExprTypeWithValueEnums valueEnums currentMod true fTy
+                  in pRepr == fRepr || fRepr == "crate::UnknownType"
+          in Array.length sortedPs == Array.length fs && Array.all identity (Array.zipWith fieldOk sortedPs fs)
         _ -> false
 
 varUsedOnlyAsOrdTupleIntIntKey :: String -> Map String KeyOrd -> String -> NeutralExpr -> Boolean

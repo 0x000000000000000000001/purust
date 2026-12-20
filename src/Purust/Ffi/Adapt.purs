@@ -353,6 +353,13 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
 
     RRef inner ->
       case resolveAliasWith opaqueHandles parsed inner of
+        RNamed "PursString" [] ->
+          if abiTy == "purust_core::PursString" then
+            { pre: [], expr: "&" <> varExpr }
+          else
+            { pre: ["let " <> tmp <> "_ps = (" <> varExpr <> ").unwrap_purs_string();"]
+            , expr: "&" <> tmp <> "_ps"
+            }
         RNamed name _ ->
           case Map.lookup name parsed.structs of
             Just st | isJust (asClosedRecord psTy) && not (Set.member name opaqueHandles) ->
@@ -579,7 +586,7 @@ adaptZeroCopySlice cfg parsed handleModes ctx psTy elemRust varExpr tmp = case e
       basePre =
         [ "let " <> tmp <> "_src = " <> varExpr <> ";"
         , "let " <> tmp <> "_rc;"
-        , "let " <> tmp <> "_slice: &[purust_core::Value] = match " <> tmp <> "_src.resolve() { purust_core::Value::Array(__arr) => __arr.as_slice(), _ => { " <> tmp <> "_rc = " <> tmp <> "_src.unwrap_array(); " <> tmp <> "_rc.as_slice() } };"
+        , "let " <> tmp <> "_slice: &[purust_core::Value] = match " <> tmp <> "_src.resolve() { purust_core::Value::Array(__arr) => __arr.as_slice(), purust_core::Value::EmptyArray => &[], _ => { " <> tmp <> "_rc = " <> tmp <> "_src.unwrap_array(); " <> tmp <> "_rc.as_slice() } };"
         ]
     in if parsed.normalizeValueStrings then
       { pre: Array.snoc basePre ("let " <> tmp <> "_norm = purust_core::purust_normalize_ffi_slice(" <> tmp <> "_slice);"), expr: "&*" <> tmp <> "_norm" }
@@ -613,7 +620,7 @@ adaptCowSlice cfg parsed handleModes ctx psTy elemRust varExpr tmp = case elemRu
     }
   RValue false ->
     { pre: ["let " <> tmp <> "_src = " <> varExpr <> ";"]
-    , expr: "match " <> tmp <> "_src.resolve() { purust_core::Value::Array(__arr) => std::borrow::Cow::Borrowed(__arr.as_slice()), _ => std::borrow::Cow::Owned(" <> tmp <> "_src.unwrap_array().as_ref().clone()) }"
+    , expr: "match " <> tmp <> "_src.resolve() { purust_core::Value::Array(__arr) => std::borrow::Cow::Borrowed(__arr.as_slice()), purust_core::Value::EmptyArray => std::borrow::Cow::Borrowed(&[]), _ => std::borrow::Cow::Owned(" <> tmp <> "_src.unwrap_array().as_ref().clone()) }"
     }
   _ ->
     { pre: [], expr: "std::borrow::Cow::Owned(" <> adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp <> ")" }

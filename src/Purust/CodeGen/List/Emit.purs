@@ -67,4 +67,10 @@ emitListIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reuseC
           ListFoldl { foldFn, init, list } ->
             let peeled = ListIntrinsics.peelListTransforms currentMod reuseContext.localListMapAliases reuseContext.localListFilterAliases list
             in EmitFoldsReExport.emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy peeled.transforms (ListFoldl { foldFn, init, list: peeled.source })
+          ListAnyAll { isAll, pred, list } ->
+            let peeled = ListIntrinsics.peelListTransforms currentMod reuseContext.localListMapAliases reuseContext.localListFilterAliases list
+            in EmitFoldsReExport.emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy peeled.transforms (ListAnyAll { isAll, pred, list: peeled.source })
+          ListToArray { list, reversed } ->
+            let peeled = ListIntrinsics.peelListTransforms currentMod reuseContext.localListMapAliases reuseContext.localListFilterAliases list
+            in EmitFoldsReExport.emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy peeled.transforms (ListToArray { list: peeled.source, reversed })
           _ -> EmitFoldsReExport.emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy [] call

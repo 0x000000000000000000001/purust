@@ -20,7 +20,8 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), EmitExprFn, EqElemKind(..), LoopContext, PayloadGuess(..), ReuseContext, SortOrdKind(..))
 import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, extractAllArgTypes, extractDirectAbsParams, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars, shouldUseStackStr)
+import Purust.CodeGen.Array.AutoPar (ParOpKind(..), analyzeParBody, parOutKind)
+import Purust.CodeGen.Ir.Core (enterClosureScope, inferTypeExpr, shadowReuseVars, shouldUseStackStr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, mergePayload)
 import Purust.CodeGen.Expr.PrimEmit (tryEmitStackStrAppend)
 import Purust.CodeGen.Expr.StrTemplateOpt (collectStrCharTemplates, extractStrCharStr, onlyPacked7StrUses)
@@ -55,7 +56,16 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
         Just (Tuple params body) ->
           let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound fExpr)
               elParam = fromMaybe "_" (Array.index params 0)
-              elTy = fromMaybe Any (Array.index argTys 0)
+              elTy0 = fromMaybe Any (Array.index argTys 0)
+              elTy = case unwrapType elTy0 of
+                Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
+                  Array elemT -> case unwrapType elemT of
+                    Record (Row _ Nothing) -> elemT
+                    Int -> Int
+                    Number -> Number
+                    _ -> elTy0
+                  _ -> elTy0
+                _ -> elTy0
               -- The fused callback binds an owned element, even if its
               -- name shadows a borrowed capture of the enclosing helper.
               bodyReuse = shadowReuseVars [ elParam ] baseCtx
@@ -267,7 +277,16 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
         Just (Tuple params body) ->
           let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound fExpr)
               elParam = fromMaybe "_" (Array.index params 0)
-              elTy = fromMaybe Any (Array.index argTys 0)
+              elTy0 = fromMaybe Any (Array.index argTys 0)
+              elTy = case unwrapType elTy0 of
+                Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
+                  Array elemT -> case unwrapType elemT of
+                    Record (Row _ Nothing) -> elemT
+                    Int -> Int
+                    Number -> Number
+                    _ -> elTy0
+                  _ -> elTy0
+                _ -> elTy0
               loopBound = if elParam /= "_" then Map.insert elParam elTy bound else bound
               outerFree = Set.delete elParam (freeVariables body)
               loopAlive = Set.delete elParam (Set.union alive outerFree)
@@ -320,7 +339,16 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
         Just (Tuple params body) ->
           let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound pred)
               elParam = fromMaybe "_" (Array.index params 0)
-              elTy = fromMaybe Any (Array.index argTys 0)
+              elTy0 = fromMaybe Any (Array.index argTys 0)
+              elTy = case unwrapType elTy0 of
+                Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
+                  Array elemT -> case unwrapType elemT of
+                    Record (Row _ Nothing) -> elemT
+                    Int -> Int
+                    Number -> Number
+                    _ -> elTy0
+                  _ -> elTy0
+                _ -> elTy0
               loopBound = if elParam /= "_" then Map.insert elParam elTy bound else bound
               outerFree = Set.delete elParam (freeVariables body)
               loopAlive = Set.delete elParam (Set.union alive outerFree)
@@ -344,7 +372,16 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
         Just (Tuple params body) ->
           let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound pred)
               elParam = fromMaybe "_" (Array.index params 0)
-              elTy = fromMaybe Any (Array.index argTys 0)
+              elTy0 = fromMaybe Any (Array.index argTys 0)
+              elTy = case unwrapType elTy0 of
+                Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
+                  Array elemT -> case unwrapType elemT of
+                    Record (Row _ Nothing) -> elemT
+                    Int -> Int
+                    Number -> Number
+                    _ -> elTy0
+                  _ -> elTy0
+                _ -> elTy0
               loopBound = if elParam /= "_" then Map.insert elParam elTy bound else bound
               outerFree = Set.delete elParam (freeVariables body)
               loopAlive = Set.delete elParam (Set.union alive outerFree)
@@ -393,8 +430,10 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
               bindP1Gen = if p1 /= "_" then "            let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t1 Any "__zw_b.array_get(__zw_i)" <> ";\n" else ""
               bothIntFriendly = (unwrapType t0 == Int || unwrapType t0 == Any) && (unwrapType t1 == Int || unwrapType t1 == Any)
               bothNumFriendly = (unwrapType t0 == Number || unwrapType t0 == Any) && (unwrapType t1 == Number || unwrapType t1 == Any)
-              code =
-                "{\n    let __zw_a = " <> xsCode <> ";\n    let __zw_b = " <> ysCode <> ";\n    let __zw_n = __zw_a.array_len().min(__zw_b.array_len());\n    let mut __zw_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__zw_n);\n" <>
+              zwParMb = analyzeParBody valueEnums currentMod baseCtx bound [ p0, p1 ] ParZipWith body >>= \plan ->
+                map (\out -> { plan, out }) (parOutKind baseCtx.threadedMode valueEnums currentMod outZwTy)
+              zwSeqBody =
+                "    let mut __zw_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__zw_n);\n" <>
                 (if bothIntFriendly || bothNumFriendly then
                   "    match (purust_core::IntItemsRef::from(&__zw_a), purust_core::IntItemsRef::from(&__zw_b)) {\n" <>
                   (if bothIntFriendly then
@@ -405,7 +444,28 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                   "        _ => {\n            for __zw_i in 0..__zw_n {\n" <> bindP0Gen <> bindP1Gen <> "                __zw_out.push(" <> outElemPush <> ");\n            }\n        }\n    }\n"
                 else
                   "    for __zw_i in 0..__zw_n {\n" <> bindP0Gen <> bindP1Gen <> "        __zw_out.push(" <> outElemPush <> ");\n    }\n") <>
-                "    " <> outWrap <> "\n}"
+                "    " <> outWrap
+              code = case zwParMb of
+                Just { plan, out } | bothIntFriendly || bothNumFriendly || baseCtx.threadedMode ->
+                  let parReuse = enterClosureScope [ p0, p1 ] baseCtx
+                      parRaw = emitExpr renames valueEnums currentMod allZeroArity parReuse Nothing aritiesMap globalClassFields loopBound (Set.union loopAlive outerFree) false body
+                      parBoxed = boxUnbox renames valueEnums globalClassFields currentMod out.elemTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) parRaw
+                      pExpr = if out.isInt32 then "(" <> parBoxed <> ") as i32" else parBoxed
+                      mkPar aSl bSl pat b = "std::option::Option::Some(" <> out.wrap ("purust_core::purust_par::par_zip_with_slice(&" <> aSl <> "[..__zw_n], &" <> bSl <> "[..__zw_n], " <> show plan.minChunk <> "usize, |" <> pat <> "| {\n" <> b <> "\n                })") <> ")"
+                      intArms = if bothIntFriendly then
+                        "                (purust_core::IntItemsRef::Ints32(__zw_ai), purust_core::IntItemsRef::Ints32(__zw_bi)) => " <> mkPar "__zw_ai" "__zw_bi" "&__zw_x32, &__zw_y32" ("                    let __zw_x: i64 = __zw_x32 as i64;\n                    let __zw_y: i64 = __zw_y32 as i64;\n" <> bindP0Int <> bindP1Int <> "                    " <> pExpr) <> ",\n"
+                        <> "                (purust_core::IntItemsRef::Ints(__zw_ai), purust_core::IntItemsRef::Ints(__zw_bi)) => " <> mkPar "__zw_ai" "__zw_bi" "&__zw_x, &__zw_y" (bindP0Int <> bindP1Int <> "                    " <> pExpr) <> ",\n"
+                        else ""
+                      numArm = if bothNumFriendly then
+                        "                (purust_core::IntItemsRef::Numbers(__zw_an), purust_core::IntItemsRef::Numbers(__zw_bn)) => " <> mkPar "__zw_an" "__zw_bn" "&__zw_x, &__zw_y" (bindP0Num <> bindP1Num <> "                    " <> pExpr) <> ",\n"
+                        else ""
+                      boxP0 = if p0 /= "_" then "                    let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t0 Any "__zw_xr.clone()" <> ";\n" else ""
+                      boxP1 = if p1 /= "_" then "                    let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t1 Any "__zw_yr.clone()" <> ";\n" else ""
+                      boxArm = if baseCtx.threadedMode then
+                        "                (purust_core::IntItemsRef::Boxed(__zw_av), purust_core::IntItemsRef::Boxed(__zw_bv)) => " <> mkPar "__zw_av" "__zw_bv" "__zw_xr, __zw_yr" (boxP0 <> boxP1 <> "                    " <> pExpr) <> ",\n"
+                        else ""
+                  in "{\n    let __zw_a = " <> xsCode <> ";\n    let __zw_b = " <> ysCode <> ";\n    let __zw_n = __zw_a.array_len().min(__zw_b.array_len());\n    let __par_res: std::option::Option<crate::UnknownType> = if __zw_n >= " <> show plan.minLen <> "usize {\n        match (purust_core::IntItemsRef::from(&__zw_a), purust_core::IntItemsRef::from(&__zw_b)) {\n" <> intArms <> numArm <> boxArm <> "            _ => std::option::Option::None,\n        }\n    } else { std::option::Option::None };\n    if let std::option::Option::Some(__par_v) = __par_res { __par_v } else {\n" <> zwSeqBody <> "\n    }\n}"
+                _ -> "{\n    let __zw_a = " <> xsCode <> ";\n    let __zw_b = " <> ysCode <> ";\n    let __zw_n = __zw_a.array_len().min(__zw_b.array_len());\n" <> zwSeqBody <> "\n}"
           in boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
         Nothing -> "unimplemented!()"
 

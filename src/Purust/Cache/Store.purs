@@ -81,6 +81,8 @@ type CacheContext =
   , jsonSchemas :: Boolean
   , jsonLayouts :: Boolean
   , jsonArrays :: Boolean
+  , autoPar :: Boolean
+  , autoGpu :: Boolean
   , directivesHash :: String
   , baseDirectives :: InlineDirectiveMap
   , cargoKeysHash :: String
@@ -135,7 +137,7 @@ type FreshSaveInput =
 hashContext :: CacheContext -> String
 hashContext ctx =
   Bin.sha256Utf8 $ String.joinWith "\x00"
-    [ "purust/native-cache-v4"
+    [ "purust/native-cache-v5"
     , ctx.exeFingerprint
     , show ctx.devMode
     , show ctx.threadedFlag
@@ -145,6 +147,8 @@ hashContext ctx =
     , show ctx.jsonSchemas
     , show ctx.jsonLayouts
     , show ctx.jsonArrays
+    , show ctx.autoPar
+    , show ctx.autoGpu
     , ctx.directivesHash
     , ctx.cargoKeysHash
     ]

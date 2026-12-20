@@ -229,4 +229,36 @@ perceusAdtRuntimeSource =
   "            }\n" <>
   "        }\n" <>
   "    };\n" <>
+  "}\n" <>
+  "#[macro_export]\n" <>
+  "macro_rules! purust_impl_arena_adt {\n" <>
+  "    ($ty:ty) => {\n" <>
+  "        impl $crate::PurustBoxedType for $ty {\n" <>
+  "            type Ptr = std::rc::Rc<Self>;\n" <>
+  "            #[inline(always)] fn purust_ptr_new(val: Self) -> Self::Ptr { std::rc::Rc::new(val) }\n" <>
+  "            #[inline(always)] fn purust_ptr_immortal(val: Self) -> Self::Ptr { std::rc::Rc::new(val) }\n" <>
+  "            #[inline(always)] fn purust_try_from_value(v: $crate::Value) -> ::std::result::Result<Self::Ptr, $crate::Value> {\n" <>
+  "                match v {\n" <>
+  "                    $crate::Value::FastClass(ps) => ps.into_rc::<Self>().map_err($crate::Value::FastClass),\n" <>
+  "                    other => ::std::result::Result::Err(other),\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "    };\n" <>
+  "}\n" <>
+  "#[macro_export]\n" <>
+  "macro_rules! purust_impl_perceus_arena_adt {\n" <>
+  "    ($ty:ty) => {\n" <>
+  "        impl $crate::PurustBoxedType for $ty {\n" <>
+  "            type Ptr = $crate::PerceusPtr<Self>;\n" <>
+  "            #[inline(always)] fn purust_ptr_new(val: Self) -> Self::Ptr { $crate::PerceusPtr::new_arena(val) }\n" <>
+  "            #[inline(always)] fn purust_ptr_immortal(val: Self) -> Self::Ptr { $crate::PerceusPtr::new_immortal(val) }\n" <>
+  "            #[inline(always)] fn purust_try_from_value(v: $crate::Value) -> ::std::result::Result<Self::Ptr, $crate::Value> {\n" <>
+  "                match v {\n" <>
+  "                    $crate::Value::FastPerceus(ps) => ps.into_perceus::<Self>().map_err($crate::Value::FastPerceus),\n" <>
+  "                    other => ::std::result::Result::Err(other),\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "    };\n" <>
   "}\n\n"

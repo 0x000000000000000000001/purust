@@ -7,6 +7,8 @@ module Purust.MapIntrinsics
   , hasStandardMapAdt
   , emitMapRuntimeHelpers
   , overrideMapBinding
+  , overrideDataMapBinding
+  , overrideMapValueBinding
   , overrideMapUncurriedBinding
   , matchMapIntrinsicCall
   , matchMapStream
@@ -24,7 +26,7 @@ import Data.Maybe (Maybe(..), isNothing)
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (DataDecl, Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (DataDecl, ExprType, Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level, Pair(..))
 import Purust.Opt.IrHelpers (stripExpr)
@@ -59,6 +61,7 @@ data MapCall
   | MapInsert { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, key :: NeutralExpr, val :: NeutralExpr, map :: NeutralExpr }
   | MapInsertWith { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, combine :: NeutralExpr, key :: NeutralExpr, val :: NeutralExpr, map :: NeutralExpr }
   | MapDelete { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, key :: NeutralExpr, map :: NeutralExpr }
+  | MapPop { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, key :: NeutralExpr, map :: NeutralExpr }
   | MapAlter { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, alterFn :: NeutralExpr, key :: NeutralExpr, map :: NeutralExpr }
   | MapUnion { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, left :: NeutralExpr, right :: NeutralExpr }
   | MapUnionWith { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, combine :: NeutralExpr, left :: NeutralExpr, right :: NeutralExpr }
@@ -70,9 +73,13 @@ data MapCall
   | MapUnsafeDifference { cmpFn :: NeutralExpr, keyKind :: Maybe KeyOrd, left :: NeutralExpr, right :: NeutralExpr }
   | MapFilterWithKey { pred :: NeutralExpr, map :: NeutralExpr }
   | MapFromFoldableArray { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, arr :: NeutralExpr }
+  | MapFromFoldableList { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, list :: NeutralExpr }
   | MapFromFoldableWithArray { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, combine :: NeutralExpr, arr :: NeutralExpr }
   | SetFromFoldableArray { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, arr :: NeutralExpr }
+  | SetFromFoldableList { ord :: NeutralExpr, keyKind :: Maybe KeyOrd, list :: NeutralExpr }
   | MapToArray { map :: NeutralExpr }
+  | SetToArray { map :: NeutralExpr }
+  | MapValuesToArray { map :: NeutralExpr }
   | MapEq { eqK :: NeutralExpr, eqV :: NeutralExpr, left :: NeutralExpr, right :: NeutralExpr }
   | MapFindMin { map :: NeutralExpr }
   | MapFindMax { map :: NeutralExpr }
@@ -345,16 +352,20 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
         ordK e = refineKind (extractOrdKind currentMod localOrdKinds e)
         cmpK e = refineKind (extractCompareFnKind currentMod localOrdKinds e)
         isFoldableArray e = isVarIn currentMod "Data.Foldable" "foldableArray" e
+        isFoldableList e = isVarIn currentMod "Data.List.Types" "foldableList" e
+        isFoldableSet e = isVarIn currentMod "Data.Set" "foldableSet" e
+        isFoldableMap e = isVarIn currentMod "Data.Map.Internal" "foldableMap" e
         isUnfoldableArray e = isVarIn currentMod "Data.Unfoldable" "unfoldableArray" e
         isStepUnfoldr e = isVarIn currentMod "Data.Map.Internal" "stepUnfoldr" e
           || isVarIn currentMod "Data.Map.Internal" "stepUnfoldrUnordered" e
-        extractToMapIter e = case stripWrappers e of
-          NeutralExpr (App f as) | isVarIn currentMod "Data.Map.Internal" "toMapIter" f ->
+        extractMapUnary name e = case stripWrappers e of
+          NeutralExpr (App f as) | isVarIn currentMod "Data.Map.Internal" name f ->
             case NEA.toArray as of
               [ mp ] -> Just mp
               _ -> Nothing
-          NeutralExpr (UncurriedApp f [ mp ]) | isVarIn currentMod "Data.Map.Internal" "toMapIter" f -> Just mp
+          NeutralExpr (UncurriedApp f [ mp ]) | isVarIn currentMod "Data.Map.Internal" name f -> Just mp
           _ -> Nothing
+        extractToMapIter e = extractMapUnary "toMapIter" e
         extractEqMapDict e = case stripWrappers e of
           NeutralExpr (App f as) | isVarIn currentMod "Data.Map.Internal" "eqMap" f ->
             case NEA.toArray as of
@@ -384,6 +395,8 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
               Just (MapInsertWith { ord, keyKind: ordK ord, combine, key, val, map: mp })
             "Data_Map_Internal", "delete", [ ord, key, mp ] ->
               Just (MapDelete { ord, keyKind: ordK ord, key, map: mp })
+            "Data_Map_Internal", "pop", [ ord, key, mp ] | hasTupleAdt ->
+              Just (MapPop { ord, keyKind: ordK ord, key, map: mp })
             "Data_Map_Internal", "alter", [ ord, alterFn, key, mp ] ->
               Just (MapAlter { ord, keyKind: ordK ord, alterFn, key, map: mp })
             "Data_Map_Internal", "union", [ ord, left, right ] ->
@@ -406,10 +419,28 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
               Just (MapFilterWithKey { pred, map: mp })
             "Data_Map_Internal", "fromFoldable", [ ord, foldDict, arr ] | isFoldableArray foldDict && hasTupleAdt ->
               Just (MapFromFoldableArray { ord, keyKind: ordK ord, arr })
+            "Data_Map_Internal", "fromFoldable", [ ord, foldDict, lst ] | isFoldableList foldDict && hasTupleAdt ->
+              Just (MapFromFoldableList { ord, keyKind: ordK ord, list: lst })
             "Data_Map_Internal", "fromFoldableWith", [ ord, foldDict, combine, arr ] | isFoldableArray foldDict && hasTupleAdt ->
               Just (MapFromFoldableWithArray { ord, keyKind: ordK ord, combine, arr })
             "Data_Set", "fromFoldable", [ foldDict, ord, arr ] | isFoldableArray foldDict ->
               Just (SetFromFoldableArray { ord, keyKind: ordK ord, arr })
+            "Data_Set", "fromFoldable", [ foldDict, ord, lst ] | isFoldableList foldDict ->
+              Just (SetFromFoldableList { ord, keyKind: ordK ord, list: lst })
+            "Data_Set", "toUnfoldable", [ unfoldDict, mp ] | isUnfoldableArray unfoldDict ->
+              Just (SetToArray { map: mp })
+            "Data_Array", "fromFoldable", [ foldDict, mp ] | isFoldableSet foldDict ->
+              Just (SetToArray { map: mp })
+            "Data_Array", "fromFoldable", [ foldDict, mp ] | isFoldableMap foldDict ->
+              Just (MapValuesToArray { map: mp })
+            "Data_Array", "fromFoldable", [ foldDict, lst ]
+              | isFoldableList foldDict
+              , Just mp <- extractMapUnary "values" lst ->
+                  Just (MapValuesToArray { map: mp })
+            "Data_Array", "fromFoldable", [ foldDict, lst ]
+              | isFoldableList foldDict
+              , Just mp <- extractMapUnary "keys" lst ->
+                  Just (SetToArray { map: mp })
             "Data_Map_Internal", "toUnfoldable", [ unfoldDict, mp ] | isUnfoldableArray unfoldDict && hasTupleAdt ->
               Just (MapToArray { map: mp })
             "Data_Map_Internal", "toUnfoldableUnordered", [ unfoldDict, mp ] | isUnfoldableArray unfoldDict && hasTupleAdt ->
@@ -444,6 +475,8 @@ overrideMapBinding rawName params = case rawName, params of
     "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); let __f = " <> pF <> "; crate::__purust_map_insert_with_by(&__cmp, &|__a, __b| __f(__a, __b), " <> pK <> ", " <> pV <> ", " <> pM <> ") }"
   "delete", [ pOrd, pK, pM ] -> Just $
     "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); crate::__purust_map_delete_by(&__cmp, &" <> pK <> ", " <> pM <> ") }"
+  "pop", [ pOrd, pK, pM ] -> Just $
+    "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); crate::__purust_map_pop_by(&__cmp, &" <> pK <> ", " <> pM <> ") }"
   "alter", [ pOrd, pF, pK, pM ] -> Just $
     "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); let __f = " <> pF <> "; crate::__purust_map_alter_by(&__cmp, &|__a| __f(__a), " <> pK <> ", " <> pM <> ") }"
   "union", [ pOrd, pL, pR ] -> Just $
@@ -458,9 +491,37 @@ overrideMapBinding rawName params = case rawName, params of
     "{ let __cmp = crate::__purust_map_ord_cmp(&" <> pOrd <> "); crate::__purust_map_difference_by(&__cmp, " <> pL <> ", " <> pR <> ") }"
   "filterWithKey", [ _pOrd, pPred, pM ] -> Just $
     "{ let __pred = " <> pPred <> "; crate::__purust_map_filter_with_key_owned_by(&|__k: &crate::UnknownType, __v: &crate::UnknownType| __pred(__k.clone(), __v.clone()), " <> pM <> ") }"
+  "filterKeys", [ _pOrd, pPred ] -> Just $
+    "{ let __pred = " <> pPred <> "; purust_core::Func1::Shared(std::rc::Rc::new(move |__m: std::rc::Rc<crate::Map>| -> std::rc::Rc<crate::Map> { crate::__purust_map_filter_with_key_owned_by(&|__k: &crate::UnknownType, _: &crate::UnknownType| __pred(__k.clone()), __m) })) }"
+  "filterKeys", [ _pOrd, pPred, pM ] -> Just $
+    "{ let __pred = " <> pPred <> "; crate::__purust_map_filter_with_key_owned_by(&|__k: &crate::UnknownType, _: &crate::UnknownType| __pred(__k.clone()), " <> pM <> ") }"
+  "values", [ pM ] -> Just $
+    "crate::__purust_map_foldr_entries(" <> pM <> ".as_ref(), Purs_Data_List_Types::List::__purust_ctor_Nil(), |_, __v, __acc| std::rc::Rc::new(Purs_Data_List_Types::List::Cons(__v.clone(), __acc)))"
+  "keys", [ pM ] -> Just $
+    "crate::__purust_map_foldr_entries(" <> pM <> ".as_ref(), Purs_Data_List_Types::List::__purust_ctor_Nil(), |__k, _, __acc| std::rc::Rc::new(Purs_Data_List_Types::List::Cons(__k.clone(), __acc)))"
+  "any", [ pPred, pM ] -> Just $
+    "{ let __pred = " <> pPred <> "; crate::__purust_map_any_by(&|__v: &crate::UnknownType| __pred(__v.clone()), " <> pM <> ".as_ref()) }"
+  "anyWithKey", [ pPred, pM ] -> Just $
+    "{ let __pred = " <> pPred <> "; crate::__purust_map_any_with_key_by(&|__k: &crate::UnknownType, __v: &crate::UnknownType| __pred(__k.clone(), __v.clone()), " <> pM <> ".as_ref()) }"
   "eqMap", [ pEqK, pEqV ] -> Just $
     "{ let __eqk = (" <> pEqK <> ").eq.clone(); let __eqv = (" <> pEqV <> ").eq.clone(); std::rc::Rc::new(Purs_Data_Eq::Eq { eq: purust_core::Func2::Shared(std::rc::Rc::new(move |__a: crate::UnknownType, __b: crate::UnknownType| -> bool { let __la = __a.unwrap_class::<crate::Map>(); let __rb = __b.unwrap_class::<crate::Map>(); crate::__purust_map_eq_by(&|__k1, __k2| __eqk(__k1.clone(), __k2.clone()), &|__v1, __v2| __eqv(__v1.clone(), __v2.clone()), __la, __rb) })) }) }"
   _, _ -> Nothing
+
+overrideDataMapBinding :: String -> Array String -> Maybe String
+overrideDataMapBinding rawName params = case rawName, params of
+  "keys", [ pM ] -> Just $
+    "Purs_Data_Map_Internal::__purust_map_keys_to_set(" <> pM <> ")"
+  _, _ -> Nothing
+
+overrideMapValueBinding :: Map.Map String (Array (Tuple String ExprType)) -> String -> Maybe String
+overrideMapValueBinding globalClassFields rawName = case rawName of
+  "functorMap" | Map.member "Data_Functor_Functor" globalClassFields -> Just $
+    "std::rc::Rc::new(Purs_Data_Functor::Functor { map: purust_core::Func2::Static(|mut _a0: purust_core::Func1<crate::UnknownType, crate::UnknownType>, mut _a1: crate::UnknownType| -> crate::UnknownType { purust_core::Value::box_shared(crate::__purust_map_map_values((_a1).into_class_shared::<crate::Map>(), |__v| (_a0).invoke(__v))) } as fn(purust_core::Func1<crate::UnknownType, crate::UnknownType>, crate::UnknownType) -> crate::UnknownType) })"
+  "foldableMap" | Map.member "Data_Foldable_Foldable" globalClassFields && Map.member "Data_Monoid_Monoid" globalClassFields -> Just $
+    "std::rc::Rc::new(Purs_Data_Foldable::Foldable { foldr: purust_core::Func3::Static(|mut _a0: purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, mut _a1: crate::UnknownType, mut _a2: crate::UnknownType| -> crate::UnknownType { crate::__purust_map_foldr_entries((_a2).unwrap_class::<crate::Map>(), _a1, |_, __v, __acc| (_a0).invoke(__v.clone(), __acc)) } as fn(purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, crate::UnknownType, crate::UnknownType) -> crate::UnknownType), foldl: purust_core::Func3::Static(|mut _a0: purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, mut _a1: crate::UnknownType, mut _a2: crate::UnknownType| -> crate::UnknownType { crate::__purust_map_fold_entries((_a2).unwrap_class::<crate::Map>(), _a1, |__acc, _, __v| (_a0).invoke(__acc, __v.clone())) } as fn(purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, crate::UnknownType, crate::UnknownType) -> crate::UnknownType), foldMap: purust_core::Func3::Static(|mut _a0: std::rc::Rc<Purs_Data_Monoid::Monoid>, mut _a1: purust_core::Func1<crate::UnknownType, crate::UnknownType>, mut _a2: crate::UnknownType| -> crate::UnknownType { let __sg = ((_a0).Semigroup0).invoke(purust_core::Value::Unit); crate::__purust_map_foldr_entries((_a2).unwrap_class::<crate::Map>(), (_a0).mempty.clone(), |_, __v, __acc| (__sg.append).invoke((_a1).invoke(__v.clone()), __acc)) } as fn(std::rc::Rc<Purs_Data_Monoid::Monoid>, purust_core::Func1<crate::UnknownType, crate::UnknownType>, crate::UnknownType) -> crate::UnknownType) })"
+  "foldableWithIndexMap" | Map.member "Data_FoldableWithIndex_FoldableWithIndex" globalClassFields && Map.member "Data_Foldable_Foldable" globalClassFields && Map.member "Data_Monoid_Monoid" globalClassFields -> Just $
+    "std::rc::Rc::new(Purs_Data_FoldableWithIndex::FoldableWithIndex { Foldable0: purust_core::Func1::Static(|_a0: crate::UnknownType| -> std::rc::Rc<Purs_Data_Foldable::Foldable> { crate::Data_Map_Internal_foldableMap() } as fn(crate::UnknownType) -> std::rc::Rc<Purs_Data_Foldable::Foldable>), foldrWithIndex: purust_core::Func3::Static(|mut _a0: purust_core::Func3<crate::UnknownType, crate::UnknownType, crate::UnknownType, crate::UnknownType>, mut _a1: crate::UnknownType, mut _a2: crate::UnknownType| -> crate::UnknownType { crate::__purust_map_foldr_entries((_a2).unwrap_class::<crate::Map>(), _a1, |__k, __v, __acc| (_a0).invoke(__k.clone(), __v.clone(), __acc)) } as fn(purust_core::Func3<crate::UnknownType, crate::UnknownType, crate::UnknownType, crate::UnknownType>, crate::UnknownType, crate::UnknownType) -> crate::UnknownType), foldlWithIndex: purust_core::Func3::Static(|mut _a0: purust_core::Func3<crate::UnknownType, crate::UnknownType, crate::UnknownType, crate::UnknownType>, mut _a1: crate::UnknownType, mut _a2: crate::UnknownType| -> crate::UnknownType { crate::__purust_map_fold_entries((_a2).unwrap_class::<crate::Map>(), _a1, |__acc, __k, __v| (_a0).invoke(__k.clone(), __acc, __v.clone())) } as fn(purust_core::Func3<crate::UnknownType, crate::UnknownType, crate::UnknownType, crate::UnknownType>, crate::UnknownType, crate::UnknownType) -> crate::UnknownType), foldMapWithIndex: purust_core::Func3::Static(|mut _a0: std::rc::Rc<Purs_Data_Monoid::Monoid>, mut _a1: purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, mut _a2: crate::UnknownType| -> crate::UnknownType { let __sg = ((_a0).Semigroup0).invoke(purust_core::Value::Unit); crate::__purust_map_foldr_entries((_a2).unwrap_class::<crate::Map>(), (_a0).mempty.clone(), |__k, __v, __acc| (__sg.append).invoke((_a1).invoke(__k.clone(), __v.clone()), __acc)) } as fn(std::rc::Rc<Purs_Data_Monoid::Monoid>, purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>, crate::UnknownType) -> crate::UnknownType) })"
+  _ -> Nothing
 
 overrideMapUncurriedBinding :: String -> Array String -> Maybe String
 overrideMapUncurriedBinding rawName params = case rawName, params of

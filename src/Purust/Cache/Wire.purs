@@ -63,6 +63,7 @@ import Purust.Cache.Bin
   )
 import Purust.Cache.Wire.Analysis (readAnalysis, readExternImpl, writeAnalysis, writeExternImpl)
 import Purust.Cache.Wire.ExprType (WireReader, openWireReader, readExprType, wireReaderAtEnd, writeExprType)
+import Purust.CodeGen.Types (UnboxedRetKind(..))
 import Purust.Cache.Wire.Primitives
   ( readArray
   , readBool
@@ -113,6 +114,8 @@ type CachedMeta =
   , phantomFunctors :: Set String
   , ffiDirectEffs :: Array CachedFfiDirectEff
   , ffiPborrowFns :: Map String (Set Int)
+  , rcPborrowFns :: Map String (Set Int)
+  , unboxedRetFns :: Map String UnboxedRetKind
   , monoSigHash :: String
   , recordTypesHash :: String
   , coreUsageTokens :: Array String
@@ -292,6 +295,26 @@ readRecordFieldKind r = readU8 r >>= case _ of
     pure FieldInt
 
 -- | Compute a deterministic SHA-256 fingerprint of a module's codegen-visible interface.
+writeUnboxedRetKind :: BinWriter -> UnboxedRetKind -> Effect Unit
+writeUnboxedRetKind w = case _ of
+  UnboxedTuple t0 t1 -> writeU8 w 0 *> writeExprType w t0 *> writeExprType w t1
+  UnboxedEither l r -> writeU8 w 1 *> writeExprType w l *> writeExprType w r
+  UnboxedEitherTuple l t0 t1 -> writeU8 w 2 *> writeExprType w l *> writeExprType w t0 *> writeExprType w t1
+  UnboxedMaybe t -> writeU8 w 3 *> writeExprType w t
+  UnboxedRecord fs -> writeU8 w 4 *> writeArray w (\w' (Tuple k t) -> writeStr w' k *> writeExprType w' t) fs
+  UnboxedStrArray -> writeU8 w 5
+  _ -> writeU8 w 255
+
+readUnboxedRetKind :: WireReader -> Effect UnboxedRetKind
+readUnboxedRetKind wr = readU8 wr.r >>= case _ of
+  0 -> UnboxedTuple <$> readExprType wr <*> readExprType wr
+  1 -> UnboxedEither <$> readExprType wr <*> readExprType wr
+  2 -> UnboxedEitherTuple <$> readExprType wr <*> readExprType wr <*> readExprType wr
+  3 -> UnboxedMaybe <$> readExprType wr
+  4 -> UnboxedRecord <$> readArray wr.r (\r' -> Tuple <$> readStr r' <*> readExprType wr)
+  5 -> pure UnboxedStrArray
+  _ -> failReader wr.r *> pure UnboxedStrArray
+
 hashInterface
   :: Map String ExprType
   -> Map String (Array (Tuple String ExprType))
@@ -301,8 +324,10 @@ hashInterface
   -> Set String
   -> Array CachedFfiDirectEff
   -> Map String (Set Int)
+  -> Map String (Set Int)
+  -> Map String UnboxedRetKind
   -> Effect String
-hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFunctors ffiDirectEffs ffiPborrowFns = do
+hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFunctors ffiDirectEffs ffiPborrowFns rcPborrowFns unboxedRetFns = do
   tc <- newTypeHashCache
   w <- newHashWriter tc
   writeMap w writeStr writeExprType arities
@@ -313,6 +338,8 @@ hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFu
   writeSet w writeStr phantomFunctors
   writeArray w writeFfiDirectEff ffiDirectEffs
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) ffiPborrowFns
+  writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) rcPborrowFns
+  writeMap w writeStr writeUnboxedRetKind unboxedRetFns
   sha256BinBytes <$> finishWriter w
 
 encodeMeta :: CachedMeta -> Effect BinBytes
@@ -335,6 +362,8 @@ encodeMeta m = do
   writeSet w writeStr m.phantomFunctors
   writeArray w writeFfiDirectEff m.ffiDirectEffs
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.ffiPborrowFns
+  writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.rcPborrowFns
+  writeMap w writeStr writeUnboxedRetKind m.unboxedRetFns
   writeStr w m.monoSigHash
   writeStr w m.recordTypesHash
   writeArray w writeStr m.coreUsageTokens
@@ -377,6 +406,8 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     phantomFunctors <- readSet r readStr
     ffiDirectEffs <- readArray r (\_ -> readFfiDirectEff wr)
     ffiPborrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
+    rcPborrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
+    unboxedRetFns <- readMap r readStr (\_ -> readUnboxedRetKind wr)
     monoSigHash <- readStr r
     recordTypesHash <- readStr r
     coreUsageTokens <- readArray r readStr
@@ -413,7 +444,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     pure $ if not done then Nothing else Just
       { moduleName, exports, imports, ffiThreadingReason, ffiRecordStructs
       , arities, classFields, valueEnums, uncurriedFns, shapes, postPboShapes, classShapes
-      , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs, ffiPborrowFns
+      , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs, ffiPborrowFns, rcPborrowFns, unboxedRetFns
       , monoSigHash, recordTypesHash, coreUsageTokens, crateImports, directDeps, codeSize, cargo
       , hasFfi, hasSpecAccessor, libRsSha, cargoTomlSha, interfaceHash
       , globalLayoutHash, directives, implHashes, readImpls, readDirectives

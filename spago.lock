@@ -23,6 +23,7 @@
             "node-process",
             "parallel",
             "prelude",
+            "purwgsl-kernel",
             "strings"
           ]
         },
@@ -688,6 +689,9 @@
       },
       "mu": {
         "path": "../../mu-purust"
+      },
+      "purwgsl-kernel": {
+        "path": "../../purwgsl/kernel"
       },
       "st": {
         "path": "../purust-st"
@@ -1573,6 +1577,26 @@
         "profunctor",
         "record",
         "safe-coerce",
+        "transformers",
+        "tuples"
+      ]
+    },
+    "purwgsl-kernel": {
+      "type": "local",
+      "path": "../../purwgsl/kernel",
+      "dependencies": [
+        "arrays",
+        "backend-optimizer",
+        "either",
+        "foldable-traversable",
+        "integers",
+        "lists",
+        "maybe",
+        "newtype",
+        "numbers",
+        "ordered-collections",
+        "prelude",
+        "strings",
         "transformers",
         "tuples"
       ]

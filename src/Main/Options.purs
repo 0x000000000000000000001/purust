@@ -33,6 +33,8 @@ type CliOptions =
   , jsonSchemas :: Boolean
   , jsonLayouts :: Boolean
   , jsonArrays :: Boolean
+  , autoPar :: Boolean
+  , autoGpu :: Boolean
   , jsonErrors :: Boolean
   , ffiDir :: Maybe String
   , cargoToml :: Maybe String
@@ -116,6 +118,8 @@ parseCliOptions args = do
     , jsonSchemas: not (Array.elem "--no-json-schemas" args)
     , jsonLayouts: not (Array.elem "--no-json-layouts" args)
     , jsonArrays: not (Array.elem "--no-json-arrays" args)
+    , autoPar: not (Array.elem "--no-auto-par" args)
+    , autoGpu: not (Array.elem "--no-gpu" args)
     , jsonErrors: Array.elem "--json-errors" args
     , ffiDir
     , cargoToml

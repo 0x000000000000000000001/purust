@@ -174,6 +174,7 @@ isTailUnboxedNode currentMod reuseContext boxCtx mbLoop aritiesMap expr@(Neutral
       Let _ _ _ _ -> true
       LetRec _ _ _ -> true
       Local _ _ -> true
+      Var _ -> true
       CtorSaturated _ _ _ _ _ -> true
       Accessor _ (GetCtorField _ _ _ _ _ _) -> true
       Lit (LitRecord _) -> true

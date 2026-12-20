@@ -17,6 +17,12 @@ pub trait NativeArray: std::any::Any + 'static {
     }
 }
 
+pub trait LazyInt32Backing: std::any::Any + Send + Sync + 'static {
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn materialize(&self) -> &[i32];
+    fn try_fold_i32(&self, _op: u8, _init: i32) -> Option<i32> { None }
+}
+
 // A thin shared owner keeps (owner, index) within 16 bytes, so adding an
 // element view does not enlarge every Value (including the input JSON DOM).
 // Scalar Vecs live directly here. A generated record/class Vec needs one
@@ -26,13 +32,15 @@ pub enum NativeArrayOwner {
     Numbers(Vec<f64>),
     Booleans(Vec<bool>),
     Strings(Vec<String>),
+    // Lazy device-resident Int32 buffer (e.g. GPU wgpu::Buffer) materialized on first CPU read.
+    LazyInt32 { values: Box<dyn LazyInt32Backing>, len: usize },
     // Only record/class vectors enter this branch. Cache the length beside
     // the erased vector so indexing needs no virtual call or temporary item.
     Elements { values: Box<dyn NativeArray>, len: usize },
 }
 impl NativeArrayOwner {
     pub fn len(&self) -> usize {
-        match self { Self::Empty => 0, Self::Numbers(v) => v.len(), Self::Booleans(v) => v.len(), Self::Strings(v) => v.len(), Self::Elements { len, .. } => *len }
+        match self { Self::Empty => 0, Self::Numbers(v) => v.len(), Self::Booleans(v) => v.len(), Self::Strings(v) => v.len(), Self::LazyInt32 { len, .. } => *len, Self::Elements { len, .. } => *len }
     }
     pub fn item(&self, index: usize) -> NativeItem<'_> {
         match self {
@@ -40,8 +48,21 @@ impl NativeArrayOwner {
             Self::Numbers(v) => NativeItem::Scalar(Value::Number(v[index])),
             Self::Booleans(v) => NativeItem::Scalar(Value::Bool(v[index])),
             Self::Strings(v) => NativeItem::Scalar(Value::String(v[index].clone())),
+            Self::LazyInt32 { values, .. } => NativeItem::Scalar(Value::Int(values.materialize()[index] as i64)),
             Self::Elements { values, .. } => values.item(index),
         }
+    }
+    #[inline]
+    pub fn lazy_i32_any(&self) -> Option<&(dyn std::any::Any)> {
+        match self { Self::LazyInt32 { values, .. } => Some(values.as_any()), _ => None }
+    }
+    #[inline]
+    pub fn lazy_i32_slice(&self) -> Option<&[i32]> {
+        match self { Self::LazyInt32 { values, .. } => Some(values.materialize()), _ => None }
+    }
+    #[inline]
+    pub fn try_fold_lazy_i32(&self, op: u8, init: i32) -> Option<i32> {
+        match self { Self::LazyInt32 { values, .. } => values.try_fold_i32(op, init), _ => None }
     }
     pub fn record(&self, index: usize) -> Option<&dyn NativeRecord> {
         match self.item(index) { NativeItem::Record(value) => Some(value), _ => None }
@@ -52,6 +73,11 @@ impl NativeArrayOwner {
     pub fn class(&self, index: usize) -> &dyn std::any::Any {
         match self.item(index) { NativeItem::Class(value) => value, _ => panic!("Expected Class element") }
     }
+}
+
+#[inline]
+pub fn mk_lazy_int32_array(values: Box<dyn LazyInt32Backing>, len: usize) -> Value {
+    Value::NativeArray(std::rc::Rc::new(NativeArrayOwner::LazyInt32 { values, len }))
 }
 
 pub struct NativeRecords<T: NativeRecord>(pub Vec<T>);

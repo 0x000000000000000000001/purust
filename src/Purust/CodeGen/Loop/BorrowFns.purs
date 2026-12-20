@@ -4,7 +4,7 @@ module Purust.CodeGen.Loop.BorrowFns
   , computeModuleStrBorrowFns
   , computeLocalAndExportedStrBorrowFns
   , computeAdtBorrowFns
-  , computeValBorrowFns
+  , module Purust.CodeGen.Loop.ValBorrowFns
   ) where
 
 import Prelude
@@ -24,14 +24,15 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, isEffectNode, leadingAbsArity, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, uncurriedFnSignature, unwrapType)
-import Purust.CodeGen.Types (ArrayIntrinsic(..))
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, isEffectNode, leadingAbsArity, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, uncurriedFnSignature, unwrapType)
 import Purust.CodeGen.Expr.CtorHelperExpand (expandLocalCtorHelpers)
-import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, hasTailSelfCall)
+import Purust.CodeGen.Ir.Core (dedupArgs, hasTailSelfCall)
 import Purust.CodeGen.Ir.Analysis (copyScalarType)
 import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift)
+import Purust.CodeGen.Loop.RcPborrow (computeRcPborrowFns)
 import Purust.CodeGen.Loop.ScalarRec (betaApplyTopLetRec)
+import Purust.CodeGen.Loop.ValBorrowFns (computeValBorrowFns)
 
 computeStrBorrowFns
   :: String
@@ -186,9 +187,15 @@ computeAdtBorrowFns
   -> String
   -> Map.Map String ExprType
   -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String (Set.Set Int)
+  -> Map.Map String (Set.Set Int)
+  -> Set.Set Ident
   -> Array (BackendBindingGroup Ident NeutralExpr)
-  -> Map.Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
-computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields groups =
+  -> Array (BackendBindingGroup Ident NeutralExpr)
+  -> { adtBorrowFns :: Map.Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+     , exportedPborrowFns :: Set.Set String
+     }
+computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields externalPborrows localStrBorrowFns exportedIdents rawGroups groups =
   let
     isScalarRet ty = case unwrapType ty of
       Int -> true
@@ -526,125 +533,12 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields groups =
       else case analyzeBinding g of
         Just pair -> [ pair ]
         Nothing -> []
-  in Map.fromFoldable (Array.concatMap analyzeGroup groups)
-
--- | Non-recursive pure top-level helpers whose `Value` (`crate::UnknownType`)
--- | parameters are read-only (record/array/tag reads or branch-conditional uses)
--- | and never captured by nested closures. Emitting a `__vborrow` companion
--- | lets intra-module callers pass `&val` without `Arc`/`Rc` refcount traffic.
-computeValBorrowFns
-  :: ValueEnums
-  -> String
-  -> Map.Map String ExprType
-  -> Set.Set String
-  -> Array (BackendBindingGroup Ident NeutralExpr)
-  -> Map.Map String (Set.Set Int)
-computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
-  let
-    identOf mbId lvl = case mbId of
-      Just (Ident n) -> sanitizeIdent n
-      Nothing -> "lvl_" <> show (unwrap lvl)
-    collectDirectCalls e@(NeutralExpr syn) = case syn of
-      App fn args ->
-        let s0 = maybe Set.empty Set.singleton (directCallName modNameStr fn)
-        in Array.foldl (\a x -> Set.union a (collectDirectCalls x)) (Set.union s0 (collectDirectCalls fn)) (NonEmptyArray.toArray args)
-      UncurriedApp fn args ->
-        let s0 = maybe Set.empty Set.singleton (directCallName modNameStr fn)
-        in Array.foldl (\a x -> Set.union a (collectDirectCalls x)) (Set.union s0 (collectDirectCalls fn)) args
-      _ -> Array.foldl (\a x -> Set.union a (collectDirectCalls x)) Set.empty (exprChildren e)
-    calledFns = Array.foldl (\acc g -> Array.foldl (\s (Tuple _ e) -> Set.union s (collectDirectCalls e)) acc g.bindings) Set.empty groups
-    varCapturedInClosure target = goC
-      where
-      goC e@(NeutralExpr syn) = case syn of
-        Abs _ _ -> exprMentionsVar target e
-        UncurriedAbs _ _ -> exprMentionsVar target e
-        UncurriedEffectAbs _ _ -> exprMentionsVar target e
-        LetRec _ _ _ -> exprMentionsVar target e
-        Let mbId lvl v b -> goC v || (identOf mbId lvl /= target && goC b)
-        _ -> Array.any goC (exprChildren e)
-    varConsumedForReuse target = goR
-      where
-      rootOf e = case stripCodegenWrappers e of
-        NeutralExpr (Accessor b (GetProp _)) -> rootOf b
-        _ -> localVarName e
-      isOwningCall fn args =
-        case arrayIntrinsicCall modNameStr false fn args of
-          Just (TraverseArray { arr }) | localVarName arr == Just target -> true
-          _ -> case directCallName modNameStr fn of
-            Just fnNm ->
-              (fnNm == "Data_Traversable_traverse" || fnNm == "Data_Traversable_traverseArrayImpl"
-                || fnNm == "Data_Array_updateAt" || fnNm == "Data_Array_modifyAt"
-                || fnNm == "Data_Array_snoc" || fnNm == "Data_Array_cons"
-                || fnNm == "Data_Array_deleteAt" || fnNm == "Data_Array_insertAt"
-                || fnNm == "Data_Array_reverse" || fnNm == "Data_Array_sortBy")
-                && Array.any (\a -> localVarName a == Just target) args
-            Nothing -> false
-      goR e@(NeutralExpr syn) = case syn of
-        Typed _ inner -> goR inner
-        Syn.TypeApp inner _ -> goR inner
-        Update base _ | rootOf base == Just target -> true
-        App fn as | isOwningCall fn (NonEmptyArray.toArray as) -> true
-        UncurriedApp fn as | isOwningCall fn as -> true
-        Let mbId lvl v b -> goR v || (identOf mbId lvl /= target && goR b)
-        Abs _ _ -> false
-        UncurriedAbs _ _ -> false
-        UncurriedEffectAbs _ _ -> false
-        LetRec _ _ _ -> false
-        _ -> Array.any goR (exprChildren e)
-    hasValBorrowUse target = goU
-      where
-      isReadArrayCall fn args = case directCallName modNameStr fn of
-        Just fnNm ->
-          (fnNm == "Data_Array_indexImpl" || fnNm == "Data_Array_length" || fnNm == "Data_Array_slice")
-            && Array.any (\a -> localVarName a == Just target) args
-        Nothing -> false
-      goU e@(NeutralExpr syn) = if isEffectNode e then false else case syn of
-        Typed _ inner -> goU inner
-        Syn.TypeApp inner _ -> goU inner
-        Accessor base (GetProp _) | localVarName base == Just target -> true
-        Accessor base (GetCtorField _ _ _ _ _ _) | localVarName base == Just target -> true
-        PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just target -> true
-        App fn as | isReadArrayCall fn (NonEmptyArray.toArray as) -> true
-        UncurriedApp fn as | isReadArrayCall fn as -> true
-        Branch pairs def ->
-          let arms = Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray pairs)) def
-          in Array.any (\a -> not (exprMentionsVar target a)) arms || Array.any goU (exprChildren e)
-        Let mbId lvl v b -> goU v || (identOf mbId lvl /= target && goU b)
-        Abs _ _ -> false
-        UncurriedAbs _ _ -> false
-        UncurriedEffectAbs _ _ -> false
-        LetRec _ _ _ -> false
-        _ -> Array.any goU (exprChildren e)
-    analyzeBinding (Tuple (Ident rawNm) expr) =
-      let identName = modNameStr <> "_" <> sanitizeIdent rawNm
-          fnTy = fromMaybe Any (Map.lookup identName aritiesMap)
-          argTypes = extractAllArgTypes fnTy
-          innerExpr = case expr of
-            NeutralExpr (Typed _ inner) -> inner
-            _ -> expr
-      in if rawNm == "main" || Set.member identName excluded || not (Set.member identName calledFns) || Array.null argTypes || isEffectNode innerExpr then Nothing
-         else case extractAbsParams (Array.length argTypes) innerExpr of
-           Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin 220 body ->
-             let deduped = dedupArgs params
-                 vIdxs = Set.fromFoldable $ Array.mapMaybe (\(Tuple i (Tuple pNm ty)) ->
-                   let pSan = sanitizeIdent pNm
-                       repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
-                   in if pSan /= "_"
-                         && repr == "crate::UnknownType"
-                         && exprMentionsVar pSan body
-                         && localVarName (stripCodegenWrappers body) /= Just pSan
-                         && not (varCapturedInClosure pSan body)
-                         && not (varConsumedForReuse pSan body)
-                         && hasValBorrowUse pSan body
-                      then Just i
-                      else Nothing
-                 ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
-             in if Set.isEmpty vIdxs then Nothing else Just (Tuple identName vIdxs)
-           _ -> Nothing
-  in Map.fromFoldable (Array.concatMap (\g -> if g.recursive then [] else Array.mapMaybe analyzeBinding g.bindings) groups)
-
--- | Analyze a closed effectful loop body (`tailRecM`, `forE`/`ST.for`,
--- | `foreachE`/`ST.foreach`, `foldM Effect`) to determine whether it accesses
--- | a single non-escaping `STRef`/`Effect.Ref` or `STArray` exclusively with
--- | pure primitive operations and `Int` values, allowing lock-hoisting and
--- | unboxed `i64` / `&mut Vec<i64>` execution across the loop.
+    publishedRc =
+      if modNameStr == "Data_Map_Internal" || modNameStr == "Data_List_Types" || modNameStr == "Data_List" then Map.empty
+      else computeRcPborrowFns valueEnums modNameStr aritiesMap externalPborrows (Map.keys localStrBorrowFns) true exportedIdents rawGroups
+    existing = Map.filterKeys (\k -> not (Map.member k publishedRc) && not (Map.member k localStrBorrowFns)) (Map.fromFoldable (Array.concatMap analyzeGroup groups))
+    allPborrows = Map.union externalPborrows (map (\ab -> Set.singleton ab.paramIdx) publishedRc)
+    extraRc = computeRcPborrowFns valueEnums modNameStr aritiesMap allPborrows (Set.unions [ Map.keys localStrBorrowFns, Map.keys publishedRc, Map.keys existing ]) false Set.empty groups
+  in { adtBorrowFns: Map.union publishedRc (Map.union existing extraRc)
+     , exportedPborrowFns: Map.keys publishedRc
+     }

@@ -152,27 +152,32 @@ pursStringRuntimeSource =
   "    #[inline(always)]\n" <>
   "    fn is_shared_slice(&self) -> bool { (self.raw[15] & 0xC0) == 0x80 }\n" <>
   "    #[inline(always)]\n" <>
-  "    fn is_static(&self) -> bool { (self.raw[15] & 0xE0) == 0xC0 }\n" <>
-  "    #[inline(always)]\n" <>
-  "    fn is_large(&self) -> bool { self.raw[15] == 0xE0 }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn needs_drop(&self) -> bool { self.is_shared_slice() || self.is_large() }\n" <>
-  "    #[inline]\n" <>
-  "    pub fn slice_bytes(&self, start: usize, end: usize) -> Self {\n" <>
+  "    #[inline(always)] fn is_static(&self) -> bool { (self.raw[15] & 0xE0) == 0xC0 }\n" <>
+  "    #[inline(always)] fn is_large(&self) -> bool { self.raw[15] == 0xE0 }\n" <>
+  "    #[inline(always)] pub fn needs_drop(&self) -> bool { self.is_shared_slice() || self.is_large() }\n" <>
+  "    #[cold] #[inline(never)] fn slice_bytes_owned_shared(&self, new_start: usize, len: usize) -> Self {\n" <>
+  "        Self::from_std_string(unsafe { self.buf_ref().data.get_unchecked(new_start..new_start + len) }.to_owned())\n" <>
+  "    }\n" <>
+  "    #[cold] #[inline(never)] fn slice_bytes_fallback(&self, start: usize, end: usize) -> Self {\n" <>
+  "        Self::from_str_slice(&self.as_str()[start..end])\n" <>
+  "    }\n" <>
+  "    #[inline(always)] pub fn slice_bytes(&self, start: usize, end: usize) -> Self {\n" <>
   "        let len = end.saturating_sub(start);\n" <>
   "        if len == 0 { return Self::EMPTY; }\n" <>
   "        if len <= PURS_STR_INLINE_CAP {\n" <>
+  "            if self.is_shared_slice() {\n" <>
+  "                let buf = unsafe { self.buf_ref() };\n" <>
+  "                let base_start = self.start_raw() as usize + start;\n" <>
+  "                let slice = unsafe { buf.data.as_bytes().get_unchecked(base_start..base_start + len) };\n" <>
+  "                return Self::from_inline_bytes(slice, buf.flags.load(std::sync::atomic::Ordering::Relaxed) == 1 || slice.is_ascii());\n" <>
+  "            }\n" <>
   "            let slice = unsafe { self.as_str().as_bytes().get_unchecked(start..end) };\n" <>
-  "            return Self::from_inline_bytes(slice, slice.is_ascii());\n" <>
+  "            return Self::from_inline_bytes(slice, (self.is_inline() && (self.raw[15] & 0x40) != 0) || slice.is_ascii());\n" <>
   "        }\n" <>
   "        if self.is_shared_slice() {\n" <>
-  "            let base_start = self.start_raw() as usize;\n" <>
-  "            let new_start = base_start + start;\n" <>
+  "            let new_start = self.start_raw() as usize + start;\n" <>
   "            let cap_len = unsafe { self.buf_ref().data.len() };\n" <>
-  "            if len <= 64 && cap_len >= 4096 && len.saturating_mul(64) < cap_len {\n" <>
-  "                let owned = unsafe { self.buf_ref().data.get_unchecked(new_start..new_start + len) }.to_owned();\n" <>
-  "                return Self::from_std_string(owned);\n" <>
-  "            }\n" <>
+  "            if len <= 64 && cap_len >= 4096 && len.saturating_mul(64) < cap_len { return self.slice_bytes_owned_shared(new_start, len); }\n" <>
   "            let ptr = self.ptr_raw() as *mut u8;\n" <>
   "            unsafe { perceus_ptr::inc_raw_u32(ptr); }\n" <>
   "            let mut raw = [0u8; 16];\n" <>
@@ -189,27 +194,14 @@ pursStringRuntimeSource =
   "            raw[12..16].copy_from_slice(&((len as u32) | 0xC000_0000).to_le_bytes());\n" <>
   "            return Self { raw, _marker: std::marker::PhantomData };\n" <>
   "        }\n" <>
-  "        Self::from_str_slice(&self.as_str()[start..end])\n" <>
+  "        self.slice_bytes_fallback(start, end)\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    fn ptr_raw(&self) -> usize {\n" <>
-  "        u64::from_le_bytes([\n" <>
-  "            self.raw[0], self.raw[1], self.raw[2], self.raw[3],\n" <>
-  "            self.raw[4], self.raw[5], self.raw[6], self.raw[7],\n" <>
-  "        ]) as usize\n" <>
+  "    #[inline(always)] fn ptr_raw(&self) -> usize {\n" <>
+  "        u64::from_le_bytes([self.raw[0], self.raw[1], self.raw[2], self.raw[3], self.raw[4], self.raw[5], self.raw[6], self.raw[7]]) as usize\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    fn start_raw(&self) -> u32 {\n" <>
-  "        u32::from_le_bytes([self.raw[8], self.raw[9], self.raw[10], self.raw[11]])\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    fn len_word(&self) -> u32 {\n" <>
-  "        u32::from_le_bytes([self.raw[12], self.raw[13], self.raw[14], self.raw[15]])\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    unsafe fn buf_ref(&self) -> &PursStrBuf {\n" <>
-  "        perceus_ptr::PerceusPtr::<PursStrBuf>::ref_from_raw(self.ptr_raw() as *mut u8)\n" <>
-  "    }\n" <>
+  "    #[inline(always)] fn start_raw(&self) -> u32 { u32::from_le_bytes([self.raw[8], self.raw[9], self.raw[10], self.raw[11]]) }\n" <>
+  "    #[inline(always)] fn len_word(&self) -> u32 { u32::from_le_bytes([self.raw[12], self.raw[13], self.raw[14], self.raw[15]]) }\n" <>
+  "    #[inline(always)] unsafe fn buf_ref(&self) -> &PursStrBuf { perceus_ptr::PerceusPtr::<PursStrBuf>::ref_from_raw(self.ptr_raw() as *mut u8) }\n" <>
   "    #[inline(always)]\n" <>
   "    fn from_inline_bytes(bytes: &[u8], ascii: bool) -> Self {\n" <>
   "        let mut raw = [0u8; 16];\n" <>
@@ -293,6 +285,14 @@ pursStringRuntimeSource =
   "        Self::from_utf8_owned(s.to_owned())\n" <>
   "    }\n" <>
   "    #[inline] pub fn from_utf8_cow(c: std::borrow::Cow<'_, str>) -> Self { match c { std::borrow::Cow::Borrowed(s) => Self::from_utf8_slice(s), std::borrow::Cow::Owned(s) => Self::from_utf8_owned(s) } }\n" <>
+  "    #[inline] pub fn from_utf16(units: &[u16]) -> Self {\n" <>
+  "        let len = units.len(); if len == 0 { return Self::EMPTY; }\n" <>
+  "        if len <= PURS_STR_INLINE_CAP { let mut raw = [0u8; 16];\n" <>
+  "            for (i, &u) in units.iter().enumerate() { if u >= 0x80 { return Self::from_std_string(purust_string_from_utf16(units)); } raw[i] = u as u8; }\n" <>
+  "            raw[15] = (len as u8) | 0x40; return Self { raw, _marker: std::marker::PhantomData }; }\n" <>
+  "        let s = purust_string_from_utf16(units); let byte_len = s.len(); let flag = if byte_len == len { 1u8 } else { 0u8 };\n" <>
+  "        let buf = perceus_ptr::PerceusPtr::new(PursStrBuf { data: s, flags: std::sync::atomic::AtomicU8::new(flag), cu_index: std::sync::OnceLock::new() });\n" <>
+  "        if byte_len <= PURS_STR_MAX_SLICE_LEN { Self::from_rc_slice(buf, 0, byte_len as u32) } else { Self::from_rc_large(buf) } }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn from_char(c: char) -> Self {\n" <>
   "        let mut buf = [0u8; 4];\n" <>

@@ -86,8 +86,21 @@ emitFlatMapFoldWorker { emitExpr, renames, valueEnums, currentMod, allZeroArity,
     stepFvs = freeVariables effStepExpr
     usesK = Set.member "__fm_k" stepFvs
     usesV = Set.member "__fm_v" stepFvs
-    kBorrowStr = usesK && not isFlatTupleKind && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing "__fm_k" effStepExpr
-    vBorrowStr = usesV && not isFlatIntValKind && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing "__fm_v" effStepExpr
+    hasLiveUse :: String -> NeutralExpr -> Boolean
+    hasLiveUse target = goUse (Set.singleton target)
+      where
+      goUse aliases e =
+        if Set.isEmpty (Set.intersection aliases (freeVariables e)) then false
+        else case stripCodegenWrappers e of
+          NeutralExpr (Let mbId lvl val body) ->
+            let lNm = localIdentOf mbId lvl
+            in case localVarName val of
+                 Just vn | Set.member vn aliases -> goUse (Set.insert lNm aliases) body
+                 _ -> goUse aliases val || goUse (Set.delete lNm aliases) body
+          NeutralExpr (Local _ _) -> maybe false (\vn -> Set.member vn aliases) (localVarName e)
+          _ -> Array.any (goUse aliases) (exprChildren e)
+    kBorrowStr = usesK && not isFlatTupleKind && hasLiveUse "__fm_k" effStepExpr && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing "__fm_k" effStepExpr
+    vBorrowStr = usesV && not isFlatIntValKind && hasLiveUse "__fm_v" effStepExpr && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing "__fm_v" effStepExpr
     checkIntOnlyUses targetNm = goInt
       where
       isIntOp2 op2 = case op2 of
@@ -313,8 +326,21 @@ emitAnyMapFoldWorker { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
     stepFvs = freeVariables fmSpec.stepExpr
     usesK = Set.member "__fm_k" stepFvs
     usesV = Set.member "__fm_v" stepFvs
-    kBorrowStr = usesK && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing "__fm_k" fmSpec.stepExpr
-    vBorrowStr = usesV && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing "__fm_v" fmSpec.stepExpr
+    hasLiveUse :: String -> NeutralExpr -> Boolean
+    hasLiveUse target = goUse (Set.singleton target)
+      where
+      goUse aliases e =
+        if Set.isEmpty (Set.intersection aliases (freeVariables e)) then false
+        else case stripCodegenWrappers e of
+          NeutralExpr (Let mbId lvl val body) ->
+            let lNm = localIdentOf mbId lvl
+            in case localVarName val of
+                 Just vn | Set.member vn aliases -> goUse (Set.insert lNm aliases) body
+                 _ -> goUse aliases val || goUse (Set.delete lNm aliases) body
+          NeutralExpr (Local _ _) -> maybe false (\vn -> Set.member vn aliases) (localVarName e)
+          _ -> Array.any (goUse aliases) (exprChildren e)
+    kBorrowStr = usesK && hasLiveUse "__fm_k" fmSpec.stepExpr && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing "__fm_k" fmSpec.stepExpr
+    vBorrowStr = usesV && hasLiveUse "__fm_v" fmSpec.stepExpr && strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing "__fm_v" fmSpec.stepExpr
     checkIntOnlyUses targetNm = goInt
       where
       isIntOp2 = case _ of
@@ -370,8 +396,8 @@ emitAnyMapFoldWorker { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
     fmStepAlive = Set.delete "__fm_k" (Set.delete "__fm_v" (Set.delete fmSpec.accParam (Set.union loopBodyAlive stepFvs)))
     stepRaw = emitExpr renames valueEnums currentMod allZeroArity fmReuse0 Nothing aritiesMap globalClassFields fmBound2 fmStepAlive false fmSpec.stepExpr
     stepFinal = boxUnbox renames valueEnums globalClassFields currentMod accTy (inferTypeExpr currentMod aritiesMap globalClassFields fmBound2 fmSpec.stepExpr) stepRaw
-    kBind = if not usesK then "" else if kBorrowStr then "let mut __fm_k: &str = __fm_k_ref.unwrap_string_ref(); " else "let mut __fm_k: crate::UnknownType = __fm_k_ref.clone(); "
-    vBind = if not usesV then "" else if vBorrowStr then "let mut __fm_v: &str = __fm_v_ref.unwrap_string_ref(); " else "let mut __fm_v: crate::UnknownType = __fm_v_ref.clone(); "
+    kBind = if not usesK || not (String.contains (Pattern "__fm_k") stepFinal) then "" else if kBorrowStr then "let mut __fm_k: &str = __fm_k_ref.unwrap_string_ref(); " else "let mut __fm_k: crate::UnknownType = __fm_k_ref.clone(); "
+    vBind = if not usesV || not (String.contains (Pattern "__fm_v") stepFinal) then "" else if vBorrowStr then "let mut __fm_v: &str = __fm_v_ref.unwrap_string_ref(); " else "let mut __fm_v: crate::UnknownType = __fm_v_ref.clone(); "
     retFinal = boxUnbox renames valueEnums globalClassFields currentMod refinedRetType accTy fmSpec.accParam
     foldExpr =
       if not usesK && vIsIntOnly then mapPfx <> "__purust_map_fold_values_int(" <> mapParamName <> ".as_ref(), " <> fmSpec.accParam <> ", |mut " <> fmSpec.accParam <> ", mut __fm_v: i64| { " <> stepFinal <> " })"

@@ -52,7 +52,7 @@ import Purust.CodeGen.TypeRepr.ExprUtils (boundNames, directCallName, exprChildr
 import Purust.CodeGen.TypeRepr.InlineCtorBranch (inlineCtorBranchLet) as InlineCtorBranchReExport
 import Purust.CodeGen.TypeRepr.InlineJoin (inlineBranchAppLet, inlineJoinCalls, inlineJoinThunk, inlineLeadingJoins, inlineSingleLambdaCall) as InlineJoinReExport
 import Purust.CodeGen.TypeRepr.InlinePartialApp (inlinePartialAppLet, rewritePartialCalls) as InlinePartialAppReExport
-import Purust.CodeGen.TypeRepr.Matchers (arrayIntrinsicCall, classifyEqElemDict, classifyEqElemFn, classifyOrderingTag, classifySortCompareFn, classifySortOrdDict, extractSortByKeyFn, isMapValuesFoldrExpr) as MatchersReExport
+import Purust.CodeGen.TypeRepr.Matchers (arrayIntrinsicCall, arrayIntrinsicCallWithArities, classifyEqElemDict, classifyEqElemFn, classifyOrderingTag, classifySortCompareFn, classifySortOrdDict, extractSortByKeyFn, isMapValuesFoldrExpr) as MatchersReExport
 import Purust.CodeGen.TypeRepr.Names (fieldBasePure, fieldBaseReference, fieldRenames, rawFieldKeywords, recordFieldIdentReference, recordStructNameReference, sanitizeIdentPure, shapeLabels, unrawableFieldKeywords) as NamesReExport
 import Purust.CodeGen.TypeRepr.Names (fieldBaseReference, fieldRenames, recordFieldIdentReference, recordStructNameReference, sanitizeIdentPure, shapeLabels)
 import Purust.CodeGen.TypeRepr.Render (closedRecordStruct, codegenExprTypeWithValueEnumsPure, extractAllArgTypes, extractFinalRetType, getArity, getTyPrefix, uncurriedFnArity, uncurriedFnSignature, unwrapType) as RenderReExport

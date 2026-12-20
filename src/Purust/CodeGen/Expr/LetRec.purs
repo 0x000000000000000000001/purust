@@ -22,7 +22,7 @@ import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectGroupLetRec)
 import Purust.CodeGen.Expr.LetRecGeneral (emitGeneralLetRec, tryEmitInlinedMapMapValues)
 import Purust.CodeGen.Expr.LetRecRefine (collectSelfCalls, findWorkerAdtBorrowParam, refineLetRecSignature, renderCyclicViewLoop, selectBorrowedCaps, tryEmitStridedI32Loop)
 import Purust.CodeGen.Ir.Analysis (allNonRecLeavesHaveCtor, continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapInt32LoopBodies)
-import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, refinedRetMatchesUnboxed, unboxRet)
+import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, refinedRetMatchesUnboxed, tcoLoopHead, unboxRet)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, hoistLoopAsciiStrs, simplifyCtorLets, simplifySingleTagSelfLet)
 import Purust.CodeGen.List.Analysis (analyzeLazyStackListBranch, analyzeStackListParam, analyzeTwoListQueueParam, emitStackListInit, emitStackListPop, emitTwoListQueueInit)
 import Purust.CodeGen.List.Emit (emitTrmcListFilter)
@@ -205,9 +205,9 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
     workerAdtBorrowParam =
       if not plainLoop || isJust linearMapParam || isJust stackListParam || isJust twoListQueueParam || isJust arenaWorkerInfo then Nothing
       else findWorkerAdtBorrowParam valueEnums currentMod aritiesMap nSan arity paramPairs refinedRetType innerExpr
-    localUnboxedRet = case reuseContext.targetUnboxedRet of
-      Just uk | isNothing flatMapFoldSpec && isNothing anyMapFoldSpec && isNothing viewCandidate && isNothing workerAdtBorrowParam && refinedRetMatchesUnboxed valueEnums currentMod aritiesMap refinedRetType uk -> Just uk
-      _ -> Nothing
+    localUnboxedRet = case matchBodyCall, reuseContext.targetUnboxedRet of
+      Just (Left _), Just uk | isNothing flatMapFoldSpec && isNothing anyMapFoldSpec && isNothing viewCandidate && isNothing workerAdtBorrowParam && refinedRetMatchesUnboxed valueEnums currentMod aritiesMap refinedRetType uk -> Just uk
+      _, _ -> Nothing
     noSpecialContainer = isNothing flatMapFoldSpec && isNothing anyMapFoldSpec && isNothing linearMapParam && isNothing stackListParam && isNothing twoListQueueParam && isNothing viewCandidate
     snocStrParamsMap = if localUnboxedRet /= Just UnboxedStrArray || not noSpecialContainer || isNothing matchBodyCall then Map.empty else analyzeSnocStrParams valueEnums currentMod nSan paramPairs entryCalls innerExpr
     snocStrByIdx = Map.fromFoldable (map (\sv -> Tuple sv.paramIdx sv.vecVar) (Array.fromFoldable (Map.values snocStrParamsMap)))
@@ -243,7 +243,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
     hasBorrowedAdt = isJust workerAdtBorrowParam
     hasArenaLt = isJust arenaWorkerInfo
     workerAsciiParams =
-      if not noSpecialContainer || not (Map.member "Data_String_CodeUnits__charAt" aritiesMap || Map.member "Data_String_CodeUnits_slice" aritiesMap) || Set.isEmpty workerStrBorrowParams then []
+      if not noSpecialContainer || not (Map.member "Data_String_CodeUnits__charAt" aritiesMap || Map.member "Data_String_CodeUnits_slice" aritiesMap || Map.member "Data_String_CodeUnits__indexOfStartingAt" aritiesMap || Map.member "Data_String_CodeUnits__lastIndexOf" aritiesMap || Map.member "Data_String_CodeUnits__lastIndexOfStartingAt" aritiesMap) || Set.isEmpty workerStrBorrowParams then []
       else Array.filter (\i -> maybe false (\p -> paramIsInvariantInSelfCalls currentMod nSan i (sanitizeIdent p) innerExpr) (Array.index dedupedParams i)) (Array.sort (Array.fromFoldable workerStrBorrowParams))
     capAsciiParams =
       if not noSpecialContainer then []
@@ -406,11 +406,12 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
          else boxUnbox renames valueEnums globalClassFields currentMod refinedRetType (inferTypeExpr currentMod aritiesMap globalClassFields innerBound innerExpr) raw
     renderWrappedLoopWith baseR lCtx =
       let wrapSl = if isJust viewCandidate then (\f -> f baseR) else wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields baseR innerBound loopVarying innerExpr
-          loopHead = if isJust mbAlwaysOkCtor then "'__purust_tco_" <> nSan <> ": loop {\n            " else "loop {\n            "
+          loopHeadFor raw = if isJust mbAlwaysOkCtor then "'__purust_tco_" <> nSan <> ": loop {\n            " else tcoLoopHead nSan raw <> "\n            "
           emitWithInPlace curLCtx = case inPlaceCompactSpec of
             Just ip | fromMaybe true (map (isNothing <<< _.view) curLCtx) && stackListPopCode == "" ->
-              let fastLoop = loopHead <> "break " <> renderLoopBodyWith (baseR { inPlaceCompact = Just ip, suffixCopySpec = Just ip }) curLCtx <> ";\n        }"
-                  slowLoop = wrapSl (\r -> loopHead <> "break " <> renderLoopBodyWith (r { suffixCopySpec = Just ip }) curLCtx <> ";\n        }")
+              let fastRaw = renderLoopBodyWith (baseR { inPlaceCompact = Just ip, suffixCopySpec = Just ip }) curLCtx
+                  fastLoop = loopHeadFor fastRaw <> "break " <> fastRaw <> ";\n        }"
+                  slowLoop = wrapSl (\r -> let raw = renderLoopBodyWith (r { suffixCopySpec = Just ip }) curLCtx in loopHeadFor raw <> "break " <> raw <> ";\n        }")
                   canColdSlow = fromMaybe true (map (Set.isEmpty <<< _.int32Vars) curLCtx) && linearMapInitCode == ""
                   slowArm = if canColdSlow then "#[cold]\n        #[inline(never)]\n        fn __ip_slow" <> ltDecl <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n            " <> asciiHoist.decls <> slowLoop <> "\n        }\n        __ip_slow" <> constAsciiTurbofish <> "(" <> allArgNames <> ")" else slowLoop
               in (if canColdSlow then "" else asciiHoist.decls) <> "if matches!(&" <> ip.arrVar <> ", purust_core::Value::Array(__ip_chk) if std::rc::Rc::strong_count(__ip_chk) == 1) {\n        " <> (if canColdSlow then asciiHoist.decls else "") <> "let mut " <> ip.rcVar <> " = { let mut __ip_md = std::mem::ManuallyDrop::new(" <> ip.arrVar <> "); match &mut *__ip_md { purust_core::Value::Array(__r) => unsafe { std::ptr::read(__r) }, _ => unreachable!() } };\n        let mut " <> ip.vecVar <> " = std::mem::take(std::rc::Rc::get_mut(&mut " <> ip.rcVar <> ").unwrap());\n        let mut " <> ip.writeVar <> ": usize = 0;\n        " <> fastLoop <> "\n    } else {\n        " <> slowArm <> "\n    }"
@@ -426,8 +427,8 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
                          condCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields innerBound lazyBr.cond) condRaw
                          thenBody = if lazyBr.popInThen then stackListPopCode <> emitArm r lazyBr.thenArm else emitArm lazyR lazyBr.thenArm
                          elseBody = if lazyBr.popInThen then emitArm lazyR lazyBr.elseArm else stackListPopCode <> emitArm r lazyBr.elseArm
-                     in loopHead <> "break if " <> condCode <> " {\n            " <> thenBody <> "\n        } else {\n            " <> elseBody <> "\n        };\n        }")
-              _ -> asciiHoist.decls <> wrapSl (\r -> loopHead <> stackListPopCode <> "break " <> renderLoopBodyWith r curLCtx <> ";\n        }")
+                     in loopHeadFor (thenBody <> elseBody) <> "break if " <> condCode <> " {\n            " <> thenBody <> "\n        } else {\n            " <> elseBody <> "\n        };\n        }")
+              _ -> asciiHoist.decls <> wrapSl (\r -> let raw = renderLoopBodyWith r curLCtx in loopHeadFor raw <> stackListPopCode <> "break " <> raw <> ";\n        }")
           b64 = emitWithInPlace lCtx
           b32Raw = if Array.null i32Names then "" else emitWithInPlace (map (\l -> l { int32Vars = i32Set }) lCtx)
           stridedI32Mb =
@@ -550,7 +551,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
                    Nothing -> reuseContext { unboxedVars = Map.delete bName reuseContext.unboxedVars }
                  restCode = emitExpr renames valueEnums currentMod allZeroArity restReuse restMbLoop aritiesMap globalClassFields restBound alive inEffectBlock restBody
              in Just ("{\n    " <> fnCode <> "\n    " <> viewFnCode <> "\n    let mut " <> bName <> " = " <> directCall <> ";\n" <> deadStmt <> "    " <> restCode <> "\n}")
-       Nothing | directSelfCallsOnly nSan arity body ->
+       Nothing | directSelfCallsOnly nSan arity body && not (maybe false _.tco newMbLoop && hasTailSelfCall currentMod newMbLoop body) ->
          let bodyLoop = Just { name: nSan, params: dedupedParams, view: Nothing, tco: false, impl: Just { name: fnName, result: refinedRetType, paramTypes: refinedArgTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: directBor.refCaps, borrowedRcCaps: directBor.rcCaps }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
              bodyReuseWithRange = case matchRangeWorker currentMod nSan val of
                Just lr -> bodyReuseContext { localRangeFns = Map.insert nSan lr bodyReuseContext.localRangeFns }
@@ -558,7 +559,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
              bodyCode = emitExpr renames valueEnums currentMod allZeroArity bodyReuseWithRange bodyLoop aritiesMap globalClassFields bound (Set.union alive (Set.fromFoldable capturedArr)) inEffectBlock body
          in if not (String.contains (Pattern fnName) bodyCode) then Just bodyCode
             else Just ("{\n    " <> fnCode <> "\n    " <> bodyCode <> "\n}")
-       Nothing | inEffectBlock, NeutralExpr (EffectPure pureInner) <- stripCodegenWrappers body, directSelfCallsOnly nSan arity pureInner ->
+       Nothing | inEffectBlock, NeutralExpr (EffectPure pureInner) <- stripCodegenWrappers body, directSelfCallsOnly nSan arity pureInner && not (maybe false _.tco newMbLoop && hasTailSelfCall currentMod newMbLoop pureInner) ->
          case extractSelfCallArgs pureInner >>= \callArgs ->
            if Set.member nSan (Array.foldl Set.union Set.empty (map freeVariables callArgs)) then Nothing
            else tryEmitFusedHeadPeelFold emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive nSan paramPairs refinedRetType innerExpr callArgs of

@@ -206,35 +206,56 @@ tailRecPureCall currentMod fn args =
 
 extractLetRecAbs :: ExprType -> NeutralExpr -> Maybe { params :: Array String, argTypes :: Array ExprType, retType :: ExprType, body :: NeutralExpr, isUncurried :: Boolean }
 extractLetRecAbs valTy val =
-  let allArgTypes = extractAllArgTypes valTy
-      retType = extractFinalRetType valTy
-  in case stripCodegenWrappers val of
-       NeutralExpr (UncurriedAbs params body) | not (Array.null params) ->
-         let pNames = map (\(Tuple mbId lvl) -> case mbId of
-               Just (Ident x) -> sanitizeIdent x
-               Nothing -> "lvl_" <> show (unwrap lvl)) params
-             uArgTys = if Array.length allArgTypes == Array.length pNames then allArgTypes else map (\_ -> Any) pNames
-             uRetTy = if Array.length allArgTypes == Array.length pNames then retType else Any
-         in Just { params: pNames, argTypes: uArgTys, retType: uRetTy, body, isUncurried: true }
-       _ ->
-         if Array.length allArgTypes > 0 then
-           map (\(Tuple params body) -> { params, argTypes: allArgTypes, retType, body, isUncurried: false })
-             (extractAbsParams (Array.length allArgTypes) val)
-         else
-           let findInnerAbs e = case e of
-                 NeutralExpr (Typed ty inner) -> case extractAllArgTypes ty of
-                   ts | not (Array.null ts) ->
-                     map (\(Tuple params body) -> { params, argTypes: ts, retType: extractFinalRetType ty, body, isUncurried: false })
-                       (extractAbsParams (Array.length ts) inner)
-                   _ -> findInnerAbs inner
-                 NeutralExpr (Syn.TypeApp inner _) -> findInnerAbs inner
-                 NeutralExpr (Abs params body) ->
-                   let pNames = map (\(Tuple mbId lvl) -> case mbId of
-                         Just (Ident x) -> sanitizeIdent x
-                         Nothing -> "lvl_" <> show (unwrap lvl)) (NonEmptyArray.toArray params)
-                   in Just { params: pNames, argTypes: map (\_ -> Any) pNames, retType: Any, body, isUncurried: false }
-                 _ -> Nothing
-           in findInnerAbs val
+  let
+    isPureLambdaBind e = case stripCodegenWrappers e of
+      NeutralExpr (Abs _ _) -> true
+      NeutralExpr (UncurriedAbs _ _) -> true
+      _ -> false
+    peelLeadingLambdaLets acc e = case stripCodegenWrappers e of
+      NeutralExpr (Let mbId lvl bindVal rest) | isPureLambdaBind bindVal ->
+        let lName = case mbId of
+              Just (Ident n) -> sanitizeIdent n
+              Nothing -> "lvl_" <> show (unwrap lvl)
+        in peelLeadingLambdaLets (Array.snoc acc { mbId, lvl, bindVal, lName }) rest
+      _ -> { lets: acc, inner: e }
+    { lets, inner: coreVal } = peelLeadingLambdaLets [] val
+    letNames = Set.fromFoldable (map _.lName lets)
+    rewrapLets info =
+      if Array.null lets then Just info
+      else if Array.any (\p -> Set.member p letNames) info.params then Nothing
+      else
+        let wrappedBody = Array.foldr (\l acc -> NeutralExpr (Let l.mbId l.lvl l.bindVal acc)) info.body lets
+        in Just (info { body = wrappedBody })
+    allArgTypes = extractAllArgTypes valTy
+    retType = extractFinalRetType valTy
+    extracted = case stripCodegenWrappers coreVal of
+      NeutralExpr (UncurriedAbs params body) | not (Array.null params) ->
+        let pNames = map (\(Tuple mbId lvl) -> case mbId of
+              Just (Ident x) -> sanitizeIdent x
+              Nothing -> "lvl_" <> show (unwrap lvl)) params
+            uArgTys = if Array.length allArgTypes == Array.length pNames then allArgTypes else map (\_ -> Any) pNames
+            uRetTy = if Array.length allArgTypes == Array.length pNames then retType else Any
+        in Just { params: pNames, argTypes: uArgTys, retType: uRetTy, body, isUncurried: true }
+      _ ->
+        if Array.length allArgTypes > 0 then
+          map (\(Tuple params body) -> { params, argTypes: allArgTypes, retType, body, isUncurried: false })
+            (extractAbsParams (Array.length allArgTypes) coreVal)
+        else
+          let findInnerAbs e = case e of
+                NeutralExpr (Typed ty inner) -> case extractAllArgTypes ty of
+                  ts | not (Array.null ts) ->
+                    map (\(Tuple params body) -> { params, argTypes: ts, retType: extractFinalRetType ty, body, isUncurried: false })
+                      (extractAbsParams (Array.length ts) inner)
+                  _ -> findInnerAbs inner
+                NeutralExpr (Syn.TypeApp inner _) -> findInnerAbs inner
+                NeutralExpr (Abs params body) ->
+                  let pNames = map (\(Tuple mbId lvl) -> case mbId of
+                        Just (Ident x) -> sanitizeIdent x
+                        Nothing -> "lvl_" <> show (unwrap lvl)) (NonEmptyArray.toArray params)
+                  in Just { params: pNames, argTypes: map (\_ -> Any) pNames, retType: Any, body, isUncurried: false }
+                _ -> Nothing
+          in findInnerAbs coreVal
+  in extracted >>= rewrapLets
 
 betaApplyTopLetRec
   :: String

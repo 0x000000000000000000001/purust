@@ -24,7 +24,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, emitBorrowedStrArg)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies)
-import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr, tcoLoopHead)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, inlineLeadingJoins, localVarName, sanitizeIdent, stripCodegenWrappers)
 import Purust.CodeGen.Types (ActiveArenaSpec, ArenaAdtSpec, EmitExprFn, LoopContext, ReuseContext, ScopedEnvKeyKind(..), UnboxedRetKind)
@@ -202,7 +202,7 @@ emitArenaCompanions emitExpr renames valueEnums modNameStr allZeroArity reuseCon
             res =
               if continuesLoop modNameStr lCtx body || isJust sp.unboxedRet || sp.returnsArena then raw
               else boxUnbox renames valueEnums globalClassFields modNameStr retType bTy raw
-        in if hasTail then "loop {\n        break " <> res <> ";\n    }" else res
+        in if hasTail then tcoLoopHead fullName res <> "\n        break " <> res <> ";\n    }" else res
       body64 = renderWith effLoop
       body32 = if Array.null i32Names then "" else renderWith (map (\l -> l { int32Vars = i32Set }) effLoop)
       bodyFinal = if Array.null i32Names then body64 else wrapInt32LoopBodies i32Names body32 body64

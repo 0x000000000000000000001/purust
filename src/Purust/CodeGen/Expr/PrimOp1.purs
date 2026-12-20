@@ -26,6 +26,7 @@ import Purust.CodeGen.List.Analysis (matchStackListTagTest)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarTagTest)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
+import Purust.CodeGen.Array.AutoPar (ParOpKind(..), analyzeParBody)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr)
 import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
 
@@ -79,16 +80,20 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                             substitutedBody = Array.foldl (\acc capturedName ->
                               replaceIdentifier capturedName (captureName capturedName) acc) bodyCode captured
                         in if bodyTy == Boolean
-                             then Just ("{ " <> capturePrelude <> "move |" <> name <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false ty <> "| " <> boxUnbox renames valueEnums globalClassFields currentMod Boolean bodyTy substitutedBody <> " }")
+                             then Just { code: "{ " <> capturePrelude <> "move |" <> name <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false ty <> "| " <> boxUnbox renames valueEnums globalClassFields currentMod Boolean bodyTy substitutedBody <> " }", name, body }
                              else Nothing
                       _ -> Nothing
                     _ -> Nothing
                 in case rangeApplication currentMod innerXs of
                   Just (Tuple startArg endArg) -> case predAt Int of
-                    Just predC ->
+                    Just pr ->
                       let startCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables endArg)) false startArg
                           endCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false endArg
-                      in Just ("purust_core::typed::count_filter_range::<i64, _>(" <> startCode <> ", " <> endCode <> ", " <> predC <> ")")
+                      in case analyzeParBody valueEnums currentMod reuseContext bound [ pr.name ] ParFold pr.body of
+                        Just plan ->
+                          Just ("{\n    let __cfr_lo: i64 = " <> startCode <> ";\n    let __cfr_hi: i64 = " <> endCode <> ";\n    let __cfr_len: u64 = if __cfr_lo <= __cfr_hi { (__cfr_hi as i128 - __cfr_lo as i128 + 1) as u64 } else { (__cfr_lo as i128 - __cfr_hi as i128 + 1) as u64 };\n    let __cfr_p = " <> pr.code <> ";\n    if __cfr_len >= " <> show plan.minLen <> "u64 && __cfr_len <= i32::MAX as u64 {\n        purust_core::purust_par::par_foldl_i32_range(__cfr_lo, __cfr_hi, true, 0i32, " <> show plan.minChunk <> "usize, |__cfr_i: i64| if __cfr_p(__cfr_i) { 1i32 } else { 0i32 }, |__a: i32, __b: i32| __a.wrapping_add(__b)) as i64\n    } else {\n        purust_core::typed::count_filter_range::<i64, _>(__cfr_lo, __cfr_hi, __cfr_p)\n    }\n}")
+                        Nothing ->
+                          Just ("purust_core::typed::count_filter_range::<i64, _>(" <> startCode <> ", " <> endCode <> ", " <> pr.code <> ")")
                     Nothing -> Nothing
                   Nothing -> case elementTy of
                     Just elTy ->
@@ -99,9 +104,23 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                           argTy = if representable then elTy else Any
                           argRust = if representable then rustEl else "crate::UnknownType"
                       in case predAt argTy of
-                        Just predC ->
+                        Just pr ->
                           let xsCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false innerXs
-                          in Just ("purust_core::typed::count_filter_array::<" <> argRust <> ", _>(" <> xsCode <> ", " <> predC <> ")")
+                              seqCall = "purust_core::typed::count_filter_array::<" <> argRust <> ", _>(__cfa_xs, __cfa_p)"
+                          in case analyzeParBody valueEnums currentMod reuseContext bound [ pr.name ] ParFold pr.body of
+                            Just plan
+                              | argRust == "i64" || argRust == "f64" || (argRust == "crate::UnknownType" && reuseContext.threadedMode) ->
+                                  let matchArm =
+                                        if argRust == "i64" then
+                                          "            purust_core::IntItemsRef::Ints32(__s) => std::option::Option::Some(purust_core::purust_par::par_foldl_i32_slice(__s, 0i32, " <> show plan.minChunk <> "usize, |_, &__el| if __cfa_p(__el as i64) { 1i32 } else { 0i32 }, |__a: i32, __b: i32| __a.wrapping_add(__b)) as i64),\n"
+                                          <> "            purust_core::IntItemsRef::Ints(__s) => std::option::Option::Some(purust_core::purust_par::par_foldl_i32_slice(__s, 0i32, " <> show plan.minChunk <> "usize, |_, &__el| if __cfa_p(__el) { 1i32 } else { 0i32 }, |__a: i32, __b: i32| __a.wrapping_add(__b)) as i64),\n"
+                                        else if argRust == "f64" then
+                                          "            purust_core::IntItemsRef::Numbers(__s) => std::option::Option::Some(purust_core::purust_par::par_foldl_i32_slice(__s, 0i32, " <> show plan.minChunk <> "usize, |_, &__el| if __cfa_p(__el) { 1i32 } else { 0i32 }, |__a: i32, __b: i32| __a.wrapping_add(__b)) as i64),\n"
+                                        else
+                                          "            purust_core::IntItemsRef::Boxed(__s) => std::option::Option::Some(purust_core::purust_par::par_foldl_i32_slice(__s, 0i32, " <> show plan.minChunk <> "usize, |_, __el| if __cfa_p(__el.clone()) { 1i32 } else { 0i32 }, |__a: i32, __b: i32| __a.wrapping_add(__b)) as i64),\n"
+                                  in Just ("{\n    let __cfa_xs = " <> xsCode <> ";\n    let __cfa_p = " <> pr.code <> ";\n    let __cfa_par: std::option::Option<i64> = if __cfa_xs.array_len() >= " <> show plan.minLen <> "usize && __cfa_xs.array_len() <= i32::MAX as usize {\n        match purust_core::IntItemsRef::from(&__cfa_xs) {\n" <> matchArm <> "            _ => std::option::Option::None,\n        }\n    } else { std::option::Option::None };\n    if let std::option::Option::Some(__cfa_c) = __cfa_par { __cfa_c } else { " <> seqCall <> " }\n}")
+                            _ ->
+                              Just ("purust_core::typed::count_filter_array::<" <> argRust <> ", _>(" <> xsCode <> ", " <> pr.code <> ")")
                         Nothing -> Nothing
                     Nothing -> Nothing
           _ -> Nothing

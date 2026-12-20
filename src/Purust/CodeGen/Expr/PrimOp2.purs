@@ -30,10 +30,11 @@ import Purust.Opt.STArrayOpt (shiftFromPowerOfTwoMask)
 
 emitPrimOp2Arm :: ExprCtx -> BackendOperator2 -> NeutralExpr -> NeutralExpr -> String
 emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } op a b =
-  let { scalarOperand } = mkExprHelpers ctx
+  let aliveForA = Set.union alive (freeVariables b)
+      { scalarOperand: scalarOperandA } = mkExprHelpers (ctx { alive = aliveForA })
+      { scalarOperand: scalarOperandB } = mkExprHelpers ctx
   in
-    let aliveForA = Set.union alive (freeVariables b)
-        aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound a
+    let aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound a
         bTy = inferTypeExpr currentMod aritiesMap globalClassFields bound b
         mkAStrRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForA false a
         -- The right operand of `&&`/`||` is the value of the whole expression
@@ -44,14 +45,14 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
           OpBooleanOr -> mbLoop
           _ -> argLoopContext mbLoop
         mkBStrRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext bLoop aritiesMap globalClassFields bound alive false b
-        aStrInt _ = scalarOperand Int a aTy mkAStrRaw
-        bStrInt _ = scalarOperand Int b bTy mkBStrRaw
-        aStrBool _ = scalarOperand Boolean a aTy mkAStrRaw
-        bStrBool _ = scalarOperand Boolean b bTy mkBStrRaw
-        aStrNum _ = scalarOperand Number a aTy mkAStrRaw
-        bStrNum _ = scalarOperand Number b bTy mkBStrRaw
-        aStrChar _ = scalarOperand Char a aTy mkAStrRaw
-        bStrChar _ = scalarOperand Char b bTy mkBStrRaw
+        aStrInt _ = scalarOperandA Int a aTy mkAStrRaw
+        bStrInt _ = scalarOperandB Int b bTy mkBStrRaw
+        aStrBool _ = scalarOperandA Boolean a aTy mkAStrRaw
+        bStrBool _ = scalarOperandB Boolean b bTy mkBStrRaw
+        aStrNum _ = scalarOperandA Number a aTy mkAStrRaw
+        bStrNum _ = scalarOperandB Number b bTy mkBStrRaw
+        aStrChar _ = scalarOperandA Char a aTy mkAStrRaw
+        bStrChar _ = scalarOperandB Char b bTy mkBStrRaw
         aStrStr _ = boxUnbox renames valueEnums globalClassFields currentMod String aTy (mkAStrRaw unit)
         bStrStr _ = boxUnbox renames valueEnums globalClassFields currentMod String bTy (mkBStrRaw unit)
         strOrdOperand canBorrow operand _ mkFallbackStr =
@@ -70,10 +71,19 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
             | not reuseContext.devMode
             , Just nm <- localVarName rec
             , not (Map.member nm reuseContext.unboxedVars)
+            , not (Map.member nm reuseContext.unboxedRecStateVars)
             , not (Array.elem field [ "", "unwrap", "clone", "as_ref", "vals", "call" ])
-            , codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound rec) == "crate::UnknownType"
+            , recTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound rec
+            , codegenExprTypeWithValueEnums valueEnums currentMod false recTy == "crate::UnknownType"
             , canBorrow || Set.member nm alive || not (Set.member nm (freeVariables b)) ->
-                "((&" <> nm <> ").__purust_borrow_" <> fieldBase renames field <> "()).unwrap_string_ref()"
+                case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy of
+                  Just r
+                    | Set.member field r.fieldSet
+                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts r.structName field) ->
+                        let refE = if Set.member nm reuseContext.borrowedRefValVars then nm else "&(" <> nm <> ")"
+                        in "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> r.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames field <> ".as_ref().unwrap()) } else { __rb.__purust_borrow_" <> fieldBase renames field <> "_slow() } }).unwrap_string_ref()"
+                  _ ->
+                    "((&" <> nm <> ").__purust_borrow_" <> fieldBase renames field <> "()).unwrap_string_ref()"
           NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
             | not (tyNameStr == "Map" && (mbMod == Just (ModuleName "Data.Map.Internal") || (isNothing mbMod && currentMod == "Data_Map_Internal")))
             , Just baseRefExpr <- (case localVarName base of
@@ -205,7 +215,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                 let cAlive = if canBorrow then alive else aliveForA
                     cTy = inferTypeExpr currentMod aritiesMap globalClassFields bound cArg
                     mkCRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound cAlive false cArg
-                    cCode = scalarOperand Char cArg cTy mkCRaw
+                    cCode = (if canBorrow then scalarOperandB else scalarOperandA) Char cArg cTy mkCRaw
                 in "(&*(" <> cCode <> ").encode_utf8(&mut [0u8; 4]))"
               Nothing -> case localVarName operand of
                 Just nm | Set.member nm reuseContext.borrowedStrVars -> nm
@@ -349,7 +359,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     else
                       let lhsTy = inferTypeExpr currentMod aritiesMap globalClassFields bound lhs
                           mkLhsRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false lhs
-                      in "((" <> scalarOperand Int lhs lhsTy mkLhsRaw <> ") as i32)"
+                      in "((" <> scalarOperandB Int lhs lhsTy mkLhsRaw <> ") as i32)"
                   kLit = if k == bottom then "i32::MIN" else show k <> "_i32"
               in "((" <> lhsI32 <> ").wrapping_rem(" <> kLit <> ") " <> eqOp <> " 0_i32)"
             emitEmptyCheck neg sArg =

@@ -246,7 +246,7 @@ ffiRuntimeSource =
   "impl From<i64> for Value { #[inline] fn from(v: i64) -> Self { Value::Int(v) } }\n" <>
   "impl From<i32> for Value { #[inline] fn from(v: i32) -> Self { Value::Int(v as i64) } }\n" <>
   "impl From<f64> for Value { #[inline] fn from(v: f64) -> Self { Value::Number(v) } }\n" <>
-  "impl From<Vec<Value>> for Value { #[inline] fn from(v: Vec<Value>) -> Self { Value::Array(std::rc::Rc::new(v)) } }\n\n" <>
+  "impl From<Vec<Value>> for Value { #[inline] fn from(v: Vec<Value>) -> Self { if v.is_empty() { Value::EmptyArray } else { Value::Array(std::rc::Rc::new(v)) } } }\n\n" <>
   "struct CancelState {\n" <>
   "    cancelled: bool,\n" <>
   "    wakers: Vec<std::task::Waker>,\n" <>

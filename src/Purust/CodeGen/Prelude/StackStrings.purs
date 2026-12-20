@@ -430,7 +430,7 @@ stackStringsRuntimeSource =
   "        for i in 0..n {\n" <>
   "            out.push(mk_shared_string(self.get_str(i as i64).unwrap().to_owned()));\n" <>
   "        }\n" <>
-  "        Value::Array(std::rc::Rc::new(out))\n" <>
+  "        mk_array(out)\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn from_value(v: UnknownType) -> Self {\n" <>

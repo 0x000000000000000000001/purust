@@ -18,7 +18,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, boxUnboxedRet, exprChildren, stripCodegenWrappers, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
-import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, clearNestedFnLocals, containsIdentifier, dedupArgs, directSelfCallsOnly, hasTailSelfCall, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, clearNestedFnLocals, containsIdentifier, dedupArgs, directSelfCallsOnly, hasTailSelfCall, inferTypeExpr, tcoLoopHead)
 import Purust.CodeGen.Ir.Analysis (continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
 import Purust.CodeGen.Array.Analysis (intViewCandidate)
@@ -247,8 +247,8 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      else directSelfBind
                    wrapBridgeLoop bodyI32 bodyI64 =
                      wrapInt32LoopBodies i32Names
-                       (if Array.null i32Names then "" else "loop {\n            " <> stackListPopCode <> "break " <> bodyI32 <> ";\n        }")
-                       ("loop {\n            " <> stackListPopCode <> "break " <> bodyI64 <> ";\n        }")
+                       (if Array.null i32Names then "" else tcoLoopHead (sanitizeIdent n) bodyI32 <> "\n            " <> stackListPopCode <> "break " <> bodyI32 <> ";\n        }")
+                       (tcoLoopHead (sanitizeIdent n) bodyI64 <> "\n            " <> stackListPopCode <> "break " <> bodyI64 <> ";\n        }")
                    fnCode = "fn " <> fnName <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> linearMapInitCode <> wrapBridgeLoop boxedBodyI32 boxedBody <> "\n    }"
                    viewFnCode =
                      (case boxedView32BodyMb of

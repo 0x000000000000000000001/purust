@@ -4,39 +4,34 @@ module Purust.CodeGen.Array.EmitBasic
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustStrLiteral)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ProperName(..))
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
+import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.String as String
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, extractAllArgTypes, extractDirectAbsParams, freeVariables, localVarName, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Array.AutoPar (ParOpKind(..), parOutKind, wrapParFilterSlice, wrapParMapSlice)
+import Purust.CodeGen.Array.AutoParCaps (analyzeParBodyWithCaps, applyParSliceCaps, wrapParSliceCaptures, wrapParSliceOpt)
+import Purust.CodeGen.Array.AutoGpu (tryPlanGpuMap, wrapGpu3TierMapBoolToI32)
+import Purust.CodeGen.Array.AutoGpuCaps (tryEmitMapRange, tryPlanGpuMapWithCaps, wrapGpu3TierMapI32ToBoolWithCaps, wrapGpu3TierMapI32WithCaps, wrapGpuResidentMapI32NativeWithCaps, wrapGpuResidentMapI32OptWithCaps)
+import Purust.CodeGen.Array.AutoGpuRecords (tryEmitFlatIntRecMap)
 import Purust.CodeGen.Expr.Update (tryEmitInPlaceSlotUpdate)
-import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, inferTypeExpr, shadowReuseVars)
+import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, enterClosureScope, inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 
-emitArrayBasic ::
-  EmitExprFn ->
-  Map.Map String String ->
-  ValueEnums ->
-  String ->
-  Set.Set String ->
-  ReuseContext ->
-  Maybe LoopContext ->
-  Map.Map String ExprType ->
-  Map.Map String (Array (Tuple String ExprType)) ->
-  Map.Map String ExprType ->
-  Set.Set String ->
-  ExprType ->
-  ArrayIntrinsic ->
-  String
+emitArrayBasic
+  :: EmitExprFn -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext
+  -> Maybe LoopContext -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType -> Set.Set String -> ExprType -> ArrayIntrinsic -> String
 emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec =
   let
     tuplePrefix = if currentMod == "Data_Tuple" then "crate::" else "Purs_Data_Tuple::"
@@ -49,6 +44,29 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
     boxToWithAlive targetTy curBound curAlive expr =
       let raw = emitExpr renames valueEnums currentMod allZeroArity baseCtx argLoop aritiesMap globalClassFields curBound curAlive false expr
       in boxUnbox renames valueEnums globalClassFields currentMod targetTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound expr) raw
+    refineArrayElemTy arr elTy0 = case unwrapType elTy0 of
+      Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
+        Array elemT -> case unwrapType elemT of
+          Record (Row _ Nothing) -> elemT
+          Int -> Int
+          Number -> Number
+          _ -> elTy0
+        _ -> elTy0
+      _ -> elTy0
+    onlyRecordPropUse targetVar = go
+      where
+      go ex = case stripCodegenWrappers ex of
+        NeutralExpr (Accessor base (GetProp _)) | localVarName base == Just targetVar -> true
+        NeutralExpr (Local mbId lvl) ->
+          let nm = case mbId of
+                Just (Ident n) -> sanitizeIdent n
+                Nothing -> "lvl_" <> show (unwrap lvl)
+          in nm /= targetVar
+        NeutralExpr (Abs _ _) -> not (Set.member targetVar (freeVariables ex))
+        NeutralExpr (UncurriedAbs _ _) -> not (Set.member targetVar (freeVariables ex))
+        NeutralExpr (UncurriedEffectAbs _ _) -> not (Set.member targetVar (freeVariables ex))
+        NeutralExpr (LetRec _ _ _) -> not (Set.member targetVar (freeVariables ex))
+        _ -> Array.all go (exprChildren ex)
   in case spec of
     SnocArray { arr, item } ->
       case localVarName arr >>= \nm -> Map.lookup nm reuseContext.snocStrParams, localVarName arr >>= \nm -> Map.lookup nm reuseContext.snocVecParams of
@@ -302,6 +320,52 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
               bindElNum = if elParam /= "_" then if unwrapType elTy == Number then "            let mut " <> elParam <> ": f64 = __map_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__map_el)" <> ";\n" else ""
               bindElBoxed = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__map_el" <> ";\n" else ""
               useCollectInt = isNothing reuseContext.targetArrayPush && outIsInt && (unwrapType elTy == Int || unwrapType elTy == Any) && not (bodyTooLargeOrNestedForInt32 body)
+              parCapMb = if isJust reuseContext.targetArrayPush then Nothing else analyzeParBodyWithCaps valueEnums currentMod baseCtx bound (if withIndex then [ elParam, idxParam ] else [ elParam ]) ParMap body
+              parPlanMb = map _.plan parCapMb
+              parOutMb = parCapMb >>= \capPlan -> map (\out -> { capPlan, plan: capPlan.plan, out }) (parOutKind baseCtx.threadedMode valueEnums currentMod outBodyTy)
+              parEmitExpr capPlan out =
+                let parReuse = applyParSliceCaps capPlan.sliceCaps (enterClosureScope (if withIndex then [ elParam, idxParam ] else [ elParam ]) baseCtx)
+                    parRaw = emitExpr renames valueEnums currentMod allZeroArity parReuse Nothing aritiesMap globalClassFields loopBound (Set.union loopAlive outerFree) false body
+                    parBoxed = boxUnbox renames valueEnums globalClassFields currentMod out.elemTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) parRaw
+                in if out.isInt32 then "(" <> parBoxed <> ") as i32" else parBoxed
+              wrapParMapGeneral arrInitSeq seqBody = fromMaybe (case parOutMb of
+                Just { capPlan, plan, out }
+                  | unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any || baseCtx.threadedMode || (unwrapType elTy == Boolean && plan.estimatedOps >= 16) ->
+                      let pExpr = parEmitExpr capPlan out
+                          parFn = if withIndex then "par_map_indexed_slice" else "par_map_slice"
+                          mkCall sl pat b = out.wrap ("purust_core::purust_par::" <> parFn <> "(" <> sl <> ", " <> show plan.minChunk <> "usize, " <> (if withIndex then "|__map_i, " <> pat <> "|" else "|" <> pat <> "|") <> " {\n" <> b <> "\n                })")
+                          mkLenOpt sl call = "if " <> sl <> ".len() >= " <> show plan.minLen <> "usize { " <> wrapParSliceOpt capPlan.sliceCaps call <> " } else { std::option::Option::None }"
+                          i32CpuOpt = mkLenOpt "__map_ints" (mkCall "__map_ints" "&__map_el32" ("                    let __map_el: i64 = __map_el32 as i64;\n" <> bindIdx <> bindElInt <> "                    " <> pExpr))
+                          gpuI32Mb = if unwrapType elTy == Int || unwrapType elTy == Any then tryPlanGpuMapWithCaps currentMod aritiesMap baseCtx bound plan withIndex idxParam elParam Int outBodyTy body else Nothing
+                          i32ArmExpr = case gpuI32Mb of
+                            Just g | unwrapType outBodyTy == Int ->
+                              "std::option::Option::Some(" <> wrapGpu3TierMapI32WithCaps g "__map_ints" ("if let std::option::Option::Some(__pv) = " <> i32CpuOpt <> " { __pv } else { return std::option::Option::None; }") <> ")"
+                            Just g | unwrapType outBodyTy == Boolean ->
+                              "std::option::Option::Some(" <> wrapGpu3TierMapI32ToBoolWithCaps g "__map_ints" ("if let std::option::Option::Some(__pv) = " <> i32CpuOpt <> " { __pv } else { return std::option::Option::None; }") <> ")"
+                            _ -> i32CpuOpt
+                          nativeGpuArm = case gpuI32Mb of
+                            Just g | unwrapType outBodyTy == Int -> "                purust_core::IntItemsRef::Native(__map_na) => " <> wrapGpuResidentMapI32OptWithCaps g "__map_na" <> ",\n"
+                            _ -> ""
+                          intArms = if unwrapType elTy == Int || unwrapType elTy == Any then
+                            "                purust_core::IntItemsRef::Ints32(__map_ints) => (|| -> std::option::Option<crate::UnknownType> { " <> i32ArmExpr <> " })(),\n"
+                            <> "                purust_core::IntItemsRef::Ints(__map_ints) => " <> mkLenOpt "__map_ints" (mkCall "__map_ints" "&__map_el" (bindIdx <> bindElInt <> "                    " <> pExpr)) <> ",\n"
+                            <> nativeGpuArm
+                            else ""
+                          numArm = if unwrapType elTy == Number || unwrapType elTy == Any then
+                            "                purust_core::IntItemsRef::Numbers(__map_nums) => " <> mkLenOpt "__map_nums" (mkCall "__map_nums" "&__map_el" (bindIdx <> bindElNum <> "                    " <> pExpr)) <> ",\n"
+                            else ""
+                          boxBind = if elParam == "_" then "" else "                    let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__map_ref.clone()" <> ";\n"
+                          boolBind = if elParam == "_" then "" else "                    let mut " <> elParam <> ": bool = __map_b;\n"
+                          boxArm =
+                            if baseCtx.threadedMode then
+                              "                purust_core::IntItemsRef::Boxed(__map_vals) => " <> mkLenOpt "__map_vals" (mkCall "__map_vals" "__map_ref" (bindIdx <> boxBind <> "                    " <> pExpr)) <> ",\n"
+                            else if unwrapType elTy == Boolean && plan.estimatedOps >= 16 then
+                              let bCpu = mkCall "&__par_bools" "&__map_b" (bindIdx <> boolBind <> "                    " <> pExpr)
+                                  bRes = maybe bCpu (\g -> if unwrapType outBodyTy == Int then wrapGpu3TierMapBoolToI32 g "&__par_bools" bCpu else bCpu) (tryPlanGpuMap currentMod aritiesMap baseCtx bound plan withIndex idxParam elParam Boolean outBodyTy body)
+                              in "                purust_core::IntItemsRef::Boxed(__map_vals) => if __map_vals.len() >= " <> show plan.minLen <> "usize {\n                    let __par_bools: std::vec::Vec<bool> = __map_vals.iter().map(|__v| __v.unwrap_bool()).collect();\n                    " <> wrapParSliceOpt capPlan.sliceCaps bRes <> "\n                } else { std::option::Option::None },\n"
+                            else ""
+                      in "{\n    let mut __map_arr = " <> arrCode <> ";\n    let __par_res: std::option::Option<crate::UnknownType> = match purust_core::IntItemsRef::from(&__map_arr) {\n" <> intArms <> numArm <> boxArm <> "        _ => std::option::Option::None,\n    };\n    if let std::option::Option::Some(__par_v) = __par_res { __par_v } else {\n" <> seqBody <> "\n    }\n}"
+                _ -> arrInitSeq) (tryEmitFlatIntRecMap { emitExpr, renames, valueEnums, currentMod, allZeroArity, baseCtx, aritiesMap, globalClassFields, bound, loopBound, loopAlive, outerFree, parPlanMb, withIndex, idxParam, elParam, elTy, outBodyTy, body, arrCode, bindIdx, bindElInt, bindElNum, seqBody })
               int32CollectExpr =
                 if withIndex then
                   "__map_ints.iter().enumerate().map(|(__map_i, &__map_el32)| {\n            let __map_el: i64 = __map_el32 as i64;\n" <> bindIdx <> bindElInt <> "            " <> outElemPush <> "\n        }).collect()"
@@ -337,7 +401,15 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 let
                   elIsInt = unwrapType elTy == Int
                   elIsNum = unwrapType elTy == Number
-                  argTyStr = if elIsInt then "i64" else if elIsNum then "f64" else "crate::UnknownType"
+                  borrowClosedRecEl = not elIsInt && not elIsNum && elParam /= "_" && codegenExprTypeWithValueEnums valueEnums currentMod false elTy == "crate::UnknownType" && onlyRecordPropUse elParam body
+                  closedReuse = if borrowClosedRecEl then bodyReuse { borrowedRefValVars = Set.insert elParam bodyReuse.borrowedRefValVars } else bodyReuse
+                  closedOutPush =
+                    if borrowClosedRecEl then
+                      let cRaw = emitExpr renames valueEnums currentMod allZeroArity closedReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
+                          cCode = boxUnbox renames valueEnums globalClassFields currentMod outElemTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) cRaw
+                      in if outIsInt then "(" <> cCode <> ") as i32" else cCode
+                    else outElemPush
+                  argTyStr = if elIsInt then "i64" else if elIsNum then "f64" else if borrowClosedRecEl then "&crate::UnknownType" else "crate::UnknownType"
                   retTyStr = case reuseContext.targetArrayPush of
                     Just (YieldStr _) -> "purust_core::PursString"
                     _ -> if outIsInt then "i32" else if outIsNum then "f64" else "crate::UnknownType"
@@ -347,14 +419,15 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                     if elParam == "_" then ""
                     else if elIsInt then "        let mut " <> elParam <> ": i64 = __map_arg;\n"
                     else if elIsNum then "        let mut " <> elParam <> ": f64 = __map_arg;\n"
+                    else if borrowClosedRecEl then "        let " <> elParam <> " = __map_arg;\n"
                     else "        let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__map_arg" <> ";\n"
-                  fnDef = "    let mut __map_fn = |" <> fnParams <> "| -> " <> retTyStr <> " {\n" <> fnBindIdx <> fnBindEl <> "        " <> outElemPush <> "\n    };\n"
+                  fnDef = "    let mut __map_fn = |" <> fnParams <> "| -> " <> retTyStr <> " {\n" <> fnBindIdx <> fnBindEl <> "        " <> closedOutPush <> "\n    };\n"
                   callFn arg = if withIndex then "__map_fn(__map_i, " <> arg <> ")" else "__map_fn(" <> arg <> ")"
                   emitCall arg = case reuseContext.targetArrayPush of
                     Just (PushVec pv) -> pv <> ".push(" <> callFn arg <> ");"
                     Just (YieldStr cb) -> cb <> "(0u64, (" <> callFn arg <> ").as_str());"
                     Nothing -> "__map_out.push(" <> callFn arg <> ");"
-                  boxedArg = if elIsInt then "__map_el.into_int()" else if elIsNum then "__map_el.into_number()" else "__map_el"
+                  boxedArg = if elIsInt then "__map_el.into_int()" else if elIsNum then "__map_el.into_number()" else if borrowClosedRecEl then "&__map_el" else "__map_el"
                   iterBoxed =
                     if withIndex then "    for (__map_i, __map_el) in __map_arr.array_iter().enumerate() { " <> emitCall boxedArg <> " }\n"
                     else "    for __map_el in __map_arr.array_iter() { " <> emitCall boxedArg <> " }\n"
@@ -384,26 +457,27 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                         cowL =
                           if withIndex then "            for (__map_i, __map_slot) in __map_vec.iter_mut().enumerate() {\n" <> fnBindIdx <> cowBody <> "            }\n"
                           else "            for __map_slot in __map_vec.iter_mut() {\n" <> cowBody <> "            }\n"
+                        sharedArg = if borrowClosedRecEl then "__map_ref" else "__map_ref.clone()"
                         sharedL =
-                          if withIndex then "            for (__map_i, __map_ref) in __map_rc.iter().enumerate() { __map_out.push(__map_fn(__map_i, __map_ref.clone())); }\n"
-                          else "            for __map_ref in __map_rc.iter() { __map_out.push(__map_fn(__map_ref.clone())); }\n"
-                      in "{\n    let mut __map_arr = " <> arrCode <> ";\n"
-                           <> "    match &mut __map_arr {\n"
-                           <> "        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(__map_rc) {\n"
-                           <> cowL <> "            __map_arr\n"
-                           <> "        } else {\n"
-                           <> "            purust_core::cold_call(|| {\n" <> fnDef
-                           <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n"
-                           <> sharedL <> "                " <> outWrap <> "\n            })\n        },\n"
-                           <> "        _ => {\n"
-                           <> "            purust_core::cold_call(|| {\n" <> fnDef
-                           <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n"
-                           <> iterBoxed <> "                " <> outWrap <> "\n            })\n        }\n    }\n}"
+                          if withIndex then "            for (__map_i, __map_ref) in __map_rc.iter().enumerate() { __map_out.push(__map_fn(__map_i, " <> sharedArg <> ")); }\n"
+                          else "            for __map_ref in __map_rc.iter() { __map_out.push(__map_fn(" <> sharedArg <> ")); }\n"
+                        seqMatch =
+                          "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(__map_rc) {\n"
+                            <> cowL <> "            __map_arr\n"
+                            <> "        } else {\n"
+                            <> "            {\n" <> fnDef
+                            <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n"
+                            <> sharedL <> "                " <> outWrap <> "\n            }\n        },\n"
+                            <> "        _ => {\n"
+                            <> "            purust_core::cold_call(|| {\n" <> fnDef
+                            <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n"
+                            <> iterBoxed <> "                " <> outWrap <> "\n            })\n        }\n    }"
+                      in wrapParMapGeneral ("{\n    let mut __map_arr = " <> arrCode <> ";\n" <> seqMatch <> "\n}") seqMatch
                     else
-                      "{\n    let __map_arr = " <> arrCode <> ";\n" <> fnDef
-                        <> "    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n"
-                        <> iterScalarOrBoxed <> "    " <> outWrap <> "\n}"
-              code = if useClosedFn then closedCode else case reuseContext.targetArrayPush of
+                      let seqBody = fnDef <> "    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <> iterScalarOrBoxed <> "    " <> outWrap
+                      in wrapParMapGeneral ("{\n    let __map_arr = " <> arrCode <> ";\n" <> seqBody <> "\n}") seqBody
+              rangeMapMb = if isJust reuseContext.targetArrayPush then Nothing else tryEmitMapRange { emitExpr, renames, valueEnums, currentMod, allZeroArity, baseCtx, argLoop, aritiesMap, globalClassFields, bound, loopBound, alive, loopAlive, outerFree, withIndex, idxParam, elParam, elTy, outBodyTy, body, arr, bindIdx, bindElInt, boxToWithAlive }
+              code = fromMaybe (if useClosedFn then closedCode else case reuseContext.targetArrayPush of
                 Just _ ->
                   "{\n    let __map_arr = " <> arrCode <> ";\n" <>
                   (if unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any then
@@ -415,17 +489,19 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   "}"
                 Nothing ->
                   if useCollectInt then
-                    "{\n    let __map_arr = " <> arrCode <> ";\n" <>
-                    "    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
-                    "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <>
-                    "            let __map_out: " <> outDecl <> " = " <> int32CollectExpr <> ";\n" <>
-                    "            " <> outWrap <> "\n        }\n" <>
-                    "        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <>
-                    "            let __map_out: " <> outDecl <> " = " <> intCollectExpr <> ";\n" <>
-                    "            " <> outWrap <> "\n        }\n" <>
-                    "        _ => {\n" <>
-                    "            let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
-                    boxedLoop <> "\n            " <> outWrap <> "\n        }\n    }\n}"
+                    let seqI32 = "            let __map_out: " <> outDecl <> " = " <> int32CollectExpr <> ";\n            " <> outWrap
+                        seqI64 = "            let __map_out: " <> outDecl <> " = " <> intCollectExpr <> ";\n            " <> outWrap
+                        boxArm = "            let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <> boxedLoop <> "\n            " <> outWrap
+                        { armI32, armI64, armNa } = case parOutMb of
+                          Just { capPlan, plan, out } ->
+                            let pExpr = parEmitExpr capPlan out
+                                cpuI32 = wrapParSliceCaptures capPlan.sliceCaps (wrapParMapSlice plan withIndex "__map_ints" "&__map_el32" ("                let __map_el: i64 = __map_el32 as i64;\n" <> bindIdx <> bindElInt <> "                " <> pExpr) out.wrap seqI32) seqI32
+                                gpuMb = tryPlanGpuMapWithCaps currentMod aritiesMap baseCtx bound plan withIndex idxParam elParam Int Int body
+                            in { armI32: maybe cpuI32 (\g -> wrapGpu3TierMapI32WithCaps g "__map_ints" cpuI32) gpuMb, armI64: wrapParSliceCaptures capPlan.sliceCaps (wrapParMapSlice plan withIndex "__map_ints" "&__map_el" (bindIdx <> bindElInt <> "                " <> pExpr) out.wrap seqI64) seqI64, armNa: maybe "" (\g -> "        purust_core::IntItemsRef::Native(__map_na) => {\n" <> wrapGpuResidentMapI32NativeWithCaps g "__map_na" boxArm <> "\n        }\n") gpuMb }
+                          Nothing -> { armI32: seqI32, armI64: seqI64, armNa: "" }
+                    in "{\n    let __map_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
+                       "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> armI32 <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> armI64 <> "\n        }\n" <> armNa <>
+                       "        _ => {\n" <> boxArm <> "\n        }\n    }\n}"
                   else if not outIsInt && not outIsNum && unwrapType elTy /= Int && unwrapType elTy /= Number && elParam /= "_" then
                     let slotReuse = shadowReuseVars (if withIndex then [ elParam, idxParam ] else [ elParam ]) baseCtx
                         slotCtx = { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext: slotReuse, boxCtx: slotReuse, mbLoop: argLoop, aritiesMap, globalClassFields, bound: loopBound, alive: loopAlive, inEffectBlock: false, expr: body }
@@ -433,7 +509,18 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                         cowBody = case tryEmitInPlaceSlotUpdate slotCtx "__map_slot" elParam body outElemPush of
                           Just slotCode -> "                " <> slotCode <> "\n"
                           Nothing -> cowBindEl <> "                std::mem::forget(std::mem::replace(__map_slot, " <> outElemPush <> "));\n"
-                        sharedBindEl = "                let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__map_ref.clone()" <> ";\n"
+                        mapElRepr = codegenExprTypeWithValueEnums valueEnums currentMod false elTy
+                        borrowSharedRecEl = mapElRepr == "crate::UnknownType" && onlyRecordPropUse elParam body
+                        sharedReuse = if borrowSharedRecEl then bodyReuse { borrowedRefValVars = Set.insert elParam bodyReuse.borrowedRefValVars } else bodyReuse
+                        sharedOutPush =
+                          if borrowSharedRecEl then
+                            let sRaw = emitExpr renames valueEnums currentMod allZeroArity sharedReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
+                                sCode = boxUnbox renames valueEnums globalClassFields currentMod outElemTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) sRaw
+                            in if outIsInt then "(" <> sCode <> ") as i32" else sCode
+                          else outElemPush
+                        sharedBindEl =
+                          if borrowSharedRecEl then "                let " <> elParam <> " = __map_ref;\n"
+                          else "                let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__map_ref.clone()" <> ";\n"
                         cowLoop =
                           if withIndex then
                             "            for (__map_i, __map_slot) in __map_vec.iter_mut().enumerate() {\n" <> bindIdx <> cowBody <> "            }\n"
@@ -441,27 +528,31 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                             "            for __map_slot in __map_vec.iter_mut() {\n" <> cowBody <> "            }\n"
                         sharedLoop =
                           if withIndex then
-                            "            for (__map_i, __map_ref) in __map_rc.iter().enumerate() {\n" <> bindIdx <> sharedBindEl <> "                __map_out.push(" <> outElemPush <> ");\n            }\n"
+                            "            for (__map_i, __map_ref) in __map_rc.iter().enumerate() {\n" <> bindIdx <> sharedBindEl <> "                __map_out.push(" <> sharedOutPush <> ");\n            }\n"
                           else
-                            "            for __map_ref in __map_rc.iter() {\n" <> sharedBindEl <> "                __map_out.push(" <> outElemPush <> ");\n            }\n"
-                    in "{\n    let mut __map_arr = " <> arrCode <> ";\n    match &mut __map_arr {\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(__map_rc) {\n" <> cowLoop <> "            __map_arr\n        } else {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n" <> sharedLoop <> "                " <> outWrap <> "\n            })\n        },\n        _ => {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
-                       (if unwrapType elTy == Any then
-                         "            match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
-                         "                purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n                }\n" <>
-                         "                purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n                }\n" <>
-                         "                purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n                }\n" <>
-                         "                _ => {\n" <> boxedLoop <> "\n                }\n            }\n"
-                       else boxedLoop <> "\n") <>
-                       "                " <> outWrap <> "\n            })\n        }\n    }\n}"
+                            "            for __map_ref in __map_rc.iter() {\n" <> sharedBindEl <> "                __map_out.push(" <> sharedOutPush <> ");\n            }\n"
+                        cowSeqMatch =
+                          "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(__map_rc) {\n" <> cowLoop <> "            __map_arr\n        } else {\n            {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n" <> sharedLoop <> "                " <> outWrap <> "\n            }\n        },\n        _ => {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
+                            (if unwrapType elTy == Any then
+                              "            match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
+                              "                purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n                }\n" <>
+                              "                purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n                }\n" <>
+                              "                purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n                }\n" <>
+                              "                _ => {\n" <> boxedLoop <> "\n                }\n            }\n"
+                            else boxedLoop <> "\n") <>
+                            "                " <> outWrap <> "\n            })\n        }\n    }"
+                    in wrapParMapGeneral ("{\n    let mut __map_arr = " <> arrCode <> ";\n" <> cowSeqMatch <> "\n}") cowSeqMatch
                   else
-                    "{\n    let __map_arr = " <> arrCode <> ";\n    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
-                    (if unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any then
-                      "    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
-                      (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
-                      (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
-                      "        _ => {\n" <> boxedLoop <> "\n        }\n    }\n"
-                    else boxedLoop <> "\n") <>
-                    "    " <> outWrap <> "\n}"
+                    let seqPlain =
+                          "    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
+                          (if unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any then
+                            "    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
+                            (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
+                            (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
+                            "        _ => {\n" <> boxedLoop <> "\n        }\n    }\n"
+                          else boxedLoop <> "\n") <>
+                          "    " <> outWrap
+                    in wrapParMapGeneral ("{\n    let __map_arr = " <> arrCode <> ";\n" <> seqPlain <> "\n}") seqPlain) rangeMapMb
           in if isJust reuseContext.targetArrayPush then code else boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
         Nothing -> "unimplemented!()"
 
@@ -470,53 +561,91 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
         Just (Tuple params body) ->
           let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound pred)
               elParam = fromMaybe "_" (Array.index params 0)
-              elTy = fromMaybe Any (Array.index argTys 0)
+              elTy = refineArrayElemTy arr (fromMaybe Any (Array.index argTys 0))
+              elTyRepr = codegenExprTypeWithValueEnums valueEnums currentMod false elTy
+              borrowRecEl = elParam /= "_" && elTyRepr == "crate::UnknownType" && onlyRecordPropUse elParam body
               loopBound = if elParam /= "_" then Map.insert elParam elTy bound else bound
               outerFree = Set.delete elParam (freeVariables body)
               loopAlive = Set.delete elParam (Set.union alive outerFree)
               arrCode = boxToWithAlive Any bound (Set.union alive outerFree) arr
-              predReuse = shadowReuseVars [ elParam ] baseCtx
+              predReuse0 = shadowReuseVars [ elParam ] baseCtx
+              predReuse = if borrowRecEl then predReuse0 { borrowedRefValVars = Set.insert elParam predReuse0.borrowedRefValVars } else predReuse0
               predRaw = emitExpr renames valueEnums currentMod allZeroArity predReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
               predCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) predRaw
-              bindElInt = if elParam /= "_" then if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __flt_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__flt_el)" <> ";\n" else ""
-              bindElNum = if elParam /= "_" then if unwrapType elTy == Number then "            let mut " <> elParam <> ": f64 = __flt_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__flt_el)" <> ";\n" else ""
-              bindElBoxed = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__flt_el.clone()" <> ";\n" else ""
+              bindElInt =
+                if elParam == "_" then ""
+                else if borrowRecEl then "            let __flt_v = crate::mk_int(__flt_el);\n            let " <> elParam <> " = &__flt_v;\n"
+                else if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __flt_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__flt_el)" <> ";\n"
+              bindElNum =
+                if elParam == "_" then ""
+                else if borrowRecEl then "            let __flt_v = crate::mk_number(__flt_el);\n            let " <> elParam <> " = &__flt_v;\n"
+                else if unwrapType elTy == Number then "            let mut " <> elParam <> ": f64 = __flt_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__flt_el)" <> ";\n"
+              bindElBoxedRef =
+                if elParam == "_" then ""
+                else if borrowRecEl then "            let " <> elParam <> " = __flt_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__flt_el.clone()" <> ";\n"
+              bindElBoxedOwned =
+                if elParam == "_" then ""
+                else if borrowRecEl then "            let " <> elParam <> " = &__flt_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__flt_el.clone()" <> ";\n"
               useClosedPred = String.length predCode > 240
+              fltParCapMb = if isJust reuseContext.targetArrayPush then Nothing else analyzeParBodyWithCaps valueEnums currentMod baseCtx bound [ elParam ] ParFilter body
+              fltParPredCode capPlan =
+                let pReuse = applyParSliceCaps capPlan.sliceCaps (enterClosureScope [ elParam ] baseCtx)
+                    pRaw = emitExpr renames valueEnums currentMod allZeroArity pReuse Nothing aritiesMap globalClassFields loopBound (Set.union loopAlive outerFree) false body
+                in boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) pRaw
+              fltParBindInt = if elParam == "_" then "" else if unwrapType elTy == Int then "                let mut " <> elParam <> ": i64 = __flt_el;\n" else "                let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__flt_el)" <> ";\n"
+              fltParBindNum = if elParam == "_" then "" else if unwrapType elTy == Number then "                let mut " <> elParam <> ": f64 = __flt_el;\n" else "                let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__flt_el)" <> ";\n"
+              fltParBindBox = if elParam == "_" then "" else "                let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__flt_el.clone()" <> ";\n"
+              wrapFltArm isCopy sl pat bindB wrapFn seqB = case fltParCapMb of
+                Just cp -> wrapParSliceCaptures cp.sliceCaps (wrapParFilterSlice cp.plan isCopy sl pat (bindB <> "                " <> fltParPredCode cp) wrapFn seqB) seqB
+                Nothing -> seqB
+              wrapFltBoxArm sl seqB = case fltParCapMb of
+                Just cp | baseCtx.threadedMode -> wrapParSliceCaptures cp.sliceCaps (wrapParFilterSlice cp.plan false sl "__flt_el" (fltParBindBox <> "                " <> fltParPredCode cp) "crate::mk_array" seqB) seqB
+                _ -> seqB
               code =
                 if useClosedPred then
                   let
                     elIsInt = unwrapType elTy == Int
                     elIsNum = unwrapType elTy == Number
-                    argTyStr = if elIsInt then "i64" else if elIsNum then "f64" else "crate::UnknownType"
+                    argTyStr = if elIsInt then "i64" else if elIsNum then "f64" else if borrowRecEl then "&crate::UnknownType" else "crate::UnknownType"
                     fnBindEl =
                       if elParam == "_" then ""
                       else if elIsInt then "        let mut " <> elParam <> ": i64 = __flt_arg;\n"
                       else if elIsNum then "        let mut " <> elParam <> ": f64 = __flt_arg;\n"
+                      else if borrowRecEl then "        let " <> elParam <> " = __flt_arg;\n"
                       else "        let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__flt_arg" <> ";\n"
                     predDef = "    let mut __flt_pred = |__flt_arg: " <> argTyStr <> "| -> bool {\n" <> fnBindEl <> "        " <> predCode <> "\n    };\n"
-                    callArgInt = if elIsInt then "__flt_el" else "crate::mk_int(__flt_el)"
-                    callArgNum = if elIsNum then "__flt_el" else "crate::mk_number(__flt_el)"
-                    callArgBoxed = if elIsInt then "__flt_el.unwrap_int()" else if elIsNum then "__flt_el.unwrap_number()" else "__flt_el.clone()"
+                    callArgInt = if elIsInt then "__flt_el" else if borrowRecEl then "&crate::mk_int(__flt_el)" else "crate::mk_int(__flt_el)"
+                    callArgNum = if elIsNum then "__flt_el" else if borrowRecEl then "&crate::mk_number(__flt_el)" else "crate::mk_number(__flt_el)"
+                    callArgBoxedRef = if elIsInt then "__flt_el.unwrap_int()" else if elIsNum then "__flt_el.unwrap_number()" else if borrowRecEl then "__flt_el" else "__flt_el.clone()"
+                    callArgBoxedOwned = if elIsInt then "__flt_el.unwrap_int()" else if elIsNum then "__flt_el.unwrap_number()" else if borrowRecEl then "&__flt_el" else "__flt_el.clone()"
                   in case reuseContext.targetArrayPush of
                     Just (PushVec pushVec) ->
                       "{\n    let __flt_arr = " <> arrCode <> ";\n" <> predDef
-                        <> "    for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxed <> ") { " <> pushVec <> ".push(__flt_el); } }\n}"
+                        <> "    for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxedOwned <> ") { " <> pushVec <> ".push(__flt_el); } }\n}"
                     Just (YieldStr cb) ->
                       "{\n    let __flt_arr = " <> arrCode <> ";\n" <> predDef
-                        <> "    for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxed <> ") { let __flt_s = __flt_el.into_string(); " <> cb <> "(0u64, __flt_s.as_str()); } }\n}"
+                        <> "    for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxedOwned <> ") { let __flt_s = __flt_el.into_string(); " <> cb <> "(0u64, __flt_s.as_str()); } }\n}"
                     Nothing ->
-                      "{\n    let __flt_arr = " <> arrCode <> ";\n" <> predDef
-                        <> "    match purust_core::IntItemsRef::from(&__flt_arr) {\n"
-                        <> (if elIsInt || unwrapType elTy == Any then
-                             "        purust_core::IntItemsRef::Ints32(__s) => { let mut __o: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__s.len()); for &__x in __s.iter() { let __flt_el: i64 = __x as i64; if __flt_pred(" <> callArgInt <> ") { __o.push(__x); } } crate::mk_int32_array(__o) }\n"
-                             <> "        purust_core::IntItemsRef::Ints(__s) => { let mut __o: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" <> callArgInt <> ") { __o.push(__flt_el); } } crate::mk_int_array(__o) }\n"
-                           else "")
-                        <> (if elIsNum || unwrapType elTy == Any then
-                             "        purust_core::IntItemsRef::Numbers(__s) => { let mut __o: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" <> callArgNum <> ") { __o.push(__flt_el); } } crate::mk_number_array(__o) }\n"
-                           else "")
-                        <> "        purust_core::IntItemsRef::Boxed(__s) => { let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__s.len()); for __flt_el in __s.iter() { if __flt_pred(" <> callArgBoxed <> ") { __o.push(__flt_el.clone()); } } crate::mk_array(__o) }\n"
-                        <> "        _ => { let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len()); for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxed <> ") { __o.push(__flt_el); } } crate::mk_array(__o) }\n"
-                        <> "    }\n}"
+                      let cSeqI32 = "let mut __o: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__s.len()); for &__x in __s.iter() { let __flt_el: i64 = __x as i64; if __flt_pred(" <> callArgInt <> ") { __o.push(__x); } } crate::mk_int32_array(__o)"
+                          cSeqI64 = "let mut __o: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" <> callArgInt <> ") { __o.push(__flt_el); } } crate::mk_int_array(__o)"
+                          cSeqNum = "let mut __o: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" <> callArgNum <> ") { __o.push(__flt_el); } } crate::mk_number_array(__o)"
+                          cSeqBox = "let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__s.len()); for __flt_el in __s.iter() { if __flt_pred(" <> callArgBoxedRef <> ") { __o.push(__flt_el.clone()); } } crate::mk_array(__o)"
+                      in "{\n    let __flt_arr = " <> arrCode <> ";\n" <> predDef
+                           <> "    match purust_core::IntItemsRef::from(&__flt_arr) {\n"
+                           <> (if elIsInt || unwrapType elTy == Any then
+                                "        purust_core::IntItemsRef::Ints32(__s) => { " <> wrapFltArm true "__s" "&__flt_el32" ("                let __flt_el: i64 = __flt_el32 as i64;\n" <> fltParBindInt) "crate::mk_int32_array" cSeqI32 <> " }\n"
+                                <> "        purust_core::IntItemsRef::Ints(__s) => { " <> wrapFltArm true "__s" "&__flt_el" fltParBindInt "crate::mk_int_array" cSeqI64 <> " }\n"
+                              else "")
+                           <> (if elIsNum || unwrapType elTy == Any then
+                                "        purust_core::IntItemsRef::Numbers(__s) => { " <> wrapFltArm true "__s" "&__flt_el" fltParBindNum "crate::mk_number_array" cSeqNum <> " }\n"
+                              else "")
+                           <> "        purust_core::IntItemsRef::Boxed(__s) => { " <> wrapFltBoxArm "__s" cSeqBox <> " }\n"
+                           <> "        _ => { let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len()); for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxedOwned <> ") { __o.push(__flt_el); } } crate::mk_array(__o) }\n"
+                           <> "    }\n}"
                 else case reuseContext.targetArrayPush of
                 Just (PushVec pushVec) ->
                   "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>
@@ -527,55 +656,57 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   (if unwrapType elTy == Number || unwrapType elTy == Any then
                     "        purust_core::IntItemsRef::Numbers(__flt_nums) => {\n            for &__flt_el in __flt_nums.iter() {\n" <> bindElNum <> "                if " <> predCode <> " { " <> pushVec <> ".push(crate::mk_number(__flt_el)); }\n            }\n        }\n"
                   else "") <>
-                  "        purust_core::IntItemsRef::Boxed(__flt_vals) => {\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { " <> pushVec <> ".push(__flt_el.clone()); }\n            }\n        }\n" <>
-                  "        _ => {\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { " <> pushVec <> ".push(__flt_el); }\n            }\n        }\n    }\n}"
+                  "        purust_core::IntItemsRef::Boxed(__flt_vals) => {\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxedRef <> "                if " <> predCode <> " { " <> pushVec <> ".push(__flt_el.clone()); }\n            }\n        }\n" <>
+                  "        _ => {\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxedOwned <> "                if " <> predCode <> " { " <> pushVec <> ".push(__flt_el); }\n            }\n        }\n    }\n}"
                 Just (YieldStr cb) ->
-                  "{\n    let __flt_arr = " <> arrCode <> ";\n    if let std::option::Option::Some(__flt_sl) = __flt_arr.boxed_array_slice_now() {\n        for __flt_el in __flt_sl.iter() {\n" <> bindElBoxed <> "            if " <> predCode <> " { " <> cb <> "(0u64, __flt_el.unwrap_string_ref()); }\n        }\n    } else {\n        for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxed <> "            if " <> predCode <> " { let __flt_s = __flt_el.into_string(); " <> cb <> "(0u64, __flt_s.as_str()); }\n        }\n    }\n}"
+                  "{\n    let __flt_arr = " <> arrCode <> ";\n    if let std::option::Option::Some(__flt_sl) = __flt_arr.boxed_array_slice_now() {\n        for __flt_el in __flt_sl.iter() {\n" <> bindElBoxedRef <> "            if " <> predCode <> " { " <> cb <> "(0u64, __flt_el.unwrap_string_ref()); }\n        }\n    } else {\n        for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxedOwned <> "            if " <> predCode <> " { let __flt_s = __flt_el.into_string(); " <> cb <> "(0u64, __flt_s.as_str()); }\n        }\n    }\n}"
                 Nothing ->
-                  "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>
-                  (if unwrapType elTy == Int || unwrapType elTy == Any then
-                    "        purust_core::IntItemsRef::Ints32(__flt_ints) => {\n            let mut __flt_out: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el32; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int32_array(__flt_out)\n        }\n" <>
-                    "        purust_core::IntItemsRef::Ints(__flt_ints) => {\n            let mut __flt_out: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el in __flt_ints.iter() {\n" <> bindElInt <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int_array(__flt_out)\n        }\n"
-                  else "") <>
-                  (if unwrapType elTy == Number || unwrapType elTy == Any then
-                    "        purust_core::IntItemsRef::Numbers(__flt_nums) => {\n            let mut __flt_out: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__flt_nums.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el in __flt_nums.iter() {\n" <> bindElNum <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_number_array(__flt_out)\n        }\n"
-                  else "") <>
-                  "        purust_core::IntItemsRef::Boxed(__flt_vals) => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_vals.len());\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { __flt_out.push(__flt_el.clone()); }\n            }\n            crate::mk_array(__flt_out)\n        }\n" <>
-                  "        _ => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len());\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxed <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_array(__flt_out)\n        }\n    }\n}"
+                  let seqI32 = "            let mut __flt_out: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el32; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int32_array(__flt_out)"
+                      seqI64 = "            let mut __flt_out: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el in __flt_ints.iter() {\n" <> bindElInt <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int_array(__flt_out)"
+                      seqNum = "            let mut __flt_out: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__flt_nums.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el in __flt_nums.iter() {\n" <> bindElNum <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_number_array(__flt_out)"
+                      seqBox = "            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_vals.len());\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxedRef <> "                if " <> predCode <> " { __flt_out.push(__flt_el.clone()); }\n            }\n            crate::mk_array(__flt_out)"
+                  in "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>
+                     (if unwrapType elTy == Int || unwrapType elTy == Any then
+                       "        purust_core::IntItemsRef::Ints32(__flt_ints) => {\n" <> wrapFltArm true "__flt_ints" "&__flt_el32" ("                let __flt_el: i64 = __flt_el32 as i64;\n" <> fltParBindInt) "crate::mk_int32_array" seqI32 <> "\n        }\n" <>
+                       "        purust_core::IntItemsRef::Ints(__flt_ints) => {\n" <> wrapFltArm true "__flt_ints" "&__flt_el" fltParBindInt "crate::mk_int_array" seqI64 <> "\n        }\n"
+                     else "") <>
+                     (if unwrapType elTy == Number || unwrapType elTy == Any then
+                       "        purust_core::IntItemsRef::Numbers(__flt_nums) => {\n" <> wrapFltArm true "__flt_nums" "&__flt_el" fltParBindNum "crate::mk_number_array" seqNum <> "\n        }\n"
+                     else "") <>
+                     "        purust_core::IntItemsRef::Boxed(__flt_vals) => {\n" <> wrapFltBoxArm "__flt_vals" seqBox <> "\n        }\n" <>
+                     "        _ => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len());\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxedOwned <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_array(__flt_out)\n        }\n    }\n}"
           in if isJust reuseContext.targetArrayPush then code else boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
         Nothing -> "unimplemented!()"
 
     AnyAllArray { isAll, pred, arr } ->
-      case extractDirectAbsParams 1 pred of
-        Just (Tuple params body) ->
-          let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound pred)
-              elParam = fromMaybe "_" (Array.index params 0)
-              elTy0 = fromMaybe Any (Array.index argTys 0)
-              elTy = case unwrapType elTy0 of
-                Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
-                  Array elemT -> case unwrapType elemT of
-                    Record (Row _ Nothing) -> elemT
-                    Int -> Int
-                    Number -> Number
-                    _ -> elTy0
-                  _ -> elTy0
-                _ -> elTy0
-              loopBound = if elParam /= "_" then Map.insert elParam elTy bound else bound
-              outerFree = Set.delete elParam (freeVariables body)
-              loopAlive = Set.delete elParam (Set.union alive outerFree)
-              arrCode = boxToWithAlive Any bound (Set.union alive outerFree) arr
-              predReuse = shadowReuseVars [ elParam ] baseCtx
-              predRaw = emitExpr renames valueEnums currentMod allZeroArity predReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
-              predCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) predRaw
-              initVal = if isAll then "true" else "false"
-              stopCond = if isAll then "!(" <> predCode <> ")" else predCode
-              stopVal = if isAll then "false" else "true"
-              bindElInt = if elParam /= "_" then if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __aa_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__aa_el)" <> ";\n" else ""
-              bindElNum = if elParam /= "_" then if unwrapType elTy == Number then "            let mut " <> elParam <> ": f64 = __aa_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__aa_el)" <> ";\n" else ""
-              bindElRef = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__aa_el.clone()" <> ";\n" else ""
-              bindElOwned = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__aa_el" <> ";\n" else ""
+      let
+        arrCode = boxToWithAlive Any bound (Set.union alive (freeVariables pred)) arr
+        initVal = if isAll then "true" else "false"
+        stopVal = if isAll then "false" else "true"
+        emitLoop setupStmts elParam elTy borrowStrEl borrowRecEl predCode =
+          let stopCond = if isAll then "!(" <> predCode <> ")" else predCode
+              bindElInt =
+                if elParam == "_" then ""
+                else if borrowRecEl then "            let __aa_v = crate::mk_int(__aa_el);\n            let " <> elParam <> " = &__aa_v;\n"
+                else if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __aa_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__aa_el)" <> ";\n"
+              bindElNum =
+                if elParam == "_" then ""
+                else if borrowRecEl then "            let __aa_v = crate::mk_number(__aa_el);\n            let " <> elParam <> " = &__aa_v;\n"
+                else if unwrapType elTy == Number then "            let mut " <> elParam <> ": f64 = __aa_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__aa_el)" <> ";\n"
+              bindElRef =
+                if elParam == "_" then ""
+                else if borrowStrEl then "            let " <> elParam <> ": &str = __aa_el.unwrap_string_ref();\n"
+                else if borrowRecEl then "            let " <> elParam <> " = __aa_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__aa_el.clone()" <> ";\n"
+              bindElOwned =
+                if elParam == "_" then ""
+                else if borrowStrEl then "            let " <> elParam <> ": &str = __aa_el.unwrap_string_ref();\n"
+                else if borrowRecEl then "            let " <> elParam <> " = &__aa_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__aa_el" <> ";\n"
               code =
-                "{\n    let __aa_arr = " <> arrCode <> ";\n    let mut __aa_res = " <> initVal <> ";\n    match purust_core::IntItemsRef::from(&__aa_arr) {\n" <>
+                "{\n    let __aa_arr = " <> arrCode <> ";\n" <> setupStmts <> "    let mut __aa_res = " <> initVal <> ";\n    match purust_core::IntItemsRef::from(&__aa_arr) {\n" <>
                 (if unwrapType elTy == Int || unwrapType elTy == Any then
                   "        purust_core::IntItemsRef::Ints32(__aa_ints) => {\n            for &__aa_el32 in __aa_ints.iter() {\n                let __aa_el: i64 = __aa_el32 as i64;\n" <> bindElInt <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n" <>
                   "        purust_core::IntItemsRef::Ints(__aa_ints) => {\n            for &__aa_el in __aa_ints.iter() {\n" <> bindElInt <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n"
@@ -586,6 +717,82 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 "        purust_core::IntItemsRef::Boxed(__aa_vals) => {\n            for __aa_el in __aa_vals.iter() {\n" <> bindElRef <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n" <>
                 "        _ => {\n            for __aa_el in __aa_arr.array_iter() {\n" <> bindElOwned <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n    }\n    __aa_res\n}"
           in boxUnbox renames valueEnums globalClassFields currentMod appTy Boolean code
-        Nothing -> "unimplemented!()"
+        emitInlined setupStmts curBound curReuse elParam elTy body =
+          let elTyRepr = codegenExprTypeWithValueEnums valueEnums currentMod false elTy
+              borrowStrEl = elParam /= "_" && unwrapType elTy == String && not (Set.member elParam (boundNames body))
+                && strVarIsBorrowSafe currentMod aritiesMap curReuse.strBorrowFns Nothing elParam body
+              borrowRecEl = not borrowStrEl && elParam /= "_" && elTyRepr == "crate::UnknownType" && onlyRecordPropUse elParam body
+              loopBound = if elParam /= "_" then Map.insert elParam elTy curBound else curBound
+              outerFree = Set.delete elParam (freeVariables body)
+              loopAlive = Set.delete elParam (Set.union alive outerFree)
+              predReuse0 = shadowReuseVars [ elParam ] curReuse
+              predReuse =
+                if borrowStrEl then predReuse0 { borrowedStrVars = Set.insert elParam predReuse0.borrowedStrVars }
+                else if borrowRecEl then predReuse0 { borrowedRefValVars = Set.insert elParam predReuse0.borrowedRefValVars }
+                else predReuse0
+              predRaw = emitExpr renames valueEnums currentMod allZeroArity predReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
+              predCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) predRaw
+          in emitLoop setupStmts elParam elTy borrowStrEl borrowRecEl predCode
+        peelLetsToAbs outerElTy curBound curReuse stmts e =
+          let curElTy = case unwrapType outerElTy of
+                Any -> fromMaybe Any (Array.head (extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields curBound e)))
+                _ -> outerElTy
+          in case extractDirectAbsParams 1 e of
+            Just (Tuple params body) ->
+              let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields curBound e)
+                  elParam = fromMaybe "_" (Array.index params 0)
+                  inferredArgTy = fromMaybe Any (Array.index argTys 0)
+                  elTy = refineArrayElemTy arr (if unwrapType inferredArgTy == Any then curElTy else inferredArgTy)
+              in Just { setupStmts: stmts, curBound, curReuse, elParam, elTy, body }
+            Nothing -> case stripCodegenWrappers e of
+              NeutralExpr (Let mbId lvl val inner) ->
+                let nm = localIdentOf mbId lvl
+                    valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
+                    valAlive = Set.union alive (freeVariables inner)
+                    valCode = emitExpr renames valueEnums currentMod allZeroArity curReuse argLoop aritiesMap globalClassFields curBound valAlive false val
+                    stmt = if nm == "_" then "    let _ = " <> valCode <> ";\n" else "    let mut " <> nm <> " = " <> valCode <> ";\n"
+                    nextBound = if nm == "_" then curBound else Map.insert nm valTy curBound
+                    nextReuse = if nm == "_" then curReuse else shadowReuseVars [ nm ] curReuse
+                in peelLetsToAbs curElTy nextBound nextReuse (stmts <> stmt) inner
+              _ -> Nothing
+        tryDirectCallEta = case stripCodegenWrappers pred of
+          _ | Just fullName <- directCallName currentMod pred
+            , not (Set.member fullName allZeroArity)
+            , Just fnTy <- Map.lookup fullName aritiesMap
+            , [ elArgTy ] <- extractAllArgTypes fnTy ->
+                let elIdent = Just (Ident "__purust_aa_el")
+                    elLvl = Level (-1)
+                    body = NeutralExpr (App pred (NonEmptyArray.singleton (NeutralExpr (Local elIdent elLvl))))
+                in Just { elParam: "__purust_aa_el", elTy: refineArrayElemTy arr elArgTy, body }
+          NeutralExpr (App g partialArgs)
+            | pArr <- NonEmptyArray.toArray partialArgs
+            , Just fullName <- directCallName currentMod g
+            , not (Set.member fullName allZeroArity)
+            , Just fnTy <- Map.lookup fullName aritiesMap
+            , argTys <- extractAllArgTypes fnTy
+            , Array.length argTys == Array.length pArr + 1
+            , Array.all (\a -> isJust (localVarName a) || isTrivialPureArg a) pArr
+            , not (Set.member "__purust_aa_el" (freeVariables pred)) ->
+                let elIdent = Just (Ident "__purust_aa_el")
+                    elLvl = Level (-1)
+                    elArgTy = fromMaybe Any (Array.last argTys)
+                    body = NeutralExpr (App g (NonEmptyArray.snoc partialArgs (NeutralExpr (Local elIdent elLvl))))
+                in Just { elParam: "__purust_aa_el", elTy: refineArrayElemTy arr elArgTy, body }
+          _ -> Nothing
+      in case peelLetsToAbs Any bound baseCtx "" pred of
+        Just r -> emitInlined r.setupStmts r.curBound r.curReuse r.elParam r.elTy r.body
+        Nothing -> case tryDirectCallEta of
+          Just r -> emitInlined "" bound baseCtx r.elParam r.elTy r.body
+          Nothing ->
+            let predTy = inferTypeExpr currentMod aritiesMap globalClassFields bound pred
+                pArgTy = refineArrayElemTy arr (fromMaybe Any (Array.head (extractAllArgTypes predTy)))
+                pRetTy = extractFinalRetType predTy
+                retIsBool = unwrapType pRetTy == Boolean
+                targetPredTy = Func [ pArgTy ] (if retIsBool then Boolean else Any)
+                predFnCode = boxToWithAlive targetPredTy bound alive pred
+                setupStmts = "    let __aa_pred = " <> predFnCode <> ";\n"
+                invokeRaw = "(__aa_pred).invoke(__aa_v_el)"
+                predCode = if retIsBool then invokeRaw else boxUnbox renames valueEnums globalClassFields currentMod Boolean Any invokeRaw
+            in emitLoop setupStmts "__aa_v_el" pArgTy false false predCode
 
     _ -> "unimplemented!()"

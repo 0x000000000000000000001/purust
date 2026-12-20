@@ -203,6 +203,10 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
               Nothing -> case info.optCall of
                 OptIntFromString _ _ -> Map.insert info.fieldVar Int bound
                 OptStrIndexOf _ _ -> Map.insert info.fieldVar Int bound
+                OptStrIndexOfStartingAt _ _ _ -> Map.insert info.fieldVar Int bound
+                OptStrLastIndexOf _ _ -> Map.insert info.fieldVar Int bound
+                OptStrLastIndexOfStartingAt _ _ _ -> Map.insert info.fieldVar Int bound
+                OptArrayFindIndex _ _ -> Map.insert info.fieldVar Int bound
                 OptCharToEnum _ -> Map.insert info.fieldVar Char bound
                 OptCharAt _ _ -> Map.insert info.fieldVar Char bound
                 OptArrayIndex _ _ -> Map.insert info.fieldVar (fromMaybe Any optArrayClosedRecTy) bound
@@ -217,6 +221,10 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                 OptFromString _ -> "let mut " <> info.fieldVar <> " = crate::mk_number(__purust_opt_raw);\n        "
                 OptIntFromString _ _ -> "let mut " <> info.fieldVar <> ": i64 = __purust_opt_raw;\n        "
                 OptStrIndexOf _ _ -> "let mut " <> info.fieldVar <> ": i64 = __purust_opt_raw;\n        "
+                OptStrIndexOfStartingAt _ _ _ -> "let mut " <> info.fieldVar <> ": i64 = __purust_opt_raw;\n        "
+                OptStrLastIndexOf _ _ -> "let mut " <> info.fieldVar <> ": i64 = __purust_opt_raw;\n        "
+                OptStrLastIndexOfStartingAt _ _ _ -> "let mut " <> info.fieldVar <> ": i64 = __purust_opt_raw;\n        "
+                OptArrayFindIndex _ _ -> "let mut " <> info.fieldVar <> ": i64 = __purust_opt_raw;\n        "
                 OptCharToEnum _ -> "let mut " <> info.fieldVar <> ": char = __purust_opt_raw;\n        "
                 OptCharAt _ _ -> "let mut " <> info.fieldVar <> ": char = __purust_opt_raw;\n        "
                 OptArrayIndex _ _ -> ""

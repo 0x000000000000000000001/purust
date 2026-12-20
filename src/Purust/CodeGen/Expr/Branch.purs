@@ -29,6 +29,7 @@ import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, onlyBorrowedRef
 import Purust.CodeGen.Loop.Analysis (reuseTestedNullaries)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
 import Purust.CodeGen.ReuseContextOps (hasOutlineBlockingContext, isArenaRcInVar, isSpecialLocalVar)
+import Purust.Opt.UnboxedRecState (clearMovableRecStateVars)
 import Purust.DataLayout (isValueEnum)
 import Purust.Opt.MapCowHelpers (InlinedMapSizeMatch(..), hasStandardMapIn, isStandardMapAdtIn, matchInlinedMapSizeOrEmptyExpr)
 
@@ -225,7 +226,6 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           effReuse = case mbAdtSwitch of
             Just sw -> sw.nextReuse
             Nothing -> effReuse0
-          effScalarOperand = (mkExprHelpers (ctx { bound = effBound, reuseContext = effReuse })).scalarOperand
           effBoxCtx = effReuse { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing, deadCellCandidates = Map.empty, targetArrayPush = Nothing, altFailJoin = Nothing }
           -- Collect Rc<Adt> locals that are only borrowed by OpIsTag / GetCtorField
           -- in a branch condition (so guaranteed unmoved upon entering the arm).
@@ -332,12 +332,14 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
             let
               Tuple prunedReuse prunedAlive = pruneTailLocalFnAlive armReuse armFvs alive
               cleanReuse = prunedReuse { deadCellCandidates = Map.empty, provenIntCtorVars = Map.empty, tailLocalFnCaps = Map.empty }
+              otherArmsLarge = Array.length branchesArr >= 2
+                || (not (exprSizeWithin 120 effDef) && Array.all (\(Pair _ b) -> not (exprSizeWithin 120 b)) branchesArr)
               shouldTryOutline =
                 isNothing mbLoop
                   && not (alwaysDiverges body)
                   && not (hasOutlineBlockingContext cleanReuse)
                   && ( (Array.length branchesArr >= 4 && not (exprSizeWithin 60 body))
-                    || (not (isBinaryBranch body) && not (exprSizeWithin 900 body))
+                    || (otherArmsLarge && not (isBinaryBranch body) && not (exprSizeWithin 2400 body))
                      )
             in
               if not shouldTryOutline then
@@ -643,7 +645,8 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 deadCandSet = Set.fromFoldable (Map.values deadCands)
                 aliveForCond = Set.unions [ alive, bodyFv, varsSubsequent, deadCandSet, provenIntVars, ajCondAlive ]
                 condTy = inferTypeExpr currentMod aritiesMap globalClassFields effBound cond
-                condFinal = effScalarOperand Boolean cond condTy (\_ -> emitExpr renames valueEnums currentMod allZeroArity effBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields effBound aliveForCond false cond)
+                condBoxCtx = clearMovableRecStateVars effBoxCtx
+                condFinal = (mkExprHelpers (ctx { bound = effBound, reuseContext = clearMovableRecStateVars effReuse, alive = aliveForCond })).scalarOperand Boolean cond condTy (\_ -> emitExpr renames valueEnums currentMod allZeroArity condBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields effBound aliveForCond false cond)
             in "if " <> condFinal <> " {\n        " <> armDecls <> genBranchBodyWith armReuse armBound bodyFv armBody <> "\n    }") branchesArr
           allConds = map (\(Pair c _) -> c) branchesArr
           defDeadCands = armDeadCellsFor allConds defFv effDef

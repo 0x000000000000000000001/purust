@@ -3,6 +3,7 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::cell::{Cell, RefCell, RefMut, UnsafeCell};
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ops::Deref;
+use std::sync::OnceLock;
 
 /// Single-threaded interior-mutable lock matching the threaded `Mutex` API.
 pub struct CellLock<T>(RefCell<T>);
@@ -248,6 +249,266 @@ struct PerceusBox<T> {
     data: T,
 }
 
+/// Sentinel count marking a pointer as immortal (never freed).
+const LOCAL_STICKY_COUNT: u32 = u32::MAX;
+
+// --- Reclaimable scoped phase arena (single-threaded bump slabs) ---
+
+const ARENA_SLAB_SIZE: usize = 256 * 1024;
+const ARENA_SLAB_ALIGN: usize = 16;
+const ARENA_MAX_ALLOC_SIZE: usize = 64 * 1024;
+const ARENA_DROP_CHUNK_CAP: usize = 4096;
+const ARENA_DEFAULT_MAX_MB: usize = 256;
+const ARENA_HARD_CEILING_MB: usize = 1024;
+
+#[inline]
+fn arena_max_total_bytes() -> usize {
+    static MAX_BYTES: OnceLock<usize> = OnceLock::new();
+    *MAX_BYTES.get_or_init(|| {
+        let mb = std::env::var("PURUST_PHASE_ARENA_MAX_MB")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(ARENA_DEFAULT_MAX_MB)
+            .clamp(1, ARENA_HARD_CEILING_MB);
+        mb * 1024 * 1024
+    })
+}
+
+#[derive(Copy, Clone)]
+struct ArenaDropEntry {
+    ptr: *mut u8,
+    drop_fn: unsafe fn(*mut u8),
+}
+
+struct LocalArenaState {
+    active: bool,
+    paused: u32,
+    total_bytes: usize,
+    cur: *mut u8,
+    end: *mut u8,
+    saved_end: *mut u8,
+    slabs: Vec<(*mut u8, Layout)>,
+    drop_chunks: Vec<(*mut ArenaDropEntry, usize, usize)>,
+    drop_ptr: *mut ArenaDropEntry,
+    drop_idx: usize,
+    drop_cap: usize,
+}
+
+impl LocalArenaState {
+    const fn new() -> Self {
+        Self {
+            active: false,
+            paused: 0,
+            total_bytes: 0,
+            cur: std::ptr::null_mut(),
+            end: std::ptr::null_mut(),
+            saved_end: std::ptr::null_mut(),
+            slabs: Vec::new(),
+            drop_chunks: Vec::new(),
+            drop_ptr: std::ptr::null_mut(),
+            drop_idx: 0,
+            drop_cap: 0,
+        }
+    }
+}
+
+thread_local! {
+    static LOCAL_ARENA: UnsafeCell<LocalArenaState> = const { UnsafeCell::new(LocalArenaState::new()) };
+}
+
+#[inline]
+pub fn pause_phase_arena() {
+    let _ = LOCAL_ARENA.try_with(|cell| {
+        let st = unsafe { &mut *cell.get() };
+        if st.paused == 0 {
+            st.saved_end = st.end;
+            st.end = std::ptr::null_mut();
+        }
+        st.paused += 1;
+    });
+}
+
+#[inline]
+pub fn resume_phase_arena() {
+    let _ = LOCAL_ARENA.try_with(|cell| {
+        let st = unsafe { &mut *cell.get() };
+        if st.paused > 0 {
+            st.paused -= 1;
+            if st.paused == 0 {
+                st.end = st.saved_end;
+            }
+        }
+    });
+}
+
+pub struct PhaseArenaGuard {
+    owns: bool,
+}
+
+pub struct PhaseArena;
+
+impl PhaseArena {
+    pub fn enter() -> PhaseArenaGuard {
+        if std::env::var_os("PURUST_PHASE_ARENA")
+            .as_deref()
+            .and_then(|v| v.to_str())
+            == Some("0")
+        {
+            return PhaseArenaGuard { owns: false };
+        }
+        let owns = LOCAL_ARENA
+            .try_with(|cell| {
+                let st = unsafe { &mut *cell.get() };
+                if st.active {
+                    false
+                } else {
+                    st.active = true;
+                    st.total_bytes = 0;
+                    st.cur = std::ptr::null_mut();
+                    st.end = std::ptr::null_mut();
+                    st.saved_end = std::ptr::null_mut();
+                    st.drop_ptr = std::ptr::null_mut();
+                    st.drop_idx = 0;
+                    st.drop_cap = 0;
+                    true
+                }
+            })
+            .unwrap_or(false);
+        PhaseArenaGuard { owns }
+    }
+}
+
+impl Drop for PhaseArenaGuard {
+    fn drop(&mut self) {
+        if !self.owns {
+            return;
+        }
+        let (slabs, drop_chunks, last_drop) = LOCAL_ARENA
+            .try_with(|cell| {
+                let st = unsafe { &mut *cell.get() };
+                st.active = false;
+                st.total_bytes = 0;
+                st.cur = std::ptr::null_mut();
+                st.end = std::ptr::null_mut();
+                st.saved_end = std::ptr::null_mut();
+                let last = if !st.drop_ptr.is_null() {
+                    Some((st.drop_ptr, st.drop_idx, st.drop_cap))
+                } else {
+                    None
+                };
+                st.drop_ptr = std::ptr::null_mut();
+                st.drop_idx = 0;
+                st.drop_cap = 0;
+                (
+                    std::mem::take(&mut st.slabs),
+                    std::mem::take(&mut st.drop_chunks),
+                    last,
+                )
+            })
+            .unwrap_or_default();
+        if let Some((ptr, count, _)) = last_drop {
+            for i in (0..count).rev() {
+                let entry = unsafe { *ptr.add(i) };
+                unsafe { (entry.drop_fn)(entry.ptr) };
+            }
+        }
+        for &(ptr, count, _) in drop_chunks.iter().rev() {
+            for i in (0..count).rev() {
+                let entry = unsafe { *ptr.add(i) };
+                unsafe { (entry.drop_fn)(entry.ptr) };
+            }
+        }
+        if let Some((ptr, _, cap)) = last_drop {
+            unsafe {
+                dealloc(ptr as *mut u8, Layout::array::<ArenaDropEntry>(cap).unwrap());
+            }
+        }
+        for (ptr, _, cap) in drop_chunks {
+            unsafe {
+                dealloc(ptr as *mut u8, Layout::array::<ArenaDropEntry>(cap).unwrap());
+            }
+        }
+        for (ptr, layout) in slabs {
+            unsafe {
+                dealloc(ptr, layout);
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn align_up_usize(addr: usize, align: usize) -> usize {
+    (addr + (align - 1)) & !(align - 1)
+}
+
+unsafe fn drop_arena_payload<T>(ptr: *mut u8) {
+    unsafe {
+        std::ptr::drop_in_place(ptr as *mut T);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn local_arena_alloc_slow(size: usize, align: usize, needs_drop: bool) -> Option<(*mut u8, Option<(*mut ArenaDropEntry, usize)>)> {
+    LOCAL_ARENA
+        .try_with(|cell| {
+            let st = unsafe { &mut *cell.get() };
+            if !st.active || st.paused > 0 {
+                return None;
+            }
+            let aligned = align_up_usize(st.cur as usize, align);
+            let avail = (st.end as usize).saturating_sub(aligned);
+            let max_bytes = arena_max_total_bytes();
+            if size > avail {
+                if st.total_bytes + ARENA_SLAB_SIZE > max_bytes {
+                    return None;
+                }
+                let layout = Layout::from_size_align(ARENA_SLAB_SIZE, ARENA_SLAB_ALIGN).ok()?;
+                let ptr = unsafe { alloc(layout) };
+                if ptr.is_null() {
+                    return None;
+                }
+                st.total_bytes += ARENA_SLAB_SIZE;
+                st.slabs.push((ptr, layout));
+                st.cur = ptr;
+                st.end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
+            }
+            if needs_drop && st.drop_idx >= st.drop_cap {
+                let dlayout = Layout::array::<ArenaDropEntry>(ARENA_DROP_CHUNK_CAP).ok()?;
+                if st.total_bytes + dlayout.size() > max_bytes {
+                    return None;
+                }
+                let dptr = unsafe { alloc(dlayout) as *mut ArenaDropEntry };
+                if dptr.is_null() {
+                    return None;
+                }
+                st.total_bytes += dlayout.size();
+                if !st.drop_ptr.is_null() {
+                    st.drop_chunks.push((st.drop_ptr, st.drop_idx, st.drop_cap));
+                }
+                st.drop_ptr = dptr;
+                st.drop_idx = 0;
+                st.drop_cap = ARENA_DROP_CHUNK_CAP;
+            }
+            let aligned2 = align_up_usize(st.cur as usize, align);
+            let avail2 = (st.end as usize).saturating_sub(aligned2);
+            if size > avail2 {
+                return None;
+            }
+            st.cur = (aligned2 + size) as *mut u8;
+            let drop_slot = if needs_drop {
+                let idx = st.drop_idx;
+                st.drop_idx = idx + 1;
+                Some((st.drop_ptr, idx))
+            } else {
+                None
+            };
+            Some((aligned2 as *mut u8, drop_slot))
+        })
+        .ok()
+        .flatten()
+}
+
 /// Whether `PerceusPtr<T>` uses the local `#[repr(C)]` leading `u32` refcount header.
 pub const INLINE_PERCEUS_U32: bool = true;
 
@@ -341,6 +602,63 @@ impl<T> PerceusPtr<T> {
             PerceusPtr {
                 ptr: NonNull::new_unchecked(ptr),
             }
+        }
+    }
+
+    /// Allocate an immutable node inside the active reclaimable `PhaseArena` when entered.
+    #[inline(always)]
+    pub fn new_arena(data: T) -> Self {
+        let size = std::mem::size_of::<PerceusBox<T>>();
+        let align = std::mem::align_of::<PerceusBox<T>>();
+        if align > ARENA_SLAB_ALIGN || size > ARENA_MAX_ALLOC_SIZE {
+            return Self::new(data);
+        }
+        let needs_drop = std::mem::needs_drop::<T>();
+        let fast = LOCAL_ARENA.try_with(|cell| {
+            let st = unsafe { &mut *cell.get() };
+            if !st.active || st.paused > 0 {
+                return Err(());
+            }
+            let aligned = align_up_usize(st.cur as usize, align);
+            let avail = (st.end as usize).saturating_sub(aligned);
+            if size <= avail && (!needs_drop || st.drop_idx < st.drop_cap) {
+                st.cur = (aligned + size) as *mut u8;
+                let drop_slot = if needs_drop {
+                    let idx = st.drop_idx;
+                    st.drop_idx = idx + 1;
+                    Some((st.drop_ptr, idx))
+                } else {
+                    None
+                };
+                return Ok(Some((aligned as *mut u8, drop_slot)));
+            }
+            Ok(None)
+        });
+        let alloc_res = match fast {
+            Ok(Ok(Some(hit))) => Some(hit),
+            Ok(Ok(None)) => local_arena_alloc_slow(size, align, needs_drop),
+            _ => None,
+        };
+        if let Some((raw, drop_slot)) = alloc_res {
+            let ptr = raw as *mut PerceusBox<T>;
+            unsafe {
+                std::ptr::write(ptr, PerceusBox { count: LOCAL_STICKY_COUNT, data });
+                if let Some((dp, idx)) = drop_slot {
+                    let data_ptr = std::ptr::addr_of_mut!((*ptr).data) as *mut u8;
+                    std::ptr::write(
+                        dp.add(idx),
+                        ArenaDropEntry {
+                            ptr: data_ptr,
+                            drop_fn: drop_arena_payload::<T>,
+                        },
+                    );
+                }
+                PerceusPtr {
+                    ptr: NonNull::new_unchecked(ptr),
+                }
+            }
+        } else {
+            Self::new(data)
         }
     }
 
@@ -852,5 +1170,38 @@ mod tests {
         drop(p2);
         drop(p);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn test_local_phase_arena_reclaim_pause_and_cow() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let paused_drops = Arc::new(AtomicUsize::new(0));
+        let escaped;
+        {
+            let _arena = PhaseArena::enter();
+            pause_phase_arena();
+            escaped = Some(PerceusPtr::new_arena((
+                String::from("caf"),
+                DropTracker(paused_drops.clone()),
+            )));
+            resume_phase_arena();
+            let root = PerceusPtr::new_arena((String::from("root"), DropTracker(drops.clone())));
+            assert!(root.is_immortal());
+            for i in 0..200_i64 {
+                let mut child = PerceusPtr::new_arena((root.clone(), vec![i], DropTracker(drops.clone())));
+                if i == 0 {
+                    PerceusPtr::make_mut(&mut child).1.push(99);
+                    assert!(child.is_unique());
+                }
+                drop(child);
+            }
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            drop(root);
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 202);
+        assert_eq!(paused_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(escaped.as_ref().unwrap().0, "caf");
+        drop(escaped);
+        assert_eq!(paused_drops.load(Ordering::SeqCst), 1);
     }
 }

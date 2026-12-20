@@ -11,6 +11,7 @@ module Purust.PerceusLowering
   , perceusPlanKey
   , emitEnumFreezeAndAdt
   , emitClassFreezeAndAdt
+  , isArenaEligibleAdt
   ) where
 
 import Prelude
@@ -84,10 +85,17 @@ extractModulePerceusInfo modKey code =
           extraPins = Array.nub (aliasVals <> rcNewRefs)
           hasUnknown = Array.any (\r -> not (isJust r)) resolved
           hasUseRc = String.contains (Pattern "use std::rc::Rc;") stripped
+          adtsSet = Set.fromFoldable adts
+          usesUnqualifiedAliasRc = not hasUseRc && Array.any (\raw ->
+            let t0 = String.trim raw
+                t1 = fromMaybe t0 (String.stripPrefix (Pattern "super::") t0)
+            in isSimpleIdent t1 && Map.member t1 aliases
+          ) rawRefs
           candidatePure =
             not (Array.null rawRefs)
               && not hasUnknown
-              && not (hasDisqualifyingFfiPattern hasUseRc stripped)
+              && not usesUnqualifiedAliasRc
+              && not (hasDisqualifyingFfiPattern hasUseRc aliases localFfiTypes adtsSet stripped)
         in
           { adts
           , hasUserFfi: true
@@ -98,21 +106,20 @@ extractModulePerceusInfo modKey code =
           }
 
 extractAdtDecls :: String -> Array String
-extractAdtDecls src = go 0 []
+extractAdtDecls src = Array.nub (scan "purust_core::purust_impl_adt!(" <> scan "purust_core::purust_impl_arena_adt!(")
   where
-  marker = "purust_core::purust_impl_adt!("
-  mLen = SCU.length marker
-  go pos acc =
+  scan marker = go marker (SCU.length marker) 0 []
+  go marker mLen pos acc =
     case SCU.indexOf' (Pattern marker) pos src of
-      Nothing -> Array.nub acc
+      Nothing -> acc
       Just idx ->
         let start = idx + mLen
         in case SCU.indexOf' (Pattern ");") start src of
-          Nothing -> Array.nub acc
+          Nothing -> acc
           Just end ->
             let name = String.trim (SCU.slice start end src)
                 nextAcc = if isSimpleIdent name then Array.snoc acc name else acc
-            in go (end + 2) nextAcc
+            in go marker mLen (end + 2) nextAcc
 
 extractUserFfiSection :: String -> Maybe String
 extractUserFfiSection src =
@@ -246,8 +253,8 @@ extractRcNewTypeTargets src = go 0 []
             in go (idx + nLen) nextAcc
           Nothing -> go (idx + nLen) acc
 
-hasDisqualifyingFfiPattern :: Boolean -> String -> Boolean
-hasDisqualifyingFfiPattern hasUseRc s =
+hasDisqualifyingFfiPattern :: Boolean -> Map String String -> Set String -> Set String -> String -> Boolean
+hasDisqualifyingFfiPattern hasUseRc aliases localFfiTypes adtsSet s =
   let
     commonBad =
       [ "std::sync::Arc"
@@ -267,32 +274,139 @@ hasDisqualifyingFfiPattern hasUseRc s =
       ]
     aliasBad =
       if hasUseRc then
-        [ "Value::Array("
-        , "Value::IntArray("
-        , "Value::Int32Array("
-        , "Value::NumberArray("
-        , "Value::NativeRecord("
-        , "Value::NativeArray("
-        , "PurustSTBuf::Boxed("
-        , "::Shared("
-        ]
+        if hasBareRcAssoc s then
+          [ "Value::Array("
+          , "Value::IntArray("
+          , "Value::Int32Array("
+          , "Value::NumberArray("
+          , "Value::NativeRecord("
+          , "Value::NativeArray("
+          , "PurustSTBuf::Boxed("
+          , "::Shared("
+          ]
+        else
+          []
       else
-        -- Without `use std::rc::Rc;`, we only rewrite explicit `std::rc::Rc<T>`
-        -- and `unwrap_class_shared::<T>`, never `std::rc::Rc::new(...)` on ADTs.
+        -- Without `use std::rc::Rc;`, `transformGeneratedForPerceus` rewrites
+        -- explicit `std::rc::Rc<T>`, `unwrap_class_shared::<T>`, polymorphic
+        -- `std::rc::Rc::{clone,make_mut,strong_count,ptr_eq}`, and explicit
+        -- `std::rc::Rc::new(Target::...)` for Perceus ADTs. Keep Arc-only
+        -- associated methods disqualified.
         [ "Rc::try_unwrap("
         , "Rc::get_mut("
-        , "Rc::make_mut("
         , "Rc::unwrap_or_clone("
-        , "Rc::strong_count("
-        , "Rc::ptr_eq("
-        , "Rc::clone("
-        , "Rc::new(crate::"
-        , "Rc::new(Purs_"
-        , "Rc::new(Maybe"
-        , "Rc::new(Either"
-        , "Rc::new(Tuple"
         ]
-  in Array.any (\p -> String.contains (Pattern p) s) (commonBad <> aliasBad)
+    bareAssocWithoutUse = not hasUseRc && hasBareRcAssoc s
+    unsafeRcNew = not hasUseRc && hasUnsafeFfiRcNew aliases localFfiTypes adtsSet s
+  in
+    bareAssocWithoutUse
+      || unsafeRcNew
+      || Array.any (\p -> String.contains (Pattern p) s) (commonBad <> aliasBad)
+
+-- | For FFI files without `use std::rc::Rc;`, every `std::rc::Rc::new(...)` must
+-- | either construct a known non-ADT container (kept as `Arc::new`) or name an
+-- | explicit ADT / local type path that `rewritePerceusAdtNewCalls` can classify
+-- | unambiguously without alias resolution.
+hasUnsafeFfiRcNew :: Map String String -> Set String -> Set String -> String -> Boolean
+hasUnsafeFfiRcNew aliases localFfiTypes adtsSet src = go 0
+  where
+  needle = "std::rc::Rc::new("
+  nLen = SCU.length needle
+  safePrefixes =
+    [ "::Shared("
+    , "Value::Class("
+    , "Value::ClassShared("
+    , "Value::Array("
+    , "Value::IntArray("
+    , "Value::Int32Array("
+    , "Value::NumberArray("
+    , "Value::NativeRecord("
+    , "Value::NativeArray("
+    , "PurustSTBuf::Boxed("
+    ]
+  safeArgPrefixes =
+    [ "std::vec::Vec"
+    , "vec!"
+    , "Vec::"
+    , "String::"
+    , "std::collections::"
+    , "std::sync::"
+    , "std::cell::"
+    , "RefCell::"
+    , "Mutex::"
+    , "RwLock::"
+    , "HashMap::"
+    , "HashSet::"
+    ]
+  go pos = case SCU.indexOf' (Pattern needle) pos src of
+    Nothing -> false
+    Just idx ->
+      let beforeStart = if idx >= 24 then idx - 24 else 0
+          before = SCU.slice beforeStart idx src
+          after = String.trim (SCU.drop (idx + nLen) src)
+          prefixSafe = Array.any (\p -> isJust (String.stripSuffix (Pattern p) before)) safePrefixes
+          argSafe = Array.any (\a -> isJust (String.stripPrefix (Pattern a) after)) safeArgPrefixes
+      in if prefixSafe || argSafe || isSafeExplicitRcNewTarget aliases localFfiTypes adtsSet after then
+           go (idx + nLen)
+         else
+           true
+
+isSafeExplicitRcNewTarget :: Map String String -> Set String -> Set String -> String -> Boolean
+isSafeExplicitRcNewTarget aliases localFfiTypes adtsSet after =
+  let
+    afterScope =
+      case String.stripPrefix (Pattern "super::") after of
+        Just r -> r
+        Nothing -> case String.stripPrefix (Pattern "crate::") after of
+          Just r -> r
+          Nothing -> fromMaybe after (String.stripPrefix (Pattern "self::") after)
+    hasCtorFollow rest =
+      let trimmed = String.trim rest
+      in isJust (String.stripPrefix (Pattern "::") rest)
+           || isJust (String.stripPrefix (Pattern "{") trimmed)
+  in
+    case String.stripPrefix (Pattern "Purs_") afterScope of
+      Just rest ->
+        case SCU.indexOf (Pattern "::") rest of
+          Just sep ->
+            let m = SCU.slice 0 sep rest
+                afterMod = SCU.drop (sep + 2) rest
+                ty = takeLeadingWordLocal afterMod
+                tailRest = SCU.drop (SCU.length ty) afterMod
+            in isSimpleIdent m && isSimpleIdent ty && hasCtorFollow tailRest
+          Nothing -> false
+      Nothing ->
+        let ty = takeLeadingWordLocal afterScope
+            tailRest = SCU.drop (SCU.length ty) afterScope
+        in isSimpleIdent ty
+             && hasCtorFollow tailRest
+             && not (Map.member ty aliases)
+             && (Set.member ty adtsSet || Set.member ty localFfiTypes)
+
+takeLeadingWordLocal :: String -> String
+takeLeadingWordLocal s = go 0 (SCU.length s)
+  where
+  go i n
+    | i >= n = SCU.slice 0 i s
+    | otherwise = case SCU.charAt i s of
+        Just c | isWordChar c -> go (i + 1) n
+        _ -> SCU.slice 0 i s
+
+-- | True when unqualified `Rc::` (not `std::rc::Rc::`) appears in the FFI source.
+-- | Without bare `Rc::`, rewriting `use std::rc::Rc;` to `PerceusPtr as Rc` can
+-- | only affect `Rc<T>` type positions, which are all checked by `extractRcTargets`.
+hasBareRcAssoc :: String -> Boolean
+hasBareRcAssoc src = go 0
+  where
+  needle = "Rc::"
+  nLen = SCU.length needle
+  go pos = case SCU.indexOf' (Pattern needle) pos src of
+    Nothing -> false
+    Just idx ->
+      let qualified = idx >= 9 && SCU.slice (idx - 9) idx src == "std::rc::"
+          wordBefore = idx > 0 && maybe false isWordChar (SCU.charAt (idx - 1) src)
+      in if not qualified && not wordBefore then true
+         else go (idx + nLen)
 
 -- Extract the immediate type argument inside every `Rc<...>` / `Arc<...>`
 -- (handling nested `<>` cleanly).
@@ -520,9 +634,26 @@ maybe def f = case _ of
   Nothing -> def
   Just a -> f a
 
--- | Emit `PurustFreeze` and `purust_impl_adt!` glue for a generated ADT enum.
-emitEnumFreezeAndAdt :: String -> Boolean -> Boolean -> Array { ctorName :: String, arity :: Int } -> String
-emitEnumFreezeAndAdt enumName isCustomMap isValueEnum ctors =
+-- | Whether a generated sum ADT is eligible for phase-arena bump allocation.
+-- | Excludes custom maps, unboxed value enums, single-constructor state/cursor
+-- | wrappers (which rely on unique in-place reuse), and transient stdlib containers
+-- | and iteration/control-flow ADTs.
+isArenaEligibleAdt :: String -> String -> Boolean -> Boolean -> Int -> Boolean
+isArenaEligibleAdt modNameStr declName isCustomMap isValueEnum ctorCount =
+  not isCustomMap
+    && not isValueEnum
+    && ctorCount >= 2
+    && not (Array.elem (modNameStr <> "." <> declName)
+      [ "Data_Map_Internal.Map", "Data_Map_Internal.MapIter", "Data_Map_Internal.MapIterStep"
+      , "Data_List_Types.List", "Data_List_Internal.Set", "Data_List_Internal.TreeContext"
+      , "Data_Maybe.Maybe", "Data_Either.Either", "Data_Tuple.Tuple", "Data_NonEmpty.NonEmpty"
+      , "Control_Monad_Rec_Class.Step"
+      ])
+
+-- | Emit `PurustFreeze` and `purust_impl_adt!` (or `purust_impl_arena_adt!` for
+-- | immutable multi-constructor ADTs eligible for phase-arena bump allocation).
+emitEnumFreezeAndAdt :: String -> Boolean -> Boolean -> Boolean -> Array { ctorName :: String, arity :: Int } -> String
+emitEnumFreezeAndAdt enumName isCustomMap isValueEnum arenaEligible ctors =
   let
     freezeImpl =
       if isCustomMap then ""
@@ -537,7 +668,8 @@ emitEnumFreezeAndAdt enumName isCustomMap isValueEnum ctors =
                 in "Self::" <> c.ctorName <> "(" <> String.joinWith ", " binds <> ") => { " <> String.joinWith " " calls <> " }"
             ) ctors
         in "impl purust_core::PurustFreeze for " <> enumName <> " { fn freeze_immortal(&self) { match self { " <> String.joinWith " " arms <> " } } }\n"
-  in freezeImpl <> "purust_core::purust_impl_adt!(" <> enumName <> ");\n"
+    implMacro = if arenaEligible then "purust_core::purust_impl_arena_adt!(" else "purust_core::purust_impl_adt!("
+  in freezeImpl <> implMacro <> enumName <> ");\n"
 
 -- | Emit `PurustFreeze` and `purust_impl_adt!` glue for a generated class struct.
 emitClassFreezeAndAdt :: String -> Array String -> String

@@ -23,6 +23,8 @@
 It emits a standalone Cargo workspace and invokes your **Rust 1.85+ / Cargo** toolchain (`cargo build`) to produce standalone zero-GC native executables.
 Targets **Linux amd64**, **Linux arm64**, and **macOS arm64**.
 
+> Runtime and compile-time performance are under continuous improvement. If your codebase hits a corner case or an unexpected slowdown, please [open an issue](https://github.com/0x000000000000000000001/purust/issues) with a minimal repro.
+
 ![purust single-binary pipeline: PureScript source through purust and cargo build into a standalone zero-GC native binary, with zero Node.js and zero purs](docs/assets/purust-funnel.png)
 
 ## Try it and delete it (no global install)
@@ -132,23 +134,11 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 **Faster** than `purs` JS, hand-written C (`-O3`), and imperative Rust FFI.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-dark.svg?v=9cf700be">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-light.svg?v=214b591b">
-  <img alt="Runtime comparison: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-light.svg?v=214b591b">
-</picture>
+![Runtime comparison: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)](docs/assets/bench-runtime.svg?v=7a96a9b7)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-c-dark.svg?v=71959d08">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-c-light.svg?v=f872f2e8">
-  <img alt="Runtime comparison ratio vs C (-O3): purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-c-light.svg?v=f872f2e8">
-</picture>
+![Runtime comparison ratio vs C (-O3): purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)](docs/assets/bench-runtime-ratio-c.svg?v=d5392627)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-runtime-ratio-js-dark.svg?v=285681e7">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-runtime-ratio-js-light.svg?v=70e8e96f">
-  <img alt="Runtime comparison ratio vs purs JS: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)" src="docs/assets/bench-runtime-ratio-js-light.svg?v=70e8e96f">
-</picture>
+![Runtime comparison ratio vs purs JS: purust vs gopurs, C, Rust FFI, F#→Fable, and JavaScript (lower is better)](docs/assets/bench-runtime-ratio-js.svg?v=68c5ee58)
 
 <sub>Source table: [151 benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust)<br>Related tables: [Full-suite comparison](https://github.com/0x000000000000000000001/altbak.pub#c-reference) · [Parallelism](https://github.com/0x000000000000000000001/altbak.pub#extended-results) · [Applications](https://github.com/0x000000000000000000001/altbak.pub#application-results) · [Rewrites](https://github.com/0x000000000000000000001/altbak.pub#rewrite-benchmark-results)</sub>
 
@@ -156,33 +146,19 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 **Faster end-to-end** than `purs → JS` in `--dev`, including `cargo build` (even with full AOT native compilation compared to JIT JS backends; cold + incremental rebuilds on [`b8x`](https://github.com/0x000000000000000000001/b8x.pub)).
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-dark.svg?v=049f90d3">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-light.svg?v=ee8b65d5">
-  <img alt="End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-light.svg?v=ee8b65d5">
-</picture>
+![End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x.svg?v=416f8d4c)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-ratio-js-dark.svg?v=f688ae4a">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-ratio-js-light.svg?v=c73196b2">
-  <img alt="End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-ratio-js-light.svg?v=c73196b2">
-</picture>
+![End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-ratio-js.svg?v=90382de0)
 
 **Incremental rebuilds (combined total of 3 single-file edit scenarios: entry literal, entry structural export, and shared utility):** **faster** than [Iris](https://github.com/purefunctor/purescript-iris) and `purs → JS` in `--dev` (including `cargo build`), with fast single-file entry rebuilds even in full LLVM `-O3` release mode.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-inc-dark.svg?v=e7e8ca79">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-inc-light.svg?v=c71dec59">
-  <img alt="Incremental b8x compilation (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-inc-light.svg?v=c71dec59">
-</picture>
+![Incremental b8x compilation (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-inc.svg?v=e60dbe12)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-b8x-inc-ratio-js-dark.svg?v=dc70a98b">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-b8x-inc-ratio-js-light.svg?v=8285f265">
-  <img alt="Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)" src="docs/assets/bench-b8x-inc-ratio-js-light.svg?v=8285f265">
-</picture>
+![Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-inc-ratio-js.svg?v=1413b459)
 
 <sub>Source table: [`b8x` JS vs Go vs PHP vs Rust](https://github.com/0x000000000000000000001/altbak.pub#focus-on-b8x-js-vs-go-vs-php-vs-rust-end-to-end-compilation-2711-modules-testmain)<br>Related table: [58 projects cold (vs JS host)](https://github.com/0x000000000000000000001/altbak.pub#-to-rust)</sub>
+
+> We are watching [Blaze](https://github.com/indexable-inc/blaze) for faster incremental rebuilds, since `cargo` accounts for ~90% of compile time (outside `purust`'s control).
 
 ## Using PureScript libraries (`purust-*`)
 

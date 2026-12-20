@@ -9,11 +9,13 @@ module Purust.CodeGen.Prelude.Records
 import Prelude
 import Data.Array as Array
 import Data.Char as Char
+import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust)
 import Data.Set as Set
 import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..))
+import Data.Tuple (Tuple(..))
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts, fieldKindCoreBoxExpr, fieldKindRustType, fieldKindStoreExpr, isInlineCopyRecord, lookupRecordFieldKind, specializedShapesFromLayouts, valueEnumFieldsFromLayouts)
 import Purust.Threading (CoreUsageFilter)
 
@@ -49,13 +51,19 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
 
     uniqueFields = Array.fromFoldable (Set.fromFoldable (Array.concatMap (\shape -> String.split (Pattern ",") shape) shapes))
     validUniqueFields = Array.filter (not <<< String.null) uniqueFields
-    getFields = case mbUsage of
+    useFieldIds = Array.length validUniqueFields <= 65535
+    fieldIdMap = Map.fromFoldable (Array.mapWithIndex (\i f -> Tuple f i) validUniqueFields)
+    fieldIdOf f = Map.lookup f fieldIdMap
+    mbPruneUsage = case mbUsage of
+      Just u | u.pruneUnused -> Just u
+      _ -> Nothing
+    getFields = case mbPruneUsage of
       Nothing -> validUniqueFields
       Just u -> Array.filter (\f -> Set.member (recordNames.method f) u.getMethods) validUniqueFields
-    borrowFields = case mbUsage of
+    borrowFields = case mbPruneUsage of
       Nothing -> validUniqueFields
       Just u -> Array.filter (\f -> Set.member (recordNames.method f) u.borrowMethods) validUniqueFields
-    setFields = case mbUsage of
+    setFields = case mbPruneUsage of
       Nothing -> validUniqueFields
       Just u -> Array.filter (\f -> Set.member (recordNames.method f) u.setMethods) validUniqueFields
     -- Legacy constructor metadata is not user record data. Reserved labels
@@ -73,10 +81,10 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       }
     ) validShapes
     rawEntries = baseEntries <> specializedShapesFromLayouts typedLayouts
-    allEntries = case mbUsage of
+    allEntries = case mbPruneUsage of
       Nothing -> rawEntries
       Just u -> Array.filter (\entry -> Set.member entry.structName u.structs || Set.member entry.structName u.materializeMethods) rawEntries
-    matEntries = case mbUsage of
+    matEntries = case mbPruneUsage of
       Nothing -> allEntries
       Just u -> Array.filter (\entry -> Set.member entry.structName u.materializeMethods) allEntries
 
@@ -159,6 +167,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       "    pub drop_unique_rc: unsafe fn(*mut u8),\n" <>
       "    pub freeze_raw: unsafe fn(*mut u8),\n" <>
       "    pub borrow: for<'a> unsafe fn(&'a PurustRecord, &str) -> Option<std::borrow::Cow<'a, Value>>,\n" <>
+      "    pub borrow_id: for<'a> unsafe fn(&'a PurustRecord, u16) -> Option<std::borrow::Cow<'a, Value>>,\n" <>
       "    pub set_or_widen: unsafe fn(&mut PurustRecord, &str, Value) -> Option<Value>,\n" <>
       "    pub fields: unsafe fn(*mut u8) -> RecordFields,\n" <>
       "    pub merge_into: unsafe fn(*mut u8, &mut RecordFields),\n" <>
@@ -199,6 +208,10 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       "    pub fn borrow(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
       "        unsafe { (self.vtable.borrow)(self, name) }\n" <>
       "    }\n" <>
+      "    #[inline(always)]\n" <>
+      "    pub fn borrow_id(&self, fid: u16) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
+      "        unsafe { (self.vtable.borrow_id)(self, fid) }\n" <>
+      "    }\n" <>
       "    #[inline]\n" <>
       "    pub fn set_or_widen(&mut self, name: &str, value: Value) -> Option<Value> {\n" <>
       "        unsafe { (self.vtable.set_or_widen)(self, name, value) }\n" <>
@@ -220,7 +233,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       "    }\n" <>
       "}\n\n" <>
       "impl Drop for PurustRecord {\n" <>
-      "    #[inline]\n" <>
+      "    #[inline(always)]\n" <>
       "    fn drop(&mut self) {\n" <>
       "        if !unsafe { perceus_ptr::dec_shared_raw_u32(self.ptr.0) } {\n" <>
       "            unsafe { (self.vtable.drop_unique_rc)(self.ptr.0); }\n" <>
@@ -245,6 +258,16 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
                   Nothing -> recRef <> "." <> recordNames.field f <> ".as_ref().map(std::borrow::Cow::Borrowed)"
             in "            " <> show f <> " => " <> rhs <> ",\n"
           ) structFields
+          borrowIdArms =
+            if not useFieldIds then ""
+            else Array.foldMap (\f -> case fieldIdOf f of
+              Just fid ->
+                let rhs = case fieldKindOfStruct structName f of
+                      Just fk -> "Some(std::borrow::Cow::Owned(" <> fieldKindCoreBoxExpr fk (recRef <> "." <> recordNames.field f) <> "))"
+                      Nothing -> recRef <> "." <> recordNames.field f <> ".as_ref().map(std::borrow::Cow::Borrowed)"
+                in "            " <> show fid <> "u16 => " <> rhs <> ",\n"
+              Nothing -> ""
+            ) structFields
           setArms = Array.foldMap (\f -> case fieldKindOfStruct structName f of
             Just fk ->
               "            " <> show f <> " => { " <> coreSetCheck mutRecExpr fk "value" (recordNames.field f) <> " return None; } },\n"
@@ -252,6 +275,10 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               "            " <> show f <> " => { " <> mutRecExpr <> "." <> recordNames.field f <> " = Some(value); return None; },\n"
           ) structFields
           vtableName = "__PURUST_VTABLE_" <> structName
+          useArenaRecord = case mbUsage of
+            Just u -> u.arenaRecords && not (Set.member structName u.mutatedStructs)
+            Nothing -> false
+          recordAllocFn = if useArenaRecord then "perceus_ptr::PerceusPtr::new_arena" else "perceus_ptr::PerceusPtr::new"
           vtableDecl =
             if inlineRec then ""
             else
@@ -259,6 +286,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               "    drop_unique_rc: perceus_ptr::PerceusPtr::<" <> structName <> ">::drop_unique_raw,\n" <>
               "    freeze_raw: |p: *mut u8| unsafe { if perceus_ptr::mark_immortal_raw_u32(p) { perceus_ptr::PerceusPtr::<" <> structName <> ">::ref_from_raw(p).freeze_immortal(); } },\n" <>
               "    borrow: " <> structName <> "::__purust_v_borrow,\n" <>
+              "    borrow_id: " <> structName <> "::__purust_v_borrow_id,\n" <>
               "    set_or_widen: " <> structName <> "::__purust_set_or_widen,\n" <>
               "    fields: " <> structName <> "::__purust_v_fields,\n" <>
               "    merge_into: " <> structName <> "::__purust_v_merge_into,\n" <>
@@ -296,7 +324,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               "    }\n"
             else
               "    #[inline(always)]\n" <>
-              "    pub fn into_value(self) -> Value { Value::Record(PurustRecord::from_perceus(perceus_ptr::PerceusPtr::new(self), &" <> vtableName <> ")) }\n" <>
+              "    pub fn into_value(self) -> Value { Value::Record(PurustRecord::from_perceus(" <> recordAllocFn <> "(self), &" <> vtableName <> ")) }\n" <>
               "    #[inline(always)]\n" <>
               "    pub fn into_immortal_value(self) -> Value { Value::Record(PurustRecord::from_perceus(perceus_ptr::PerceusPtr::new_immortal(self), &" <> vtableName <> ")) }\n" <>
               "    #[inline(always)]\n" <>
@@ -315,6 +343,10 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               "    unsafe fn __purust_v_borrow<'a>(r: &'a PurustRecord, name: &str) -> Option<std::borrow::Cow<'a, Value>> {\n" <>
               "        let __rec = unsafe { perceus_ptr::PerceusPtr::<Self>::ref_from_raw(r.ptr.0) };\n" <>
               "        match name {\n" <> borrowArms <> "            _ => None,\n        }\n    }\n" <>
+              "    #[inline(never)]\n" <>
+              "    unsafe fn __purust_v_borrow_id<'a>(r: &'a PurustRecord, fid: u16) -> Option<std::borrow::Cow<'a, Value>> {\n" <>
+              "        let __rec = unsafe { perceus_ptr::PerceusPtr::<Self>::ref_from_raw(r.ptr.0) };\n" <>
+              "        match fid {\n" <> borrowIdArms <> "            _ => None,\n        }\n    }\n" <>
               "    #[cold] #[inline(never)]\n" <>
               "    unsafe fn __purust_v_fields(p: *mut u8) -> RecordFields {\n" <>
               "        let __rec = unsafe { perceus_ptr::PerceusPtr::<Self>::ref_from_raw(p) };\n" <>
@@ -360,7 +392,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
     ) inlineEntries
 
     inlineCopyPat =
-      "Value::Unit | Value::Null | Value::Int(_) | Value::Number(_) | Value::Bool(_) | Value::Char(_)" <>
+      "Value::Unit | Value::Null | Value::Int(_) | Value::Number(_) | Value::Bool(_) | Value::Char(_) | Value::EmptyArray" <>
       Array.foldMap (\entry -> " | Value::" <> entry.structName <> "(_)") inlineEntries
 
     getMethods = Array.foldMap (\f ->
@@ -370,8 +402,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
           matchingEntries = Array.filter (\entry -> Array.elem f entry.fields) inlineEntries
           matchingBoxed = Array.filter (\entry -> Array.elem f entry.fields) boxedEntries
           fastBoxedGetArm =
-            if Array.length matchingBoxed /= 1 then ""
-            else
+            if Array.length matchingBoxed == 1 then
               let checks = Array.foldMap (\entry ->
                     let expr = case fieldKindOfStruct entry.structName f of
                           Just fk -> fieldKindCoreBoxExpr fk ("r." <> field)
@@ -379,6 +410,11 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
                     in "                if let Some(r) = unsafe { rec.downcast_ref::<" <> entry.structName <> ">(&__PURUST_VTABLE_" <> entry.structName <> ") } { return " <> expr <> "; }\n"
                   ) matchingBoxed
               in "            Value::Record(ref rec) => {\n" <> checks <> "                self.__purust_dyn_get_slow(" <> show f <> ")\n            },\n"
+            else if useFieldIds && Array.length matchingBoxed > 1 then
+              case fieldIdOf f of
+                Just fid -> "            Value::Record(ref rec) => { if let Some(v) = rec.borrow_id(" <> show fid <> "u16) { return v.into_owned(); } self.__purust_dyn_get_slow(" <> show f <> ") },\n"
+                Nothing -> ""
+            else ""
           matchArms = Array.foldMap (\entry ->
             let expr = case fieldKindOfStruct entry.structName f of
                   Just fk -> fieldKindCoreBoxExpr fk ("r." <> field)
@@ -502,8 +538,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
           matchingEntries = Array.filter (\entry -> Array.elem f entry.fields) inlineEntries
           matchingBoxed = Array.filter (\entry -> Array.elem f entry.fields) boxedEntries
           fastBoxedBorrowArm =
-            if Array.length matchingBoxed /= 1 then ""
-            else
+            if Array.length matchingBoxed == 1 then
               let checks = Array.foldMap (\entry ->
                     let expr = case fieldKindOfStruct entry.structName f of
                           Just fk -> "std::borrow::Cow::Owned(" <> fieldKindCoreBoxExpr fk ("r." <> field) <> ")"
@@ -511,6 +546,11 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
                     in "                if let Some(r) = unsafe { rec.downcast_ref::<" <> entry.structName <> ">(&__PURUST_VTABLE_" <> entry.structName <> ") } { return " <> expr <> "; }\n"
                   ) matchingBoxed
               in "            Value::Record(ref rec) => {\n" <> checks <> "                self.__purust_dyn_borrow_slow(" <> show f <> ")\n            },\n"
+            else if useFieldIds && Array.length matchingBoxed > 1 then
+              case fieldIdOf f of
+                Just fid -> "            Value::Record(ref rec) => { if let Some(v) = rec.borrow_id(" <> show fid <> "u16) { return v; } self.__purust_dyn_borrow_slow(" <> show f <> ") },\n"
+                Nothing -> ""
+            else ""
           matchArms = Array.foldMap (\entry -> case fieldKindOfStruct entry.structName f of
             Just fk -> "            Value::" <> entry.structName <> "(r) => return std::borrow::Cow::Owned(" <> fieldKindCoreBoxExpr fk ("r." <> field) <> "),\n"
             Nothing -> "            Value::" <> entry.structName <> "(r) => r." <> field <> ".as_ref().unwrap(),\n"

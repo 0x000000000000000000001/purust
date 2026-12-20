@@ -142,7 +142,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
           _, _ -> false
         breakNothing =
           if unboxedMaybe then "{ break " <> label <> " std::option::Option::None; }"
-          else "{ break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing); }"
+          else "{ break " <> label <> " " <> maybePrefix <> "Maybe::__purust_ctor_Nothing(); }"
         breakLeft errCode =
           if unboxedEither then "{ break " <> label <> " std::result::Result::Err(" <> errCode <> "); }"
           else "{ break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Left(" <> errCode <> ")); }"
@@ -448,7 +448,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
             NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Just") [ Tuple _ v ]) ->
               "__fm_acc = " <> boxToWithAlive accTy curBound curAlive v <> ";"
             NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Nothing") []) ->
-              "break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing);"
+              "break " <> label <> " " <> maybePrefix <> "Maybe::__purust_ctor_Nothing();"
             NeutralExpr (Branch bs def) ->
               let bsArr = NonEmptyArray.toArray bs
                   parts = Array.mapWithIndex (\i (Pair c b) ->
@@ -470,7 +470,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
             NeutralExpr (Fail _) -> "unimplemented!()"
             _ ->
               let mCode = boxToWithAlive maybeAdt curBound curAlive stepExpr
-              in "{ let __fm: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; match __fm.as_ref() { " <> maybePrefix <> "Maybe::Just(__fv) => __fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any "__fv.clone()" <> ", " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing), } }"
+              in "{ let __fm: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; match __fm.as_ref() { " <> maybePrefix <> "Maybe::Just(__fv) => __fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any "__fv.clone()" <> ", " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " " <> maybePrefix <> "Maybe::__purust_ctor_Nothing(), } }"
           ArrayMonadEither -> case stripCodegenWrappers stepExpr of
             NeutralExpr (CtorSaturated _ _ (ProperName "Either") (Ident "Right") [ Tuple _ v ]) ->
               "__fm_acc = " <> boxToWithAlive accTy curBound curAlive v <> ";"
@@ -540,7 +540,7 @@ emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity reu
               callExpr = "(__fm_fn)(" <> boxedAcc <> ", __fm_el)"
               stepStmt = case kind of
                 ArrayMonadMaybe ->
-                  "{ let __fm = (" <> callExpr <> ").unwrap_class_shared::<" <> maybePrefix <> "Maybe>(); match __fm.as_ref() { " <> maybePrefix <> "Maybe::Just(__fv) => __fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any "__fv.clone()" <> ", " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing), } }"
+                  "{ let __fm = (" <> callExpr <> ").unwrap_class_shared::<" <> maybePrefix <> "Maybe>(); match __fm.as_ref() { " <> maybePrefix <> "Maybe::Just(__fv) => __fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any "__fv.clone()" <> ", " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " " <> maybePrefix <> "Maybe::__purust_ctor_Nothing(), } }"
                 ArrayMonadEither ->
                   "{ let __fe = (" <> callExpr <> ").unwrap_class_shared::<" <> eitherPrefix <> "Either>(); match __fe.as_ref() { " <> eitherPrefix <> "Either::Right(__fv) => __fm_acc = " <> boxUnbox renames valueEnums globalClassFields currentMod accTy Any "__fv.clone()" <> ", " <> eitherPrefix <> "Either::Left(__fl) => break " <> label <> " std::rc::Rc::new(" <> eitherPrefix <> "Either::Left(__fl.clone())), } }"
                 ArrayMonadEffect ->

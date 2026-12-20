@@ -27,7 +27,7 @@ import Purust.Opt.LoopVecOpt (isSnocVecField, matchArraySnoc, matchTupleCtor, wo
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFoldStep2, freeVariables, isEffectNode, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (eqPureKeyExpr, inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch)
-import Purust.CodeGen.Map.Analysis (inlineFoldStepFnWithLimit, inlineRecHelperCall, isLinearStringMapRecField)
+import Purust.CodeGen.Map.Analysis (inlineFoldStepFnWithLimit, inlineRecHelperCall, isLinearStringMapRecField, isMapEmptyExpr)
 import Purust.CodeGen.List.Emit (emitTwoListQueueUpdate)
 import Purust.CodeGen.Map.ScalarRecLeaf (tryEmitScalarRecMapLeaf)
 import Purust.CodeGen.Map.BatchEmit (emitLinearMapUpdate)
@@ -256,6 +256,7 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                      Map.fromFoldable $ Array.mapMaybe (\f ->
                        if not (Map.member f.varName linearFieldMap)
                           && codegenExprTypeWithValueEnums valueEnums currentMod false f.ty == mapRustRepr
+                          && isMapEmptyExpr currentMod f.expr
                           && isLinearStringMapRecField currentMod reuseContext.localOrdKinds accParam f.key f.varName rwStep
                        then Just (Tuple f.varName { kind: LinearStringMap, varName: "__fl_sm_" <> f.varName })
                        else Nothing
@@ -324,9 +325,7 @@ emitScalarizedFoldRecordLet emitExpr renames valueEnums currentMod allZeroArity 
                          tyStr = codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
                      in case Map.lookup f.varName strMapFields, Map.lookup f.varName snocVecFields of
                        Just lm, _ ->
-                         "    let __fl_sm_init_" <> show i <> ": " <> tyStr <> " = " <> iCode <> ";\n" <>
-                         "    let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::from_map(__fl_sm_init_" <> show i <> ".as_ref());\n" <>
-                         "    drop(__fl_sm_init_" <> show i <> ");\n"
+                         "    let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::new();\n"
                        Nothing, Just vecNm ->
                          case mbSrcWorklist of
                            Just (Tuple _ wl) | worklistFieldVar == Just f.varName ->

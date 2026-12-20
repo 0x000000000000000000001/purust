@@ -39,6 +39,9 @@ type CoreUsageFilter =
   , borrowMethods :: Set.Set String
   , setMethods :: Set.Set String
   , materializeMethods :: Set.Set String
+  , mutatedStructs :: Set.Set String
+  , pruneUnused :: Boolean
+  , arenaRecords :: Boolean
   }
 
 scanPurustCoreUsage :: Array String -> CoreUsageFilter
@@ -52,6 +55,9 @@ parseCoreUsageTokens tokens =
     , borrowMethods: Set.empty
     , setMethods: Set.empty
     , materializeMethods: Set.empty
+    , mutatedStructs: Set.empty
+    , pruneUnused: true
+    , arenaRecords: false
     }
     tokens
   where
@@ -63,6 +69,7 @@ parseCoreUsageTokens tokens =
       "B:" -> acc { borrowMethods = Set.insert body acc.borrowMethods }
       "W:" -> acc { setMethods = Set.insert body acc.setMethods }
       "M:" -> acc { materializeMethods = Set.insert body acc.materializeMethods }
+      "U:" -> acc { mutatedStructs = Set.insert body acc.mutatedStructs }
       _ -> acc
 
 type ThreadingModuleInfo =
@@ -156,6 +163,7 @@ ffiRequiresThreaded src
             || String.contains (Pattern "CancelToken") line
             || String.contains (Pattern "tokio::") line
             || String.contains (Pattern "thread::spawn") line
+            || String.contains (Pattern "thread::Builder") line
             || String.contains (Pattern "rayon::") line
         ) codeLines
 

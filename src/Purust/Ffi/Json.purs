@@ -112,6 +112,7 @@ jsonHelpersSource =
   "        purust_core::Value::String(s) => std::option::Option::Some(serde_json::Value::String(purust_core::purust_string_to_utf8_lossy(s))),\n" <>
   "        purust_core::Value::SharedString(s) => std::option::Option::Some(serde_json::Value::String(s.to_utf8_lossy())),\n" <>
   "        purust_core::Value::Char(c) => std::option::Option::Some(serde_json::Value::String(purust_core::purust_string_to_utf8_lossy(&c.to_string()))),\n" <>
+  "        purust_core::Value::EmptyArray => std::option::Option::Some(serde_json::Value::Array(std::vec::Vec::new())),\n" <>
   "        purust_core::Value::Array(items) => std::option::Option::Some(serde_json::Value::Array(\n" <>
   "            items.iter().map(|el| __purust_to_json(el).unwrap_or(serde_json::Value::Null)).collect(),\n" <>
   "        )),\n" <>
@@ -160,7 +161,7 @@ jsonHelpersSource =
   "            }\n" <>
   "        }\n" <>
   "        serde_json::Value::String(s) => purust_core::Value::SharedString(purust_core::PursString::from_utf8_owned(s)),\n" <>
-  "        serde_json::Value::Array(xs) => purust_core::Value::Array(std::rc::Rc::new(xs.into_iter().map(__purust_from_json).collect())),\n" <>
+  "        serde_json::Value::Array(xs) => purust_core::mk_array(xs.into_iter().map(__purust_from_json).collect()),\n" <>
   "        serde_json::Value::Object(map) => purust_core::Value::record(map.into_iter().map(|(k, v)| (k, __purust_from_json(v)))),\n" <>
   "    }\n" <>
   "}\n"

@@ -49,10 +49,6 @@ valueCoreMethodsSource funcUnwraps =
   "    #[cold]\n    #[inline(never)]\n" <>
   "    fn into_unit_slow(self) { self.unwrap_unit(); }\n" <>
   "    #[inline(always)]\n" <>
-  "    pub fn drop_fast(self) {\n" <>
-  "        drop(self);\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
   "    pub fn unwrap_int(&self) -> i64 {\n" <>
   "        if let Value::Int(v) = self { *v } else { self.unwrap_int_slow() }\n" <>
   "    }\n" <>
@@ -274,6 +270,7 @@ valueCoreMethodsSource funcUnwraps =
   -- keep working through the boxed conversion in `unwrap_array`.
   "    pub fn unwrap_array(&self) -> std::rc::Rc<Vec<UnknownType>> {\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => std::rc::Rc::new(Vec::new()),\n" <>
   "            Value::Array(v) => v.clone(),\n" <>
   "            Value::Int32Array(v) => std::rc::Rc::new(v.iter().map(|&x| Value::Int(x as i64)).collect()),\n" <>
   "            Value::IntArray(v) => std::rc::Rc::new(v.iter().map(|x| Value::Int(*x)).collect()),\n" <>
@@ -284,7 +281,7 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn is_array(&self) -> bool {\n" <>
-  "        matches!(self.resolve(), Value::Array(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::NativeArray(_))\n" <>
+  "        matches!(self.resolve(), Value::EmptyArray | Value::Array(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::NativeArray(_))\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn int32_array(&self) -> Option<std::rc::Rc<Vec<i32>>> {\n" <>
@@ -330,13 +327,14 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn boxed_array_slice_now(&self) -> Option<&[UnknownType]> {\n" <>
-  "        match self { Value::Array(v) => Some(v.as_slice()), _ => None }\n" <>
+  "        match self { Value::EmptyArray => Some(&[]), Value::Array(v) => Some(v.as_slice()), _ => None }\n" <>
   "    }\n" <>
   -- Libraries that inspect the raw element vector convert an IntArray on
   -- demand; the boxed buffer is a fresh copy because those callers index or
   -- mutate it directly.
   "    pub fn boxed_array_view(&self) -> Option<std::rc::Rc<Vec<UnknownType>>> {\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => Some(std::rc::Rc::new(Vec::new())),\n" <>
   "            Value::Array(v) => Some(v.clone()),\n" <>
   "            Value::Int32Array(v) => Some(std::rc::Rc::new(v.iter().map(|&x| Value::Int(x as i64)).collect())),\n" <>
   "            Value::IntArray(v) => Some(std::rc::Rc::new(v.iter().map(|x| Value::Int(*x)).collect())),\n" <>
@@ -349,11 +347,12 @@ valueCoreMethodsSource funcUnwraps =
   -- buffer reference, which would touch the refcount on every access.
   "    #[inline(always)]\n" <>
   "    pub fn array_len(&self) -> usize {\n" <>
-  "        match self.resolve() { Value::Array(v) => v.len(), Value::Int32Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
+  "        match self.resolve() { Value::EmptyArray => 0, Value::Array(v) => v.len(), Value::Int32Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn array_get(&self, index: usize) -> UnknownType {\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => v[index].clone(),\n" <>
   "            Value::Int32Array(v) => Value::Int(v[index] as i64),\n" <>
   "            Value::IntArray(v) => Value::Int(v[index]),\n" <>
@@ -367,6 +366,7 @@ valueCoreMethodsSource funcUnwraps =
   "        if index < 0 { return None; }\n" <>
   "        let idx = index as usize;\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => None,\n" <>
   "            Value::Array(v) => v.get(idx).cloned(),\n" <>
   "            Value::Int32Array(v) => v.get(idx).map(|&n| Value::Int(n as i64)),\n" <>
   "            Value::IntArray(v) => v.get(idx).map(|&n| Value::Int(n)),\n" <>
@@ -380,6 +380,7 @@ valueCoreMethodsSource funcUnwraps =
   "        if index < 0 { return None; }\n" <>
   "        let idx = index as usize;\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => None,\n" <>
   "            Value::Array(v) => v.get(idx).map(std::borrow::Cow::Borrowed),\n" <>
   "            Value::Int32Array(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Int(n as i64))),\n" <>
   "            Value::IntArray(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Int(n))),\n" <>
@@ -393,6 +394,7 @@ valueCoreMethodsSource funcUnwraps =
   "        if index < 0 { return None; }\n" <>
   "        let idx = index as usize;\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => None,\n" <>
   "            Value::Array(v) => v.get(idx).map(|el| std::borrow::Cow::Borrowed(el.unwrap_string_ref())),\n" <>
   "            Value::NativeArray(v) => if idx < v.len() { Some(std::borrow::Cow::Owned(native_array_item(v, idx).into_string())) } else { None },\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
@@ -401,6 +403,7 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline(always)]\n" <>
   "    pub fn array_get_str_eq(&self, index: usize, target: &str) -> bool {\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => v[index].unwrap_string_ref() == target,\n" <>
   "            Value::NativeArray(v) => native_array_item(v, index).unwrap_string_ref() == target,\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
@@ -411,6 +414,7 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline(always)]\n" <>
   "    pub fn array_get_int(&self, index: usize) -> i64 {\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => if let Value::Int(x) = &v[index] { *x } else { panic!(\"Expected Int element\"); },\n" <>
   "            Value::Int32Array(v) => v[index] as i64,\n" <>
   "            Value::IntArray(v) => v[index],\n" <>
@@ -422,6 +426,7 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline(always)]\n" <>
   "    pub fn array_get_number(&self, index: usize) -> f64 {\n" <>
   "        match self.resolve() {\n" <>
+  "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => v[index].unwrap_number(),\n" <>
   "            Value::NumberArray(v) => v[index],\n" <>
   "            Value::Int32Array(v) => v[index] as f64,\n" <>

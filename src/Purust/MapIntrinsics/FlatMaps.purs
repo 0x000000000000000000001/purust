@@ -12,7 +12,7 @@ flatMapLines =
   , ") -> std::rc::Rc<Purs_Data_Maybe::Maybe> {"
   , "    match hm.get(&k) {"
   , "        std::option::Option::Some(v) => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Just(v.clone())),"
-  , "        std::option::Option::None => std::rc::Rc::new(Purs_Data_Maybe::Maybe::Nothing),"
+  , "        std::option::Option::None => __purust_maybe_nothing(),"
   , "    }"
   , "}"
   , ""

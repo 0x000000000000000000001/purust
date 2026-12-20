@@ -15,14 +15,17 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level, Pair(..))
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
 import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
+import Purust.CodeGen.Expr.AppPreludeEmit (isKnownPreludeDict)
 import Purust.CodeGen.Array.EmitTraverseCow (tryEmitCowTraverseMaybe)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.LetFlatChain (sinkShortCircuitLets, tryEmitAltJoinTco, tryEmitFlatLetChain, tryEmitFlatMapLet, tryEmitFusedListOrScalarRecLet, tryEmitTwoListPopLet)
+import Purust.CodeGen.Expr.LetScope (floatLetRhsLambda, sinkPureAbsIntoBranch, tightenDeadClosureLet)
 import Purust.CodeGen.Expr.LetFusedBranches (tryEmitFusedMapFindMinMax, tryEmitFusedRegexMatchLenBranch, tryEmitFusedSplitFold, tryEmitFusedUnconsBranch)
 import Purust.CodeGen.Expr.LetMapLookup (tryEmitFusedMapLookup)
 import Purust.CodeGen.Expr.LetOptBranch (tryEmitFusedOptBranch)
 import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectLetFn)
+import Purust.CodeGen.Expr.LetTailJoin (tryEmitTailJoinBlock)
 import Purust.CodeGen.Expr.LetUnboxed (shadowLetReuseContext, tryEmitBorrowedRefOrAdtLet, tryEmitCuSliceOrStackStrLet, tryEmitDeadCellTransfer, tryEmitDeferredDirectEffLet, tryEmitLinearOrQueueLet, tryEmitRecDeltaOrDirectRecLet, tryEmitUnboxedFieldLet, tryEmitUnboxedLet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, canHitFailCtor, continuesLoop, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, tailRecEffectCall)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, containsIdentifier, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, shadowReuseVars, unboxRet)
@@ -32,6 +35,7 @@ import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildr
 import Purust.CodeGen.Types (ExprCtx)
 import Purust.Opt.ArenaRegion.Analysis (letValProducesArena)
 import Purust.Opt.LocalSTArrayOpt (inlineReplicateIntoThawLet)
+import Purust.Opt.UnboxedRecState (withMovableRecStateVars)
 
 emitLetArm :: ExprCtx -> Maybe Ident -> Level -> NeutralExpr -> NeutralExpr -> String
 emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } mbId lvl val body =
@@ -225,10 +229,11 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         bodyReuse { activeArena = Just (ar { localArenaVars = Set.insert name ar.localArenaVars, rcInParams = Set.delete name ar.rcInParams }) }
                       _ -> bodyReuse
                     plainBodyCode = emitExpr renames valueEnums currentMod allZeroArity plainBodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
-                in if not reuseContext.devMode && isPureConstDictRecord val && not (containsIdentifier name plainBodyCode) then
+                in if not reuseContext.devMode && (isPureConstDictRecord val || isKnownPreludeDict currentMod val || isDeadPureValue val) && not (containsIdentifier name plainBodyCode) then
                      plainBodyCode
                    else
-                     "{\n    let mut " <> name <> " = " <> emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val <> ";\n" <>
+                     let valBoxCtx = withMovableRecStateVars boxCtx baseAlive val [ body ]
+                     in "{\n    let mut " <> name <> " = " <> emitExpr renames valueEnums currentMod allZeroArity valBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val <> ";\n" <>
                      deadCode <>
                      "    " <> plainBodyCode <> "\n}"
       in firstLazyOr
@@ -254,9 +259,12 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineReplicateIntoThawLet currentMod name val body) else Nothing
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineEffectLetWith reuseContext currentMod name val body) else Nothing
     , \_ -> map reEmitInlined (inlineJoinThunk name val body)
+    , \_ -> if isJust reuseContext.altFailJoin || isJust reuseContext.targetArrayPush || isJust reuseContext.targetUnboxedRet then Nothing else map reEmitInlined (floatLetRhsLambda reuseContext.localDirectFns mbId lvl val body)
     , \_ -> map reEmitInlined (inlineBranchAppLet name val body)
     , tryInlinePartialApp
     , \_ -> if inEffectBlock || isJust reuseContext.altFailJoin then Nothing else map reEmitInlined (sinkShortCircuitLets mbId lvl val body)
+    , \_ -> if isJust reuseContext.altFailJoin || isJust reuseContext.targetArrayPush || isJust reuseContext.targetUnboxedRet then Nothing else map reEmitInlined (sinkPureAbsIntoBranch reuseContext.localDirectFns mbId lvl val body)
+    , \_ -> if isJust reuseContext.altFailJoin || isJust reuseContext.targetArrayPush || isJust reuseContext.targetUnboxedRet then Nothing else map reEmitInlined (tightenDeadClosureLet reuseContext.localDirectFns mbId lvl val body)
     , \_ -> map reEmitInlined (inlineSingleStateTraverseLet currentMod reuseContext name val body)
     , \_ -> map reEmitInlined (inlineVirtualRecordLet currentMod name val body)
     , \_ -> map reEmitInlined (inlineSingleUseLazyLet currentMod name val body)
@@ -264,6 +272,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     , \_ -> map reEmitInlined (inlineLocalCtorHelperLet currentMod reuseContext.localCtorHelpers name mbId lvl val body)
     , \_ -> map reEmitInlined (inlineCtorBranchLet name mbId lvl val body)
     , \_ -> tryEmitAltJoinTco exprCtx name lvl newBound newMbLoop val body
+    , \_ -> tryEmitTailJoinBlock exprCtx name lvl newBound newMbLoop val body
     , \_ -> tryEmitDeadCellTransfer exprCtx val
     , \_ -> tryEmitLinearOrQueueLet exprCtx name newBound newMbLoop aliveForValOf deadCode val body
     , \_ -> tryEmitCuSliceOrStackStrLet exprCtx name newMbLoop usedInBody aliveForValOf val body

@@ -22,7 +22,7 @@ import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, STWorkerSpec)
 import Purust.CodeGen.TypeRepr (stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, codegenExprTypeWithValueEnums, boxUnbox, exprChildren, exprMentionsVar, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
-import Purust.CodeGen.Ir.Core (clearNestedFnLocals, dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars)
+import Purust.CodeGen.Ir.Core (clearNestedFnLocals, dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars, tcoLoopHead)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, expandLocalFnCaptures, bodyMayThrowWith)
@@ -486,7 +486,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                                      emitCore r =
                                        let fallbackLoop =
                                              let raw = emitExpr renames valueEnums currentMod allZeroArity r stEffLoop aritiesMap globalClassFields stEffBound loopBodyAlive true stEffBody
-                                             in "loop {\n            break " <> raw <> ";\n        }"
+                                             in tcoLoopHead it.nSan raw <> "\n            break " <> raw <> ";\n        }"
                                        in emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stEffLoop aritiesMap globalClassFields stEffBound loopBodyAlive it.nSan stEffParams effVarying stEffBody fallbackLoop
                                  in stSrInit <> asciiHoist.decls <> wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields asciiHoist.reuse stEffBound effVarying stEffBody emitCore
                                else
@@ -495,7 +495,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                              fallbackBodyCode =
                                if hasSelfTail then
                                  let raw = emitExpr renames valueEnums currentMod allZeroArity fnReuse0 workerLoop aritiesMap globalClassFields innerBound loopBodyAlive true expandedEffInner
-                                 in "loop {\n            break " <> raw <> ";\n        }"
+                                 in tcoLoopHead it.nSan raw <> "\n            break " <> raw <> ";\n        }"
                                else
                                  let nonTailLoop = map (\l -> l { tco = false }) workerLoop
                                  in emitExpr renames valueEnums currentMod allZeroArity fnReuse0 nonTailLoop aritiesMap globalClassFields innerBound loopBodyAlive true expandedEffInner
@@ -528,7 +528,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                                           emitEffBody curReuse isFast =
                                             let emitCore r =
                                                   let raw = emitExpr renames valueEnums currentMod allZeroArity r workerLoop aritiesMap globalClassFields innerBound loopBodyAlive true expandedEffInner
-                                                  in "loop {\n            break " <> raw <> ";\n        }"
+                                                  in tcoLoopHead it.nSan raw <> "\n            break " <> raw <> ";\n        }"
                                             in if isFast || not hasCell then
                                                  wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields curReuse innerBound effVarying expandedEffInner emitCore
                                                else emitCore curReuse
@@ -552,8 +552,8 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                                           i32Names = selectInt32LoopVars currentMod it.nSan paramPairs capPairs it.innerExpr
                                           i32Set = Set.fromFoldable i32Names
                                           wrapSl = wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields asciiHoist.reuse innerBound pureVarying it.innerExpr
-                                          b64 = asciiHoist.decls <> wrapSl (\r -> "loop {\n            break " <> renderPureBodyWith r workerLoop <> ";\n        }")
-                                          b32 = if Array.null i32Names then "" else asciiHoist.decls <> wrapSl (\r -> "loop {\n            break " <> renderPureBodyWith r (map (\l -> l { int32Vars = i32Set }) workerLoop) <> ";\n        }")
+                                          b64 = asciiHoist.decls <> wrapSl (\r -> let raw = renderPureBodyWith r workerLoop in tcoLoopHead it.nSan raw <> "\n            break " <> raw <> ";\n        }")
+                                          b32 = if Array.null i32Names then "" else asciiHoist.decls <> wrapSl (\r -> let raw = renderPureBodyWith r (map (\l -> l { int32Vars = i32Set }) workerLoop) in tcoLoopHead it.nSan raw <> "\n            break " <> raw <> ";\n        }")
                                       in wrapInt32LoopBodies i32Names b32 b64
                                     else
                                       let nonTailLoop = map (\l -> l { tco = false }) workerLoop

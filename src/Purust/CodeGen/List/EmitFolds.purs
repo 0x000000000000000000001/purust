@@ -20,8 +20,8 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (EmitExprFn, FlatMapKind(..), LoopContext, ReuseContext)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (inferTypeExpr, keyOrdValueCmpBody)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Ir.Core (inferTypeExpr, keyOrdValueCmpBody, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 import Purust.CodeGen.Map.Analysis (extractMapKeysOrValsExpr)
 import Purust.CodeGen.List.EmitProducer (emitProducerToVec, emitProducerToVecWith)
@@ -58,7 +58,9 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
           NeutralExpr (Local (Just (Ident n)) _) ->
             let nSan = sanitizeIdent n
                 localTy = fromMaybe Any (Map.lookup nSan bound)
-            in if codegenExprTypeWithValueEnums valueEnums currentMod false localTy == listRustRepr then
+            in if Set.member nSan reuseContext.borrowedAdtVars && codegenExprTypeWithValueEnums valueEnums currentMod false localTy == listRustRepr then
+                 Tuple "" nSan
+               else if codegenExprTypeWithValueEnums valueEnums currentMod false localTy == listRustRepr then
                  Tuple "" (nSan <> ".as_ref()")
                else
                  Tuple ("let __lk_" <> tag <> " = " <> emitBoxed listTy argAlive expr <> "; ") ("__lk_" <> tag <> ".as_ref()")
@@ -123,6 +125,29 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
         ListLength { list } ->
           let Tuple lBind lRef = emitBorrowedList "len" alive list
           in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("{ " <> lBind <> listModPrefix <> "__purust_list_length(" <> lRef <> ") }"))
+        ListToArray { list, reversed } ->
+          let revStmt = if reversed then "    __lf_out.reverse();\n" else ""
+          in if Array.null transforms then
+               let Tuple lBind lRef = emitBorrowedList "ta" alive list
+                   loopCode = "{\n    " <> lBind <> "let mut __lf_out: Vec<crate::UnknownType> = Vec::new();\n" <>
+                     "    let mut __lf_cur: &" <> listTypesPrefix <> "List = " <> lRef <> ";\n" <>
+                     "    while let " <> listTypesPrefix <> "List::Cons(ref __lf_h, ref __lf_t) = *__lf_cur {\n" <>
+                     "        __lf_out.push(__lf_h.clone());\n        __lf_cur = __lf_t.as_ref();\n    }\n" <> revStmt <>
+                     "    crate::mk_array(__lf_out)\n}"
+               in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Any loopCode)
+             else case buildTransformPipeline (Set.union alive transformFreeVars) of
+               Nothing -> Nothing
+               Just pipe ->
+                 let Tuple lBind lRef = emitBorrowedList "ta" (Set.union alive transformFreeVars) list
+                     pushExpr = if pipe.curIsRef then "(" <> pipe.curVar <> ").clone()"
+                                else boxUnbox renames valueEnums globalClassFields currentMod Any pipe.curTy pipe.curVar
+                     loopCode = "{\n    " <> lBind <> "let mut __lf_out: Vec<crate::UnknownType> = Vec::new();\n" <>
+                       "    let mut __lf_cur: &" <> listTypesPrefix <> "List = " <> lRef <> ";\n" <>
+                       "    while let " <> listTypesPrefix <> "List::Cons(ref __lf_h, ref __lf_t) = *__lf_cur {\n" <>
+                       "        __lf_cur = __lf_t.as_ref();\n" <> pipe.code <>
+                       "        __lf_out.push(" <> pushExpr <> ");\n    }\n" <> revStmt <>
+                       "    crate::mk_array(__lf_out)\n}"
+                 in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Any loopCode)
         ListSortBy { cmpKind, cmp, list } ->
           let lCode = emitBoxed listTy alive list
           in case cmpKind of
@@ -163,6 +188,129 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
             Nothing ->
               let eqCode = emitBoxed (Func [ Any, Any ] Boolean) (Set.union alive (freeVariables list)) eq
               in retList ("{ let __le = " <> eqCode <> "; " <> lBind <> listModPrefix <> "__purust_list_group_by(|__a: &crate::UnknownType, __b: &crate::UnknownType| __le(__a.clone(), __b.clone()), " <> lRef <> ") }")
+        ListAnyAll { isAll, pred, list } ->
+          let baseReuse = reuseContext { targetUnboxedRet = Nothing, targetArrayPush = Nothing }
+              initVal = if isAll then "true" else "false"
+              stopVal = if isAll then "false" else "true"
+              listAliveKeep = case localVarName list of
+                Just nm -> Set.singleton nm
+                Nothing -> Set.empty
+              aliveWithList = Set.union alive listAliveKeep
+              Tuple lBind lRef = emitBorrowedList "la" (Set.unions [ alive, freeVariables pred, transformFreeVars ]) list
+              peelLetsToAbs outerElTy curBound curReuse stmts e =
+                let curElTy = case unwrapType outerElTy of
+                      Any -> fromMaybe Any (Array.head (extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields curBound e)))
+                      _ -> outerElTy
+                in case extractDirectAbsParams 1 e of
+                  Just (Tuple params body) ->
+                    let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields curBound e)
+                        elParam = fromMaybe "_" (Array.index params 0)
+                        inferredArgTy = fromMaybe Any (Array.index argTys 0)
+                        elTy = if unwrapType inferredArgTy == Any then curElTy else inferredArgTy
+                    in Just { setupStmts: stmts, curBound, curReuse, elParam, elTy, body }
+                  Nothing -> case stripCodegenWrappers e of
+                    NeutralExpr (Let mbId lvl val inner)
+                      | nm <- localIdentOf mbId lvl
+                      , not (Set.member nm transformFreeVars) ->
+                      let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
+                          valAlive = Set.unions [ aliveWithList, transformFreeVars, freeVariables inner ]
+                          valCode = emitExpr renames valueEnums currentMod allZeroArity curReuse (argLoopContext mbLoop) aritiesMap globalClassFields curBound valAlive false val
+                          stmt = if nm == "_" then "    let _ = " <> valCode <> ";\n" else "    let mut " <> nm <> " = " <> valCode <> ";\n"
+                          nextBound = if nm == "_" then curBound else Map.insert nm valTy curBound
+                          nextReuse = if nm == "_" then curReuse else shadowReuseVars [ nm ] curReuse
+                      in peelLetsToAbs curElTy nextBound nextReuse (stmts <> stmt) inner
+                    _ -> Nothing
+              tryDirectCallEta = case stripCodegenWrappers pred of
+                _ | Just fullName <- directCallName currentMod pred
+                  , not (Set.member fullName allZeroArity)
+                  , Just fnTy <- Map.lookup fullName aritiesMap
+                  , [ elArgTy ] <- extractAllArgTypes fnTy ->
+                      let elIdent = Just (Ident "__purust_la_el")
+                          elLvl = Level (-1)
+                          body = NeutralExpr (App pred (NonEmptyArray.singleton (NeutralExpr (Local elIdent elLvl))))
+                      in Just { elParam: "__purust_la_el", elTy: elArgTy, body }
+                NeutralExpr (App g partialArgs)
+                  | pArr <- NonEmptyArray.toArray partialArgs
+                  , Just fullName <- directCallName currentMod g
+                  , not (Set.member fullName allZeroArity)
+                  , Just fnTy <- Map.lookup fullName aritiesMap
+                  , argTys <- extractAllArgTypes fnTy
+                  , Array.length argTys == Array.length pArr + 1
+                  , Array.all (\a -> isJust (localVarName a) || isTrivialPureArg a) pArr
+                  , not (Set.member "__purust_la_el" (freeVariables pred)) ->
+                      let elIdent = Just (Ident "__purust_la_el")
+                          elLvl = Level (-1)
+                          elArgTy = fromMaybe Any (Array.last argTys)
+                          body = NeutralExpr (App g (NonEmptyArray.snoc partialArgs (NeutralExpr (Local elIdent elLvl))))
+                      in Just { elParam: "__purust_la_el", elTy: elArgTy, body }
+                _ -> Nothing
+              emitListAnyAllLoop setupStmts pipeCode bindEl predCode =
+                let stopCond = if isAll then "!(" <> predCode <> ")" else predCode
+                    loopCode = "{\n    " <> lBind <> "\n" <> setupStmts <>
+                      "    let mut __la_res = " <> initVal <> ";\n" <>
+                      "    let mut __la_cur: &" <> listTypesPrefix <> "List = " <> lRef <> ";\n" <>
+                      "    while let " <> listTypesPrefix <> "List::Cons(ref __lf_h, ref __lf_t) = *__la_cur {\n" <>
+                      "        __la_cur = __lf_t.as_ref();\n" <>
+                      pipeCode <>
+                      "        if { " <> bindEl <> stopCond <> " } { __la_res = " <> stopVal <> "; break; }\n" <>
+                      "    }\n    __la_res\n}"
+                in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Boolean loopCode)
+              emitInlined setupStmts curBound curReuse elP elTy body =
+                let outerFree = Set.delete elP (freeVariables body)
+                    loopBound = if elP /= "_" then Map.insert elP elTy curBound else curBound
+                    loopAlive = Set.delete elP (Set.unions [ aliveWithList, outerFree, transformFreeVars ])
+                    shadowedReuse = if elP /= "_" then shadowReuseVars [ elP ] curReuse else curReuse
+                in if Array.null transforms then
+                     let noShadow = not (Set.member elP (boundNames body))
+                         canBorrowStr = elP /= "_" && unwrapType elTy == String && noShadow
+                           && strVarIsBorrowSafe currentMod aritiesMap curReuse.strBorrowFns Nothing elP body
+                         canBorrowEl = not canBorrowStr && elP /= "_"
+                           && codegenExprTypeWithValueEnums valueEnums currentMod false elTy == "crate::UnknownType"
+                           && noShadow
+                         predReuse =
+                           if canBorrowStr then shadowedReuse { borrowedStrVars = Set.insert elP shadowedReuse.borrowedStrVars }
+                           else if canBorrowEl then shadowedReuse { borrowedRefValVars = Set.insert elP shadowedReuse.borrowedRefValVars }
+                           else shadowedReuse
+                         bindEl = if elP == "_" then ""
+                           else if canBorrowStr then "let " <> elP <> ": &str = (__lf_h).unwrap_string_ref(); "
+                           else if canBorrowEl then "let " <> elP <> ": &crate::UnknownType = __lf_h; "
+                           else "let mut " <> elP <> " = " <> unboxBorrowedVal elTy "__lf_h" <> "; "
+                         predRaw = emitExpr renames valueEnums currentMod allZeroArity predReuse (argLoopContext mbLoop) aritiesMap globalClassFields loopBound loopAlive false body
+                         predCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) predRaw
+                     in emitListAnyAllLoop setupStmts "" bindEl predCode
+                   else case buildTransformPipeline (Set.unions [ aliveWithList, outerFree, transformFreeVars ]) of
+                     Nothing -> Nothing
+                     Just pipe ->
+                       let elExpr = if pipe.curIsRef then unboxBorrowedVal elTy pipe.curVar
+                                    else boxUnbox renames valueEnums globalClassFields currentMod elTy pipe.curTy pipe.curVar
+                           bindEl = if elP /= "_" then "let mut " <> elP <> " = " <> elExpr <> "; " else ""
+                           predRaw = emitExpr renames valueEnums currentMod allZeroArity shadowedReuse (argLoopContext mbLoop) aritiesMap globalClassFields loopBound loopAlive false body
+                           predCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) predRaw
+                       in emitListAnyAllLoop setupStmts pipe.code bindEl predCode
+          in case peelLetsToAbs Any bound baseReuse "" pred of
+            Just r -> emitInlined r.setupStmts r.curBound r.curReuse r.elParam r.elTy r.body
+            Nothing -> case tryDirectCallEta of
+              Just r -> emitInlined "" bound baseReuse r.elParam r.elTy r.body
+              Nothing ->
+                let predTy = inferTypeExpr currentMod aritiesMap globalClassFields bound pred
+                    pArgTy = fromMaybe Any (Array.head (extractAllArgTypes predTy))
+                    pRetTy = extractFinalRetType predTy
+                    retIsBool = unwrapType pRetTy == Boolean
+                    targetPredTy = Func [ pArgTy ] (if retIsBool then Boolean else Any)
+                    predFnCode = emitBoxed targetPredTy (Set.unions [ aliveWithList, transformFreeVars ]) pred
+                    setupStmts = "    let __la_pred = " <> predFnCode <> ";\n"
+                    invokeRaw = "(__la_pred).invoke(__la_v_el)"
+                    predCode = if retIsBool then invokeRaw else boxUnbox renames valueEnums globalClassFields currentMod Boolean Any invokeRaw
+                in if Array.null transforms then
+                     let bindEl = "let __la_v_el = " <> unboxBorrowedVal pArgTy "__lf_h" <> "; "
+                     in emitListAnyAllLoop setupStmts "" bindEl predCode
+                   else case buildTransformPipeline (Set.unions [ aliveWithList, freeVariables pred, transformFreeVars ]) of
+                     Nothing -> Nothing
+                     Just pipe ->
+                       let elExpr = if pipe.curIsRef then unboxBorrowedVal pArgTy pipe.curVar
+                                    else boxUnbox renames valueEnums globalClassFields currentMod pArgTy pipe.curTy pipe.curVar
+                           bindEl = "let __la_v_el = " <> elExpr <> "; "
+                       in emitListAnyAllLoop setupStmts pipe.code bindEl predCode
         ListFoldl { foldFn, init, list } -> case extractAbsParams 2 foldFn of
           Just (Tuple [ accP, elP ] body) ->
             let fTy = inferTypeExpr currentMod aritiesMap globalClassFields bound foldFn
@@ -414,7 +562,27 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
                                 "        " <> bindAcc <> bindElPipe <> "__lf_acc = " <> stepCode <> ";\n" <>
                                 "    }\n    __lf_acc\n}"
                           in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy loopCode)
-          _ -> Nothing
+          _ ->
+            let fTy = inferTypeExpr currentMod aritiesMap globalClassFields bound foldFn
+                argTys = extractAllArgTypes fTy
+                rawAccTy = fromMaybe Any (Array.index argTys 0)
+                rawElTy = fromMaybe Any (Array.index argTys 1)
+                rawRetTy = extractFinalRetType fTy
+                sameAccRet = Array.length argTys >= 2 && codegenExprTypeWithValueEnums valueEnums currentMod true rawAccTy == codegenExprTypeWithValueEnums valueEnums currentMod true rawRetTy
+                accTy = if sameAccRet then rawAccTy else Any
+                elTy = if sameAccRet then rawElTy else Any
+                accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+                fnCode = emitBoxed (Func [ accTy, elTy ] accTy) (Set.unions [ alive, freeVariables init, transformFreeVars, freeVariables list ]) foldFn
+                initCode = emitBoxed accTy (Set.unions [ alive, transformFreeVars, freeVariables list ]) init
+                Tuple lBind lRef = emitBorrowedList "fl" (Set.union alive transformFreeVars) list
+            in if Array.null transforms then
+                 let elExpr = unboxBorrowedVal elTy "__lf_h"
+                     loopCode = "{\n    let __lf_fn = " <> fnCode <> ";\n    let mut __lf_acc: " <> accTyStr <> " = " <> initCode <> ";\n    " <> lBind <>
+                       "let mut __lf_cur: &" <> listTypesPrefix <> "List = " <> lRef <> ";\n" <>
+                       "    while let " <> listTypesPrefix <> "List::Cons(ref __lf_h, ref __lf_t) = *__lf_cur {\n" <>
+                       "        __lf_acc = (__lf_fn).invoke(__lf_acc, " <> elExpr <> ");\n        __lf_cur = __lf_t.as_ref();\n    }\n    __lf_acc\n}"
+                 in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy loopCode)
+               else Nothing
         ListFoldlZipReverseSelf { foldFn, init, zipFn, list } ->
           case extractAbsParams 2 foldFn, extractAbsParams 2 zipFn of
             Just (Tuple [ accP, elP ] fBody), Just (Tuple [ zaP, zbP ] zBody) ->

@@ -250,7 +250,7 @@ fn caf_tree() -> perceus_ptr::PerceusPtr<MyTree> {
             name: PursString::from("root-αβ"),
             meta: rec,
             left: leaf(),
-            right: leaf(),
+            right: purust_core::adt_new(MyTree::Leaf),
         })
     }).clone()
 }
@@ -263,11 +263,33 @@ fn sum_tree(t: &MyTree) -> i64 {
 }
 
 fn main() {
-    // 1. Immortal singleton and CAF checks
+    // 1. Immortal singleton, transitive CAF freeze, and immortal heap hooks
+    static HOOK_ENTRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static HOOK_LEAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe fn test_enter_heap() -> *mut std::ffi::c_void {
+        HOOK_ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        0x1234usize as *mut std::ffi::c_void
+    }
+    unsafe fn test_leave_heap(prev: *mut std::ffi::c_void) {
+        assert_eq!(prev as usize, 0x1234usize);
+        HOOK_LEAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    purust_core::module_values::register_immortal_heap_hooks(test_enter_heap, test_leave_heap);
+
     let l = leaf();
     assert!(l.is_immortal(), "OnceLock Leaf singleton must be immortal");
     let c = caf_tree();
     assert!(c.is_immortal(), "CAF tree must be immortal");
+    if let MyTree::Node { meta, right, .. } = &*c {
+        assert!(right.is_immortal(), "Child PerceusPtr inside CAF must be transitively immortal");
+        assert_eq!(meta.__purust_borrow_tag().unwrap_int(), 42);
+    }
+    assert!(HOOK_ENTRIES.load(std::sync::atomic::Ordering::Relaxed) >= 1, "CAF init must invoke immortal heap enter hook");
+    assert_eq!(
+        HOOK_ENTRIES.load(std::sync::atomic::Ordering::Relaxed),
+        HOOK_LEAVES.load(std::sync::atomic::Ordering::Relaxed),
+        "Every immortal heap enter must balance with leave"
+    );
 
     // 2. Mixed Value::box_shared + into_class_perceus / into_class + make_mut / unwrap_or_clone_fast
     let v_perceus = Value::box_shared(c.clone());
@@ -382,4 +404,126 @@ fn main() {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('PerceusLowering keeps FFI pure when use std::rc::Rc has no bare Rc:: calls alongside Value::Int32Array and std::rc::Rc::new wrappers', () => {
+  const maybeSrc = `
+pub enum Maybe { Nothing, Just(purust_core::Value) }
+purust_core::purust_impl_adt!(Maybe);
+`;
+  const cpSrc = `
+// __PURUST_FFI_BEGIN__
+use std::rc::Rc;
+use Purs_Data_Maybe::Maybe;
+pub fn check(m: Rc<Maybe>, v: purust_core::Value) -> Rc<Maybe> {
+    if let purust_core::Value::Int32Array(_ints) = v.resolve() { return m; }
+    m
+}
+pub fn wrap(f: purust_core::Func1<i64, i64>) -> purust_core::Func1<i64, i64> {
+    purust_core::Func1::Shared(std::rc::Rc::new(move |x| f.invoke(x)))
+}
+// __PURUST_FFI_END__
+`;
+  const mods = mapFromFoldable(ordString)(foldableArray)([
+    new Tuple('Data_Maybe', extractModulePerceusInfo('Data_Maybe')(maybeSrc)),
+    new Tuple('Data_String_CodePoints', extractModulePerceusInfo('Data_String_CodePoints')(cpSrc)),
+  ]);
+  const plan = computePerceusPlan(mods);
+  assert.equal(setMember(ordString)('Data_String_CodePoints')(plan.pureFfiMods), true);
+  assert.equal(plan.perceusTypes.includes('Data_Maybe::Maybe'), true);
+  const lowered = threadedModuleRust('Data_String_CodePoints')(plan.perceusTypes)(true)(cpSrc);
+  assert.match(lowered, /use ::perceus_ptr::PerceusPtr as Rc;/);
+  assert.match(lowered, /Func1::Shared\(std::sync::Arc::new\(/);
+});
+
+test('PerceusLowering upgrades explicit std::rc::Rc FFI with Rc::ptr_eq, Rc::new(Adt::...), and Value::Array(Vec::new())', () => {
+  const typeSrc = `
+pub enum AstType { TInt, TStr }
+purust_core::purust_impl_adt!(AstType);
+pub enum AstMap { Leaf }
+purust_core::purust_impl_adt!(AstMap);
+`;
+  const memoSrc = `
+pub enum CompKey { CompKey(i64, std::rc::Rc<Purs_Demo_Ast::AstType>) }
+purust_core::purust_impl_adt!(CompKey);
+// __PURUST_FFI_BEGIN__
+pub fn same_ref(a: std::rc::Rc<Purs_Demo_Ast::AstType>, b: std::rc::Rc<Purs_Demo_Ast::AstType>) -> bool {
+    std::rc::Rc::ptr_eq(&a, &b)
+}
+pub fn mk_key(_m: std::rc::Rc<Purs_Demo_Ast::AstMap>, t: std::rc::Rc<Purs_Demo_Ast::AstType>) -> (purust_core::Value, std::rc::Rc<CompKey>) {
+    let arr = purust_core::Value::Array(std::rc::Rc::new(Vec::new()));
+    let key = std::rc::Rc::new(CompKey::CompKey(1, t));
+    (arr, key)
+}
+// __PURUST_FFI_END__
+`;
+  const unsafeVarSrc = `
+pub enum UnsafeVarAdt { Uv(i64) }
+purust_core::purust_impl_adt!(UnsafeVarAdt);
+// __PURUST_FFI_BEGIN__
+pub fn wrap_var(x: UnsafeVarAdt) -> std::rc::Rc<UnsafeVarAdt> {
+    std::rc::Rc::new(x)
+}
+// __PURUST_FFI_END__
+`;
+  const mods = mapFromFoldable(ordString)(foldableArray)([
+    new Tuple('Demo_Ast', extractModulePerceusInfo('Demo_Ast')(typeSrc)),
+    new Tuple('Demo_Memo', extractModulePerceusInfo('Demo_Memo')(memoSrc)),
+    new Tuple('Demo_UnsafeVar', extractModulePerceusInfo('Demo_UnsafeVar')(unsafeVarSrc)),
+  ]);
+  const plan = computePerceusPlan(mods);
+  assert.equal(setMember(ordString)('Demo_Memo')(plan.pureFfiMods), true, 'Explicit std::rc::Rc FFI with ptr_eq and explicit ADT new must be pure');
+  assert.equal(plan.perceusTypes.includes('Demo_Ast::AstType'), true, 'AstType must upgrade to PerceusPtr');
+  assert.equal(plan.perceusTypes.includes('Demo_Ast::AstMap'), true, 'AstMap must upgrade to PerceusPtr');
+  assert.equal(plan.perceusTypes.includes('Demo_Memo::CompKey'), true, 'CompKey must upgrade to PerceusPtr');
+  assert.equal(setMember(ordString)('Demo_UnsafeVar')(plan.pureFfiMods), false, 'Rc::new(var) without use std::rc::Rc must stay conservatively Arc');
+  assert.equal(plan.perceusTypes.includes('Demo_UnsafeVar::UnsafeVarAdt'), false, 'UnsafeVarAdt must remain Arc-pinned');
+
+  const lowered = threadedModuleRust('Demo_Memo')(plan.perceusTypes)(true)(memoSrc);
+  assert.match(lowered, /perceus_ptr::PerceusPtr<Purs_Demo_Ast::AstType>/);
+  assert.match(lowered, /perceus_ptr::PerceusPtr<Purs_Demo_Ast::AstMap>/);
+  assert.match(lowered, /perceus_ptr::PerceusPtr<CompKey>/);
+  assert.match(lowered, /purust_core::adt_ptr_eq\(&a, &b\)/);
+  assert.match(lowered, /Value::Array\(std::sync::Arc::new\(Vec::new\(\)\)\)/, 'Non-ADT Vec::new must stay Arc::new');
+  assert.match(lowered, /purust_core::adt_new\(CompKey::CompKey\(1, t\)\)/, 'Explicit Perceus ADT new must become adt_new');
+});
+
+test('threadedModuleRust rewrites Cell<Value>/Cell<PursString>/memoizedWithRef to get_or_init_immortal', () => {
+  const src = `
+pub enum Dummy { D }
+purust_core::purust_impl_adt!(Dummy);
+pub fn caf_val() -> purust_core::Value {
+static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<purust_core::Value> = purust_core::module_values::Cell::new();
+let slot = &__PURUST_MODULE_VALUE;
+slot.get_or_init("caf_val", || purust_core::Value::Int(1)).clone()
+}
+pub fn caf_ref() -> i64 {
+static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<purust_core::PursString> = purust_core::module_values::Cell::new();
+let slot = &__PURUST_MODULE_VALUE;
+let __r: &purust_core::PursString = slot.get_or_init("caf_ref", || purust_core::PursString::from("hi"));
+__r.len() as i64
+}
+`;
+  const lowered = threadedModuleRust('Demo_Caf')(['Demo_Caf::Dummy'])(false)(src);
+  assert.match(lowered, /slot\.get_or_init_immortal\("caf_val"/);
+  assert.match(lowered, /let __r: &purust_core::PursString = slot\.get_or_init_immortal\("caf_ref"/);
+});
+
+test('threadedModuleRust upgrades __PURUST_CONST_CTOR and __PURUST_CONST_REC (including braces inside string literals) to immortal OnceLock', () => {
+  const src = `
+pub enum Lit { L(purust_core::PursString) }
+purust_core::purust_impl_adt!(Lit);
+pub fn mk_const() -> (std::rc::Rc<Lit>, purust_core::Value) {
+    let a = { std::thread_local! { static __PURUST_CONST_CTOR: std::cell::OnceCell<std::rc::Rc<Lit>> = const { std::cell::OnceCell::new() }; } __PURUST_CONST_CTOR.with(|__slot| __slot.get_or_init(|| { std::rc::Rc::new(Lit::L(const { purust_core::PursString::from_static_inline_ascii("{brace}") })) }).clone()) };
+    let b = { std::thread_local! { static __PURUST_CONST_REC: std::cell::OnceCell<purust_core::Value> = const { std::cell::OnceCell::new() }; } __PURUST_CONST_REC.with(|__slot| __slot.get_or_init(|| { purust_core::Record_a::into_value(Record_a { ..Default::default() }) }).clone()) };
+    (a, b)
+}
+`;
+  const lowered = threadedModuleRust('Demo_Lit')(['Demo_Lit::Lit'])(false)(src);
+  assert.match(lowered, /static __PURUST_CONST_CTOR: std::sync::OnceLock<perceus_ptr::PerceusPtr<Lit>>/);
+  assert.match(lowered, /static __PURUST_CONST_REC: std::sync::OnceLock<purust_core::Value>/);
+  assert.match(lowered, /with_immortal_heap/);
+  assert.match(lowered, /PurustFreeze::freeze_immortal/);
+  assert.ok(lowered.includes('"{brace}"'), 'String literal containing braces must remain intact');
+  assert.ok(!lowered.includes('std::thread_local!'), 'All __PURUST_CONST_* thread_locals must upgrade in threaded mode');
 });

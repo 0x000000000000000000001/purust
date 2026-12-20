@@ -32,6 +32,7 @@ import Purust.CodeGen.Loop.Analysis (borrowedReadVars, convertUnboxedRet, onlyBo
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, exprChildren, extractAllArgTypes, fieldBase, freeVariables, localIdentOf, localVarName, recordFieldIdent, recordStructName, sanitizeIdent, unwrapType)
 import Purust.CodeGen.Types (ArrayPushTarget(..), ExprCtx, LinearLoopMapKind(..), UnboxedRetKind(..))
+import Purust.Opt.UnboxedRecState (withMovableRecStateVars)
 import Purust.Utf16 (rustCharLiteral, rustStrLiteral)
 
 emitEffectClosure :: ExprCtx -> String
@@ -298,7 +299,10 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
         let raw = if Set.member name alive then name <> ".clone()" else name
         in convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod vk tk raw
       Just vk, Nothing ->
-        boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod vk (if Set.member name alive then name <> ".clone()" else name)
+        let raw = if Set.member name alive then name <> ".clone()" else name
+            boxed = boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod vk raw
+            localTy = fromMaybe Any (Map.lookup name bound)
+        in boxUnbox renames valueEnums globalClassFields currentMod localTy (boxedTyForUnboxed vk) boxed
       Nothing, Just tk ->
         if tk == UnboxedStrArray && Map.member name reuseContext.snocStrParams then
           case reuseContext.fusedInlineStr of
@@ -422,7 +426,9 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
           let vals = Array.mapWithIndex (\i (Tuple fTy v) ->
                 let subsequent = Array.drop (i + 1) fieldExprs
                     aliveForV = Set.union alive (Array.foldl Set.union Set.empty (map (\(Tuple _ sv) -> freeVariables sv) subsequent))
-                    vCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (map (\l -> l { tco = false }) mbLoop) aritiesMap globalClassFields bound aliveForV false v
+                    otherVs = Array.mapMaybe (\(Tuple j (Tuple _ sv)) -> if j == i then Nothing else Just sv) (Array.mapWithIndex Tuple fieldExprs)
+                    vBoxCtx = withMovableRecStateVars boxCtx alive v otherVs
+                    vCode = emitExpr renames valueEnums currentMod allZeroArity vBoxCtx (map (\l -> l { tco = false }) mbLoop) aritiesMap globalClassFields bound aliveForV false v
                     vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
                 in boxUnbox renames valueEnums globalClassFields currentMod fTy vTy vCode
               ) fieldExprs
@@ -432,7 +438,9 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
       let fields = String.joinWith ", " (Array.mapWithIndex (\i (Prop k v) ->
             let subsequent = Array.drop (i + 1) props
                 aliveForV = Set.union alive (Array.foldl Set.union Set.empty (map (\(Prop _ sv) -> freeVariables sv) subsequent))
-                vCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForV false v
+                otherVs = Array.mapMaybe (\(Tuple j (Prop _ sv)) -> if j == i then Nothing else Just sv) (Array.mapWithIndex Tuple props)
+                vBoxCtx = withMovableRecStateVars boxCtx alive v otherVs
+                vCode = emitExpr renames valueEnums currentMod allZeroArity vBoxCtx Nothing aritiesMap globalClassFields bound aliveForV false v
                 vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
                 targetTy = case lookupRecordFieldKind reuseContext.typedRecordLayouts targetSn k of
                   Just fk -> fieldKindExprType fk

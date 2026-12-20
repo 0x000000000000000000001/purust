@@ -23,7 +23,7 @@ import Purust.CodeGen.Array.IntSliceCaps (collectTopLevelBoxedSliceParams, colle
 import Purust.CodeGen.Expr.CpsDefuncEmit (tryEmitCpsDefunc)
 import Purust.CodeGen.Expr.CtorHelperExpand (analyzeInvariantIntArrayParam, expandLocalCtorHelpers)
 import Purust.CodeGen.Ir.Analysis (continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapColdFallback, wrapInt32LoopBodies)
-import Purust.CodeGen.Ir.Core (buildCallBindingGroupAt, dedupArgs, hasDirectUncurriedVarCall, hasTailSelfCall, inferTypeExpr, shapeFunctionType)
+import Purust.CodeGen.Ir.Core (buildCallBindingGroupAt, dedupArgs, hasDirectUncurriedVarCall, hasTailSelfCall, inferTypeExpr, shapeFunctionType, tcoLoopHead)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, tryCurriedEffectWorker)
 import Purust.CodeGen.List.TrmcEmit (tryEmitTopTrmcSpine)
 import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec, wrapClosedLoopCellWithSelf)
@@ -65,6 +65,7 @@ type FnBodyInput =
   , mbDirectEffName :: Maybe String
   , mbStrBorrow :: Maybe (Set.Set Int)
   , mbAdtBorrow :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
+  , mbValBorrow :: Maybe (Set.Set Int)
   , mbUnboxedRet :: Maybe UnboxedRetKind
   , mbFnAscii :: Maybe (Array Int)
   }
@@ -86,8 +87,8 @@ emitExtractedFnBody inp body =
   let
     specialized = firstLazy
       [ \_ -> if inp.isSelfRecursive then map (emitCurriedEffWorker inp) (tryCurriedEffectWorker inp.modNameStr inp.identName inp.rawIdentName inp.mergedArities inp.globalClassFields inp.bound inp.deduped inp.argTypes inp.retType body) else Nothing
-      , \_ -> if inp.isSelfRecursive && isNothing inp.mbStrBorrow && isNothing inp.mbAdtBorrow && isNothing inp.mbUnboxedRet then map (\c -> Tuple c true) (tryEmitTopTrmcSpine inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext inp.mergedArities inp.globalClassFields inp.bound inp.identName inp.deduped inp.argTypes inp.retType body) else Nothing
-      , \_ -> if inp.isSelfRecursive && isNothing inp.mbUnboxedRet then map (\c -> Tuple c true) (tryEmitCpsDefunc inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext inp.mergedArities inp.globalClassFields inp.bound inp.identName inp.deduped inp.argTypes inp.retType body) else Nothing
+      , \_ -> if inp.isSelfRecursive && isNothing inp.mbStrBorrow && isNothing inp.mbAdtBorrow && isNothing inp.mbValBorrow && isNothing inp.mbUnboxedRet then map (\c -> Tuple c true) (tryEmitTopTrmcSpine inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext inp.mergedArities inp.globalClassFields inp.bound inp.identName inp.deduped inp.argTypes inp.retType body) else Nothing
+      , \_ -> if inp.isSelfRecursive && isNothing inp.mbValBorrow && isNothing inp.mbUnboxedRet then map (\c -> Tuple c true) (tryEmitCpsDefunc inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext inp.mergedArities inp.globalClassFields inp.bound inp.identName inp.deduped inp.argTypes inp.retType body) else Nothing
       ]
   in case specialized of
     Just res -> res
@@ -115,7 +116,7 @@ emitCurriedEffWorker { emitExpr, renames, valueEnums, modNameStr, allZeroArity, 
     hoistedLive = Set.fromFoldable (map _.varName hoisted.decls)
     emitEffLoopBody curReuse _ =
       let raw = emitExpr renames valueEnums modNameStr allZeroArity curReuse workerLoop workerArities globalClassFields workerBound hoistedLive true hoisted.body
-      in "loop {\n        break " <> raw <> ";\n    }"
+      in tcoLoopHead identName raw <> "\n        break " <> raw <> ";\n    }"
     workerParamSet = Set.fromFoldable (map sanitizeIdent workerParams)
     wrappedEffLoop = wrapClosedLoopCellWithSelf (Just identName) valueEnums modNameStr hoistReuse workerArities globalClassFields workerBound workerParamSet hoisted.body emitEffLoopBody
     workerBodyCode =
@@ -301,7 +302,7 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
          else boxUnbox renames valueEnums globalClassFields modNameStr retType bTy raw
     i64Code = renderTopBodyWith topLoopReuse effMbLoop
     i32Names = if isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody then selectInt32LoopVars modNameStr identName effParamPairs [] effTopBody else []
-    wrapLoop normalCode = "loop {\n            break " <> normalCode <> ";\n        }"
+    wrapLoop normalCode = tcoLoopHead identName normalCode <> "\n            break " <> normalCode <> ";\n        }"
     wrapIntArrSlice emitCore = case topInvIntArrMb of
       Just ia ->
         let fastReuse32 = topLoopReuse { intArraySliceVars = Map.insert ia.param ia.sliceVar topLoopReuse.intArraySliceVars, int32SliceVars = Set.insert ia.param topLoopReuse.int32SliceVars }
@@ -354,7 +355,7 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
     else if not (Array.null topNonRecIntSlices) || not (Array.null topNonRecBoxedSlices) then
       Tuple (ufnDecls <> wrapNonRecIntSlices topNonRecIntSlices topLoopReuse (\r1 -> wrapNonRecBoxedSlices topNonRecBoxedSlices r1 (\curReuse -> renderTopBodyWith curReuse effMbLoop))) false
     else if Array.null ufnEntries then Tuple i64Code false
-    else if isSelfRecursive then Tuple (ufnDecls <> "loop {\n            break " <> i64Code <> ";\n        }") true
+    else if isSelfRecursive then Tuple (ufnDecls <> tcoLoopHead identName i64Code <> "\n            break " <> i64Code <> ";\n        }") true
     else Tuple (ufnDecls <> i64Code) false
   else
     let i32Loop = Just { name: identName, params: effDeduped, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.fromFoldable i32Names }
@@ -396,7 +397,7 @@ emitUnextractedFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity,
               fallback =
                 "{\nfn " <> identName <> "(" <> workerArgs <> ") -> "
                 <> codegenExprTypeWithValueEnums valueEnums modNameStr true workerReturn <> " {\n"
-                <> "    loop {\n        break " <> workerCode <> ";\n    }\n}\n"
+                <> "    " <> tcoLoopHead identName workerCode <> "\n        break " <> workerCode <> ";\n    }\n}\n"
                 <> "(" <> call <> ")(" <> String.joinWith ", " (Array.drop prefixArity passedArgs) <> ")\n}"
           in case deduped, argTypes, retType of
             [ count, callback, seed ], [ Int, Func [ Int ] Int, Int ], Int

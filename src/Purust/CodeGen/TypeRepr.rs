@@ -57,9 +57,10 @@ enum PurustCodegenRenderType<'a> {
     },
 }
 
-fn purust_codegen_string_array(value: &Value) -> Option<&std::rc::Rc<Vec<Value>>> {
+fn purust_codegen_string_array(value: &Value) -> Option<&[Value]> {
     match value.resolve() {
-        Value::Array(items) => Some(items),
+        Value::EmptyArray => Some(&[]),
+        Value::Array(items) => Some(items.as_slice()),
         _ => None,
     }
 }
@@ -472,7 +473,8 @@ fn purust_codegen_simple_coercion<'a>(
     let act = purust_codegen_render_unwrapped(enums, current_mod, true, &actual)?;
     if exp == act || code.starts_with("unimplemented!()")
         || (code.starts_with("/* Typed ") && code.contains("unimplemented!()") && !code.contains('\n'))
-        || code.ends_with("continue;\n    }") {
+        || code.ends_with("continue;\n    }")
+        || (code.ends_with(";\n    }") && code.get(code.len().saturating_sub(80)..).is_some_and(|t| t.contains("continue '__purust_tco_"))) {
         return Some(PurustCodegenCoercion::Wrap("", ""));
     }
     if matches!(expected, PurustCodegenRenderType::Func { .. } | PurustCodegenRenderType::Plain(ExprType::ADT(..)))

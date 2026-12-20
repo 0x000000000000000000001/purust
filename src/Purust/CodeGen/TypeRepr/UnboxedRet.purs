@@ -94,13 +94,13 @@ boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod uk co
     UnboxedRightTupleUnpacked _ t0 t1 ->
       "{ let (__ub_0, __ub_1) = " <> code <> "; std::rc::Rc::new(" <> eitherPrefix <> "Either::Right(purust_core::Value::box_shared(std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(" <> toAny t0 "__ub_0" <> ", " <> toAny t1 "__ub_1" <> "))))) }"
     UnboxedMaybe t ->
-      "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> toAny t "__ub_v" <> ")), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) } }"
+      "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> toAny t "__ub_v" <> ")), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() } }"
     UnboxedMaybeRef ->
-      "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just((*__ub_v).clone())), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) } }"
+      "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just((*__ub_v).clone())), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() } }"
     UnboxedMaybeStrRef ->
-      "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::mk_shared_string(__ub_v.to_owned()))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) } }"
+      "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::mk_shared_string(__ub_v.to_owned()))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() } }"
     UnboxedMaybeAdtRef _ ->
-      "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::box_shared(std::rc::Rc::new((*__ub_v).clone())))), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) } }"
+      "{ match " <> code <> " { std::option::Option::Some(__ub_v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::box_shared(std::rc::Rc::new((*__ub_v).clone())))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() } }"
     UnboxedRecord fs ->
       let baseStructName = recordStructNameReference renames (map (\(Tuple k _) -> k) fs)
           structName = resolveSpecializedRecordStruct typedLayouts baseStructName (map (\(Tuple k t) -> Tuple k (unwrapType t)) fs)
@@ -121,6 +121,7 @@ classifyExprTypeUnboxed :: ValueEnums -> String -> Map String ExprType -> Map St
 classifyExprTypeUnboxed valueEnums currentMod aritiesMap globalClassFields ty =
   let tuplePrefix = if currentMod == "Data_Tuple" then "crate::" else "Purs_Data_Tuple::"
       eitherPrefix = if currentMod == "Data_Either" then "crate::" else "Purs_Data_Either::"
+      maybePrefix = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
       repr = codegenExprTypeWithValueEnumsPure (Set.toMap valueEnums) currentMod true ty
       isTupleTy t = codegenExprTypeWithValueEnumsPure (Set.toMap valueEnums) currentMod true t == "std::rc::Rc<" <> tuplePrefix <> "Tuple>"
       norm = normalizeUnboxedFieldTy valueEnums currentMod globalClassFields
@@ -136,4 +137,8 @@ classifyExprTypeUnboxed valueEnums currentMod aritiesMap globalClassFields ty =
              _ -> Just (UnboxedEitherTuple (norm lTy) Any Any)
          ADT _ _ [ lTy, rTy ] -> Just (UnboxedEither (norm lTy) (norm rTy))
          _ -> Just (UnboxedEither Any Any)
+     else if repr == "std::rc::Rc<" <> maybePrefix <> "Maybe>" && Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap then
+       case unwrapType ty of
+         ADT _ _ [ innerTy ] -> Just (UnboxedMaybe (norm innerTy))
+         _ -> Just (UnboxedMaybe Any)
      else Nothing

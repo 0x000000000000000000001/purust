@@ -25,6 +25,7 @@ import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.AppBorrowArgs (BorrowArgEnv, emitBorrowedAdtArg, emitBorrowedStrArg)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr, unsafeInt32Vars)
+import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
@@ -51,12 +52,13 @@ type SpecialCallEnv =
   , argsFree :: Array (Set.Set String)
   , argTypeAt :: Int -> ExprType
   , borrowEnv :: BorrowArgEnv
+  , directValLocal :: NeutralExpr -> Maybe String
   , lookupArity :: String -> Int
   , isAnyTcoCall :: Boolean
   }
 
 tryEmitDirectUnboxedTopCall :: SpecialCallEnv -> Maybe String
-tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, targetUnboxed, mbLoop, aritiesMap, globalClassFields, alive, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, lookupArity } =
+tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, targetUnboxed, mbLoop, aritiesMap, globalClassFields, alive, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, directValLocal, lookupArity } =
   let m = Array.length argsArray
   in case targetUnboxed, stripCodegenWrappers fn of
     Just uk, NeutralExpr (Var (Qualified mbMod (Ident name))) ->
@@ -75,7 +77,10 @@ tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, tar
               boxedArgs = Array.mapWithIndex (\i argCode ->
                 boxUnbox renames valueEnums globalClassFields modNameStr (fromMaybe Any (Array.index expectedArgTys i)) (argTypeAt i) argCode
               ) argsCodeArray
-              callArgs = case Map.lookup fullName reuseContext.strBorrowFns of
+              isCrossMod = case mbMod of
+                Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn /= modNameStr
+                Nothing -> false
+              strBorrowArgs = case Map.lookup fullName reuseContext.strBorrowFns of
                 Just sIdxs -> Array.mapWithIndex (\i bArg ->
                   if Set.member i sIdxs then
                     case Array.index argsArray i of
@@ -84,20 +89,34 @@ tryEmitDirectUnboxedTopCall { renames, valueEnums, modNameStr, reuseContext, tar
                         in emitBorrowedStrArg borrowEnv false argExpr aAlive
                       Nothing -> bArg
                   else bArg) boxedArgs
-                Nothing -> case Map.lookup fullName reuseContext.adtBorrowFns of
-                  Just ab | not ab.rcBorrow -> Array.mapWithIndex (\i bArg ->
-                    if i == ab.paramIdx then
-                      case Array.index argsArray i of
-                        Just argExpr ->
-                          let aAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
-                          in emitBorrowedAdtArg borrowEnv ab argExpr aAlive
-                        Nothing -> bArg
-                    else bArg) boxedArgs
-                  _ -> boxedArgs
-              useCowCall = reuseContext.targetCowStr && Map.member fullName reuseContext.cowStrTupleFns
-              calleeSuffix = if useCowCall then "__unboxed_cow" else "__unboxed"
+                Nothing -> boxedArgs
+              callArgs =
+                if isCrossMod then strBorrowArgs
+                else case Map.lookup fullName reuseContext.strBorrowFns of
+                  Just _ -> strBorrowArgs
+                  Nothing -> case Map.lookup fullName reuseContext.adtBorrowFns of
+                    Just ab | not ab.rcBorrow || codegenExprTypeWithValueEnums valueEnums modNameStr true (extractFinalRetType fnTy) /= ab.adtRepr -> Array.mapWithIndex (\i bArg ->
+                      if i == ab.paramIdx then
+                        case Array.index argsArray i of
+                          Just argExpr ->
+                            let aAlive = Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
+                            in emitBorrowedAdtArg borrowEnv ab argExpr aAlive
+                          Nothing -> bArg
+                      else bArg) boxedArgs
+                    _ -> case Map.lookup fullName reuseContext.valBorrowFns of
+                      Just vIdxs -> Array.mapWithIndex (\i bArg ->
+                        if Set.member i vIdxs then
+                          case Array.index argsArray i >>= directValLocal of
+                            Just refE -> refE
+                            Nothing -> "&(" <> bArg <> ")"
+                        else bArg) boxedArgs
+                      Nothing -> boxedArgs
+              useCowCall = not isCrossMod && reuseContext.targetCowStr && Map.member fullName reuseContext.cowStrTupleFns
+              calleeSuffix = if isCrossMod then "__xunboxed" else if useCowCall then "__unboxed_cow" else "__unboxed"
               isConstAsciiExpr s = s == "true" || s == "false" || String.indexOf (Pattern "__PURUST_ASCII_") s == Just 0
-              rawCall = case Map.lookup fullName reuseContext.unboxedAsciiFns of
+              rawCall =
+                if isCrossMod then fullName <> "__xunboxed(" <> String.joinWith ", " callArgs <> ")"
+                else case Map.lookup fullName reuseContext.unboxedAsciiFns of
                 Just [ i0 ] ->
                   let mbAv = Array.index argsArray i0 >>= localVarName >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars
                   in case mbAv of
@@ -198,7 +217,7 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                    | dedupAbs <- dedupArgs absPs
                    , Array.length dedupAbs == nSig
                    , Array.all (_ /= "_") dedupAbs
-                   , absFvs <- Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity) && not (Array.elem v dedupAbs)) (Array.fromFoldable (freeVariables absBody))
+                   , absFvs <- Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity) && not (Array.elem v dedupAbs)) (Array.fromFoldable (expandLocalFnCaptures reuseContext.localDirectFns (freeVariables absBody)))
                    , Array.all (\v -> not (Set.member v blockedHoVars)) absFvs ->
                        let outClones = String.joinWith "" (Array.mapMaybe (\v -> if Set.member v argAlive then Just ("let mut " <> v <> " = " <> v <> ".clone(); ") else Nothing) absFvs)
                            inClones = String.joinWith "" (map (\v -> "let mut " <> v <> " = " <> v <> ".clone(); ") absFvs)
@@ -232,11 +251,11 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                      , not (Map.member pNm reuseContext.strBorrowFns)
                      , not (Map.member pNm reuseContext.adtBorrowFns)
                      , not (Map.member pNm reuseContext.unboxedRetFns) ->
-                         let pArgsFree = map freeVariables pArgs
+                         let pArgsFree = map (expandLocalFnCaptures reuseContext.localDirectFns <<< freeVariables) pArgs
                              mbPHo = case Map.lookup pNm reuseContext.hoSpecFns of
                                Just pHo | Array.all (\k -> k < pLen) (Array.fromFoldable (Map.keys pHo.hoParams))
                                         , Array.all (\k -> case Array.index pArgs k of
-                                            Just pa -> Set.isEmpty (Set.intersection (freeVariables pa) blockedHoVars)
+                                            Just pa -> Set.isEmpty (Set.intersection (expandLocalFnCaptures reuseContext.localDirectFns (freeVariables pa)) blockedHoVars)
                                             Nothing -> false) (Array.fromFoldable (Map.keys pHo.hoParams)) -> Just pHo
                                _ -> Nothing
                              evalVars = Array.mapWithIndex (\k _ -> "__ho_e_" <> show depth <> "_" <> show k) pArgs
@@ -271,7 +290,7 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           | not isTopTco && n > 0 && m == n
           , hoIdxs <- Array.fromFoldable (Map.keys hoInfo.hoParams)
           , Array.all (\i -> case Array.index argsArray i of
-              Just a -> Set.isEmpty (Set.intersection (freeVariables a) blockedHoVars)
+              Just a -> Set.isEmpty (Set.intersection (expandLocalFnCaptures reuseContext.localDirectFns (freeVariables a)) blockedHoVars)
               Nothing -> false) hoIdxs
           , Array.any (\i -> case Array.index argsArray i of
               Just a -> isBeneficialHoArg a

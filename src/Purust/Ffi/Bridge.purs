@@ -14,7 +14,7 @@ import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing, maybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
@@ -31,6 +31,7 @@ import Purust.Ffi.Handles
   , analyzeHandleModes
   , emitHandleWrapper
   , fnUsesManagedHandle
+  , isManagedMode
   )
 import Purust.Ffi.Json (jsonHelpersSource, moduleUsesJson)
 import Purust.Ffi.LegacyString (adaptLegacyFfi, isFastExnSafeMod, rewriteIdiomaticPursFuncStrings)
@@ -273,6 +274,11 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
                     Just "purust_core::PursString", RStr -> Just i
                     Just "purust_core::PursString", RImplAsRef (RNamed "str" []) -> Just i
                     Just "purust_core::PursString", RSlice RU16 | isPsString psArg -> Just i
+                    Just "purust_core::PursString", RRef (RNamed "PursString" []) -> Just i
+                    Just abiTy, RRef (RNamed name [])
+                      | String.indexOf (Pattern "std::rc::Rc<") abiTy == Just 0
+                      , Set.member name opaqueHandles
+                      , not (maybe false isManagedMode (Map.lookup name handleModes)) -> Just i
                     _, _ -> Nothing
                 ) resolvedFn.params
             in if Set.isEmpty pborrowIdxs then
@@ -756,10 +762,10 @@ emitPureBody cfg parsed handleModes rawName fn argTypes abiArgTys retType abiRet
         "        static __PURUST_VAL: std::cell::OnceCell<" <> abiRetTy <> "> = const { std::cell::OnceCell::new() };\n" <>
         "    }\n" <>
         "    __PURUST_VAL.with(|__cell| {\n" <>
-        "        __cell.get_or_init(|| {\n" <>
+        "        __cell.get_or_init(|| purust_core::module_values::with_immortal_heap(|| {\n" <>
         "            let __res = " <> rawCall <> ";\n" <>
         "            " <> retExpr <> "\n" <>
-        "        }).clone()\n" <>
+        "        })).clone()\n" <>
         "    })"
       else
         let preLines = map (\l -> "    " <> l) adapted.pre

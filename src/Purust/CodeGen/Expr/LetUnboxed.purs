@@ -29,6 +29,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.Analysis.ReturnCells (reuseNestedConstructor)
 import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
+import Purust.CodeGen.Expr.AppPreludeEmit (isKnownPreludeDict)
 import Purust.CodeGen.Expr.LetFlatChain (matchDeferredDirectEffLet)
 import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr, tryEmitStackStrAppend)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, countedUsizeExpr, matchBoundedLocalExpr, matchFusedOptCall, matchUnboxedVarAccess, ownedFieldsPattern, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, resolveInvariantOffsetWith, unboxedAccessFieldTy, varUsesTagOrField)
@@ -50,7 +51,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       && (Map.member name reuseContext.localConstDicts
             || Array.any (\d -> Set.member name d.fvs) (Array.fromFoldable (Map.values reuseContext.localConstDicts)))
     addConstDict r =
-      if not reuseContext.devMode && isPureConstDictRecord val then
+      if not reuseContext.devMode && (isPureConstDictRecord val || isKnownPreludeDict currentMod val) then
         r { localConstDicts = Map.insert name { expr: val, fvs: freeVariables val } r.localConstDicts }
       else r
   in addConstDict $
@@ -295,7 +296,7 @@ tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZero
             sIsStackStr = Set.member sNm reuseContext.stackStrVars
             sIsOwnedStr = map unwrapType (Map.lookup sNm bound) == Just String
         guard (sIsBorrowed || sIsStackStr || sIsOwnedStr)
-        guard (not (Set.member sNm tcoParams) && not (Set.member sNm (boundNames body)) && not (capturedByClosure name body))
+        guard ((sIsBorrowed || not (Set.member sNm tcoParams)) && not (Set.member sNm (boundNames body)) && not (capturedByClosure name body))
         pure { base: cs.base, isAscii: cs.isAscii, nE: cs.nE, sNm, sRef: if sIsBorrowed then sNm else sNm <> ".as_str()" }
   in case mbCuSliceBorrow of
     Just cs ->

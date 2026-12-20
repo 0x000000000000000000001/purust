@@ -17,6 +17,7 @@ import Purust.CodeGen.Effect.Traversals (reprItemsSource, typedTraversalsSource)
 import Purust.CodeGen.Prelude.Arena (arenaRuntimeSource)
 import Purust.CodeGen.Prelude.ArrayShow (arrayAndShowRuntimeSource, thunkAndRecordASource)
 import Purust.CodeGen.Prelude.FfiRuntime (ffiRuntimeSource)
+import Purust.CodeGen.Prelude.Parallel (parallelRuntimeSource)
 import Purust.CodeGen.Prelude.Primitives (primitivesRuntimeSource)
 import Purust.CodeGen.Prelude.PursString (pursStringRuntimeSource)
 import Purust.CodeGen.Prelude.Records (RecordNames, emitRecordSectionsFiltered)
@@ -106,7 +107,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   in
   "#![allow(warnings)]\n\n" <>
   "pub use perceus_ptr::PerceusPtr;\n" <>
-  "pub use perceus_ptr::{LazyCell, LazyThunk};\n\n" <>
+  "pub use perceus_ptr::{LazyCell, LazyThunk, pause_phase_arena, resume_phase_arena};\n\n" <>
   "#[derive(Clone)]\npub enum Void {}\n\n" <>
   "pub trait PurustSharedOps: Sized {\n" <>
   "    type Inner: ?Sized;\n" <>
@@ -167,11 +168,16 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    Number(f64),\n" <>
   "    Bool(bool),\n" <>
   "    Char(char),\n" <>
+  "    EmptyArray,\n" <>
   inlineRecordVariants <>
-  -- An Arc/Rc-owned payload (a native ADT or class dictionary) is erased
-  -- unsized. Boxing keeps the existing allocation instead of nesting a second
-  -- Rc around the owner; unwrapping hands the owner back with one refcount.
+  -- Group all Perceus-backed variants contiguously right after copy variants
+  -- so `perceus_raw()` compiles to a single unsigned discriminant range check.
   "    FastPerceus(PurustPerceus),\n" <>
+  "    Record(PurustRecord),\n" <>
+  "    TypedFunc(perceus_ptr::PerceusPtr<TypedFuncBox>),\n" <>
+  "    Thunk(perceus_ptr::PerceusPtr<Thunk>),\n" <>
+  "    Record_a(perceus_ptr::PerceusPtr<Record_a>),\n" <>
+  "    DynamicRecord(perceus_ptr::PerceusPtr<RecordFields>),\n" <>
   "    FastClass(PurustShared),\n" <>
   "    ClassShared(std::rc::Rc<dyn std::any::Any>),\n" <>
   "    Class(std::rc::Rc<dyn std::any::Any>),\n" <>
@@ -182,14 +188,9 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    SharedString(PursString),\n" <>
   "    String(String),\n" <>
   funcVariants <>
-  "    TypedFunc(perceus_ptr::PerceusPtr<TypedFuncBox>),\n" <>
   "    NativeRecord(std::rc::Rc<dyn NativeRecord>),\n" <>
   "    NativeArray(std::rc::Rc<NativeArrayOwner>),\n" <>
   "    NativeElement(std::rc::Rc<NativeArrayOwner>, usize),\n" <>
-  "    Thunk(perceus_ptr::PerceusPtr<Thunk>),\n" <>
-  "    Record_a(perceus_ptr::PerceusPtr<Record_a>),\n" <>
-  "    DynamicRecord(perceus_ptr::PerceusPtr<RecordFields>),\n" <>
-  "    Record(PurustRecord),\n" <>
   "}\n" <>
   "#[cfg(target_pointer_width = \"64\")]\n" <>
   "const _: () = assert!(std::mem::size_of::<Value>() == 24);\n\n" <>
@@ -237,6 +238,46 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn drop_fast(self) {\n" <>
+  "        if self.is_copy_value() {\n" <>
+  "            std::mem::forget(self);\n" <>
+  "            return;\n" <>
+  "        }\n" <>
+  "        if let Some(ptr) = self.perceus_raw() {\n" <>
+  "            if unsafe { perceus_ptr::dec_shared_raw_u32(ptr) } {\n" <>
+  "                std::mem::forget(self);\n" <>
+  "                return;\n" <>
+  "            }\n" <>
+  "            self.drop_unique_perceus_slow();\n" <>
+  "            return;\n" <>
+  "        }\n" <>
+  "        if let Value::SharedString(ref s) = self {\n" <>
+  "            if !s.needs_drop() {\n" <>
+  "                std::mem::forget(self);\n" <>
+  "                return;\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        Self::drop_slow(self);\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn drop_unique_perceus_slow(self) {\n" <>
+  "        let this = std::mem::ManuallyDrop::new(self);\n" <>
+  "        match &*this {\n" <>
+  "            Value::FastPerceus(p) => unsafe { (p.vtable.drop_unique_raw)(p.as_raw_u8()); },\n" <>
+  "            Value::Record(p) => unsafe { (p.vtable.drop_unique_rc)(p.as_raw_u8()); },\n" <>
+  "            Value::TypedFunc(p) => unsafe { perceus_ptr::PerceusPtr::<TypedFuncBox>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            Value::Thunk(p) => unsafe { perceus_ptr::PerceusPtr::<Thunk>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            Value::Record_a(p) => unsafe { perceus_ptr::PerceusPtr::<Record_a>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            Value::DynamicRecord(p) => unsafe { perceus_ptr::PerceusPtr::<RecordFields>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            _ => unreachable!(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn drop_slow(self) {\n" <>
+  "        drop(self);\n" <>
+  "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn typed_ptr_identity(&self) -> Option<(u8, usize)> {\n" <>
   "        match self.resolve() {\n" <>
@@ -271,7 +312,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            return sa == sb;\n" <>
   "        }\n" <>
   "        match (a, b) {\n" <>
-  "            (Value::Unit, Value::Unit) | (Value::Null, Value::Null) => true,\n" <>
+  "            (Value::Unit, Value::Unit) | (Value::Null, Value::Null) | (Value::EmptyArray, Value::EmptyArray) => true,\n" <>
   "            (Value::Int(x), Value::Int(y)) => x == y,\n" <>
   "            (Value::Number(x), Value::Number(y)) => x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),\n" <>
   "            (Value::Bool(x), Value::Bool(y)) => x == y,\n" <>
@@ -316,7 +357,8 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   recordStructs <>
   "\n\n" <>
   funcWrappers <>
-  typedTraversalsSource
+  typedTraversalsSource <>
+  parallelRuntimeSource
 
 emitFuncUnwrapForArity :: Int -> String
 emitFuncUnwrapForArity arity =

@@ -14,7 +14,7 @@ import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
 import Purust.Utf16 (rustCharLiteral, rustStrLiteral)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.Array as Array
@@ -28,7 +28,7 @@ import Purust.Analysis.RecordLayouts (resolveSpecializedRecordStruct)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LinearLoopMapKind(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, recordStructName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (clearValueTargets, inferTypeExpr, shadowReuseVars)
-import Purust.CodeGen.Map.Analysis (extractMapAlterOpt, isLinearStringMapBody, matchTupleMapBatchPipelineFrom, matchTupleMapBatchStep)
+import Purust.CodeGen.Map.Analysis (extractMapAlterOpt, isLinearStringMapBody, isMapEmptyExpr, matchTupleMapBatchPipelineFrom, matchTupleMapBatchStep)
 import Purust.CodeGen.Map.Emit (emitLinearStringMapStandaloneLeaf)
 import Purust.CodeGen.Map.BatchEmit (emitTupleMapBatchPipeline)
 import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
@@ -40,14 +40,6 @@ type LinearStrMapBuildSpec =
   , mbScalarRec :: Maybe { structName :: String, fieldSet :: Set.Set String }
   , rawLoopBody :: Maybe String
   }
-
-isMapEmptyExpr :: String -> NeutralExpr -> Boolean
-isMapEmptyExpr currentMod e = case stripCodegenWrappers e of
-  NeutralExpr (Var (Qualified mbM (Ident "empty"))) ->
-    mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
-  NeutralExpr (CtorSaturated (Qualified mbM _) _ (ProperName "Map") (Ident "Leaf") []) ->
-    mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
-  _ -> false
 
 inferLinearStrMapScalarRec
   :: Map.Map String String
@@ -254,6 +246,7 @@ tryEmitLinearStrMapFoldBuild emitExpr renames valueEnums currentMod allZeroArity
       _ -> Nothing
   in case foldSpecMb of
     Nothing -> Nothing
+    Just r | not (isMapEmptyExpr currentMod r.init) -> Nothing
     Just r -> case extractFoldStep2 r.fn of
       Nothing -> Nothing
       Just (Tuple params body) ->

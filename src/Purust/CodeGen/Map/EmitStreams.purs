@@ -24,7 +24,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Types (EmitExprFn, FlatMapKind(..), LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
-import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (emitStackTupleKeyPart, inferTypeExpr, keyOrdTupleRefCmpBody, keyOrdValueCmpBody)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, extractTupleCtorArgs)
 
@@ -45,6 +45,8 @@ type MapEmitHelpers =
   , emitBorrowedKeyAndCmp :: Maybe KeyOrd -> NeutralExpr -> NeutralExpr -> Set.Set String -> { bind :: String, cmpExpr :: String, keyRef :: String }
   , emitStackTupleInsertKey :: KeyOrd -> KeyOrd -> Set.Set String -> NeutralExpr -> Maybe { bind :: String, cmpExpr :: String, keyRef :: String, mkKeyExpr :: String }
   , emitPairIntKey :: Set.Set String -> NeutralExpr -> { bind :: String, pairExpr :: String }
+  , emitIntStrKey :: Set.Set String -> NeutralExpr -> { bind :: String, k0 :: String, k1 :: String }
+  , emitFoldHashMapKey :: KeyOrd -> Set.Set String -> NeutralExpr -> { bind :: String, refExpr :: String, ownedExpr :: String }
   , retMap :: String -> Maybe String
   , retMaybe :: String -> Maybe String
   , retBool :: String -> Maybe String
@@ -150,6 +152,35 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
              else if unwrapType localTy == String then Tuple "" (nSan <> ".as_str()")
              else if codegenExprTypeWithValueEnums valueEnums currentMod false localTy == "crate::UnknownType" then Tuple "" (nSan <> ".unwrap_string_ref()")
              else Tuple ("let __mk_ks = " <> emitBoxed String argAlive expr <> "; ") "__mk_ks.as_str()"
+        NeutralExpr (Accessor recBase (GetProp k))
+          | not reuseContext.devMode
+          , Just bNm <- localVarName recBase
+          , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+          , Set.member k dr.fieldSet
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+              Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_string_ref()")
+        NeutralExpr (Accessor recBase (GetProp k))
+          | not reuseContext.devMode
+          , Just bNm <- localVarName recBase
+          , not (Map.member bNm reuseContext.unboxedVars)
+          , not (Map.member bNm reuseContext.unboxedRecStateVars)
+          , not (Map.member bNm reuseContext.directRecPtrVars)
+          , not (Map.member bNm reuseContext.borrowedTupleVars)
+          , not (Set.member bNm reuseContext.borrowedAdtVars)
+          , not (Set.member bNm reuseContext.borrowedRcAdtVars)
+          , not (Set.member bNm reuseContext.borrowedStrVars)
+          , not (Set.member bNm reuseContext.stackStrVars)
+          , not (Array.elem k [ "", "unwrap", "clone", "as_ref", "vals", "call" ])
+          , recTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+          , codegenExprTypeWithValueEnums valueEnums currentMod false recTy == "crate::UnknownType" ->
+              let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+              in case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy of
+                Just rec
+                  | Set.member k rec.fieldSet
+                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+                      Tuple ("let __mk_kcow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { __rb.__purust_borrow_" <> fieldBase renames k <> "_slow() } }; ") "__mk_kcow.unwrap_string_ref()"
+                _ ->
+                      Tuple ("let __mk_kcow: std::borrow::Cow<'_, crate::UnknownType> = (" <> refE <> ").__purust_borrow_" <> fieldBase renames k <> "(); ") "__mk_kcow.unwrap_string_ref()"
         NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName _) (Ident ctorName) _ fieldIdx))
           | Just bNm <- localVarName base
           , Just tv <- Map.lookup bNm reuseContext.borrowedTupleVars
@@ -380,13 +411,15 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
           in "{ " <> cmp.bind <> "let __ms_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_vec_from_array_by(" <> cmp.ref <> ", &__ms_arr) }"
       StreamFromArrayWith { ord, keyKind, combine, arr } -> case keyKind of
         Just OrdString ->
-          let comb = emitCombine combine (Set.union stAlive (freeVariables arr))
-              aCode = emitBoxed Any stAlive arr
+          let combFree = freeVariables combine
+              comb = emitCombine combine (Set.union stAlive (freeVariables arr))
+              aCode = emitBoxed Any (Set.union stAlive combFree) arr
           in "{ " <> comb.bind <> "let __ms_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_vec_from_array_with_str(" <> comb.ref <> ", &__ms_arr) }"
         _ ->
-          let cmp = emitOrdValueCmp keyKind ord (Set.unions [ stAlive, freeVariables combine, freeVariables arr ])
+          let combFree = freeVariables combine
+              cmp = emitOrdValueCmp keyKind ord (Set.unions [ stAlive, combFree, freeVariables arr ])
               comb = emitCombine combine (Set.union stAlive (freeVariables arr))
-              aCode = emitBoxed Any stAlive arr
+              aCode = emitBoxed Any (Set.union stAlive combFree) arr
           in "{ " <> cmp.bind <> comb.bind <> "let __ms_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_map_vec_from_array_with_by(" <> cmp.ref <> ", " <> comb.ref <> ", &__ms_arr) }"
       StreamSetFromArray { ord, keyKind, arr } -> case keyKind of
         Just OrdInt ->
@@ -402,16 +435,18 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
             rVec = emitMapStreamToVec stAlive right
         in "{ " <> cmp.bind <> "let __ms_l = " <> lVec <> "; let __ms_r = " <> rVec <> "; " <> mapPrefix <> "__purust_map_vec_union(" <> cmp.ref <> ", " <> cmp.keepExisting <> ", __ms_l, __ms_r) }"
       StreamUnionWith { ord, keyKind, combine, left, right } ->
-        let cmp = emitOrdValueCmp keyKind ord (Set.unions [ stAlive, freeVariables combine, streamFreeVars left, streamFreeVars right ])
+        let combFree = freeVariables combine
+            cmp = emitOrdValueCmp keyKind ord (Set.unions [ stAlive, combFree, streamFreeVars left, streamFreeVars right ])
             comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, streamFreeVars right ])
-            lVec = emitMapStreamToVec (Set.union stAlive (streamFreeVars right)) left
-            rVec = emitMapStreamToVec stAlive right
+            lVec = emitMapStreamToVec (Set.unions [ stAlive, combFree, streamFreeVars right ]) left
+            rVec = emitMapStreamToVec (Set.union stAlive combFree) right
         in "{ " <> cmp.bind <> comb.bind <> "let __ms_l = " <> lVec <> "; let __ms_r = " <> rVec <> "; " <> mapPrefix <> "__purust_map_vec_union_with(" <> cmp.ref <> ", " <> comb.ref <> ", " <> cmp.keepExisting <> ", __ms_l, __ms_r) }"
       StreamUnsafeUnionWith { cmpFn, keyKind, combine, left, right } ->
-        let cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ stAlive, freeVariables combine, streamFreeVars left, streamFreeVars right ])
+        let combFree = freeVariables combine
+            cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ stAlive, combFree, streamFreeVars left, streamFreeVars right ])
             comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, streamFreeVars right ])
-            lVec = emitMapStreamToVec (Set.union stAlive (streamFreeVars right)) left
-            rVec = emitMapStreamToVec stAlive right
+            lVec = emitMapStreamToVec (Set.unions [ stAlive, combFree, streamFreeVars right ]) left
+            rVec = emitMapStreamToVec (Set.union stAlive combFree) right
         in "{ " <> cmp.bind <> comb.bind <> "let __ms_l = " <> lVec <> "; let __ms_r = " <> rVec <> "; " <> mapPrefix <> "__purust_map_vec_union_with(" <> cmp.ref <> ", " <> comb.ref <> ", " <> cmp.keepExisting <> ", __ms_l, __ms_r) }"
       StreamIntersection { ord, keyKind, left, right } ->
         let cmp = emitOrdValueCmp keyKind ord (Set.unions [ stAlive, streamFreeVars left, streamFreeVars right ])
@@ -419,16 +454,18 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
             rVec = emitMapStreamToVec stAlive right
         in "{ " <> cmp.bind <> "let __ms_l = " <> lVec <> "; let __ms_r = " <> rVec <> "; " <> mapPrefix <> "__purust_map_vec_intersection(" <> cmp.ref <> ", __ms_l, __ms_r) }"
       StreamIntersectionWith { ord, keyKind, combine, left, right } ->
-        let cmp = emitOrdValueCmp keyKind ord (Set.unions [ stAlive, freeVariables combine, streamFreeVars left, streamFreeVars right ])
+        let combFree = freeVariables combine
+            cmp = emitOrdValueCmp keyKind ord (Set.unions [ stAlive, combFree, streamFreeVars left, streamFreeVars right ])
             comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, streamFreeVars right ])
-            lVec = emitMapStreamToVec (Set.union stAlive (streamFreeVars right)) left
-            rVec = emitMapStreamToVec stAlive right
+            lVec = emitMapStreamToVec (Set.unions [ stAlive, combFree, streamFreeVars right ]) left
+            rVec = emitMapStreamToVec (Set.union stAlive combFree) right
         in "{ " <> cmp.bind <> comb.bind <> "let __ms_l = " <> lVec <> "; let __ms_r = " <> rVec <> "; " <> mapPrefix <> "__purust_map_vec_intersection_with(" <> cmp.ref <> ", " <> comb.ref <> ", __ms_l, __ms_r) }"
       StreamUnsafeIntersectionWith { cmpFn, keyKind, combine, left, right } ->
-        let cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ stAlive, freeVariables combine, streamFreeVars left, streamFreeVars right ])
+        let combFree = freeVariables combine
+            cmp = emitFnValueCmp keyKind cmpFn (Set.unions [ stAlive, combFree, streamFreeVars left, streamFreeVars right ])
             comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, streamFreeVars right ])
-            lVec = emitMapStreamToVec (Set.union stAlive (streamFreeVars right)) left
-            rVec = emitMapStreamToVec stAlive right
+            lVec = emitMapStreamToVec (Set.unions [ stAlive, combFree, streamFreeVars right ]) left
+            rVec = emitMapStreamToVec (Set.union stAlive combFree) right
         in "{ " <> cmp.bind <> comb.bind <> "let __ms_l = " <> lVec <> "; let __ms_r = " <> rVec <> "; " <> mapPrefix <> "__purust_map_vec_intersection_with(" <> cmp.ref <> ", " <> comb.ref <> ", __ms_l, __ms_r) }"
       StreamDifference { ord, keyKind, left, right } ->
         let cmp = emitOrdValueCmp keyKind ord (Set.unions [ stAlive, streamFreeVars left, streamFreeVars right ])
@@ -474,8 +511,9 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
         let aCode = emitBoxed Any stAlive arr
         in "{ let __ms_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_strhm_from_array(&__ms_arr) }"
       StreamFromArrayWith { combine, arr } ->
-        let comb = emitCombine combine (Set.union stAlive (freeVariables arr))
-            aCode = emitBoxed Any stAlive arr
+        let combFree = freeVariables combine
+            comb = emitCombine combine (Set.union stAlive (freeVariables arr))
+            aCode = emitBoxed Any (Set.union stAlive combFree) arr
         in "{ " <> comb.bind <> "let __ms_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_strhm_from_array_with(" <> comb.ref <> ", &__ms_arr) }"
       StreamUnion { left, right } ->
         let lHm = emitMapStreamToStrHm (Set.union stAlive (streamFreeVars right)) left
@@ -502,14 +540,16 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                 _ -> Nothing
         in case right, assocCommOp combine of
           StreamFromArrayWith { combine: rComb, arr }, Just op | assocCommOp rComb == Just op ->
-            let comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, freeVariables arr ])
-                lHm = emitMapStreamToStrHm (Set.union stAlive (freeVariables arr)) left
-                aCode = emitBoxed Any stAlive arr
+            let combFree = freeVariables combine
+                comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, freeVariables arr ])
+                lHm = emitMapStreamToStrHm (Set.unions [ stAlive, combFree, freeVariables arr ]) left
+                aCode = emitBoxed Any (Set.union stAlive combFree) arr
             in "{ " <> comb.bind <> "let __ms_l = " <> lHm <> "; let __ms_arr = " <> aCode <> "; " <> mapPrefix <> "__purust_strhm_extend_array_with(" <> comb.ref <> ", __ms_l, &__ms_arr) }"
           _, _ ->
-            let comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, streamFreeVars right ])
-                lHm = emitMapStreamToStrHm (Set.union stAlive (streamFreeVars right)) left
-                rHm = emitMapStreamToStrHm stAlive right
+            let combFree = freeVariables combine
+                comb = emitCombine combine (Set.unions [ stAlive, streamFreeVars left, streamFreeVars right ])
+                lHm = emitMapStreamToStrHm (Set.unions [ stAlive, combFree, streamFreeVars right ]) left
+                rHm = emitMapStreamToStrHm (Set.union stAlive combFree) right
             in "{ " <> comb.bind <> "let __ms_l = " <> lHm <> "; let __ms_r = " <> rHm <> "; " <> mapPrefix <> "__purust_strhm_union_with(" <> comb.ref <> ", __ms_l, __ms_r) }"
       StreamFilterWithKey { pred, source } ->
         let srcHm = emitMapStreamToStrHm (Set.union stAlive (freeVariables pred)) source
@@ -544,7 +584,37 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                         in Just { accP, accTy: fromMaybe Any (Array.index tys 0), kP: if isSetKey then elP else "_", kTy: if isSetKey then elTy else Any, vP: if isSetKey then "_" else elP, vTy: if isSetKey then Any else elTy, sBody }
                       _ -> Nothing
               in case extractedStep of
-                Nothing -> Nothing
+                Nothing ->
+                  let fTy = inferTypeExpr currentMod aritiesMap globalClassFields bound stepFn
+                      argTys = extractAllArgTypes fTy
+                      rawRet = extractFinalRetType fTy
+                      srcAlive = Set.union alive (freeVariables stepFn)
+                      Tuple mBind mRef = emitBorrowedMapTag "__mf_m" srcAlive srcExpr
+                  in if isWithIdx then
+                       let kT = fromMaybe Any (Array.index argTys 0)
+                           aT0 = fromMaybe Any (Array.index argTys 1)
+                           vT = fromMaybe Any (Array.index argTys 2)
+                           ok = Array.length argTys >= 3 && codegenExprTypeWithValueEnums valueEnums currentMod true aT0 == codegenExprTypeWithValueEnums valueEnums currentMod true rawRet
+                           accTy = if ok then aT0 else Any
+                           kTy = if ok then kT else Any
+                           vTy = if ok then vT else Any
+                           accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+                           fnCode = emitBoxed (Func [ kTy, accTy, vTy ] accTy) (Set.unions [ alive, freeVariables initExpr, freeVariables srcExpr ]) stepFn
+                           initCode = emitBoxed accTy (Set.union alive (freeVariables srcExpr)) initExpr
+                       in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy
+                            ("{ let __mf_fn = " <> fnCode <> "; let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, |__mf_acc: " <> accTyStr <> ", __k: &crate::UnknownType, __v: &crate::UnknownType| -> " <> accTyStr <> " { (__mf_fn).invoke(" <> unboxValRef kTy "__k" <> ", __mf_acc, " <> unboxValRef vTy "__v" <> ") }) }"))
+                     else
+                       let aT0 = fromMaybe Any (Array.index argTys 0)
+                           eT = fromMaybe Any (Array.index argTys 1)
+                           ok = Array.length argTys >= 2 && codegenExprTypeWithValueEnums valueEnums currentMod true aT0 == codegenExprTypeWithValueEnums valueEnums currentMod true rawRet
+                           accTy = if ok then aT0 else Any
+                           elTy = if ok then eT else Any
+                           accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
+                           fnCode = emitBoxed (Func [ accTy, elTy ] accTy) (Set.unions [ alive, freeVariables initExpr, freeVariables srcExpr ]) stepFn
+                           initCode = emitBoxed accTy (Set.union alive (freeVariables srcExpr)) initExpr
+                           elArg = unboxValRef elTy (if isSetKey then "__k" else "__v")
+                       in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy accTy
+                            ("{ let __mf_fn = " <> fnCode <> "; let __mf_init: " <> accTyStr <> " = " <> initCode <> "; " <> mBind <> mapPrefix <> "__purust_map_fold_entries(" <> mRef <> ", __mf_init, |__mf_acc: " <> accTyStr <> ", __k: &crate::UnknownType, __v: &crate::UnknownType| -> " <> accTyStr <> " { (__mf_fn).invoke(__mf_acc, " <> elArg <> ") }) }"))
                 Just st ->
                   let accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true st.accTy
                       initCode = emitBoxed st.accTy (Set.union alive (Set.union (freeVariables stepFn) (freeVariables srcExpr))) initExpr
@@ -637,6 +707,46 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
       MapUnsafeDifference r -> Just (StreamUnsafeDifference { cmpFn: r.cmpFn, keyKind: r.keyKind, left: mkStream r.left, right: mkStream r.right })
       MapFilterWithKey r -> Just (StreamFilterWithKey { pred: r.pred, source: mkStream r.map })
       _ -> Nothing
+    emitIntStrKey :: Set.Set String -> NeutralExpr -> { bind :: String, k0 :: String, k1 :: String }
+    emitIntStrKey afterKeyAlive keyExpr = case extractTupleCtorArgs currentMod keyExpr of
+      Just (Tuple e0 e1) ->
+        let k0 = emitBoxed Int (Set.union afterKeyAlive (freeVariables e1)) e0
+            Tuple b1 s1 = emitBorrowedStr afterKeyAlive e1
+        in { bind: "let __mk_k0: i64 = " <> k0 <> "; " <> b1, k0: "__mk_k0", k1: s1 }
+      Nothing ->
+        let Tuple kb kd = case localVarName keyExpr of
+              Just nm | Set.member nm reuseContext.borrowedAdtVars -> Tuple "" ("*" <> nm)
+              _ -> Tuple ("let __mk_kt = " <> emitBoxed tupleTy afterKeyAlive keyExpr <> "; ") "*__mk_kt.as_ref()"
+        in { bind: kb <> "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = " <> kd <> "; ", k0: "__lk0.unwrap_int()", k1: "__lk1.unwrap_string_ref()" }
+    emitFoldHashMapKey :: KeyOrd -> Set.Set String -> NeutralExpr -> { bind :: String, refExpr :: String, ownedExpr :: String }
+    emitFoldHashMapKey kKind afterKeyAlive keyExpr = case kKind of
+      OrdInt ->
+        let kCode = emitBoxed Int afterKeyAlive keyExpr
+        in { bind: "let __mk_k: i64 = " <> kCode <> "; ", refExpr: "&__mk_k", ownedExpr: "__mk_k" }
+      OrdString ->
+        let Tuple kBind kRef = emitBorrowedStr afterKeyAlive keyExpr
+        in { bind: kBind, refExpr: kRef, ownedExpr: "(" <> kRef <> ").to_owned()" }
+      OrdTuple OrdInt OrdInt ->
+        let pk = emitPairIntKey afterKeyAlive keyExpr
+        in { bind: pk.bind <> "let __mk_p: (i64, i64) = " <> pk.pairExpr <> "; ", refExpr: "&__mk_p", ownedExpr: "__mk_p" }
+      OrdTuple ka kb -> case extractTupleCtorArgs currentMod keyExpr of
+        Just (Tuple e0 e1) ->
+          let emitPart k alv ex var = case k of
+                OrdInt -> "let " <> var <> ": i64 = " <> emitBoxed Int alv ex <> "; "
+                _ ->
+                  let Tuple sb sr = emitBorrowedStr alv ex
+                  in sb <> "let " <> var <> ": String = (" <> sr <> ").to_owned(); "
+              b0 = emitPart ka (Set.union afterKeyAlive (freeVariables e1)) e0 "__mk_p0"
+              b1 = emitPart kb afterKeyAlive e1 "__mk_p1"
+          in { bind: b0 <> b1 <> "let __mk_p = (__mk_p0, __mk_p1); ", refExpr: "&__mk_p", ownedExpr: "__mk_p" }
+        Nothing ->
+          let Tuple kBind kDeref = case localVarName keyExpr of
+                Just nm | Set.member nm reuseContext.borrowedAdtVars -> Tuple "" ("*" <> nm)
+                _ -> Tuple ("let __mk_kt = " <> emitBoxed tupleTy afterKeyAlive keyExpr <> "; ") "*__mk_kt.as_ref()"
+              u0 = if ka == OrdInt then "__lk0.unwrap_int()" else "__lk0.unwrap_string_ref().to_owned()"
+              u1 = if kb == OrdInt then "__lk1.unwrap_int()" else "__lk1.unwrap_string_ref().to_owned()"
+          in { bind: kBind <> "let " <> tupleRust <> "::Tuple(ref __lk0, ref __lk1) = " <> kDeref <> "; let __mk_p = (" <> u0 <> ", " <> u1 <> "); ", refExpr: "&__mk_p", ownedExpr: "__mk_p" }
+      _ -> { bind: "", refExpr: "()", ownedExpr: "()" }
   in
     { hasMapAdt
     , hasTupleAdt
@@ -654,6 +764,8 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
     , emitBorrowedKeyAndCmp
     , emitStackTupleInsertKey
     , emitPairIntKey
+    , emitIntStrKey
+    , emitFoldHashMapKey
     , retMap
     , retMaybe
     , retBool

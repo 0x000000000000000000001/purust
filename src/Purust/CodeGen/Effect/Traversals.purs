@@ -69,6 +69,7 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    fn into_value(self) -> Value { mk_char(self) }\n" <>
   "}\n\n" <>
   "pub enum IntItems {\n" <>
+  "    Empty,\n" <>
   "    Boxed(std::rc::Rc<Vec<UnknownType>>),\n" <>
   "    Ints32(std::rc::Rc<Vec<i32>>),\n" <>
   "    Ints(std::rc::Rc<Vec<i64>>),\n" <>
@@ -77,7 +78,7 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "}\n" <>
   "#[derive(Copy, Clone)]\n" <>
   "pub enum IntItemsRef<'a> {\n" <>
-  "    Boxed(&'a Vec<UnknownType>),\n" <>
+  "    Boxed(&'a [UnknownType]),\n" <>
   "    Ints32(&'a Vec<i32>),\n" <>
   "    Ints(&'a Vec<i64>),\n" <>
   "    Numbers(&'a Vec<f64>),\n" <>
@@ -87,10 +88,11 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn from(xs: &'a Value) -> IntItemsRef<'a> {\n" <>
   "        match xs {\n" <>
+  "            Value::EmptyArray => IntItemsRef::Boxed(&[]),\n" <>
   "            Value::Int32Array(v) => IntItemsRef::Ints32(v.as_ref()),\n" <>
   "            Value::IntArray(v) => IntItemsRef::Ints(v.as_ref()),\n" <>
   "            Value::NumberArray(v) => IntItemsRef::Numbers(v.as_ref()),\n" <>
-  "            Value::Array(v) => IntItemsRef::Boxed(v.as_ref()),\n" <>
+  "            Value::Array(v) => IntItemsRef::Boxed(v.as_slice()),\n" <>
   "            Value::NativeArray(v) => IntItemsRef::Native(v),\n" <>
   "            _ => IntItemsRef::from_slow(xs),\n" <>
   "        }\n" <>
@@ -99,10 +101,11 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    #[inline(never)]\n" <>
   "    fn from_slow(xs: &'a Value) -> IntItemsRef<'a> {\n" <>
   "        match xs.resolve() {\n" <>
+  "            Value::EmptyArray => IntItemsRef::Boxed(&[]),\n" <>
   "            Value::Int32Array(v) => IntItemsRef::Ints32(v.as_ref()),\n" <>
   "            Value::IntArray(v) => IntItemsRef::Ints(v.as_ref()),\n" <>
   "            Value::NumberArray(v) => IntItemsRef::Numbers(v.as_ref()),\n" <>
-  "            Value::Array(v) => IntItemsRef::Boxed(v.as_ref()),\n" <>
+  "            Value::Array(v) => IntItemsRef::Boxed(v.as_slice()),\n" <>
   "            Value::NativeArray(v) => IntItemsRef::Native(v),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
@@ -128,6 +131,7 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    #[inline]\n" <>
   "    pub fn from(xs: &Value) -> IntItems {\n" <>
   "        match xs.resolve() {\n" <>
+  "            Value::EmptyArray => IntItems::Empty,\n" <>
   "            Value::Array(v) => IntItems::Boxed(v.clone()),\n" <>
   "            Value::Int32Array(v) => IntItems::Ints32(v.clone()),\n" <>
   "            Value::IntArray(v) => IntItems::Ints(v.clone()),\n" <>
@@ -138,17 +142,17 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn len(&self) -> usize {\n" <>
-  "        match self { IntItems::Boxed(v) => v.len(), IntItems::Ints32(v) => v.len(), IntItems::Ints(v) => v.len(), IntItems::Numbers(v) => v.len(), IntItems::Native(v) => v.len() }\n" <>
+  "        match self { IntItems::Empty => 0, IntItems::Boxed(v) => v.len(), IntItems::Ints32(v) => v.len(), IntItems::Ints(v) => v.len(), IntItems::Numbers(v) => v.len(), IntItems::Native(v) => v.len() }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn raw(&self, index: usize) -> UnknownType {\n" <>
-  "        match self { IntItems::Boxed(v) => v[index].clone(), IntItems::Ints32(v) => Value::Int(v[index] as i64), IntItems::Ints(v) => Value::Int(v[index]), IntItems::Numbers(v) => Value::Number(v[index]), IntItems::Native(v) => native_array_item(v, index) }\n" <>
+  "        match self { IntItems::Empty => panic!(\"Array index out of bounds\"), IntItems::Boxed(v) => v[index].clone(), IntItems::Ints32(v) => Value::Int(v[index] as i64), IntItems::Ints(v) => Value::Int(v[index]), IntItems::Numbers(v) => Value::Number(v[index]), IntItems::Native(v) => native_array_item(v, index) }\n" <>
   "    }\n" <>
   "    pub fn item<A: Repr>(&self, index: usize) -> A {\n" <>
-  "        match self { IntItems::Boxed(v) => A::from_value(&v[index]), IntItems::Ints32(v) => A::from_int(v[index] as i64), IntItems::Ints(v) => A::from_int(v[index]), IntItems::Numbers(v) => A::from_number(v[index]), IntItems::Native(v) => A::from_owned(native_array_item(v, index)) }\n" <>
+  "        match self { IntItems::Empty => panic!(\"Array index out of bounds\"), IntItems::Boxed(v) => A::from_value(&v[index]), IntItems::Ints32(v) => A::from_int(v[index] as i64), IntItems::Ints(v) => A::from_int(v[index]), IntItems::Numbers(v) => A::from_number(v[index]), IntItems::Native(v) => A::from_owned(native_array_item(v, index)) }\n" <>
   "    }\n" <>
   "    pub fn int_at(&self, index: usize) -> i64 {\n" <>
-  "        match self { IntItems::Boxed(v) => v[index].unwrap_int(), IntItems::Ints32(v) => v[index] as i64, IntItems::Ints(v) => v[index], IntItems::Numbers(v) => v[index] as i64, IntItems::Native(v) => native_array_item(v, index).unwrap_int() }\n" <>
+  "        match self { IntItems::Empty => panic!(\"Array index out of bounds\"), IntItems::Boxed(v) => v[index].unwrap_int(), IntItems::Ints32(v) => v[index] as i64, IntItems::Ints(v) => v[index], IntItems::Numbers(v) => v[index] as i64, IntItems::Native(v) => native_array_item(v, index).unwrap_int() }\n" <>
   "    }\n" <>
   "}\n\n"
 

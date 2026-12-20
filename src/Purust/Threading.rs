@@ -124,12 +124,17 @@ fn purust_map_rust_code(source: &str, mut transform: impl FnMut(&str, &mut Strin
 
 fn purust_thread_ownership(code: &str, arc_helper_prefix: &str, result: &mut String) {
     let replaced;
-    let code = if code.contains("std::rc::Rc") {
-        replaced = code.replace("use std::rc::Rc;", "use std::sync::Arc as Rc;")
+    let code = if code.contains("std::rc::") {
+        replaced = code
+            .replace("use std::rc::{Rc, Weak};", "use std::sync::{Arc as Rc, Weak};")
+            .replace("use std::rc::{Weak, Rc};", "use std::sync::{Weak, Arc as Rc};")
+            .replace("use std::rc::Rc;", "use std::sync::Arc as Rc;")
+            .replace("use std::rc::Weak;", "use std::sync::Weak;")
             .replace("std::rc::Rc::try_unwrap(", &format!("{}arc_try_unwrap_fast(", arc_helper_prefix))
             .replace("std::rc::Rc::get_mut(", &format!("{}arc_get_mut_fast(", arc_helper_prefix))
             .replace("std::rc::Rc::unwrap_or_clone(", &format!("{}arc_unwrap_or_clone_fast(", arc_helper_prefix))
-            .replace("std::rc::Rc", "std::sync::Arc");
+            .replace("std::rc::Rc", "std::sync::Arc")
+            .replace("std::rc::Weak", "std::sync::Weak");
         replaced.as_str()
     } else { code };
     let mut copied = 0;
@@ -212,6 +217,160 @@ fn purust_rewrite_adt_new_calls(code: &str) -> String {
     out
 }
 
+fn purust_extract_explicit_rc_new_target(after: &str) -> Option<String> {
+    let s = after.trim_start();
+    let (prefix, rest) = if let Some(r) = s.strip_prefix("super::") { ("super::", r) }
+        else if let Some(r) = s.strip_prefix("crate::") { ("crate::", r) }
+        else if let Some(r) = s.strip_prefix("self::") { ("self::", r) }
+        else { ("", s) };
+    let has_ctor_follow = |tail: &str| tail.starts_with("::") || tail.trim_start().starts_with('{');
+    if let Some(after_purs) = rest.strip_prefix("Purs_") {
+        let sep = after_purs.find("::")?;
+        let m = &after_purs[..sep];
+        if !purust_is_simple_ident(m) { return None; }
+        let after_mod = &after_purs[sep + 2..];
+        let ty_len = after_mod.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+        if ty_len == 0 { return None; }
+        let ty = &after_mod[..ty_len];
+        if !has_ctor_follow(&after_mod[ty_len..]) { return None; }
+        let mut out = String::with_capacity(prefix.len() + 5 + m.len() + 2 + ty.len());
+        out.push_str(prefix); out.push_str("Purs_"); out.push_str(m); out.push_str("::"); out.push_str(ty);
+        return Some(out);
+    }
+    let ty_len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+    if ty_len == 0 { return None; }
+    let ty = &rest[..ty_len];
+    if !has_ctor_follow(&rest[ty_len..]) { return None; }
+    let mut out = String::with_capacity(prefix.len() + ty.len());
+    out.push_str(prefix); out.push_str(ty);
+    Some(out)
+}
+
+fn purust_rewrite_perceus_adt_new_calls(
+    mod_key: &str,
+    perceus_set: &std::collections::HashSet<&str>,
+    code: &str,
+) -> String {
+    const NEEDLE: &str = "std::rc::Rc::new(";
+    if !code.contains(NEEDLE) { return code.to_owned(); }
+    const KEEP_PREFIXES: [&str; 10] = [
+        "::Shared(", "Value::Class(", "Value::ClassShared(",
+        "Value::Array(", "Value::IntArray(", "Value::Int32Array(",
+        "Value::NumberArray(", "Value::NativeRecord(", "Value::NativeArray(",
+        "PurustSTBuf::Boxed(",
+    ];
+    let mut out = String::with_capacity(code.len() + 64);
+    let mut pos = 0usize;
+    while let Some(rel) = code[pos..].find(NEEDLE) {
+        let idx = pos + rel;
+        out.push_str(&code[pos..idx]);
+        let before = &code[idx.saturating_sub(24)..idx];
+        let after = &code[idx + NEEDLE.len()..];
+        let keep_prefix = KEEP_PREFIXES.iter().any(|p| before.ends_with(p));
+        let use_perceus = if keep_prefix {
+            false
+        } else if let Some(target) = purust_extract_explicit_rc_new_target(after) {
+            purust_is_perceus_target(mod_key, perceus_set, &target)
+        } else {
+            false
+        };
+        if use_perceus { out.push_str("purust_core::adt_new("); } else { out.push_str(NEEDLE); }
+        pos = idx + NEEDLE.len();
+    }
+    out.push_str(&code[pos..]);
+    out
+}
+
+fn purust_rewrite_const_once_cells(code: &str) -> String {
+    const HEAD: &str = "std::thread_local! { static __PURUST_CONST_";
+    if !code.contains(HEAD) { return code.to_owned(); }
+    let mut out = String::with_capacity(code.len() + 128);
+    let mut pos = 0usize;
+    while let Some(rel) = code[pos..].find(HEAD) {
+        let idx = pos + rel;
+        out.push_str(&code[pos..idx]);
+        let kind_start = idx + HEAD.len();
+        let kind = if code[kind_start..].starts_with("CTOR: std::cell::OnceCell<") { Some("CTOR") }
+            else if code[kind_start..].starts_with("REC: std::cell::OnceCell<") { Some("REC") }
+            else { None };
+        let Some(kind) = kind else {
+            out.push_str(HEAD);
+            pos = kind_start;
+            continue;
+        };
+        let cell_name = if kind == "CTOR" { "__PURUST_CONST_CTOR" } else { "__PURUST_CONST_REC" };
+        let ty_start = kind_start + kind.len() + ": std::cell::OnceCell<".len();
+        let mid = format!("> = const {{ std::cell::OnceCell::new() }}; }} {}.with(|__slot| __slot.get_or_init(|| {{ ", cell_name);
+        let Some(mid_rel) = code[ty_start..].find(&mid) else {
+            out.push_str(HEAD);
+            pos = kind_start;
+            continue;
+        };
+        let ty = &code[ty_start..ty_start + mid_rel];
+        if ty.contains('\n') {
+            out.push_str(HEAD);
+            pos = kind_start;
+            continue;
+        }
+        let expr_start = ty_start + mid_rel + mid.len();
+        let bytes = code.as_bytes();
+        let mut depth = 1usize;
+        let mut i = expr_start;
+        while i < bytes.len() && depth > 0 {
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' { i += 2; }
+                    else if bytes[i] == b'"' { i += 1; break; }
+                    else { i += 1; }
+                }
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                if let Some(end) = purust_match_char_literal(code, i) {
+                    i = end;
+                    continue;
+                }
+            }
+            if bytes[i] == b'{' { depth += 1; }
+            else if bytes[i] == b'}' { depth -= 1; }
+            if depth > 0 { i += 1; }
+        }
+        const TAIL: &str = "}).clone())";
+        if depth != 0 || !code[i..].starts_with(TAIL) {
+            out.push_str(HEAD);
+            pos = kind_start;
+            continue;
+        }
+        let expr = purust_rewrite_const_once_cells(&code[expr_start..i]);
+        out.push_str("static ");
+        out.push_str(cell_name);
+        out.push_str(": std::sync::OnceLock<");
+        out.push_str(ty);
+        out.push_str("> = std::sync::OnceLock::new(); ");
+        out.push_str(cell_name);
+        out.push_str(".get_or_init(|| purust_core::module_values::with_immortal_heap(|| { let __v = { ");
+        out.push_str(&expr);
+        out.push_str(" }; purust_core::PurustFreeze::freeze_immortal(&__v); __v })).clone()");
+        pos = i + TAIL.len();
+    }
+    out.push_str(&code[pos..]);
+    out
+}
+
+fn purust_is_freezable_cell_type(ty: &str) -> bool {
+    if let Some(inner) = ty.strip_prefix("perceus_ptr::PerceusPtr<").and_then(|r| r.strip_suffix('>')) {
+        return !inner.contains('<') && !inner.contains('\n');
+    }
+    if ty == "purust_core::Value" || ty == "purust_core::PursString" || ty == "purust_core::PurustRecord" {
+        return true;
+    }
+    if let Some(rest) = ty.strip_prefix("purust_core::Record_") {
+        return purust_is_simple_ident(rest);
+    }
+    false
+}
+
 fn purust_transform_generated_perceus(
     mod_key: &str,
     perceus_set: &std::collections::HashSet<&str>,
@@ -220,33 +379,37 @@ fn purust_transform_generated_perceus(
     out_buf: &mut String,
 ) {
     let mut s = code.to_owned();
-    if s.contains("purust_core::purust_impl_adt!(") {
-        const M: &str = "purust_core::purust_impl_adt!(";
-        let mut next = String::with_capacity(s.len() + 64);
-        let mut pos = 0usize;
-        while let Some(rel) = s[pos..].find(M) {
-            let idx = pos + rel;
-            next.push_str(&s[pos..idx]);
-            let start = idx + M.len();
-            if let Some(end_rel) = s[start..].find(");") {
-                let ty = s[start..start + end_rel].trim();
-                let mut key = String::with_capacity(mod_key.len() + 2 + ty.len());
-                key.push_str(mod_key); key.push_str("::"); key.push_str(ty);
-                if purust_is_simple_ident(ty) && perceus_set.contains(key.as_str()) {
-                    next.push_str("purust_core::purust_impl_perceus_adt!(");
-                    next.push_str(ty);
-                    next.push_str(");");
+    for (src_marker, dst_marker) in [
+        ("purust_core::purust_impl_adt!(", "purust_core::purust_impl_perceus_adt!("),
+        ("purust_core::purust_impl_arena_adt!(", "purust_core::purust_impl_perceus_arena_adt!("),
+    ] {
+        if s.contains(src_marker) {
+            let mut next = String::with_capacity(s.len() + 64);
+            let mut pos = 0usize;
+            while let Some(rel) = s[pos..].find(src_marker) {
+                let idx = pos + rel;
+                next.push_str(&s[pos..idx]);
+                let start = idx + src_marker.len();
+                if let Some(end_rel) = s[start..].find(");") {
+                    let ty = s[start..start + end_rel].trim();
+                    let mut key = String::with_capacity(mod_key.len() + 2 + ty.len());
+                    key.push_str(mod_key); key.push_str("::"); key.push_str(ty);
+                    if purust_is_simple_ident(ty) && perceus_set.contains(key.as_str()) {
+                        next.push_str(dst_marker);
+                        next.push_str(ty);
+                        next.push_str(");");
+                    } else {
+                        next.push_str(&s[idx..start + end_rel + 2]);
+                    }
+                    pos = start + end_rel + 2;
                 } else {
-                    next.push_str(&s[idx..start + end_rel + 2]);
+                    next.push_str(src_marker);
+                    pos = start;
                 }
-                pos = start + end_rel + 2;
-            } else {
-                next.push_str(M);
-                pos = start;
             }
+            next.push_str(&s[pos..]);
+            s = next;
         }
-        next.push_str(&s[pos..]);
-        s = next;
     }
     if s.contains("std::rc::Rc<") {
         const M: &str = "std::rc::Rc<";
@@ -302,6 +465,8 @@ fn purust_transform_generated_perceus(
     }
     if rewrite_new {
         s = purust_rewrite_adt_new_calls(&s);
+    } else {
+        s = purust_rewrite_perceus_adt_new_calls(mod_key, perceus_set, &s);
     }
     if s.contains("std::thread_local!") {
         const TL_HEAD: &str = "std::thread_local! { static ";
@@ -338,9 +503,9 @@ fn purust_transform_generated_perceus(
                     next.push_str(ty);
                     next.push_str(">> = std::sync::OnceLock::new(); ");
                     next.push_str(cell_name);
-                    next.push_str(".get_or_init(|| perceus_ptr::PerceusPtr::new_immortal(");
+                    next.push_str(".get_or_init(|| purust_core::module_values::with_immortal_heap(|| perceus_ptr::PerceusPtr::new_immortal(");
                     next.push_str(expr);
-                    next.push_str(")).clone()");
+                    next.push_str("))).clone()");
                     pos = end_pos;
                 } else {
                     next.push_str(TL_HEAD);
@@ -369,9 +534,9 @@ fn purust_transform_generated_perceus(
                 if let Some((cnt, items, end_pos)) = matched {
                     next.push_str("static __PURUST_BOXED: std::sync::OnceLock<[purust_core::Value; ");
                     next.push_str(cnt);
-                    next.push_str("]> = std::sync::OnceLock::new(); __PURUST_BOXED.get_or_init(|| [ ");
+                    next.push_str("]> = std::sync::OnceLock::new(); __PURUST_BOXED.get_or_init(|| purust_core::module_values::with_immortal_heap(|| [ ");
                     next.push_str(&items.replace("purust_core::adt_new(", "purust_core::adt_immortal("));
-                    next.push_str(" ])[self as usize].clone()");
+                    next.push_str(" ]))[self as usize].clone()");
                     pos = end_pos;
                 } else {
                     next.push_str(BOX_HEAD);
@@ -382,9 +547,9 @@ fn purust_transform_generated_perceus(
             s = next;
         }
     }
-    if s.contains("module_values::Cell<perceus_ptr::PerceusPtr<") {
-        const MV_HEAD: &str = "static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<perceus_ptr::PerceusPtr<";
-        const MV_MID: &str = ">> = purust_core::module_values::Cell::new();\nlet slot = &__PURUST_MODULE_VALUE;\nslot.get_or_init(";
+    if s.contains("static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<") {
+        const MV_HEAD: &str = "static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<";
+        const MV_MID: &str = "> = purust_core::module_values::Cell::new();\nlet slot = &__PURUST_MODULE_VALUE;\n";
         let mut next = String::with_capacity(s.len() + 64);
         let mut pos = 0usize;
         while let Some(rel) = s[pos..].find(MV_HEAD) {
@@ -393,12 +558,16 @@ fn purust_transform_generated_perceus(
             let ty_start = idx + MV_HEAD.len();
             if let Some(mid_rel) = s[ty_start..].find(MV_MID) {
                 let ty = &s[ty_start..ty_start + mid_rel];
-                if !ty.contains('<') && !ty.contains('\n') {
-                    next.push_str(MV_HEAD);
-                    next.push_str(ty);
-                    next.push_str(">> = purust_core::module_values::Cell::new();\nlet slot = &__PURUST_MODULE_VALUE;\nslot.get_or_init_immortal(");
-                    pos = ty_start + mid_rel + MV_MID.len();
-                    continue;
+                let line_start = ty_start + mid_rel + MV_MID.len();
+                let line_end = s[line_start..].find('\n').map(|r| line_start + r).unwrap_or(s.len());
+                let line = &s[line_start..line_end];
+                if !ty.contains('\n') && purust_is_freezable_cell_type(ty) {
+                    if let Some(get_rel) = line.find("slot.get_or_init(") {
+                        next.push_str(&s[idx..line_start + get_rel]);
+                        next.push_str("slot.get_or_init_immortal(");
+                        pos = line_start + get_rel + "slot.get_or_init(".len();
+                        continue;
+                    }
                 }
             }
             next.push_str(MV_HEAD);
@@ -459,9 +628,10 @@ pub fn Purust_Threading_threadedModuleRust(
     let perceus_set: std::collections::HashSet<&str> = arr.iter().map(|v| v.unwrap_string_ref()).collect();
     let (pre_ffi, user_ffi, post_ffi) = purust_split_user_ffi(&source);
     let mut out = String::with_capacity(source.len() + 256);
-    out.push_str(&purust_map_rust_code(pre_ffi, |code, res| {
+    let pre_mapped = purust_map_rust_code(pre_ffi, |code, res| {
         purust_transform_generated_perceus(&mod_key, &perceus_set, true, code, res);
-    }));
+    });
+    out.push_str(&purust_rewrite_const_once_cells(&pre_mapped));
     if !user_ffi.is_empty() {
         out.push_str(&purust_map_rust_code(user_ffi, |code, res| {
             if !upgrade_ffi_rc {
@@ -475,9 +645,10 @@ pub fn Purust_Threading_threadedModuleRust(
         }));
     }
     if !post_ffi.is_empty() {
-        out.push_str(&purust_map_rust_code(post_ffi, |code, res| {
+        let post_mapped = purust_map_rust_code(post_ffi, |code, res| {
             purust_transform_generated_perceus(&mod_key, &perceus_set, false, code, res);
-        }));
+        });
+        out.push_str(&purust_rewrite_const_once_cells(&post_mapped));
     }
     out
 }
@@ -563,6 +734,7 @@ pub fn Purust_Threading_scanPurustCoreUsageRaw(sources_val: Value) -> Value {
     let mut borrows = std::collections::HashSet::<String>::new();
     let mut sets = std::collections::HashSet::<String>::new();
     let mut mats = std::collections::HashSet::<String>::new();
+    let mut mutated = std::collections::HashSet::<String>::new();
     for v in arr.iter() {
         let src = v.unwrap_string_ref();
         let bytes = src.as_bytes();
@@ -601,15 +773,30 @@ pub fn Purust_Threading_scanPurustCoreUsageRaw(sources_val: Value) -> Value {
                 if b == b'R' && src[i..].starts_with("Record_") {
                     let mut j = i + 7;
                     while j < n && purust_rust_word(bytes[j]) { j += 1; }
-                    if j > i + 7 { structs.insert(src[i..j].to_owned()); }
+                    if j > i + 7 {
+                        let nm = &src[i..j];
+                        structs.insert(nm.to_owned());
+                        if src[j..].starts_with("::make_mut_in_value(") {
+                            mutated.insert(nm.to_owned());
+                        }
+                    }
                     i = j; continue;
                 } else if b == b'T' && src[i..].starts_with("TypedRecord_") {
                     let mut j = i + 12;
                     while j < n && purust_rust_word(bytes[j]) { j += 1; }
-                    if j > i + 12 { structs.insert(src[i..j].to_owned()); }
+                    if j > i + 12 {
+                        let nm = &src[i..j];
+                        structs.insert(nm.to_owned());
+                        if src[j..].starts_with("::make_mut_in_value(") {
+                            mutated.insert(nm.to_owned());
+                        }
+                    }
                     i = j; continue;
                 } else if b == b'C' && src[i..].starts_with("ClosedRecord_a") && (i + 14 == n || !purust_rust_word(bytes[i + 14])) {
                     structs.insert("ClosedRecord_a".to_owned());
+                    if src[i + 14..].starts_with("::make_mut_in_value(") {
+                        mutated.insert("ClosedRecord_a".to_owned());
+                    }
                     i += 14; continue;
                 }
                 i += 1;
@@ -624,5 +811,6 @@ pub fn Purust_Threading_scanPurustCoreUsageRaw(sources_val: Value) -> Value {
     for k in borrows { out.push(Value::String(format!("B:{}", k))); }
     for k in sets { out.push(Value::String(format!("W:{}", k))); }
     for k in mats { out.push(Value::String(format!("M:{}", k))); }
+    for k in mutated { out.push(Value::String(format!("U:{}", k))); }
     mk_array(out)
 }

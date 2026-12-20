@@ -25,7 +25,7 @@ contracts are documented in [`tests/native/`](../tests/native/README.md).
 | `check-docs.mjs` | Verify all relative Markdown links, heading anchors, `package.json` `files` entries, and 1:1 `docs/internals/module-map.md` coverage. |
 | `check-package.mjs` | Verify `npm pack --dry-run` publication surface, file count, and size limits (`npm run test:package`). |
 | `sync-docs.mjs` | Keep versioned release snippets (`README.md`, `docs/quickstart.md`, `docs/libraries.md`, `docs/migration.md`, `docs/publication-scope.md`, `install.sh`) synchronized with `package.json` and `bootstrap-sources.json`. |
-| `gen-readme-charts.mjs` | Regenerate and verify (`--check`) all 14 README benchmark SVG charts and `?v=<sha8>` cache-busting refs. |
+| `gen-readme-charts.mjs` | Regenerate and verify (`--check`) all 7 README benchmark SVG charts and `?v=<sha8>` cache-busting refs. |
 | `checks/check-output-identity.mjs` | Verify byte-for-byte identical generated Rust and Cargo manifests between JS and native hosts across `purust init` and examples (`npm run check:identity`). |
 | `ci-benchmark-guard.mjs` | Run the 3-layer CI compile-time, code-size, oracle, C11 macro-40, calibrated runtime, and optional same-runner `--base-compiler` A/B guardrail against `altbak.pub`. |
 

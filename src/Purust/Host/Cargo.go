@@ -23,9 +23,36 @@ func BuildCargoBinary(outDir string, binName string, release bool, outputPath st
 	}
 
 	cmd := exec.Command("cargo", args...)
+	env := os.Environ()
 	if os.Getenv("RUST_MIN_STACK") == "" {
-		cmd.Env = append(os.Environ(), "RUST_MIN_STACK=33554432")
+		env = append(env, "RUST_MIN_STACK=33554432")
 	}
+	appendFlag := func(name, extra string) {
+		cur := strings.TrimSpace(os.Getenv(name))
+		val := extra
+		if cur != "" {
+			val = cur + " " + extra
+		}
+		env = append(env, name+"="+val)
+	}
+	if pgoGen := strings.TrimSpace(os.Getenv("PURUST_PGO_GENERATE")); pgoGen != "" {
+		if abs, err := filepath.Abs(pgoGen); err == nil {
+			pgoGen = abs
+		}
+		appendFlag("RUSTFLAGS", "-Cprofile-generate="+pgoGen)
+		if runtime.GOOS == "darwin" {
+			appendFlag("CFLAGS", "-fno-profile-generate")
+		}
+	} else if pgoUse := strings.TrimSpace(os.Getenv("PURUST_PGO_USE")); pgoUse != "" {
+		if abs, err := filepath.Abs(pgoUse); err == nil {
+			pgoUse = abs
+		}
+		appendFlag("RUSTFLAGS", "-Cprofile-use="+pgoUse+" -Cllvm-args=-pgo-warn-missing-function")
+		if runtime.GOOS == "darwin" {
+			appendFlag("CFLAGS", "-fno-profile-use")
+		}
+	}
+	cmd.Env = env
 	var stderrBuf bytes.Buffer
 	var stdoutBuf bytes.Buffer
 	if quiet {

@@ -9,6 +9,7 @@ module Purust.ListIntrinsics.Match
   , MatchedListProducer
   , stripWrappers
   , hasStandardListAdt
+  , classifyBoolFoldMapMonoid
   , matchListIntrinsicCall
   , peelListTransforms
   , resolveModUnder
@@ -21,15 +22,17 @@ import Prelude
 
 import Data.Array as Array
 import Data.Array.NonEmpty as NEA
+import Data.Map as Map
 import Data.Maybe (Maybe(..))
+import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (DataDecl, Ident(..), ModuleName(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (DataDecl, Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendSyntax(..))
 import Purust.Opt.IrHelpers (stripExpr)
 
 data ListOrdKind = ListOrdInt | ListOrdString
@@ -47,6 +50,8 @@ data ListCall
   | ListFoldlZipReverseSelf { foldFn :: NeutralExpr, init :: NeutralExpr, zipFn :: NeutralExpr, list :: NeutralExpr }
   | ListFoldlZip { foldFn :: NeutralExpr, init :: NeutralExpr, zipFn :: NeutralExpr, left :: NeutralExpr, right :: NeutralExpr }
   | ListFoldl { foldFn :: NeutralExpr, init :: NeutralExpr, list :: NeutralExpr }
+  | ListAnyAll { isAll :: Boolean, pred :: NeutralExpr, list :: NeutralExpr }
+  | ListToArray { list :: NeutralExpr, reversed :: Boolean }
 
 -- Top-level TCO `Cons`-accumulator producer:
 --   `f s0 .. s_{k-1} acc = if cond then acc else f s0' .. s_{k-1}' (Cons elem acc)`
@@ -146,6 +151,116 @@ localIdentName expr = case stripWrappers expr of
   NeutralExpr (Local (Just (Ident n)) _) -> Just n
   _ -> Nothing
 
+-- | Recognize a Boolean Disj (`any` -> `Just false`) or Conj (`all` -> `Just true`)
+-- | Monoid dictionary passed to `Data.Foldable.foldMap` (either un-inlined
+-- | `monoidDisj`/`monoidConj` applied to `heytingAlgebraBoolean`, or PBO-inlined
+-- | `{ mempty, Semigroup0 }` records whose `append` is `OpBooleanOr`/`OpBooleanAnd`).
+classifyBoolFoldMapMonoid :: String -> NeutralExpr -> Maybe Boolean
+classifyBoolFoldMapMonoid currentMod = go Map.empty
+  where
+  go env expr = case stripWrappers expr of
+    NeutralExpr (Let _ lvl v b) ->
+      go (Map.insert (unwrap lvl) v env) b
+    NeutralExpr (App fn args)
+      | [ ha ] <- NEA.toArray args
+      , isVarIn currentMod "Data.HeytingAlgebra" "heytingAlgebraBoolean" ha ->
+          if isVarIn currentMod "Data.Monoid.Disj" "monoidDisj" fn then Just false
+          else if isVarIn currentMod "Data.Monoid.Conj" "monoidConj" fn then Just true
+          else Nothing
+    NeutralExpr (Lit (LitRecord props)) ->
+      let findProp k = Array.findMap (\(Prop p v) -> if p == k then Just v else Nothing) props
+      in case findProp "mempty", findProp "Semigroup0" of
+        Just memptyExpr, Just sgThunk ->
+          let sgExpr = case stripWrappers sgThunk of
+                NeutralExpr (Abs _ body) -> deref env body
+                NeutralExpr (UncurriedAbs _ body) -> deref env body
+                other -> deref env other
+              appendExprMb = case stripWrappers sgExpr of
+                NeutralExpr (Lit (LitRecord sgProps)) ->
+                  Array.findMap (\(Prop p v) -> if p == "append" then Just v else Nothing) sgProps
+                _ -> Nothing
+              memptyIsAll = case stripWrappers memptyExpr of
+                NeutralExpr (Lit (LitBoolean b)) -> Just b
+                NeutralExpr (Accessor _ (GetProp "ff")) -> Just false
+                NeutralExpr (Accessor _ (GetProp "tt")) -> Just true
+                _ -> Nothing
+          in case memptyIsAll, appendExprMb >>= classifyAppend of
+            Just false, Just false -> Just false
+            Just true, Just true -> Just true
+            _, _ -> Nothing
+        _, _ -> Nothing
+    _ -> Nothing
+
+  deref env e = case stripWrappers e of
+    NeutralExpr (Local _ lvl) -> case Map.lookup (unwrap lvl) env of
+      Just v -> v
+      Nothing -> e
+    other -> other
+
+  peelLocalRef localEnv e = case stripWrappers e of
+    NeutralExpr (Let _ lvl v b) -> peelLocalRef (Map.insert (unwrap lvl) v localEnv) b
+    NeutralExpr (Local _ lvl) -> case Map.lookup (unwrap lvl) localEnv of
+      Just v -> peelLocalRef localEnv v
+      Nothing -> Just (unwrap lvl)
+    _ -> Nothing
+
+  extractTwoParams e = case stripWrappers e of
+    NeutralExpr (Abs ps body) -> case NEA.toArray ps of
+      [ Tuple _ l1, Tuple _ l2 ] -> Just { l1: unwrap l1, l2: unwrap l2, body }
+      [ Tuple _ l1 ] -> case stripWrappers body of
+        NeutralExpr (Abs ps2 body2) -> case NEA.toArray ps2 of
+          [ Tuple _ l2 ] -> Just { l1: unwrap l1, l2: unwrap l2, body: body2 }
+          _ -> Nothing
+        _ -> Nothing
+      _ -> Nothing
+    NeutralExpr (UncurriedAbs ps body) -> case ps of
+      [ Tuple _ l1, Tuple _ l2 ] -> Just { l1: unwrap l1, l2: unwrap l2, body }
+      _ -> Nothing
+    _ -> Nothing
+
+  classifyAppend fnExpr = case extractTwoParams fnExpr of
+    Nothing -> Nothing
+    Just { l1, l2, body } ->
+      let checkBody localEnv b = case stripWrappers b of
+            NeutralExpr (Let _ lvl v inner) -> checkBody (Map.insert (unwrap lvl) v localEnv) inner
+            NeutralExpr (PrimOp (Op2 OpBooleanOr a c))
+              | peelLocalRef localEnv a == Just l1 && peelLocalRef localEnv c == Just l2 -> Just false
+            NeutralExpr (PrimOp (Op2 OpBooleanAnd a c))
+              | peelLocalRef localEnv a == Just l1 && peelLocalRef localEnv c == Just l2 -> Just true
+            NeutralExpr (App opFn opArgs)
+              | [ a, c ] <- NEA.toArray opArgs
+              , peelLocalRef localEnv a == Just l1 && peelLocalRef localEnv c == Just l2 ->
+                  if isVarIn currentMod "Data.HeytingAlgebra" "boolDisj" opFn then Just false
+                  else if isVarIn currentMod "Data.HeytingAlgebra" "boolConj" opFn then Just true
+                  else Nothing
+            _ -> Nothing
+      in checkBody Map.empty body
+
+matchAnyAllList :: String -> NeutralExpr -> Array NeutralExpr -> Maybe { isAll :: Boolean, pred :: NeutralExpr, list :: NeutralExpr }
+matchAnyAllList currentMod fn args = case stripWrappers fn, args of
+  NeutralExpr (Accessor dict (GetProp "foldMap")), [ monDict, pred, list ]
+    | isVarIn currentMod "Data.List.Types" "foldableList" dict
+    , Just isAll <- classifyBoolFoldMapMonoid currentMod monDict ->
+        Just { isAll, pred, list }
+  _, [ foldDict, monDict, pred, list ]
+    | (isVarIn currentMod "Data.Foldable" "foldMap" fn
+        || isVarIn currentMod "Data.Foldable" "foldMapDefaultR" fn
+        || isVarIn currentMod "Data.Foldable" "foldMapDefaultL" fn)
+    , isVarIn currentMod "Data.List.Types" "foldableList" foldDict
+    , Just isAll <- classifyBoolFoldMapMonoid currentMod monDict ->
+        Just { isAll, pred, list }
+  _, [ foldDict, haDict, pred, list ]
+    | isVarIn currentMod "Data.Foldable" "any" fn
+    , isVarIn currentMod "Data.List.Types" "foldableList" foldDict
+    , isVarIn currentMod "Data.HeytingAlgebra" "heytingAlgebraBoolean" haDict ->
+        Just { isAll: false, pred, list }
+  _, [ foldDict, haDict, pred, list ]
+    | isVarIn currentMod "Data.Foldable" "all" fn
+    , isVarIn currentMod "Data.List.Types" "foldableList" foldDict
+    , isVarIn currentMod "Data.HeytingAlgebra" "heytingAlgebraBoolean" haDict ->
+        Just { isAll: true, pred, list }
+  _, _ -> Nothing
+
 matchFoldlList :: String -> NeutralExpr -> Array NeutralExpr -> Maybe { foldFn :: NeutralExpr, init :: NeutralExpr, list :: NeutralExpr }
 matchFoldlList currentMod fn args = case stripWrappers fn, args of
   NeutralExpr (Accessor dict (GetProp "foldl")), [ foldFn, init, list ]
@@ -160,6 +275,17 @@ matchFoldlList currentMod fn args = case stripWrappers fn, args of
 matchListIntrinsicCall :: String -> Boolean -> Boolean -> NeutralExpr -> Array NeutralExpr -> Maybe ListCall
 matchListIntrinsicCall currentMod hasListTypes hasListMod fn args
   | not hasListTypes = Nothing
+  | Just { isAll, pred, list } <- matchAnyAllList currentMod fn args =
+      Just (ListAnyAll { isAll, pred, list })
+  | isVarIn currentMod "Data.Array" "fromFoldable" fn
+  , [ foldDict, list ] <- args
+  , isVarIn currentMod "Data.List.Types" "foldableList" foldDict =
+      case stripWrappers list of
+        NeutralExpr (App rfn rargs)
+          | isVarIn currentMod "Data.List" "reverse" rfn
+          , [ inner ] <- NEA.toArray rargs ->
+              Just (ListToArray { list: inner, reversed: true })
+        _ -> Just (ListToArray { list, reversed: false })
   | Just { foldFn, init, list } <- matchFoldlList currentMod fn args =
       case stripWrappers list of
         NeutralExpr (App zfn zargs)

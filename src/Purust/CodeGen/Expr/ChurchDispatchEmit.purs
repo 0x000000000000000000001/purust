@@ -104,8 +104,8 @@ tryEmitParametricChurchDispatch emitExpr isUncurried renames valueEnums modNameS
     ) handlers
     onceCellRec =
       "{ std::thread_local! { static __PURUST_CD_PTR: std::cell::Cell<*const purust_core::Value> = const { std::cell::Cell::new(std::ptr::null()) }; static __PURUST_CD_OWN: std::cell::OnceCell<Box<purust_core::Value>> = const { std::cell::OnceCell::new() }; } "
-      <> "let __cd_p = __PURUST_CD_PTR.with(|__c| { let __p = __c.get(); if !__p.is_null() { __p } else { purust_core::cold_call(|| { __PURUST_CD_OWN.with(|__o| { let __b = __o.get_or_init(|| Box::new(purust_core::" <> plan.structName <> "::into_immortal_value(crate::" <> plan.structName <> " { "
-      <> String.joinWith ", " recFieldInits <> ", ..Default::default() }))); let __p = (&**__b) as *const _; __c.set(__p); __p }) }) } }); "
+      <> "let __cd_p = __PURUST_CD_PTR.with(|__c| { let __p = __c.get(); if !__p.is_null() { __p } else { purust_core::cold_call(|| { __PURUST_CD_OWN.with(|__o| { let __b = __o.get_or_init(|| purust_core::module_values::with_immortal_heap(|| Box::new(purust_core::" <> plan.structName <> "::into_immortal_value(crate::" <> plan.structName <> " { "
+      <> String.joinWith ", " recFieldInits <> ", ..Default::default() })))); let __p = (&**__b) as *const _; __c.set(__p); __p }) }) } }); "
       <> "unsafe { &*__cd_p }.clone() }"
     arms = Array.mapWithIndex (\i h ->
       let armBound = if h.pNm == "_" then bound else Map.insert h.pNm h.argTy bound

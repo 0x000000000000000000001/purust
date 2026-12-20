@@ -6,12 +6,15 @@ module Purust.Opt.UnboxedRecState
   , tryEmitFoldUnboxedRecState
   , tryEmitUrecMapAlterInPlace
   , computeMovableRecFields
+  , withMovableRecStateVars
+  , clearMovableRecStateVars
   ) where
 
 import Prelude
 import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
+import Data.FunctorWithIndex (mapWithIndex)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
@@ -26,7 +29,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Analysis (copyScalarType, extractTupleCtorArgs, paramIsInvariantInSelfCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
-import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr, tcoLoopHead)
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.CodeGen.TypeRepr (localIdentOf, boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, fieldBase, freeVariables, localVarName, normalizeUnboxedFieldTy, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, ReuseContext, UnboxedRecStateFnSpec, UnboxedRetKind(..))
@@ -112,9 +115,10 @@ isUrecClosedBody currentMod fnName arity stateParamIdx stateParam fieldSet = go 
       Fail _ -> true
       _ -> false
 
-countPropReads :: String -> String -> NeutralExpr -> Int
-countPropReads baseNm prop = go
+maxPathPropReads :: String -> String -> NeutralExpr -> Int
+maxPathPropReads baseNm prop = go
   where
+  cap2 n = if n >= 2 then 2 else n
   go e@(NeutralExpr syn) =
     if not (Set.member baseNm (freeVariables e)) then 0
     else case syn of
@@ -122,12 +126,30 @@ countPropReads baseNm prop = go
       Syn.TypeApp inner _ -> go inner
       Accessor b (GetProp k) | localVarName b == Just baseNm ->
         if k == prop then 1 else 0
+      Local _ _ | localVarName e == Just baseNm -> 1
+      Update b props | localVarName b == Just baseNm ->
+        let baseUse = if Array.any (\(Prop k _) -> k == prop) props then 0 else 1
+        in cap2 (Array.foldl (\acc (Prop _ v) -> cap2 (acc + go v)) baseUse props)
+      Branch pairs def ->
+        let step acc (Pair c arm) =
+              let condSum = cap2 (acc.condSum + go c)
+                  armPath = cap2 (condSum + go arm)
+              in { condSum, best: max acc.best armPath }
+            st = Array.foldl step { condSum: 0, best: 0 } (NonEmptyArray.toArray pairs)
+        in max st.best (cap2 (st.condSum + go def))
       Let mbId lvl v b ->
-        go v + (if localIdentOf mbId lvl == baseNm then 0 else go b)
-      _ -> Array.foldl (\acc ch -> acc + go ch) 0 (exprChildren e)
+        cap2 (go v + (if localIdentOf mbId lvl == baseNm then 0 else go b))
+      EffectBind mbId lvl v b ->
+        cap2 (go v + (if localIdentOf mbId lvl == baseNm then 0 else go b))
+      Abs _ _ -> 2
+      UncurriedAbs _ _ -> 2
+      UncurriedEffectAbs _ _ -> 2
+      EffectDefer _ -> 2
+      LetRec _ _ _ -> 2
+      _ -> Array.foldl (\acc ch -> cap2 (acc + go ch)) 0 (exprChildren e)
 
 -- | Fields of `baseNm` that are overwritten in `props` and read at most once
--- | inside the current RHS `curIdx` (and never read in any other prop RHS).
+-- | along any path inside the current RHS `curIdx` (and never in any other prop RHS).
 computeMovableRecFields :: String -> Boolean -> Array (Prop NeutralExpr) -> Int -> Set String
 computeMovableRecFields baseNm baseAlive props curIdx =
   if baseAlive then Set.empty
@@ -138,9 +160,39 @@ computeMovableRecFields baseNm baseAlive props curIdx =
           Nothing -> NeutralExpr PrimUndefined
         otherExprs = Array.mapMaybe (\(Tuple i (Prop _ v)) -> if i == curIdx then Nothing else Just v) (Array.mapWithIndex Tuple props)
         isMovable k =
-          countPropReads baseNm k curExpr == 1
-            && Array.all (\oe -> countPropReads baseNm k oe == 0) otherExprs
+          maxPathPropReads baseNm k curExpr == 1
+            && Array.all (\oe -> maxPathPropReads baseNm k oe == 0) otherExprs
     in Set.fromFoldable (Array.filter isMovable updatedKeys)
+
+-- | Refine `movableFields` on every active unboxed record state variable when
+-- | emitting `curExpr` alongside sibling/continuation expressions `otherExprs`.
+-- | A field already dead outside the enclosing construct (either because the
+-- | record variable is not in `outerAlive` or because an enclosing construct
+-- | already proved that field movable) can be moved inside `curExpr` whenever
+-- | `curExpr` reads it at most once on any execution path and `otherExprs`
+-- | never read it.
+withMovableRecStateVars :: ReuseContext -> Set String -> NeutralExpr -> Array NeutralExpr -> ReuseContext
+withMovableRecStateVars rc outerAlive curExpr otherExprs =
+  if Map.isEmpty rc.unboxedRecStateVars then rc
+  else
+    let curFvs = freeVariables curExpr
+        updateOne baseNm rs =
+          if not (Set.member baseNm curFvs) then rs { movableFields = Set.empty }
+          else
+            let candKeys =
+                  if not (Set.member baseNm outerAlive) then map _.prop rs.fields
+                  else Array.fromFoldable rs.movableFields
+                movable = Set.fromFoldable $ Array.filter (\k ->
+                  maxPathPropReads baseNm k curExpr == 1
+                    && Array.all (\oe -> maxPathPropReads baseNm k oe == 0) otherExprs
+                ) candKeys
+            in rs { movableFields = movable }
+    in rc { unboxedRecStateVars = mapWithIndex updateOne rc.unboxedRecStateVars }
+
+clearMovableRecStateVars :: ReuseContext -> ReuseContext
+clearMovableRecStateVars rc =
+  if Map.isEmpty rc.unboxedRecStateVars then rc
+  else rc { unboxedRecStateVars = map (\rs -> rs { movableFields = Set.empty }) rc.unboxedRecStateVars }
 
 analyzeUnboxedRecStateFns
   :: TypedRecordLayouts
@@ -313,7 +365,7 @@ emitUnboxedRecStateCompanion emitExpr renames valueEnums modNameStr allZeroArity
     retTyStr = unboxedRetRustType valueEnums modNameStr (UnboxedRecord stateFs)
     bodyCode = emitExpr renames valueEnums modNameStr allZeroArity urecReuse mbLoop effArities globalClassFields effBound Set.empty false effBody
     wrappedBody =
-      if isSelfRecursive then srInitCode <> "loop {\n        break " <> bodyCode <> ";\n    }"
+      if isSelfRecursive then srInitCode <> tcoLoopHead identName bodyCode <> "\n        break " <> bodyCode <> ";\n    }"
       else srInitCode <> bodyCode
   in "#[inline]\npub fn " <> spec.urecName <> "(" <> String.joinWith ", " paramDecls <> ") -> " <> retTyStr <> " {\n    " <> wrappedBody <> "\n}\n\n"
 

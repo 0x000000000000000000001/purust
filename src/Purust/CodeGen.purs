@@ -6,6 +6,9 @@ module Purust.CodeGen
   , codegenModuleWithLayouts
   , codegenModuleWithLayoutsAndEffs
   , codegenModuleWithMode
+  , codegenModuleWithAutoPar
+  , codegenModuleWithRouting
+  , codegenModuleWithCross
   , module TypeReprReExport
   , module LoopAnalysisReExport
   ) where
@@ -42,7 +45,7 @@ import Purust.Opt.ArenaRegion.Emit (emitArenaAdtDefs, emitArenaCompanions)
 import Purust.Opt.ScopedEnvMap (collectScopedEnvFns)
 import Purust.Opt.GenericFusion (optimizeGenericInstances)
 import Purust.Opt.EndoWorkers (optimizeEndoWorkers)
-import Purust.PerceusLowering (emitClassFreezeAndAdt, emitEnumFreezeAndAdt)
+import Purust.PerceusLowering (emitClassFreezeAndAdt, emitEnumFreezeAndAdt, isArenaEligibleAdt)
 import Purust.Opt.CatamorphismFusion (optimizeCatamorphismFusion)
 import Purust.ListIntrinsics as ListIntrinsics
 import Purust.Opt.LoopVecOpt (computeConstCharArrays, computeRoStrMapForeachStrFns)
@@ -70,43 +73,40 @@ import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, extra
 import Purust.CodeGen.Ir.Core (inferTypeExpr, dedupArgs)
 import Purust.CodeGen.Ir.Analysis (paramIsInvariantInSelfCalls, copyScalarType, computeLocalCtorHelpers, computeLocalRecordHelpers)
 import Purust.CodeGen.Array.Analysis (computeModuleSTWorkers)
+import Purust.CodeGen.Array.AutoPar (computeModulePureFns)
 import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
 import Purust.CodeGen.Map.Analysis (computeLocalFoldStepFns)
 import Purust.CodeGen.Map.RoAnalysis (computeRoStrMapFns)
 import Purust.CodeGen.List.SpineFusion (analyzeSpineConsumers, analyzeSpineProducers)
 import Purust.CodeGen.List.FilterAnalysis (computeEndoListBuilders)
-import Purust.CodeGen.Loop.Analysis (computeDirectEffFns, computeLocalAndExportedStrBorrowFns, computeAdtBorrowFns, computeValBorrowFns, computeUnboxedRetFns, computeCowStrTupleFns)
+import Purust.CodeGen.Loop.Analysis (computeDirectEffFns, computeLocalAndExportedStrBorrowFns, computeModuleUnboxedRetFnsWithExports, computeAdtBorrowFns, computeValBorrowFns, computeUnboxedRetFns, computeCowStrTupleFns)
 import Purust.CodeGen.Loop.TcoRecordParam (computeTcoRecValFns)
 import Purust.CodeGen.CompanionAnalysis (computeHoSpecFns, computeLocalEqWorkers, computeRevAccListBuilders)
 import Purust.CodeGen.Bindings (codegenBindingGroup)
 import Purust.Opt.StringInto (computeStringIntoFns)
 import Purust.CodeGen.Expr (codegenExpr_)
 import Purust.CodeGen.TypeRepr (codegenPrelude, codegenPreludeWithRenames, codegenPreludeWithRenamesAndLayouts, fieldRenames, recordFieldIdent, recordStructName, sanitizeIdent, getArity, extractAllArgTypes, extractFinalRetType, codegenExprType, codegenExprTypeWithValueEnums, uncurriedFnSignature) as TypeReprReExport
-import Purust.CodeGen.Loop.Analysis (computeModuleStrBorrowFns) as LoopAnalysisReExport
+import Purust.CodeGen.Loop.Analysis (computeModuleRcPborrowFns, computeModuleStrBorrowFns, computeModuleUnboxedRetFns) as LoopAnalysisReExport
 
--- Callers without declaration metadata retain the Rc layout. The CLI supplies
--- a global enum context to codegenModuleWithValueEnums for every module.
+-- Callers without declaration metadata retain Rc layout; CLI supplies global enums.
 codegenModule :: Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
 codegenModule = codegenModuleWithValueEnums Set.empty
-
 codegenModuleWithValueEnums :: ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
 codegenModuleWithValueEnums = codegenModuleWithOptions { threaded: false, moduleValues: Set.empty, moduleExports: Set.empty, fieldRenames: Map.empty, knownRecordShapes: Set.empty, jsonSchemas: true, jsonLayouts: true, jsonArrays: true, uncurriedFns: Set.empty, externalStrBorrowFns: Map.empty }
-
--- Source usage facts stop at the CoreFn boundary. Rust clone/move decisions
--- use liveness from the transformed backend tree and runtime Rc uniqueness.
--- Callers with original TAST declarations opt into bounded module sharing.
--- The ownership mode is explicit, independent of the Rc/Arc text transform.
 codegenModuleWithOptions :: { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
 codegenModuleWithOptions = codegenModuleWithLayouts Map.empty
-
 codegenModuleWithLayouts :: TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
 codegenModuleWithLayouts = codegenModuleWithLayoutsAndEffs Set.empty Map.empty
-
 codegenModuleWithLayoutsAndEffs :: Set.Set String -> Map.Map String DirectEffFnInfo -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
 codegenModuleWithLayoutsAndEffs phantoms effs = codegenModuleWithMode false phantoms effs Map.empty
-
 codegenModuleWithMode :: Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> Map.Map String (Set.Set Int) -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
-codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns externalFfiPborrows typedRecordLayouts options inputValueEnums inputArities globalClassFields (Module coreFnMod) inputMod =
+codegenModuleWithMode devMode = codegenModuleWithAutoPar devMode true
+codegenModuleWithAutoPar :: Boolean -> Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> Map.Map String (Set.Set Int) -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
+codegenModuleWithAutoPar devMode autoPar phantoms effs pborrows = codegenModuleWithRouting devMode autoPar false phantoms effs pborrows
+codegenModuleWithRouting :: Boolean -> Boolean -> Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> Map.Map String (Set.Set Int) -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
+codegenModuleWithRouting devMode autoPar autoGpu phantoms effs pborrows = codegenModuleWithCross devMode autoPar autoGpu false phantoms effs pborrows Map.empty
+codegenModuleWithCross :: Boolean -> Boolean -> Boolean -> Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> Map.Map String (Set.Set Int) -> Map.Map String UnboxedRetKind -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
+codegenModuleWithCross devMode autoPar autoGpu emitCrossUnboxed externalPhantomFunctors externalDirectEffFns externalFfiPborrows externalUnboxedRetFns typedRecordLayouts options inputValueEnums inputArities globalClassFields (Module coreFnMod) inputMod =
   let
     modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap inputMod.name)
     schemas = if not devMode && options.jsonSchemas then specializeDecoderSchemas options.jsonLayouts options.jsonArrays (codegenExprTypeWithValueEnums inputValueEnums modNameStr false) sanitizeIdent inputArities (Module coreFnMod) inputMod
@@ -124,7 +124,6 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
     backendMod = schemas.module { bindings = tailSteppedBindings, dataDecls = moduleDataDecls }
     schemasAritiesMap = if Map.isEmpty defunc.arities then schemas.arities else Map.union defunc.arities schemas.arities
     renames = options.fieldRenames
-    
     scalarDummyFor fieldTy = case codegenExprTypeWithValueEnums valueEnums modNameStr false fieldTy of
       "i64" -> Just "0_i64"
       "f64" -> Just "0.0_f64"
@@ -202,7 +201,10 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
         ) decl.constructors
         takeMethod = if isValueEnum valueEnums modNameStr decl.name then valueEnumBoxMethod else
           "impl " <> enumName <> " { #[inline(always)] pub fn __purust_take(&mut self) -> std::option::Option<Self> { " <> takeBody <> " }" <> nullarySingletons <> " }\n"
-        adtGlue = emitEnumFreezeAndAdt enumName (hasStandardMap && decl.name == "Map") (isValueEnum valueEnums modNameStr decl.name) (map (\c -> { ctorName: sanitizeIdent c.name, arity: Array.length c.fields }) decl.constructors)
+        isCustomMapDecl = hasStandardMap && decl.name == "Map"
+        isValEnumDecl = isValueEnum valueEnums modNameStr decl.name
+        arenaEligible = isArenaEligibleAdt modNameStr decl.name isCustomMapDecl isValEnumDecl (Array.length decl.constructors)
+        adtGlue = emitEnumFreezeAndAdt enumName isCustomMapDecl isValEnumDecl arenaEligible (map (\c -> { ctorName: sanitizeIdent c.name, arity: Array.length c.fields }) decl.constructors)
       in
         (if isValueEnum valueEnums modNameStr decl.name then "#[derive(Clone, Copy)]" else "#[derive(Clone)]") <>
         "\npub enum " <> enumName <> " {\n" <> String.joinWith ",\n" ctors <> "\n}\n" <> takeMethod <> adtGlue
@@ -210,21 +212,16 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
 
     -- Type class dictionary structs
     classesCode = String.joinWith "\n" $ map (\(classDecl :: ClassDecl) ->
-      let 
-        className = sanitizeIdent classDecl.name
-        
-        superFields = map (\(Tuple scName scType) ->
-          "    pub " <> recordFieldIdent renames scName <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr false scType
-        ) (superclassFields classDecl)
-        
-        methFields = map (\(Tuple mName mTy) ->
-          "    pub " <> recordFieldIdent renames mName <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr false mTy
-        ) classDecl.methods
-        
-        fieldsCode = String.joinWith ",\n" (Array.concat [superFields, methFields])
-        allFieldNames = map (\(Tuple n _) -> recordFieldIdent renames n) (Array.concat [superclassFields classDecl, classDecl.methods])
-      in
-        "#[derive(Clone)]\npub struct " <> className <> " {\n" <> fieldsCode <> "\n}\n" <> emitClassFreezeAndAdt className allFieldNames
+      let className = sanitizeIdent classDecl.name
+          superFields = map (\(Tuple scName scType) ->
+            "    pub " <> recordFieldIdent renames scName <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr false scType
+          ) (superclassFields classDecl)
+          methFields = map (\(Tuple mName mTy) ->
+            "    pub " <> recordFieldIdent renames mName <> ": " <> codegenExprTypeWithValueEnums valueEnums modNameStr false mTy
+          ) classDecl.methods
+          fieldsCode = String.joinWith ",\n" (Array.concat [superFields, methFields])
+          allFieldNames = map (\(Tuple n _) -> recordFieldIdent renames n) (Array.concat [superclassFields classDecl, classDecl.methods])
+      in "#[derive(Clone)]\npub struct " <> className <> " {\n" <> fieldsCode <> "\n}\n" <> emitClassFreezeAndAdt className allFieldNames
     ) coreFnMod.classDecls
 
     -- Internal workers receive a consumed cell as their final argument. Their
@@ -534,12 +531,13 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
       ) g.bindings
     ) namedGroups
     exportedIdents = options.moduleExports
-    localStrBorrowFns = if devMode then Map.empty else computeLocalAndExportedStrBorrowFns modNameStr globalAritiesMap globalClassFields options.externalStrBorrowFns exportedIdents backendMod.bindings namedGroups
+    localStrBorrowFns = if devMode then Map.empty else computeLocalAndExportedStrBorrowFns modNameStr globalAritiesMap globalClassFields options.externalStrBorrowFns exportedIdents inputMod.bindings namedGroups
     strBorrowFns = if devMode then Map.empty else Map.union localStrBorrowFns options.externalStrBorrowFns
-    adtBorrowFns = if devMode then Map.empty else computeAdtBorrowFns valueEnums modNameStr globalAritiesMap globalClassFields namedGroups
-    privateWorkerSet = Set.union
-      (Set.fromFoldable (map (\worker -> modNameStr <> "_" <> worker.name) workers))
-      (Set.map (\(Ident name) -> modNameStr <> "_" <> sanitizeIdent name) (Set.union endoFused.workers (Set.union fused.workers scalarized.workers)))
+    adtBorrowRes = if devMode then { adtBorrowFns: Map.empty, exportedPborrowFns: Set.empty } else computeAdtBorrowFns valueEnums modNameStr globalAritiesMap globalClassFields externalFfiPborrows localStrBorrowFns exportedIdents inputMod.bindings namedGroups
+    exportedPborrowFns = adtBorrowRes.exportedPborrowFns
+    exportedUnboxedRetFns = if devMode || not emitCrossUnboxed then Map.empty else computeModuleUnboxedRetFnsWithExports renames inputValueEnums inputArities globalClassFields exportedIdents exportedPborrowFns externalUnboxedRetFns inputMod
+    adtBorrowFns = adtBorrowRes.adtBorrowFns
+    privateWorkerSet = Set.union (Set.fromFoldable (map (\w -> modNameStr <> "_" <> w.name) workers)) (Set.map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) (Set.union endoFused.workers (Set.union fused.workers scalarized.workers)))
     fnIterSet = if devMode then Set.empty else Set.map (\(Ident name) -> modNameStr <> "_" <> sanitizeIdent name) (countedFunctionProducers backendMod.name namedGroups)
     localUnboxedAdts = if devMode || modNameStr == "Data_Maybe" then Map.empty else Map.fromFoldable $ Array.mapMaybe (\decl ->
       let enumName = sanitizeIdent decl.name
@@ -548,8 +546,9 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
           ok = not (isValueEnum valueEnums modNameStr decl.name) && not (hasStandardMap && decl.name == "Map") && representation adtTy == rcRepr && Array.length decl.constructors >= 1 && Array.length decl.constructors <= 4 && Array.all (\c -> Array.length c.fields <= 4 && not (Array.any (\fTy -> representation fTy == rcRepr) c.fields)) decl.constructors
       in if ok then Just (Tuple rcRepr (UnboxedAdt { modName: modNameStr, tyName: enumName, origTy: adtTy, ctors: Map.fromFoldable (map (\c -> Tuple (sanitizeIdent c.name) c.fields) decl.constructors) })) else Nothing
     ) moduleDataDecls
-    unboxedRetFns = if devMode then Map.empty else computeUnboxedRetFns renames valueEnums modNameStr globalAritiesMap globalClassFields adtBorrowFns privateWorkerSet fnIterSet localUnboxedAdts namedGroups
-    cowStrTupleFns = if devMode then Map.empty else computeCowStrTupleFns modNameStr globalAritiesMap unboxedRetFns strBorrowFns namedGroups
+    localUnboxedRetFns = if devMode then Map.empty else Map.union exportedUnboxedRetFns (computeUnboxedRetFns renames valueEnums modNameStr globalAritiesMap globalClassFields adtBorrowFns privateWorkerSet fnIterSet localUnboxedAdts externalUnboxedRetFns namedGroups)
+    unboxedRetFns = if devMode then Map.empty else Map.union localUnboxedRetFns externalUnboxedRetFns
+    cowStrTupleFns = if devMode then Map.empty else computeCowStrTupleFns modNameStr globalAritiesMap localUnboxedRetFns strBorrowFns namedGroups
     invariantStrIdxs isSelfRec idNm bExpr sIdxs =
       let sorted = Array.sort (Array.fromFoldable sIdxs)
       in if not isSelfRec then sorted
@@ -566,14 +565,14 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
                  Just p -> paramIsInvariantInSelfCalls modNameStr idNm i (sanitizeIdent p) body
                  Nothing -> false) sorted
              Nothing -> []
-    hasAsciiStrOp = not devMode && (Map.member "Data_String_CodeUnits__charAt" globalAritiesMap || Map.member "Data_String_CodeUnits_slice" globalAritiesMap)
+    hasAsciiStrOp = not devMode && (Map.member "Data_String_CodeUnits__charAt" globalAritiesMap || Map.member "Data_String_CodeUnits_slice" globalAritiesMap || Map.member "Data_String_CodeUnits__indexOfStartingAt" globalAritiesMap || Map.member "Data_String_CodeUnits__lastIndexOf" globalAritiesMap || Map.member "Data_String_CodeUnits__lastIndexOfStartingAt" globalAritiesMap)
     unboxedAsciiFns =
       if not hasAsciiStrOp then Map.empty
       else Map.fromFoldable $ Array.concatMap (\g ->
         let isSelfRecGroup = g.recursive && Array.length g.bindings == 1
         in Array.mapMaybe (\(Tuple (Ident rawNm) bExpr) ->
              let idNm = modNameStr <> "_" <> sanitizeIdent rawNm
-             in if Map.member idNm unboxedRetFns && rawNm /= "main" && not (Set.member idNm privateWorkerSet) && not (Set.member idNm fnIterSet) then
+             in if Map.member idNm localUnboxedRetFns && rawNm /= "main" && not (Set.member idNm privateWorkerSet) && not (Set.member idNm fnIterSet) then
                   case Map.lookup idNm strBorrowFns of
                     Just sIdxs | not (Set.isEmpty sIdxs) ->
                       let inv = invariantStrIdxs isSelfRecGroup idNm bExpr sIdxs
@@ -588,7 +587,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
         let isSelfRecGroup = g.recursive && Array.length g.bindings == 1
         in Array.mapMaybe (\(Tuple (Ident rawNm) bExpr) ->
              let idNm = modNameStr <> "_" <> sanitizeIdent rawNm
-             in if not (Map.member idNm unboxedRetFns) && rawNm /= "main" && not (Set.member idNm privateWorkerSet) then
+             in if not (Map.member idNm localUnboxedRetFns) && rawNm /= "main" && not (Set.member idNm privateWorkerSet) then
                   case Map.lookup idNm strBorrowFns of
                     Just sIdxs | not (Set.isEmpty sIdxs) ->
                       let inv = invariantStrIdxs isSelfRecGroup idNm bExpr sIdxs
@@ -597,14 +596,14 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
                 else Nothing
            ) g.bindings
       ) namedGroups
-    hoSpecFns = if devMode then Map.empty else computeHoSpecFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns adtBorrowFns unboxedRetFns privateWorkerSet fnIterSet namedGroups
+    hoSpecFns = if devMode then Map.empty else computeHoSpecFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns adtBorrowFns localUnboxedRetFns privateWorkerSet fnIterSet namedGroups
     effBlockedNames = Set.unions
       [ Set.fromFoldable (map (\worker -> modNameStr <> "_" <> worker.name) workers)
       , Set.map (\(Ident name) -> modNameStr <> "_" <> sanitizeIdent name) (Set.union endoFused.workers (Set.union fused.workers scalarized.workers))
       , fnIterSet
       , Map.keys strBorrowFns
       , Map.keys adtBorrowFns
-      , Map.keys unboxedRetFns
+      , Map.keys localUnboxedRetFns
       , Map.keys hoSpecFns
       ]
     localDirectEffFns = if devMode then Map.empty else computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields effBlockedNames hasStandardMap hasStandardListTypes hasStandardListMod namedGroups
@@ -630,14 +629,12 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
     endoListBuilders = if devMode then Map.empty else computeEndoListBuilders modNameStr globalAritiesMap namedGroups
     candArenaAdts = if devMode then Map.empty else collectArenaAdts valueEnums modNameStr hasStandardMap moduleDataDecls
     arenaBlockedNames = Set.unions
-      [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys roStrMapFns
-      , Map.keys hoSpecFns, Map.keys unboxedRecStateFns, Map.keys tcoRecValFns
-      , Map.keys spineProducers, Map.keys spineConsumers, Map.keys endoListBuilders
-      ]
-    arenaInfo = if devMode then { arenaAdts: Map.empty, arenaFns: Map.empty, arenaEqWorkers: Set.empty } else collectArenaFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns unboxedRetFns unboxedAsciiFns sborrowAsciiFns arenaBlockedNames localEqWorkers localEqAliases candArenaAdts namedGroups
-    scopedEnvFns = if devMode then Map.empty else collectScopedEnvFns valueEnums modNameStr globalAritiesMap localOrdKinds (Set.unions [ arenaBlockedNames, Map.keys unboxedRetFns, Map.keys strBorrowFns ]) namedGroups
-    stringIntoFns = if devMode then Map.empty else computeStringIntoFns modNameStr globalAritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns (Set.unions [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys hoSpecFns, Map.keys unboxedRetFns, Map.keys roStrMapFns ]) namedGroups
-    valBorrowFns = if devMode || hasStandardMap || hasStandardListTypes || hasStandardListMod then Map.empty else computeValBorrowFns valueEnums modNameStr globalAritiesMap (Set.unions [ arenaBlockedNames, Map.keys strBorrowFns, Map.keys adtBorrowFns, Map.keys unboxedRetFns, Map.keys scopedEnvFns, Map.keys stringIntoFns, Map.keys arenaInfo.arenaFns, Map.keys linearListInfo.headPeelListFns, Map.keys linearListInfo.rangeListFns ]) namedGroups
+      [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys roStrMapFns, Map.keys hoSpecFns
+      , Map.keys unboxedRecStateFns, Map.keys tcoRecValFns, Map.keys spineProducers, Map.keys spineConsumers, Map.keys endoListBuilders ]
+    arenaInfo = if devMode then { arenaAdts: Map.empty, arenaFns: Map.empty, arenaEqWorkers: Set.empty } else collectArenaFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns localUnboxedRetFns unboxedAsciiFns sborrowAsciiFns arenaBlockedNames localEqWorkers localEqAliases candArenaAdts namedGroups
+    scopedEnvFns = if devMode then Map.empty else collectScopedEnvFns valueEnums modNameStr globalAritiesMap localOrdKinds (Set.unions [ arenaBlockedNames, Map.keys localUnboxedRetFns, Map.keys strBorrowFns ]) namedGroups
+    stringIntoFns = if devMode then Map.empty else computeStringIntoFns modNameStr globalAritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns (Set.unions [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys hoSpecFns, Map.keys localUnboxedRetFns, Map.keys roStrMapFns ]) namedGroups
+    valBorrowFns = if devMode || hasStandardMap || hasStandardListTypes || hasStandardListMod then Map.empty else computeValBorrowFns valueEnums modNameStr globalAritiesMap (Set.unions [ arenaBlockedNames, Map.keys strBorrowFns, Map.keys adtBorrowFns, Map.keys scopedEnvFns, Map.keys stringIntoFns, Map.keys arenaInfo.arenaFns, Map.keys linearListInfo.headPeelListFns, Map.keys linearListInfo.rangeListFns ]) namedGroups
     arenaEnumsCode = if devMode then "" else emitArenaAdtDefs valueEnums modNameStr arenaInfo.arenaAdts
     baseReuseContext = emptyReuseContext
       { workers = workerOriginals
@@ -666,6 +663,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
       , typedRecordLayouts = typedRecordLayouts
       , strBorrowFns = strBorrowFns
       , ffiPborrowFns = if devMode then Map.empty else externalFfiPborrows
+      , exportedPborrowFns = if devMode then Set.empty else exportedPborrowFns
       , roStrMapFns = roStrMapFns
       , roStrMapForeachStrFns = roStrMapForeachStrFns
       , constCharArrays = constCharArrays
@@ -682,7 +680,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
       , localRecordHelpers = if devMode then Map.empty else computeLocalRecordHelpers modNameStr globalAritiesMap namedGroups
       , endoListBuilders = endoListBuilders
       , revAccListBuilders = if devMode then Map.empty else computeRevAccListBuilders modNameStr globalAritiesMap globalClassFields namedGroups
-      , unboxedRetFns = unboxedRetFns
+      , unboxedRetFns = unboxedRetFns, exportedUnboxedRetFnKeys = Map.keys exportedUnboxedRetFns
       , cowStrTupleFns = cowStrTupleFns
       , unboxedAsciiFns = unboxedAsciiFns
       , sborrowAsciiFns = sborrowAsciiFns
@@ -699,7 +697,7 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
       , arenaEqWorkers = arenaInfo.arenaEqWorkers
       , scopedEnvFns = scopedEnvFns
       , stringIntoFns = stringIntoFns
-      , devMode = devMode
+      , devMode = devMode, autoPar = autoPar, threadedMode = options.threaded, localPureFns = if autoPar then computeModulePureFns valueEnums modNameStr globalAritiesMap namedGroups else Map.empty, gpuCtx = if not devMode && autoGpu then Just backendMod else Nothing
       }
     workerGroups = map (\worker -> { recursive: worker.recursive, bindings: [Tuple (Ident worker.name) worker.expr] }) workers
     helperArities = Map.fromFoldable $ map (\helper -> Tuple (modNameStr <> "_" <> helper.name)
@@ -739,8 +737,6 @@ codegenModuleWithMode devMode externalPhantomFunctors externalDirectEffFns exter
     ) { chunks: initChunks, arities: baseArities } (namedGroups <> workerGroups)
     arenaCompanionsCode = if devMode || Map.isEmpty arenaInfo.arenaFns then "" else emitArenaCompanions codegenExpr_ renames valueEnums modNameStr Set.empty reuseContext bindingsRes.arities globalClassFields namedGroups
     bindingsCode = String.joinWith "" (Array.reverse (List.toUnfoldable bindingsRes.chunks)) <> arenaCompanionsCode
-
-
   in
     "// Code generated by purust for module " <> modNameStr <> "\n\n" <>
     enumsCode <> "\n" <>

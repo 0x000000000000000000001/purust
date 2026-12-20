@@ -91,9 +91,12 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
             Just fnName -> case Map.lookup fnName aritiesMap of
               Just fnTy ->
                 let retRepr = codegenExprTypeWithValueEnums valueEnums currentMod true (extractFinalRetType fnTy)
+                    isCross = case stripCodegenWrappers fArg of
+                      NeutralExpr (Var (Qualified (Just (ModuleName mn)) _)) -> String.replaceAll (Pattern ".") (Replacement "_") mn /= currentMod
+                      _ -> false
                 in case extractAllArgTypes fnTy of
                   [ elArgTy, stArgTy ] | retRepr == "std::rc::Rc<" <> tuplePrefix <> "Tuple>" ->
-                    Just { name: fnName, elArgTy, stArgTy }
+                    Just { name: fnName, elArgTy, stArgTy, isCross }
                   _ -> Nothing
               Nothing -> Nothing
             Nothing -> Nothing
@@ -130,7 +133,8 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
               in boxUnbox renames valueEnums globalClassFields currentMod Any arrTy arrRaw
           stRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables fArg)) false stArg
           stInitCode = boxUnbox renames valueEnums globalClassFields currentMod stTy stRawTy stRaw
-          mbDirectOutKind = directStateFn >>= \df -> case Map.lookup df.name reuseContext.unboxedRetFns of
+          canUnboxedStateFn df = not (Map.member df.name reuseContext.strBorrowFns) && not (Map.member df.name reuseContext.valBorrowFns) && not (Map.member df.name reuseContext.unboxedAsciiFns)
+          mbDirectOutKind = directStateFn >>= \df -> if not (canUnboxedStateFn df) then Nothing else case Map.lookup df.name reuseContext.unboxedRetFns of
             Just (UnboxedTuple d0 _) ->
               case unwrapType d0 of
                 Int -> Just Int
@@ -169,14 +173,21 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
                   Just _ -> "__ta_b"
                   Nothing -> boxUnbox renames valueEnums globalClassFields currentMod df.elArgTy Any elVar
                 stArgCode = boxUnbox renames valueEnums globalClassFields currentMod df.stArgTy stTy stVar
-                stepStmt = case Map.lookup df.name reuseContext.unboxedRetFns of
+                stepStmt = if not (canUnboxedStateFn df) then
+                    let callExpr = case mbDfAdtBorrow of
+                          Just _ -> df.name <> "__aborrow(" <> elArgCode <> ", " <> stArgCode <> ")"
+                          Nothing -> df.name <> "(" <> elArgCode <> ", " <> stArgCode <> ")"
+                        stUnbox = boxUnbox renames valueEnums globalClassFields currentMod stTy Any "__st_s"
+                        stUnboxClone = boxUnbox renames valueEnums globalClassFields currentMod stTy Any "__st_s.clone()"
+                    in "{ let __st_t = " <> callExpr <> "; match std::rc::Rc::try_unwrap(__st_t) { std::result::Result::Ok(" <> tuplePrefix <> "Tuple::Tuple(__st_v, __st_s)) => { " <> stVar <> " = " <> stUnbox <> "; " <> outVar <> ".push(__st_v); } std::result::Result::Err(__st_rc) => { let " <> tuplePrefix <> "Tuple::Tuple(ref __st_v, ref __st_s) = *__st_rc; " <> stVar <> " = " <> stUnboxClone <> "; " <> outVar <> ".push(__st_v.clone()); } } }"
+                  else case Map.lookup df.name reuseContext.unboxedRetFns of
                   Just (UnboxedTuple d0 d1) ->
                     let vPush = case mbDirectOutKind of
                           Just Int -> "(__st_v as i32)"
                           Just Number -> "__st_v"
                           _ -> boxUnbox renames valueEnums globalClassFields currentMod Any d0 "__st_v"
                         sConv = boxUnbox renames valueEnums globalClassFields currentMod stTy d1 "__st_s"
-                    in "{ let (__st_v, __st_s) = " <> df.name <> "__unboxed(" <> elArgCode <> ", " <> stArgCode <> "); " <> stVar <> " = " <> sConv <> "; " <> outVar <> ".push(" <> vPush <> "); }"
+                    in "{ let (__st_v, __st_s) = " <> df.name <> (if df.isCross then "__xunboxed(" else "__unboxed(") <> elArgCode <> ", " <> stArgCode <> "); " <> stVar <> " = " <> sConv <> "; " <> outVar <> ".push(" <> vPush <> "); }"
                   _ ->
                     let callExpr = case mbDfAdtBorrow of
                           Just _ -> df.name <> "__aborrow(" <> elArgCode <> ", " <> stArgCode <> ")"
@@ -262,9 +273,12 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
             Just fnName -> case Map.lookup fnName aritiesMap of
               Just fnTy ->
                 let retRepr = codegenExprTypeWithValueEnums valueEnums currentMod true (extractFinalRetType fnTy)
+                    isCross = case stripCodegenWrappers fArg of
+                      NeutralExpr (Var (Qualified (Just (ModuleName mn)) _)) -> String.replaceAll (Pattern ".") (Replacement "_") mn /= currentMod
+                      _ -> false
                 in case extractAllArgTypes fnTy of
                   [ elArgTy, stArgTy ] | retRepr == "std::rc::Rc<" <> tuplePrefix <> "Tuple>" ->
-                    Just { name: fnName, elArgTy, stArgTy }
+                    Just { name: fnName, elArgTy, stArgTy, isCross }
                   _ -> Nothing
               Nothing -> Nothing
             Nothing -> Nothing
@@ -337,11 +351,11 @@ emitDirectStateIdTraverse emitExpr mbUnboxedTuple renames valueEnums currentMod 
                       Just _ | not isAlreadyBorrowed -> "(" <> argConv <> ").as_ref()"
                       _ -> argConv
                     stConv = boxUnbox renames valueEnums globalClassFields currentMod df.stArgTy stTy stVar
-                in case Map.lookup df.name reuseContext.unboxedRetFns of
+                in case (if Map.member df.name reuseContext.strBorrowFns || Map.member df.name reuseContext.valBorrowFns || Map.member df.name reuseContext.unboxedAsciiFns then Nothing else Map.lookup df.name reuseContext.unboxedRetFns) of
                      Just (UnboxedTuple d0 d1) ->
                        let stUnbox = boxUnbox renames valueEnums globalClassFields currentMod stTy d1 "__st_s"
                            valBox = boxUnbox renames valueEnums globalClassFields currentMod Any d0 "__st_v"
-                       in "{ let (__st_v, __st_s) = " <> df.name <> "__unboxed(" <> argPass <> ", " <> stConv <> "); " <> stVar <> " = " <> stUnbox <> "; " <> valBox <> " }"
+                       in "{ let (__st_v, __st_s) = " <> df.name <> (if df.isCross then "__xunboxed(" else "__unboxed(") <> argPass <> ", " <> stConv <> "); " <> stVar <> " = " <> stUnbox <> "; " <> valBox <> " }"
                      _ -> case mbDirectAdtBorrow of
                        Just _ -> emitUnpackTuple (df.name <> "__aborrow(" <> argPass <> ", " <> stConv <> ")")
                        Nothing -> emitUnpackTuple (df.name <> "(" <> argPass <> ", " <> stConv <> ")")

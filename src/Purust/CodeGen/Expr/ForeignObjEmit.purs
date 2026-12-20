@@ -193,10 +193,10 @@ emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroAri
           in case localVarName obj of
             Just nm | Map.lookup nm reuseContext.flatMapVars == Just FlatForeignObject ->
               let Tuple kBind kRef = emitBorrowedStrKey alive k
-              in Just ("{ " <> kBind <> "match " <> nm <> ".1.get(" <> kRef <> ") { std::option::Option::Some(&__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> nm <> ".0[__i].1.clone())), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) } }")
+              in Just ("{ " <> kBind <> "match " <> nm <> ".1.get(" <> kRef <> ") { std::option::Option::Some(&__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> nm <> ".0[__i].1.clone())), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() } }")
             _ ->
               let argCodes = emitArgs [ k, obj ] [ String, objTy ]
-              in Just ("match " <> objPrefix <> "Foreign_Object_lookup_opt(" <> String.joinWith ", " argCodes <> ") { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing) }")
+              in Just ("match " <> objPrefix <> "Foreign_Object_lookup_opt(" <> String.joinWith ", " argCodes <> ") { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }")
     Just "Foreign_Object_member", [ k, obj ] ->
       case localVarName obj of
         Just nm | Map.lookup nm reuseContext.flatMapVars == Just FlatForeignObject ->

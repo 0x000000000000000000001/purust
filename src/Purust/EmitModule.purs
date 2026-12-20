@@ -36,8 +36,8 @@ import Purust.Analysis.ASTCollector as Purust.ASTCollector
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.Cache.Bin as Bin
 import Purust.Cargo.Deps (checkLegacyCargoSidecar, encodeCrateList, scanRustExternalCrates)
-import Purust.CodeGen (codegenModuleWithMode, codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
-import Purust.CodeGen.Types (DirectEffFnInfo)
+import Purust.CodeGen (codegenModuleWithCross, codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
+import Purust.CodeGen.Types (DirectEffFnInfo, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
 import Purust.ForeignTypes (foreignTypeForwards, foreignUnboundTypes)
 import Purust.IdiomaticFfi (adaptFfi)
@@ -61,6 +61,8 @@ type EmitEnv =
   , jsonSchemas :: Boolean
   , jsonLayouts :: Boolean
   , jsonArrays :: Boolean
+  , autoPar :: Boolean
+  , autoGpu :: Boolean
   , fieldRenameMap :: Map.Map String String
   , activeKnownRecordShapes :: Set.Set String
   , typedRecordLayouts :: TypedRecordLayouts
@@ -151,6 +153,7 @@ loadStandardDirectives jsonSchemas globalArities = do
       , Tuple "Data.Map.Internal" "insert"
       , Tuple "Data.Map.Internal" "insertWith"
       , Tuple "Data.Map.Internal" "delete"
+      , Tuple "Data.Map.Internal" "pop"
       , Tuple "Data.Map.Internal" "alter"
       , Tuple "Data.Map.Internal" "union"
       , Tuple "Data.Map.Internal" "unionWith"
@@ -163,7 +166,11 @@ loadStandardDirectives jsonSchemas globalArities = do
       , Tuple "Data.Map.Internal" "toUnfoldable"
       , Tuple "Data.Map.Internal" "toUnfoldableUnordered"
       , Tuple "Data.Map.Internal" "eqMap"
+      , Tuple "Data.Map.Internal" "foldableMap"
+      , Tuple "Data.Map.Internal" "foldableWithIndexMap"
       , Tuple "Data.Set" "fromFoldable"
+      , Tuple "Data.Set" "toUnfoldable"
+      , Tuple "Data.Set" "foldableSet"
       , Tuple "Data.List" "length"
       , Tuple "Data.List" "reverse"
       , Tuple "Data.List" "filter"
@@ -198,13 +205,15 @@ generateModuleRust
   -> Module Ann
   -> BackendModule
   -> Map.Map String (Set.Set Int)
+  -> Map.Map String (Set.Set Int)
+  -> Map.Map String UnboxedRetKind
   -> Set.Set String
   -> Effect EmittedModuleResult
-generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns externalPhantomFunctors = do
+generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns externalRcPborrowFns externalUnboxedRetFns externalPhantomFunctors = do
   tModStart <- if env.profileBuild then Metrics.now else pure 0.0
   let dotted = unwrap backendMod.name
   when env.tracePhases $ env.logProgress ("[purust] codegen " <> dotted)
-  let rsFile = codegenModuleWithMode env.devMode externalPhantomFunctors env.ffiDirectEffFns env.ffiPborrowFns env.typedRecordLayouts
+  let rsFile = codegenModuleWithCross env.devMode env.autoPar env.autoGpu true externalPhantomFunctors env.ffiDirectEffFns (Map.union env.ffiPborrowFns externalRcPborrowFns) externalUnboxedRetFns env.typedRecordLayouts
         { threaded: env.threaded
         , moduleValues: eligibleValues (Module coreFnMod)
         , moduleExports: Set.fromFoldable coreFnMod.exports
@@ -277,9 +286,11 @@ generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns 
         Tuple _ Nothing -> ""
       ) (Map.toUnfoldable foreignArr)
   let ffiContent = ffiContentRaw <> stdlibNowHelpers modName ffiContentRaw
-      cargo = case ffiPathMb of
-        Just _ -> encodeCrateList (scanRustExternalCrates ffiContent)
-        Nothing -> ""
+      ffiCrates = case ffiPathMb of
+        Just _ -> scanRustExternalCrates ffiContent
+        Nothing -> []
+      gpuCrates = if String.contains (Pattern "purust_gpu::") rsFile then [ "purust_gpu" ] else []
+      cargo = encodeCrateList (ffiCrates <> gpuCrates)
       combinedRust = rsFile <> "\n" <> ffiContent
       opaqueTypes = foreignTypeForwards source combinedRust
       rawModules = Set.toUnfoldable (Purust.ASTCollector.collectModulesModule (Module coreFnMod)) :: Array String

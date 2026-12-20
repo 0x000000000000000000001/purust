@@ -9,11 +9,26 @@ export const buildCargoBinary = outDir => binName => release => outputPath => qu
   if (release) args.push("--release");
   if (quiet) args.push("--quiet");
 
+  const env = { ...process.env, RUST_MIN_STACK: process.env.RUST_MIN_STACK || "33554432" };
+  const pgoGen = (process.env.PURUST_PGO_GENERATE || "").trim();
+  const pgoUse = (process.env.PURUST_PGO_USE || "").trim();
+  if (pgoGen) {
+    env.RUSTFLAGS = [env.RUSTFLAGS, `-Cprofile-generate=${resolve(pgoGen)}`].filter(Boolean).join(" ");
+    if (process.platform === "darwin") {
+      env.CFLAGS = [env.CFLAGS, "-fno-profile-generate"].filter(Boolean).join(" ");
+    }
+  } else if (pgoUse) {
+    env.RUSTFLAGS = [env.RUSTFLAGS, `-Cprofile-use=${resolve(pgoUse)}`, "-Cllvm-args=-pgo-warn-missing-function"].filter(Boolean).join(" ");
+    if (process.platform === "darwin") {
+      env.CFLAGS = [env.CFLAGS, "-fno-profile-use"].filter(Boolean).join(" ");
+    }
+  }
+
   const result = spawnSync("cargo", args, {
     encoding: "utf8",
     stdio: quiet ? ["ignore", "pipe", "pipe"] : ["ignore", "inherit", "pipe"],
     maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, RUST_MIN_STACK: process.env.RUST_MIN_STACK || "33554432" },
+    env,
   });
   if (result.error) {
     return `failed to execute cargo: ${result.error.message}`;

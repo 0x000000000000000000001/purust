@@ -74,6 +74,7 @@ module Purust.CodeGen.Types
   ) where
 
 import Prelude
+import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.Syntax (Level)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
 import Purust.Analysis.ChildCalls as ChildCalls
@@ -408,6 +409,7 @@ type ReuseContext =
   , typedRecordLayouts :: TypedRecordLayouts
   , strBorrowFns :: Map String (Set Int)
   , ffiPborrowFns :: Map String (Set Int)
+  , exportedPborrowFns :: Set String
   , roStrMapFns :: Map String { paramIdx :: Int, arity :: Int }
   , roStrMapForeachStrFns :: Set String
   , constCharArrays :: Map String (Array Char)
@@ -444,7 +446,7 @@ type ReuseContext =
   , endoListBuilders :: Map String { params :: Array (Tuple String ExprType), accParam :: String, body :: NeutralExpr }
   , revAccListBuilders :: Map String RevAccListBuilder
   , unwrappedUncurriedVars :: Map String { varName :: String, argTypes :: Array ExprType, retType :: ExprType }
-  , unboxedRetFns :: Map String UnboxedRetKind
+  , unboxedRetFns :: Map String UnboxedRetKind, exportedUnboxedRetFnKeys :: Set String
   , unboxedAsciiFns :: Map String (Array Int)
   , sborrowAsciiFns :: Map String (Array Int)
   , localStrAsciiLoops :: Map String (Array Int)
@@ -472,7 +474,7 @@ type ReuseContext =
   , targetArrayPush :: Maybe ArrayPushTarget
   , provenIntCtorVars :: Map (Tuple String Int) { varName :: String, isBorrowedRc :: Boolean }
   , loopAlwaysOkCtor :: Map String String
-  , altFailJoin :: Maybe AltFailJoin
+  , altFailJoin :: Maybe AltFailJoin, tcoLoopLabel :: Maybe String
   , headPeelListFns :: Map String HeadPeelListFn
   , rangeListFns :: Map String RangeListFn
   , localRangeFns :: Map String LocalRangeFn
@@ -491,6 +493,7 @@ type ReuseContext =
   , cowStrTupleFns :: Map String { strSlot :: Int, strParamIdx :: Int }
   , targetCowStr :: Boolean
   , devMode :: Boolean
+  , autoPar :: Boolean, threadedMode :: Boolean, localPureFns :: Map String { cost :: Int, hasLoop :: Boolean, sendSyncRc :: Boolean }, gpuCtx :: Maybe BackendModule
   }
 
 type StringIntoSpec =
@@ -590,31 +593,29 @@ data ArrayIntrinsic
   | SortArray { isST :: Boolean, ordKind :: Maybe SortOrdKind, cmp :: Maybe NeutralExpr, ordDict :: Maybe NeutralExpr, arr :: NeutralExpr }
   | SortWithArray { isST :: Boolean, ordKind :: Maybe SortOrdKind, ordDict :: NeutralExpr, keyFn :: NeutralExpr, arr :: NeutralExpr }
   | SnocArray { arr :: NeutralExpr, item :: NeutralExpr }
+  | ParAffPureMap { withIndex :: Boolean, fn :: NeutralExpr, arr :: NeutralExpr, rawTrav :: NeutralExpr }
 
 data PureTailRecKind = TailRecEither | TailRecMaybe
 
-type ScalarFieldInfo =
-  { key :: String
-  , varName :: String
-  , ty :: ExprType
-  , initExpr :: NeutralExpr
-  }
+type ScalarFieldInfo = { key :: String, varName :: String, ty :: ExprType, initExpr :: NeutralExpr }
 
 data FusedOptCall
   = OptFromString NeutralExpr
   | OptIntFromString NeutralExpr NeutralExpr
   | OptStrIndexOf NeutralExpr NeutralExpr
+  | OptStrIndexOfStartingAt NeutralExpr NeutralExpr NeutralExpr
+  | OptStrLastIndexOf NeutralExpr NeutralExpr
+  | OptStrLastIndexOfStartingAt NeutralExpr NeutralExpr NeutralExpr
   | OptCharToEnum NeutralExpr
   | OptCharAt NeutralExpr NeutralExpr
   | OptArrayIndex NeutralExpr NeutralExpr
+  | OptArrayFindIndex NeutralExpr NeutralExpr
   | OptForeignObjectLookup NeutralExpr NeutralExpr
 
 -- | General CPS continuation-stack defunctionalization for self-recursive
--- | functions taking a `Func1<Res, Ret>` continuation parameter. When every use
--- | of the continuation is either a tail return `k(val)`, a tail self-call
--- | forwarding `k`, or a tail self-call wrapping `k` with `|r| self(..., k)`,
--- | replace heap-allocated `Rc<dyn Fn>` continuations with an explicit local
--- | frame stack (inline `[MaybeUninit<Frame>; 128]` for Copy frames).
+-- | functions taking a `Func1<Res, Ret>` continuation parameter. Replaces
+-- | heap-allocated `Rc<dyn Fn>` continuations with an explicit local frame
+-- | stack (inline `[MaybeUninit<Frame>; 128]` for Copy frames).
 data CpsTree
   = CpsReturn NeutralExpr
   | CpsTail (Array NeutralExpr)

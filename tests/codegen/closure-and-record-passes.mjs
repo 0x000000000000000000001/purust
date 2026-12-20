@@ -219,6 +219,7 @@ mod Purs_Data_Maybe {
         Nothing,
         Just(crate::UnknownType),
     }
+    impl Maybe { pub fn __purust_ctor_Nothing() -> ${rc}<Self> { ${rc}::new(Self::Nothing) } }
 }
 
 #[allow(non_snake_case)]

@@ -22,7 +22,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Effect.TraversalCallEmit (typedTraversalCall)
 import Purust.CodeGen.Expr.AbsEmit (tryEmitAdaptedAbsWithLoop)
-import Purust.CodeGen.Expr.AppBorrowArgs (emitBorrowedAdtArg, emitBorrowedStrArg, useAdtBorrowAtCall)
+import Purust.CodeGen.Expr.AppBorrowArgs (directPborrowArg, emitBorrowedAdtArg, emitBorrowedStrArg, useAdtBorrowAtCall)
 import Purust.CodeGen.Expr.AppPreludeEmit (tryEmitPreludeDictCall)
 import Purust.CodeGen.Expr.AppSpecialCalls (tryEmitDirectHoTopCall, tryEmitDirectTcoRecValCall, tryEmitDirectUnboxedTopCall, tryEmitDirectUrecTopCall, tryEmitHoParamVarCall)
 import Purust.CodeGen.Expr.AppTcoEmit (emitTcoAssigns, emitTcoTemps, tryEmitDirectLocalCall)
@@ -258,7 +258,9 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                Just sIdxs, _, _ -> Set.member i sIdxs
                Nothing, Just ab, _ -> i == ab.paramIdx
                Nothing, Nothing, Just fm -> i == fm.mapIdx
-               Nothing, Nothing, Nothing -> false
+               Nothing, Nothing, Nothing -> case Map.lookup n reuseContext.valBorrowFns of
+                 Just vIdxs -> Set.member i vIdxs && isJust (Array.index argsArray i >>= directValLocal)
+                 Nothing -> false
       _, _ -> case directCallName modNameStr fn of
         Just fullName ->
           if maybe false (\loop -> loop.tco && fullName == loop.name && Array.length argsArray == Array.length loop.params && (isInvariantTcoArg loop.params i || maybe false (\ase -> ase.fnName == fullName && i == ase.envIdx) reuseContext.activeScopedEnv || isJust (Array.index loop.params i >>= \pn -> Map.lookup (sanitizeIdent pn) reuseContext.unboxedRecStateVars) || fromMaybe false (map (\pn -> maybe false (\ar -> Set.member (sanitizeIdent pn) ar.rcInParams || Set.member (sanitizeIdent pn) ar.localArenaVars) reuseContext.activeArena) (Array.index loop.params i)))) mbLoop then true
@@ -297,26 +299,16 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                    Just ro -> i == ro.paramIdx || maybe false (Set.member i) (Map.lookup fullName reuseContext.strBorrowFns)
                    Nothing -> fullName == "Data_String_Common_split" || case Map.lookup fullName reuseContext.strBorrowFns, Map.lookup fullName reuseContext.adtBorrowFns of
                      Just sIdxs, _ -> Set.member i sIdxs
-                     Nothing, Just ab -> i == ab.paramIdx && useAdtBorrowAtCall borrowEnv ab i
+                     Nothing, Just ab ->
+                       let isTreeRewriter = maybe false (\fTy -> codegenExprTypeWithValueEnums valueEnums modNameStr true (extractFinalRetType fTy) == ab.adtRepr) (Map.lookup fullName aritiesMap)
+                       in i == ab.paramIdx && useAdtBorrowAtCall borrowEnv isTreeRewriter ab i
                      Nothing, Nothing -> case Map.lookup fullName reuseContext.valBorrowFns of
                        Just vIdxs -> Set.member i vIdxs && isJust (Array.index argsArray i >>= directValLocal)
                        Nothing -> case Map.lookup fullName reuseContext.ffiPborrowFns of
-                         Just pIdxs -> Set.member i pIdxs && isJust (Array.index argsArray i >>= directPursStrLocal)
+                         Just pIdxs -> Set.member i pIdxs && isJust (Array.index argsArray i >>= directPborrowArg borrowEnv fullName i)
                          Nothing -> false
                else false
         Nothing -> false
-    directPursStrLocal argExpr = do
-      v <- localVarName argExpr
-      vTy <- Map.lookup v bound
-      guard (codegenExprTypeWithValueEnums valueEnums modNameStr false vTy == "purust_core::PursString")
-      guard (not (Set.member v reuseContext.borrowedStrVars))
-      guard (not (Set.member v reuseContext.stackStrVars))
-      guard (not (Set.member v reuseContext.borrowedRefValVars))
-      guard (not (Map.member v reuseContext.unboxedVars))
-      guard (not (Map.member v reuseContext.scalarizedRecExitVars))
-      guard (not (Map.member v reuseContext.deferredDirectEffVars))
-      guard (not (Map.member v reuseContext.hoParamVars))
-      pure v
     directValLocal argExpr = do
       v <- localVarName argExpr
       guard (not (Map.member v reuseContext.scalarizedRecExitVars))
@@ -445,14 +437,16 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
     isAnyTcoCall = case mbLoop of
       Just { name: ln, params: lp, tco: true } -> m == Array.length lp && (mbFnName == Just ln || directCallName modNameStr fn == Just ln)
       _ -> false
-    specialEnv = { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, appTy, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, lookupArity, isAnyTcoCall }
+    specialEnv = { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, appTy, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, directValLocal, lookupArity, isAnyTcoCall }
     emitTcoJump lp =
       let tempsArr = emitTcoTemps tcoEnv lp
           tempsStr = String.joinWith "" (Array.mapMaybe (\i -> Array.index tempsArr i) tcoEvalOrder)
           assignsStr = String.joinWith "" (emitTcoAssigns tcoEnv lp)
           contStmt = case reuseContext.countedLoopBounds of
             Just _ -> "continue;"
-            Nothing -> maybe "continue;" (\aj -> "continue " <> aj.loopLabel <> ";") reuseContext.altFailJoin
+            Nothing -> case reuseContext.altFailJoin of
+              Just aj -> "continue " <> aj.loopLabel <> ";"
+              Nothing -> maybe "continue;" (\lbl -> "continue " <> lbl <> ";") reuseContext.tcoLoopLabel
       in if tempsStr == "" && assignsStr == "" then contStmt else "{\n" <> tempsStr <> assignsStr <> "        " <> contStmt <> "\n    }"
     emitPlainResult _ =
       let isTco = case mbLoop, mbFnName of
@@ -603,9 +597,10 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
               in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) sborrowCall)
             Nothing -> Nothing
         , \_ -> case Map.lookup fullName reuseContext.adtBorrowFns of
-            Just ab | useAdtBorrowAtCall borrowEnv ab ab.paramIdx ->
+            Just ab | useAdtBorrowAtCall borrowEnv (codegenExprTypeWithValueEnums valueEnums modNameStr true (extractFinalRetType fnTy) == ab.adtRepr) ab ab.paramIdx ->
               let aArgs = Array.mapWithIndex (\i bArg -> if i == ab.paramIdx then maybe bArg (\argExpr -> emitBorrowedAdtArg borrowEnv ab argExpr (Set.union alive (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree)))) (Array.index argsArray i) else bArg) boxedArgs
-              in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) (fullName <> "__aborrow(" <> String.joinWith ", " aArgs <> ")"))
+                  abSuffix = if Set.member fullName reuseContext.exportedPborrowFns then "__pborrow" else "__aborrow"
+              in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) (fullName <> abSuffix <> "(" <> String.joinWith ", " aArgs <> ")"))
             _ -> Nothing
         , \_ -> case Map.lookup fullName reuseContext.valBorrowFns of
             Just vIdxs ->
@@ -621,8 +616,8 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
             Just pIdxs ->
               let pArgs = Array.mapWithIndex (\i bArg ->
                     if Set.member i pIdxs then
-                      case Array.index argsArray i >>= directPursStrLocal of
-                        Just v -> "&" <> v
+                      case Array.index argsArray i >>= directPborrowArg borrowEnv fullName i of
+                        Just refExpr -> refExpr
                         Nothing -> "&(" <> bArg <> ")"
                     else bArg) boxedArgs
               in Just (boxUnbox renames valueEnums globalClassFields modNameStr appTy (extractFinalRetType fnTy) (fullName <> "__pborrow(" <> String.joinWith ", " pArgs <> ")"))

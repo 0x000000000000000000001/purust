@@ -11,7 +11,7 @@ before running host-dependent suites.
 | Codebase conventions | `npm run check:conventions` | Module headers, `CodeGen` hub size & FFI ceiling, module size baseline, clean `tools/` and test names. |
 | Documentation & module map | `npm run check:docs` | Relative links, heading anchors, `package.json` `files`, 1:1 `src/` coverage in `docs/internals/module-map.md`. |
 | Release version sync | `npm run docs:check` | Verifies `README.md`, `docs/quickstart.md`, `docs/libraries.md`, `docs/migration.md`, `docs/publication-scope.md`, and `install.sh` match `package.json` and `bootstrap-sources.json`. |
-| README benchmark charts | `npm run check:charts` | Verifies all 14 README SVG charts and `?v=<sha8>` cache-busting refs match `tools/gen-readme-charts.mjs`. |
+| README benchmark charts | `npm run check:charts` | Verifies all 7 README SVG charts and `?v=<sha8>` cache-busting refs match `tools/gen-readme-charts.mjs`. |
 | npm package surface | `npm run test:package` | `npm pack --dry-run` includes required docs/bins and excludes tests, `src/`, `runtime/`, and platform binaries. |
 | Bootstrap manifest | `npm run checksums` | Validates `bootstrap-sources.json` structure and pinned commits. |
 | Embedded runtime generator | `npm run test:embed` | `tools/embed-native-runtime.mjs` cleanly regenerates `Runtime.go`, `Runtime.rs`, `Version.purs`, and FFI mirrors. |

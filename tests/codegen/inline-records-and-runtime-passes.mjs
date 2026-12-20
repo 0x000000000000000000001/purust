@@ -292,6 +292,7 @@ extern crate self as purust_core;
 mod Purs_Data_Maybe {
     #[derive(Clone)]
     pub enum Maybe { Nothing, Just(crate::UnknownType) }
+    impl Maybe { pub fn __purust_ctor_Nothing() -> ${rc}<Self> { ${rc}::new(Self::Nothing) } }
 }
 #[allow(non_snake_case)]
 mod Purs_Data_Tuple {

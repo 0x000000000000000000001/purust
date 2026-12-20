@@ -433,7 +433,7 @@ emitTailRecPure emitExpr renames valueEnums currentMod allZeroArity reuseContext
                       svCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curBound stepVal) svRaw
                   in matchStepForDone svCode (\d -> "std::rc::Rc::new(" <> eitherPrefix <> "Either::Right(" <> d <> "))")
             TailRecMaybe, NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Nothing") []) ->
-              "break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing);"
+              "break " <> label <> " " <> maybePrefix <> "Maybe::__purust_ctor_Nothing();"
             TailRecMaybe, NeutralExpr (CtorSaturated _ _ (ProperName "Maybe") (Ident "Just") [ Tuple _ stepVal ]) ->
               case stripCodegenWrappers stepVal of
                 NeutralExpr (CtorSaturated _ _ _ (Ident "Loop") [ Tuple _ nextExpr ]) ->
@@ -453,7 +453,7 @@ emitTailRecPure emitExpr renames valueEnums currentMod allZeroArity reuseContext
             TailRecMaybe, _ ->
               let mRaw = emitExpr renames valueEnums currentMod allZeroArity bodyReuse Nothing aritiesMap globalClassFields curBound curAlive false inner
                   mCode = boxUnbox renames valueEnums globalClassFields currentMod maybeAdt (inferTypeExpr currentMod aritiesMap globalClassFields curBound inner) mRaw
-              in "{ let __tr_m: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; match __tr_m.as_ref() { " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " std::rc::Rc::new(" <> maybePrefix <> "Maybe::Nothing), " <> maybePrefix <> "Maybe::Just(__tr_j) => " <> matchStepForDone "__tr_j.clone()" (\d -> "std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> d <> "))") <> " } }"
+              in "{ let __tr_m: std::rc::Rc<" <> maybePrefix <> "Maybe> = " <> mCode <> "; match __tr_m.as_ref() { " <> maybePrefix <> "Maybe::Nothing => break " <> label <> " " <> maybePrefix <> "Maybe::__purust_ctor_Nothing(), " <> maybePrefix <> "Maybe::Just(__tr_j) => " <> matchStepForDone "__tr_j.clone()" (\d -> "std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(" <> d <> "))") <> " } }"
 
         retAdt = case kind of
           TailRecEither -> eitherAdt

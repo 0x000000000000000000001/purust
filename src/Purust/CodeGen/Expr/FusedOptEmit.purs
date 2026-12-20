@@ -2,26 +2,29 @@
 module Purust.CodeGen.Expr.FusedOptEmit
   ( emitInlineOrdImplCall
   , emitFusedOptExpr
+  , emitBoxedFusedOptCall
   , emitUnboxedFusedOptCall
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustStrLiteral)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.Array as Array
+import Data.Array.NonEmpty as NonEmptyArray
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn, UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
-import Purust.CodeGen.TypeRepr (boxUnbox, classifyOrderingTag, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (inferTypeExpr)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, classifyOrderingTag, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, fieldBase, freeVariables, isTrivialPureArg, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 
 emitInlineOrdImplCall
@@ -158,9 +161,54 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
                Tuple ("let " <> tag <> " = " <> emitBoxed String argAlive e <> "; ") (tag <> ".as_str()")
              else
                Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") (tag <> ".unwrap_string_ref()")
-    emitBorrowedAny tag argAlive e = case localVarName e of
-      Just nm | codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound)) == "crate::UnknownType" ->
-        Tuple "" (if Set.member nm reuseContext.borrowedRefValVars then nm else "(&" <> nm <> ")")
+    emitBorrowedAny tag argAlive e = case stripCodegenWrappers e of
+      _ | Just nm <- localVarName e
+        , not (Map.member nm reuseContext.unboxedVars)
+        , codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound)) == "crate::UnknownType" ->
+          Tuple "" (if Set.member nm reuseContext.borrowedRefValVars then nm else "(&" <> nm <> ")")
+      NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
+        | Just bNm <- localVarName base
+        , not (Map.member bNm reuseContext.stackListParams)
+        , not (Map.member bNm reuseContext.unboxedVars)
+        , Just bTy <- Map.lookup bNm bound ->
+            let modName = case mbMod of
+                  Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                  Nothing -> currentMod
+                baseEnumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+                enumName = arenaEnumForVar reuseContext.activeArena bNm baseEnumName
+                cName = sanitizeIdent ctorName
+                ctorFqn = modName <> "_" <> cName
+                fieldTy = case Map.lookup ctorFqn aritiesMap of
+                  Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) fieldIdx)
+                  Nothing -> Any
+                fieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fieldTy
+                bRepr = codegenExprTypeWithValueEnums valueEnums currentMod false bTy
+                isRc = bRepr == ("std::rc::Rc<" <> baseEnumName <> ">")
+                isBorrowed = Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm
+                isBorrowedRc = Set.member bNm reuseContext.borrowedRcAdtVars
+            in if (fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value") && not (modName == "Data_Map_Internal" && tyNameStr == "Map") && (isRc || isBorrowed || isBorrowedRc) then
+                 let matchArgs = String.joinWith ", " (map (\idx -> if idx == fieldIdx then "ref __f" else "_") (Array.range 0 fieldIdx)) <> ", .."
+                     baseRef = if isBorrowed then bNm else "(" <> bNm <> ").as_ref()"
+                 in Tuple "" ("({ match " <> baseRef <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => __f, _ => unreachable!() } })")
+               else Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") ("(&" <> tag <> ")")
+      NeutralExpr (Accessor recBase (GetProp k))
+        | Just bNm <- localVarName recBase
+        , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+        , Set.member k dr.fieldSet
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+            Tuple "" ("(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap())")
+      NeutralExpr (Accessor recBase (GetProp k))
+        | Just bNm <- localVarName recBase
+        , not (Map.member bNm reuseContext.unboxedVars)
+        , not (Map.member bNm reuseContext.unboxedRecStateVars)
+        , not (Map.member bNm reuseContext.directRecPtrVars)
+        , Just bTy <- Map.lookup bNm bound
+        , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
+        , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
+        , Set.member k rec.fieldSet
+        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+            let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+            in Tuple ("let " <> tag <> "_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { std::borrow::Cow::Owned(__rb.get_" <> fieldBase renames k <> "()) } }; ") ("(&*" <> tag <> "_cow)")
       _ -> Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") ("(&" <> tag <> ")")
   in case optCall of
     OptFromString sExpr ->
@@ -181,12 +229,82 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
             Nothing ->
               let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr)
               in repr == "crate::UnknownType" || repr == "purust_core::Value"
-      in if sIsVal then
-           let Tuple sBind sRef = emitBorrowedAny "__purust_idx_sv" alive sExpr
-           in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_val_opt(" <> pRef <> ", " <> sRef <> ")")
-         else
-           let Tuple sBind sRef = emitBorrowedStr "__purust_idx_s" alive sExpr
-           in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_opt(" <> pRef <> ", " <> sRef <> ")")
+      in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+           Just av ->
+             let Tuple sBind sRef = emitBorrowedStr "__purust_idx_s" alive sExpr
+             in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_ascii_opt(" <> pRef <> ", " <> sRef <> ", " <> av <> ")")
+           Nothing ->
+             if sIsVal then
+               let Tuple sBind sRef = emitBorrowedAny "__purust_idx_sv" alive sExpr
+               in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_val_opt(" <> pRef <> ", " <> sRef <> ")")
+             else
+               let Tuple sBind sRef = emitBorrowedStr "__purust_idx_s" alive sExpr
+               in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_opt(" <> pRef <> ", " <> sRef <> ")")
+    OptStrIndexOfStartingAt patExpr startExpr sExpr ->
+      let Tuple pBind pRef = emitBorrowedStr "__purust_idxa_p" (Set.union alive (Set.union (freeVariables startExpr) (freeVariables sExpr))) patExpr
+          startCode = emitBoxed Int (Set.union alive (freeVariables sExpr)) startExpr
+          sIsVal = case localVarName sExpr of
+            Just nm ->
+              not (Set.member nm reuseContext.borrowedStrVars)
+                && let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound))
+                   in repr == "crate::UnknownType" || repr == "purust_core::Value"
+            Nothing ->
+              let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr)
+              in repr == "crate::UnknownType" || repr == "purust_core::Value"
+      in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+           Just av ->
+             let Tuple sBind sRef = emitBorrowedStr "__purust_idxa_s" alive sExpr
+             in Tuple (pBind <> "let __purust_idxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_index_of_at_ascii_opt(" <> pRef <> ", __purust_idxa_i, " <> sRef <> ", " <> av <> ")")
+           Nothing ->
+             if sIsVal then
+               let Tuple sBind sRef = emitBorrowedAny "__purust_idxa_sv" alive sExpr
+               in Tuple (pBind <> "let __purust_idxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_index_of_at_val_opt(" <> pRef <> ", __purust_idxa_i, " <> sRef <> ")")
+             else
+               let Tuple sBind sRef = emitBorrowedStr "__purust_idxa_s" alive sExpr
+               in Tuple (pBind <> "let __purust_idxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_index_of_at_opt(" <> pRef <> ", __purust_idxa_i, " <> sRef <> ")")
+    OptStrLastIndexOf patExpr sExpr ->
+      let Tuple pBind pRef = emitBorrowedStr "__purust_lidx_p" (Set.union alive (freeVariables sExpr)) patExpr
+          sIsVal = case localVarName sExpr of
+            Just nm ->
+              not (Set.member nm reuseContext.borrowedStrVars)
+                && let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound))
+                   in repr == "crate::UnknownType" || repr == "purust_core::Value"
+            Nothing ->
+              let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr)
+              in repr == "crate::UnknownType" || repr == "purust_core::Value"
+      in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+           Just av ->
+             let Tuple sBind sRef = emitBorrowedStr "__purust_lidx_s" alive sExpr
+             in Tuple (pBind <> sBind) ("purust_core::purust_str_last_index_of_ascii_opt(" <> pRef <> ", " <> sRef <> ", " <> av <> ")")
+           Nothing ->
+             if sIsVal then
+               let Tuple sBind sRef = emitBorrowedAny "__purust_lidx_sv" alive sExpr
+               in Tuple (pBind <> sBind) ("purust_core::purust_str_last_index_of_val_opt(" <> pRef <> ", " <> sRef <> ")")
+             else
+               let Tuple sBind sRef = emitBorrowedStr "__purust_lidx_s" alive sExpr
+               in Tuple (pBind <> sBind) ("purust_core::purust_str_last_index_of_opt(" <> pRef <> ", " <> sRef <> ")")
+    OptStrLastIndexOfStartingAt patExpr startExpr sExpr ->
+      let Tuple pBind pRef = emitBorrowedStr "__purust_lidxa_p" (Set.union alive (Set.union (freeVariables startExpr) (freeVariables sExpr))) patExpr
+          startCode = emitBoxed Int (Set.union alive (freeVariables sExpr)) startExpr
+          sIsVal = case localVarName sExpr of
+            Just nm ->
+              not (Set.member nm reuseContext.borrowedStrVars)
+                && let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound))
+                   in repr == "crate::UnknownType" || repr == "purust_core::Value"
+            Nothing ->
+              let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr)
+              in repr == "crate::UnknownType" || repr == "purust_core::Value"
+      in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+           Just av ->
+             let Tuple sBind sRef = emitBorrowedStr "__purust_lidxa_s" alive sExpr
+             in Tuple (pBind <> "let __purust_lidxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_last_index_of_at_ascii_opt(" <> pRef <> ", __purust_lidxa_i, " <> sRef <> ", " <> av <> ")")
+           Nothing ->
+             if sIsVal then
+               let Tuple sBind sRef = emitBorrowedAny "__purust_lidxa_sv" alive sExpr
+               in Tuple (pBind <> "let __purust_lidxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_last_index_of_at_val_opt(" <> pRef <> ", __purust_lidxa_i, " <> sRef <> ")")
+             else
+               let Tuple sBind sRef = emitBorrowedStr "__purust_lidxa_s" alive sExpr
+               in Tuple (pBind <> "let __purust_lidxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_last_index_of_at_opt(" <> pRef <> ", __purust_lidxa_i, " <> sRef <> ")")
     OptCharToEnum nExpr ->
       let nCode = emitBoxed Int alive nExpr
       in Tuple "" ("purust_core::purust_char_to_enum_opt(" <> nCode <> ")")
@@ -214,8 +332,135 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
               in Tuple "" ("{ let __ba_i: i64 = " <> idxCode <> "; if __ba_i >= 0 { " <> sliceVar <> ".get(__ba_i as usize).cloned() } else { std::option::Option::None } }")
             Nothing ->
               let Tuple aBind aRef = emitBorrowedAny "__purust_arr_a" (Set.union alive (freeVariables idxExpr)) arrExpr
-                  idxCode = emitBoxed Int alive idxExpr
+                  idxCode = emitBoxed Int (Set.union alive (freeVariables arrExpr)) idxExpr
               in Tuple aBind (aRef <> ".array_get_opt(" <> idxCode <> ")")
+    OptArrayFindIndex predExpr arrExpr ->
+      let
+        baseCtx = reuseContext { targetArrayPush = Nothing, targetUnboxedRet = Nothing }
+        arrAliveKeep = freeVariables arrExpr
+        aliveWithArr = Set.union alive arrAliveKeep
+        Tuple aBind aRef = emitBorrowedAny "__fi_arr" (Set.union alive (freeVariables predExpr)) arrExpr
+        refineArrElemTy elTy0 = case unwrapType elTy0 of
+          Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arrExpr) of
+            Array elemT -> case unwrapType elemT of
+              Record (Row _ Nothing) -> elemT
+              Int -> Int
+              Number -> Number
+              String -> String
+              _ -> elTy0
+            _ -> elTy0
+          _ -> elTy0
+        emitLoop setupStmts elParam elTy borrowStrEl borrowRecEl predCode =
+          let bindElInt =
+                if elParam == "_" then ""
+                else if borrowRecEl then "            let __fi_v = crate::mk_int(__fi_el);\n            let " <> elParam <> " = &__fi_v;\n"
+                else if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __fi_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__fi_el)" <> ";\n"
+              bindElNum =
+                if elParam == "_" then ""
+                else if borrowRecEl then "            let __fi_v = crate::mk_number(__fi_el);\n            let " <> elParam <> " = &__fi_v;\n"
+                else if unwrapType elTy == Number then "            let mut " <> elParam <> ": f64 = __fi_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__fi_el)" <> ";\n"
+              bindElRef =
+                if elParam == "_" then ""
+                else if borrowStrEl then "            let " <> elParam <> ": &str = __fi_el.unwrap_string_ref();\n"
+                else if borrowRecEl then "            let " <> elParam <> " = __fi_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fi_el.clone()" <> ";\n"
+              bindElOwned =
+                if elParam == "_" then ""
+                else if borrowStrEl then "            let " <> elParam <> ": &str = __fi_el.unwrap_string_ref();\n"
+                else if borrowRecEl then "            let " <> elParam <> " = &__fi_el;\n"
+                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fi_el" <> ";\n"
+              loopCode =
+                "{\n" <> setupStmts <> "    let mut __fi_res: std::option::Option<i64> = std::option::Option::None;\n    match purust_core::IntItemsRef::from(" <> aRef <> ") {\n" <>
+                (if unwrapType elTy == Int || unwrapType elTy == Any then
+                  "        purust_core::IntItemsRef::Ints32(__fi_ints) => {\n            for (__fi_i, &__fi_el32) in __fi_ints.iter().enumerate() {\n                let __fi_el: i64 = __fi_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { __fi_res = std::option::Option::Some(__fi_i as i64); break; }\n            }\n        }\n" <>
+                  "        purust_core::IntItemsRef::Ints(__fi_ints) => {\n            for (__fi_i, &__fi_el) in __fi_ints.iter().enumerate() {\n" <> bindElInt <> "                if " <> predCode <> " { __fi_res = std::option::Option::Some(__fi_i as i64); break; }\n            }\n        }\n"
+                else "") <>
+                (if unwrapType elTy == Number || unwrapType elTy == Any then
+                  "        purust_core::IntItemsRef::Numbers(__fi_nums) => {\n            for (__fi_i, &__fi_el) in __fi_nums.iter().enumerate() {\n" <> bindElNum <> "                if " <> predCode <> " { __fi_res = std::option::Option::Some(__fi_i as i64); break; }\n            }\n        }\n"
+                else "") <>
+                "        purust_core::IntItemsRef::Boxed(__fi_vals) => {\n            for (__fi_i, __fi_el) in __fi_vals.iter().enumerate() {\n" <> bindElRef <> "                if " <> predCode <> " { __fi_res = std::option::Option::Some(__fi_i as i64); break; }\n            }\n        }\n" <>
+                "        _ => {\n            for (__fi_i, __fi_el) in (" <> aRef <> ").array_iter().enumerate() {\n" <> bindElOwned <> "                if " <> predCode <> " { __fi_res = std::option::Option::Some(__fi_i as i64); break; }\n            }\n        }\n    }\n    __fi_res\n}"
+          in Tuple aBind loopCode
+        emitInlined setupStmts curBound curReuse elParam elTy body =
+          let elTyRepr = codegenExprTypeWithValueEnums valueEnums currentMod false elTy
+              noShadow = not (Set.member elParam (boundNames body))
+              borrowStrEl = elParam /= "_" && unwrapType elTy == String && noShadow
+                && strVarIsBorrowSafe currentMod aritiesMap curReuse.strBorrowFns Nothing elParam body
+              borrowRecEl = not borrowStrEl && elParam /= "_" && elTyRepr == "crate::UnknownType" && noShadow
+              loopBound = if elParam /= "_" then Map.insert elParam elTy curBound else curBound
+              outerFree = Set.delete elParam (freeVariables body)
+              loopAlive = Set.delete elParam (Set.union aliveWithArr outerFree)
+              predReuse0 = if elParam /= "_" then shadowReuseVars [ elParam ] curReuse else curReuse
+              predReuse =
+                if borrowStrEl then predReuse0 { borrowedStrVars = Set.insert elParam predReuse0.borrowedStrVars }
+                else if borrowRecEl then predReuse0 { borrowedRefValVars = Set.insert elParam predReuse0.borrowedRefValVars }
+                else predReuse0
+              predRaw = emitExpr renames valueEnums currentMod allZeroArity predReuse (argLoopContext mbLoop) aritiesMap globalClassFields loopBound loopAlive false body
+              predCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) predRaw
+          in emitLoop setupStmts elParam elTy borrowStrEl borrowRecEl predCode
+        peelLetsToAbs outerElTy curBound curReuse stmts e =
+          let curElTy = case unwrapType outerElTy of
+                Any -> fromMaybe Any (Array.head (extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields curBound e)))
+                _ -> outerElTy
+          in case extractDirectAbsParams 1 e of
+            Just (Tuple params body) ->
+              let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields curBound e)
+                  elParam = fromMaybe "_" (Array.index params 0)
+                  inferredArgTy = fromMaybe Any (Array.index argTys 0)
+                  elTy = refineArrElemTy (if unwrapType inferredArgTy == Any then curElTy else inferredArgTy)
+              in Just { setupStmts: stmts, curBound, curReuse, elParam, elTy, body }
+            Nothing -> case stripCodegenWrappers e of
+              NeutralExpr (Let mbId lvl val inner) ->
+                let nm = localIdentOf mbId lvl
+                    valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
+                    valAlive = Set.union aliveWithArr (freeVariables inner)
+                    valCode = emitExpr renames valueEnums currentMod allZeroArity curReuse (argLoopContext mbLoop) aritiesMap globalClassFields curBound valAlive false val
+                    stmt = if nm == "_" then "    let _ = " <> valCode <> ";\n" else "    let mut " <> nm <> " = " <> valCode <> ";\n"
+                    nextBound = if nm == "_" then curBound else Map.insert nm valTy curBound
+                    nextReuse = if nm == "_" then curReuse else shadowReuseVars [ nm ] curReuse
+                in peelLetsToAbs curElTy nextBound nextReuse (stmts <> stmt) inner
+              _ -> Nothing
+        tryDirectCallEta = case stripCodegenWrappers predExpr of
+          _ | Just fullName <- directCallName currentMod predExpr
+            , not (Set.member fullName allZeroArity)
+            , Just fnTy <- Map.lookup fullName aritiesMap
+            , [ elArgTy ] <- extractAllArgTypes fnTy ->
+                let elIdent = Just (Ident "__purust_fi_el")
+                    elLvl = Level (-1)
+                    body = NeutralExpr (App predExpr (NonEmptyArray.singleton (NeutralExpr (Local elIdent elLvl))))
+                in Just { elParam: "__purust_fi_el", elTy: refineArrElemTy elArgTy, body }
+          NeutralExpr (App g partialArgs)
+            | pArr <- NonEmptyArray.toArray partialArgs
+            , Just fullName <- directCallName currentMod g
+            , not (Set.member fullName allZeroArity)
+            , Just fnTy <- Map.lookup fullName aritiesMap
+            , argTys <- extractAllArgTypes fnTy
+            , Array.length argTys == Array.length pArr + 1
+            , Array.all (\a -> isJust (localVarName a) || isTrivialPureArg a) pArr
+            , not (Set.member "__purust_fi_el" (freeVariables predExpr)) ->
+                let elIdent = Just (Ident "__purust_fi_el")
+                    elLvl = Level (-1)
+                    elArgTy = fromMaybe Any (Array.last argTys)
+                    body = NeutralExpr (App g (NonEmptyArray.snoc partialArgs (NeutralExpr (Local elIdent elLvl))))
+                in Just { elParam: "__purust_fi_el", elTy: refineArrElemTy elArgTy, body }
+          _ -> Nothing
+      in case peelLetsToAbs Any bound baseCtx "" predExpr of
+        Just r -> emitInlined r.setupStmts r.curBound r.curReuse r.elParam r.elTy r.body
+        Nothing -> case tryDirectCallEta of
+          Just r -> emitInlined "" bound baseCtx r.elParam r.elTy r.body
+          Nothing ->
+            let predTy = inferTypeExpr currentMod aritiesMap globalClassFields bound predExpr
+                pArgTy = refineArrElemTy (fromMaybe Any (Array.head (extractAllArgTypes predTy)))
+                pRetTy = extractFinalRetType predTy
+                retIsBool = unwrapType pRetTy == Boolean
+                targetPredTy = Func [ pArgTy ] (if retIsBool then Boolean else Any)
+                predFnCode = emitBoxed targetPredTy aliveWithArr predExpr
+                setupStmts = "    let __fi_pred = " <> predFnCode <> ";\n"
+                invokeRaw = "(__fi_pred).invoke(__fi_v_el)"
+                predCode = if retIsBool then invokeRaw else boxUnbox renames valueEnums globalClassFields currentMod Boolean Any invokeRaw
+            in emitLoop setupStmts "__fi_v_el" pArgTy false false predCode
     OptForeignObjectLookup keyExpr objExpr ->
       let objTypeName = if currentMod == "Foreign_Object" then "crate::Object" else "Purs_Foreign_Object::Object"
           objTy = ADT "Object" [ "Foreign", "Object", "Object" ] []
@@ -288,8 +533,45 @@ emitUnboxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxC
     UnboxedMaybe targetTy, OptFromString _ | unwrapType targetTy == Number -> emitDirectNative
     UnboxedMaybe targetTy, OptIntFromString _ _ | unwrapType targetTy == Int -> emitDirectNative
     UnboxedMaybe targetTy, OptStrIndexOf _ _ | unwrapType targetTy == Int -> emitDirectNative
+    UnboxedMaybe targetTy, OptStrIndexOfStartingAt _ _ _ | unwrapType targetTy == Int -> emitDirectNative
+    UnboxedMaybe targetTy, OptStrLastIndexOf _ _ | unwrapType targetTy == Int -> emitDirectNative
+    UnboxedMaybe targetTy, OptStrLastIndexOfStartingAt _ _ _ | unwrapType targetTy == Int -> emitDirectNative
+    UnboxedMaybe targetTy, OptArrayFindIndex _ _ | unwrapType targetTy == Int -> emitDirectNative
     UnboxedMaybe targetTy, OptCharToEnum _ | unwrapType targetTy == Char -> emitDirectNative
     UnboxedMaybe targetTy, OptCharAt _ _ | unwrapType targetTy == Char -> emitDirectNative
     UnboxedMaybe targetTy, OptArrayIndex _ _ | unwrapType targetTy == Any -> emitDirectNative
     UnboxedMaybe targetTy, OptForeignObjectLookup _ _ | unwrapType targetTy == Any -> emitDirectNative
     _, _ -> Nothing
+
+emitBoxedFusedOptCall
+  :: EmitExprFn -> Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Maybe LoopContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> ExprType
+  -> FusedOptCall
+  -> String
+emitBoxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy optCall =
+  let maybePrefix = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
+      maybeTy = ADT "Maybe" [ "Data", "Maybe", "Maybe" ] []
+      Tuple optBind optExpr = emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive optCall
+      optToMaybe = case optCall of
+        OptFromString _ -> "match " <> optExpr <> " { std::option::Option::Some(__n) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_number(__n))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptIntFromString _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptStrIndexOf _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptStrIndexOfStartingAt _ _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptStrLastIndexOf _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptStrLastIndexOfStartingAt _ _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptCharToEnum _ -> "match " <> optExpr <> " { std::option::Option::Some(__c) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::Char(__c))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptCharAt _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__c) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::Char(__c))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptArrayIndex _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptArrayFindIndex _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptForeignObjectLookup _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+      rawOpt = if optBind == "" then optToMaybe else "{ " <> optBind <> optToMaybe <> " }"
+  in boxUnbox renames valueEnums globalClassFields currentMod appTy maybeTy rawOpt

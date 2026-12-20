@@ -71,6 +71,7 @@ clearBranchTargets :: ReuseContext -> ReuseContext
 clearBranchTargets ctx = (clearValueTargets ctx)
   { deadCellCandidates = Map.empty
   , altFailJoin = Nothing
+  , tcoLoopLabel = Nothing
   , tailLocalFnCaps = Map.empty
   }
 
@@ -451,6 +452,7 @@ emptyReuseContext =
   , typedRecordLayouts: Map.empty
   , strBorrowFns: Map.empty
   , ffiPborrowFns: Map.empty
+  , exportedPborrowFns: Set.empty
   , roStrMapFns: Map.empty
   , roStrMapForeachStrFns: Set.empty
   , constCharArrays: Map.empty
@@ -487,7 +489,7 @@ emptyReuseContext =
   , endoListBuilders: Map.empty
   , revAccListBuilders: Map.empty
   , unwrappedUncurriedVars: Map.empty
-  , unboxedRetFns: Map.empty
+  , unboxedRetFns: Map.empty, exportedUnboxedRetFnKeys: Set.empty
   , unboxedAsciiFns: Map.empty
   , sborrowAsciiFns: Map.empty
   , localStrAsciiLoops: Map.empty
@@ -516,6 +518,7 @@ emptyReuseContext =
   , provenIntCtorVars: Map.empty
   , loopAlwaysOkCtor: Map.empty
   , altFailJoin: Nothing
+  , tcoLoopLabel: Nothing
   , headPeelListFns: Map.empty
   , rangeListFns: Map.empty
   , localRangeFns: Map.empty
@@ -534,4 +537,5 @@ emptyReuseContext =
   , cowStrTupleFns: Map.empty
   , targetCowStr: false
   , devMode: false
+  , autoPar: true, threadedMode: false, localPureFns: Map.empty, gpuCtx: Nothing
   }

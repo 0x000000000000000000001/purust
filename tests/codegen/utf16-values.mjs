@@ -74,6 +74,31 @@ fn main() {
     assert_eq!(purust_string_to_utf8_lossy(&joined), "😀");
     let native = "😀é\\u{e000}";
     assert_eq!(purust_string_to_utf8_lossy(&purust_string_from_utf8(native)), native);
+    // PursString::from_utf16 and purust_string_{from,to}_utf16 round-trip across
+    // empty, inline ASCII (<=15), heap ASCII (>=16), and non-ASCII/surrogate slices.
+    let utf16_cases: &[&[u16]] = &[
+        &[],
+        &[b'x' as u16],
+        &[b'a' as u16, b'b' as u16, b'c' as u16, b'd' as u16, b'e' as u16,
+          b'f' as u16, b'g' as u16, b'h' as u16, b'i' as u16, b'j' as u16,
+          b'k' as u16, b'l' as u16, b'm' as u16, b'n' as u16, b'o' as u16],
+        &[b'a' as u16, b'b' as u16, b'c' as u16, b'd' as u16, b'e' as u16,
+          b'f' as u16, b'g' as u16, b'h' as u16, b'i' as u16, b'j' as u16,
+          b'k' as u16, b'l' as u16, b'm' as u16, b'n' as u16, b'o' as u16, b'p' as u16],
+        &[b'a' as u16, 0x00e9, b'z' as u16],
+        &[b'a' as u16, b'b' as u16, b'c' as u16, b'd' as u16, b'e' as u16,
+          b'f' as u16, b'g' as u16, b'h' as u16, b'i' as u16, b'j' as u16,
+          b'k' as u16, b'l' as u16, b'm' as u16, b'n' as u16, b'o' as u16,
+          0xd83d, 0xde00, 0xd800, 0xdc00, 0xe000, 0xffff],
+    ];
+    for case in utf16_cases {
+        let ps = PursString::from_utf16(case);
+        let raw = purust_string_from_utf16(case);
+        assert_eq!(ps.as_str(), raw.as_str());
+        assert_eq!(purust_string_to_utf16(ps.as_str()), *case);
+        assert_eq!(ps.cu_len(), case.len() as i64);
+        assert_eq!(ps.is_ascii_fast(), case.iter().all(|&u| u < 0x80));
+    }
     // Scoped concatenations can stay in a StackStr when CodeUnits.length
     // borrows the result. A supplementary character contributes two units.
     let mut buffer = StackStr::<64>::new();

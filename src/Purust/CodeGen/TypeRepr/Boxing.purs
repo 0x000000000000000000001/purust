@@ -272,8 +272,11 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                    then "(" <> code <> ").__purust_box()"
                    else if nativeHandle
                    then "purust_core::Value::Class(std::rc::Rc::new(" <> code <> "))"
-                   else if String.take (String.length "std::rc::Rc<") actStr == "std::rc::Rc<"
-                     then "purust_core::Value::box_shared(" <> code <> ")"
+                   else if String.take (String.length "std::rc::Rc<") actStr == "std::rc::Rc<" then
+                     let actInner = String.take (String.length actStr - String.length "std::rc::Rc<" - 1) (String.drop (String.length "std::rc::Rc<") actStr)
+                     in case stripIntoMethodSuffix (").into_class_shared::<" <> actInner <> ">()") code of
+                          Just inner -> inner
+                          Nothing -> "/*pbx:" <> actInner <> "*/purust_core::Value::box_shared(" <> code <> ")"
                      else "purust_core::Value::Class(std::rc::Rc::new(" <> code <> "))"
         else if (actStr == "crate::UnknownType" || actStr == "purust_core::Value") && isExpADT then
           let
@@ -285,7 +288,7 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
             sharedExpected = String.take (String.length rcPrefix) expStr == rcPrefix
             sharedInner = String.take (String.length expStr - String.length rcPrefix - 1) (String.drop (String.length rcPrefix) expStr)
             downcast value = if sharedExpected
-              then "(" <> value <> ").into_class_shared::<" <> sharedInner <> ">()"
+              then fromMaybe ("(" <> value <> ").into_class_shared::<" <> sharedInner <> ">()") (stripBoxSharedOf sharedInner value)
               else "(" <> value <> ").unwrap_class::<" <> expStr <> ">().clone()"
           in case unwrapType expected of
             ADT className fqn _ ->
@@ -409,3 +412,13 @@ stripIntoMethodSuffix sfx raw =
 
 stripIntoStringSuffix :: String -> Maybe String
 stripIntoStringSuffix = stripIntoMethodSuffix ").into_purs_string()"
+
+stripBoxSharedOf :: String -> String -> Maybe String
+stripBoxSharedOf targetInner raw =
+  let s = String.trim raw
+      tag = "/*pbx:" <> targetInner <> "*/purust_core::Value::box_shared("
+      tLen = SCU.length tag
+  in if SCU.take tLen s == tag && SCU.takeRight 1 s == ")" then
+       let inner = SCU.drop tLen (SCU.dropRight 1 s)
+       in if balancedInside inner then Just inner else Nothing
+     else Nothing

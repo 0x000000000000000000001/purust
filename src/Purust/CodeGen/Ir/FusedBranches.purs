@@ -131,11 +131,11 @@ extractFusedPeekBranch bName fieldVar cont =
           pure { justArm, nothingArm }
       | NeutralExpr (PrimOp (Op2 OpBooleanAnd tagTest guardCond)) <- stripCodegenWrappers c1
       , isMaybeTagTest "Just" bName tagTest
+      , not (exprMentionsVar bName def)
       , exprSizeWithin 32 def -> do
           guardRewritten <- replaceJustField bName fieldVar guardCond
           a1Rewritten <- replaceJustField bName fieldVar a1
-          nothingArm <- resolveNothingArm def
-          pure { justArm: NeutralExpr (Branch (NonEmptyArray.singleton (Pair guardRewritten a1Rewritten)) nothingArm), nothingArm }
+          pure { justArm: NeutralExpr (Branch (NonEmptyArray.singleton (Pair guardRewritten a1Rewritten)) def), nothingArm: def }
     _ -> Nothing
   _ -> Nothing
 
@@ -304,11 +304,11 @@ extractFusedPeekBranchGuarded bName fieldVar cont =
         NeutralExpr (Branch branches def) -> case NonEmptyArray.toArray branches of
           [ Pair c1 a1 ]
             | NeutralExpr (PrimOp (Op2 OpBooleanAnd tagTest guardCond)) <- stripCodegenWrappers c1
-            , isMaybeTagTest "Just" bName tagTest -> do
+            , isMaybeTagTest "Just" bName tagTest
+            , not (exprMentionsVar bName def) -> do
                 guardRewritten <- replaceJustField bName fieldVar guardCond
                 a1Rewritten <- replaceJustField bName fieldVar a1
-                nothingArm <- resolveNothingArm def
-                pure { guard: Just guardRewritten, justArm: a1Rewritten, nothingArm }
+                pure { guard: Just guardRewritten, justArm: a1Rewritten, nothingArm: def }
           [ Pair c1 a1 ]
             | isMaybeTagTest "Nothing" bName c1
             , NeutralExpr (PrimOp (Op2 OpBooleanAnd tagTest guardCond)) <- stripCodegenWrappers def
