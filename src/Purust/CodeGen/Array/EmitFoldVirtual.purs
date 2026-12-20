@@ -18,8 +18,16 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.Int.Bits ((.&.))
 import Purust.CodeGen.Types (ArrayIntrinsic(..), SortOrdKind(..))
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, inferTypeExpr, isNativeInt32Expr, unsafeInt32Vars)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, arrayIntrinsicCallWithArities, boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Array.AutoPar (ParOpKind(..), analyzeParBody, matchAssocIntFold, planFromCost, wrapParFoldRange, wrapParFoldSlice)
+import Purust.CodeGen.Array.AutoParCaps (analyzeParBodyWithCaps, applyParSliceCaps, wrapParSliceCaptures)
+import Purust.CodeGen.Array.AutoGpu (tryPlanGpuFoldRange, tryPlanGpuFoldSlice, wrapGpu3TierFoldI32Range, wrapGpu3TierFoldI32Slice, wrapGpuResidentFoldI32Native)
+import Purust.CodeGen.Array.AutoGpuFusion (fuseAdjacentArrayIntrinsic)
+import Purust.CodeGen.Array.AutoGpuZip (tryEmitZipFoldVirtual)
+import Purust.CodeGen.Array.ExplainRouting (explainRangeFoldSite)
+import Purust.CodeGen.Array.AutoGpuRecords (tryEmitFlatIntRecRangeFold)
+import Purust.CodeGen.Array.AutoGpuTile (tryExpandReadOnlyArrHelper)
+import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, enterClosureScope, inferTypeExpr, isNativeInt32Expr, unsafeInt32Vars)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
 import Purust.CodeGen.Array.EmitUnfold (emitMapValuesBuild, matchMapValuesFold)
@@ -269,63 +277,9 @@ tryEmitFoldVirtualProd fc =
                  "        }\n" <>
                  "    }\n" <>
                  "    __fl_acc\n}"
-        Just { mbFn: Just g, xs, ys } ->
+        Just { mbFn: Just _, xs: _, ys: _ } ->
           if borrowStrEl || isJust borrowAdtTy || borrowRecordEl || isJust borrowScalarSliceMethod then Nothing
-          else case extractDirectAbsParams 2 g of
-            Just (Tuple [ p0, p1 ] gBody) | p0 == "_" || p0 /= p1 ->
-              let gArgTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields bound g)
-                  t0 = fromMaybe Any (Array.index gArgTys 0)
-                  t1 = fromMaybe Any (Array.index gArgTys 1)
-                  gFvs = Set.delete p0 (Set.delete p1 (freeVariables gBody))
-                  foldAlive = Set.union alive (freeVariables fExpr)
-                  xsCode = boxToWithAlive Any bound (Set.unions [ foldAlive, gFvs, freeVariables ys ]) xs
-                  ysCode = boxToWithAlive Any bound (Set.union foldAlive gFvs) ys
-                  gB0 = if p0 /= "_" then Map.insert p0 t0 bound else bound
-                  gBound = if p1 /= "_" then Map.insert p1 t1 gB0 else gB0
-                  gAlive = Set.delete p0 (Set.delete p1 (Set.union foldAlive gFvs))
-                  gRaw = emitExpr renames valueEnums currentMod allZeroArity cleanedReuse Nothing aritiesMap globalClassFields gBound gAlive false gBody
-                  gRetTy = inferTypeExpr currentMod aritiesMap globalClassFields gBound gBody
-                  gValExpr = boxUnbox renames valueEnums globalClassFields currentMod elTy gRetTy gRaw
-                  stepStr = mkStepBody unit
-                  mkIterStep bind0 bind1 =
-                    (if elParam /= "_" then
-                       "            let mut " <> elParam <> " = { " <> bind0 <> bind1 <> gValExpr <> " };\n"
-                     else
-                       "            drop({ " <> bind0 <> bind1 <> gValExpr <> " });\n") <>
-                    bindAcc <> "            __fl_acc = " <> stepStr <> ";\n"
-                  bindGen0 = if p0 /= "_" then "let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t0 Any "__zw_xs.array_get(__zw_i)" <> "; " else ""
-                  bindGen1 = if p1 /= "_" then "let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t1 Any "__zw_ys.array_get(__zw_i)" <> "; " else ""
-                  genLoop =
-                    "        let __zw_len = __zw_xs.array_len().min(__zw_ys.array_len());\n" <>
-                    "        for __zw_i in 0..__zw_len {\n" <> mkIterStep bindGen0 bindGen1 <> "        }\n"
-                  bodyBlock =
-                    if unwrapType t0 == Int && unwrapType t1 == Int then
-                      let bInt0 = if p0 /= "_" then "let mut " <> p0 <> ": i64 = __zw_a; " else ""
-                          bInt1 = if p1 /= "_" then "let mut " <> p1 <> ": i64 = __zw_b; " else ""
-                          intStep = mkIterStep bInt0 bInt1
-                      in "    match (purust_core::IntItemsRef::from(&__zw_xs), purust_core::IntItemsRef::from(&__zw_ys)) {\n" <>
-                         "        (purust_core::IntItemsRef::Ints32(__zw_sa), purust_core::IntItemsRef::Ints32(__zw_sb)) => {\n" <>
-                         "            for (&__zw_a32, &__zw_b32) in __zw_sa.iter().zip(__zw_sb.iter()) {\n" <>
-                         "                let __zw_a: i64 = __zw_a32 as i64; let __zw_b: i64 = __zw_b32 as i64;\n" <> intStep <> "            }\n        }\n" <>
-                         "        (purust_core::IntItemsRef::Ints(__zw_sa), purust_core::IntItemsRef::Ints(__zw_sb)) => {\n" <>
-                         "            for (&__zw_a, &__zw_b) in __zw_sa.iter().zip(__zw_sb.iter()) {\n" <> intStep <> "            }\n        }\n" <>
-                         "        _ => {\n" <> genLoop <> "        }\n    }\n"
-                    else if unwrapType t0 == Number && unwrapType t1 == Number then
-                      let bNum0 = if p0 /= "_" then "let mut " <> p0 <> ": f64 = __zw_a; " else ""
-                          bNum1 = if p1 /= "_" then "let mut " <> p1 <> ": f64 = __zw_b; " else ""
-                          numStep = mkIterStep bNum0 bNum1
-                      in "    match (purust_core::IntItemsRef::from(&__zw_xs), purust_core::IntItemsRef::from(&__zw_ys)) {\n" <>
-                         "        (purust_core::IntItemsRef::Numbers(__zw_sa), purust_core::IntItemsRef::Numbers(__zw_sb)) => {\n" <>
-                         "            for (&__zw_a, &__zw_b) in __zw_sa.iter().zip(__zw_sb.iter()) {\n" <> numStep <> "            }\n        }\n" <>
-                         "        _ => {\n" <> genLoop <> "        }\n    }\n"
-                    else
-                      "    {\n" <> genLoop <> "    }\n"
-              in Just $
-                "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n" <>
-                "    let __zw_xs = " <> xsCode <> ";\n" <>
-                "    let __zw_ys = " <> ysCode <> ";\n" <>
-                bodyBlock <> "    __fl_acc\n}"
-            _ -> Nothing
+          else tryEmitZipFoldVirtual { emitExpr, renames, valueEnums, currentMod, allZeroArity, cleanedReuse, aritiesMap, globalClassFields, bound, loopBound, alive, loopAlive, isRight, accParam, elParam, accTy, accTyStr, elTy, initCode, fExpr, body, arr, bindAcc, mkStepBody, boxToWithAlive }
   in case tryEmitFoldSort, tryEmitFoldZip of
     Just code, _ -> Just code
     Nothing, Just code -> Just code
@@ -346,19 +300,23 @@ tryEmitFoldVirtualProd fc =
               _ -> Nothing
             _ -> Nothing
           matchFilterProd e = case stripCodegenWrappers e of
-            NeutralExpr (App pFn pArgs) -> case arrayIntrinsicCall currentMod false pFn (NonEmptyArray.toArray pArgs) of
+            NeutralExpr (App pFn pArgs) -> case arrayIntrinsicCallWithArities aritiesMap currentMod false pFn (NonEmptyArray.toArray pArgs) of
               Just (FilterArray fp) -> Just fp
               _ -> Nothing
-            NeutralExpr (UncurriedApp pFn pArgs) -> case arrayIntrinsicCall currentMod false pFn pArgs of
+            NeutralExpr (UncurriedApp pFn pArgs) -> case arrayIntrinsicCallWithArities aritiesMap currentMod false pFn pArgs of
               Just (FilterArray fp) -> Just fp
               _ -> Nothing
             _ -> Nothing
           matchMapProd e = case stripCodegenWrappers e of
-            NeutralExpr (App pFn pArgs) -> case arrayIntrinsicCall currentMod false pFn (NonEmptyArray.toArray pArgs) of
-              Just (MapArray mp) -> Just mp
+            NeutralExpr (App pFn pArgs) -> case arrayIntrinsicCallWithArities aritiesMap currentMod false pFn (NonEmptyArray.toArray pArgs) of
+              Just sp@(MapArray _) -> case fuseAdjacentArrayIntrinsic currentMod aritiesMap globalClassFields bound sp of
+                MapArray mp -> Just mp
+                _ -> Nothing
               _ -> Nothing
-            NeutralExpr (UncurriedApp pFn pArgs) -> case arrayIntrinsicCall currentMod false pFn pArgs of
-              Just (MapArray mp) -> Just mp
+            NeutralExpr (UncurriedApp pFn pArgs) -> case arrayIntrinsicCallWithArities aritiesMap currentMod false pFn pArgs of
+              Just sp@(MapArray _) -> case fuseAdjacentArrayIntrinsic currentMod aritiesMap globalClassFields bound sp of
+                MapArray mp -> Just mp
+                _ -> Nothing
               _ -> Nothing
             _ -> Nothing
           emitRangeLoop { lo, hi, bidir } mbPred =
@@ -527,7 +485,29 @@ tryEmitFoldVirtualProd fc =
                           else "        }\n") <>
                           "        __fl_acc = __fl_acc_i32 as i64;\n" <>
                           "    } else {\n" <> loop64 <> "    }\n"
-              in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __rf_lo: i64 = " <> loCode <> ";\n    let __rf_hi: i64 = " <> hiCode <> ";\n" <> loopBody <> "    __fl_acc\n}")
+                  rgLoopFinal =
+                    if isNothing mbPred && not isRight && unwrapType accTy == Int then
+                      case matchAssocIntFold currentMod accParam body >>= \m ->
+                        map (\capPlan -> { op: m.op, elemExpr: m.elemExpr, capPlan, plan: capPlan.plan }) (analyzeParBodyWithCaps valueEnums currentMod cleanedReuse bound [ elParam ] ParFold m.elemExpr) of
+                        Just rp ->
+                          let pReuse = applyParSliceCaps rp.capPlan.sliceCaps (enterClosureScope [ accParam, elParam ] cleanedReuse)
+                              pAlive = Set.union loopAlive (Set.delete elParam (freeVariables rp.elemExpr))
+                              pRaw = emitExpr renames valueEnums currentMod allZeroArity pReuse Nothing aritiesMap globalClassFields loopBound pAlive false rp.elemExpr
+                              pTy = inferTypeExpr currentMod aritiesMap globalClassFields loopBound rp.elemExpr
+                              pExpr = "(" <> boxUnbox renames valueEnums globalClassFields currentMod Int pTy pRaw <> ") as i32"
+                              cpuRg = wrapParSliceCaptures rp.capPlan.sliceCaps (wrapParFoldRange rp.plan rp.op bidir "__rf_i" (elBind64 <> "            " <> pExpr) loopBody) loopBody
+                          in if Array.null rp.capPlan.sliceCaps then
+                               case tryPlanGpuFoldRange currentMod aritiesMap cleanedReuse bound rp.plan rp.op elParam rp.elemExpr of
+                                 Just g -> explainRangeFoldSite valueEnums currentMod cleanedReuse bound isRight accTy [ accParam, elParam ] body (Just rp.plan) (Just g.minLen) (wrapGpu3TierFoldI32Range g rp.op bidir cpuRg)
+                                 Nothing -> explainRangeFoldSite valueEnums currentMod cleanedReuse bound isRight accTy [ accParam, elParam ] body (Just rp.plan) Nothing cpuRg
+                             else explainRangeFoldSite valueEnums currentMod cleanedReuse bound isRight accTy [ accParam, elParam ] body (Just rp.plan) Nothing cpuRg
+                        Nothing -> explainRangeFoldSite valueEnums currentMod cleanedReuse bound isRight accTy [ accParam, elParam ] body Nothing Nothing loopBody
+                    else if isNothing mbPred && not isRight then
+                      case tryEmitFlatIntRecRangeFold { emitExpr, renames, valueEnums, currentMod, allZeroArity, cleanedReuse, aritiesMap, globalClassFields, bound, loopBound, loopAlive, accParam, elParam, accTy, bidir, elBind64, body, loopBody } of
+                        Just recCode -> recCode
+                        Nothing -> explainRangeFoldSite valueEnums currentMod cleanedReuse bound isRight accTy [ accParam, elParam ] body Nothing Nothing loopBody
+                    else explainRangeFoldSite valueEnums currentMod cleanedReuse bound isRight accTy [ accParam, elParam ] body Nothing Nothing loopBody
+              in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __rf_lo: i64 = " <> loCode <> ";\n    let __rf_hi: i64 = " <> hiCode <> ";\n" <> rgLoopFinal <> "    __fl_acc\n}")
       in case matchRangeProd arr of
         Just rg -> emitRangeLoop rg Nothing
         Nothing -> case matchFilterProd arr of
@@ -610,7 +590,31 @@ tryEmitFoldVirtualProd fc =
                           "            let mut " <> elParam <> " = { " <> mBindIdx <> mBindIn <> mValExpr <> " };\n"
                         else
                           "            drop({ " <> mBindIdx <> mBindIn <> mValExpr <> " });\n"
-                  in case matchRangeProd mp.arr of
+                      fusedParMb =
+                        if not isRight && unwrapType accTy == Int then
+                          matchAssocIntFold currentMod accParam body >>= \m ->
+                            analyzeParBody valueEnums currentMod cleanedReuse bound (if mp.withIndex then [ mIdxParam, mParam ] else [ mParam ]) ParFold mBody >>= \mPlan ->
+                              analyzeParBody valueEnums currentMod cleanedReuse loopBound [ elParam ] ParFold m.elemExpr <#> \ePlan ->
+                                let plan = planFromCost ParFold (mPlan.estimatedOps + ePlan.estimatedOps) (mPlan.hasLoop || ePlan.hasLoop)
+                                    pmReuse = enterClosureScope (if mp.withIndex then [ mIdxParam, mParam ] else [ mParam ]) cleanedReuse
+                                    pmRaw = emitExpr renames valueEnums currentMod allZeroArity pmReuse Nothing aritiesMap globalClassFields mBound (Set.union mAlive mFvs) false mBody
+                                    pmVal = boxUnbox renames valueEnums globalClassFields currentMod elTy (inferTypeExpr currentMod aritiesMap globalClassFields mBound mBody) pmRaw
+                                    peReuse = enterClosureScope [ accParam, elParam ] cleanedReuse
+                                    peRaw = emitExpr renames valueEnums currentMod allZeroArity peReuse Nothing aritiesMap globalClassFields loopBound (Set.union loopAlive (Set.delete elParam (freeVariables m.elemExpr))) false m.elemExpr
+                                    peExpr = "(" <> boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields loopBound m.elemExpr) peRaw <> ") as i32"
+                                    mkParStep bindIn =
+                                      (if elParam /= "_" then "                let mut " <> elParam <> " = { " <> mBindIdx <> bindIn <> pmVal <> " };\n" else "                drop({ " <> mBindIdx <> bindIn <> pmVal <> " });\n")
+                                        <> "                " <> peExpr
+                                in { plan, op: m.op, elemExpr: m.elemExpr, mkParStep }
+                        else Nothing
+                      mParams = if mp.withIndex then [ mIdxParam, mParam ] else [ mParam ]
+                      innerMapIsParallel =
+                        isNothing fusedParMb
+                          && cleanedReuse.autoPar
+                          && let effMBody = fromMaybe mBody (tryExpandReadOnlyArrHelper currentMod cleanedReuse bound mBody)
+                             in isJust (analyzeParBodyWithCaps valueEnums currentMod cleanedReuse bound mParams ParMap effMBody)
+                  in if innerMapIsParallel then Nothing
+                     else case matchRangeProd mp.arr of
                     Just rg | not mp.withIndex && (unwrapType mInTy == Int || unwrapType mInTy == Any) ->
                       let loCode = boxToWithAlive Int bound (Set.unions [ alive, freeVariables fExpr, mFvs, freeVariables rg.hi ]) rg.lo
                           hiCode = boxToWithAlive Int bound (Set.unions [ alive, freeVariables fExpr, mFvs ]) rg.hi
@@ -619,10 +623,21 @@ tryEmitFoldVirtualProd fc =
                             else "let mut " <> mParam <> " = crate::mk_int(__rf_i); "
                             else ""
                           stepM = elBindFromMap mBindRg <> bindAcc <> "            __fl_acc = " <> (mkStepBody unit) <> ";\n"
-                      in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __rf_lo: i64 = " <> loCode <> ";\n    let __rf_hi: i64 = " <> hiCode <> ";\n" <>
-                               "    if __rf_lo <= __rf_hi {\n        for __rf_i in __rf_lo..=__rf_hi {\n" <> stepM <> "        }\n" <>
-                               (if rg.bidir then "    } else {\n        for __rf_i in (__rf_hi..=__rf_lo).rev() {\n" <> stepM <> "        }\n    }\n" else "    }\n") <>
-                               "    __fl_acc\n}")
+                          seqRg =
+                            "    if __rf_lo <= __rf_hi {\n        for __rf_i in __rf_lo..=__rf_hi {\n" <> stepM <> "        }\n" <>
+                            (if rg.bidir then "    } else {\n        for __rf_i in (__rf_hi..=__rf_lo).rev() {\n" <> stepM <> "        }\n    }\n" else "    }\n")
+                          rgBody = case fusedParMb of
+                            Just fp ->
+                              let cpuRg = wrapParFoldRange fp.plan fp.op rg.bidir "__rf_i" (fp.mkParStep mBindRg) seqRg
+                                  gpuRgMb =
+                                    if localVarName fp.elemExpr == Just elParam && unwrapType elTy == Int then
+                                      tryPlanGpuFoldRange currentMod aritiesMap cleanedReuse bound fp.plan fp.op mParam mBody
+                                    else Nothing
+                              in case gpuRgMb of
+                                Just g -> wrapGpu3TierFoldI32Range g fp.op rg.bidir cpuRg
+                                Nothing -> cpuRg
+                            Nothing -> seqRg
+                      in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __rf_lo: i64 = " <> loCode <> ";\n    let __rf_hi: i64 = " <> hiCode <> ";\n" <> rgBody <> "    __fl_acc\n}")
                     _ ->
                       let mBindInt = if mParam /= "_" then
                             if unwrapType mInTy == Int then "let mut " <> mParam <> ": i64 = __fl_el; "
@@ -638,22 +653,42 @@ tryEmitFoldVirtualProd fc =
                           intFor = if mp.withIndex then "for (__fl_idx, &__fl_el) in __fl_ints.iter().enumerate()" else "for &__fl_el in __fl_ints.iter()"
                           numFor = if mp.withIndex then "for (__fl_idx, &__fl_el) in __fl_nums.iter().enumerate()" else "for &__fl_el in __fl_nums.iter()"
                           boxFor = if mp.withIndex then "for (__fl_idx, __fl_el) in __fl_arr.array_iter().enumerate()" else "for __fl_el in __fl_arr.array_iter()"
+                          idxPat = if mp.withIndex then "__fl_idx" else "_"
                       in if unwrapType mInTy == Int then
-                           Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> innerArrCode <> ";\n" <>
-                                 "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
-                                 "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <>
-                                 "            " <> (if mp.withIndex then "for (__fl_idx, &__fl_el32) in __fl_ints.iter().enumerate()" else "for &__fl_el32 in __fl_ints.iter()") <> " {\n                let __fl_el: i64 = __fl_el32 as i64;\n" <> elBindFromMap mBindInt <> bindAcc <> "                __fl_acc = " <> (mkStepBody unit) <> ";\n            }\n        }\n" <>
-                                 "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <>
-                                 "            " <> intFor <> " {\n" <> elBindFromMap mBindInt <> bindAcc <> "                __fl_acc = " <> (mkStepBody unit) <> ";\n            }\n        }\n" <>
-                                 "        _ => {\n" <>
-                                 "            " <> boxFor <> " {\n" <> elBindFromMap mBindBoxed <> bindAcc <> "                __fl_acc = " <> (mkStepBody unit) <> ";\n            }\n        }\n    }\n    __fl_acc\n}")
+                           let seqI32 = "            " <> (if mp.withIndex then "for (__fl_idx, &__fl_el32) in __fl_ints.iter().enumerate()" else "for &__fl_el32 in __fl_ints.iter()") <> " {\n                let __fl_el: i64 = __fl_el32 as i64;\n" <> elBindFromMap mBindInt <> bindAcc <> "                __fl_acc = " <> (mkStepBody unit) <> ";\n            }"
+                               seqI64 = "            " <> intFor <> " {\n" <> elBindFromMap mBindInt <> bindAcc <> "                __fl_acc = " <> (mkStepBody unit) <> ";\n            }"
+                               boxArm = "            " <> boxFor <> " {\n" <> elBindFromMap mBindBoxed <> bindAcc <> "                __fl_acc = " <> (mkStepBody unit) <> ";\n            }"
+                               { armI32, armI64, armNa } = case fusedParMb of
+                                 Just fp ->
+                                   let cpuI32 = wrapParFoldSlice fp.plan fp.op "__fl_ints" (idxPat <> ", &__fl_el32") ("                let __fl_el: i64 = __fl_el32 as i64;\n" <> fp.mkParStep mBindInt) seqI32
+                                       gpuSlMb =
+                                         if localVarName fp.elemExpr == Just elParam && unwrapType elTy == Int then
+                                           tryPlanGpuFoldSlice currentMod aritiesMap cleanedReuse bound fp.plan fp.op mp.withIndex mIdxParam mParam Int mBody
+                                         else Nothing
+                                       arm32 = case gpuSlMb of
+                                         Just g -> wrapGpu3TierFoldI32Slice g fp.op "__fl_ints" cpuI32
+                                         Nothing -> cpuI32
+                                       armNative = case gpuSlMb of
+                                         Just g -> "        purust_core::IntItemsRef::Native(__fl_na) => {\n" <> wrapGpuResidentFoldI32Native g fp.op "__fl_na" boxArm <> "\n        }\n"
+                                         Nothing -> ""
+                                   in { armI32: arm32, armI64: wrapParFoldSlice fp.plan fp.op "__fl_ints" (idxPat <> ", &__fl_el") (fp.mkParStep mBindInt) seqI64, armNa: armNative }
+                                 Nothing -> { armI32: seqI32, armI64: seqI64, armNa: "" }
+                           in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> innerArrCode <> ";\n" <>
+                                    "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                                    "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <> armI32 <> "\n        }\n" <>
+                                    "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <> armI64 <> "\n        }\n" <>
+                                    armNa <>
+                                    "        _ => {\n" <> boxArm <> "\n        }\n    }\n    __fl_acc\n}")
                          else if unwrapType mInTy == Number then
-                           Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> innerArrCode <> ";\n" <>
-                                 "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
-                                 "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <>
-                                 "            " <> numFor <> " {\n" <> elBindFromMap mBindNum <> bindAcc <> "                __fl_acc = " <> (mkStepBody unit) <> ";\n            }\n        }\n" <>
-                                 "        _ => {\n" <>
-                                 "            " <> boxFor <> " {\n" <> elBindFromMap mBindBoxed <> bindAcc <> "                __fl_acc = " <> (mkStepBody unit) <> ";\n            }\n        }\n    }\n    __fl_acc\n}")
+                           let seqNum = "            " <> numFor <> " {\n" <> elBindFromMap mBindNum <> bindAcc <> "                __fl_acc = " <> (mkStepBody unit) <> ";\n            }"
+                               armNum = case fusedParMb of
+                                 Just fp -> wrapParFoldSlice fp.plan fp.op "__fl_nums" (idxPat <> ", &__fl_el") (fp.mkParStep mBindNum) seqNum
+                                 Nothing -> seqNum
+                           in Just ("{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> innerArrCode <> ";\n" <>
+                                    "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                                    "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <> armNum <> "\n        }\n" <>
+                                    "        _ => {\n" <>
+                                    "            " <> boxFor <> " {\n" <> elBindFromMap mBindBoxed <> bindAcc <> "                __fl_acc = " <> (mkStepBody unit) <> ";\n            }\n        }\n    }\n    __fl_acc\n}")
                          else Nothing
                 Nothing -> Nothing
             Nothing -> Nothing

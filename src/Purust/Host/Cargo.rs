@@ -22,6 +22,39 @@ pub fn buildCargoBinary(
     if std::env::var_os("RUST_MIN_STACK").is_none() {
         cmd.env("RUST_MIN_STACK", "33554432");
     }
+    let resolve_abs = |raw: &str| -> String {
+        let p = std::path::Path::new(raw);
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().map(|cwd| cwd.join(p)).unwrap_or_else(|_| p.to_path_buf())
+        };
+        abs.to_string_lossy().into_owned()
+    };
+    let append_flag = |var: &str, extra: &str| -> String {
+        match std::env::var(var) {
+            Ok(cur) if !cur.trim().is_empty() => format!("{} {}", cur.trim(), extra),
+            _ => extra.to_owned(),
+        }
+    };
+    let pgo_gen = std::env::var("PURUST_PGO_GENERATE").unwrap_or_default();
+    let pgo_use = std::env::var("PURUST_PGO_USE").unwrap_or_default();
+    if !pgo_gen.trim().is_empty() {
+        let flag = format!("-Cprofile-generate={}", resolve_abs(pgo_gen.trim()));
+        cmd.env("RUSTFLAGS", append_flag("RUSTFLAGS", &flag));
+        if cfg!(target_os = "macos") {
+            cmd.env("CFLAGS", append_flag("CFLAGS", "-fno-profile-generate"));
+        }
+    } else if !pgo_use.trim().is_empty() {
+        let flag = format!(
+            "-Cprofile-use={} -Cllvm-args=-pgo-warn-missing-function",
+            resolve_abs(pgo_use.trim())
+        );
+        cmd.env("RUSTFLAGS", append_flag("RUSTFLAGS", &flag));
+        if cfg!(target_os = "macos") {
+            cmd.env("CFLAGS", append_flag("CFLAGS", "-fno-profile-use"));
+        }
+    }
     let output = match cmd.output() {
         Ok(o) => o,
         Err(e) => return format!("failed to execute cargo: {}", e),

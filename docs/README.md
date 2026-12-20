@@ -16,6 +16,7 @@ Choose a guide for your task. These pages describe this checkout of `purust`.
 | Understand UTF-16 PureScript strings and chars in Rust | [String representation](string-representation.md) |
 | Browse minimal and FFI examples | [Hello World](../examples/hello-world/README.md) · [Hello FFI](../examples/hello-ffi/README.md) · [FFI session](../examples/ffi-session/README.md) ([all examples](../examples/README.md)) |
 | Look up CLI commands, flags, or environment variables | [CLI reference](cli.md) |
+| Understand automatic 3-tier CPU/GPU routing, `--explain-routing`, and `--no-gpu` | [Adaptive CPU and GPU routing](adaptive-routing.md) |
 | Check current limitations or diagnose an error | [Limitations](limitations.md) · [Troubleshooting & FAQ](troubleshooting.md) |
 
 ## Development and verification

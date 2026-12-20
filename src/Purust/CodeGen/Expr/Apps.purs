@@ -25,19 +25,20 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), ExprCtx, STArrElemKind(..), UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCallWithArities, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, hasTailSelfCall, inferTypeExpr, isClassDictType, isPureClosedExpr, matchBalancedSlabCall, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, directNowEffectCall, evalEffectCode, extractTailRecCallback, matchFusedOptCall, ownedFieldsPattern, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (betaReduceApp, expandLocalFnCaptures, inlineEffectLoopCall, inlineRefModifyCall, rewriteLazyDictApp, rewriteLazyForceApp)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
 import Purust.CodeGen.Loop.Analysis (ownedFieldSources, rewriteOwnedFields, tailRecPureCall, convertUnboxedRet)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
-import Purust.CodeGen.Expr.PrimEmit (emitForeignObjectIntrinsicCall, emitInlineOrdImplCall, emitRecordIntrinsicCall, emitStringIntrinsicCall, emitUnboxedFusedOptCall)
+import Purust.CodeGen.Expr.PrimEmit (emitBoxedFusedOptCall, emitForeignObjectIntrinsicCall, emitInlineOrdImplCall, emitRecordIntrinsicCall, emitStringIntrinsicCall, emitUnboxedFusedOptCall)
 import Purust.CodeGen.Effect.ExceptionEmit (emitInlineCatchException)
 import Purust.CodeGen.List.Emit (emitListIntrinsicCall, emitStackListUpdate, emitTwoListQueueUpdate)
 import Purust.CodeGen.Map.Emit (emitMapIntrinsicCall)
 import Purust.CodeGen.Map.BatchEmit (emitLinearMapUpdate)
-import Purust.CodeGen.Array.Emit (emitArrayIntrinsic)
+import Purust.CodeGen.Array.AutoGpuHist (tryEmitSTHistogram)
+import Purust.CodeGen.Array.Emit (emitArrayIntrinsic, emitPartialArrayIntrinsic)
 import Purust.CodeGen.Array.EmitConstTraverse (emitConstArrayTraverse)
 import Purust.CodeGen.Effect.Emit (emitInlineRefModify, emitInlineEffectLoop, emitTailRecPure, emitTailRecEffect, emitDirectStateIdTraverse, emitSTArrPokeExpr, emitValRefApp, tryEmitSTWorkerCall)
 import Purust.CodeGen.Expr.AppEmit (genApp)
@@ -234,13 +235,23 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                      ) fieldExprs
                                    in "        let _tco_temp_" <> show i <> " = { let _rebuilt = " <> rustCtor <> "(" <> String.joinWith ", " fieldCodes <> "); std::mem::forget(std::mem::replace(std::rc::Rc::get_mut(&mut __purust_tco_cell).unwrap(), _rebuilt)); __purust_tco_cell };\n"
                                  _ -> ""
-                             else if isInt32Param then
-                               let i32Code = emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields movedBound aliveForArg argExpr
-                               in "        let _tco_temp_" <> show i <> ": i32 = " <> i32Code <> ";\n"
-                             else
-                               let aRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields movedBound aliveForArg false argExpr
-                                   converted = boxUnbox renames valueEnums globalClassFields currentMod paramTy argTy aRaw
-                               in "        let _tco_temp_" <> show i <> " = " <> converted <> ";\n"
+                             else case paramNameMb >>= \nm -> Map.lookup (sanitizeIdent nm) reuseContext.unboxedVars of
+                               Just targetUk ->
+                                 case localVarName argExpr >>= \aNm -> Map.lookup aNm reuseContext.unboxedVars <#> Tuple aNm of
+                                   Just (Tuple aNm srcUk) ->
+                                     let rawA = if Set.member aNm aliveForArg then aNm <> ".clone()" else aNm
+                                         convA = if srcUk == targetUk then rawA else convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod srcUk targetUk rawA
+                                     in "        let _tco_temp_" <> show i <> " = " <> convA <> ";\n"
+                                   Nothing ->
+                                     let uCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just targetUk }) (argLoopContext mbLoop) aritiesMap globalClassFields movedBound aliveForArg false argExpr
+                                     in "        let _tco_temp_" <> show i <> " = " <> uCode <> ";\n"
+                               Nothing -> if isInt32Param then
+                                 let i32Code = emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields movedBound aliveForArg argExpr
+                                 in "        let _tco_temp_" <> show i <> ": i32 = " <> i32Code <> ";\n"
+                               else
+                                 let aRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields movedBound aliveForArg false argExpr
+                                     converted = boxUnbox renames valueEnums globalClassFields currentMod paramTy argTy aRaw
+                                 in "        let _tco_temp_" <> show i <> " = " <> converted <> ";\n"
                         ) rArgs
                         assignsCode = Array.mapWithIndex (\i pName ->
                           case Map.lookup (sanitizeIdent pName) reuseContext.linearLoopMaps, Map.lookup (sanitizeIdent pName) reuseContext.stackListParams, Map.lookup (sanitizeIdent pName) reuseContext.twoListQueues, Array.index rArgs i of
@@ -266,7 +277,9 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         ) loop.params
                         contStmt = case reuseContext.altFailJoin of
                           Just aj -> "continue " <> aj.loopLabel <> ";"
-                          Nothing -> "continue;"
+                          Nothing -> case reuseContext.tcoLoopLabel of
+                            Just lbl -> "continue " <> lbl <> ";"
+                            Nothing -> "continue;"
                         tcoBody = "{\n" <> String.joinWith "" tcoTemps <> String.joinWith "" assignsCode <> "        " <> contStmt <> "\n    }"
                         fallbackCell = "{ let " <> ownedFieldsPattern fields <> " = std::rc::Rc::unwrap_or_clone(__purust_tco_cell) else { unreachable!() }; " <>
                           emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields movedBound alive inEffectBlock rewritten <> " }"
@@ -353,7 +366,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
             Just trPure | isJust (extractTailRecCallback currentMod Map.empty aritiesMap globalClassFields bound trPure.callback) -> wrapUnboxedApp (emitTailRecPure emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive appTy trPure)
             _ -> case mbDirectFn, argsArr of
               Just "Control_Monad_ST_Internal_run", [ action ] | not isDev && executesInEffectBlockWith reuseContext currentMod action ->
-                wrapUnboxedApp (boxUnbox renames valueEnums globalClassFields currentMod appTy Any (emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive true action))
+                wrapUnboxedApp (boxUnbox renames valueEnums globalClassFields currentMod appTy Any (fromMaybe (emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive true action) (tryEmitSTHistogram emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive action)))
               Just "Foreign_Object_runST", [ action ] | not isDev && executesInEffectBlockWith reuseContext currentMod action ->
                 case emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr of
                   Just foCode -> wrapUnboxedApp foCode
@@ -391,14 +404,16 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                   emitArrWith ctx arrSpec = Just (emitArrayIntrinsic emitExpr renames valueEnums currentMod allZeroArity ctx mbLoop aritiesMap globalClassFields bound alive appTy arrSpec)
                   emitArrIntrinsic _ =
                     if not isDirectOrDictFn || (isDev && not inEffectBlock) then Nothing
-                    else case arrayIntrinsicCall currentMod inEffectBlock fn argsArr of
+                    else case arrayIntrinsicCallWithArities aritiesMap currentMod inEffectBlock fn argsArr of
                       Just arrSpec -> emitArrWith (boxCtx { targetArrayPush = reuseContext.targetArrayPush }) arrSpec
-                      Nothing -> if isDev then Nothing else emitConstArrayTraverse emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetArrayPush = reuseContext.targetArrayPush }) mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr
+                      Nothing -> if isDev then Nothing else case emitPartialArrayIntrinsic emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr of
+                        Just code -> Just code
+                        Nothing -> emitConstArrayTraverse emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetArrayPush = reuseContext.targetArrayPush }) mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr
                   emitArrDirectUnboxed _ =
                     if isDev || isNothing reuseContext.targetUnboxedRet || not isDirectOrDictFn then Nothing
                     else
                       let uCtx = boxCtx { targetArrayPush = reuseContext.targetArrayPush, targetUnboxedRet = reuseContext.targetUnboxedRet }
-                      in case arrayIntrinsicCall currentMod inEffectBlock fn argsArr, reuseContext.targetUnboxedRet of
+                      in case arrayIntrinsicCallWithArities aritiesMap currentMod inEffectBlock fn argsArr, reuseContext.targetUnboxedRet of
                         Just s@(TraverseArray { kind: ArrayMonadMaybe }), Just (UnboxedMaybe Any) -> emitArrWith uCtx s
                         Just s@(TraverseArray { kind: ArrayMonadEither }), Just (UnboxedEither Any Any) -> emitArrWith uCtx s
                         Just s@(SnocArray { arr }), Just UnboxedStrArray | isJust (localVarName arr >>= \nm -> Map.lookup nm reuseContext.snocStrParams) -> emitArrWith uCtx s
@@ -514,7 +529,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         let arity = Array.length lInfo.paramTypes
                             passedCount = Array.length argsArr
                             missingCount = arity - passedCount
-                        in if lInfo.isEffect || isJust lInfo.unboxedRet || not (Set.isEmpty lInfo.intSliceCaps) || not (Set.isEmpty lInfo.boxedSliceCaps) || passedCount == 0 || missingCount > maxNativeFunctionArity then Nothing
+                        in if lInfo.isEffect || isJust lInfo.unboxedRet || not (Map.isEmpty lInfo.directRecParams) || not (Set.isEmpty lInfo.intSliceCaps) || not (Set.isEmpty lInfo.numSliceCaps) || not (Set.isEmpty lInfo.f32SliceCaps) || not (Set.isEmpty lInfo.boxedSliceCaps) || passedCount == 0 || missingCount > maxNativeFunctionArity then Nothing
                            else
                              let argsFree = map freeVariables argsArr
                                  argCodes = Array.mapWithIndex (\i arg ->
@@ -552,6 +567,8 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         let argsFree = map freeVariables argsArr
                             capExpr mbBorrowedRefs c =
                               if Set.member c lInfo.intSliceCaps then fromMaybe c (Map.lookup c reuseContext.intArraySliceVars)
+                              else if Set.member c lInfo.numSliceCaps then fromMaybe c (Map.lookup c reuseContext.numArraySliceVars)
+                              else if Set.member c lInfo.f32SliceCaps then fromMaybe c (Map.lookup c reuseContext.f32ArraySliceVars)
                               else if Set.member c lInfo.boxedSliceCaps then fromMaybe c (Map.lookup c reuseContext.boxedArraySliceVars)
                               else if fromMaybe false (map (Set.member c) mbBorrowedRefs) then if Set.member c reuseContext.borrowedRefValVars then c else "&" <> c
                               else if Set.member c lInfo.borrowedRefCaps then if Set.member c reuseContext.borrowedRefValVars then c else "&" <> c
@@ -573,12 +590,12 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                           Nothing ->
                             let lInfoCaps = Set.fromFoldable lInfo.captures
                                 argCodes = Array.mapWithIndex (\i arg ->
-                                  let subsequent = Array.drop (i + 1) argsFree
-                                      aliveForArg = Set.union (Set.union alive lInfoCaps) (Array.foldl Set.union Set.empty subsequent)
-                                      argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg
-                                      argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
-                                      expectedArgTy = fromMaybe Any (Array.index lInfo.paramTypes i)
-                                  in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
+                                  let aliveForArg = Set.union (Set.union alive lInfoCaps) (Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree))
+                                  in case Map.lookup i lInfo.directRecParams of
+                                    Just rp -> case localVarName arg >>= flip Map.lookup reuseContext.directRecPtrVars of
+                                      Just dr | dr.structName == rp.structName -> dr.ptrVar
+                                      _ -> "&(" <> emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord rp.structName) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg <> ")"
+                                    Nothing -> boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Array.index lInfo.paramTypes i)) (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) (emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false arg)
                                 ) argsArr
                                 directCall = lInfo.fnName <> "(" <> String.joinWith ", " (capCodes <> argCodes) <> ")"
                             in if not lInfo.isEffect then
@@ -653,8 +670,8 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                   capturedVars = expandLocalFnCaptures reuseContext.localDirectFns (Set.delete p0 bodyFvs)
                                   newBound = if p0 == "_" then bound else Map.insert (sanitizeIdent p0) Unit bound
                                   absReuse = (shadowReuseVars [ p0 ] reuseContext)
-                                    { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty
-                                    , boxedArraySliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing
+                                    { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, numArraySliceVars = Map.empty, f32ArraySliceVars = Map.empty
+                                    , boxedArraySliceVars = Map.empty, flatRecSliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing
                                     , provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing
                                     , localArenaRecLoops = Map.empty, localInt32Vars = Set.empty
                                     , smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing
@@ -665,7 +682,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                   bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
                                   boxedBody = boxUnbox renames valueEnums globalClassFields currentMod Any bodyTy bodyRaw
                                   pBind = if p0 /= "_" && Set.member p0 bodyFvs then "let mut " <> sanitizeIdent p0 <> ": () = (); " else ""
-                                  mustCloneLazy = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.boxedArraySliceVars, Map.keys reuseContext.linearLoopMaps, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedStrVars ]
+                                  mustCloneLazy = Set.unions [ alive, Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.numArraySliceVars, Map.keys reuseContext.f32ArraySliceVars, Map.keys reuseContext.boxedArraySliceVars, Map.keys reuseContext.linearLoopMaps, reuseContext.borrowedRefValVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedStrVars ]
                                   toCloneOutside = Array.filter (\v -> not (Map.member v aritiesMap) && not (Set.member v allZeroArity)) (Array.fromFoldable (Set.intersection capturedVars mustCloneLazy))
                                   outsideClones = String.joinWith "" (map (\v ->
                                     let sv = sanitizeIdent v
@@ -680,7 +697,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                               in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy lazyAdt rawDefer)
                         Just "Data_Array_length", [ a0 ]
                           | Just aNm <- localVarName a0
-                          , Just sv <- Array.head (Array.catMaybes [ Map.lookup aNm reuseContext.intArraySliceVars, Map.lookup aNm reuseContext.boxedArraySliceVars, Map.lookup aNm reuseContext.numArraySliceVars ]) ->
+                          , Just sv <- Array.head (Array.catMaybes [ Map.lookup aNm reuseContext.intArraySliceVars, Map.lookup aNm reuseContext.f32ArraySliceVars, Map.lookup aNm reuseContext.boxedArraySliceVars, map _.sliceVar (Map.lookup aNm reuseContext.flatRecSliceVars), Map.lookup aNm reuseContext.numArraySliceVars ]) ->
                               Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("(" <> sv <> ".len() as i64)"))
                         Just "Data_Lazy_force", [ lArg ]
                           | Just lNm <- localVarName lArg, Just lTy <- Map.lookup lNm bound
@@ -724,6 +741,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                       `orElse` (\_ -> if isDev || isNothing mbDirectFn then Nothing else emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr)
                       `orElse` (\_ -> if isDev || not isDirectOrDictFn then Nothing else emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr)
                       `orElse` (\_ -> if isDev || isNothing mbDirectFn then Nothing else emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity (if reuseContext.targetCowStr then boxCtx { targetCowStr = true } else boxCtx) mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr)
+                      `orElse` (\_ -> if isDev || isNothing mbDirectFn || not (Map.member "Data_Maybe_Just" aritiesMap) then Nothing else map (emitBoxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy) (matchFusedOptCall currentMod (NeutralExpr (App fn args))))
                       `orElse` (\_ -> if inEffectBlock && isJust mbDirectFn then map (emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive) (inlineEffectLoopCall currentMod fn argsArr) else Nothing)
                       `orElse` (\_ -> if inEffectBlock && isJust mbDirectFn then emitInlineCatchException emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive fn argsArr else Nothing)
                       `orElse` emitLoopIntCell

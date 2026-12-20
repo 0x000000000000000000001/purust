@@ -99,7 +99,11 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
               _ -> { base: e, overrides: Map.empty }
             virtualShowCode =
               let borrowSideVar varNm e argAlive = case localVarName e of
-                    Just v | codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound e) == "crate::UnknownType" ->
+                    Just v | Just dr <- Map.lookup v reuseContext.directRecPtrVars ->
+                      Tuple "" dr.ptrVar
+                    Just v | codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound e) == "crate::UnknownType"
+                           , not (Map.member v reuseContext.unboxedVars)
+                           , not (Map.member v reuseContext.unboxedRecStateVars) ->
                       Tuple "" v
                     _ ->
                       Tuple ("    let " <> varNm <> " = " <> emitBoxed Any argAlive e <> ";\n") varNm

@@ -332,12 +332,14 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
             let
               Tuple prunedReuse prunedAlive = pruneTailLocalFnAlive armReuse armFvs alive
               cleanReuse = prunedReuse { deadCellCandidates = Map.empty, provenIntCtorVars = Map.empty, tailLocalFnCaps = Map.empty }
+              otherArmsLarge = Array.length branchesArr >= 2
+                || (not (exprSizeWithin 120 effDef) && Array.all (\(Pair _ b) -> not (exprSizeWithin 120 b)) branchesArr)
               shouldTryOutline =
                 isNothing mbLoop
                   && not (alwaysDiverges body)
                   && not (hasOutlineBlockingContext cleanReuse)
                   && ( (Array.length branchesArr >= 4 && not (exprSizeWithin 60 body))
-                    || (not (isBinaryBranch body) && not (exprSizeWithin 900 body))
+                    || (otherArmsLarge && not (isBinaryBranch body) && not (exprSizeWithin 2400 body))
                      )
             in
               if not shouldTryOutline then

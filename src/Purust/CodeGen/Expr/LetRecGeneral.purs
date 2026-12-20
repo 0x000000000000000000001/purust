@@ -18,7 +18,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, boxUnboxedRet, exprChildren, stripCodegenWrappers, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
-import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, clearNestedFnLocals, containsIdentifier, dedupArgs, directSelfCallsOnly, hasTailSelfCall, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, clearNestedFnLocals, containsIdentifier, dedupArgs, directSelfCallsOnly, hasTailSelfCall, inferTypeExpr, tcoLoopHead)
 import Purust.CodeGen.Ir.Analysis (continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
 import Purust.CodeGen.Array.Analysis (intViewCandidate)
@@ -247,8 +247,8 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                      else directSelfBind
                    wrapBridgeLoop bodyI32 bodyI64 =
                      wrapInt32LoopBodies i32Names
-                       (if Array.null i32Names then "" else "loop {\n            " <> stackListPopCode <> "break " <> bodyI32 <> ";\n        }")
-                       ("loop {\n            " <> stackListPopCode <> "break " <> bodyI64 <> ";\n        }")
+                       (if Array.null i32Names then "" else tcoLoopHead (sanitizeIdent n) bodyI32 <> "\n            " <> stackListPopCode <> "break " <> bodyI32 <> ";\n        }")
+                       (tcoLoopHead (sanitizeIdent n) bodyI64 <> "\n            " <> stackListPopCode <> "break " <> bodyI64 <> ";\n        }")
                    fnCode = "fn " <> fnName <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> selfBindingCode <> linearMapInitCode <> wrapBridgeLoop boxedBodyI32 boxedBody <> "\n    }"
                    viewFnCode =
                      (case boxedView32BodyMb of
@@ -303,12 +303,15 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    finalBridgeCode = boxUnbox renames valueEnums globalClassFields currentMod Any valTy bridgeCode
                    capturedClones = String.joinWith "\n        " (map (\c ->
                      let cs = sanitizeIdent c
-                     in if Set.member c reuseContext.borrowedStrVars then "let mut " <> cs <> " = purust_core::PursString::from_str_slice(" <> cs <> ");"
-                        else if Set.member c reuseContext.borrowedRefValVars then "let mut " <> cs <> " = (*" <> cs <> ").clone();"
-                        else if Set.member c reuseContext.borrowedRcAdtVars then "let mut " <> cs <> " = std::rc::Rc::clone(" <> cs <> ");"
-                        else case Map.lookup c reuseContext.unboxedVars of
-                          Just uk | isBorrowedUnboxedCap uk -> "let mut " <> cs <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cs) <> ";"
-                          _ -> "let mut " <> cs <> " = " <> cs <> ".clone();") capturedArr)
+                     in case Map.lookup c reuseContext.directRecPtrVars of
+                       Just dr -> "let mut " <> cs <> " = purust_core::" <> dr.structName <> "::into_value((*(" <> dr.ptrVar <> ")).clone());"
+                       Nothing ->
+                         if Set.member c reuseContext.borrowedStrVars then "let mut " <> cs <> " = purust_core::PursString::from_str_slice(" <> cs <> ");"
+                         else if Set.member c reuseContext.borrowedRefValVars then "let mut " <> cs <> " = (*" <> cs <> ").clone();"
+                         else if Set.member c reuseContext.borrowedRcAdtVars then "let mut " <> cs <> " = std::rc::Rc::clone(" <> cs <> ");"
+                         else case Map.lookup c reuseContext.unboxedVars of
+                           Just uk | isBorrowedUnboxedCap uk -> "let mut " <> cs <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cs) <> ";"
+                           _ -> "let mut " <> cs <> " = " <> cs <> ".clone();") capturedArr)
                in "let val_" <> sanitizeIdent n <> " = {\n        " <> clonesCode <> "\n        " <> capturedClones <> "\n        " <> fnCode <> "\n        " <> viewFnCode <> "\n        " <> finalBridgeCode <> "\n    };"
              else
                let valCode = emitExpr renames valueEnums currentMod allZeroArity (clearNestedFnLocals boxCtx) Nothing aritiesMap globalClassFields bound aliveForVal false val

@@ -156,6 +156,7 @@ ffiRequiresThreaded src
             || String.contains (Pattern "CancelToken") line
             || String.contains (Pattern "tokio::") line
             || String.contains (Pattern "thread::spawn") line
+            || String.contains (Pattern "thread::Builder") line
             || String.contains (Pattern "rayon::") line
         ) codeLines
 

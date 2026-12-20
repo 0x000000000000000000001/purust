@@ -402,6 +402,12 @@ extractFoldStep2 fExpr = case extractAbsParams 2 fExpr of
               Just (ModuleName "Data.Semigroup"), "concatString" -> Just (NeutralExpr (PrimOp (Op2 OpStringAppend eta0 eta1)))
               Just (ModuleName "Data.HeytingAlgebra"), "boolConj" -> Just (NeutralExpr (PrimOp (Op2 OpBooleanAnd eta0 eta1)))
               Just (ModuleName "Data.HeytingAlgebra"), "boolDisj" -> Just (NeutralExpr (PrimOp (Op2 OpBooleanOr eta0 eta1)))
+              Just (ModuleName "Data.Int.Bits"), "and" -> Just (NeutralExpr (PrimOp (Op2 OpIntBitAnd eta0 eta1)))
+              Just (ModuleName "Data.Int.Bits"), "or" -> Just (NeutralExpr (PrimOp (Op2 OpIntBitOr eta0 eta1)))
+              Just (ModuleName "Data.Int.Bits"), "xor" -> Just (NeutralExpr (PrimOp (Op2 OpIntBitXor eta0 eta1)))
+              Just (ModuleName "Data.Int.Bits"), "shl" -> Just (NeutralExpr (PrimOp (Op2 OpIntBitShiftLeft eta0 eta1)))
+              Just (ModuleName "Data.Int.Bits"), "shr" -> Just (NeutralExpr (PrimOp (Op2 OpIntBitShiftRight eta0 eta1)))
+              Just (ModuleName "Data.Int.Bits"), "zshr" -> Just (NeutralExpr (PrimOp (Op2 OpIntBitZeroFillShiftRight eta0 eta1)))
               _, _ -> Nothing
         in Just (Tuple [ "__fl_eta_0", "__fl_eta_1" ] (fromMaybe (NeutralExpr (App fExpr (NonEmptyArray.cons' eta0 [ eta1 ]))) primBody))
       _ -> Nothing

@@ -68,6 +68,18 @@ matchFusedOptCall currentMod val =
           Just (OptStrIndexOf patArg sArg)
         Just "Data_String_CodeUnits__indexOf", [ jArg, nArg, patArg, sArg ]
           | isJustFn jArg && isNothingVal nArg -> Just (OptStrIndexOf patArg sArg)
+        Just "Data_String_CodeUnits_indexOf_prime", [ patArg, startArg, sArg ] ->
+          Just (OptStrIndexOfStartingAt patArg startArg sArg)
+        Just "Data_String_CodeUnits__indexOfStartingAt", [ jArg, nArg, patArg, startArg, sArg ]
+          | isJustFn jArg && isNothingVal nArg -> Just (OptStrIndexOfStartingAt patArg startArg sArg)
+        Just "Data_String_CodeUnits_lastIndexOf", [ patArg, sArg ] ->
+          Just (OptStrLastIndexOf patArg sArg)
+        Just "Data_String_CodeUnits__lastIndexOf", [ jArg, nArg, patArg, sArg ]
+          | isJustFn jArg && isNothingVal nArg -> Just (OptStrLastIndexOf patArg sArg)
+        Just "Data_String_CodeUnits_lastIndexOf_prime", [ patArg, startArg, sArg ] ->
+          Just (OptStrLastIndexOfStartingAt patArg startArg sArg)
+        Just "Data_String_CodeUnits__lastIndexOfStartingAt", [ jArg, nArg, patArg, startArg, sArg ]
+          | isJustFn jArg && isNothingVal nArg -> Just (OptStrLastIndexOfStartingAt patArg startArg sArg)
         Just "Data_Enum_charToEnum", [ nArg ] ->
           Just (OptCharToEnum nArg)
         Just "Data_String_CodeUnits_charAt", [ idxArg, sArg ] ->
@@ -76,6 +88,14 @@ matchFusedOptCall currentMod val =
           | isJustFn jArg && isNothingVal nArg -> Just (OptCharAt idxArg sArg)
         Just "Data_Array_indexImpl", [ jArg, nArg, arrArg, idxArg ]
           | isJustFn jArg && isNothingVal nArg -> Just (OptArrayIndex arrArg idxArg)
+        Just "Data_Array__updateAt", [ jArg, nArg, idxArg, valArg, arrArg ]
+          | isJustFn jArg && isNothingVal nArg -> Just (OptArrayUpdateAt idxArg valArg arrArg)
+        Just "Data_Array_updateAt", [ idxArg, valArg, arrArg ] ->
+          Just (OptArrayUpdateAt idxArg valArg arrArg)
+        Just "Data_Array_findIndexImpl", [ jArg, nArg, predArg, arrArg ]
+          | isJustFn jArg && isNothingVal nArg -> Just (OptArrayFindIndex predArg arrArg)
+        Just "Data_Array_findIndex", [ predArg, arrArg ] ->
+          Just (OptArrayFindIndex predArg arrArg)
         Just "Foreign_Object__lookup", [ nArg, jArg, keyArg, objArg ]
           | isNothingVal nArg && isJustFn jArg -> Just (OptForeignObjectLookup keyArg objArg)
         Just "Foreign_Object_lookup", [ keyArg, objArg ] ->

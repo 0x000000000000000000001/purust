@@ -71,6 +71,7 @@ clearBranchTargets :: ReuseContext -> ReuseContext
 clearBranchTargets ctx = (clearValueTargets ctx)
   { deadCellCandidates = Map.empty
   , altFailJoin = Nothing
+  , tcoLoopLabel = Nothing
   , tailLocalFnCaps = Map.empty
   }
 
@@ -80,11 +81,14 @@ clearNestedFnLocals :: ReuseContext -> ReuseContext
 clearNestedFnLocals ctx = (clearBranchTargets ctx)
   { borrowedTupleVars = Map.empty
   , directRecPtrVars = Map.empty
+  , ownedDirectRecVars = Map.empty
   , intArraySliceVars = Map.empty
   , int32SliceVars = Set.empty
   , sliceOnlyIntVars = Set.empty
   , numArraySliceVars = Map.empty
+  , f32ArraySliceVars = Map.empty
   , boxedArraySliceVars = Map.empty
+  , flatRecSliceVars = Map.empty
   , adtArraySliceVars = Map.empty
   , countedLoopBounds = Nothing
   , localInt32Vars = Set.empty
@@ -137,6 +141,7 @@ shadowReuseVars names ctx =
           || Set.member s r.borrowedRcAdtVars
           || Set.member s r.borrowedRefValVars
           || Map.member s r.directRecPtrVars
+          || Map.member s r.ownedDirectRecVars
           || Map.member s r.borrowedTupleVars
           || Map.member s r.unboxedTupleElemVars
           || Map.member s r.worklistTupleParams
@@ -159,7 +164,9 @@ shadowReuseVars names ctx =
           || Set.member s r.int32SliceVars
           || Set.member s r.sliceOnlyIntVars
           || Map.member s r.numArraySliceVars
+          || Map.member s r.f32ArraySliceVars
           || Map.member s r.boxedArraySliceVars
+          || Map.member s r.flatRecSliceVars
           || Map.member s r.adtArraySliceVars
           || isJust r.countedLoopBounds
           || Map.member s r.downcastAdtVars
@@ -205,6 +212,7 @@ shadowReuseVars names ctx =
             , borrowedRcAdtVars = Set.delete s r.borrowedRcAdtVars
             , borrowedRefValVars = Set.delete s r.borrowedRefValVars
             , directRecPtrVars = Map.delete s r.directRecPtrVars
+            , ownedDirectRecVars = Map.delete s r.ownedDirectRecVars
             , borrowedTupleVars = Map.delete s r.borrowedTupleVars
             , unboxedTupleElemVars = Map.delete s r.unboxedTupleElemVars
             , worklistTupleParams = Map.delete s r.worklistTupleParams
@@ -227,7 +235,9 @@ shadowReuseVars names ctx =
             , int32SliceVars = Set.delete s r.int32SliceVars
             , sliceOnlyIntVars = Set.delete s r.sliceOnlyIntVars
             , numArraySliceVars = Map.delete s r.numArraySliceVars
+            , f32ArraySliceVars = Map.delete s r.f32ArraySliceVars
             , boxedArraySliceVars = Map.delete s r.boxedArraySliceVars
+            , flatRecSliceVars = Map.delete s r.flatRecSliceVars
             , adtArraySliceVars = Map.delete s r.adtArraySliceVars
             , countedLoopBounds = r.countedLoopBounds >>= \clb ->
                 if s == clb.idxVar then Nothing
@@ -309,12 +319,15 @@ isSpecialLocalVar r v =
     || Set.member v r.int32SliceVars
     || Set.member v r.sliceOnlyIntVars
     || Map.member v r.numArraySliceVars
+    || Map.member v r.f32ArraySliceVars
     || Map.member v r.boxedArraySliceVars
+    || Map.member v r.flatRecSliceVars
     || Map.member v r.adtArraySliceVars
     || Map.member v r.downcastAdtVars
     || Map.member v r.downcastMaybeAdtVars
     || Map.member v r.scalarizedRecExitVars
     || Map.member v r.directRecPtrVars
+    || Map.member v r.ownedDirectRecVars
     || Map.member v r.borrowedTupleVars
     || Map.member v r.unboxedTupleElemVars
     || Map.member v r.worklistTupleParams
@@ -428,7 +441,9 @@ emptyReuseContext =
   , int32SliceVars: Set.empty
   , sliceOnlyIntVars: Set.empty
   , numArraySliceVars: Map.empty
+  , f32ArraySliceVars: Map.empty
   , boxedArraySliceVars: Map.empty
+  , flatRecSliceVars: Map.empty
   , adtArraySliceVars: Map.empty
   , plainScalarAdts: Set.empty
   , countedLoopBounds: Nothing
@@ -442,6 +457,7 @@ emptyReuseContext =
   , borrowedRcAdtVars: Set.empty
   , borrowedRefValVars: Set.empty
   , directRecPtrVars: Map.empty
+  , ownedDirectRecVars: Map.empty
   , borrowedTupleVars: Map.empty
   , unboxedTupleElemVars: Map.empty
   , borrowedStrVars: Set.empty
@@ -451,9 +467,11 @@ emptyReuseContext =
   , typedRecordLayouts: Map.empty
   , strBorrowFns: Map.empty
   , ffiPborrowFns: Map.empty
+  , exportedPborrowFns: Set.empty
   , roStrMapFns: Map.empty
   , roStrMapForeachStrFns: Set.empty
   , constCharArrays: Map.empty
+  , constStaticSliceCafs: Map.empty
   , snocVecParams: Map.empty
   , inPlaceCompact: Nothing
   , suffixCopySpec: Nothing
@@ -477,6 +495,7 @@ emptyReuseContext =
   , twoListQueues: Map.empty
   , adtBorrowFns: Map.empty
   , valBorrowFns: Map.empty
+  , flatRecFns: Map.empty
   , localStateIdApps: Set.empty
   , phantomFunctors: Set.empty
   , localConstDicts: Map.empty
@@ -516,6 +535,7 @@ emptyReuseContext =
   , provenIntCtorVars: Map.empty
   , loopAlwaysOkCtor: Map.empty
   , altFailJoin: Nothing
+  , tcoLoopLabel: Nothing
   , headPeelListFns: Map.empty
   , rangeListFns: Map.empty
   , localRangeFns: Map.empty
@@ -534,4 +554,5 @@ emptyReuseContext =
   , cowStrTupleFns: Map.empty
   , targetCowStr: false
   , devMode: false
+  , autoPar: true, threadedMode: false, localPureFns: Map.empty, gpuCtx: Nothing, extGpuMods: Map.empty, explainRouting: false
   }

@@ -19,7 +19,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
 import Purust.CodeGen.Ir.Analysis (continuesLoop)
-import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, extractUncurriedAbs, hasTailSelfCall, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, extractUncurriedAbs, hasTailSelfCall, inferTypeExpr, tcoLoopHead)
 import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec)
 import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, extractAbsParams, leadingAbsArity, localIdentOf, sanitizeIdent, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind)
@@ -100,10 +100,12 @@ buildBorrowCompanion
         , wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " sCallArgs <> ")"
         , wrapperInline: true
         }
-    Just urk, Nothing, Just ab | not ab.rcBorrow ->
-      let aCallArgs = Array.mapWithIndex (\i pName ->
+    Just urk, Nothing, Just ab | not ab.rcBorrow || codegenExprTypeWithValueEnums valueEnums modNameStr true retType /= ab.adtRepr ->
+      let isPubPborrow = Set.member identName reuseContext.exportedPborrowFns
+          midSuffix = if isPubPborrow then "__pborrow" else "__aborrow"
+          aCallArgs = Array.mapWithIndex (\i pName ->
             let p = sanitizeIdent pName
-            in if i == ab.paramIdx then p <> ".as_ref()" else p) deduped
+            in if i == ab.paramIdx then (if ab.rcBorrow then "&" <> p else p <> ".as_ref()") else p) deduped
           uCallArgs = map sanitizeIdent deduped
           uRetCode = unboxedRetRustType valueEnums modNameStr urk
       in Just
@@ -112,27 +114,47 @@ buildBorrowCompanion
         , borrowedParams: borrowedPCode
         , workerRetCode: Just uRetCode
         , sborrowMiddle: Just
-            { suffix: "__aborrow"
-            , isPub: false
+            { suffix: midSuffix
+            , isPub: isPubPborrow
             , lifetime: "<'__pa>"
             , params: borrowedPCode
             , body: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")")
             }
-        , wrapperCall: identName <> "__aborrow(" <> String.joinWith ", " aCallArgs <> ")"
+        , wrapperCall: identName <> midSuffix <> "(" <> String.joinWith ", " aCallArgs <> ")"
         , wrapperInline: true
         }
     Just urk, Nothing, _ ->
       let uCallArgs = map sanitizeIdent deduped
           uRetCode = unboxedRetRustType valueEnums modNameStr urk
-      in Just
-        { suffix: "__unboxed"
-        , lifetime: ""
-        , borrowedParams: pCode
-        , workerRetCode: Just uRetCode
-        , sborrowMiddle: Nothing
-        , wrapperCall: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")")
-        , wrapperInline: true
-        }
+      in case mbValBorrow of
+        Just vIdxs ->
+          let vWrapArgs = Array.mapWithIndex (\i pName ->
+                let p = sanitizeIdent pName
+                in if Set.member i vIdxs then "&" <> p else p) deduped
+          in Just
+            { suffix: "__unboxed"
+            , lifetime: ""
+            , borrowedParams: borrowedPCode
+            , workerRetCode: Just uRetCode
+            , sborrowMiddle: Just
+                { suffix: "__vborrow"
+                , isPub: false
+                , lifetime: ""
+                , params: borrowedPCode
+                , body: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")")
+                }
+            , wrapperCall: identName <> "__vborrow(" <> String.joinWith ", " vWrapArgs <> ")"
+            , wrapperInline: true
+            }
+        Nothing -> Just
+          { suffix: "__unboxed"
+          , lifetime: ""
+          , borrowedParams: pCode
+          , workerRetCode: Just uRetCode
+          , sborrowMiddle: Nothing
+          , wrapperCall: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")")
+          , wrapperInline: true
+          }
     Nothing, Just sIdxs, _ ->
       let callArgs = Array.mapWithIndex (\i pName ->
             let p = sanitizeIdent pName
@@ -170,12 +192,14 @@ buildBorrowCompanion
         _ ->
           Just { suffix: "__sborrow", lifetime: lt, borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " callArgs <> ")", wrapperInline: true }
     Nothing, Nothing, Just ab ->
-      let callArgs = Array.mapWithIndex (\i pName ->
+      let abSuffix = if Set.member identName reuseContext.exportedPborrowFns then "__pborrow" else "__aborrow"
+          callArgs = Array.mapWithIndex (\i pName ->
             let p = sanitizeIdent pName
             in if i == ab.paramIdx then (if ab.rcBorrow then "&" <> p else p <> ".as_ref()") else p) deduped
-          borrowCall = identName <> "__aborrow(" <> String.joinWith ", " callArgs <> ")"
+          borrowCall = identName <> abSuffix <> "(" <> String.joinWith ", " callArgs <> ")"
+          isTreeRewriter = ab.rcBorrow && codegenExprTypeWithValueEnums valueEnums modNameStr true retType == ab.adtRepr
           hybridOwned = case extracted of
-            Just (Tuple _ body) | ab.rcBorrow ->
+            Just (Tuple _ body) | isTreeRewriter ->
               let pSan = sanitizeIdent (fromMaybe "" (Array.index deduped ab.paramIdx))
                   hasTail = isSelfRecursive && hasTailSelfCall modNameStr mbLoop body
                   ownedLoop = if hasTail then mbLoop else Nothing
@@ -185,14 +209,14 @@ buildBorrowCompanion
                              else boxUnbox renames valueEnums globalClassFields modNameStr retType ownedTy ownedRaw
                   guardStmt = "if std::rc::Rc::strong_count(&" <> pSan <> ") > 1 {\n        return " <> borrowCall <> ";\n    }\n    "
               in if hasTail
-                then Just ("loop {\n    " <> guardStmt <> "break " <> ownedRes <> ";\n}")
+                then Just (tcoLoopHead identName ownedRes <> "\n    " <> guardStmt <> "break " <> ownedRes <> ";\n}")
                 else Just (guardStmt <> ownedRes)
             _ -> Nothing
       in case hybridOwned of
         Just ownedCode ->
-          Just { suffix: "__aborrow", lifetime: "<'__pa>", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: ownedCode, wrapperInline: false }
+          Just { suffix: abSuffix, lifetime: "<'__pa>", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: ownedCode, wrapperInline: false }
         Nothing ->
-          Just { suffix: "__aborrow", lifetime: "<'__pa>", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: borrowCall, wrapperInline: true }
+          Just { suffix: abSuffix, lifetime: "<'__pa>", borrowedParams: borrowedPCode, workerRetCode: Nothing, sborrowMiddle: Nothing, wrapperCall: borrowCall, wrapperInline: true }
     Nothing, Nothing, Nothing -> case mbValBorrow of
       Just vIdxs ->
         let callArgs = Array.mapWithIndex (\i pName ->

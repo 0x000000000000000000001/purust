@@ -29,6 +29,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
 import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
+import Purust.CodeGen.Expr.AppPreludeEmit (isKnownPreludeDict)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.LetFusedBranches (matchRegexMatchVal, matchSplitFoldLet, matchUnconsVal)
 import Purust.CodeGen.Expr.LetMapLookup (isMapFindMinMaxExpr, isMapLookupExpr)
@@ -155,6 +156,10 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
     isFusableRegexMatchLenLet cName cVal cBody = case matchRegexMatchVal currentMod cVal of
       Nothing -> false
       Just _ -> isJust (extractFusedRegexMatchFirstBranch currentMod cName ("__purust_re_len_" <> cName) ("__purust_re_str_" <> cName) cBody)
+    isDirectAbsVal e = case stripCodegenWrappers e of
+      NeutralExpr (Abs _ _) -> true
+      NeutralExpr (UncurriedAbs _ _) -> true
+      _ -> false
     outerScopedTy :: NeutralExpr -> Maybe ExprType
     outerScopedTy (NeutralExpr (Syn.TypeApp inner _)) = outerScopedTy inner
     outerScopedTy (NeutralExpr (Typed ty _)) =
@@ -200,7 +205,8 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
             , not (maybe false (\clb -> Set.member cName clb.boundedRoVars) reuseContext.countedLoopBounds)
             , isNothing (reuseContext.countedLoopBounds >>= \clb -> resolveAffineOffset currentMod clb chainValue)
             , not (isDeadPureNullary chainValue && not (exprMentionsVar cName chainBody))
-            , not (not reuseContext.devMode && isPureConstDictRecord chainValue)
+            , not (isDirectAbsVal chainValue)
+            , not (not reuseContext.devMode && (isPureConstDictRecord chainValue || isKnownPreludeDict currentMod chainValue))
             , not (maybe false (\v -> Set.member v reuseContext.borrowedStrVars || Set.member v reuseContext.borrowedAdtVars || Set.member v reuseContext.borrowedRefValVars || Map.member v reuseContext.intSTArrVars || Map.member v reuseContext.linearLoopMaps) (localVarName chainValue)) ->
                 let entry = { ident: chainIdent, level: chainLevel, value: chainValue, body: chainBody }
                     acc' = Cons entry acc

@@ -260,25 +260,52 @@ alphaRenameInternalBinders tag root = (go 0 Map.empty root).expr
                nLvl = Level (-980 - rv.idx)
                rb = go (rv.idx + 1) (Map.insert bNm (Tuple nId nLvl) mp) b
            in { idx: rb.idx, expr: NeutralExpr (Let nId nLvl rv.expr rb.expr) }
-    LetRec lvl bs b ->
+    LetRec _ bs b ->
       let bsArr = NonEmptyArray.toArray bs
-          mp' = Array.foldl (\m (Tuple (Ident n) _) -> Map.delete (sanitizeIdentPure n) m) mp bsArr
+          newLvl = Level (-980 - idx)
+          renamed = Array.foldl (\acc (Tuple (Ident n) v) ->
+            let bNm = sanitizeIdentPure n
+                nNm = freshNm acc.idx bNm
+                nId = Ident nNm
+            in { idx: acc.idx + 1
+               , mp: Map.insert bNm (Tuple (Just nId) newLvl) acc.mp
+               , items: Array.snoc acc.items (Tuple nId v)
+               }
+          ) { idx: idx + 1, mp, items: [] } bsArr
           rbs = Array.foldl (\acc (Tuple i v) ->
-            let rv = go acc.idx mp' v
+            let rv = go acc.idx renamed.mp v
             in { idx: rv.idx, bs: Array.snoc acc.bs (Tuple i rv.expr) }
-          ) { idx, bs: [] } bsArr
-          rb = go rbs.idx mp' b
+          ) { idx: renamed.idx, bs: [] } renamed.items
+          rb = go rbs.idx renamed.mp b
       in case NonEmptyArray.fromArray rbs.bs of
-        Just nea -> { idx: rb.idx, expr: NeutralExpr (LetRec lvl nea rb.expr) }
+        Just nea -> { idx: rb.idx, expr: NeutralExpr (LetRec newLvl nea rb.expr) }
         Nothing -> { idx: rb.idx, expr: e }
     Abs ps b ->
-      let mp' = Array.foldl (\m (Tuple mId l) -> Map.delete (localIdentOfPure mId l) m) mp (NonEmptyArray.toArray ps)
-          rb = go idx mp' b
-      in { idx: rb.idx, expr: NeutralExpr (Abs ps rb.expr) }
+      let rp = Array.foldl (\acc (Tuple mId l) ->
+            let bNm = localIdentOfPure mId l
+            in if bNm == "_" then { idx: acc.idx, mp: acc.mp, ps: Array.snoc acc.ps (Tuple mId l) }
+               else
+                 let nNm = freshNm acc.idx bNm
+                     nId = Just (Ident nNm)
+                     nLvl = Level (-980 - acc.idx)
+                 in { idx: acc.idx + 1, mp: Map.insert bNm (Tuple nId nLvl) acc.mp, ps: Array.snoc acc.ps (Tuple nId nLvl) }
+          ) { idx, mp, ps: [] } (NonEmptyArray.toArray ps)
+          rb = go rp.idx rp.mp b
+      in case NonEmptyArray.fromArray rp.ps of
+        Just nea -> { idx: rb.idx, expr: NeutralExpr (Abs nea rb.expr) }
+        Nothing -> { idx: rb.idx, expr: NeutralExpr (Abs ps rb.expr) }
     UncurriedAbs ps b ->
-      let mp' = Array.foldl (\m (Tuple mId l) -> Map.delete (localIdentOfPure mId l) m) mp ps
-          rb = go idx mp' b
-      in { idx: rb.idx, expr: NeutralExpr (UncurriedAbs ps rb.expr) }
+      let rp = Array.foldl (\acc (Tuple mId l) ->
+            let bNm = localIdentOfPure mId l
+            in if bNm == "_" then { idx: acc.idx, mp: acc.mp, ps: Array.snoc acc.ps (Tuple mId l) }
+               else
+                 let nNm = freshNm acc.idx bNm
+                     nId = Just (Ident nNm)
+                     nLvl = Level (-980 - acc.idx)
+                 in { idx: acc.idx + 1, mp: Map.insert bNm (Tuple nId nLvl) acc.mp, ps: Array.snoc acc.ps (Tuple nId nLvl) }
+          ) { idx, mp, ps: [] } ps
+          rb = go rp.idx rp.mp b
+      in { idx: rb.idx, expr: NeutralExpr (UncurriedAbs rp.ps rb.expr) }
     UncurriedEffectAbs ps b ->
       let mp' = Array.foldl (\m (Tuple mId l) -> Map.delete (localIdentOfPure mId l) m) mp ps
           rb = go idx mp' b

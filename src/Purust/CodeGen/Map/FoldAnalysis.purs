@@ -10,6 +10,7 @@ module Purust.CodeGen.Map.FoldAnalysis
   , unrollLinearStringMapChain
   , isLinearStringMapBody
   , isLinearStringMapRecField
+  , isMapEmptyExpr
   , extractInOrderMapFoldLetRec
   , matchTupleMapBatchStep
   , matchTupleMapBatchPipelineFrom
@@ -41,6 +42,14 @@ import Purust.CodeGen.Types (ArrayIntrinsic(..), LinearStrMapOp(..), TupleMapBat
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers)
 import Purust.CodeGen.Ir.Core (exprSizeWithin)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch)
+
+isMapEmptyExpr :: String -> NeutralExpr -> Boolean
+isMapEmptyExpr currentMod e = case stripCodegenWrappers e of
+  NeutralExpr (Var (Qualified mbM (Ident "empty"))) ->
+    mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
+  NeutralExpr (CtorSaturated (Qualified mbM _) _ (ProperName "Map") (Ident "Leaf") []) ->
+    mbM == Just (ModuleName "Data.Map.Internal") || (isNothing mbM && currentMod == "Data_Map_Internal")
+  _ -> false
 
 extractMapAlterOpt :: NeutralExpr -> Maybe { fieldVar :: String, someArm :: Maybe NeutralExpr, noneArm :: Maybe NeutralExpr }
 extractMapAlterOpt alterExpr =

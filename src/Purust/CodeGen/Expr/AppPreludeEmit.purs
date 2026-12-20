@@ -1,6 +1,7 @@
 -- | Direct lowering of standard Prelude Ord, Eq, Semiring, Ring, and local Eq dictionary method calls.
 module Purust.CodeGen.Expr.AppPreludeEmit
-  ( tryEmitPreludeDictCall
+  ( isKnownPreludeDict
+  , tryEmitPreludeDictCall
   ) where
 
 import Prelude
@@ -24,6 +25,25 @@ import Purust.DataLayout (ValueEnums, isValueEnum)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr)
 import Purust.Opt.ArenaRegion.Emit (emitArenaValueArg)
 
+isKnownPreludeDict :: String -> NeutralExpr -> Boolean
+isKnownPreludeDict currentMod e = case directCallName currentMod e of
+  Just "Data_Ord_ordInt" -> true
+  Just "Data_Ord_ordNumber" -> true
+  Just "Data_Ord_ordChar" -> true
+  Just "Data_Ord_ordBoolean" -> true
+  Just "Data_Ord_ordString" -> true
+  Just "Data_Eq_eqInt" -> true
+  Just "Data_Eq_eqNumber" -> true
+  Just "Data_Eq_eqChar" -> true
+  Just "Data_Eq_eqBoolean" -> true
+  Just "Data_Eq_eqString" -> true
+  Just "Data_Semiring_semiringInt" -> true
+  Just "Data_Semiring_semiringNumber" -> true
+  Just "Data_Ring_ringInt" -> true
+  Just "Data_Ring_ringNumber" -> true
+  Just "Data_HeytingAlgebra_heytingAlgebraBoolean" -> true
+  _ -> false
+
 tryEmitPreludeDictCall
   :: EmitExprFn
   -> Map.Map String String
@@ -43,9 +63,15 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
   let
     operandType operand = codegenExprTypeWithValueEnums valueEnums modNameStr false
       (inferTypeExpr modNameStr aritiesMap globalClassFields bound operand)
+    resolvePreludeDict dictBase = case directCallName modNameStr dictBase of
+      Just d -> Just d
+      Nothing ->
+        localVarName dictBase >>= \nm ->
+          Map.lookup nm reuseContext.localConstDicts >>= \entry ->
+            directCallName modNameStr entry.expr
     preludeDictTarget = case stripCodegenWrappers fn of
       NeutralExpr (Accessor dictBase (GetProp meth)) ->
-        map (\d -> Tuple d meth) (directCallName modNameStr dictBase)
+        map (\d -> Tuple d meth) (resolvePreludeDict dictBase)
       _ ->
         directCallName modNameStr fn >>= \aliasFqn ->
           map (\dictFqn -> Tuple dictFqn "eq") (Map.lookup aliasFqn reuseContext.localEqAliases)
@@ -124,6 +150,8 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
           Just (Tuple Boolean ("(" <> emitBorrowedScalar Char a0 a0Alive <> " == " <> emitBorrowedScalar Char a1 alive <> ")"))
         Just "Data_Eq_eqBoolean", "eq" ->
           Just (Tuple Boolean ("(" <> emitBorrowedScalar Boolean a0 a0Alive <> " == " <> emitBorrowedScalar Boolean a1 alive <> ")"))
+        Just "Data_Eq_eqString", "eq" ->
+          Just (Tuple Boolean ("((" <> emitBorrowedScalar String a0 a0Alive <> ").as_str() == (" <> emitBorrowedScalar String a1 alive <> ").as_str())"))
         Just "Data_Semiring_semiringInt", "add" ->
           Just (Tuple Int ("(((" <> emitBorrowedScalar Int a0 a0Alive <> " as i32).wrapping_add(" <> emitBorrowedScalar Int a1 alive <> " as i32)) as i64)"))
         Just "Data_Semiring_semiringInt", "mul" ->

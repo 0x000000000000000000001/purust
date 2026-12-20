@@ -26,7 +26,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Analysis (copyScalarType, extractTupleCtorArgs, paramIsInvariantInSelfCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
-import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr, tcoLoopHead)
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.CodeGen.TypeRepr (localIdentOf, boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, fieldBase, freeVariables, localVarName, normalizeUnboxedFieldTy, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, ReuseContext, UnboxedRecStateFnSpec, UnboxedRetKind(..))
@@ -313,7 +313,7 @@ emitUnboxedRecStateCompanion emitExpr renames valueEnums modNameStr allZeroArity
     retTyStr = unboxedRetRustType valueEnums modNameStr (UnboxedRecord stateFs)
     bodyCode = emitExpr renames valueEnums modNameStr allZeroArity urecReuse mbLoop effArities globalClassFields effBound Set.empty false effBody
     wrappedBody =
-      if isSelfRecursive then srInitCode <> "loop {\n        break " <> bodyCode <> ";\n    }"
+      if isSelfRecursive then srInitCode <> tcoLoopHead identName bodyCode <> "\n        break " <> bodyCode <> ";\n    }"
       else srInitCode <> bodyCode
   in "#[inline]\npub fn " <> spec.urecName <> "(" <> String.joinWith ", " paramDecls <> ") -> " <> retTyStr <> " {\n    " <> wrappedBody <> "\n}\n\n"
 

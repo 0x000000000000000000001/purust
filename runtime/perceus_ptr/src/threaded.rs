@@ -141,6 +141,10 @@ struct PerceusBox<T> {
     data: T,
 }
 
+/// Bit 30 marks an allocation that has been cloned at least once (potentially shared
+/// across threads). Fresh `PerceusPtr::new` allocations start with `count == 1`
+/// (bit 30 clear), proving single-owner exclusivity until first clone.
+const SHARED_BIT: u32 = 0x4000_0000;
 /// Counts at or above this threshold are permanently immortal (never decremented or freed).
 const STICKY_THRESHOLD: u32 = 0xC000_0000;
 /// Midpoint inside `[STICKY_THRESHOLD, u32::MAX]` giving >536M margin against racing inc/dec.
@@ -177,8 +181,25 @@ pub unsafe fn mark_immortal_raw_u32(ptr: *mut u8) -> bool {
 pub unsafe fn inc_raw_u32(ptr: *mut u8) {
     unsafe {
         let count = &*(ptr as *const AtomicU32);
-        if count.load(Ordering::Relaxed) < STICKY_THRESHOLD {
+        let cur = count.load(Ordering::Relaxed);
+        if cur >= STICKY_THRESHOLD {
+            return;
+        }
+        if cur >= SHARED_BIT {
             count.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        // First clone of a never-shared allocation (`cur == 1`): atomically set
+        // `SHARED_BIT` and bump count to 2. Because `PerceusPtr` is `Sync`, two
+        // threads may race through `&PerceusPtr`; if CAS fails, `SHARED_BIT` (or
+        // `STICKY_SENTINEL`) is already set and cannot revert.
+        if count
+            .compare_exchange(1, SHARED_BIT | 2, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            if count.load(Ordering::Relaxed) < STICKY_THRESHOLD {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -186,7 +207,7 @@ pub unsafe fn inc_raw_u32(ptr: *mut u8) {
 /// Decrement the atomic refcount of a raw `PerceusPtr` header pointer.
 /// Returns `true` if another owner remains (or the allocation is immortal, so no deallocation
 /// is needed), or `false` if this caller dropped the last reference and must call
-/// `PerceusPtr::<T>::drop_unique_raw(ptr)` (which executes the required `Acquire` fence).
+/// `PerceusPtr::<T>::drop_unique_raw(ptr)` (with any needed `Acquire` fence already executed).
 ///
 /// # Safety
 /// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
@@ -196,13 +217,37 @@ pub unsafe fn dec_shared_raw_u32(ptr: *mut u8) -> bool {
         let count = &*(ptr as *const AtomicU32);
         let cur = count.load(Ordering::Relaxed);
         if cur == 1 {
+            // Never cloned: zero atomic RMW, zero Acquire fence.
             return false;
         }
         if cur >= STICKY_THRESHOLD {
             return true;
         }
-        count.fetch_sub(1, Ordering::Release) != 1
+        if cur == (SHARED_BIT | 1) {
+            // Last reference to a previously shared allocation: synchronize with
+            // prior Release decrements from other threads without an RMW.
+            std::sync::atomic::fence(Ordering::Acquire);
+            return false;
+        }
+        if count.fetch_sub(1, Ordering::Release) == (SHARED_BIT | 1) {
+            std::sync::atomic::fence(Ordering::Acquire);
+            return false;
+        }
+        true
     }
+}
+
+#[inline(always)]
+unsafe fn is_unique_atomic(count: &AtomicU32) -> bool {
+    let cur = count.load(Ordering::Relaxed);
+    if cur == 1 {
+        return true;
+    }
+    if cur == (SHARED_BIT | 1) {
+        std::sync::atomic::fence(Ordering::Acquire);
+        return true;
+    }
+    false
 }
 
 /// Shared immutable data with copy-on-write updates in concurrent programs.
@@ -336,7 +381,7 @@ impl<T> PerceusPtr<T> {
     #[inline(always)]
     pub unsafe fn try_unique_mut_raw<'a>(slot: &'a mut *mut u8) -> Result<&'a mut T, &'a T> {
         let p = *slot as *mut PerceusBox<T>;
-        if unsafe { (*p).count.load(Ordering::Acquire) == 1 } {
+        if unsafe { is_unique_atomic(&(*p).count) } {
             Ok(unsafe { &mut (*p).data })
         } else {
             Err(unsafe { &(*p).data })
@@ -375,12 +420,13 @@ impl<T> PerceusPtr<T> {
 
     #[inline(always)]
     pub fn is_unique(&self) -> bool {
-        unsafe { self.ptr.as_ref().count.load(Ordering::Acquire) == 1 }
+        unsafe { is_unique_atomic(&self.ptr.as_ref().count) }
     }
 
     #[inline(always)]
     pub fn count(&self) -> u32 {
-        unsafe { self.ptr.as_ref().count.load(Ordering::Relaxed) }
+        let raw = unsafe { self.ptr.as_ref().count.load(Ordering::Relaxed) };
+        if raw >= STICKY_THRESHOLD { raw } else { raw & !SHARED_BIT }
     }
 
     #[inline(always)]
@@ -433,7 +479,7 @@ impl<T: Clone> PerceusPtr<T> {
     #[inline(always)]
     pub unsafe fn make_mut_raw<'a>(slot: &'a mut *mut u8) -> &'a mut T {
         let p = *slot as *mut PerceusBox<T>;
-        if unsafe { (*p).count.load(Ordering::Acquire) != 1 } {
+        if unsafe { !is_unique_atomic(&(*p).count) } {
             unsafe { Self::make_mut_raw_slow(slot); }
         }
         unsafe { &mut (*(*slot as *mut PerceusBox<T>)).data }
@@ -461,7 +507,6 @@ impl<T> Drop for PerceusPtr<T> {
 #[cold]
 #[inline(never)]
 unsafe fn drop_perceus_slow<T>(b: *mut PerceusBox<T>) {
-    std::sync::atomic::fence(Ordering::Acquire);
     struct DeallocGuard<T>(*mut PerceusBox<T>);
     impl<T> Drop for DeallocGuard<T> {
         fn drop(&mut self) {
@@ -789,5 +834,63 @@ mod tests {
         assert!(!p.is_unique());
         drop(p);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn test_concurrent_clone_from_shared_ref_at_count_one() {
+        // PerceusPtr is Sync: multiple threads can borrow &PerceusPtr when count == 1
+        // and call clone() concurrently. Refcount must never lose an increment.
+        for _ in 0..200 {
+            let dropped = Arc::new(AtomicUsize::new(0));
+            let p = PerceusPtr::new((77_i64, DropTracker(dropped.clone())));
+            assert_eq!(p.count(), 1);
+            let p_ref = &p;
+            thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(move || {
+                        for _ in 0..500 {
+                            let c = p_ref.clone();
+                            assert_eq!(c.0, 77);
+                            drop(c);
+                        }
+                    });
+                }
+            });
+            assert_eq!(p.count(), 1);
+            assert_eq!(dropped.load(Ordering::SeqCst), 0);
+            drop(p);
+            assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn test_shared_bit_unique_after_concurrent_release_and_reuse() {
+        for round in 0..500_usize {
+            let dropped = Arc::new(AtomicUsize::new(0));
+            let mut p = PerceusPtr::new((vec![round as i64], DropTracker(dropped.clone())));
+            assert!(p.is_unique());
+            PerceusPtr::get_mut(&mut p).expect("unshared unique").0.push(1);
+            let mut hs = Vec::new();
+            for _ in 0..4 {
+                let c = p.clone();
+                hs.push(thread::spawn(move || {
+                    assert_eq!(c.0[0], round as i64);
+                    assert_eq!(c.0[1], 1);
+                    drop(c);
+                }));
+            }
+            for h in hs {
+                h.join().unwrap();
+            }
+            // Now count is SHARED_BIT | 1: must be unique and safely mutable after Acquire fence.
+            assert!(p.is_unique());
+            assert_eq!(p.count(), 1);
+            PerceusPtr::make_mut(&mut p).0.push(2);
+            let (v, tracker) = PerceusPtr::try_unwrap(p).ok().expect("shared-then-unique unwrap");
+            assert_eq!(v, vec![round as i64, 1, 2]);
+            assert_eq!(dropped.load(Ordering::SeqCst), 0);
+            drop(tracker);
+            assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        }
     }
 }

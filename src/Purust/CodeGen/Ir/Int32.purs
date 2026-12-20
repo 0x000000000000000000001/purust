@@ -196,6 +196,14 @@ unsafeInt32Vars currentMod loopName = go
     Just "Data_Array_unsafeIndexImpl" -> true
     Just "Data_String_CodeUnits__charAt" -> true
     Just "Data_String_CodeUnits_charAt" -> true
+    Just "Data_String_CodeUnits__indexOf" -> true
+    Just "Data_String_CodeUnits_indexOf" -> true
+    Just "Data_String_CodeUnits__indexOfStartingAt" -> true
+    Just "Data_String_CodeUnits_indexOf_prime" -> true
+    Just "Data_String_CodeUnits__lastIndexOf" -> true
+    Just "Data_String_CodeUnits_lastIndexOf" -> true
+    Just "Data_String_CodeUnits__lastIndexOfStartingAt" -> true
+    Just "Data_String_CodeUnits_lastIndexOf_prime" -> true
     Just "Data_String_CodeUnits_slice" -> true
     Just "Data_String_CodeUnits_take" -> true
     Just "Data_String_CodeUnits_drop" -> true

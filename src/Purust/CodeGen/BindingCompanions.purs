@@ -21,7 +21,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ArrayPushTarget(..), DirectEffFnInfo, LinearLoopMapKind(..), ReuseContext, EmitExprFn, UnboxedRetKind(..))
 import Purust.Opt.LoopVecOpt (exprCallsCharAt)
 import Purust.CodeGen.TypeRepr (stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, codegenExprTypeWithValueEnums, boxUnbox, sanitizeIdent, unboxedRetRustType)
-import Purust.CodeGen.Ir.Core (hasTailSelfCall, exprSizeWithin, inferTypeExpr, unboxRet)
+import Purust.CodeGen.Ir.Core (hasTailSelfCall, exprSizeWithin, inferTypeExpr, tcoLoopHead, unboxRet)
 import Purust.CodeGen.Ir.Analysis (varyingLoopParams, expandSmallDirectEffCalls, selectInt32LoopVars, wrapInt32LoopBodies)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs)
@@ -178,7 +178,7 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                       emitCore r =
                         let fallbackLoop =
                               let raw = emitExpr renames valueEnums modNameStr allZeroArity r stMbLoop mergedArities globalClassFields bound Set.empty true effBody
-                              in "loop {\n        break " <> raw <> ";\n    }"
+                              in tcoLoopHead identName raw <> "\n        break " <> raw <> ";\n    }"
                         in emitSTCountedLoop emitExpr renames valueEnums modNameStr allZeroArity r stMbLoop mergedArities globalClassFields bound Set.empty identName deduped effVarying effBody fallbackLoop
                   in asciiHoist.decls <> wrapHoistedLoopArraySlices valueEnums modNameStr globalClassFields asciiHoist.reuse bound effVarying effBody emitCore
                 else
@@ -187,7 +187,7 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
               fallbackBodyStr =
                 if hasSelfTail then
                   let raw = emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext effMbLoop mergedArities globalClassFields bound Set.empty true effBody
-                  in "loop {\n        break " <> raw <> ";\n    }"
+                  in tcoLoopHead identName raw <> "\n        break " <> raw <> ";\n    }"
                 else
                   let nonTailLoop = map (\l -> l { tco = false }) effMbLoop
                   in emitExpr renames valueEnums modNameStr allZeroArity fnReuseContext nonTailLoop mergedArities globalClassFields bound Set.empty true effBody
@@ -209,7 +209,7 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                 if hasSelfTail then
                   let emitLoopBody curReuse _ =
                         let raw = emitExpr renames valueEnums modNameStr allZeroArity curReuse effMbLoop mergedArities globalClassFields bound Set.empty true effBody
-                        in "loop {\n        break " <> raw <> ";\n    }"
+                        in tcoLoopHead identName raw <> "\n        break " <> raw <> ";\n    }"
                   in wrapClosedLoopCellWithSelfParams (Just { name: identName, params: map sanitizeIdent deduped }) valueEnums modNameStr fnReuseContext mergedArities globalClassFields bound (Set.fromFoldable (map sanitizeIdent deduped)) effBody emitLoopBody
                 else
                   let nonTailLoop = map (\l -> l { tco = false }) effMbLoop
@@ -277,7 +277,7 @@ emitTcoRecValCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity
                     , scalarizedRecExitVars = Map.insert sr.param { dirtyVar: sr.dirtyVar, structName: sr.structName, fields: sr.exitFields } reuseContext.scalarizedRecExitVars
                     }
                   i32Names = selectInt32LoopVars modNameStr identName effParamPairs [] sr.body
-                  renderWith lCtx = "loop {\n        break " <> emitExpr renames valueEnums modNameStr allZeroArity rvReuse lCtx effArities globalClassFields effBound Set.empty false sr.body <> ";\n    }"
+                  renderWith lCtx = let raw = emitExpr renames valueEnums modNameStr allZeroArity rvReuse lCtx effArities globalClassFields effBound Set.empty false sr.body in tcoLoopHead identName raw <> "\n        break " <> raw <> ";\n    }"
                   loopCode =
                     if Array.null i32Names then renderWith effMbLoop
                     else wrapInt32LoopBodies i32Names (renderWith (Just { name: identName, params: effDeduped, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.fromFoldable i32Names })) (renderWith effMbLoop)

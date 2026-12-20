@@ -3,6 +3,7 @@ module Purust.CodeGen.Ir.Core
   ( printType
   , alwaysDiverges
   , hasTailSelfCall
+  , module TailJoinReExport
   , buildCallBindingGroupAt
   , shapeFunctionType
   , exprSizeWithin
@@ -37,11 +38,13 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.AltJoin (annotateScopedResult, checkAltJoinTree, directSelfCallsOnly, extractPeekImplCall, extractPopImplCall, extractStateValueBody, extractTryImplCall, isClassDictType, isEitherTagTest, isKnownMonadRec, isMaybeNothing, isMaybeTagTest, isPureClosedExpr, isSTType, matchAltJoinBody, matchBalancedSlabCall, shouldUseStackStr) as AltJoinReExport
 import Purust.CodeGen.Ir.Int32 (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, exprSmallIntBound, exprSmallIntBoundWith, extractUncurriedAbs, flattenLambda, hasDirectUncurriedVarCall, isExactInt32Mul, isExactInt32MulWith, isLargeIntMulLiteral, isNativeInt32Expr, isNativeInt32ExprWith, literalPositiveInt32, literalPowerOfTwoMask, maxExactMulSmallBound, paramName, unsafeInt32Vars, varsUsedInInt32Ops) as Int32ReExport
 import Purust.CodeGen.Ir.KeyOrd (allDirectRecPropsValid, boxedTyForUnboxed, collectAppSpine, countDirectPropReads, emitStackTupleKeyPart, eqPureKeyExpr, hasLitRecordMentioning, isStackMod, isStateIdAppExpr, keyOrdTupleRefCmpBody, keyOrdValueCmpBody, matchIntRefRead, matchLinearLetUpdate, refinedRetMatchesUnboxed, stackUpdateFreeVars, stackUpdateHasSame, unboxRet, varUsedOnlyAsOrdTupleIntIntKey) as KeyOrdReExport
+import Purust.CodeGen.Ir.TailJoin (matchTailUnitJoin)
+import Purust.CodeGen.Ir.TailJoin (tcoLoopHead) as TailJoinReExport
 import Purust.CodeGen.Ir.TypeInfer (applicationResultType, containsIdentifier, dedupArgs, inferTypeExpr, printAST, replaceIdentifier) as TypeInferReExport
 import Purust.CodeGen.Ir.TypeInfer (inferTypeExpr)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (clearBranchTargets, clearNestedFnLocals, clearValueTargets, enterClosureScope, isDeadPureNullary, shadowLocalVars, shadowReuseVars, substLocalVar) as Purust.CodeGen.ReuseContextOps
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localIdentOf, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayView, LoopContext)
 import Purust.DataLayout (ValueEnums)
 
@@ -82,7 +85,10 @@ hasTailSelfCall currentMod mbLoop = go
     Syn.TypeApp inner _ -> go inner
     EffectDefer inner -> go inner
     EffectBind _ _ _ body -> go body
-    Let _ _ _ body -> go body
+    Let mbId lvl val body ->
+      go body || case matchTailUnitJoin (localIdentOf mbId lvl) val body of
+        Just joinBody -> go joinBody
+        Nothing -> false
     LetRec _ _ body -> go body
     Branch branches fallback -> go fallback || Array.any (\(Pair _ body) -> go body) (NonEmptyArray.toArray branches)
     PrimOp (Op2 OpBooleanAnd _ rhs) -> go rhs

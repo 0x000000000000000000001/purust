@@ -1,0 +1,119 @@
+-- | Binary wire codecs and deterministic hashing for Phase 8 cross-module
+-- | `PureFnInfo` summaries and compact `GpuExportMod` slices in `.purust-cache`.
+module Purust.Cache.RoutingWire
+  ( writePureFns
+  , readPureFns
+  , writeGpuExportMod
+  , readGpuExportMod
+  , insertMaybeGpuExport
+  , transitiveDepOwners
+  ) where
+
+import Prelude
+
+import Data.Array as Array
+import Data.Foldable (foldl)
+import Data.Map (Map)
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Newtype (unwrap)
+import Data.Set as Set
+import Data.Tuple (Tuple(..))
+import Effect (Effect)
+import PureScript.Backend.Optimizer.CoreFn (DataConstructor, DataDecl, Ident(..), ModuleName(..))
+import Purust.Cache.Bin (BinReader, BinWriter, readStr, readVarInt, writeStr, writeVarInt)
+import Purust.Cache.Wire.ExprType (WireReader, readExprType, writeExprType)
+import Purust.Cache.Wire.Primitives (readArray, readBool, readMap, readMaybe, readSet, writeArray, writeBool, writeMap, writeMaybe, writeSet)
+import Purust.Cache.Wire.Syntax (readNeutralExpr, writeNeutralExpr)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
+
+writePureFnInfo :: BinWriter -> PureFnInfo -> Effect Unit
+writePureFnInfo w info = do
+  writeVarInt w info.cost
+  writeBool w info.hasLoop
+  writeBool w info.sendSyncRc
+  writeBool w info.sendSyncArc
+  writeBool w info.wgslEligible
+
+readPureFnInfo :: BinReader -> Effect PureFnInfo
+readPureFnInfo r = do
+  cost <- readVarInt r
+  hasLoop <- readBool r
+  sendSyncRc <- readBool r
+  sendSyncArc <- readBool r
+  wgslEligible <- readBool r
+  pure { cost, hasLoop, sendSyncRc, sendSyncArc, wgslEligible }
+
+writePureFns :: BinWriter -> Map String PureFnInfo -> Effect Unit
+writePureFns w = writeMap w writeStr writePureFnInfo
+
+readPureFns :: BinReader -> Effect (Map String PureFnInfo)
+readPureFns r = readMap r readStr readPureFnInfo
+
+writeDataCtor :: BinWriter -> DataConstructor -> Effect Unit
+writeDataCtor w c = do
+  writeStr w c.name
+  writeArray w writeExprType c.fields
+
+readDataCtor :: WireReader -> Effect DataConstructor
+readDataCtor wr = do
+  name <- readStr wr.r
+  fields <- readArray wr.r (\_ -> readExprType wr)
+  pure { name, fields }
+
+writeDataDecl :: BinWriter -> DataDecl -> Effect Unit
+writeDataDecl w d = do
+  writeStr w d.name
+  writeArray w writeStr d.vars
+  writeArray w writeDataCtor d.constructors
+
+readDataDecl :: WireReader -> Effect DataDecl
+readDataDecl wr = do
+  name <- readStr wr.r
+  vars <- readArray wr.r readStr
+  constructors <- readArray wr.r (\_ -> readDataCtor wr)
+  pure { name, vars, constructors }
+
+writeGpuExportMod :: BinWriter -> Maybe GpuExportMod -> Effect Unit
+writeGpuExportMod w = writeMaybe w \w' g -> do
+  let ModuleName mn = g.name
+  writeStr w' mn
+  writeArray w' writeDataDecl g.dataDecls
+  writeArray w' (\w'' (Tuple (Ident n) expr) -> writeStr w'' n *> writeNeutralExpr w'' expr) g.bindings
+  writeMap w' writeStr writeExprType g.arities
+  writeSet w' writeStr g.newtypeTypes
+  writeSet w' writeStr g.newtypeCtors
+
+readGpuExportMod :: WireReader -> Effect (Maybe GpuExportMod)
+readGpuExportMod wr = readMaybe wr.r \_ -> do
+  mn <- readStr wr.r
+  dataDecls <- readArray wr.r (\_ -> readDataDecl wr)
+  bindings <- readArray wr.r (\_ -> do
+    n <- readStr wr.r
+    expr <- readNeutralExpr wr
+    pure (Tuple (Ident n) expr)
+  )
+  arities <- readMap wr.r readStr (\_ -> readExprType wr)
+  newtypeTypes <- readSet wr.r readStr
+  newtypeCtors <- readSet wr.r readStr
+  pure { name: ModuleName mn, dataDecls, bindings, arities, newtypeTypes, newtypeCtors }
+
+insertMaybeGpuExport :: Maybe GpuExportMod -> Map String GpuExportMod -> Map String GpuExportMod
+insertMaybeGpuExport mb m = case mb of
+  Just g -> Map.insert (unwrap g.name) g m
+  Nothing -> m
+
+transitiveDepOwners :: Map String (Array String) -> Array String -> Array String
+transitiveDepOwners depsByMod seeds =
+  Array.fromFoldable (go (Set.fromFoldable seeds) seeds)
+  where
+  go seen queue = case Array.uncons queue of
+    Nothing -> seen
+    Just { head: cur, tail } ->
+      let
+        nextDeps = fromMaybe [] (Map.lookup cur depsByMod)
+        step acc d =
+          if Set.member d acc.s then acc
+          else { s: Set.insert d acc.s, q: Array.snoc acc.q d }
+        res = foldl step { s: seen, q: tail } nextDeps
+      in go res.s res.q

@@ -20,9 +20,9 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Expr.AbsEmit (genAbs, genEffectAbs, tryEmitAdaptedAbs)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, copyScalarType)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, annotateScopedResult, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, annotateScopedResult, boxedTyForUnboxed, inferTypeExpr)
 import Purust.CodeGen.ReuseContextOps (firstLazy)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractCheapAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractCheapAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, UnboxedRetKind(..))
 
 emitTypedArm :: ExprCtx -> ExprType -> NeutralExpr -> String
@@ -255,9 +255,18 @@ emitTypedGeneral ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                 rawProj = "(" <> emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedRet = Just fnUk }) (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false tupBase <> ")." <> show fIdx
             in Just (boxUnbox renames valueEnums globalClassFields currentMod fixedTy fTy rawProj)
       _ -> Nothing
+    tryUnboxedLocal _ = case stripCodegenWrappers inner of
+      NeutralExpr (Syn.Local _ _)
+        | Just nm <- localVarName inner
+        , Just vk <- Map.lookup nm reuseContext.unboxedVars ->
+            let raw = if Set.member nm alive then nm <> ".clone()" else nm
+                boxed = boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod vk raw
+            in Just (boxUnbox renames valueEnums globalClassFields currentMod fixedTy (boxedTyForUnboxed vk) boxed)
+      _ -> Nothing
     fastPath = firstLazy
       [ tryDirectUnboxedTupleProj
       , tryUrecPropDirect
+      , tryUnboxedLocal
       , \_ -> borrowedRecordScalar fixedTy expr
       , \_ -> borrowedCtorScalar fixedTy inner
       , \_ -> borrowedLocalScalar fixedTy inner

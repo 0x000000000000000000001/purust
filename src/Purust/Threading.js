@@ -42,11 +42,15 @@ function mapCode(source, transform) {
 }
 
 function ownershipWithPrefix(code, arcHelperPrefix) {
-  return code.replaceAll("use std::rc::Rc;", "use std::sync::Arc as Rc;")
+  return code.replaceAll("use std::rc::{Rc, Weak};", "use std::sync::{Arc as Rc, Weak};")
+    .replaceAll("use std::rc::{Weak, Rc};", "use std::sync::{Weak, Arc as Rc};")
+    .replaceAll("use std::rc::Rc;", "use std::sync::Arc as Rc;")
+    .replaceAll("use std::rc::Weak;", "use std::sync::Weak;")
     .replaceAll("std::rc::Rc::try_unwrap(", arcHelperPrefix + "arc_try_unwrap_fast(")
     .replaceAll("std::rc::Rc::get_mut(", arcHelperPrefix + "arc_get_mut_fast(")
     .replaceAll("std::rc::Rc::unwrap_or_clone(", arcHelperPrefix + "arc_unwrap_or_clone_fast(")
     .replaceAll("std::rc::Rc", "std::sync::Arc")
+    .replaceAll("std::rc::Weak", "std::sync::Weak")
     .replace(/(?<!\b(?:Send|Sync)) \+ 'static/g, " + Send + Sync + 'static");
 }
 
@@ -85,6 +89,7 @@ const KEEP_RC_NEW_PREFIXES = [
   "Value::IntArray(",
   "Value::Int32Array(",
   "Value::NumberArray(",
+  "Value::Float32Array(",
   "Value::NativeRecord(",
   "Value::NativeArray(",
   "PurustSTBuf::Boxed(",
@@ -114,6 +119,108 @@ function rewriteAdtNewCalls(code) {
   return out;
 }
 
+function extractExplicitRcNewTarget(after) {
+  const s = after.trimStart();
+  let prefix = "";
+  let rest = s;
+  for (const p of ["super::", "crate::", "self::"]) {
+    if (rest.startsWith(p)) { prefix = p; rest = rest.slice(p.length); break; }
+  }
+  const hasCtorFollow = tail => tail.startsWith("::") || tail.trimStart().startsWith("{");
+  if (rest.startsWith("Purs_")) {
+    const sep = rest.indexOf("::");
+    if (sep < 0) return null;
+    const mod = rest.slice(5, sep);
+    const afterMod = rest.slice(sep + 2);
+    const m = /^([A-Za-z0-9_]+)/.exec(afterMod);
+    if (!m || !isSimpleIdent(mod)) return null;
+    const ty = m[1];
+    if (!hasCtorFollow(afterMod.slice(ty.length))) return null;
+    return `${prefix}Purs_${mod}::${ty}`;
+  }
+  const m = /^([A-Za-z0-9_]+)/.exec(rest);
+  if (!m) return null;
+  const ty = m[1];
+  if (!hasCtorFollow(rest.slice(ty.length))) return null;
+  return prefix + ty;
+}
+
+function rewritePerceusAdtNewCalls(modKey, perceusSet, code) {
+  const needle = "std::rc::Rc::new(";
+  if (!code.includes(needle)) return code;
+  let out = "", pos = 0;
+  while (true) {
+    const idx = code.indexOf(needle, pos);
+    if (idx < 0) { out += code.slice(pos); break; }
+    out += code.slice(pos, idx);
+    const before = code.slice(Math.max(0, idx - 24), idx);
+    const after = code.slice(idx + needle.length);
+    const keepPrefix = KEEP_RC_NEW_PREFIXES.some(p => before.endsWith(p));
+    const target = keepPrefix ? null : extractExplicitRcNewTarget(after);
+    const usePerceus = target !== null && isPerceusTarget(modKey, perceusSet, target);
+    out += usePerceus ? "purust_core::adt_new(" : needle;
+    pos = idx + needle.length;
+  }
+  return out;
+}
+
+function rewriteConstOnceCells(code) {
+  const head = "std::thread_local! { static __PURUST_CONST_";
+  if (!code.includes(head)) return code;
+  let out = "", pos = 0;
+  while (true) {
+    const idx = code.indexOf(head, pos);
+    if (idx < 0) { out += code.slice(pos); break; }
+    out += code.slice(pos, idx);
+    const kindStart = idx + head.length;
+    let kind = null;
+    if (code.startsWith("CTOR: std::cell::OnceCell<", kindStart)) kind = "CTOR";
+    else if (code.startsWith("REC: std::cell::OnceCell<", kindStart)) kind = "REC";
+    if (!kind) { out += head; pos = kindStart; continue; }
+    const cellName = "__PURUST_CONST_" + kind;
+    const tyStart = kindStart + kind.length + ": std::cell::OnceCell<".length;
+    const mid = "> = const { std::cell::OnceCell::new() }; } " + cellName + ".with(|__slot| __slot.get_or_init(|| { ";
+    const midIdx = code.indexOf(mid, tyStart);
+    if (midIdx < 0) { out += head; pos = kindStart; continue; }
+    const ty = code.slice(tyStart, midIdx);
+    if (ty.includes("\n")) { out += head; pos = kindStart; continue; }
+    const exprStart = midIdx + mid.length;
+    let depth = 1, i = exprStart;
+    while (i < code.length && depth > 0) {
+      const ch = code[i];
+      if (ch === '"') {
+        i++;
+        while (i < code.length) {
+          if (code[i] === "\\") i += 2;
+          else if (code[i++] === '"') break;
+        }
+        continue;
+      }
+      if (ch === "'") {
+        const cm = /^'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|[^\r\n])|[^'\\\r\n])'/u.exec(code.slice(i));
+        if (cm) { i += cm[0].length; continue; }
+      }
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+      if (depth > 0) i++;
+    }
+    const tail = "}).clone())";
+    if (depth !== 0 || !code.startsWith(tail, i)) { out += head; pos = kindStart; continue; }
+    const expr = rewriteConstOnceCells(code.slice(exprStart, i));
+    out += `static ${cellName}: std::sync::OnceLock<${ty}> = std::sync::OnceLock::new(); ${cellName}.get_or_init(|| purust_core::module_values::with_immortal_heap(|| { let __v = { ${expr} }; purust_core::PurustFreeze::freeze_immortal(&__v); __v })).clone()`;
+    pos = i + tail.length;
+  }
+  return out;
+}
+
+function isFreezableCellType(ty) {
+  return (ty.startsWith("perceus_ptr::PerceusPtr<") && ty.endsWith(">") && !ty.slice(24, -1).includes("<"))
+    || ty === "purust_core::Value"
+    || ty === "purust_core::PursString"
+    || ty === "purust_core::PurustRecord"
+    || (ty.startsWith("purust_core::Record_") && isSimpleIdent(ty.slice(13)));
+}
+
 function transformGeneratedForPerceus(modKey, perceusSet, rewriteNew, code) {
   let s = code;
   if (s.includes("purust_core::purust_impl_adt!(")) {
@@ -135,24 +242,26 @@ function transformGeneratedForPerceus(modKey, perceusSet, rewriteNew, code) {
   }
   if (rewriteNew) {
     s = rewriteAdtNewCalls(s);
+  } else {
+    s = rewritePerceusAdtNewCalls(modKey, perceusSet, s);
   }
   if (s.includes("std::thread_local!")) {
     s = s.replace(
       /std::thread_local! \{ static ([A-Za-z0-9_]+): perceus_ptr::PerceusPtr<([^<>\n]+)> = purust_core::adt_new\(([^;\n]+)\); \}\s*\1\.with\(std::rc::Rc::clone\)/g,
-      "static $1: std::sync::OnceLock<perceus_ptr::PerceusPtr<$2>> = std::sync::OnceLock::new(); $1.get_or_init(|| perceus_ptr::PerceusPtr::new_immortal($3)).clone()"
+      "static $1: std::sync::OnceLock<perceus_ptr::PerceusPtr<$2>> = std::sync::OnceLock::new(); $1.get_or_init(|| purust_core::module_values::with_immortal_heap(|| perceus_ptr::PerceusPtr::new_immortal($3))).clone()"
     );
     s = s.replace(
       /std::thread_local! \{ static __PURUST_BOXED: \[purust_core::Value; (\d+)\] = \[ ([^\]]+) \]; \} __PURUST_BOXED\.with\(\|arr\| arr\[self as usize\]\.clone\(\)\)/g,
       (_m, cnt, items) => {
         const imm = items.replaceAll("purust_core::adt_new(", "purust_core::adt_immortal(");
-        return `static __PURUST_BOXED: std::sync::OnceLock<[purust_core::Value; ${cnt}]> = std::sync::OnceLock::new(); __PURUST_BOXED.get_or_init(|| [ ${imm} ])[self as usize].clone()`;
+        return `static __PURUST_BOXED: std::sync::OnceLock<[purust_core::Value; ${cnt}]> = std::sync::OnceLock::new(); __PURUST_BOXED.get_or_init(|| purust_core::module_values::with_immortal_heap(|| [ ${imm} ]))[self as usize].clone()`;
       }
     );
   }
-  if (s.includes("module_values::Cell<perceus_ptr::PerceusPtr<")) {
+  if (s.includes("static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<")) {
     s = s.replace(
-      /(static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<perceus_ptr::PerceusPtr<[^<>\n]+>> = purust_core::module_values::Cell::new\(\);\nlet slot = &__PURUST_MODULE_VALUE;\nslot\.)get_or_init\(/g,
-      "$1get_or_init_immortal("
+      /(static __PURUST_MODULE_VALUE: purust_core::module_values::Cell<([^>\n]+(?:<[^<>\n]+>)?)> = purust_core::module_values::Cell::new\(\);\nlet slot = &__PURUST_MODULE_VALUE;\n(?:let [A-Za-z0-9_]+: &[^\n=]+ = )?slot\.)get_or_init\(/g,
+      (m, prefix, ty) => isFreezableCellType(ty) ? `${prefix}get_or_init_immortal(` : m
     );
   }
   if (s.includes("std::rc::Rc::")) {
@@ -197,7 +306,7 @@ export const threadedModuleRust = modKey => perceusTypes => upgradeFfiRc => sour
   if (!perceusTypes.length) return threadedRust(source);
   const perceusSet = new Set(perceusTypes);
   const [preFfi, userFfi, postFfi] = splitUserFfi(source);
-  const preOut = mapCode(preFfi, code => transformGeneratedForPerceus(modKey, perceusSet, true, code));
+  const preOut = rewriteConstOnceCells(mapCode(preFfi, code => transformGeneratedForPerceus(modKey, perceusSet, true, code)));
   const ffiOut = userFfi
     ? mapCode(userFfi, code => {
         if (!upgradeFfiRc) return ownershipWithPrefix(code, "purust_core::");
@@ -206,14 +315,18 @@ export const threadedModuleRust = modKey => perceusTypes => upgradeFfiRc => sour
       })
     : "";
   const postOut = postFfi
-    ? mapCode(postFfi, code => transformGeneratedForPerceus(modKey, perceusSet, false, code))
+    ? rewriteConstOnceCells(mapCode(postFfi, code => transformGeneratedForPerceus(modKey, perceusSet, false, code)))
     : "";
   return preOut + ffiOut + postOut;
 };
 
 export const threadedPrelude = source => mapCode(source, code => ownershipWithPrefix(code, "crate::")
   .replaceAll(") -> R>),", ") -> R + Send + Sync>),")
-  .replaceAll("dyn std::any::Any>", "dyn std::any::Any + Send + Sync>"));
+  .replaceAll("dyn std::any::Any>", "dyn std::any::Any + Send + Sync>")
+  .replaceAll(
+    "std::thread_local! { static EMPTY: UnknownType = Value::Array(std::sync::Arc::new(Vec::new())); }",
+    "std::thread_local! { static EMPTY: UnknownType = crate::module_values::with_immortal_heap(|| Value::Array(std::sync::Arc::new(Vec::new()))); }"
+  ));
 
 export const rustModules = source => {
   const modules = new Set();

@@ -23,6 +23,7 @@
             "node-process",
             "parallel",
             "prelude",
+            "purwgsl-kernel",
             "strings"
           ]
         },
@@ -684,10 +685,13 @@
         "path": "../purust-assert"
       },
       "backend-optimizer": {
-        "path": "../../purescript-backend-optimizer-purust"
+        "path": "../../purescript-backend-optimizer-router"
       },
       "mu": {
-        "path": "../../mu-purust"
+        "path": "../../mu-router"
+      },
+      "purwgsl-kernel": {
+        "path": "../../purwgsl-router/kernel"
       },
       "st": {
         "path": "../purust-st"
@@ -847,7 +851,7 @@
     },
     "backend-optimizer": {
       "type": "local",
-      "path": "../../purescript-backend-optimizer-purust",
+      "path": "../../purescript-backend-optimizer-router",
       "dependencies": [
         "argonaut",
         "arrays",
@@ -1307,7 +1311,7 @@
     },
     "mu": {
       "type": "local",
-      "path": "../../mu-purust",
+      "path": "../../mu-router",
       "dependencies": [
         "arrays",
         "effect",
@@ -1573,6 +1577,26 @@
         "profunctor",
         "record",
         "safe-coerce",
+        "transformers",
+        "tuples"
+      ]
+    },
+    "purwgsl-kernel": {
+      "type": "local",
+      "path": "../../purwgsl-router/kernel",
+      "dependencies": [
+        "arrays",
+        "backend-optimizer",
+        "either",
+        "foldable-traversable",
+        "integers",
+        "lists",
+        "maybe",
+        "newtype",
+        "numbers",
+        "ordered-collections",
+        "prelude",
+        "strings",
         "transformers",
         "tuples"
       ]

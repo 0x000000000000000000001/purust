@@ -21,6 +21,7 @@ import Purust.CodeGen.TypeRepr.AlphaSubst (isTrivialPureArg)
 import Purust.CodeGen.TypeRepr.ExprUtils (directCallName, exprMentionsVar, freeVariables, localVarName, stripCodegenWrappers)
 import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
 import Purust.CodeGen.TypeRepr.Render (extractAllArgTypes, unwrapType)
+import Purust.ListIntrinsics (classifyBoolFoldMapMonoid)
 
 -- | Beta-reduce `let f = g a0 ... in ... (f b0 ...) ...` when `a0 ...` are
 -- | trivial pure expressions (literals/locals) and `f` is only used as the head
@@ -103,15 +104,16 @@ inlinePartialAppLet currentMod aritiesMap bound letName letVal cont = case strip
   NeutralExpr (App fn partialArgs)
     | pArr <- NonEmptyArray.toArray partialArgs
     , isEligibleHead fn (Array.length pArr)
+    , isBoolFoldMapPartial <- isBoolFoldMapPartialApp fn pArr
     , allTrivial <- Array.all isTrivialPureArg pArr
     , allTrivialOrLocal <- Array.all (\a -> isTrivialPureArg a || isJust (localVarName a)) pArr
-    , allPure <- allTrivialOrLocal || Array.all (\a -> isTrivialPureArg a || isJust (localVarName a) || isPureAbsArg a || isLocalFieldAccess a) pArr
+    , allPure <- isBoolFoldMapPartial || allTrivialOrLocal || Array.all (\a -> isTrivialPureArg a || isJust (localVarName a) || isPureAbsArg a || isLocalFieldAccess a) pArr
     , allPure
     , pFvs <- Set.union (freeVariables fn) (Array.foldl (\a e -> Set.union a (freeVariables e)) Set.empty pArr)
     , not (Set.member letName pFvs) ->
         let isLocalHead = isNothing (directCallName currentMod fn)
-            maxDup = if allTrivial && not isLocalHead then 2 else 1
-            allowInside = allTrivialOrLocal && not isLocalHead
+            maxDup = if isBoolFoldMapPartial then 8 else if allTrivial && not isLocalHead then 2 else 1
+            allowInside = isBoolFoldMapPartial || (allTrivialOrLocal && not isLocalHead)
         in case rewritePartialCalls maxDup allowInside letName pFvs fn pArr cont of
           Just { count, expr: rewritten } | count >= 1 && count <= maxDup -> Just rewritten
           _ -> Nothing
@@ -120,6 +122,22 @@ inlinePartialAppLet currentMod aritiesMap bound letName letVal cont = case strip
   identNameOf mbId lvl = case mbId of
     Just (Ident n) -> sanitizeIdentPure n
     Nothing -> "lvl_" <> show (unwrap lvl)
+  isBoolFoldMapDict e =
+    Set.isEmpty (freeVariables e) && isJust (classifyBoolFoldMapMonoid currentMod e)
+  isFoldableListOrArray e = case directCallName currentMod e of
+    Just "Data_List_Types_foldableList" -> true
+    Just "Data_Foldable_foldableArray" -> true
+    _ -> false
+  isBoolFoldMapPartialApp fn pArr = case stripCodegenWrappers fn, pArr of
+    NeutralExpr (Accessor dict (GetProp "foldMap")), [ monDict ] ->
+      isFoldableListOrArray dict && isBoolFoldMapDict monDict
+    _, [ foldDict, monDict ] ->
+      (directCallName currentMod fn == Just "Data_Foldable_foldMap"
+        || directCallName currentMod fn == Just "Data_Foldable_foldMapDefaultR"
+        || directCallName currentMod fn == Just "Data_Foldable_foldMapDefaultL")
+        && isFoldableListOrArray foldDict
+        && isBoolFoldMapDict monDict
+    _, _ -> false
   isPureAbsArg e = case stripCodegenWrappers e of
     NeutralExpr (Abs _ _) -> true
     NeutralExpr (UncurriedAbs _ _) -> true

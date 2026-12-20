@@ -29,8 +29,10 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.Analysis.ReturnCells (reuseNestedConstructor)
 import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
+import Purust.CodeGen.Expr.AppPreludeEmit (isKnownPreludeDict)
 import Purust.CodeGen.Expr.LetFlatChain (matchDeferredDirectEffLet)
 import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr, tryEmitStackStrAppend)
+import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, countedUsizeExpr, matchBoundedLocalExpr, matchFusedOptCall, matchUnboxedVarAccess, ownedFieldsPattern, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, resolveInvariantOffsetWith, unboxedAccessFieldTy, varUsesTagOrField)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, countDirectPropReads, exprSizeWithin, hasLitRecordMentioning, hasTailSelfCall, inferTypeExpr, matchLinearLetUpdate, shadowReuseVars, shouldUseStackStr, varUsedOnlyAsOrdTupleIntIntKey)
 import Purust.CodeGen.List.Analysis (matchTwoListQueueLetUpdate)
@@ -50,7 +52,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       && (Map.member name reuseContext.localConstDicts
             || Array.any (\d -> Set.member name d.fvs) (Array.fromFoldable (Map.values reuseContext.localConstDicts)))
     addConstDict r =
-      if not reuseContext.devMode && isPureConstDictRecord val then
+      if not reuseContext.devMode && (isPureConstDictRecord val || isKnownPreludeDict currentMod val) then
         r { localConstDicts = Map.insert name { expr: val, fvs: freeVariables val } r.localConstDicts }
       else r
   in addConstDict $
@@ -59,7 +61,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
     || Set.member name reuseContext.borrowedAdtVars
     || Set.member name reuseContext.borrowedRcAdtVars
     || Set.member name reuseContext.borrowedRefValVars
-    || Map.member name reuseContext.borrowedTupleVars
+    || Map.member name reuseContext.borrowedTupleVars || Map.member name reuseContext.directRecPtrVars || Map.member name reuseContext.ownedDirectRecVars
     || Map.member name reuseContext.flatMapVars
     || Map.member name reuseContext.linearLoopMaps
     || Map.member name reuseContext.stackListParams
@@ -71,7 +73,9 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
     || Map.member name reuseContext.intSTArrVars
     || Map.member name reuseContext.intArraySliceVars
     || Map.member name reuseContext.numArraySliceVars
+    || Map.member name reuseContext.f32ArraySliceVars
     || Map.member name reuseContext.boxedArraySliceVars
+    || Map.member name reuseContext.flatRecSliceVars
     || Map.member name reuseContext.adtArraySliceVars
     || isJust reuseContext.countedLoopBounds
     || Map.member name reuseContext.downcastAdtVars
@@ -117,7 +121,9 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       , int32SliceVars = Set.delete name reuseContext.int32SliceVars
       , sliceOnlyIntVars = Set.delete name reuseContext.sliceOnlyIntVars
       , numArraySliceVars = Map.delete name reuseContext.numArraySliceVars
+      , f32ArraySliceVars = Map.delete name reuseContext.f32ArraySliceVars
       , boxedArraySliceVars = Map.delete name reuseContext.boxedArraySliceVars
+      , flatRecSliceVars = Map.delete name reuseContext.flatRecSliceVars
       , adtArraySliceVars = Map.delete name reuseContext.adtArraySliceVars
       , countedLoopBounds = reuseContext.countedLoopBounds >>= \clb ->
           if name == clb.idxVar then Nothing
@@ -146,7 +152,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       , downcastMaybeAdtVars = Map.delete name reuseContext.downcastMaybeAdtVars
       , hoistedCtorFields = Map.filter (\hf -> hf.baseVar /= name) reuseContext.hoistedCtorFields
       , scalarizedRecExitVars = Map.delete name reuseContext.scalarizedRecExitVars
-      , directRecPtrVars = Map.delete name reuseContext.directRecPtrVars
+      , directRecPtrVars = Map.delete name reuseContext.directRecPtrVars, ownedDirectRecVars = Map.delete name reuseContext.ownedDirectRecVars
       , hoParamVars = Map.delete name reuseContext.hoParamVars
       , knownValPayloadTys = Map.delete name reuseContext.knownValPayloadTys
       , localDirectFns = Map.filter (\lf -> not (Array.elem name lf.captures)) (Map.delete name reuseContext.localDirectFns)
@@ -295,7 +301,7 @@ tryEmitCuSliceOrStackStrLet { emitExpr, renames, valueEnums, currentMod, allZero
             sIsStackStr = Set.member sNm reuseContext.stackStrVars
             sIsOwnedStr = map unwrapType (Map.lookup sNm bound) == Just String
         guard (sIsBorrowed || sIsStackStr || sIsOwnedStr)
-        guard (not (Set.member sNm tcoParams) && not (Set.member sNm (boundNames body)) && not (capturedByClosure name body))
+        guard ((sIsBorrowed || not (Set.member sNm tcoParams)) && not (Set.member sNm (boundNames body)) && not (capturedByClosure name body))
         pure { base: cs.base, isAscii: cs.isAscii, nE: cs.nE, sNm, sRef: if sIsBorrowed then sNm else sNm <> ".as_str()" }
   in case mbCuSliceBorrow of
     Just cs ->
@@ -454,6 +460,11 @@ tryEmitUnboxedLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 in case proven of
                   Just direct -> Tuple false (Tuple "" direct)
                   Nothing -> Tuple false (Tuple "" ("{ let __na_i: i64 = " <> emitIdx idxExpr <> "; if __na_i >= 0 { " <> sv <> ".get(__na_i as usize).copied() } else { std::option::Option::None } }"))
+          UnboxedMaybe fTy, Just (OptArrayIndex arrExpr idxExpr)
+            | isFloat32Type fTy
+            , Just arrNm <- localVarName arrExpr
+            , Just sv <- Map.lookup arrNm reuseContext.f32ArraySliceVars ->
+                Tuple false (Tuple "" ("{ let __fa_i: i64 = " <> emitIdx idxExpr <> "; if __fa_i >= 0 { " <> sv <> ".get(__fa_i as usize).copied() } else { std::option::Option::None } }"))
           UnboxedMaybeRef, Just (OptArrayIndex arrExpr idxExpr)
             | Just arrNm <- localVarName arrExpr
             , Just sv <- Map.lookup arrNm reuseContext.boxedArraySliceVars ->

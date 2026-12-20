@@ -36,9 +36,12 @@ import Purust.Analysis.RecordLayouts (computeTypedRecordLayouts)
 import Purust.Build (buildModulesInScopeWithProfile)
 import Purust.CLI (usageText)
 import Purust.Cache.Driver (runCachedBuild)
+import Purust.Cache.RoutingWire (insertMaybeGpuExport)
 import Purust.Cargo.Deps (loadCargoCatalog)
-import Purust.CodeGen (computeModuleStrBorrowFns, fieldRenames, recordStructName)
+import Purust.CodeGen (computeModuleRcPborrowFns, computeModuleStrBorrowFns, fieldRenames, recordStructName)
+import Purust.CodeGen.Array.AutoPar (computeModuleRoutingExports)
 import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
 import Purust.DataLayout (opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, foreignHandleKey, valueEnumsForModules)
 import Purust.Emission (withEffectEmitter)
 import Purust.EmitModule (generateModuleRust, loadStandardDirectives, readModuleInput)
@@ -129,6 +132,7 @@ runMain opts = do
           && not opts.emitTcorefn
           && not opts.forceBuild
           && not opts.monomorphize
+          && not opts.explainRouting
           && noCacheEnv /= Just "1"
 
   if useNativeCache then
@@ -160,6 +164,9 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
     , jsonSchemas
     , jsonLayouts
     , jsonArrays
+    , autoPar
+    , autoGpu
+    , explainRouting
     , jsonErrors
     , ffiDir
     , cargoToml
@@ -285,10 +292,13 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
     modulesRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String GeneratedModule)
     extraShapesRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String (Array Purust.ASTCollector.ShapeOccurrence))
     strBorrowFnsRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String (Set.Set Int))
+    rcPborrowFnsRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String (Set.Set Int))
     phantomFunctorsRef <- liftEffect $ Ref.new (Set.empty :: Set.Set String)
-    pure { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, phantomFunctorsRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes }
+    pureFnsRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String PureFnInfo)
+    gpuModsRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String GpuExportMod)
+    pure { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, rcPborrowFnsRef, phantomFunctorsRef, pureFnsRef, gpuModsRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes }
 
-  let { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, phantomFunctorsRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes } = prepared
+  let { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, rcPborrowFnsRef, phantomFunctorsRef, pureFnsRef, gpuModsRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes } = prepared
   let
     autoThreadedReason =
       if threadedFlag || singleThreadedFlag then Nothing
@@ -323,17 +333,17 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
   tPrepEnd <- liftEffect Metrics.now
 
   let emitEnv =
-        { devMode, threaded, tracePhases, profileBuild, jsonSchemas, jsonLayouts, jsonArrays
+        { devMode, threaded, tracePhases, profileBuild, jsonSchemas, jsonLayouts, jsonArrays, autoPar, autoGpu, explainRouting
         , fieldRenameMap, activeKnownRecordShapes, typedRecordLayouts
         , globalValueEnums, globalArities, globalClassFields, globalUncurriedFns, ffiDirectEffFns, ffiPborrowFns, logProgress
         }
   Metrics.measureVerbose "optimize + generate" \_ -> do
     let
-      generate { coreFnMod: mod@(Module m), backendMod, externalStrBorrowFns, externalPhantomFunctors } = do
+      generate { coreFnMod: mod@(Module m), backendMod, externalStrBorrowFns, externalRcPborrowFns, externalPhantomFunctors, crossRouting } = do
         input <- case Map.lookup (unwrap m.name) moduleInputs of
           Just value -> pure value
           Nothing -> Exception.throw ("Missing prepared module inputs: " <> unwrap m.name)
-        generateModuleRust emitEnv input mod backendMod externalStrBorrowFns externalPhantomFunctors
+        generateModuleRust emitEnv input mod backendMod externalStrBorrowFns externalRcPborrowFns externalPhantomFunctors crossRouting
       publish res = do
         when profileBuild $
           Ref.modify_ (\xs -> Array.snoc xs { name: res.dotted, ms: res.elapsed }) modTimingsRef
@@ -354,15 +364,25 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
         , onSkipModule: \_ _ -> pure Nothing
         , onCodegenModule: \_ coreFnMod backendMod _ -> do
             curBorrowFns <- if devMode then pure Map.empty else liftEffect $ Ref.read strBorrowFnsRef
+            curRcPborrowFns <- if devMode then pure Map.empty else liftEffect $ Ref.read rcPborrowFnsRef
             curPhantomFunctors <- if devMode then pure Set.empty else liftEffect $ Ref.read phantomFunctorsRef
+            curPureFns <- if devMode then pure Map.empty else liftEffect $ Ref.read pureFnsRef
+            curGpuMods <- if devMode then pure Map.empty else liftEffect $ Ref.read gpuModsRef
             when (not devMode) do
               let modBorrowFns = computeModuleStrBorrowFns globalArities globalClassFields curBorrowFns coreFnMod backendMod
               when (not (Map.isEmpty modBorrowFns)) $
                 liftEffect $ Ref.modify_ (Map.union modBorrowFns) strBorrowFnsRef
+              let modRcPborrowFns = computeModuleRcPborrowFns globalValueEnums globalArities (Map.union ffiPborrowFns curRcPborrowFns) modBorrowFns coreFnMod backendMod
+              when (not (Map.isEmpty modRcPborrowFns)) $
+                liftEffect $ Ref.modify_ (Map.union modRcPborrowFns) rcPborrowFnsRef
               let modPhantomFunctors = computeModulePhantomFunctors backendMod
               when (not (Set.isEmpty modPhantomFunctors)) $
                 liftEffect $ Ref.modify_ (Set.union modPhantomFunctors) phantomFunctorsRef
-            enqueue { coreFnMod, backendMod, externalStrBorrowFns: curBorrowFns, externalPhantomFunctors: curPhantomFunctors }
+              let modRout = computeModuleRoutingExports globalValueEnums globalArities curPureFns coreFnMod backendMod
+              when (not (Map.isEmpty modRout.pureFns)) $
+                liftEffect $ Ref.modify_ (Map.union modRout.pureFns) pureFnsRef
+              liftEffect $ Ref.modify_ (insertMaybeGpuExport modRout.gpuExport) gpuModsRef
+            enqueue { coreFnMod, backendMod, externalStrBorrowFns: curBorrowFns, externalRcPborrowFns: curRcPborrowFns, externalPhantomFunctors: curPhantomFunctors, crossRouting: { externalPureFns: curPureFns, externalGpuMods: curGpuMods, explainRouting } }
         }
         finalModules
 

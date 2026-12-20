@@ -7,13 +7,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HTDOCS="$(cd "$ROOT/../.." && pwd)"
 GOPURS_BIN="${GOPURS_BIN:-$HTDOCS/gopurs/gopurs/bin/gopurs}"
-if [[ -z "${PURUST_PBO_DIR:-}" && -d "$HTDOCS/purescript-backend-optimizer-purust" ]]; then
-  PBO_DIR="$HTDOCS/purescript-backend-optimizer-purust"
+if [[ -z "${PURUST_PBO_DIR:-}" && -d "$HTDOCS/purescript-backend-optimizer-router" ]]; then
+  PBO_DIR="$HTDOCS/purescript-backend-optimizer-router"
 else
   PBO_DIR="${PURUST_PBO_DIR:-$HTDOCS/purescript-backend-optimizer}"
 fi
-if [[ -z "${PURUST_MU_DIR:-}" && -d "$HTDOCS/mu-purust" ]]; then
-  MU_DIR="$HTDOCS/mu-purust"
+if [[ -z "${PURUST_MU_DIR:-}" && -d "$HTDOCS/mu-router" ]]; then
+  MU_DIR="$HTDOCS/mu-router"
 else
   MU_DIR="${PURUST_MU_DIR:-$HTDOCS/mu}"
 fi
@@ -73,6 +73,8 @@ cp "$ROOT/spago.lock" "$WORK/spago.lock"
   echo "      path: \"$PBO_DIR\""
   echo "    mu:"
   echo "      path: \"$MU_DIR\""
+  echo "    purwgsl-kernel:"
+  echo "      path: \"$HTDOCS/purwgsl-router/kernel\""
   for d in "$LIB_ROOT"/gopurs-*; do
     if [[ -d "$d" && -f "$d/spago.yaml" ]]; then
       base="$(basename "$d")"

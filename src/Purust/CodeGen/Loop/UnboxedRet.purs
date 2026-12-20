@@ -15,7 +15,7 @@ import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, matchesTargetRecordStruct)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
 import Data.String as String
@@ -32,7 +32,9 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), FusedOptCall(..), ReuseContext, UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, classifyExprTypeUnboxed, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, leadingAbsArity, localVarName, normalizeUnboxedFieldTy, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, classifyExprTypeUnboxed, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, leadingAbsArity, localVarName, normalizeUnboxedFieldTy, recordFieldIdent, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (float32ExprType)
+import Purust.CodeGen.Loop.UnboxedRecRet (refineUnboxedRecordFns)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, inferTypeExpr, isStateIdAppExpr, unboxRet)
 import Purust.CodeGen.Ir.Analysis (copyScalarType, matchFusedOptCall, matchUnboxedVarAccess, unboxedAccessFieldTy)
 import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift, tryCurriedEffectWorker)
@@ -69,6 +71,16 @@ convertUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod s
                 pat = if Array.length sfs == 1 then "(" <> binds <> ",)" else "(" <> binds <> ")"
                 convs = Array.mapWithIndex (\i (Tuple (Tuple _ st) (Tuple _ dt)) -> conv dt st ("__uc_" <> show i)) (Array.zip sfs dfs)
             in "{ let " <> pat <> " = " <> code <> "; (" <> String.joinWith ", " convs <> (if Array.length convs == 1 then ",)" else ")") <> " }"
+      UnboxedRecord sfs, UnboxedClosedRecord targetSn
+        | matchesTargetRecordStruct (recordStructName renames) typedLayouts targetSn (map (\(Tuple k _) -> k) sfs) ->
+            let binds = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__uc_" <> show i) sfs)
+                pat = if Array.length sfs == 1 then "(" <> binds <> ",)" else "(" <> binds <> ")"
+                inits = Array.mapWithIndex (\i (Tuple k st) ->
+                  case lookupRecordFieldKind typedLayouts targetSn k of
+                    Just fk -> recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk (conv (fieldKindExprType fk) st ("__uc_" <> show i))
+                    Nothing -> recordFieldIdent renames k <> ": Some(" <> conv Any st ("__uc_" <> show i) <> ")"
+                ) sfs
+            in "{ let " <> pat <> " = " <> code <> "; purust_core::" <> targetSn <> " { " <> String.joinWith ", " inits <> ", ..Default::default() } }"
       _, _ -> unboxRet renames valueEnums globalClassFields currentMod dstUk (boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod srcUk code)
 
 computeUnboxedRetFns
@@ -84,7 +96,7 @@ computeUnboxedRetFns
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map String UnboxedRetKind
 computeUnboxedRetFns renames valueEnums modNameStr aritiesMap globalClassFields adtBorrowFns privateWorkers functionIterators localUnboxedAdts groups =
-  if modNameStr == "Data_Tuple" || modNameStr == "Data_Either" then Map.empty
+  if modNameStr == "Data_Tuple" || modNameStr == "Data_Either" || modNameStr == "Data_Maybe" then Map.empty
   else
     let
       calledFns = Array.foldl (\acc g -> Array.foldl (\s (Tuple _ e) -> Set.union s (collectDirectCalls e)) acc g.bindings) Set.empty groups
@@ -148,7 +160,7 @@ computeUnboxedRetFns renames valueEnums modNameStr aritiesMap globalClassFields 
               && not (isCtorDefExpr expr)
               && not (Set.member identName privateWorkers)
               && not (Set.member identName functionIterators)
-              && maybe true (\ab -> not ab.rcBorrow && isJust extracted) (Map.lookup identName adtBorrowFns)
+              && maybe true (\ab -> (not ab.rcBorrow || codegenExprTypeWithValueEnums valueEnums modNameStr true retType /= ab.adtRepr) && isJust extracted) (Map.lookup identName adtBorrowFns)
               && Array.all (_ /= "_") deduped
               && supportedShape
               && (g.recursive || Set.member identName calledFns)
@@ -156,59 +168,29 @@ computeUnboxedRetFns renames valueEnums modNameStr aritiesMap globalClassFields 
              let mbDirect = case classifyExprTypeUnboxed valueEnums modNameStr aritiesMap globalClassFields retType of
                    Just uk -> Just uk
                    Nothing -> Map.lookup (codegenExprTypeWithValueEnums valueEnums modNameStr true retType) localUnboxedAdts
-                 mbRecRet = case mbDirect, extracted, unwrapType retType of
-                   Nothing, Just (Tuple _ body), Record (Row ps Nothing)
-                     | Array.length ps >= 1 && Array.length ps <= 4 ->
-                         let sortedPs = Array.sortWith (\(Tuple k _) -> k) ps
-                             keys = map (\(Tuple k _) -> k) sortedPs
-                             keySet = Set.fromFoldable keys
-                             norm = normalizeUnboxedFieldTy valueEnums modNameStr globalClassFields
-                             allTailLitRec localFns e = case stripCodegenWrappers e of
-                               NeutralExpr (Lit (LitRecord rps)) ->
-                                 if Array.length rps == Array.length keys && Set.fromFoldable (map (\(Prop k _) -> k) rps) == keySet
-                                   then { ok: true, sawLit: true }
-                                   else { ok: false, sawLit: false }
-                               NeutralExpr (Branch bs def) ->
-                                 let rs = map (\(Pair _ b) -> allTailLitRec localFns b) (NonEmptyArray.toArray bs)
-                                     rd = allTailLitRec localFns def
-                                     allR = Array.snoc rs rd
-                                 in { ok: Array.all _.ok allR, sawLit: Array.any _.sawLit allR }
-                               NeutralExpr (Let _ _ _ b) -> allTailLitRec localFns b
-                               NeutralExpr (LetRec _ lbs lbody) ->
-                                 let lbArr = NonEmptyArray.toArray lbs
-                                     newLocalFns = Array.foldl (\s (Tuple (Ident nm) _) -> Set.insert (sanitizeIdent nm) s) localFns lbArr
-                                     peelAbs e' = case stripCodegenWrappers e' of
-                                       NeutralExpr (Abs _ b') -> peelAbs b'
-                                       NeutralExpr (UncurriedAbs _ b') -> b'
-                                       _ -> e'
-                                     checkBind (Tuple _ bExpr) = allTailLitRec newLocalFns (peelAbs bExpr)
-                                     rbs = map checkBind lbArr
-                                     rb = allTailLitRec newLocalFns lbody
-                                     allR = Array.snoc rbs rb
-                                 in { ok: Array.all _.ok allR, sawLit: Array.any _.sawLit allR }
-                               NeutralExpr (App f as)
-                                 | directCallName modNameStr f == Just identName && NonEmptyArray.length as == arity ->
-                                     { ok: true, sawLit: false }
-                                 | Just ln <- localVarName f
-                                 , Set.member ln localFns ->
-                                     { ok: true, sawLit: false }
-                               NeutralExpr (Fail _) -> { ok: true, sawLit: false }
-                               _ -> { ok: false, sawLit: false }
-                             res = allTailLitRec Set.empty body
-                         in if Set.size keySet == Array.length keys
-                               && recordStructName renames keys /= "Record_a"
-                               && res.ok && res.sawLit
-                            then Just (UnboxedRecord (map (\(Tuple k t) -> Tuple k (norm t)) sortedPs))
-                            else Nothing
-                   Nothing, Just (Tuple _ body), _
-                     | extractArrayElemTy retType == Just String
-                     , isSnocStrRetBody valueEnums modNameStr body ->
-                         Just UnboxedStrArray
-                   _, _, _ -> mbDirect
-             in map (\uk -> Tuple identName uk) mbRecRet
+             in case mbDirect, extracted, unwrapType retType of
+               Nothing, Just (Tuple _ body), Record (Row ps Nothing)
+                 | Array.length ps >= 1 && Array.length ps <= 4 ->
+                     let sortedPs = Array.sortWith (\(Tuple k _) -> k) ps
+                         keys = map (\(Tuple k _) -> k) sortedPs
+                         keySet = Set.fromFoldable keys
+                         norm = normalizeUnboxedFieldTy valueEnums modNameStr globalClassFields
+                     in if Set.size keySet == Array.length keys && recordStructName renames keys /= "Record_a" then
+                          Just { identName, direct: Nothing, recCand: Just { keys, keySet, uk: UnboxedRecord (map (\(Tuple k t) -> Tuple k (norm t)) sortedPs), body, arity } }
+                        else Nothing
+               Nothing, Just (Tuple _ body), _
+                 | extractArrayElemTy retType == Just String
+                 , isSnocStrRetBody valueEnums modNameStr body ->
+                     Just { identName, direct: Just UnboxedStrArray, recCand: Nothing }
+               Just uk, _, _ ->
+                 Just { identName, direct: Just uk, recCand: Nothing }
+               _, _, _ -> Nothing
            else Nothing
       ) g.bindings
-    in Map.fromFoldable (Array.concatMap analyzeGroup groups)
+      allAnalyzed = Array.concatMap analyzeGroup groups
+      directMap = Map.fromFoldable (Array.mapMaybe (\x -> map (Tuple x.identName) x.direct) allAnalyzed)
+      initRecCands = Map.fromFoldable (Array.mapMaybe (\x -> map (Tuple x.identName) x.recCand) allAnalyzed)
+    in Map.union directMap (refineUnboxedRecordFns modNameStr initRecCands)
 
 detectUnboxedLetKind
   :: ValueEnums
@@ -346,12 +328,17 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
           OptFromString _ -> Just (UnboxedMaybe Number)
           OptIntFromString _ _ -> Just (UnboxedMaybe Int)
           OptStrIndexOf _ _ -> Just (UnboxedMaybe Int)
+          OptStrIndexOfStartingAt _ _ _ -> Just (UnboxedMaybe Int)
+          OptStrLastIndexOf _ _ -> Just (UnboxedMaybe Int)
+          OptStrLastIndexOfStartingAt _ _ _ -> Just (UnboxedMaybe Int)
+          OptArrayFindIndex _ _ -> Just (UnboxedMaybe Int)
           OptCharToEnum _ -> Just (UnboxedMaybe Char)
           OptCharAt _ _ -> Just (UnboxedMaybe Char)
           OptArrayIndex arrExpr _ -> case localVarName arrExpr of
             Just nm | not (Set.member nm shadowed) ->
               if Map.member nm reuseContext.intArraySliceVars then Just (UnboxedMaybe Int)
               else if Map.member nm reuseContext.numArraySliceVars then Just (UnboxedMaybe Number)
+              else if Map.member nm reuseContext.f32ArraySliceVars then Just (UnboxedMaybe float32ExprType)
               else case Map.lookup nm reuseContext.adtArraySliceVars of
                 Just ai -> Just (UnboxedMaybeAdtRef ai.innerAdt)
                 Nothing ->
@@ -359,6 +346,7 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
                   else if Map.lookup nm reuseContext.unboxedVars == Just UnboxedStrArray then Just UnboxedMaybeStrRef
                   else Just (UnboxedMaybe Any)
             _ -> Just (UnboxedMaybe Any)
+          OptArrayUpdateAt _ _ _ -> Just (UnboxedMaybe Any)
           OptForeignObjectLookup _ _ -> Just (UnboxedMaybe Any)
       _ -> Nothing
     optCallKind = optCallKindWith Set.empty

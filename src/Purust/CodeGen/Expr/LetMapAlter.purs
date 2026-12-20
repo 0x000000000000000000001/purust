@@ -204,6 +204,7 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
         NeutralExpr (Accessor b (GetProp f)) -> map (\bn -> Tuple bn f) (localVarName b)
         _ -> Nothing
       let nothingIsBase = localVarName info.nothingArm == Just baseNm
+      guard (not (Map.member baseNm reuseContext.directRecPtrVars))
       baseTy <- Map.lookup baseNm bound
       guard (codegenExprTypeWithValueEnums valueEnums currentMod false baseTy == "crate::UnknownType")
       rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes baseTy
@@ -402,6 +403,7 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
         NeutralExpr (Accessor b (GetProp f)) -> map (\bn -> Tuple bn f) (localVarName b)
         _ -> Nothing
       guard (not (exprMentionsVar baseNm info.justArm) && not (exprMentionsVar baseNm info.nothingArm))
+      guard (not (Map.member baseNm reuseContext.directRecPtrVars))
       baseTy <- Map.lookup baseNm bound
       guard (codegenExprTypeWithValueEnums valueEnums currentMod false baseTy == "crate::UnknownType")
       rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes baseTy

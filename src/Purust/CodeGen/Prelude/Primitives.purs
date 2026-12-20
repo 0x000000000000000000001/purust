@@ -6,6 +6,7 @@ module Purust.CodeGen.Prelude.Primitives
 import Prelude
 import Purust.CodeGen.Prelude.PerceusAdt (perceusAdtRuntimeSource)
 import Purust.CodeGen.Prelude.StackStrings (stackStringsRuntimeSource)
+import Purust.CodeGen.Prelude.StringSearch (stringSearchRuntimeSource)
 
 primitivesRuntimeSource :: String
 primitivesRuntimeSource =
@@ -184,53 +185,7 @@ primitivesRuntimeSource =
   "    s.truncate(pos);\n" <>
   "    s\n" <>
   "}\n" <>
-  "#[cfg(not(target_arch = \"wasm32\"))]\n" <>
-  "#[inline]\n" <>
-  "pub fn purust_str_find_bytes(hay: &[u8], pat: &[u8]) -> Option<usize> {\n" <>
-  "    unsafe extern \"C\" { fn memchr(s: *const u8, c: i32, n: usize) -> *const u8; }\n" <>
-  "    let plen = pat.len();\n" <>
-  "    if plen == 0 { return Some(0); }\n" <>
-  "    if plen > hay.len() { return None; }\n" <>
-  "    if plen == 1 {\n" <>
-  "        let p = unsafe { memchr(hay.as_ptr(), pat[0] as i32, hay.len()) };\n" <>
-  "        return if p.is_null() { None } else { Some(unsafe { p.offset_from(hay.as_ptr()) as usize }) };\n" <>
-  "    }\n" <>
-  "    let last = pat[plen - 1];\n" <>
-  "    let first = pat[0];\n" <>
-  "    let tail = &hay[plen - 1..];\n" <>
-  "    let mut off = 0usize;\n" <>
-  "    while off < tail.len() {\n" <>
-  "        let p = unsafe { memchr(tail.as_ptr().add(off), last as i32, tail.len() - off) };\n" <>
-  "        if p.is_null() { return None; }\n" <>
-  "        let pos = unsafe { p.offset_from(tail.as_ptr()) as usize };\n" <>
-  "        if hay[pos] == first && &hay[pos..pos + plen] == pat {\n" <>
-  "            return Some(pos);\n" <>
-  "        }\n" <>
-  "        off = pos + 1;\n" <>
-  "    }\n" <>
-  "    None\n" <>
-  "}\n" <>
-  "#[cfg(target_arch = \"wasm32\")]\n" <>
-  "#[inline]\n" <>
-  "pub fn purust_str_find_bytes(hay: &[u8], pat: &[u8]) -> Option<usize> {\n" <>
-  "    std::str::from_utf8(hay).ok()?.find(std::str::from_utf8(pat).ok()?)\n" <>
-  "}\n" <>
-  "#[inline]\n" <>
-  "pub fn purust_str_index_of_opt(pat: &str, s: &str) -> Option<i64> {\n" <>
-  "    let found = purust_str_find_bytes(s.as_bytes(), pat.as_bytes())?;\n" <>
-  "    let prefix = &s[..found];\n" <>
-  "    Some(if prefix.is_ascii() { found as i64 } else { prefix.chars().count() as i64 })\n" <>
-  "}\n" <>
-  "#[inline]\n" <>
-  "pub fn purust_str_index_of_val_opt(pat: &str, s: &crate::Value) -> Option<i64> {\n" <>
-  "    let text = s.unwrap_string_ref();\n" <>
-  "    let found = purust_str_find_bytes(text.as_bytes(), pat.as_bytes())?;\n" <>
-  "    if s.str_is_ascii_fast() {\n" <>
-  "        return Some(found as i64);\n" <>
-  "    }\n" <>
-  "    let prefix = &text[..found];\n" <>
-  "    Some(if prefix.is_ascii() { found as i64 } else { prefix.chars().count() as i64 })\n" <>
-  "}\n" <>
+  stringSearchRuntimeSource <>
   "#[inline]\n" <>
   "pub fn purust_ascii_to_lower(s: &str) -> String {\n" <>
   "    let bytes = s.as_bytes();\n" <>
@@ -444,6 +399,8 @@ primitivesRuntimeSource =
   "pub fn mk_bool(val: bool) -> UnknownType { Value::Bool(val) }\n" <>
   "    #[inline(always)]\n" <>
   "pub fn mk_number(val: f64) -> UnknownType { Value::Number(val) }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn mk_float32(val: f32) -> UnknownType { Value::Float32(val) }\n" <>
   "    #[inline]\n" <>
   "#[inline(always)]\n" <>
   "pub fn mk_shared_string(val: impl Into<PursString>) -> UnknownType {\n" <>
@@ -463,6 +420,8 @@ primitivesRuntimeSource =
   "pub fn mk_int_array(val: Vec<i64>) -> UnknownType { Value::IntArray(std::rc::Rc::new(val)) }\n\n" <>
   "    #[inline(always)]\n" <>
   "pub fn mk_number_array(val: Vec<f64>) -> UnknownType { Value::NumberArray(std::rc::Rc::new(val)) }\n\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn mk_float32_array(val: Vec<f32>) -> UnknownType { Value::Float32Array(std::rc::Rc::new(val)) }\n\n" <>
   "#[inline]\n" <>
   "pub fn purust_nub_i32_slice(xs: &[i32]) -> UnknownType {\n" <>
   "    if xs.is_empty() { return mk_int32_array(Vec::new()); }\n" <>

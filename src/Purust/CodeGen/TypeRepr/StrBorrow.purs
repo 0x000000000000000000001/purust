@@ -146,6 +146,14 @@ strVarIsBorrowSafe currentMod aritiesMap strFns mbSelf targetVar = go targetVar
                      (localVarName patE == Just v || goMode isSubslice v patE) && (localVarName sE == Just v || goMode isSubslice v sE)
                    Just "Data_String_CodeUnits_charAt", [ idxE, sE ] ->
                      goMode isSubslice v idxE && (localVarName sE == Just v || goMode isSubslice v sE)
+                   Just "Data_String_CodeUnits_indexOf", [ patE, sE ] ->
+                     (localVarName patE == Just v || goMode isSubslice v patE) && (localVarName sE == Just v || goMode isSubslice v sE)
+                   Just "Data_String_CodeUnits_indexOf_prime", [ patE, startE, sE ] ->
+                     (localVarName patE == Just v || goMode isSubslice v patE) && goMode isSubslice v startE && (localVarName sE == Just v || goMode isSubslice v sE)
+                   Just "Data_String_CodeUnits_lastIndexOf", [ patE, sE ] ->
+                     (localVarName patE == Just v || goMode isSubslice v patE) && (localVarName sE == Just v || goMode isSubslice v sE)
+                   Just "Data_String_CodeUnits_lastIndexOf_prime", [ patE, startE, sE ] ->
+                     (localVarName patE == Just v || goMode isSubslice v patE) && goMode isSubslice v startE && (localVarName sE == Just v || goMode isSubslice v sE)
                    Just "Data_String_CodeUnits_length", [ sE ] ->
                      localVarName sE == Just v || goMode isSubslice v sE
                    Just "Data_String_CodeUnits_countPrefix", [ predE, sE ] ->
@@ -193,6 +201,14 @@ strVarIsBorrowSafe currentMod aritiesMap strFns mbSelf targetVar = go targetVar
                 (localVarName patE == Just v || goMode isSubslice v patE) && (localVarName sE == Just v || goMode isSubslice v sE)
               Just "Data_String_CodeUnits__charAt", [ _, _, idxE, sE ] ->
                 goMode isSubslice v idxE && (localVarName sE == Just v || goMode isSubslice v sE)
+              Just "Data_String_CodeUnits__indexOf", [ _, _, patE, sE ] ->
+                (localVarName patE == Just v || goMode isSubslice v patE) && (localVarName sE == Just v || goMode isSubslice v sE)
+              Just "Data_String_CodeUnits__indexOfStartingAt", [ _, _, patE, startE, sE ] ->
+                (localVarName patE == Just v || goMode isSubslice v patE) && goMode isSubslice v startE && (localVarName sE == Just v || goMode isSubslice v sE)
+              Just "Data_String_CodeUnits__lastIndexOf", [ _, _, patE, sE ] ->
+                (localVarName patE == Just v || goMode isSubslice v patE) && (localVarName sE == Just v || goMode isSubslice v sE)
+              Just "Data_String_CodeUnits__lastIndexOfStartingAt", [ _, _, patE, startE, sE ] ->
+                (localVarName patE == Just v || goMode isSubslice v patE) && goMode isSubslice v startE && (localVarName sE == Just v || goMode isSubslice v sE)
               Just "Data_String_CodeUnits_length", [ sE ] ->
                 localVarName sE == Just v || goMode isSubslice v sE
               Just "Data_String_CodeUnits_slice", [ bE, eE, sE ] ->

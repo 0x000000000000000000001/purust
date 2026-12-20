@@ -14,6 +14,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), lookupRecordFieldKind)
 import Purust.CodeGen.Array.Analysis (maySetFastExnWith)
 import Purust.CodeGen.Expr.AbsEmit (genAbs, genEffectAbs)
 import Purust.CodeGen.Expr.Accessors (emitAccessorCtorFieldArm, emitAccessorPropArm)
@@ -132,16 +133,57 @@ codegenExpr_ renames valueEnums currentMod allZeroArity reuseContext mbLoop arit
 isTailUnboxedNode :: String -> ReuseContext -> ReuseContext -> Maybe LoopContext -> Map.Map String ExprType -> NeutralExpr -> Boolean
 isTailUnboxedNode currentMod reuseContext boxCtx mbLoop aritiesMap expr@(NeutralExpr syn) =
   case reuseContext.targetUnboxedRet of
-    Just (UnboxedClosedRecord targetSn) -> case syn of
+    Just (UnboxedClosedRecord targetSn) ->
+      let isFlatRecApp fn args = case directCallName currentMod fn >>= flip Map.lookup reuseContext.flatRecFns of
+            Just spec ->
+              spec.retStruct == Just targetSn
+                && Array.length args == spec.arity
+                && Array.all (\p ->
+                     if p.kind /= "slice" then true
+                     else case Array.index args p.idx >>= localVarName >>= flip Map.lookup reuseContext.flatRecSliceVars of
+                       Just fr -> fr.structName == p.structName
+                       Nothing -> false
+                   ) spec.params
+            Nothing -> false
+          isUnboxedRecApp fn args =
+            case directCallName currentMod fn >>= flip Map.lookup reuseContext.unboxedRetFns of
+              Just (UnboxedRecord _) ->
+                case directCallName currentMod fn >>= flip Map.lookup aritiesMap of
+                  Just fnTy -> Array.length args == Array.length (extractAllArgTypes fnTy)
+                  Nothing -> false
+              _ -> case localVarName fn >>= flip Map.lookup reuseContext.unboxedLocalRecs of
+                Just (UnboxedClosedRecord sn) -> sn == targetSn
+                _ -> case localVarName fn >>= flip Map.lookup reuseContext.localDirectFns of
+                  Just lf -> lf.unboxedRet == Just (UnboxedClosedRecord targetSn) && Array.length args == Array.length lf.paramTypes
+                  Nothing -> false
+          isDirectEmbeddedField base k =
+            case localVarName base >>= flip Map.lookup reuseContext.directRecPtrVars of
+              Just dr | Set.member k dr.fieldSet ->
+                case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k of
+                  Just (FieldRecord childSn _ _) -> childSn == targetSn
+                  _ -> false
+              _ -> false
+      in case syn of
       Syn.TypeApp _ _ -> true
       Typed _ _ -> true
       Branch _ _ -> true
       Let _ _ _ _ -> true
+      LetRec _ _ _ -> true
       Local _ _ -> true
       Lit (LitRecord _) -> true
+      Update _ _ -> true
+      Accessor base (GetProp k) -> isDirectEmbeddedField base k
       Fail _ -> true
-      App _ _ -> continuesLoop currentMod mbLoop expr || maybe false (\m -> isNothing m.deltaFields && m.structName == Just targetSn) (matchTcoRecValCall currentMod reuseContext.tcoRecValFns expr)
-      UncurriedApp _ _ -> continuesLoop currentMod mbLoop expr || maybe false (\m -> isNothing m.deltaFields && m.structName == Just targetSn) (matchTcoRecValCall currentMod reuseContext.tcoRecValFns expr)
+      App fn args ->
+        continuesLoop currentMod mbLoop expr
+          || isFlatRecApp fn (NonEmptyArray.toArray args)
+          || isUnboxedRecApp fn (NonEmptyArray.toArray args)
+          || maybe false (\m -> isNothing m.deltaFields && m.structName == Just targetSn) (matchTcoRecValCall currentMod reuseContext.tcoRecValFns expr)
+      UncurriedApp fn args ->
+        continuesLoop currentMod mbLoop expr
+          || isFlatRecApp fn args
+          || isUnboxedRecApp fn args
+          || maybe false (\m -> isNothing m.deltaFields && m.structName == Just targetSn) (matchTcoRecValCall currentMod reuseContext.tcoRecValFns expr)
       _ -> false
     Just (UnboxedScalarDelta _) -> case syn of
       Syn.TypeApp _ _ -> true
@@ -174,6 +216,7 @@ isTailUnboxedNode currentMod reuseContext boxCtx mbLoop aritiesMap expr@(Neutral
       Let _ _ _ _ -> true
       LetRec _ _ _ -> true
       Local _ _ -> true
+      Var _ -> true
       CtorSaturated _ _ _ _ _ -> true
       Accessor _ (GetCtorField _ _ _ _ _ _) -> true
       Lit (LitRecord _) -> true
@@ -202,12 +245,16 @@ isTailArrayPushNode currentMod reuseContext aritiesMap inEffectBlock expr = case
   NeutralExpr (Let _ _ _ _) -> true
   NeutralExpr (Lit (LitArray _)) -> true
   NeutralExpr (Fail _) -> true
-  NeutralExpr (App aFn aArgs) -> case arrayIntrinsicCall currentMod inEffectBlock aFn (NonEmptyArray.toArray aArgs) of
-    Just (MapArray _) -> true
-    Just (FilterArray _) -> true
-    Just (MapMaybeArray _) -> true
-    Just (ArrayBindArray _) -> true
-    _ -> case reuseContext.targetArrayPush, directCallName currentMod aFn of
+  NeutralExpr (App aFn aArgs) -> case reuseContext.targetArrayPush, arrayIntrinsicCall currentMod inEffectBlock aFn (NonEmptyArray.toArray aArgs) of
+    Just (PushFlatRec _ _), Just (ArrayBindArray _) -> true
+    Just (PushFlatRec _ _), _ -> false
+    Just (PushFlatRecStack _ _ _ _), Just (ArrayBindArray _) -> true
+    Just (PushFlatRecStack _ _ _ _), _ -> false
+    _, Just (MapArray _) -> true
+    _, Just (FilterArray _) -> true
+    _, Just (MapMaybeArray _) -> true
+    _, Just (ArrayBindArray _) -> true
+    _, _ -> case reuseContext.targetArrayPush, directCallName currentMod aFn of
       Just (YieldStr _), Just fnNm ->
         Set.member fnNm reuseContext.roStrMapForeachStrFns
           && case Map.lookup fnNm reuseContext.roStrMapFns, Map.lookup fnNm aritiesMap of
@@ -219,12 +266,16 @@ isTailArrayPushNode currentMod reuseContext aritiesMap inEffectBlock expr = case
                   Nothing -> false
             _, _ -> false
       _, _ -> false
-  NeutralExpr (UncurriedApp aFn aArgs) -> case arrayIntrinsicCall currentMod inEffectBlock aFn aArgs of
-    Just (MapArray _) -> true
-    Just (FilterArray _) -> true
-    Just (MapMaybeArray _) -> true
-    Just (ArrayBindArray _) -> true
-    _ -> false
+  NeutralExpr (UncurriedApp aFn aArgs) -> case reuseContext.targetArrayPush, arrayIntrinsicCall currentMod inEffectBlock aFn aArgs of
+    Just (PushFlatRec _ _), Just (ArrayBindArray _) -> true
+    Just (PushFlatRec _ _), _ -> false
+    Just (PushFlatRecStack _ _ _ _), Just (ArrayBindArray _) -> true
+    Just (PushFlatRecStack _ _ _ _), _ -> false
+    _, Just (MapArray _) -> true
+    _, Just (FilterArray _) -> true
+    _, Just (MapMaybeArray _) -> true
+    _, Just (ArrayBindArray _) -> true
+    _, _ -> false
   _ -> false
 
 emitFallbackArrayPush :: ExprCtx -> String
@@ -234,10 +285,20 @@ emitFallbackArrayPush { emitExpr, renames, valueEnums, currentMod, allZeroArity,
       let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr
           actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
           arrVal = boxUnbox renames valueEnums globalClassFields currentMod Any actualTy raw
-      in "{ let __ab_sub = " <> arrVal <> "; match purust_core::IntItemsRef::from(&__ab_sub) { purust_core::IntItemsRef::Ints32(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_int(__x as i64))); } purust_core::IntItemsRef::Ints(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_int(__x))); } purust_core::IntItemsRef::Numbers(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_number(__x))); } purust_core::IntItemsRef::Boxed(__v) => { " <> pushVec <> ".extend(__v.iter().cloned()); } purust_core::IntItemsRef::Native(_) => { " <> pushVec <> ".extend(__ab_sub.array_iter()); } } }"
+      in "{ let __ab_sub = " <> arrVal <> "; match purust_core::IntItemsRef::from(&__ab_sub) { purust_core::IntItemsRef::Ints32(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_int(__x as i64))); } purust_core::IntItemsRef::Ints(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_int(__x))); } purust_core::IntItemsRef::Numbers(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_number(__x))); } purust_core::IntItemsRef::Float32s(__v) => { " <> pushVec <> ".extend(__v.iter().map(|&__x| crate::mk_float32(__x))); } purust_core::IntItemsRef::Boxed(__v) => { " <> pushVec <> ".extend(__v.iter().cloned()); } purust_core::IntItemsRef::Native(_) => { " <> pushVec <> ".extend(__ab_sub.array_iter()); } } }"
     Just (YieldStr cbName) ->
       let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr
           actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
           arrVal = boxUnbox renames valueEnums globalClassFields currentMod Any actualTy raw
       in "{ let __ab_sub = " <> arrVal <> "; if let std::option::Option::Some(__sl) = __ab_sub.boxed_array_slice_now() { for __x in __sl.iter() { " <> cbName <> "(0u64, __x.unwrap_string_ref()); } } else { for __x in __ab_sub.array_iter() { let __s = __x.into_string(); " <> cbName <> "(0u64, __s.as_str()); } } }"
+    Just (PushFlatRec pushVec sn) ->
+      let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr
+          actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
+          arrVal = boxUnbox renames valueEnums globalClassFields currentMod Any actualTy raw
+      in "{ let __ab_sub = " <> arrVal <> "; if let std::option::Option::Some(__sl) = __ab_sub.borrow_flat_records::<purust_core::" <> sn <> ">() { " <> pushVec <> ".extend_from_slice(__sl); } else { for __x in __ab_sub.array_iter() { " <> pushVec <> ".push(if let std::option::Option::Some(__rr) = purust_core::" <> sn <> "::borrow_from_value(__x.resolve()) { (*__rr).clone() } else { *__x.__purust_materialize_" <> sn <> "() }); } } }"
+    Just (PushFlatRecStack bufVar idxVar sn cap) ->
+      let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive inEffectBlock expr
+          actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
+          arrVal = boxUnbox renames valueEnums globalClassFields currentMod Any actualTy raw
+      in "{ let __ab_sub = " <> arrVal <> "; if let std::option::Option::Some(__sl) = __ab_sub.borrow_flat_records::<purust_core::" <> sn <> ">() { for __el in __sl.iter() { if " <> idxVar <> " < " <> show cap <> " { " <> bufVar <> "[" <> idxVar <> "] = (*__el).clone(); " <> idxVar <> " += 1; } } } else { for __x in __ab_sub.array_iter() { if " <> idxVar <> " < " <> show cap <> " { " <> bufVar <> "[" <> idxVar <> "] = if let std::option::Option::Some(__rr) = purust_core::" <> sn <> "::borrow_from_value(__x.resolve()) { (*__rr).clone() } else { *__x.__purust_materialize_" <> sn <> "() }; " <> idxVar <> " += 1; } } } }"
     Nothing -> ""

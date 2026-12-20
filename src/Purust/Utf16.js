@@ -35,11 +35,44 @@ pub fn purust_char_to_code_unit(value: char) -> u16 {
 }
 
 pub fn purust_string_from_utf16(units: &[u16]) -> String {
-    units.iter().copied().map(purust_char_from_code_unit).collect()
+    let mut out = Vec::with_capacity(units.len());
+    let mut i = 0;
+    while i < units.len() {
+        let u = units[i];
+        if u < 0x80 {
+            out.push(u as u8);
+            i += 1;
+        } else {
+            let mut s = unsafe { String::from_utf8_unchecked(out) };
+            for &u in &units[i..] {
+                s.push(purust_char_from_code_unit(u));
+            }
+            return s;
+        }
+    }
+    unsafe { String::from_utf8_unchecked(out) }
 }
 
 pub fn purust_string_to_utf16(value: &str) -> Vec<u16> {
-    value.chars().map(purust_char_to_code_unit).collect()
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    if value.is_ascii() {
+        out.extend(bytes.iter().map(|&b| b as u16));
+        return out;
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            out.push(b as u16);
+            i += 1;
+        } else {
+            let ch = unsafe { value.get_unchecked(i..) }.chars().next().unwrap();
+            out.push(purust_char_to_code_unit(ch));
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 pub fn purust_string_from_utf8(value: &str) -> String {

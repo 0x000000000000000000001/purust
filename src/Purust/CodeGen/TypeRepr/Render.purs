@@ -1,6 +1,8 @@
 -- | PureScript ExprType unwrapping, Rust type rendering, arity, and closed-record shape lookup.
 module Purust.CodeGen.TypeRepr.Render
   ( unwrapType
+  , isFloat32Type
+  , float32ExprType
   , codegenExprTypeWithValueEnumsPure
   , closedRecordStruct
   , extractAllArgTypes
@@ -40,6 +42,15 @@ unwrapType (ConstrainedType cs t) =
     other -> Func csArgs other
 unwrapType t = t
 
+isFloat32Type :: ExprType -> Boolean
+isFloat32Type ty = case unwrapType ty of
+  ADT "Data.Float32.Float32" _ _ -> true
+  ADT _ [ "Data", "Float32", "Float32" ] _ -> true
+  _ -> false
+
+float32ExprType :: ExprType
+float32ExprType = ADT "Float32" [ "Data", "Float32", "Float32" ] []
+
 codegenExprTypeWithValueEnumsPure :: Map (Tuple String String) Unit -> String -> Boolean -> ExprType -> String
 codegenExprTypeWithValueEnumsPure enums currentMod _ ty = case unwrapType ty of
   Unit -> "()"
@@ -54,6 +65,7 @@ codegenExprTypeWithValueEnumsPure enums currentMod _ ty = case unwrapType ty of
     -- Pipes' recursive newtype X = X X has no finite inhabitant and no
     -- dataDecl layout. Use the native empty type, not a missing Rc<X>.
     in if actualClassName == "Void" || (modName == "Pipes_Internal" && actualClassName == "X") then "purust_core::Void"
+       else if modName == "Data_Float32" && actualClassName == "Float32" then "f32"
        else if modName == "Prim" || String.indexOf (Pattern "Prim_") modName == Just 0 || String.indexOf (Pattern "Prim") modName == Just 0 then "crate::UnknownType"
            else if modName == "Effect" || modName == "Effect_Exception" || modName == "Effect_Console" || modName == "Effect_Ref" || modName == "Effect_Uncurried" || modName == "Control_Monad_ST_Internal" || modName == "Data_Array_ST" then "crate::UnknownType"
            -- Only the opaque Foreign carrier uses Value. ForeignError has a

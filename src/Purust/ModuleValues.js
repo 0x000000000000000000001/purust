@@ -4,58 +4,100 @@ export const runtime = String.raw`
 pub mod module_values {
     use std::collections::HashMap;
     use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicPtr, Ordering};
     use std::sync::{Condvar, Mutex, OnceLock};
     use std::thread::{self, ThreadId};
 
-    enum State { Empty, Running(ThreadId), Ready, Poisoned }
-    struct Wait { owner: ThreadId, cell: usize }
-    static WAITS: OnceLock<Mutex<HashMap<ThreadId, Wait>>> = OnceLock::new();
+    static ENTER_IMMORTAL_HEAP: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+    static LEAVE_IMMORTAL_HEAP: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
 
-    fn waits() -> &'static Mutex<HashMap<ThreadId, Wait>> {
-        WAITS.get_or_init(|| Mutex::new(HashMap::new()))
+    /// Register allocator hooks (such as a dedicated mimalloc heap) so permanent
+    /// module values and immortal singletons pack into dedicated pages instead of
+    /// pinning transient heap pages.
+    pub fn register_immortal_heap_hooks(
+        enter: unsafe fn() -> *mut std::ffi::c_void,
+        leave: unsafe fn(*mut std::ffi::c_void),
+    ) {
+        LEAVE_IMMORTAL_HEAP.store(leave as *mut (), Ordering::Relaxed);
+        ENTER_IMMORTAL_HEAP.store(enter as *mut (), Ordering::Release);
     }
 
-    struct Waiting { thread: ThreadId }
-    impl Waiting {
-        // Called with this cell's state locked, so its owner cannot complete
-        // between registering the edge and entering the condition-variable wait.
-        fn enter(thread: ThreadId, owner: ThreadId, cell: usize) -> Option<Self> {
-            let mut graph = waits().lock().unwrap();
-            let mut next = owner;
-            loop {
-                if next == thread { return None; }
-                match graph.get(&next) {
-                    Some(wait) => next = wait.owner,
-                    None => break,
-                }
+    struct ImmortalHeapGuard {
+        prev: *mut std::ffi::c_void,
+        leave: *mut (),
+    }
+
+    impl ImmortalHeapGuard {
+        #[inline]
+        fn enter() -> Self {
+            let enter_ptr = ENTER_IMMORTAL_HEAP.load(Ordering::Acquire);
+            if enter_ptr.is_null() {
+                return Self { prev: std::ptr::null_mut(), leave: std::ptr::null_mut() };
             }
-            graph.insert(thread, Wait { owner, cell });
-            Some(Self { thread })
+            let leave = LEAVE_IMMORTAL_HEAP.load(Ordering::Relaxed);
+            let enter_fn: unsafe fn() -> *mut std::ffi::c_void = unsafe { std::mem::transmute(enter_ptr) };
+            let prev = unsafe { enter_fn() };
+            Self { prev, leave }
         }
     }
-    impl Drop for Waiting {
-        fn drop(&mut self) { waits().lock().unwrap().remove(&self.thread); }
+
+    impl Drop for ImmortalHeapGuard {
+        #[inline]
+        fn drop(&mut self) {
+            if !self.leave.is_null() {
+                let leave_fn: unsafe fn(*mut std::ffi::c_void) = unsafe { std::mem::transmute(self.leave) };
+                unsafe { leave_fn(self.prev) };
+            }
+        }
+    }
+
+    #[inline]
+    pub fn with_immortal_heap<R>(f: impl FnOnce() -> R) -> R {
+        let _guard = ImmortalHeapGuard::enter();
+        f()
+    }
+
+    enum State { Running(ThreadId), Poisoned }
+    struct Wait { owner: ThreadId, cell: usize }
+    struct Coord {
+        states: HashMap<usize, State>,
+        waits: HashMap<ThreadId, Wait>,
+    }
+    static COORD: OnceLock<(Mutex<Coord>, Condvar)> = OnceLock::new();
+
+    fn coord() -> &'static (Mutex<Coord>, Condvar) {
+        COORD.get_or_init(|| with_immortal_heap(|| {
+            let pair = (
+                Mutex::new(Coord { states: HashMap::new(), waits: HashMap::new() }),
+                Condvar::new(),
+            );
+            // Touch mutex and condvar once inside the immortal heap so platform
+            // lazy OS primitive boxes (e.g. macOS pthread_mutex_t / pthread_cond_t)
+            // allocate in the immortal heap rather than pinning transient pages.
+            let _g = pair.0.lock().unwrap();
+            pair.1.notify_all();
+            drop(_g);
+            pair
+        }))
     }
 
     pub struct Cell<T> {
         value: OnceLock<T>,
-        state: Mutex<State>,
-        ready: Condvar,
     }
-    impl<T> Cell<super::PerceusPtr<T>> {
+    impl<T: super::PurustFreeze> Cell<T> {
         #[inline(always)]
-        pub fn get_or_init_immortal(&self, name: &'static str, init: impl FnOnce() -> super::PerceusPtr<T>) -> &super::PerceusPtr<T> {
+        pub fn get_or_init_immortal(&self, name: &'static str, init: impl FnOnce() -> T) -> &T {
             if let Some(value) = self.value.get() { return value; }
             self.init_slow(name, move || {
                 let v = init();
-                v.mark_immortal();
+                super::PurustFreeze::freeze_immortal(&v);
                 v
             })
         }
     }
     impl<T> Cell<T> {
         pub const fn new() -> Self {
-            Self { value: OnceLock::new(), state: Mutex::new(State::Empty), ready: Condvar::new() }
+            Self { value: OnceLock::new() }
         }
 
         #[inline(always)]
@@ -69,33 +111,49 @@ pub mod module_values {
         fn init_slow(&self, name: &'static str, init: impl FnOnce() -> T) -> &T {
             let current = thread::current().id();
             let key = self as *const Self as usize;
-            let mut state = self.state.lock().unwrap();
+            let (lock, ready) = coord();
+            let mut guard = lock.lock().unwrap();
             loop {
-                match *state {
-                    State::Ready => return self.value.get().unwrap(),
-                    State::Poisoned => {
-                        drop(state);
+                if let Some(value) = self.value.get() {
+                    return value;
+                }
+                match guard.states.get(&key) {
+                    Some(State::Poisoned) => {
+                        drop(guard);
                         panic!("module value initialization previously failed: {}", name);
                     }
-                    State::Running(owner) => {
-                        let waiting = match Waiting::enter(current, owner, key) {
-                            Some(waiting) => waiting,
-                            None => {
-                                drop(state);
+                    Some(State::Running(owner)) => {
+                        let owner = *owner;
+                        let mut next = owner;
+                        loop {
+                            if next == current {
+                                drop(guard);
                                 panic!("cyclic module value initialization: {}", name);
                             }
-                        };
-                        state = self.ready.wait(state).unwrap();
-                        drop(waiting);
+                            match guard.waits.get(&next) {
+                                Some(wait) => next = wait.owner,
+                                None => break,
+                            }
+                        }
+                        with_immortal_heap(|| {
+                            guard.waits.insert(current, Wait { owner, cell: key });
+                        });
+                        guard = ready.wait(guard).unwrap();
+                        guard.waits.remove(&current);
                     }
-                    State::Empty => { *state = State::Running(current); break; }
+                    None => {
+                        with_immortal_heap(|| {
+                            guard.states.insert(key, State::Running(current));
+                        });
+                        break;
+                    }
                 }
             }
-            drop(state);
-            // No state/graph mutex is held while executing user code, cloning
+            drop(guard);
+            // No coordination lock is held while executing user code, cloning
             // its result, or unwinding its destructors. Failure is permanent:
             // callers never silently replay a partially executed initializer.
-            let outcome = catch_unwind(AssertUnwindSafe(init));
+            let outcome = catch_unwind(AssertUnwindSafe(move || with_immortal_heap(init)));
             let failure = match outcome {
                 Ok(value) => {
                     assert!(self.value.set(value).is_ok(), "module value initialized twice");
@@ -103,13 +161,19 @@ pub mod module_values {
                 }
                 Err(error) => Some(error),
             };
-            let mut state = self.state.lock().unwrap();
-            *state = if failure.is_some() { State::Poisoned } else { State::Ready };
+            let mut guard = lock.lock().unwrap();
+            if failure.is_some() {
+                with_immortal_heap(|| {
+                    guard.states.insert(key, State::Poisoned);
+                });
+            } else {
+                guard.states.remove(&key);
+            }
             // Remove completed dependencies before this owner can start another
             // initialization. Otherwise stale wait edges could report a cycle.
-            waits().lock().unwrap().retain(|_, wait| wait.cell != key);
-            self.ready.notify_all();
-            drop(state);
+            guard.waits.retain(|_, wait| wait.cell != key);
+            ready.notify_all();
+            drop(guard);
             if let Some(error) = failure { resume_unwind(error); }
             self.value.get().unwrap()
         }

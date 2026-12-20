@@ -24,7 +24,15 @@ import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFoldStep2, freeVariables, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, inferTypeExpr, isMaybeTagTest, isNativeInt32Expr, unsafeInt32Vars)
+import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
+import Purust.CodeGen.Array.AutoPar (ParOpKind(..), matchAssocIntFold, wrapParFoldSlice)
+import Purust.CodeGen.Array.AutoParCaps (analyzeParBodyWithCaps, applyParSliceCaps, wrapParSliceCaptures)
+import Purust.CodeGen.Array.AutoGpu (tryPlanGpuFoldSlice, wrapGpu3TierFoldI32Slice, wrapGpuResidentFoldI32Native, wrapLazyFoldI32Native)
+import Purust.CodeGen.Array.AutoGpuHist (tryEmitFoldHistogram)
+import Purust.CodeGen.Array.ExplainRouting (explainFoldSite)
+import Purust.CodeGen.Array.FlatRecords (resolveFlatRec)
+import Purust.CodeGen.Array.AutoGpuRecords (isHeavyFlatIntRecRangeFold)
+import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, enterClosureScope, inferTypeExpr, isMaybeTagTest, isNativeInt32Expr, unsafeInt32Vars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, matchFusedOptCall)
 import Purust.CodeGen.Map.Analysis (inlineFoldStepFn)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
@@ -64,7 +72,16 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
     accIdx = if isRight then 1 else 0
     elIdx = if isRight then 0 else 1
     accTy = fromMaybe Any (Array.index fnArgTys accIdx)
-    elTy = fromMaybe Any (Array.index fnArgTys elIdx)
+    elTy0 = fromMaybe Any (Array.index fnArgTys elIdx)
+    elTy = case unwrapType elTy0 of
+      Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
+        Array elemT -> case unwrapType elemT of
+          Record (Row _ Nothing) -> elemT
+          Int -> Int
+          Number -> Number
+          _ -> elTy0
+        _ -> elTy0
+      _ -> elTy0
     accTyStr = codegenExprTypeWithValueEnums valueEnums currentMod true accTy
     initCode = boxToWithAlive accTy bound (Set.union alive (Set.union (freeVariables fExpr) (freeVariables arr))) init
     arrCode = boxToWithAlive Any bound (Set.union alive (freeVariables fExpr)) arr
@@ -142,6 +159,10 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
                       Just (Ident n) -> sanitizeIdent n
                       Nothing -> "lvl_" <> show (unwrap lvl)
                 in nm /= targetVar
+              NeutralExpr (Abs _ _) -> not (Set.member targetVar (freeVariables e))
+              NeutralExpr (UncurriedAbs _ _) -> not (Set.member targetVar (freeVariables e))
+              NeutralExpr (UncurriedEffectAbs _ _) -> not (Set.member targetVar (freeVariables e))
+              NeutralExpr (LetRec _ _ _) -> not (Set.member targetVar (freeVariables e))
               _ -> Array.all go (exprChildren e)
           borrowAdtTy =
             if not isRight && not borrowStrEl && elParam /= "_"
@@ -230,7 +251,18 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
                   bindAcc <> strOwnedBindEl <>
                   "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n        }"
                 else if borrowRecordEl then
-                  "        if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                  let flatPrefix = case resolveFlatRec reuseContext renames elTy of
+                        Just rec ->
+                          let frReuse = cleanedReuse { directRecPtrVars = Map.insert elParam { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar: "__fl_el", isMut: false, stSlot: Nothing } cleanedReuse.directRecPtrVars }
+                              frRaw = emitExpr renames valueEnums currentMod allZeroArity frReuse Nothing aritiesMap globalClassFields loopBound loopAlive false body
+                              frStep = boxUnbox renames valueEnums globalClassFields currentMod accTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) frRaw
+                          in "        if let std::option::Option::Some(__fl_flat) = __fl_arr.borrow_flat_records::<purust_core::" <> rec.structName <> ">() {\n" <>
+                             "            for __fl_el in __fl_flat.iter() {\n" <>
+                             bindAcc <>
+                             "                __fl_acc = " <> frStep <> ";\n            }\n" <>
+                             "        } else "
+                        Nothing -> "        "
+                  in flatPrefix <> "if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
                   "            for __fl_el in __fl_slice.iter() {\n" <>
                   bindAcc <> sliceBindEl <>
                   "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n" <>
@@ -275,12 +307,13 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
                 , intBindEl, numBindEl, mapPrefix, tupleRust, hasMapAdt, mapRustRepr, isMapAcc, bodyMapCall
                 }
             in firstLazyOr
-              [ \_ -> tryEmitFoldMapToArray foldCtx
+              [ \_ -> tryEmitFoldHistogram foldCtx
+              , \_ -> tryEmitFoldMapToArray foldCtx
               , \_ -> tryEmitFoldStrStream foldCtx
               , \_ -> tryEmitFoldStrConcat foldCtx
               , \_ -> tryEmitFoldMapBatch foldCtx
               , \_ -> tryEmitFoldCompose foldCtx
-              , \_ -> tryEmitFoldScalarRecAcc foldCtx
+              , \_ -> if not isRight && isHeavyFlatIntRecRangeFold valueEnums currentMod aritiesMap globalClassFields cleanedReuse renames bound loopBound accParam elParam accTy arr body then Nothing else tryEmitFoldScalarRecAcc foldCtx
               , \_ -> tryEmitFoldVirtualProd foldCtx
               , \_ -> if isRight then Nothing else tryEmitFoldUnboxedRecState emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive accParam elParam elTy init arr body
               ]
@@ -477,6 +510,20 @@ emitFoldFallback fc mkIntIter =
               "        }\n" <>
               "        _ => {\n" <> latchBoxedLoop <> "\n        }\n" <>
               "    }\n" <> wrapOpt <> "}"
+         else if isFloat32Type elTy then
+           let iterExpr = if isRight then "__fl_f32s.iter().rev()" else "__fl_f32s.iter()"
+               f32BindEl = if elParam /= "_" then "            let mut " <> elParam <> ": f32 = __fl_el;\n" else ""
+           in "{\n    let mut __fl_found: std::option::Option<" <> optRustTy <> "> = std::option::Option::None;\n    let __fl_arr = " <> arrCode <> ";\n" <>
+              "    let __fl_f32_sl: std::option::Option<&[f32]> = match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+              "        purust_core::IntItemsRef::Float32s(__fl_v) => std::option::Option::Some(__fl_v.as_slice()),\n" <>
+              "        purust_core::IntItemsRef::Native(__fl_na) => __fl_na.lazy_f32_slice(),\n" <>
+              "        _ => std::option::Option::None,\n    };\n" <>
+              "    if let std::option::Option::Some(__fl_f32s) = __fl_f32_sl {\n" <>
+              "        if !__fl_f32s.is_empty() {\n" <> hoistDecls <>
+              "            for &__fl_el in " <> iterExpr <> " {\n" <> f32BindEl <>
+              "                if " <> predCode <> " { __fl_found = std::option::Option::Some(" <> payCode <> "); break; }\n" <>
+              "            }\n        }\n" <>
+              "    } else {\n" <> latchBoxedLoop <> "\n    }\n" <> wrapOpt <> "}"
          else
            "{\n    let mut __fl_found: std::option::Option<" <> optRustTy <> "> = std::option::Option::None;\n    let __fl_arr = " <> arrCode <> ";\n" <>
            latchBoxedLoop <> "\n" <> wrapOpt <> "}"
@@ -558,6 +605,17 @@ emitFoldFallback fc mkIntIter =
             if not hasHoist then boxedIter
             else
               "        if __fl_arr.array_len() > 0 {\n" <> hoistDecls <> mkBoxedIter effStepBody <> "\n        }"
+          foldParMb =
+            if not isRight && unwrapType accTy == Int && isNothing arenaBufStepMb && isNothing hoistedFo then
+              matchAssocIntFold currentMod accParam body >>= \m ->
+                map (\capPlan -> { op: m.op, elemExpr: m.elemExpr, capPlan, plan: capPlan.plan }) (analyzeParBodyWithCaps valueEnums currentMod reuseContext bound [ elParam ] ParFold m.elemExpr)
+            else Nothing
+          emitParFoldElem capPlan elemExpr =
+            let pReuse = applyParSliceCaps capPlan.sliceCaps (enterClosureScope [ accParam, elParam ] reuseContext)
+                pAlive = Set.union loopAlive (Set.delete elParam (freeVariables elemExpr))
+                pRaw = emitExpr renames valueEnums currentMod allZeroArity pReuse Nothing aritiesMap globalClassFields loopBound pAlive false elemExpr
+                pTy = inferTypeExpr currentMod aritiesMap globalClassFields loopBound elemExpr
+            in "(" <> boxUnbox renames valueEnums globalClassFields currentMod Int pTy pRaw <> ") as i32"
       in if unwrapType elTy == Int then
         let i32FoldVars =
               if isNothing arenaBufStepMb && unwrapType accTy == Int && accParam /= "_" && not (bodyTooLargeOrNestedForInt32 body) && bodyUsesInt32Ops currentMod body then
@@ -610,10 +668,29 @@ emitFoldFallback fc mkIntIter =
                    "            }\n" <>
                    "            __fl_acc = __fl_acc_i32 as i64;\n" <>
                    "        } else {\n" <> effIntIter <> "\n        }"
-        in "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
+            { armI32, armI64, armNa, gpuMinMb } = case foldParMb of
+              Just fp ->
+                let pCode = emitParFoldElem fp.capPlan fp.elemExpr
+                    cpuI32 = wrapParSliceCaptures fp.capPlan.sliceCaps (wrapParFoldSlice fp.plan fp.op "__fl_ints" "_, &__fl_el32" ("                let __fl_el: i64 = __fl_el32 as i64;\n" <> intBindEl <> "                " <> pCode) int32IterFinal) int32IterFinal
+                    gpuMb = if Array.null fp.capPlan.sliceCaps then tryPlanGpuFoldSlice currentMod aritiesMap reuseContext bound fp.plan fp.op false "_" elParam Int fp.elemExpr else Nothing
+                    armNaCode = case gpuMb of
+                      Just g -> "        purust_core::IntItemsRef::Native(__fl_na) => {\n" <> wrapGpuResidentFoldI32Native g fp.op "__fl_na" effBoxedIter <> "\n        }\n"
+                      Nothing ->
+                        if localVarName fp.elemExpr == Just elParam then
+                          "        purust_core::IntItemsRef::Native(__fl_na) => {\n" <> wrapLazyFoldI32Native fp.op "__fl_na" effBoxedIter <> "\n        }\n"
+                        else ""
+                in { armI32: maybe cpuI32 (\g -> wrapGpu3TierFoldI32Slice g fp.op "__fl_ints" cpuI32) gpuMb
+                   , armI64: wrapParSliceCaptures fp.capPlan.sliceCaps (wrapParFoldSlice fp.plan fp.op "__fl_ints" "_, &__fl_el" (intBindEl <> "                " <> pCode) intIterFinal) intIterFinal
+                   , armNa: armNaCode
+                   , gpuMinMb: map _.minLen gpuMb
+                   }
+              Nothing -> { armI32: int32IterFinal, armI64: intIterFinal, armNa: "", gpuMinMb: Nothing }
+        in explainFoldSite valueEnums currentMod reuseContext bound isRight accTy elTy [ accParam, elParam ] body (map _.plan foldParMb) gpuMinMb $
+           "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
            "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
-           "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <> int32IterFinal <> "\n        }\n" <>
-           "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <> intIterFinal <> "\n        }\n" <>
+           "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <> armI32 <> "\n        }\n" <>
+           "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <> armI64 <> "\n        }\n" <>
+           armNa <>
            "        _ => {\n" <> effBoxedIter <> "\n        }\n    }\n    __fl_acc\n}"
       else if unwrapType elTy == Number then
         let numIterExpr = if isRight then "__fl_nums.iter().rev()" else "__fl_nums.iter()"
@@ -622,10 +699,45 @@ emitFoldFallback fc mkIntIter =
                 "        for &__fl_el in " <> numIterExpr <> " {\n" <> bindAcc <> numBindEl <> "            __fl_acc = " <> stepBody <> ";\n        }"
               else
                 "        if !__fl_nums.is_empty() {\n" <> hoistDecls <> "            for &__fl_el in " <> numIterExpr <> " {\n" <> bindAcc <> numBindEl <> "                __fl_acc = " <> effStepBody <> ";\n            }\n        }"
-        in "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
+            armNum = case foldParMb of
+              Just fp ->
+                let pCode = emitParFoldElem fp.capPlan fp.elemExpr
+                in wrapParSliceCaptures fp.capPlan.sliceCaps (wrapParFoldSlice fp.plan fp.op "__fl_nums" "_, &__fl_el" (numBindEl <> "                " <> pCode) numFoldIter) numFoldIter
+              Nothing -> numFoldIter
+        in explainFoldSite valueEnums currentMod reuseContext bound isRight accTy elTy [ accParam, elParam ] body (map _.plan foldParMb) Nothing $
+           "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
            "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
-           "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <> numFoldIter <> "\n        }\n" <>
+           "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <> armNum <> "\n        }\n" <>
            "        _ => {\n" <> effBoxedIter <> "\n        }\n    }\n    __fl_acc\n}"
+      else if isFloat32Type elTy then
+        let f32IterExpr = if isRight then "__fl_f32s.iter().rev()" else "__fl_f32s.iter()"
+            f32BindEl = if elParam /= "_" then "            let mut " <> elParam <> ": f32 = __fl_el;\n" else ""
+            f32FoldIter =
+              if not hasHoist then
+                "        for &__fl_el in " <> f32IterExpr <> " {\n" <> bindAcc <> f32BindEl <> "            __fl_acc = " <> stepBody <> ";\n        }"
+              else
+                "        if !__fl_f32s.is_empty() {\n" <> hoistDecls <> "            for &__fl_el in " <> f32IterExpr <> " {\n" <> bindAcc <> f32BindEl <> "                __fl_acc = " <> effStepBody <> ";\n            }\n        }"
+            armF32 = case foldParMb of
+              Just fp ->
+                let pCode = emitParFoldElem fp.capPlan fp.elemExpr
+                in wrapParSliceCaptures fp.capPlan.sliceCaps (wrapParFoldSlice fp.plan fp.op "__fl_f32s" "_, &__fl_el" (f32BindEl <> "                " <> pCode) f32FoldIter) f32FoldIter
+              Nothing -> f32FoldIter
+        in explainFoldSite valueEnums currentMod reuseContext bound isRight accTy elTy [ accParam, elParam ] body (map _.plan foldParMb) Nothing $
+           "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
+           "    let __fl_f32_sl: std::option::Option<&[f32]> = match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+           "        purust_core::IntItemsRef::Float32s(__fl_v) => std::option::Option::Some(__fl_v.as_slice()),\n" <>
+           "        purust_core::IntItemsRef::Native(__fl_na) => __fl_na.lazy_f32_slice(),\n" <>
+           "        _ => std::option::Option::None,\n    };\n" <>
+           "    if let std::option::Option::Some(__fl_f32s) = __fl_f32_sl {\n" <> armF32 <> "\n    } else {\n" <> effBoxedIter <> "\n    }\n    __fl_acc\n}"
       else
-        "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
-        effBoxedIter <> "\n    __fl_acc\n}"
+        let boxIterFinal = case foldParMb of
+              Just fp | reuseContext.threadedMode ->
+                let pCode = emitParFoldElem fp.capPlan fp.elemExpr
+                    boxElBind = if elParam /= "_" then "                let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__fl_ref.clone()" <> ";\n" else ""
+                in "    if let std::option::Option::Some(__fl_sl) = __fl_arr.boxed_array_slice_now() {\n"
+                   <> "        " <> wrapParSliceCaptures fp.capPlan.sliceCaps (wrapParFoldSlice fp.plan fp.op "__fl_sl" "_, __fl_ref" (boxElBind <> "                " <> pCode) effBoxedIter) effBoxedIter <> "\n"
+                   <> "    } else {\n" <> effBoxedIter <> "\n    }"
+              _ -> effBoxedIter
+        in explainFoldSite valueEnums currentMod reuseContext bound isRight accTy elTy [ accParam, elParam ] body (map _.plan foldParMb) Nothing $
+           "{\n    let mut __fl_acc: " <> accTyStr <> " = " <> initCode <> ";\n    let __fl_arr = " <> arrCode <> ";\n" <> arenaBufDecl <>
+           boxIterFinal <> "\n    __fl_acc\n}"

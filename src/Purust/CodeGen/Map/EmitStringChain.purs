@@ -459,7 +459,16 @@ emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZero
                                            in if isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes jt) then jt else Any
                                          _ -> Any
                             in t3
-                          jBound = Map.insert fVar jValTy curBound
+                          jClosedRecTy =
+                            if isJust (closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes jValTy)
+                            then jValTy
+                            else Any
+                          jBoundScalar = Map.insert fVar jValTy curBound
+                          jBoundBoxed = Map.insert fVar jClosedRecTy curBound
+                          jReuseBoxed =
+                            if unwrapType jValTy /= Any && unwrapType jClosedRecTy == Any
+                            then reuseContext { knownValPayloadTys = Map.insert fVar jValTy reuseContext.knownValPayloadTys }
+                            else reuseContext
                       case Map.lookup targetVar reuseContext.linearMapScalarRec of
                         Just sRec ->
                           let unboxCtx = reuseContext { targetUnboxedRet = Just (UnboxedClosedRecord sRec.structName) }
@@ -469,7 +478,7 @@ emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZero
                                 Left (Just vE) ->
                                   let canDirect = onlyBorrowedRefPropUses fVar vE && allDirectRecPropsValid fVar sRec.fieldSet vE
                                       jReuse = if canDirect then unboxCtx { directRecPtrVars = Map.insert fVar { structName: sRec.structName, fieldSet: sRec.fieldSet, ptrVar: "__lsm_rv", isMut: false, stSlot: Nothing } unboxCtx.directRecPtrVars } else unboxCtx
-                                      jRecCode = emitExpr renames valueEnums currentMod allZeroArity jReuse Nothing aritiesMap globalClassFields jBound (Set.delete fVar (Set.union curAlive armFvs)) false vE
+                                      jRecCode = emitExpr renames valueEnums currentMod allZeroArity jReuse Nothing aritiesMap globalClassFields jBoundScalar (Set.delete fVar (Set.union curAlive armFvs)) false vE
                                   in if canDirect then
                                        "std::option::Option::Some({ let __lsm_rv = &" <> fVar <> "; " <> jRecCode <> " })"
                                      else
@@ -486,8 +495,8 @@ emitLinearStringMapStandaloneLeaf emitExpr renames valueEnums currentMod allZero
                                 Right _ -> "std::option::Option::Some(" <> fVar <> ")"
                                 Left Nothing -> "std::option::Option::None"
                                 Left (Just vE) ->
-                                  let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields jBound (Set.delete fVar (Set.union curAlive armFvs)) false vE
-                                      box = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields jBound vE) raw
+                                  let raw = emitExpr renames valueEnums currentMod allZeroArity jReuseBoxed Nothing aritiesMap globalClassFields jBoundBoxed (Set.delete fVar (Set.union curAlive armFvs)) false vE
+                                      box = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields jBoundBoxed vE) raw
                                   in "std::option::Option::Some(" <> box <> ")"
                               nCode = case nAct of
                                 Right _ -> "std::option::Option::None"

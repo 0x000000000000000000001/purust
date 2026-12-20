@@ -29,7 +29,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (LinearLoopMapKind(..))
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, inferTypeExpr, isNativeInt32Expr, shadowReuseVars, unsafeInt32Vars)
-import Purust.CodeGen.Map.Analysis (inlineRecHelperCall, isLinearStringMapRecField)
+import Purust.CodeGen.Map.Analysis (inlineRecHelperCall, isLinearStringMapRecField, isMapEmptyExpr)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Map.Emit (emitLinearStringMapChain, tryEmitFusedLetLeaf)
 import Purust.CodeGen.Map.ScalarRecLeaf (tryEmitScalarRecMapLeaf)
@@ -142,6 +142,7 @@ tryEmitFoldScalarRecAcc fc =
                          if hasMapAdt && Map.member "Data_Ord_ordString" aritiesMap then
                            Map.fromFoldable $ Array.mapMaybe (\f ->
                              if codegenExprTypeWithValueEnums valueEnums currentMod false f.ty == mapRustRepr
+                                && isMapEmptyExpr currentMod f.expr
                                 && isLinearStringMapRecField currentMod reuseContext.localOrdKinds accParam f.key f.varName rwBody
                              then Just (Tuple f.varName { kind: LinearStringMap, varName: "__fl_sm_" <> f.varName })
                              else Nothing
@@ -159,9 +160,7 @@ tryEmitFoldScalarRecAcc fc =
                              tyStr = codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
                          in case Map.lookup f.varName strMapFields of
                            Just lm ->
-                             "    let __fl_sm_init_" <> show i <> ": " <> tyStr <> " = " <> iCode <> ";\n" <>
-                             "    let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::from_map(__fl_sm_init_" <> show i <> ".as_ref());\n" <>
-                             "    drop(__fl_sm_init_" <> show i <> ");\n"
+                             "    let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::new();\n"
                            Nothing ->
                              "    let mut " <> f.varName <> ": " <> tyStr <> " = " <> iCode <> ";\n"
                        ) fieldEntries)
@@ -544,6 +543,7 @@ tryEmitFoldMapToArray fc =
                   | Just bNm <- localVarName recBase
                   , not (Map.member bNm reuseContext.unboxedVars)
                   , not (Map.member bNm reuseContext.unboxedRecStateVars)
+                  , not (Map.member bNm reuseContext.directRecPtrVars)
                   , not (Map.member bNm reuseContext.scalarizedRecExitVars)
                   , Just bTy <- Map.lookup bNm bound
                   , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"

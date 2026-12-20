@@ -22,6 +22,7 @@ package:
     - node-process
     - parallel
     - prelude
+    - purwgsl-kernel
     - strings
     - backend-optimizer
 workspace:
@@ -29,9 +30,11 @@ workspace:
     registry: 77.10.1
   extraPackages:
     backend-optimizer:
-      path: "../../purescript-backend-optimizer-purust"
+      path: "../../purescript-backend-optimizer-router"
     mu:
-      path: "../../mu-purust"
+      path: "../../mu-router"
+    purwgsl-kernel:
+      path: "../../purwgsl-router/kernel"
     st:
       path: "../purust-st"
     unsafe-coerce:

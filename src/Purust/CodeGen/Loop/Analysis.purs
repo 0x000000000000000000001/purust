@@ -3,6 +3,7 @@ module Purust.CodeGen.Loop.Analysis
   ( module OwnershipReExport
   , module ScalarRecReExport
   , module BorrowFnsReExport
+  , module RcPborrowReExport
   , module ClosedCellReExport
   , module UnboxedRetReExport
   ) where
@@ -10,5 +11,6 @@ module Purust.CodeGen.Loop.Analysis
 import Purust.CodeGen.Loop.Ownership (FusedRegexMatchMode(..), borrowedReadVars, canDirectSlotMutate, canScalarizeLocalIntRef, canScalarizeLocalValRef, computeDirectEffFns, consumedConstructorSource, extractFusedRegexMatchFirstBranch, extractFusedRegexMatchFirstLenBranch, isBorrowableLocal, onlyBorrowedRefPropUses, onlyBorrowedRefPropUsesInEff, ownedFieldSources, reuseTestedNullaries, rewriteOwnedFields) as OwnershipReExport
 import Purust.CodeGen.Loop.ScalarRec (analyzeScalarTailRecRecord, betaApplyTopLetRec, extractLetRecAbs, tailRecPureCall) as ScalarRecReExport
 import Purust.CodeGen.Loop.BorrowFns (computeAdtBorrowFns, computeLocalAndExportedStrBorrowFns, computeModuleStrBorrowFns, computeStrBorrowFns, computeValBorrowFns) as BorrowFnsReExport
+import Purust.CodeGen.Loop.RcPborrow (computeModuleRcPborrowFns) as RcPborrowReExport
 import Purust.CodeGen.Loop.ClosedCell (analyzeClosedLoopCellWithSelf, wrapClosedLoopCell, wrapClosedLoopCellWithSelf, wrapClosedLoopCellWithSelfParams) as ClosedCellReExport
 import Purust.CodeGen.Loop.UnboxedRet (computeCowStrTupleFns, computeUnboxedRetFns, convertUnboxedRet, detectCompoundUnboxedLetKind, detectUnboxedLetKind, emitUnboxedVarAs, matchUnboxedVarBorrowedAdt, matchUnboxedVarField, matchUnboxedVarTagTest) as UnboxedRetReExport

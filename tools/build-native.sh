@@ -8,13 +8,13 @@ export RUST_MIN_STACK="${RUST_MIN_STACK:-33554432}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HTDOCS="$(cd "$ROOT/../.." && pwd)"
 SEED_BIN="${PURUST_SEED_BIN:-$ROOT/bin/purust-native}"
-if [[ -z "${PURUST_PBO_DIR:-}" && -d "$HTDOCS/purescript-backend-optimizer-purust" ]]; then
-  PBO_DIR="$HTDOCS/purescript-backend-optimizer-purust"
+if [[ -z "${PURUST_PBO_DIR:-}" && -d "$HTDOCS/purescript-backend-optimizer-router" ]]; then
+  PBO_DIR="$HTDOCS/purescript-backend-optimizer-router"
 else
   PBO_DIR="${PURUST_PBO_DIR:-$HTDOCS/purescript-backend-optimizer}"
 fi
-if [[ -z "${PURUST_MU_DIR:-}" && -d "$HTDOCS/mu-purust" ]]; then
-  MU_DIR="$HTDOCS/mu-purust"
+if [[ -z "${PURUST_MU_DIR:-}" && -d "$HTDOCS/mu-router" ]]; then
+  MU_DIR="$HTDOCS/mu-router"
 else
   MU_DIR="${PURUST_MU_DIR:-$HTDOCS/mu}"
 fi

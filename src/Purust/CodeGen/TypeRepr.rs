@@ -472,7 +472,8 @@ fn purust_codegen_simple_coercion<'a>(
     let act = purust_codegen_render_unwrapped(enums, current_mod, true, &actual)?;
     if exp == act || code.starts_with("unimplemented!()")
         || (code.starts_with("/* Typed ") && code.contains("unimplemented!()") && !code.contains('\n'))
-        || code.ends_with("continue;\n    }") {
+        || code.ends_with("continue;\n    }")
+        || (code.ends_with(";\n    }") && code.get(code.len().saturating_sub(80)..).is_some_and(|t| t.contains("continue '__purust_tco_"))) {
         return Some(PurustCodegenCoercion::Wrap("", ""));
     }
     if matches!(expected, PurustCodegenRenderType::Func { .. } | PurustCodegenRenderType::Plain(ExprType::ADT(..)))

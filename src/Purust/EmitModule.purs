@@ -21,9 +21,11 @@ import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.Traversable (for_)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Aff (Aff)
+import Effect.Console as Console
 import Effect.Exception as Exception
 import Node.Encoding (Encoding(..))
 import Node.FS.Sync as FS
@@ -36,7 +38,9 @@ import Purust.Analysis.ASTCollector as Purust.ASTCollector
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.Cache.Bin as Bin
 import Purust.Cargo.Deps (checkLegacyCargoSidecar, encodeCrateList, scanRustExternalCrates)
-import Purust.CodeGen (codegenModuleWithMode, codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
+import Purust.CodeGen (codegenModuleWithCrossRouting, codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
+import Purust.CodeGen.Array.ExplainRouting (extractAndStripRoutingLines)
+import Purust.CodeGen.Array.RoutingTypes (CrossModuleRouting)
 import Purust.CodeGen.Types (DirectEffFnInfo)
 import Purust.DataLayout (ValueEnums)
 import Purust.ForeignTypes (foreignTypeForwards, foreignUnboundTypes)
@@ -61,6 +65,9 @@ type EmitEnv =
   , jsonSchemas :: Boolean
   , jsonLayouts :: Boolean
   , jsonArrays :: Boolean
+  , autoPar :: Boolean
+  , autoGpu :: Boolean
+  , explainRouting :: Boolean
   , fieldRenameMap :: Map.Map String String
   , activeKnownRecordShapes :: Set.Set String
   , typedRecordLayouts :: TypedRecordLayouts
@@ -132,6 +139,7 @@ loadStandardDirectives jsonSchemas globalArities = do
       , Tuple "Effect.Ref" "modify_"
       , Tuple "Control.Monad.ST.Internal" "modify_"
       , Tuple "Data.Traversable" "traversableArray"
+      , Tuple "Data.Traversable" "scanl"
       , Tuple "Data.TraversableWithIndex" "traversableWithIndexArray"
       , Tuple "Data.Foldable" "foldM"
       , Tuple "Data.Foldable" "foldMap"
@@ -198,13 +206,15 @@ generateModuleRust
   -> Module Ann
   -> BackendModule
   -> Map.Map String (Set.Set Int)
+  -> Map.Map String (Set.Set Int)
   -> Set.Set String
+  -> CrossModuleRouting
   -> Effect EmittedModuleResult
-generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns externalPhantomFunctors = do
+generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns externalRcPborrowFns externalPhantomFunctors crossRouting = do
   tModStart <- if env.profileBuild then Metrics.now else pure 0.0
   let dotted = unwrap backendMod.name
   when env.tracePhases $ env.logProgress ("[purust] codegen " <> dotted)
-  let rsFile = codegenModuleWithMode env.devMode externalPhantomFunctors env.ffiDirectEffFns env.ffiPborrowFns env.typedRecordLayouts
+  let rsFileRaw = codegenModuleWithCrossRouting (crossRouting { explainRouting = env.explainRouting }) env.devMode env.autoPar env.autoGpu externalPhantomFunctors env.ffiDirectEffFns (Map.union env.ffiPborrowFns externalRcPborrowFns) env.typedRecordLayouts
         { threaded: env.threaded
         , moduleValues: eligibleValues (Module coreFnMod)
         , moduleExports: Set.fromFoldable coreFnMod.exports
@@ -217,6 +227,11 @@ generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns 
         , externalStrBorrowFns
         }
         env.globalValueEnums env.globalArities env.globalClassFields (Module coreFnMod) backendMod
+  rsFile <- if env.explainRouting then do
+      let extracted = extractAndStripRoutingLines rsFileRaw
+      for_ extracted.lines \line -> Console.error ("[purust-routing] " <> line)
+      pure extracted.code
+    else pure rsFileRaw
   elapsed <- if env.profileBuild then do
       tModEnd <- Metrics.now
       pure (Int.round (tModEnd - tModStart))
@@ -277,9 +292,11 @@ generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns 
         Tuple _ Nothing -> ""
       ) (Map.toUnfoldable foreignArr)
   let ffiContent = ffiContentRaw <> stdlibNowHelpers modName ffiContentRaw
-      cargo = case ffiPathMb of
-        Just _ -> encodeCrateList (scanRustExternalCrates ffiContent)
-        Nothing -> ""
+      ffiCrates = case ffiPathMb of
+        Just _ -> scanRustExternalCrates ffiContent
+        Nothing -> []
+      gpuCrates = if String.contains (Pattern "purust_gpu::") rsFile then [ "purust_gpu" ] else []
+      cargo = encodeCrateList (ffiCrates <> gpuCrates)
       combinedRust = rsFile <> "\n" <> ffiContent
       opaqueTypes = foreignTypeForwards source combinedRust
       rawModules = Set.toUnfoldable (Purust.ASTCollector.collectModulesModule (Module coreFnMod)) :: Array String

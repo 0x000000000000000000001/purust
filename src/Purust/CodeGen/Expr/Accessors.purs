@@ -7,7 +7,7 @@ module Purust.CodeGen.Expr.Accessors
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendAccessor(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, fieldKindUnwrapFromValue, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, fieldKindUnwrapFromValue, lookupRecordFieldKind)
 import Purust.DataLayout (isValueEnum)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
@@ -115,6 +115,9 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                     let fIdent = recordFieldIdent renames k
                         sf = fieldBase renames k
                     in case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                      Just (FieldRecord childSn _ _)
+                        | reuseContext.targetUnboxedRet == Just (UnboxedClosedRecord childSn) ->
+                            "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> " } else { let __ub_v = __rb.get_" <> sf <> "(); if let std::option::Option::Some(__ub_r) = purust_core::" <> childSn <> "::borrow_from_value(&__ub_v) { *__ub_r } else { *__ub_v.__purust_materialize_" <> childSn <> "() } } }"
                       Just fk ->
                         if fieldKindMatchesType fk resultTy then
                           "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> fieldKindReadExpr currentMod fk ("__rr." <> fIdent) <> " } else { " <> fieldKindUnwrapFromValue currentMod fk ("__rb.get_" <> sf <> "()") <> " } }"
@@ -135,27 +138,32 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                       boxUnbox renames valueEnums globalClassFields currentMod resultTy Any ("(" <> refExpr <> ").__purust_get_field(" <> show k <> ").expect(\"Missing record field\")")
                     else
                       boxUnbox renames valueEnums globalClassFields currentMod resultTy Any ("(" <> refExpr <> ").get_" <> fieldBase renames k <> "()")
-                borrowedCtorFieldBase = if not nativeFields && not reuseContext.devMode && operandType base == "crate::UnknownType" then
-                    case stripCodegenWrappers base of
+                emitBorrowedValueBase depth target useRef
+                  | depth >= 6 = Nothing
+                  | otherwise = case stripCodegenWrappers target of
                       NeutralExpr (Accessor innerBase (GetCtorField (Qualified innerMbMod _) _ (ProperName innerTyStr) (Ident innerCtor) _ innerIdx))
-                        | isNothing (matchStackListHeadAccess currentMod reuseContext.stackListParams base)
-                        , isNothing (matchUnboxedVarField renames valueEnums currentMod globalClassFields reuseContext.unboxedVars alive base) ->
+                        | isNothing (matchStackListHeadAccess currentMod reuseContext.stackListParams target)
+                        , isNothing (matchUnboxedVarField renames valueEnums currentMod globalClassFields reuseContext.unboxedVars alive target) ->
                             let innerMod = case innerMbMod of
                                   Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
                                   Nothing -> currentMod
                             in case localVarName innerBase >>= \nm -> Map.lookup nm reuseContext.borrowedTupleVars of
-                              Just tv | innerMod == "Data_Tuple" && sanitizeIdent innerCtor == "Tuple" && ((innerIdx == 0 && not tv.kIsStr) || innerIdx == 1) ->
-                                let tVar = if innerIdx == 0 then tv.kVar else tv.vVar
-                                in case Map.lookup tVar reuseContext.directRecPtrVars of
-                                  Just dr | Set.member k dr.fieldSet ->
-                                    let fIdent = recordFieldIdent renames k
-                                    in Just $ case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k of
-                                      Just fk ->
-                                        if fieldKindMatchesType fk resultTy then fieldKindReadExpr currentMod fk (dr.ptrVar <> "." <> fIdent)
-                                        else boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (fieldKindBoxExpr fk (dr.ptrVar <> "." <> fIdent))
-                                      Nothing -> boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().clone()")
-                                  _ -> Just (emitDirectFieldRead tVar)
-                              _ ->
+                              Just tv ->
+                                if innerMod == "Data_Tuple" && sanitizeIdent innerCtor == "Tuple" && ((innerIdx == 0 && not tv.kIsStr) || innerIdx == 1) then
+                                  let tVar = if innerIdx == 0 then tv.kVar else tv.vVar
+                                  in case Map.lookup tVar reuseContext.directRecPtrVars of
+                                    Just dr ->
+                                      if depth == 0 && Set.member k dr.fieldSet then
+                                        let fIdent = recordFieldIdent renames k
+                                        in Just $ case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k of
+                                          Just fk ->
+                                            if fieldKindMatchesType fk resultTy then fieldKindReadExpr currentMod fk (dr.ptrVar <> "." <> fIdent)
+                                            else boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (fieldKindBoxExpr fk (dr.ptrVar <> "." <> fIdent))
+                                          Nothing -> boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (dr.ptrVar <> "." <> fIdent <> ".as_ref().unwrap().clone()")
+                                      else Nothing
+                                    Nothing -> Just (useRef tVar)
+                                else Nothing
+                              Nothing ->
                                 if not (isValueEnum valueEnums innerMod innerTyStr) then
                                   let innerEnum = if innerMod == currentMod then "crate::" <> sanitizeIdent innerTyStr else "Purs_" <> innerMod <> "::" <> sanitizeIdent innerTyStr
                                       matchInnerEnum = case reuseContext.activeArena of
@@ -167,13 +175,84 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                                         Just cTy -> fromMaybe Any (Array.index (extractAllArgTypes cTy) innerIdx)
                                         Nothing -> Any
                                       innerFieldRepr = codegenExprTypeWithValueEnums valueEnums currentMod false innerFieldTy
+                                      rfVar = if depth == 0 then "__rf" else "__rf_" <> show depth
                                   in if innerFieldRepr == "crate::UnknownType" || innerFieldRepr == "purust_core::Value" then
-                                       let innerMatchArgs = String.joinWith ", " (map (\i -> if i == innerIdx then "ref __rf" else "_") (Array.range 0 innerIdx)) <> (if innerIdx >= 0 then ", .." else "")
+                                       let innerMatchArgs = String.joinWith ", " (map (\i -> if i == innerIdx then "ref " <> rfVar else "_") (Array.range 0 innerIdx)) <> (if innerIdx >= 0 then ", .." else "")
                                        in Just (emitBorrowedAdt innerBase innerMod innerTyStr matchInnerEnum alive (\innerRef ->
-                                            "{ match " <> innerRef <> " { " <> matchInnerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => " <> emitDirectFieldRead "__rf" <> ", _ => unreachable!() } }"))
+                                            "{ match " <> innerRef <> " { " <> matchInnerEnum <> "::" <> sanitizeIdent innerCtor <> "(" <> innerMatchArgs <> ") => " <> useRef rfVar <> ", _ => unreachable!() } }"))
                                      else Nothing
                                 else Nothing
+                      NeutralExpr (Accessor innerBase (GetProp innerK))
+                        | isNothing (inlineLocalRecordHelperProp currentMod reuseContext.localRecordHelpers innerBase innerK)
+                        , isNothing (matchStackListHeadAccess currentMod reuseContext.stackListParams target)
+                        , isNothing (matchUnboxedVarField renames valueEnums currentMod globalClassFields reuseContext.unboxedVars alive target) ->
+                            let innerBaseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound innerBase
+                                innerNative = case unwrapType innerBaseTy of
+                                  ADT _ _ _ -> codegenExprTypeWithValueEnums valueEnums currentMod false innerBaseTy /= "crate::UnknownType"
+                                  _ -> false
+                                innerIsSpecialLocal = case localVarName innerBase of
+                                  Just nm ->
+                                    Map.member nm reuseContext.unboxedVars
+                                      || Map.member nm reuseContext.unboxedRecStateVars
+                                      || Map.member nm reuseContext.scalarizedRecExitVars
+                                      || Map.member nm reuseContext.borrowedTupleVars
+                                      || Map.member nm reuseContext.localRecordHelpers
+                                      || Set.member nm reuseContext.borrowedAdtVars
+                                      || Set.member nm reuseContext.borrowedRcAdtVars
+                                      || Set.member nm reuseContext.borrowedStrVars
+                                      || Map.member nm reuseContext.intArraySliceVars
+                                      || Map.member nm reuseContext.numArraySliceVars
+                                      || Map.member nm reuseContext.stackListParams
+                                  Nothing -> false
+                                tupleDirectRec = case stripCodegenWrappers innerBase of
+                                  NeutralExpr (Accessor tupBase (GetCtorField (Qualified tupMbMod _) _ _ (Ident tupCtor) _ tupIdx))
+                                    | Just tv <- localVarName tupBase >>= \nm -> Map.lookup nm reuseContext.borrowedTupleVars
+                                    , tupMod <- case tupMbMod of
+                                        Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                                        Nothing -> currentMod
+                                    , tupMod == "Data_Tuple" && sanitizeIdent tupCtor == "Tuple" && ((tupIdx == 0 && not tv.kIsStr) || tupIdx == 1) ->
+                                        Map.lookup (if tupIdx == 0 then tv.kVar else tv.vVar) reuseContext.directRecPtrVars
+                                  _ -> Nothing
+                                directRecMb = case localVarName innerBase >>= \nm -> Map.lookup nm reuseContext.directRecPtrVars of
+                                  Just dr -> Just dr
+                                  Nothing -> tupleDirectRec
+                            in if innerNative || innerIsSpecialLocal || operandType innerBase /= "crate::UnknownType" then Nothing
+                               else case directRecMb of
+                                 Just dr
+                                   | Set.member innerK dr.fieldSet ->
+                                     case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName innerK of
+                                       Nothing ->
+                                         Just (useRef (dr.ptrVar <> "." <> recordFieldIdent renames innerK <> ".as_ref().unwrap()"))
+                                       Just (FieldRecord childSn _ _) | depth == 0 ->
+                                         let cExpr = dr.ptrVar <> "." <> recordFieldIdent renames innerK <> "." <> recordFieldIdent renames k
+                                         in case lookupRecordFieldKind reuseContext.typedRecordLayouts childSn k of
+                                           Just (FieldRecord grandSn _ _) | reuseContext.targetUnboxedRet == Just (UnboxedClosedRecord grandSn) ->
+                                             Just cExpr
+                                           Just fk ->
+                                             Just (if fieldKindMatchesType fk resultTy then fieldKindReadExpr currentMod fk cExpr
+                                                   else boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (fieldKindBoxExpr fk cExpr))
+                                           Nothing -> Nothing
+                                       _ -> Nothing
+                                 _ -> case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes innerBaseTy of
+                                   Just innerRec
+                                     | Set.member innerK innerRec.fieldSet
+                                     , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts innerRec.structName innerK) ->
+                                         let dStr = show depth
+                                             fIdent = recordFieldIdent renames innerK
+                                             sf = fieldBase renames innerK
+                                             cowVar = "__purust_br_cow_" <> dStr
+                                             rbVar = "__purust_br_rb_" <> dStr
+                                             rrVar = "__purust_br_rr_" <> dStr
+                                             wrapRef innerRef =
+                                               "{ let " <> cowVar <> ": std::borrow::Cow<'_, crate::UnknownType> = { let " <> rbVar <> " = " <> innerRef <> "; if let std::option::Option::Some(" <> rrVar <> ") = purust_core::" <> innerRec.structName <> "::borrow_from_value(" <> rbVar <> ") { std::borrow::Cow::Borrowed(" <> rrVar <> "." <> fIdent <> ".as_ref().unwrap()) } else { std::borrow::Cow::Owned(" <> rbVar <> ".get_" <> sf <> "()) } }; " <> useRef (cowVar <> ".as_ref()") <> " }"
+                                         in case localVarName innerBase of
+                                           Just nm | Set.member nm reuseContext.borrowedRefValVars -> Just (wrapRef nm)
+                                           Just nm | isUnconvertedLocal operandType innerBase -> Just (wrapRef ("&(" <> nm <> ")"))
+                                           _ -> emitBorrowedValueBase (depth + 1) innerBase wrapRef
+                                   _ -> Nothing
                       _ -> Nothing
+                borrowedCtorFieldBase = if not nativeFields && not reuseContext.devMode && operandType base == "crate::UnknownType" then
+                    emitBorrowedValueBase 0 base emitDirectFieldRead
                   else Nothing
             in case borrowedCtorFieldBase of
               Just cfb -> cfb
@@ -194,6 +273,9 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                   Just dr | Set.member k dr.fieldSet ->
                     let fIdent = recordFieldIdent renames k
                     in case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k of
+                      Just (FieldRecord childSn _ _)
+                        | reuseContext.targetUnboxedRet == Just (UnboxedClosedRecord childSn) ->
+                            "(" <> dr.ptrVar <> "." <> fIdent <> ")"
                       Just fk ->
                         if fieldKindMatchesType fk resultTy then fieldKindReadExpr currentMod fk (dr.ptrVar <> "." <> fIdent)
                         else boxUnbox renames valueEnums globalClassFields currentMod resultTy Any (fieldKindBoxExpr fk (dr.ptrVar <> "." <> fIdent))

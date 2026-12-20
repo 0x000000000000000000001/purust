@@ -24,7 +24,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level)
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, isInlineCopyRecord, lookupRecordFieldKind, matchesTargetRecordStruct, resolveSpecializedRecordStruct)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, isInlineCopyRecord, lookupRecordFieldKind, matchesTargetRecordStruct, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, copyScalarType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, boxedTyForUnboxed, inferTypeExpr, shadowReuseVars, unboxRet, viewSliceOf)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, rewriteDeadRecordBaseAccessesWith)
@@ -87,7 +87,10 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , hoistedCtorFields = Map.empty
       , intArraySliceVars = Map.empty
       , int32SliceVars = Set.empty
+      , numArraySliceVars = Map.empty
+      , f32ArraySliceVars = Map.empty
       , boxedArraySliceVars = Map.empty
+      , flatRecSliceVars = Map.empty
       , sliceOnlyIntVars = Set.empty
       , adtArraySliceVars = Map.empty
       , countedLoopBounds = Nothing
@@ -98,6 +101,7 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
       , provenIntCtorVars = Map.empty
       , altFailJoin = Nothing
       , directRecPtrVars = Map.empty
+      , ownedDirectRecVars = Map.empty
       , activeArena = Nothing
       , localArenaRecLoops = Map.empty
       , activeScopedEnv = Nothing
@@ -187,7 +191,10 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
         Just lInfo
           | not lInfo.isEffect
           , isNothing lInfo.unboxedRet
+          , Map.isEmpty lInfo.directRecParams
           , Set.isEmpty lInfo.intSliceCaps
+          , Set.isEmpty lInfo.numSliceCaps
+          , Set.isEmpty lInfo.f32SliceCaps
           , Set.isEmpty lInfo.boxedSliceCaps
           , arity <- Array.length lInfo.paramTypes
           , arity > 0 && arity <= maxNativeFunctionArity ->
@@ -260,14 +267,17 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
             _ ->
               if Set.member name reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> name <> ")"
               else if Set.member name reuseContext.borrowedRefValVars then "(*" <> name <> ").clone()"
-              else case Map.lookup name reuseContext.deferredDirectEffVars of
-                Just d | inEffectBlock ->
+              else case Map.lookup name reuseContext.directRecPtrVars, Map.lookup name reuseContext.deferredDirectEffVars of
+                Just dr, _ -> case Map.lookup name reuseContext.ownedDirectRecVars of
+                  Just ov | not (Set.member name alive) -> "purust_core::" <> dr.structName <> "::into_value(" <> ov <> ")"
+                  _ -> "purust_core::" <> dr.structName <> "::into_value((*(" <> dr.ptrVar <> ")).clone())"
+                Nothing, Just d | inEffectBlock ->
                   let argPass =
                         if d.arity == 0 then ""
                         else if d.arity == 1 then (if Set.member name alive then name <> ".clone()" else name)
                         else String.joinWith ", " (Array.mapWithIndex (\i _ -> name <> "." <> show i <> (if Set.member name alive then ".clone()" else "")) (Array.replicate d.arity unit))
                   in d.effName <> "(" <> argPass <> ")"
-                _ -> case Map.lookup name reuseContext.hoParamVars of
+                _, _ -> case Map.lookup name reuseContext.hoParamVars of
                   Just sig ->
                     let rawHo = if Set.member name alive then name <> ".clone()" else name
                         isI32Ho = Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
@@ -282,7 +292,9 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
                     if Set.member name alive
                       || Map.member name reuseContext.intArraySliceVars
                       || Map.member name reuseContext.numArraySliceVars
+                      || Map.member name reuseContext.f32ArraySliceVars
                       || Map.member name reuseContext.boxedArraySliceVars
+                      || Map.member name reuseContext.flatRecSliceVars
                       || Map.member name reuseContext.adtArraySliceVars
                     then name <> ".clone()"
                     else name
@@ -298,7 +310,10 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
         let raw = if Set.member name alive then name <> ".clone()" else name
         in convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod vk tk raw
       Just vk, Nothing ->
-        boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod vk (if Set.member name alive then name <> ".clone()" else name)
+        let raw = if Set.member name alive then name <> ".clone()" else name
+            boxed = boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod vk raw
+            localTy = fromMaybe Any (Map.lookup name bound)
+        in boxUnbox renames valueEnums globalClassFields currentMod localTy (boxedTyForUnboxed vk) boxed
       Nothing, Just tk ->
         if tk == UnboxedStrArray && Map.member name reuseContext.snocStrParams then
           case reuseContext.fusedInlineStr of
@@ -317,9 +332,14 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
                 ) sr.fields)
                 derefP = if Set.member name reuseContext.borrowedRefValVars then name else "&" <> name
             in "{ let mut __nr = if let std::option::Option::Some(__rr) = purust_core::" <> sn <> "::borrow_from_value(" <> derefP <> ") { (*__rr).clone() } else { *(" <> derefP <> ").clone().__purust_materialize_" <> sn <> "() }; if " <> sr.dirtyVar <> " { " <> directSetters <> " } __nr }"
-          _, _ ->
-            let localTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
-            in unboxRet renames valueEnums globalClassFields currentMod tk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed tk) localTy localBase)
+          _, _ -> case Map.lookup name reuseContext.directRecPtrVars, tk of
+            Just dr, UnboxedClosedRecord sn | dr.structName == sn ->
+              case Map.lookup name reuseContext.ownedDirectRecVars of
+                Just ov | not (Set.member name alive) -> ov
+                _ -> "(*(" <> dr.ptrVar <> ")).clone()"
+            _, _ ->
+              let localTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
+              in unboxRet renames valueEnums globalClassFields currentMod tk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed tk) localTy localBase)
       Nothing, Nothing -> localBase
 
 emitLitArm :: ExprCtx -> Literal NeutralExpr -> String
@@ -360,6 +380,14 @@ emitLitArray { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCon
                   let aCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForA false a
                       aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound a
                   in pushVec <> ".push(" <> boxUnbox renames valueEnums globalClassFields currentMod Any aTy aCode <> ");"
+                PushFlatRec pushVec sn ->
+                  let recCtx = boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord sn) }
+                      aCode = emitExpr renames valueEnums currentMod allZeroArity recCtx Nothing aritiesMap globalClassFields bound aliveForA false a
+                  in pushVec <> ".push(" <> aCode <> ");"
+                PushFlatRecStack bufVar idxVar sn cap ->
+                  let recCtx = boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord sn) }
+                      aCode = emitExpr renames valueEnums currentMod allZeroArity recCtx Nothing aritiesMap globalClassFields bound aliveForA false a
+                  in "if " <> idxVar <> " < " <> show cap <> " { " <> bufVar <> "[" <> idxVar <> "] = " <> aCode <> "; " <> idxVar <> " += 1; }"
                 YieldStr cbName -> case localVarName a of
                   Just nm | Set.member nm reuseContext.stackStrVars -> cbName <> "(0u64, " <> nm <> ".as_str());"
                   Just nm | Set.member nm reuseContext.borrowedStrVars -> cbName <> "(0u64, " <> nm <> ");"
@@ -410,7 +438,25 @@ emitLitArray { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCon
         else if allNum then
           "crate::mk_number_array(" <> emitVec "f64" (emitElems Number) <> ")"
         else
-          "crate::mk_array(" <> emitVec "crate::UnknownType" (emitElems Any) <> ")"
+          let mbFlatRecSn =
+                if reuseContext.devMode then Nothing
+                else do
+                  recs <- traverse (\a ->
+                    let aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound a
+                    in case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes aTy of
+                      Just r | r.structName /= "Record_a" -> Just r.structName
+                      _ -> Nothing) arr
+                  sn0 <- Array.head recs
+                  guard (Array.all (_ == sn0) recs)
+                  pure sn0
+          in case mbFlatRecSn of
+            Just sn ->
+              let flatElems = Array.zipWith (\a aliveForA ->
+                    emitExpr renames valueEnums currentMod allZeroArity (elemReuse { targetUnboxedRet = Just (UnboxedClosedRecord sn) }) Nothing aritiesMap globalClassFields bound aliveForA false a
+                  ) arr suffixAlive
+              in "purust_core::mk_flat_records::<purust_core::" <> sn <> ">(" <> emitVec ("purust_core::" <> sn) flatElems <> ")"
+            Nothing ->
+              "crate::mk_array(" <> emitVec "crate::UnknownType" (emitElems Any) <> ")"
 
 emitLitRecord :: ExprCtx -> Array (Prop NeutralExpr) -> String
 emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive } props =
@@ -432,15 +478,18 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
       let fields = String.joinWith ", " (Array.mapWithIndex (\i (Prop k v) ->
             let subsequent = Array.drop (i + 1) props
                 aliveForV = Set.union alive (Array.foldl Set.union Set.empty (map (\(Prop _ sv) -> freeVariables sv) subsequent))
-                vCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForV false v
-                vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
-                targetTy = case lookupRecordFieldKind reuseContext.typedRecordLayouts targetSn k of
-                  Just fk -> fieldKindExprType fk
-                  Nothing -> Any
-                vFinal = boxUnbox renames valueEnums globalClassFields currentMod targetTy vTy vCode
             in case lookupRecordFieldKind reuseContext.typedRecordLayouts targetSn k of
-              Just fk -> recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk vFinal
-              Nothing -> recordFieldIdent renames k <> ": Some(" <> vFinal <> ")"
+              Just (FieldRecord childSn _ _) ->
+                let vCode = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord childSn) }) Nothing aritiesMap globalClassFields bound aliveForV false v
+                in recordFieldIdent renames k <> ": " <> vCode
+              Just fk ->
+                let vCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForV false v
+                    vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
+                in recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk (boxUnbox renames valueEnums globalClassFields currentMod (fieldKindExprType fk) vTy vCode)
+              Nothing ->
+                let vCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForV false v
+                    vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
+                in recordFieldIdent renames k <> ": Some(" <> boxUnbox renames valueEnums globalClassFields currentMod Any vTy vCode <> ")"
           ) props)
       in targetSn <> " { " <> fields <> (if Array.length props > 0 then ", " else "") <> "..Default::default() }"
     _ ->
@@ -476,6 +525,7 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
           guard (not (Set.member srcNm reuseContext.borrowedRcAdtVars))
           guard (not (Map.member srcNm reuseContext.unboxedVars))
           guard (not (Map.member srcNm reuseContext.unboxedRecStateVars))
+          guard (not (Map.member srcNm reuseContext.directRecPtrVars))
           guard (not (Map.member srcNm reuseContext.scalarizedRecExitVars))
           guard (not (Map.member srcNm reuseContext.directRecPtrVars))
           srcTy <- Map.lookup srcNm bound
@@ -492,12 +542,16 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 Accessor b (GetProp k) | localVarName b == Just srcNm -> Set.singleton k
                 _ -> Array.foldl (\acc ch -> Set.union acc (collectReadKeys ch)) Set.empty (exprChildren e)
               readKeys = Array.foldl (\acc (Prop _ v) -> Set.union acc (collectReadKeys v)) Set.empty arrProps
+              mbSrcClosed = closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes srcTy
+              isUnboxedSrcField k = case mbSrcClosed of
+                Just rec -> isJust (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+                Nothing -> false
               detachCandidates = case unwrapType srcTy of
                 Record (Row rowFields Nothing) ->
-                  Set.filter (\k -> case Array.find (\(Tuple fk _) -> fk == k) rowFields of
+                  Set.filter (\k -> not (isUnboxedSrcField k) && case Array.find (\(Tuple fk _) -> fk == k) rowFields of
                     Just (Tuple _ ft) | isScalarFieldTy ft -> false
                     _ -> true) readKeys
-                _ -> readKeys
+                _ -> Set.filter (not <<< isUnboxedSrcField) readKeys
               reserved0 = Set.insert baseVar (Set.union propVars (Set.union alive allBoundInProps))
               allocVars = Array.foldl (\st k ->
                 let vn = freshName ("__purust_upd_" <> fieldBase renames k) st.used
@@ -508,7 +562,6 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
           let detachedKeys = Array.foldl (\acc r -> Set.union acc r.detached) Set.empty rwProps
               detachedList = Array.fromFoldable detachedKeys
               detachedVarNames = map (\k -> fromMaybe ("__purust_upd_" <> fieldBase renames k) (Map.lookup k detachVarMap)) detachedList
-              mbSrcClosed = closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes srcTy
               sameStruct = case mbSrcClosed of
                 Just rec -> rec.structName == structName
                   && Array.length arrProps == Set.size rec.fieldSet
@@ -537,15 +590,22 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
         propCodeWith ctx curBound listProps setter i (Prop k v) =
           let subsequent = Array.drop (i + 1) listProps
               aliveForV = Set.union alive (Array.foldl Set.union Set.empty (map (\(Prop _ sv) -> freeVariables sv) subsequent))
-              vCode = emitExpr renames valueEnums currentMod allZeroArity ctx Nothing aritiesMap globalClassFields curBound aliveForV false v
-              vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
           in if setter then
-            "(" <> show k <> ", " <> boxUnbox renames valueEnums globalClassFields currentMod Any vTy vCode <> ")"
+            let vCode = emitExpr renames valueEnums currentMod allZeroArity ctx Nothing aritiesMap globalClassFields curBound aliveForV false v
+                vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+            in "(" <> show k <> ", " <> boxUnbox renames valueEnums globalClassFields currentMod Any vTy vCode <> ")"
           else case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of
+            Just (FieldRecord childSn _ _) ->
+              let vCode = emitExpr renames valueEnums currentMod allZeroArity (ctx { targetUnboxedRet = Just (UnboxedClosedRecord childSn) }) Nothing aritiesMap globalClassFields curBound aliveForV false v
+              in recordFieldIdent renames k <> ": " <> vCode
             Just fk ->
-              recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk (boxUnbox renames valueEnums globalClassFields currentMod (fieldKindExprType fk) vTy vCode)
+              let vCode = emitExpr renames valueEnums currentMod allZeroArity ctx Nothing aritiesMap globalClassFields curBound aliveForV false v
+                  vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+              in recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk (boxUnbox renames valueEnums globalClassFields currentMod (fieldKindExprType fk) vTy vCode)
             Nothing ->
-              recordFieldIdent renames k <> ": Some(" <> boxUnbox renames valueEnums globalClassFields currentMod Any vTy vCode <> ")"
+              let vCode = emitExpr renames valueEnums currentMod allZeroArity ctx Nothing aritiesMap globalClassFields curBound aliveForV false v
+                  vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
+              in recordFieldIdent renames k <> ": Some(" <> boxUnbox renames valueEnums globalClassFields currentMod Any vTy vCode <> ")"
       in case deadRecPlan of
         Just dp ->
           let detachVarOf k = fromMaybe ("__purust_upd_" <> fieldBase renames k) (Map.lookup k dp.detachVarMap)
@@ -604,25 +664,34 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                     -- or emitting drop(dp.baseVar) when earlyDropBase is false),
                     -- so nested record literals/updates cannot move dp.baseVar early.
                     aliveForV = Set.union (if dp.sameStruct || not dp.earlyDropBase then Set.insert dp.baseVar alive else alive) (Array.foldl Set.union Set.empty (map (\(Prop _ sv) -> freeVariables sv) subsequent))
-                    vCode = emitExpr renames valueEnums currentMod allZeroArity valCtx Nothing aritiesMap globalClassFields stagedBound aliveForV false v
-                    vTy = inferTypeExpr currentMod aritiesMap globalClassFields stagedBound v
-                    targetTy = case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of
-                      Just fk -> fieldKindExprType fk
-                      Nothing -> Any
-                    vFinal = boxUnbox renames valueEnums globalClassFields currentMod targetTy vTy vCode
+                    vFinal = case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of
+                      Just (FieldRecord childSn _ _) ->
+                        emitExpr renames valueEnums currentMod allZeroArity (valCtx { targetUnboxedRet = Just (UnboxedClosedRecord childSn) }) Nothing aritiesMap globalClassFields stagedBound aliveForV false v
+                      mbFk ->
+                        let vCode = emitExpr renames valueEnums currentMod allZeroArity valCtx Nothing aritiesMap globalClassFields stagedBound aliveForV false v
+                            vTy = inferTypeExpr currentMod aritiesMap globalClassFields stagedBound v
+                            targetTy = case mbFk of
+                              Just fk -> fieldKindExprType fk
+                              Nothing -> Any
+                        in boxUnbox renames valueEnums globalClassFields currentMod targetTy vTy vCode
                 in "    let _lit_v_" <> show i <> " = " <> vFinal <> ";\n") rwArr
               valStmts = emitValStmtsWith stagedReuse
               fieldInits = String.joinWith ", " (Array.mapWithIndex (\i (Prop k _) -> case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of
+                Just (FieldRecord _ _ _) -> recordFieldIdent renames k <> ": _lit_v_" <> show i
                 Just fk -> recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk ("_lit_v_" <> show i)
                 Nothing -> recordFieldIdent renames k <> ": Some(_lit_v_" <> show i <> ")") rwArr)
               buildNew = "purust_core::" <> structName <> "::into_value(" <> structName <> " { " <> fieldInits <> ", ..Default::default() })"
+              isInlineTarget = isInlineCopyRecord reuseContext.typedRecordLayouts structName (map (\(Prop k _) -> k) rwArr)
               canHoistSameStructMatch = dp.sameStruct && Array.null dp.detachedList && Array.null dp.dropFields && case dp.mbSrcClosed of
                 Just rec | rec.structName == structName && structName /= "Record_a" ->
                   Array.all (\(Prop _ v) -> onlyBorrowedRefPropUses dp.baseVar v && allDirectRecPropsValid dp.baseVar rec.fieldSet v) rwArr
                 _ -> false
-              finishCode = if dp.sameStruct then
+              finishCode = if isInlineTarget && Array.null dp.detachedList && Array.null dp.dropFields then
+                "    " <> buildNew <> "\n"
+              else if dp.sameStruct then
                 let clearedSet = Set.union (Set.fromFoldable dp.detachedList) (Set.fromFoldable dp.dropFields)
                     fastAssigns = Array.mapWithIndex (\i (Prop k _) -> case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of
+                      Just (FieldRecord _ _ _) -> "__rm." <> recordFieldIdent renames k <> " = _lit_v_" <> show i <> ";"
                       Just fk -> "__rm." <> recordFieldIdent renames k <> " = " <> fieldKindStoreExpr fk ("_lit_v_" <> show i) <> ";"
                       Nothing ->
                         if Set.member k clearedSet then
@@ -641,13 +710,19 @@ emitLitRecord { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 fastValCtx = stagedReuse { directRecPtrVars = Map.insert dp.baseVar { structName, fieldSet: recFieldSet, ptrVar: "__rr", isMut: false, stSlot: Nothing } stagedReuse.directRecPtrVars }
                 fastValStmts = emitValStmtsWith fastValCtx
                 fastAssigns = Array.mapWithIndex (\i (Prop k _) -> case lookupRecordFieldKind reuseContext.typedRecordLayouts structName k of
+                  Just (FieldRecord _ _ _) -> "__rm." <> recordFieldIdent renames k <> " = _lit_v_" <> show i <> ";"
                   Just fk -> "__rm." <> recordFieldIdent renames k <> " = " <> fieldKindStoreExpr fk ("_lit_v_" <> show i) <> ";"
                   Nothing -> "__rm." <> recordFieldIdent renames k <> " = std::option::Option::Some(_lit_v_" <> show i <> ");") rwArr
+                fastFinish =
+                  if isInlineTarget then
+                    "        " <> buildNew <> "\n"
+                  else
+                    "        let __rm = purust_core::" <> structName <> "::make_mut_in_value(&mut " <> dp.baseVar <> ").unwrap();\n        " <> String.joinWith "\n        " fastAssigns <> "\n        " <> dp.baseVar <> "\n"
             in "{\n" <> baseCode <>
                "    if purust_core::" <> structName <> "::is_value(&" <> dp.baseVar <> ") {\n" <>
                "        let __rr = purust_core::" <> structName <> "::borrow_from_value(&" <> dp.baseVar <> ").unwrap();\n" <>
                String.joinWith "" fastValStmts <>
-               "        let __rm = purust_core::" <> structName <> "::make_mut_in_value(&mut " <> dp.baseVar <> ").unwrap();\n        " <> String.joinWith "\n        " fastAssigns <> "\n        " <> dp.baseVar <> "\n    } else {\n" <>
+               fastFinish <> "    } else {\n" <>
                String.joinWith "" valStmts <>
                "        " <> buildNew <> "\n    }\n}"
           else

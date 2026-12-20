@@ -21,7 +21,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.TypeRepr.Names (recordFieldIdentReference, recordStructNameReference, sanitizeIdentPure)
-import Purust.CodeGen.TypeRepr.Render (codegenExprTypeWithValueEnumsPure, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (codegenExprTypeWithValueEnumsPure, isFloat32Type, unwrapType)
 import Purust.DataLayout (ValueEnums, isForeignHandle, isValueEnum)
 
 stripLeadingComment :: String -> String
@@ -203,10 +203,10 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
            else code
 
       _, _ ->
-        let isActADT = case unwrapType actual of 
+        let isActADT = not (isFloat32Type actual) && case unwrapType actual of
               ADT _ _ _ -> true
               _ -> false
-            isExpADT = case unwrapType expected of
+            isExpADT = not (isFloat32Type expected) && case unwrapType expected of
               ADT _ _ _ -> true
               _ -> false
             -- A class dictionary is a native struct; box it as the record shape so
@@ -333,8 +333,14 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
         else if expStr == "f64" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
           fromMaybe ("(" <> code <> ").into_number()") (stripBoxedScalarWrapper "crate::mk_number(" code)
         else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "f64" then "crate::mk_number(" <> code <> ")"
+        else if expStr == "f32" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
+          fromMaybe ("(" <> code <> ").into_float32()") (stripBoxedScalarWrapper "crate::mk_float32(" code)
+        else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "f32" then
+          fromMaybe ("crate::mk_float32(" <> code <> ")") (stripIntoMethodSuffix ").into_float32()" code)
         else if expStr == "f64" && actStr == "i64" then "(" <> code <> " as f64)"
         else if expStr == "i64" && actStr == "f64" then "(" <> code <> " as i64)"
+        else if expStr == "f64" && actStr == "f32" then "(" <> code <> " as f64)"
+        else if expStr == "f32" && actStr == "f64" then "(" <> code <> " as f32)"
         else if expStr == "char" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
           fromMaybe ("(" <> code <> ").into_char()") (stripBoxedScalarWrapper "crate::mk_char(" code)
         else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "char" then
@@ -351,8 +357,8 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
         -- concrete scalars or nominal ADTs. Route through Value so runtime tags
         -- are preserved and any incompatible branch compiles and fails cleanly
         -- only if dynamically reached.
-        else if (isActADT && Array.elem expStr [ "()", "i64", "f64", "bool", "char", "purust_core::PursString" ])
-             || (Array.elem actStr [ "()", "i64", "f64", "bool", "char", "purust_core::PursString" ] && Array.elem expStr [ "()", "i64", "f64", "bool", "char", "purust_core::PursString" ])
+        else if (isActADT && Array.elem expStr [ "()", "i64", "f64", "f32", "bool", "char", "purust_core::PursString" ])
+             || (Array.elem actStr [ "()", "i64", "f64", "f32", "bool", "char", "purust_core::PursString" ] && Array.elem expStr [ "()", "i64", "f64", "f32", "bool", "char", "purust_core::PursString" ])
              || (isActADT && isExpADT) then
           boxUnboxPure renames valueEnums globalClassFields currentMod expected Any
             (boxUnboxPure renames valueEnums globalClassFields currentMod Any actual code)

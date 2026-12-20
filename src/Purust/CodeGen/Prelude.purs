@@ -17,6 +17,7 @@ import Purust.CodeGen.Effect.Traversals (reprItemsSource, typedTraversalsSource)
 import Purust.CodeGen.Prelude.Arena (arenaRuntimeSource)
 import Purust.CodeGen.Prelude.ArrayShow (arrayAndShowRuntimeSource, thunkAndRecordASource)
 import Purust.CodeGen.Prelude.FfiRuntime (ffiRuntimeSource)
+import Purust.CodeGen.Prelude.Parallel (parallelRuntimeSource)
 import Purust.CodeGen.Prelude.Primitives (primitivesRuntimeSource)
 import Purust.CodeGen.Prelude.PursString (pursStringRuntimeSource)
 import Purust.CodeGen.Prelude.Records (RecordNames, emitRecordSectionsFiltered)
@@ -165,6 +166,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    Null,\n" <>
   "    Int(i64),\n" <>
   "    Number(f64),\n" <>
+  "    Float32(f32),\n" <>
   "    Bool(bool),\n" <>
   "    Char(char),\n" <>
   inlineRecordVariants <>
@@ -179,6 +181,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    Int32Array(std::rc::Rc<Vec<i32>>),\n" <>
   "    IntArray(std::rc::Rc<Vec<i64>>),\n" <>
   "    NumberArray(std::rc::Rc<Vec<f64>>),\n" <>
+  "    Float32Array(std::rc::Rc<Vec<f32>>),\n" <>
   "    SharedString(PursString),\n" <>
   "    String(String),\n" <>
   funcVariants <>
@@ -211,6 +214,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::Int32Array(v) => Value::Int32Array(std::rc::Rc::clone(v)),\n" <>
   "            Value::IntArray(v) => Value::IntArray(std::rc::Rc::clone(v)),\n" <>
   "            Value::NumberArray(v) => Value::NumberArray(std::rc::Rc::clone(v)),\n" <>
+  "            Value::Float32Array(v) => Value::Float32Array(std::rc::Rc::clone(v)),\n" <>
   "            Value::SharedString(v) => Value::SharedString(v.clone()),\n" <>
   "            Value::Func1(v) => Value::Func1(v.clone()),\n" <>
   "            Value::Func2(v) => Value::Func2(v.clone()),\n" <>
@@ -252,6 +256,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::IntArray(v) => Some((2, std::rc::Rc::as_ptr(v) as usize)),\n" <>
   "            Value::Int32Array(v) => Some((4, std::rc::Rc::as_ptr(v) as usize)),\n" <>
   "            Value::NumberArray(v) => Some((5, std::rc::Rc::as_ptr(v) as usize)),\n" <>
+  "            Value::Float32Array(v) => Some((10, std::rc::Rc::as_ptr(v) as usize)),\n" <>
   "            Value::NativeArray(v) => Some((6, std::rc::Rc::as_ptr(v) as usize)),\n" <>
   "            Value::NativeRecord(v) => Some((7, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
   "            Value::Record_a(p) => Some((8, p.as_identity_ptr())),\n" <>
@@ -274,6 +279,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            (Value::Unit, Value::Unit) | (Value::Null, Value::Null) => true,\n" <>
   "            (Value::Int(x), Value::Int(y)) => x == y,\n" <>
   "            (Value::Number(x), Value::Number(y)) => x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),\n" <>
+  "            (Value::Float32(x), Value::Float32(y)) => x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),\n" <>
   "            (Value::Bool(x), Value::Bool(y)) => x == y,\n" <>
   "            (Value::Char(x), Value::Char(y)) => x == y,\n" <>
   "            _ => match (a.typed_ptr_identity(), b.typed_ptr_identity()) {\n" <>
@@ -316,7 +322,8 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   recordStructs <>
   "\n\n" <>
   funcWrappers <>
-  typedTraversalsSource
+  typedTraversalsSource <>
+  parallelRuntimeSource
 
 emitFuncUnwrapForArity :: Int -> String
 emitFuncUnwrapForArity arity =

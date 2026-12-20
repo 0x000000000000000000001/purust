@@ -43,11 +43,14 @@ import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayo
 import Purust.Cache.Bin as Bin
 import Purust.Cargo.Deps (checkLegacyCargoSidecar, loadCargoCatalog)
 import Purust.Cache.ModuleSummary (ModuleSummary, computeModuleSummary, emptyStubModule, hashGlobalLayout)
+import Purust.Cache.RoutingWire (insertMaybeGpuExport, transitiveDepOwners)
 import Purust.Cache.Store (LoadedEntry, ModuleCacheInput, NativeSession)
 import Purust.Cache.Store as Store
 import Purust.Cache.Wire (CachedFfiDirectEff, CachedMeta, hashImplementations, hashInterface)
-import Purust.CodeGen (computeModuleStrBorrowFns, fieldRenames, recordStructName)
+import Purust.CodeGen (computeModuleRcPborrowFns, computeModuleStrBorrowFns, fieldRenames, recordStructName)
+import Purust.CodeGen.Array.AutoPar (computeModuleRoutingExports)
 import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
 import Purust.Emission (withEffectEmitter)
 import Purust.EmitModule (ModuleInput, EmittedModuleResult, generateModuleRust, hashDirectives, loadStandardDirectives, readModuleInput)
 import Purust.ForeignTypes (foreignUnboundTypes)
@@ -139,6 +142,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       orderedEntries = Array.mapMaybe (\k -> Map.lookup k entryByName) lazy.orderedKeys
   cacheInputs <- liftEffect $ Parallel.parMapEffect jobs (scanCacheInput opts.ffiDir) orderedEntries
   let ffiPaths = Map.fromFoldable $ Array.mapMaybe (\ci -> map (\p -> Tuple (sanitizeModKey ci.name) p) ci.ffiPath) cacheInputs
+      depsByMod = Map.fromFoldable $ map (\ci -> Tuple ci.name ci.deps) cacheInputs
   session <- case Store.prepareSession
     { outputDir: opts.sourceDir
     , outDir: opts.outDir
@@ -150,6 +154,8 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
     , jsonSchemas: opts.jsonSchemas
     , jsonLayouts: opts.jsonLayouts
     , jsonArrays: opts.jsonArrays
+    , autoPar: opts.autoPar
+    , autoGpu: opts.autoGpu
     , directivesHash: directivesHash0
     , baseDirectives: baseDirectives0
     , cargoKeysHash: Bin.sha256Utf8 $ String.joinWith "," $ Array.sort $ map _.cargoKey (Array.fromFoldable (Map.values cargoCatalog.userDeps))
@@ -172,30 +178,21 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
   tPrepEnd <- liftEffect Metrics.now
 
   -- Initialize per-module cross-module maps with proven cache hits.
-  strBorrowInit <- liftEffect $ pure $
-    if opts.devMode then Map.empty
-    else foldl (\acc name -> case Map.lookup name preloaded.loaded of
-      Just e -> Map.union e.meta.strBorrowFns acc
-      Nothing -> acc
-    ) Map.empty (Set.toUnfoldable preloaded.provenHits :: Array String)
-  phantomInit <- liftEffect $ pure $
-    if opts.devMode then Set.empty
-    else foldl (\acc name -> case Map.lookup name preloaded.loaded of
-      Just e -> Set.union e.meta.phantomFunctors acc
-      Nothing -> acc
-    ) Set.empty (Set.toUnfoldable preloaded.provenHits :: Array String)
-
+  let provenEntries = if opts.devMode then [] else Array.mapMaybe (flip Map.lookup preloaded.loaded) (Set.toUnfoldable preloaded.provenHits :: Array String)
   -- In `--dev`, publish fresh modules' interface hashes up front so early cutoff
   -- can validate downstream candidates as soon as PBO finishes a fresh module.
   when (opts.devMode && hasCandidates) $ liftEffect do
     for_ (Map.toUnfoldable prep.freshSummaries :: Array (Tuple String ModuleSummary)) \(Tuple nm sum) -> do
-      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns Map.empty Set.empty [] Map.empty
+      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns Map.empty Set.empty [] Map.empty Map.empty Map.empty Nothing
       Store.publishOwnerIfaceHash preloaded.live nm ih
 
-  strBorrowFnsRef <- liftEffect $ Ref.new strBorrowInit
-  phantomFunctorsRef <- liftEffect $ Ref.new phantomInit
+  strBorrowFnsRef <- liftEffect $ Ref.new (foldl (\acc e -> Map.union e.meta.strBorrowFns acc) Map.empty provenEntries)
+  rcPborrowFnsRef <- liftEffect $ Ref.new (foldl (\acc e -> Map.union e.meta.rcPborrowFns acc) Map.empty provenEntries)
+  phantomFunctorsRef <- liftEffect $ Ref.new (foldl (\acc e -> Set.union e.meta.phantomFunctors acc) Set.empty provenEntries)
+  pureFnsRef <- liftEffect $ Ref.new (foldl (\acc e -> Map.union e.meta.pureFns acc) Map.empty provenEntries)
+  gpuModsRef <- liftEffect $ Ref.new (foldl (\acc e -> insertMaybeGpuExport e.meta.gpuExport acc) Map.empty provenEntries)
   readsRef <- liftEffect $ Ref.new (Map.empty :: Map String Observation.Reads)
-  freshEmittedRef <- liftEffect $ Ref.new (Map.empty :: Map String { res :: EmittedModuleResult, backend :: BackendModule, modBorrow :: Map String (Set Int), modPhantom :: Set String, coreFn :: Module Ann })
+  freshEmittedRef <- liftEffect $ Ref.new (Map.empty :: Map String { res :: EmittedModuleResult, backend :: BackendModule, modBorrow :: Map String (Set Int), modRcPborrow :: Map String (Set Int), modPhantom :: Set String, modPureFns :: Map String PureFnInfo, modGpuExport :: Maybe GpuExportMod, coreFn :: Module Ann })
   restoredRef <- liftEffect $ Ref.new (Map.empty :: Map String LoadedEntry)
   modTimingsRef <- liftEffect $ Ref.new ([] :: Array { name :: String, ms :: Int })
 
@@ -219,6 +216,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       , jsonSchemas: opts.jsonSchemas
       , jsonLayouts: opts.jsonLayouts
       , jsonArrays: opts.jsonArrays
+      , autoPar: opts.autoPar, autoGpu: opts.autoGpu, explainRouting: opts.explainRouting
       , fieldRenameMap: prep.fieldRenameMap
       , activeKnownRecordShapes: prep.activeKnownRecordShapes
       , typedRecordLayouts: prep.typedRecordLayouts
@@ -284,12 +282,16 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
                   Store.publishOwnerImplHashes preloaded.live name hashes
                   when (not opts.devMode) do
                     curBor <- Ref.read strBorrowFnsRef
+                    curRcPbor <- Ref.read rcPborrowFnsRef
+                    curPureFns <- Ref.read pureFnsRef
                     let modBor = computeModuleStrBorrowFns prep.globalArities prep.globalClassFields curBor done.coreFnModule done.backendMod
+                        modRcPbor = computeModuleRcPborrowFns prep.globalValueEnums prep.globalArities (Map.union ffiPborrowFns curRcPbor) modBor done.coreFnModule done.backendMod
                         modPhan = computeModulePhantomFunctors done.backendMod
+                        modRout = computeModuleRoutingExports prep.globalValueEnums prep.globalArities curPureFns done.coreFnModule done.backendMod
                         ffiD = fromMaybe { effs: [], pborrows: Map.empty } (Map.lookup name prep.ffiDirectByMod)
                     inp <- lookupOrReadInput done.coreFnModule
                     sum <- lookupOrComputeSummary done.coreFnModule inp
-                    ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns modBor modPhan ffiD.effs ffiD.pborrows
+                    ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns modBor modPhan ffiD.effs ffiD.pborrows modRcPbor modRout.pureFns modRout.gpuExport
                     Store.publishOwnerIfaceHash preloaded.live name ih
                 Parallel.completeJob pboPool done
           )
@@ -307,16 +309,17 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       case Map.lookup name preloaded.loaded of
         Just entry -> do
           when (not opts.devMode) do
-            when (not (Map.isEmpty entry.meta.strBorrowFns)) $
-              Ref.modify_ (Map.union entry.meta.strBorrowFns) strBorrowFnsRef
-            when (not (Set.isEmpty entry.meta.phantomFunctors)) $
-              Ref.modify_ (Set.union entry.meta.phantomFunctors) phantomFunctorsRef
+            when (not (Map.isEmpty entry.meta.strBorrowFns)) $ Ref.modify_ (Map.union entry.meta.strBorrowFns) strBorrowFnsRef
+            when (not (Map.isEmpty entry.meta.rcPborrowFns)) $ Ref.modify_ (Map.union entry.meta.rcPborrowFns) rcPborrowFnsRef
+            when (not (Set.isEmpty entry.meta.phantomFunctors)) $ Ref.modify_ (Set.union entry.meta.phantomFunctors) phantomFunctorsRef
+            when (not (Map.isEmpty entry.meta.pureFns)) $ Ref.modify_ (Map.union entry.meta.pureFns) pureFnsRef
+            Ref.modify_ (insertMaybeGpuExport entry.meta.gpuExport) gpuModsRef
           Ref.modify_ (Map.insert name entry) restoredRef
         Nothing -> Exception.throw (Store.cacheCorruptMarker <> ": missing restored entry for " <> name)
-    generate { coreFnMod, backendMod, externalStrBorrowFns, externalPhantomFunctors, modBorrow, modPhantom } = do
+    generate { coreFnMod, backendMod, externalStrBorrowFns, externalRcPborrowFns, externalPhantomFunctors, crossRouting, modBorrow, modRcPborrow, modPhantom, modPureFns, modGpuExport } = do
       inp <- lookupOrReadInput coreFnMod
-      res <- generateModuleRust emitEnv inp coreFnMod backendMod externalStrBorrowFns externalPhantomFunctors
-      pure { res, backend: backendMod, modBorrow, modPhantom, coreFn: coreFnMod }
+      res <- generateModuleRust emitEnv inp coreFnMod backendMod externalStrBorrowFns externalRcPborrowFns externalPhantomFunctors crossRouting
+      pure { res, backend: backendMod, modBorrow, modRcPborrow, modPhantom, modPureFns, modGpuExport, coreFn: coreFnMod }
     publish item = do
       when opts.profileBuild $
         Ref.modify_ (\xs -> Array.snoc xs { name: item.res.dotted, ms: item.res.elapsed }) modTimingsRef
@@ -345,16 +348,21 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
         , onSkipModule: \_ _ -> pure Nothing
         , onCodegenModule: \_ coreFnMod backendMod _ -> do
             curBorrowFns <- if opts.devMode then pure Map.empty else liftEffect $ Ref.read strBorrowFnsRef
+            curRcPborrowFns <- if opts.devMode then pure Map.empty else liftEffect $ Ref.read rcPborrowFnsRef
             curPhantomFunctors <- if opts.devMode then pure Set.empty else liftEffect $ Ref.read phantomFunctorsRef
-            modBorrow <- if opts.devMode then pure Map.empty else do
-              let b = computeModuleStrBorrowFns prep.globalArities prep.globalClassFields curBorrowFns coreFnMod backendMod
-              when (not (Map.isEmpty b)) $ liftEffect $ Ref.modify_ (Map.union b) strBorrowFnsRef
-              pure b
-            modPhantom <- if opts.devMode then pure Set.empty else do
-              let p = computeModulePhantomFunctors backendMod
-              when (not (Set.isEmpty p)) $ liftEffect $ Ref.modify_ (Set.union p) phantomFunctorsRef
-              pure p
-            enqueue { coreFnMod, backendMod, externalStrBorrowFns: curBorrowFns, externalPhantomFunctors: curPhantomFunctors, modBorrow, modPhantom }
+            curPureFns <- if opts.devMode then pure Map.empty else liftEffect $ Ref.read pureFnsRef
+            curGpuMods <- if opts.devMode then pure Map.empty else liftEffect $ Ref.read gpuModsRef
+            let modBorrow = if opts.devMode then Map.empty else computeModuleStrBorrowFns prep.globalArities prep.globalClassFields curBorrowFns coreFnMod backendMod
+                modRcPborrow = if opts.devMode then Map.empty else computeModuleRcPborrowFns prep.globalValueEnums prep.globalArities (Map.union ffiPborrowFns curRcPborrowFns) modBorrow coreFnMod backendMod
+                modPhantom = if opts.devMode then Set.empty else computeModulePhantomFunctors backendMod
+                modRout = if opts.devMode then { pureFns: Map.empty, gpuExport: Nothing } else computeModuleRoutingExports prep.globalValueEnums prep.globalArities curPureFns coreFnMod backendMod
+            when (not opts.devMode) $ liftEffect do
+              when (not (Map.isEmpty modBorrow)) $ Ref.modify_ (Map.union modBorrow) strBorrowFnsRef
+              when (not (Map.isEmpty modRcPborrow)) $ Ref.modify_ (Map.union modRcPborrow) rcPborrowFnsRef
+              when (not (Set.isEmpty modPhantom)) $ Ref.modify_ (Set.union modPhantom) phantomFunctorsRef
+              when (not (Map.isEmpty modRout.pureFns)) $ Ref.modify_ (Map.union modRout.pureFns) pureFnsRef
+              Ref.modify_ (insertMaybeGpuExport modRout.gpuExport) gpuModsRef
+            enqueue { coreFnMod, backendMod, externalStrBorrowFns: curBorrowFns, externalRcPborrowFns: curRcPborrowFns, externalPhantomFunctors: curPhantomFunctors, crossRouting: { externalPureFns: curPureFns, externalGpuMods: curGpuMods, explainRouting: opts.explainRouting }, modBorrow, modRcPborrow, modPhantom, modPureFns: modRout.pureFns, modGpuExport: modRout.gpuExport }
         }
         modulesList
 
@@ -440,14 +448,15 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
           hasSpec = String.contains (Pattern ("pub fn " <> modKey <> "_spec()")) item.res.generated.code
           myIdx = fromMaybe 0 (Map.lookup name session'.indexByName)
           isEarlierDep d = d /= name && maybe false (_ < myIdx) (Map.lookup d session'.indexByName)
-          depOwners = Array.filter isEarlierDep $ Array.nub $ sum.imports <> Array.mapMaybe (\k -> Map.lookup k keyToDotted) item.res.generated.imports
+          rawDeps = Array.nub $ sum.imports <> Array.mapMaybe (\k -> Map.lookup k keyToDotted) item.res.generated.imports
+          depOwners = Array.filter isEarlierDep $ if String.contains (Pattern "purust_gpu_runtime") item.res.generated.code then transitiveDepOwners depsByMod rawDeps else rawDeps
           modDirectives = foldl (\acc qual ->
             let ref = EvalExtern qual
             in case Semantics.lookupDirective ref acc, Semantics.lookupDirective ref directives of
               Nothing, Nothing -> Semantics.insertDirective ref InlineRef InlineAlways acc
               _, _ -> acc
           ) item.backend.directives (Set.toUnfoldable (untypedPrivateGlobals item.coreFn) :: Array (Qualified Ident))
-      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modBorrow item.modPhantom ffiD.effs ffiD.pborrows
+      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modBorrow item.modPhantom ffiD.effs ffiD.pborrows item.modRcPborrow item.modPureFns item.modGpuExport
       let meta :: CachedMeta
           meta =
             { moduleName: name
@@ -467,6 +476,8 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , phantomFunctors: item.modPhantom
             , ffiDirectEffs: ffiD.effs
             , ffiPborrowFns: ffiD.pborrows
+            , rcPborrowFns: item.modRcPborrow
+            , pureFns: item.modPureFns, gpuExport: item.modGpuExport
             , monoSigHash: sum.monoSigHash
             , recordTypesHash: sum.recordTypesHash
             , coreUsageTokens: toks

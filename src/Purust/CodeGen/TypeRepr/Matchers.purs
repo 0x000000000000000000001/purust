@@ -8,13 +8,16 @@ module Purust.CodeGen.TypeRepr.Matchers
   , classifyEqElemFn
   , isMapValuesFoldrExpr
   , arrayIntrinsicCall
+  , arrayIntrinsicCallWithArities
   ) where
 
 import Prelude
 import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
-import Data.Maybe (Maybe(..), isJust)
+import Data.Map (Map)
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
@@ -24,8 +27,9 @@ import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.TypeRepr.ExprUtils (directCallName, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, stripCodegenWrappers)
 import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
-import Purust.CodeGen.TypeRepr.Render (unwrapType)
+import Purust.CodeGen.TypeRepr.Render (extractAllArgTypes, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), EqElemKind(..), SortOrdKind(..))
+import Purust.ListIntrinsics (classifyBoolFoldMapMonoid)
 
 classifyOrderingTag :: NeutralExpr -> Maybe String
 classifyOrderingTag expr = case stripCodegenWrappers expr of
@@ -286,7 +290,10 @@ isMapValuesFoldrExpr currentMod foldrFn = case stripCodegenWrappers foldrFn of
       Nothing -> false
 
 arrayIntrinsicCall :: String -> Boolean -> NeutralExpr -> Array NeutralExpr -> Maybe ArrayIntrinsic
-arrayIntrinsicCall currentMod inEffectBlock fn args =
+arrayIntrinsicCall = arrayIntrinsicCallWithArities Map.empty
+
+arrayIntrinsicCallWithArities :: Map String ExprType -> String -> Boolean -> NeutralExpr -> Array NeutralExpr -> Maybe ArrayIntrinsic
+arrayIntrinsicCallWithArities aritiesMap currentMod inEffectBlock fn args =
   let
     appKind dict = case directCallName currentMod dict of
       Just "Data_Maybe_applicativeMaybe" -> Just ArrayMonadMaybe
@@ -299,12 +306,68 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
       Just "Effect_monadEffect" | inEffectBlock -> Just ArrayMonadEffect
       Just "Control_Monad_ST_Internal_monadST" | inEffectBlock -> Just ArrayMonadEffect
       _ -> Nothing
+    isAtomicPureArg e = case stripCodegenWrappers e of
+      NeutralExpr (Local _ _) -> true
+      NeutralExpr (Lit (LitInt _)) -> true
+      NeutralExpr (Lit (LitNumber _)) -> true
+      NeutralExpr (Lit (LitBoolean _)) -> true
+      NeutralExpr (Lit (LitChar _)) -> true
+      NeutralExpr (Lit (LitString _)) -> true
+      NeutralExpr (Var _) -> true
+      _ -> false
+    directPartialApp extra f = case stripCodegenWrappers f of
+      NeutralExpr (App g partialArgs)
+        | Just fnName <- directCallName currentMod g
+        , Just fnTy <- Map.lookup fnName aritiesMap
+        , Array.length (extractAllArgTypes fnTy) >= NonEmptyArray.length partialArgs + extra
+        , Array.all isAtomicPureArg (NonEmptyArray.toArray partialArgs) ->
+            Just { g, partialArgs }
+      _ -> Nothing
     asDirectCallback1 f
       | isJust (extractDirectAbsParams 1 f) = Just f
       | Just nm <- localVarName f, nm /= "__purust_arr_el" =
           let pIdent = Just (Ident "__purust_arr_el")
               pLvl = Level (-1)
               eta = NeutralExpr (Abs (NonEmptyArray.singleton (Tuple pIdent pLvl)) (NeutralExpr (App f (NonEmptyArray.singleton (NeutralExpr (Local pIdent pLvl))))))
+          in Just case f of
+            NeutralExpr (Typed ty _) -> NeutralExpr (Typed ty eta)
+            _ -> eta
+      | Just _ <- directCallName currentMod f =
+          let pIdent = Just (Ident "__purust_arr_el")
+              pLvl = Level (-1)
+              eta = NeutralExpr (Abs (NonEmptyArray.singleton (Tuple pIdent pLvl)) (NeutralExpr (App f (NonEmptyArray.singleton (NeutralExpr (Local pIdent pLvl))))))
+          in Just case f of
+            NeutralExpr (Typed ty _) -> NeutralExpr (Typed ty eta)
+            _ -> eta
+      | Just { g, partialArgs } <- directPartialApp 1 f =
+          let pIdent = Just (Ident "__purust_arr_el")
+              pLvl = Level (-1)
+              fullArgs = NonEmptyArray.snoc partialArgs (NeutralExpr (Local pIdent pLvl))
+              eta = NeutralExpr (Abs (NonEmptyArray.singleton (Tuple pIdent pLvl)) (NeutralExpr (App g fullArgs)))
+          in Just case f of
+            NeutralExpr (Typed ty _) -> NeutralExpr (Typed ty eta)
+            _ -> eta
+      | otherwise = Nothing
+    asDirectCallback2 f
+      | isJust (extractDirectAbsParams 2 f) = Just f
+      | Just _ <- directCallName currentMod f =
+          let p0Ident = Just (Ident "__purust_arr_el0")
+              p1Ident = Just (Ident "__purust_arr_el1")
+              p0Lvl = Level (-1)
+              p1Lvl = Level (-2)
+              eta = NeutralExpr (Abs (NonEmptyArray.cons' (Tuple p0Ident p0Lvl) [ Tuple p1Ident p1Lvl ])
+                (NeutralExpr (App f (NonEmptyArray.cons' (NeutralExpr (Local p0Ident p0Lvl)) [ NeutralExpr (Local p1Ident p1Lvl) ]))))
+          in Just case f of
+            NeutralExpr (Typed ty _) -> NeutralExpr (Typed ty eta)
+            _ -> eta
+      | Just { g, partialArgs } <- directPartialApp 2 f =
+          let p0Ident = Just (Ident "__purust_arr_el0")
+              p1Ident = Just (Ident "__purust_arr_el1")
+              p0Lvl = Level (-1)
+              p1Lvl = Level (-2)
+              fullArgs = NonEmptyArray.snoc (NonEmptyArray.snoc partialArgs (NeutralExpr (Local p0Ident p0Lvl))) (NeutralExpr (Local p1Ident p1Lvl))
+              eta = NeutralExpr (Abs (NonEmptyArray.cons' (Tuple p0Ident p0Lvl) [ Tuple p1Ident p1Lvl ])
+                (NeutralExpr (App g fullArgs)))
           in Just case f of
             NeutralExpr (Typed ty _) -> NeutralExpr (Typed ty eta)
             _ -> eta
@@ -337,22 +400,20 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
           Just (MapArray { withIndex: false, fn: f', arr })
     _, [ f, arr ]
       | directCallName currentMod fn == Just "Data_FunctorWithIndex_mapWithIndexArray"
-      , isJust (extractDirectAbsParams 2 f) ->
-          Just (MapArray { withIndex: true, fn: f, arr })
+      , Just f' <- asDirectCallback2 f ->
+          Just (MapArray { withIndex: true, fn: f', arr })
     _, [ pred, arr ]
       | (directCallName currentMod fn == Just "Data_Array_filterImpl" || directCallName currentMod fn == Just "Data_Array_filter")
       , Just pred' <- asDirectCallback1 pred ->
           Just (FilterArray { pred: pred', arr })
     _, [ pred, arr ]
       | (directCallName currentMod fn == Just "Data_Array_anyImpl" || directCallName currentMod fn == Just "Data_Array_any")
-      , not (isRangeArr arr)
-      , Just pred' <- asDirectCallback1 pred ->
-          Just (AnyAllArray { isAll: false, pred: pred', arr })
+      , not (isRangeArr arr) ->
+          Just (AnyAllArray { isAll: false, pred: fromMaybe pred (asDirectCallback1 pred), arr })
     _, [ pred, arr ]
       | (directCallName currentMod fn == Just "Data_Array_allImpl" || directCallName currentMod fn == Just "Data_Array_all")
-      , not (isRangeArr arr)
-      , Just pred' <- asDirectCallback1 pred ->
-          Just (AnyAllArray { isAll: true, pred: pred', arr })
+      , not (isRangeArr arr) ->
+          Just (AnyAllArray { isAll: true, pred: fromMaybe pred (asDirectCallback1 pred), arr })
     _, [ f, arr ]
       | directCallName currentMod fn == Just "Data_Array_mapMaybe"
       , isJust (extractDirectAbsParams 1 f) ->
@@ -384,8 +445,17 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
           Just (SpanArray { pred, arr })
     _, [ f, xs, ys ]
       | (directCallName currentMod fn == Just "Data_Array_zipWithImpl" || directCallName currentMod fn == Just "Data_Array_zipWith")
-      , isJust (extractDirectAbsParams 2 f) ->
-          Just (ZipWithArray { fn: f, xs, ys })
+      , Just f' <- asDirectCallback2 f ->
+          Just (ZipWithArray { fn: f', xs, ys })
+    _, [ travDict, f, init, arr ]
+      | directCallName currentMod fn == Just "Data_Traversable_scanl"
+      , directCallName currentMod travDict == Just "Data_Traversable_traversableArray"
+      , Just f' <- asDirectCallback2 f ->
+          Just (ScanlArray { fn: f', init, arr })
+    _, [ f, init, arr ]
+      | (directCallName currentMod fn == Just "Data_Array_scanlImpl" || directCallName currentMod fn == Just "Data_Array_scanl")
+      , Just f' <- asDirectCallback2 f ->
+          Just (ScanlArray { fn: f', init, arr })
     _, [ arr, item ]
       | directCallName currentMod fn == Just "Data_Array_snoc" ->
           Just (SnocArray { arr, item })
@@ -524,6 +594,27 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
       , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
       , directCallName currentMod monDict == Just "Data_Monoid_monoidString" ->
           Just (FoldMapStringArray { fn: f, arr })
+    NeutralExpr (Accessor foldDict (GetProp "foldMap")), [ monDict, f, arr ]
+      | directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
+      , Just isAll <- classifyBoolFoldMapMonoid currentMod monDict ->
+          Just (AnyAllArray { isAll, pred: fromMaybe f (asDirectCallback1 f), arr })
+    _, [ foldDict, monDict, f, arr ]
+      | (directCallName currentMod fn == Just "Data_Foldable_foldMap"
+          || directCallName currentMod fn == Just "Data_Foldable_foldMapDefaultR"
+          || directCallName currentMod fn == Just "Data_Foldable_foldMapDefaultL")
+      , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
+      , Just isAll <- classifyBoolFoldMapMonoid currentMod monDict ->
+          Just (AnyAllArray { isAll, pred: fromMaybe f (asDirectCallback1 f), arr })
+    _, [ foldDict, haDict, f, arr ]
+      | directCallName currentMod fn == Just "Data_Foldable_any"
+      , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
+      , directCallName currentMod haDict == Just "Data_HeytingAlgebra_heytingAlgebraBoolean" ->
+          Just (AnyAllArray { isAll: false, pred: fromMaybe f (asDirectCallback1 f), arr })
+    _, [ foldDict, haDict, f, arr ]
+      | directCallName currentMod fn == Just "Data_Foldable_all"
+      , directCallName currentMod foldDict == Just "Data_Foldable_foldableArray"
+      , directCallName currentMod haDict == Just "Data_HeytingAlgebra_heytingAlgebraBoolean" ->
+          Just (AnyAllArray { isAll: true, pred: fromMaybe f (asDirectCallback1 f), arr })
     _, [ sep, mapped ]
       | directCallName currentMod fn == Just "Data_String_Common_joinWith" ->
           case stripCodegenWrappers mapped of
@@ -583,4 +674,117 @@ arrayIntrinsicCall currentMod inEffectBlock fn args =
       | inEffectBlock
       , directCallName currentMod fn == Just "Data_Array_ST_sortWith" ->
           Just (SortWithArray { isST: true, ordKind: classifySortOrdDict currentMod ordDict, ordDict, keyFn, arr })
+    _, [ inner ]
+      | directCallName currentMod fn == Just "Effect_Aff__sequential" ->
+          matchParAffPureTrav currentMod inner
     _, _ -> Nothing
+  where
+  stripCoerce e = case stripCodegenWrappers e of
+    NeutralExpr (App f as)
+      | directCallName currentMod f == Just "Unsafe_Coerce_unsafeCoerce"
+      , [ x ] <- NonEmptyArray.toArray as -> stripCoerce x
+    NeutralExpr (UncurriedApp f [ x ])
+      | directCallName currentMod f == Just "Unsafe_Coerce_unsafeCoerce" -> stripCoerce x
+    other -> other
+  unwrapAffPureVal e = case stripCoerce e of
+    NeutralExpr (App f as)
+      | directCallName currentMod f == Just "Effect_Aff__parallel", [ v ] <- NonEmptyArray.toArray as -> unwrapAffPureVal v
+      | directCallName currentMod f == Just "Effect_Aff__pure", [ v ] <- NonEmptyArray.toArray as -> Just v
+      | directCallName currentMod f == Just "Control_Applicative_pure", [ d, v ] <- NonEmptyArray.toArray as
+      , directCallName currentMod d == Just "Effect_Aff_applicativeAff" || directCallName currentMod d == Just "Effect_Aff_applicativeParAff" -> Just v
+    NeutralExpr (UncurriedApp f [ v ])
+      | directCallName currentMod f == Just "Effect_Aff__parallel" -> unwrapAffPureVal v
+      | directCallName currentMod f == Just "Effect_Aff__pure" -> Just v
+    _ -> Nothing
+  unwrapPureAffCb arity cb =
+    let
+      cbArgTys = case cb of
+        NeutralExpr (Typed ty _) -> extractAllArgTypes ty
+        _ -> []
+      valTyOf v = case v of
+        NeutralExpr (Typed t _) -> t
+        _ -> Any
+      buildFn binders val = do
+        bsNe <- NonEmptyArray.fromArray binders
+        let argTys = Array.mapWithIndex (\i _ -> fromMaybe Any (Array.index cbArgTys i)) binders
+            fnTy = Func argTys (valTyOf val)
+        Just (NeutralExpr (Typed fnTy (NeutralExpr (Abs bsNe val))))
+    in
+      case stripCodegenWrappers cb of
+        NeutralExpr (Abs bs body)
+          | Array.length (NonEmptyArray.toArray bs) == arity ->
+              unwrapAffPureVal body >>= buildFn (NonEmptyArray.toArray bs)
+        NeutralExpr (UncurriedAbs bs body)
+          | Array.length bs == arity ->
+              unwrapAffPureVal body >>= buildFn bs
+        _ | arity == 1 && directCallName currentMod cb == Just "Effect_Aff__pure" ->
+            let
+              inTy = fromMaybe Any (Array.head cbArgTys)
+              p0 = Tuple (Just (Ident "paff_x")) (Level (-96))
+              ref0 = NeutralExpr (Typed inTy (NeutralExpr (Local (Just (Ident "paff_x")) (Level (-96)))))
+            in
+              buildFn [ p0 ] ref0
+        _ -> Nothing
+  matchParAffPureTrav mod rawTrav =
+    let
+      isArrOrNeaTrav d = case directCallName mod d of
+        Just "Data_Traversable_traversableArray" -> true
+        Just "Data_Array_NonEmpty_Internal_traversableNonEmptyArray" -> true
+        Just "Data_Array_NonEmpty_traversableNonEmptyArray" -> true
+        _ -> false
+      isArrOrNeaTravIdx d = case directCallName mod d of
+        Just "Data_TraversableWithIndex_traversableWithIndexArray" -> true
+        Just "Data_Array_NonEmpty_Internal_traversableWithIndexNonEmptyArray" -> true
+        Just "Data_Array_NonEmpty_traversableWithIndexNonEmptyArray" -> true
+        _ -> false
+      matchMappedArr e = case stripCodegenWrappers e of
+        NeutralExpr (App mf margs) -> case directCallName mod mf, NonEmptyArray.toArray margs of
+          Just "Data_Functor_arrayMap", [ cb, arr ] -> unwrapPureAffCb 1 cb <#> \pureFn -> { withIndex: false, pureFn, arr }
+          Just "Data_Functor_map", [ fd, cb, arr ]
+            | directCallName mod fd == Just "Data_Functor_functorArray"
+                || directCallName mod fd == Just "Data_Array_NonEmpty_Internal_functorNonEmptyArray" ->
+                unwrapPureAffCb 1 cb <#> \pureFn -> { withIndex: false, pureFn, arr }
+          Just "Data_FunctorWithIndex_mapWithIndexArray", [ cb, arr ] -> unwrapPureAffCb 2 cb <#> \pureFn -> { withIndex: true, pureFn, arr }
+          _, _ -> Nothing
+        _ -> Nothing
+      matchApp tFn tArgs = case stripCodegenWrappers tFn, tArgs of
+        NeutralExpr (Accessor dict (GetProp "traverse")), [ appDict, cb, arr ]
+          | isArrOrNeaTrav dict
+          , directCallName mod appDict == Just "Effect_Aff_applicativeParAff" ->
+              unwrapPureAffCb 1 cb <#> \pureFn -> ParAffPureMap { withIndex: false, fn: pureFn, arr, rawTrav }
+        _, [ travDict, appDict, cb, arr ]
+          | directCallName mod tFn == Just "Data_Traversable_traverse"
+          , isArrOrNeaTrav travDict
+          , directCallName mod appDict == Just "Effect_Aff_applicativeParAff" ->
+              unwrapPureAffCb 1 cb <#> \pureFn -> ParAffPureMap { withIndex: false, fn: pureFn, arr, rawTrav }
+        _, [ apFn, mpFn, puFn, cb, arr ]
+          | directCallName mod tFn == Just "Data_Traversable_traverseArrayImpl"
+          , directCallName mod apFn == Just "Effect_Aff__parAffApply"
+          , directCallName mod mpFn == Just "Effect_Aff__parAffMap"
+          , directCallName mod puFn == Just "Effect_Aff__pure" ->
+              unwrapPureAffCb 1 cb <#> \pureFn -> ParAffPureMap { withIndex: false, fn: pureFn, arr, rawTrav }
+        NeutralExpr (Accessor dict (GetProp "traverseWithIndex")), [ appDict, cb, arr ]
+          | isArrOrNeaTravIdx dict
+          , directCallName mod appDict == Just "Effect_Aff_applicativeParAff" ->
+              unwrapPureAffCb 2 cb <#> \pureFn -> ParAffPureMap { withIndex: true, fn: pureFn, arr, rawTrav }
+        _, [ travDict, appDict, cb, arr ]
+          | (directCallName mod tFn == Just "Data_TraversableWithIndex_traverseWithIndex"
+              || directCallName mod tFn == Just "Data_TraversableWithIndex_traverseWithIndexDefault")
+          , isArrOrNeaTravIdx travDict
+          , directCallName mod appDict == Just "Effect_Aff_applicativeParAff" ->
+              unwrapPureAffCb 2 cb <#> \pureFn -> ParAffPureMap { withIndex: true, fn: pureFn, arr, rawTrav }
+        NeutralExpr (Accessor dict (GetProp "sequence")), [ appDict, mapped ]
+          | isArrOrNeaTrav dict
+          , directCallName mod appDict == Just "Effect_Aff_applicativeParAff" ->
+              matchMappedArr mapped <#> \{ withIndex, pureFn, arr } -> ParAffPureMap { withIndex, fn: pureFn, arr, rawTrav }
+        _, [ travDict, appDict, mapped ]
+          | directCallName mod tFn == Just "Data_Traversable_sequence"
+          , isArrOrNeaTrav travDict
+          , directCallName mod appDict == Just "Effect_Aff_applicativeParAff" ->
+              matchMappedArr mapped <#> \{ withIndex, pureFn, arr } -> ParAffPureMap { withIndex, fn: pureFn, arr, rawTrav }
+        _, _ -> Nothing
+    in
+      case stripCodegenWrappers rawTrav of
+        NeutralExpr (App tFn tArgs) -> matchApp tFn (NonEmptyArray.toArray tArgs)
+        NeutralExpr (UncurriedApp tFn tArgs) -> matchApp tFn tArgs
+        _ -> Nothing
