@@ -69,6 +69,17 @@ pub fn buildCargoBinary(
             format!("cargo build failed with status {}", output.status)
         };
     }
+    if !pgo_use.trim().is_empty() && !quiet {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let missing: Vec<&str> = stderr
+            .lines()
+            .filter(|l| l.contains("no profile data available"))
+            .collect();
+        eprintln!("[purust] pgo: {} missing-function warnings", missing.len());
+        for line in missing.iter().take(5) {
+            eprintln!("[purust] pgo: {}", line.trim());
+        }
+    }
     let profile_dir = if release { "release" } else { "debug" };
     let target_dir = match std::env::var("CARGO_TARGET_DIR") {
         Ok(v) if !v.is_empty() => std::path::PathBuf::from(v),

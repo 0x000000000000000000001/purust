@@ -82,8 +82,9 @@ emitLetRecArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity,
     [ tryNonRecSingleton
     , \_ -> tryEmitInlinedMapMapValues exprCtx bindsArray body
     , trySliceForwardGroup
+    , \_ -> if inEffectBlock then tryEmitDirectGroupLetRec exprCtx bindsArray newMbLoop body else Nothing
     , \_ -> tryEmitDirectSingletonLetRec exprCtx bindsArray newMbLoop body
-    , \_ -> tryEmitDirectGroupLetRec exprCtx bindsArray newMbLoop body
+    , \_ -> if inEffectBlock then Nothing else tryEmitDirectGroupLetRec exprCtx bindsArray newMbLoop body
     ] fallback
 
 tryEmitDirectSingletonLetRec :: ExprCtx -> Array (Tuple Ident NeutralExpr) -> Maybe LoopContext -> NeutralExpr -> Maybe String
@@ -414,7 +415,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
                   slowLoop = wrapSl (\r -> let raw = renderLoopBodyWith (r { suffixCopySpec = Just ip }) curLCtx in loopHeadFor raw <> "break " <> raw <> ";\n        }")
                   canColdSlow = fromMaybe true (map (Set.isEmpty <<< _.int32Vars) curLCtx) && linearMapInitCode == ""
                   slowArm = if canColdSlow then "#[cold]\n        #[inline(never)]\n        fn __ip_slow" <> ltDecl <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n            " <> asciiHoist.decls <> slowLoop <> "\n        }\n        __ip_slow" <> constAsciiTurbofish <> "(" <> allArgNames <> ")" else slowLoop
-              in (if canColdSlow then "" else asciiHoist.decls) <> "if matches!(&" <> ip.arrVar <> ", purust_core::Value::Array(__ip_chk) if std::rc::Rc::strong_count(__ip_chk) == 1) {\n        " <> (if canColdSlow then asciiHoist.decls else "") <> "let mut " <> ip.rcVar <> " = { let mut __ip_md = std::mem::ManuallyDrop::new(" <> ip.arrVar <> "); match &mut *__ip_md { purust_core::Value::Array(__r) => unsafe { std::ptr::read(__r) }, _ => unreachable!() } };\n        let mut " <> ip.vecVar <> " = std::mem::take(std::rc::Rc::get_mut(&mut " <> ip.rcVar <> ").unwrap());\n        let mut " <> ip.writeVar <> ": usize = 0;\n        " <> fastLoop <> "\n    } else {\n        " <> slowArm <> "\n    }"
+              in (if canColdSlow then "" else asciiHoist.decls) <> "if matches!(&" <> ip.arrVar <> ", purust_core::Value::Array(__ip_chk) if __ip_chk.is_unique()) {\n        " <> (if canColdSlow then asciiHoist.decls else "") <> "let mut " <> ip.rcVar <> " = { let mut __ip_md = std::mem::ManuallyDrop::new(" <> ip.arrVar <> "); match &mut *__ip_md { purust_core::Value::Array(__r) => unsafe { std::ptr::read(__r) }, _ => unreachable!() } };\n        let mut " <> ip.vecVar <> " = std::mem::take(perceus_ptr::PerceusPtr::get_mut(&mut " <> ip.rcVar <> ").unwrap());\n        let mut " <> ip.writeVar <> ": usize = 0;\n        " <> fastLoop <> "\n    } else {\n        " <> slowArm <> "\n    }"
             _ -> case stackListParam >>= \sl -> map (Tuple sl) (analyzeLazyStackListBranch currentMod nSan sl innerExpr) of
               Just (Tuple sl lazyBr) | fromMaybe true (map (isNothing <<< _.view) curLCtx) ->
                 let emitArm armR armE =

@@ -9,7 +9,7 @@ module Purust.CodeGen.Loop.Analysis
   , module CrossUnboxedRetReExport
   ) where
 
-import Purust.CodeGen.Loop.Ownership (FusedRegexMatchMode(..), borrowedReadVars, canDirectSlotMutate, canScalarizeLocalIntRef, canScalarizeLocalValRef, computeDirectEffFns, consumedConstructorSource, extractFusedRegexMatchFirstBranch, extractFusedRegexMatchFirstLenBranch, isBorrowableLocal, onlyBorrowedRefPropUses, onlyBorrowedRefPropUsesInEff, ownedFieldSources, reuseTestedNullaries, rewriteOwnedFields) as OwnershipReExport
+import Purust.CodeGen.Loop.Ownership (FusedRegexMatchMode(..), borrowedReadVars, canDirectSlotMutate, canScalarizeLocalIntRef, canScalarizeLocalValRef, computeDirectEffFns, computeModuleDirectEffFns, consumedConstructorSource, extractFusedRegexMatchFirstBranch, extractFusedRegexMatchFirstLenBranch, isBorrowableLocal, onlyBorrowedRefPropUses, onlyBorrowedRefPropUsesInEff, ownedFieldSources, reuseTestedNullaries, rewriteOwnedFields) as OwnershipReExport
 import Purust.CodeGen.Loop.ScalarRec (analyzeScalarTailRecRecord, betaApplyTopLetRec, extractLetRecAbs, tailRecPureCall) as ScalarRecReExport
 import Purust.CodeGen.Loop.BorrowFns (computeAdtBorrowFns, computeLocalAndExportedStrBorrowFns, computeModuleStrBorrowFns, computeStrBorrowFns, computeValBorrowFns) as BorrowFnsReExport
 import Purust.CodeGen.Loop.RcPborrow (computeModuleRcPborrowFns) as RcPborrowReExport

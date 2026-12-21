@@ -113,6 +113,7 @@ type CachedMeta =
   , strBorrowFns :: Map String (Set Int)
   , phantomFunctors :: Set String
   , ffiDirectEffs :: Array CachedFfiDirectEff
+  , pureDirectEffs :: Array CachedFfiDirectEff
   , ffiPborrowFns :: Map String (Set Int)
   , rcPborrowFns :: Map String (Set Int)
   , unboxedRetFns :: Map String UnboxedRetKind
@@ -323,11 +324,12 @@ hashInterface
   -> Map String (Set Int)
   -> Set String
   -> Array CachedFfiDirectEff
+  -> Array CachedFfiDirectEff
   -> Map String (Set Int)
   -> Map String (Set Int)
   -> Map String UnboxedRetKind
   -> Effect String
-hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFunctors ffiDirectEffs ffiPborrowFns rcPborrowFns unboxedRetFns = do
+hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFunctors ffiDirectEffs pureDirectEffs ffiPborrowFns rcPborrowFns unboxedRetFns = do
   tc <- newTypeHashCache
   w <- newHashWriter tc
   writeMap w writeStr writeExprType arities
@@ -337,6 +339,7 @@ hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFu
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) strBorrowFns
   writeSet w writeStr phantomFunctors
   writeArray w writeFfiDirectEff ffiDirectEffs
+  writeArray w writeFfiDirectEff pureDirectEffs
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) ffiPborrowFns
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) rcPborrowFns
   writeMap w writeStr writeUnboxedRetKind unboxedRetFns
@@ -361,6 +364,7 @@ encodeMeta m = do
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.strBorrowFns
   writeSet w writeStr m.phantomFunctors
   writeArray w writeFfiDirectEff m.ffiDirectEffs
+  writeArray w writeFfiDirectEff m.pureDirectEffs
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.ffiPborrowFns
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.rcPborrowFns
   writeMap w writeStr writeUnboxedRetKind m.unboxedRetFns
@@ -405,6 +409,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     strBorrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
     phantomFunctors <- readSet r readStr
     ffiDirectEffs <- readArray r (\_ -> readFfiDirectEff wr)
+    pureDirectEffs <- readArray r (\_ -> readFfiDirectEff wr)
     ffiPborrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
     rcPborrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
     unboxedRetFns <- readMap r readStr (\_ -> readUnboxedRetKind wr)
@@ -444,7 +449,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     pure $ if not done then Nothing else Just
       { moduleName, exports, imports, ffiThreadingReason, ffiRecordStructs
       , arities, classFields, valueEnums, uncurriedFns, shapes, postPboShapes, classShapes
-      , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs, ffiPborrowFns, rcPborrowFns, unboxedRetFns
+      , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs, pureDirectEffs, ffiPborrowFns, rcPborrowFns, unboxedRetFns
       , monoSigHash, recordTypesHash, coreUsageTokens, crateImports, directDeps, codeSize, cargo
       , hasFfi, hasSpecAccessor, libRsSha, cargoTomlSha, interfaceHash
       , globalLayoutHash, directives, implHashes, readImpls, readDirectives

@@ -268,14 +268,14 @@ valueCoreMethodsSource funcUnwraps =
   -- An `Array Int` may keep its elements unboxed. Consumers that accept both
   -- representations go through the accessors and iterators below; the rest
   -- keep working through the boxed conversion in `unwrap_array`.
-  "    pub fn unwrap_array(&self) -> std::rc::Rc<Vec<UnknownType>> {\n" <>
+  "    pub fn unwrap_array(&self) -> perceus_ptr::PerceusPtr<Vec<UnknownType>> {\n" <>
   "        match self.resolve() {\n" <>
-  "            Value::EmptyArray => std::rc::Rc::new(Vec::new()),\n" <>
+  "            Value::EmptyArray => perceus_ptr::PerceusPtr::new(Vec::new()),\n" <>
   "            Value::Array(v) => v.clone(),\n" <>
-  "            Value::Int32Array(v) => std::rc::Rc::new(v.iter().map(|&x| Value::Int(x as i64)).collect()),\n" <>
-  "            Value::IntArray(v) => std::rc::Rc::new(v.iter().map(|x| Value::Int(*x)).collect()),\n" <>
-  "            Value::NumberArray(v) => std::rc::Rc::new(v.iter().map(|x| Value::Number(*x)).collect()),\n" <>
-  "            Value::NativeArray(v) => std::rc::Rc::new((0..v.len()).map(|index| native_array_item(v, index)).collect()),\n" <>
+  "            Value::Int32Array(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect()),\n" <>
+  "            Value::IntArray(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Int(*x)).collect()),\n" <>
+  "            Value::NumberArray(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Number(*x)).collect()),\n" <>
+  "            Value::NativeArray(v) => perceus_ptr::PerceusPtr::new((0..v.len()).map(|index| native_array_item(v, index)).collect()),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -284,11 +284,11 @@ valueCoreMethodsSource funcUnwraps =
   "        matches!(self.resolve(), Value::EmptyArray | Value::Array(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::NativeArray(_))\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
-  "    pub fn int32_array(&self) -> Option<std::rc::Rc<Vec<i32>>> {\n" <>
+  "    pub fn int32_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i32>>> {\n" <>
   "        match self.resolve() { Value::Int32Array(v) => Some(v.clone()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
-  "    pub fn int32_array_now(&self) -> Option<std::rc::Rc<Vec<i32>>> {\n" <>
+  "    pub fn int32_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i32>>> {\n" <>
   "        match self { Value::Int32Array(v) => Some(v.clone()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
@@ -296,13 +296,13 @@ valueCoreMethodsSource funcUnwraps =
   "        match self { Value::Int32Array(v) => Some(v.as_slice()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
-  "    pub fn int_array(&self) -> Option<std::rc::Rc<Vec<i64>>> {\n" <>
+  "    pub fn int_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i64>>> {\n" <>
   "        match self.resolve() { Value::IntArray(v) => Some(v.clone()), _ => None }\n" <>
   "    }\n" <>
   -- The same view without walking thunks: a dispatch must not force a value
   -- the program would not otherwise have forced.
   "    #[inline(always)]\n" <>
-  "    pub fn int_array_now(&self) -> Option<std::rc::Rc<Vec<i64>>> {\n" <>
+  "    pub fn int_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i64>>> {\n" <>
   "        match self { Value::IntArray(v) => Some(v.clone()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
@@ -310,11 +310,11 @@ valueCoreMethodsSource funcUnwraps =
   "        match self { Value::IntArray(v) => Some(v.as_slice()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
-  "    pub fn number_array(&self) -> Option<std::rc::Rc<Vec<f64>>> {\n" <>
+  "    pub fn number_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<f64>>> {\n" <>
   "        match self.resolve() { Value::NumberArray(v) => Some(v.clone()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
-  "    pub fn number_array_now(&self) -> Option<std::rc::Rc<Vec<f64>>> {\n" <>
+  "    pub fn number_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<f64>>> {\n" <>
   "        match self { Value::NumberArray(v) => Some(v.clone()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
@@ -322,7 +322,7 @@ valueCoreMethodsSource funcUnwraps =
   "        match self { Value::NumberArray(v) => Some(v.as_slice()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
-  "    pub fn boxed_array_now(&self) -> Option<std::rc::Rc<Vec<UnknownType>>> {\n" <>
+  "    pub fn boxed_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>> {\n" <>
   "        match self { Value::Array(v) => Some(v.clone()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
@@ -332,13 +332,13 @@ valueCoreMethodsSource funcUnwraps =
   -- Libraries that inspect the raw element vector convert an IntArray on
   -- demand; the boxed buffer is a fresh copy because those callers index or
   -- mutate it directly.
-  "    pub fn boxed_array_view(&self) -> Option<std::rc::Rc<Vec<UnknownType>>> {\n" <>
+  "    pub fn boxed_array_view(&self) -> Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>> {\n" <>
   "        match self.resolve() {\n" <>
-  "            Value::EmptyArray => Some(std::rc::Rc::new(Vec::new())),\n" <>
+  "            Value::EmptyArray => Some(perceus_ptr::PerceusPtr::new(Vec::new())),\n" <>
   "            Value::Array(v) => Some(v.clone()),\n" <>
-  "            Value::Int32Array(v) => Some(std::rc::Rc::new(v.iter().map(|&x| Value::Int(x as i64)).collect())),\n" <>
-  "            Value::IntArray(v) => Some(std::rc::Rc::new(v.iter().map(|x| Value::Int(*x)).collect())),\n" <>
-  "            Value::NumberArray(v) => Some(std::rc::Rc::new(v.iter().map(|x| Value::Number(*x)).collect())),\n" <>
+  "            Value::Int32Array(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect())),\n" <>
+  "            Value::IntArray(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Int(*x)).collect())),\n" <>
+  "            Value::NumberArray(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Number(*x)).collect())),\n" <>
   "            Value::NativeArray(_) => Some(self.unwrap_array()),\n" <>
   "            _ => None,\n" <>
   "        }\n" <>

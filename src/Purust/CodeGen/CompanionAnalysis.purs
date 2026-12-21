@@ -28,6 +28,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (UnboxedRetKind, RevAccListBuilder)
 import Purust.CodeGen.TypeRepr (boundNames, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, inlineJoinThunk, leadingAbsArity, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Ir.Analysis (isEffectOrSTType)
 import Purust.CodeGen.Ir.Core (exprSizeWithin, extractUncurriedAbs, isClassDictType, inferTypeExpr, dedupArgs)
 import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec, extractLetRecAbs)
 
@@ -112,6 +113,7 @@ computeHoSpecFns _valueEnums modNameStr aritiesMap globalClassFields strBorrowFn
                  else false
       in if rawIdentName /= "main"
             && arity >= 1
+            && not (isEffectOrSTType retType)
             && not (isCtorDefExpr expr)
             && not (Set.member identName privateWorkers)
             && not (Map.member identName strBorrowFns)

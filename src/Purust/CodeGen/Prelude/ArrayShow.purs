@@ -14,13 +14,13 @@ arrayAndShowRuntimeSource =
   "#[inline(always)]\npub fn purust_array_snoc(mut arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
   "    match &mut arr {\n" <>
   "        Value::EmptyArray => match item {\n" <>
-  "            Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(std::rc::Rc::new(vec![n as i32])) } else { Value::IntArray(std::rc::Rc::new(vec![n])) },\n" <>
-  "            Value::Number(f) => Value::NumberArray(std::rc::Rc::new(vec![f])),\n" <>
-  "            other => Value::Array(std::rc::Rc::new(vec![other])),\n" <>
+  "            Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![n as i32])) } else { Value::IntArray(perceus_ptr::PerceusPtr::new(vec![n])) },\n" <>
+  "            Value::Number(f) => Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![f])),\n" <>
+  "            other => Value::Array(perceus_ptr::PerceusPtr::new(vec![other])),\n" <>
   "        }\n" <>
   "        Value::Array(v) => {\n" <>
   "            if !v.is_empty() {\n" <>
-  "                if let Some(vec) = std::rc::Rc::get_mut(v) {\n" <>
+  "                if let Some(vec) = perceus_ptr::PerceusPtr::get_mut(v) {\n" <>
   "                    vec.push(item);\n" <>
   "                    return arr;\n" <>
   "                }\n" <>
@@ -30,7 +30,7 @@ arrayAndShowRuntimeSource =
   "        Value::Int32Array(v) => {\n" <>
   "            if let Value::Int(n) = item {\n" <>
   "                if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) {\n" <>
-  "                    if let Some(vec) = std::rc::Rc::get_mut(v) {\n" <>
+  "                    if let Some(vec) = perceus_ptr::PerceusPtr::get_mut(v) {\n" <>
   "                        vec.push(n as i32);\n" <>
   "                        return arr;\n" <>
   "                    }\n" <>
@@ -46,59 +46,59 @@ arrayAndShowRuntimeSource =
   "        Value::Int32Array(v) => match item {\n" <>
   "            Value::Int(n) => {\n" <>
   "                if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) {\n" <>
-  "                    std::rc::Rc::make_mut(v).push(n as i32);\n" <>
+  "                    perceus_ptr::PerceusPtr::make_mut(v).push(n as i32);\n" <>
   "                    arr\n" <>
   "                } else {\n" <>
   "                    let mut out = Vec::with_capacity(v.len() + 1);\n" <>
   "                    out.extend(v.iter().map(|&x| x as i64));\n" <>
   "                    out.push(n);\n" <>
-  "                    Value::IntArray(std::rc::Rc::new(out))\n" <>
+  "                    Value::IntArray(perceus_ptr::PerceusPtr::new(out))\n" <>
   "                }\n" <>
   "            }\n" <>
   "            other => {\n" <>
   "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
   "                out.extend(v.iter().map(|&x| Value::Int(x as i64)));\n" <>
   "                out.push(other);\n" <>
-  "                Value::Array(std::rc::Rc::new(out))\n" <>
+  "                Value::Array(perceus_ptr::PerceusPtr::new(out))\n" <>
   "            }\n" <>
   "        }\n" <>
   "        Value::IntArray(v) => match item {\n" <>
-  "            Value::Int(n) => { std::rc::Rc::make_mut(v).push(n); arr }\n" <>
+  "            Value::Int(n) => { perceus_ptr::PerceusPtr::make_mut(v).push(n); arr }\n" <>
   "            other => {\n" <>
   "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
   "                out.extend(v.iter().map(|&x| Value::Int(x)));\n" <>
   "                out.push(other);\n" <>
-  "                Value::Array(std::rc::Rc::new(out))\n" <>
+  "                Value::Array(perceus_ptr::PerceusPtr::new(out))\n" <>
   "            }\n" <>
   "        }\n" <>
   "        Value::NumberArray(v) => match item {\n" <>
-  "            Value::Number(f) => { std::rc::Rc::make_mut(v).push(f); arr }\n" <>
+  "            Value::Number(f) => { perceus_ptr::PerceusPtr::make_mut(v).push(f); arr }\n" <>
   "            other => {\n" <>
   "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
   "                out.extend(v.iter().map(|&x| Value::Number(x)));\n" <>
   "                out.push(other);\n" <>
-  "                Value::Array(std::rc::Rc::new(out))\n" <>
+  "                Value::Array(perceus_ptr::PerceusPtr::new(out))\n" <>
   "            }\n" <>
   "        }\n" <>
   "        Value::EmptyArray => match item {\n" <>
-  "            Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(std::rc::Rc::new(vec![n as i32])) } else { Value::IntArray(std::rc::Rc::new(vec![n])) },\n" <>
-  "            Value::Number(f) => Value::NumberArray(std::rc::Rc::new(vec![f])),\n" <>
-  "            other => Value::Array(std::rc::Rc::new(vec![other])),\n" <>
+  "            Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![n as i32])) } else { Value::IntArray(perceus_ptr::PerceusPtr::new(vec![n])) },\n" <>
+  "            Value::Number(f) => Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![f])),\n" <>
+  "            other => Value::Array(perceus_ptr::PerceusPtr::new(vec![other])),\n" <>
   "        }\n" <>
   "        Value::Array(v) => {\n" <>
   "            if v.is_empty() {\n" <>
   "                match item {\n" <>
-  "                    Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(std::rc::Rc::new(vec![n as i32])) } else { Value::IntArray(std::rc::Rc::new(vec![n])) },\n" <>
-  "                    Value::Number(f) => Value::NumberArray(std::rc::Rc::new(vec![f])),\n" <>
-  "                    other => { std::rc::Rc::make_mut(v).push(other); arr }\n" <>
+  "                    Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![n as i32])) } else { Value::IntArray(perceus_ptr::PerceusPtr::new(vec![n])) },\n" <>
+  "                    Value::Number(f) => Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![f])),\n" <>
+  "                    other => { perceus_ptr::PerceusPtr::make_mut(v).push(other); arr }\n" <>
   "                }\n" <>
-  "            } else { std::rc::Rc::make_mut(v).push(item); arr }\n" <>
+  "            } else { perceus_ptr::PerceusPtr::make_mut(v).push(item); arr }\n" <>
   "        }\n" <>
   "        _ => {\n" <>
   "            let mut out = Vec::with_capacity(arr.array_len() + 1);\n" <>
   "            out.extend(arr.array_iter());\n" <>
   "            out.push(item);\n" <>
-  "            Value::Array(std::rc::Rc::new(out))\n" <>
+  "            Value::Array(perceus_ptr::PerceusPtr::new(out))\n" <>
   "        }\n" <>
   "    }\n" <>
   "}\n\n" <>
@@ -106,7 +106,7 @@ arrayAndShowRuntimeSource =
   "    let mut this = std::mem::ManuallyDrop::new(v);\n" <>
   "    match &mut *this {\n" <>
   "        Value::EmptyArray => Vec::new(),\n" <>
-  "        Value::Int32Array(rc) => std::rc::Rc::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::Int32Array(rc) => perceus_ptr::PerceusPtr::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
   "        Value::IntArray(rc) => { let out = rc.iter().map(|&x| x as i32).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        Value::NativeArray(rc) => {\n" <>
   "            let out = if let Some(sl) = rc.lazy_i32_slice() { sl.to_vec() } else { (0..rc.len()).map(|i| native_array_item(rc, i).unwrap_int() as i32).collect() };\n" <>
@@ -121,7 +121,7 @@ arrayAndShowRuntimeSource =
   "    let mut this = std::mem::ManuallyDrop::new(v);\n" <>
   "    match &mut *this {\n" <>
   "        Value::EmptyArray => Vec::new(),\n" <>
-  "        Value::NumberArray(rc) => std::rc::Rc::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::NumberArray(rc) => perceus_ptr::PerceusPtr::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
   "        Value::Array(rc) => { let out = rc.iter().map(|x| x.unwrap_number()).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        _ => std::mem::ManuallyDrop::into_inner(this).array_iter().map(|x| x.unwrap_number()).collect(),\n" <>
   "    }\n" <>
@@ -137,7 +137,7 @@ arrayAndShowRuntimeSource =
   "    let mut this = std::mem::ManuallyDrop::new(v);\n" <>
   "    match &mut *this {\n" <>
   "        Value::EmptyArray => Vec::new(),\n" <>
-  "        Value::Array(rc) => std::rc::Rc::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::Array(rc) => perceus_ptr::PerceusPtr::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
   "        Value::Int32Array(rc) => { let out = rc.iter().map(|&x| Value::Int(x as i64)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        Value::IntArray(rc) => { let out = rc.iter().map(|&x| Value::Int(x)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        Value::NumberArray(rc) => { let out = rc.iter().map(|&x| Value::Number(x)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
@@ -363,7 +363,7 @@ arrayAndShowRuntimeSource =
   "        return Value::EmptyArray;\n" <>
   "    }\n" <>
   "    if n == 1 {\n" <>
-  "        return Value::Array(std::rc::Rc::new(arr.to_vec()));\n" <>
+  "        return Value::Array(perceus_ptr::PerceusPtr::new(arr.to_vec()));\n" <>
   "    }\n" <>
   "    let mut min_k = keys[0];\n" <>
   "    let mut max_k = keys[0];\n" <>
@@ -377,7 +377,7 @@ arrayAndShowRuntimeSource =
   "        }\n" <>
   "    }\n" <>
   "    if sorted {\n" <>
-  "        return Value::Array(std::rc::Rc::new(arr.to_vec()));\n" <>
+  "        return Value::Array(perceus_ptr::PerceusPtr::new(arr.to_vec()));\n" <>
   "    }\n" <>
   "    let span_u = (max_k as i128 - min_k as i128) as u128;\n" <>
   "    if n >= 32 && n <= (u32::MAX as usize) && span_u <= 4096 && span_u <= (n as u128) * 4 {\n" <>
@@ -414,7 +414,7 @@ arrayAndShowRuntimeSource =
   "        for idx in order {\n" <>
   "            out.push(arr[idx as usize].clone());\n" <>
   "        }\n" <>
-  "        return Value::Array(std::rc::Rc::new(out));\n" <>
+  "        return Value::Array(perceus_ptr::PerceusPtr::new(out));\n" <>
   "    }\n" <>
   "    let mut pairs: Vec<(i64, usize)> = Vec::with_capacity(n);\n" <>
   "    for (i, &k) in keys.iter().enumerate() {\n" <>
@@ -429,7 +429,7 @@ arrayAndShowRuntimeSource =
   "    for (_, i) in pairs {\n" <>
   "        out.push(arr[i].clone());\n" <>
   "    }\n" <>
-  "    Value::Array(std::rc::Rc::new(out))\n" <>
+  "    Value::Array(perceus_ptr::PerceusPtr::new(out))\n" <>
   "}\n\n"
 
 thunkAndRecordASource :: String
@@ -439,7 +439,7 @@ thunkAndRecordASource =
   "}\n\n" <>
   "#[derive(Clone, Default)]\npub struct Record_a {\n" <>
   "    pub tag: &'static str,\n" <>
-  "    pub vals: Option<std::rc::Rc<Vec<UnknownType>>>,\n" <>
+  "    pub vals: Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>>,\n" <>
   "    pub call: Option<Func1<UnknownType, UnknownType>>,\n" <>
   "    pub fields: Vec<(String, UnknownType)>,\n" <>
   "}\n\n" <>

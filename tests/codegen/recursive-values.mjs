@@ -56,8 +56,8 @@ fn main() {
     assert!(RecursiveValues_boxed(Value::Bool(true)).unwrap_bool());
     assert_eq!(RecursiveValues_boxed(Value::String("recursive".into())).unwrap_string(), "recursive");
     assert_eq!(RecursiveValues_boxed(Value::Char('r')).unwrap_char(), 'r');
-    let array = std::rc::Rc::new(vec![Value::Int(42)]);
-    assert!(std::rc::Rc::ptr_eq(&array, &RecursiveValues_boxed(Value::Array(array.clone())).unwrap_array()));
+    let array = perceus_ptr::PerceusPtr::new(vec![Value::Int(42)]);
+    assert!(perceus_ptr::PerceusPtr::ptr_eq(&array, &RecursiveValues_boxed(Value::Array(array.clone())).unwrap_array()));
     let mut record = { let mut record = Record_a::default(); record.tag = "Node"; Value::Record_a(perceus_ptr::PerceusPtr::new(record)) };
     record.set_value(Value::Int(42));
     assert_eq!(RecursiveValues_field(record.clone()), 42);

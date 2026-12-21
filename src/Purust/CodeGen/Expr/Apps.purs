@@ -729,7 +729,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                       `orElse` emitLazyOpt
                       `orElse` emitBalancedSlab
                       `orElse` (\_ -> if isDev || isNothing mbDirectFn then Nothing else map (\s -> boxUnbox renames valueEnums globalClassFields currentMod appTy s.retType s.helper) (StateIdentityOps.matchStateIdentityCall currentMod aritiesMap globalClassFields fn argsArr))
-                      `orElse` (\_ -> if (isDev && Map.isEmpty boxCtx.linearLoopMaps && Map.isEmpty boxCtx.flatMapVars && isNothing boxCtx.activeScopedEnv) || not isDirectOrDictFn then Nothing else emitMapIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr)
+                      `orElse` (\_ -> if isJust reuseContext.targetArrayPush || (isDev && Map.isEmpty boxCtx.linearLoopMaps && Map.isEmpty boxCtx.flatMapVars && isNothing boxCtx.activeScopedEnv) || not isDirectOrDictFn then Nothing else emitMapIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr)
                       `orElse` (\_ -> if isDev || not isDirectOrDictFn then Nothing else emitListIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr)
                       `orElse` emitArrIntrinsic
                       `orElse` emitStateIdTraverse

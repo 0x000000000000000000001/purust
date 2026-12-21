@@ -606,7 +606,7 @@ codegenModuleWithCross devMode autoPar autoGpu emitCrossUnboxed externalPhantomF
       , Map.keys localUnboxedRetFns
       , Map.keys hoSpecFns
       ]
-    localDirectEffFns = if devMode then Map.empty else computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields effBlockedNames hasStandardMap hasStandardListTypes hasStandardListMod namedGroups
+    localDirectEffFns = if devMode then Map.empty else computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields effBlockedNames hasStandardMap hasStandardListTypes hasStandardListMod externalDirectEffFns namedGroups
     directEffFns = if devMode then externalDirectEffFns else Map.union localDirectEffFns externalDirectEffFns
     moduleStWorkers = if devMode then Map.empty else computeModuleSTWorkers valueEnums modNameStr globalAritiesMap globalClassFields directEffFns namedGroups
     linearListInfo = if devMode then { headPeelListFns: Map.empty, rangeListFns: Map.empty } else computeLinearListFns valueEnums modNameStr globalAritiesMap namedGroups

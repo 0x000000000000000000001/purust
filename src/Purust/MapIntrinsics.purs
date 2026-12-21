@@ -372,7 +372,41 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
               [ eqK, eqV ] -> Just { eqK, eqV }
               _ -> Nothing
           _ -> Nothing
+        isFunctorArray e = isVarIn currentMod "Data.Functor" "functorArray" e
+        tupleProjIdx f =
+          if isVarIn currentMod "Data.Tuple" "fst" f then Just 0
+          else if isVarIn currentMod "Data.Tuple" "snd" f then Just 1
+          else
+            let matchLam pMb pLvl body = case stripWrappers body of
+                  NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ (ProperName "Tuple") (Ident "Tuple") _ idx))
+                    | (mbM == Just (ModuleName "Data.Tuple") || (isNothing mbM && currentMod == "Data_Tuple"))
+                    , idx == 0 || idx == 1 ->
+                        case stripWrappers base of
+                          NeutralExpr (Local bMb bLvl) | bLvl == pLvl && (isNothing pMb || bMb == pMb) -> Just idx
+                          _ -> Nothing
+                  _ -> Nothing
+            in case stripWrappers f of
+              NeutralExpr (Abs ps body) -> case NEA.toArray ps of
+                [ Tuple pMb pLvl ] -> matchLam pMb pLvl body
+                _ -> Nothing
+              NeutralExpr (UncurriedAbs [ Tuple pMb pLvl ] body) -> matchLam pMb pLvl body
+              _ -> Nothing
+        extractMapToArraySource arrE = case stripWrappers arrE of
+          NeutralExpr (App aFn aAs) -> case matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt aFn (NEA.toArray aAs) of
+            Just (MapToArray { map: mp }) -> Just mp
+            _ -> Nothing
+          NeutralExpr (UncurriedApp aFn aAs) -> case matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt aFn aAs of
+            Just (MapToArray { map: mp }) -> Just mp
+            _ -> Nothing
+          _ -> Nothing
+        matchMapProj f arrE = do
+          idx <- tupleProjIdx f
+          mp <- extractMapToArraySource arrE
+          pure (if idx == 1 then MapValuesToArray { map: mp } else SetToArray { map: mp })
       in case stripWrappers fn, args of
+        NeutralExpr (Accessor dict (GetProp "map")), [ f, arrE ]
+          | hasTupleAdt && isFunctorArray dict ->
+              matchMapProj f arrE
         NeutralExpr (Accessor dict (GetProp "unfoldr")), [ step, iterExpr ]
           | hasTupleAdt && isUnfoldableArray dict && isStepUnfoldr step
           , Just mp <- extractToMapIter iterExpr ->
@@ -460,6 +494,10 @@ matchMapIntrinsicCall currentMod localOrdKinds hasMapAdt hasTupleAdt fn args
             "Data_Eq", "eq", [ dict, left, right ]
               | Just { eqK, eqV } <- extractEqMapDict dict ->
                   Just (MapEq { eqK, eqV, left, right })
+            "Data_Functor", "arrayMap", [ f, arrE ] | hasTupleAdt ->
+              matchMapProj f arrE
+            "Data_Functor", "map", [ dict, f, arrE ] | hasTupleAdt && isFunctorArray dict ->
+              matchMapProj f arrE
             _, _, _ -> Nothing
         _, _ -> Nothing
 

@@ -215,7 +215,7 @@ ffiRuntimeSource =
   "pub fn purust_normalize_ffi_value_ref(v: &Value) -> Value {\n" <>
   "    match v.resolve() {\n" <>
   "        Value::SharedString(s) => Value::String(s.as_str().to_owned()),\n" <>
-  "        Value::Array(items) => Value::Array(std::rc::Rc::new(items.iter().map(purust_normalize_ffi_value_ref).collect())),\n" <>
+  "        Value::Array(items) => mk_array(items.iter().map(purust_normalize_ffi_value_ref).collect()),\n" <>
   "        _ => {\n" <>
   "            if let Some(fields) = v.any_record_fields() {\n" <>
   "                let mut next = RecordFields::with_capacity(fields.entries.len());\n" <>
@@ -246,7 +246,7 @@ ffiRuntimeSource =
   "impl From<i64> for Value { #[inline] fn from(v: i64) -> Self { Value::Int(v) } }\n" <>
   "impl From<i32> for Value { #[inline] fn from(v: i32) -> Self { Value::Int(v as i64) } }\n" <>
   "impl From<f64> for Value { #[inline] fn from(v: f64) -> Self { Value::Number(v) } }\n" <>
-  "impl From<Vec<Value>> for Value { #[inline] fn from(v: Vec<Value>) -> Self { if v.is_empty() { Value::EmptyArray } else { Value::Array(std::rc::Rc::new(v)) } } }\n\n" <>
+  "impl From<Vec<Value>> for Value { #[inline] fn from(v: Vec<Value>) -> Self { mk_array(v) } }\n\n" <>
   "struct CancelState {\n" <>
   "    cancelled: bool,\n" <>
   "    wakers: Vec<std::task::Waker>,\n" <>

@@ -156,7 +156,7 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                        in Just { code: "{\n    " <> String.joinWith "\n    " (capBinds <> argBinds) <>
                                 "\n    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n        _u.drop_fast();\n        " <>
                                 lInfo.fnName <> "(" <> String.joinWith ", " thunkCallArgs <> ")\n    })))\n}", alreadyUnboxed: false }
-    in case mbLocalDirectUa, emitMapIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args, mbArrCode, mbFoCode, mbRecCode, mbOptCode, directCallName currentMod fn of
+    in case mbLocalDirectUa, (if isJust reuseContext.targetArrayPush then Nothing else emitMapIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn args), mbArrCode, mbFoCode, mbRecCode, mbOptCode, directCallName currentMod fn of
       Just ldRes, _, _, _, _, _, _ -> if ldRes.alreadyUnboxed then ldRes.code else wrapUa ldRes.code
       Nothing, Just mapCode, _, _, _, _, _ -> wrapUa mapCode
       Nothing, Nothing, Just arrCode, _, _, _, _ -> if uaArrDirectUnboxed then arrCode else wrapUa arrCode

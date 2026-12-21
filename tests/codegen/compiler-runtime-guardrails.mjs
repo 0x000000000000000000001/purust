@@ -308,9 +308,9 @@ fn main() {
         assert!(arr1.same_identity(&arr2));
         assert!(!arr1.same_identity(&arr3));
 
-        let iarr1 = Value::IntArray(${rc}::new(vec![1_i64, 2]));
-        let i32arr1 = Value::Int32Array(${rc}::new(vec![1_i32, 2]));
-        let narr1 = Value::NumberArray(${rc}::new(vec![1.5_f64, 2.5]));
+        let iarr1 = Value::IntArray(perceus_ptr::PerceusPtr::new(vec![1_i64, 2]));
+        let i32arr1 = Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![1_i32, 2]));
+        let narr1 = Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![1.5_f64, 2.5]));
         assert!(iarr1.same_identity(&iarr1.clone()));
         assert!(i32arr1.same_identity(&i32arr1.clone()));
         assert!(narr1.same_identity(&narr1.clone()));

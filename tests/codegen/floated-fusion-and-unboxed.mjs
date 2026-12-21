@@ -488,15 +488,15 @@ fn main() {
     assert_eq!(${M}_splitStrFieldOrDefault("alpha".into(), "beta".into(), "c".into(), -1), 1); // fallback "0"
 
     // 4. Forwarded STArray.peek across Int, Number (NaN/-0.0/-Inf), and Record/Any (empty & non-empty)
-    assert_eq!(${M}_peekForwardInt(Value::Int32Array(${rc}::new(vec![]))), -999);
-    assert_eq!(${M}_peekForwardInt(Value::Int32Array(${rc}::new(vec![123, 456]))), 123);
-    assert_eq!(${M}_peekForwardInt(Value::IntArray(${rc}::new(vec![789_i64]))), 789);
+    assert_eq!(${M}_peekForwardInt(Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![]))), -999);
+    assert_eq!(${M}_peekForwardInt(Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![123, 456]))), 123);
+    assert_eq!(${M}_peekForwardInt(Value::IntArray(perceus_ptr::PerceusPtr::new(vec![789_i64]))), 789);
 
-    assert_eq!(${M}_peekForwardNum(Value::NumberArray(${rc}::new(vec![]))), -1.5);
-    assert!(${M}_peekForwardNum(Value::NumberArray(${rc}::new(vec![f64::NAN]))).is_nan());
-    let got_neg0 = ${M}_peekForwardNum(Value::NumberArray(${rc}::new(vec![-0.0])));
+    assert_eq!(${M}_peekForwardNum(Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![]))), -1.5);
+    assert!(${M}_peekForwardNum(Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![f64::NAN]))).is_nan());
+    let got_neg0 = ${M}_peekForwardNum(Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![-0.0])));
     assert!(got_neg0 == 0.0 && got_neg0.is_sign_negative());
-    let got_inf = ${M}_peekForwardNum(Value::NumberArray(${rc}::new(vec![f64::NEG_INFINITY])));
+    let got_inf = ${M}_peekForwardNum(Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![f64::NEG_INFINITY])));
     assert!(got_inf.is_infinite() && got_inf.is_sign_negative());
 
     assert!(matches!(${M}_peekForwardAny(mk_array(vec![])).as_ref(), Purs_Data_Maybe::Maybe::Nothing));

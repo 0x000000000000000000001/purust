@@ -31,6 +31,7 @@ import Purust.CodeGen.Ir.Core (clearValueTargets, inferTypeExpr, shadowReuseVars
 import Purust.CodeGen.Map.Analysis (extractMapAlterOpt, isLinearStringMapBody, isMapEmptyExpr, matchTupleMapBatchPipelineFrom, matchTupleMapBatchStep)
 import Purust.CodeGen.Map.Emit (emitLinearStringMapStandaloneLeaf)
 import Purust.CodeGen.Map.BatchEmit (emitTupleMapBatchPipeline)
+import Purust.CodeGen.Map.BatchStrInsert (emitBatchStrInsertStmt, isBatchStrInsertExpr)
 import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
 
 type LinearStrMapBuildSpec =
@@ -289,7 +290,7 @@ tryEmitLinearStrMapFoldBuild emitExpr renames valueEnums currentMod allZeroArity
 tryEmitFoldMapBatch :: FoldCtx -> Maybe String
 tryEmitFoldMapBatch fc =
   let
-    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight, fExpr, init, arr, boxToWithAlive, accTyStr, initCode, arrCode, accParam, elParam, mkStepBody, mkBoxedIter, mapPrefix, tupleRust, hasMapAdt, isMapAcc, bodyMapCall } = fc
+    { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, aritiesMap, globalClassFields, bound, alive, isRight, fExpr, init, arr, boxToWithAlive, elTy, accTyStr, initCode, arrCode, body, accParam, elParam, borrowStrEl, borrowAdtTy, borrowRecordEl, stepReuseContext, loopBound, loopAlive, boxedBindEl, sliceBindEl, refOwnedBindEl, strSliceBindEl, strOwnedBindEl, intBindEl, numBindEl, mkStepBody, mkBoxedIter, mapPrefix, tupleRust, hasMapAdt, isMapAcc, bodyMapCall } = fc
   in
   case bodyMapCall of
     Just (MapUnionWith { keyKind: Just OrdString, combine, left, right })
@@ -424,29 +425,74 @@ tryEmitFoldMapBatch fc =
             let pipe = matchTupleMapBatchPipelineFrom currentMod reuseContext.localOrdKinds hasMapAdt [ outerStep ] init
             in Just (emitTupleMapBatchPipeline emitExpr false renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive pipe)
           Nothing ->
-            map (\b ->
-              let finishExpr = case b.mbScalarRec of
-                    Just sr -> b.lsmVar <> ".into_map_with(|__v| purust_core::" <> sr.structName <> "::into_value(__v))"
-                    Nothing -> b.lsmVar <> ".into_map()"
-              in case b.rawLoopBody of
-                Just loopBody | not (isMapEmptyExpr currentMod init) && isNothing b.mbScalarRec ->
-                  "{\n    let __fl_sm_init: " <> accTyStr <> " = " <> initCode <> ";\n" <>
-                  "    let __fl_arr = " <> arrCode <> ";\n" <>
-                  "    let __fl_arr_len = __fl_arr.array_len();\n" <>
-                  "    let __fl_init_sz = " <> mapPrefix <> "__purust_map_sz(__fl_sm_init.as_ref()) as usize;\n" <>
-                  "    if __fl_arr_len >= 16 && (__fl_init_sz == 0 || __fl_arr_len * 4 >= __fl_init_sz) {\n" <>
-                  "        let mut " <> b.lsmVar <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::from_map(__fl_sm_init.as_ref());\n" <>
-                  "        drop(__fl_sm_init);\n" <>
-                  loopBody <>
-                  "        " <> finishExpr <> "\n" <>
-                  "    } else {\n" <>
-                  "        let mut __fl_acc: " <> accTyStr <> " = __fl_sm_init;\n" <>
-                  (mkBoxedIter (mkStepBody unit)) <> "\n" <>
-                  "        __fl_acc\n" <>
-                  "    }\n}"
-                _ ->
-                  "{\n" <> b.initCode <> b.loopCode <> "    " <> finishExpr <> "\n}"
-            ) (emitLinearStrMapFoldCore fc)
+            let lsmMb = emitLinearStrMapFoldCore fc
+                emitBatchStrFold =
+                  if accParam /= "_" && Map.member "Data_Ord_ordString" aritiesMap
+                     && isBatchStrInsertExpr currentMod reuseContext.localOrdKinds reuseContext.localFoldStepFns accParam body == Just true
+                  then
+                    let bsiStep = emitBatchStrInsertStmt emitExpr renames valueEnums currentMod allZeroArity stepReuseContext aritiesMap globalClassFields loopBound loopAlive accParam "__bsi_vec" "mb" body
+                        bsiLoop =
+                          if unwrapType elTy == Int then
+                            "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                            "        purust_core::IntItemsRef::Ints32(__fl_ints) => { for &__fl_el32 in __fl_ints.iter() { let __fl_el: i64 = __fl_el32 as i64; " <> intBindEl <> bsiStep <> " } }\n" <>
+                            "        purust_core::IntItemsRef::Ints(__fl_ints) => { for &__fl_el in __fl_ints.iter() { " <> intBindEl <> bsiStep <> " } }\n" <>
+                            "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> bsiStep <> " } }\n    }\n"
+                          else if unwrapType elTy == Number then
+                            "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                            "        purust_core::IntItemsRef::Numbers(__fl_nums) => { for &__fl_el in __fl_nums.iter() { " <> numBindEl <> bsiStep <> " } }\n" <>
+                            "        _ => { for __fl_el in __fl_arr.array_iter() { " <> boxedBindEl <> bsiStep <> " } }\n    }\n"
+                          else case borrowAdtTy of
+                            Just adtTyStr ->
+                              "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                              "        for __fl_el in __fl_slice.iter() {\n            let " <> elParam <> ": &" <> adtTyStr <> " = (__fl_el).unwrap_class::<" <> adtTyStr <> ">();\n            " <> bsiStep <> "\n        }\n" <>
+                              "    } else {\n" <>
+                              "        for __fl_el in __fl_arr.array_iter() {\n            let __fl_adt_owned = (__fl_el).unwrap_class_shared::<" <> adtTyStr <> ">();\n            let " <> elParam <> ": &" <> adtTyStr <> " = __fl_adt_owned.as_ref();\n            " <> bsiStep <> "\n        }\n    }\n"
+                            Nothing -> if borrowStrEl then
+                              "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                              "        for __fl_el in __fl_slice.iter() {\n" <> strSliceBindEl <> "            " <> bsiStep <> "\n        }\n" <>
+                              "    } else {\n" <>
+                              "        for __fl_el in __fl_arr.array_iter() {\n" <> strOwnedBindEl <> "            " <> bsiStep <> "\n        }\n    }\n"
+                            else if borrowRecordEl then
+                              "    if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
+                              "        for __fl_el in __fl_slice.iter() {\n" <> sliceBindEl <> "            " <> bsiStep <> "\n        }\n" <>
+                              "    } else {\n" <>
+                              "        for __fl_el in __fl_arr.array_iter() {\n" <> refOwnedBindEl <> "            " <> bsiStep <> "\n        }\n    }\n"
+                            else
+                              "    for __fl_el in __fl_arr.array_iter() {\n" <> boxedBindEl <> "        " <> bsiStep <> "\n    }\n"
+                    in Just ("{\n    let __bsi_init: " <> accTyStr <> " = " <> initCode <> ";\n    let mut __bsi_vec: std::vec::Vec<(crate::UnknownType, crate::UnknownType)> = std::vec::Vec::new();\n    let __fl_arr = " <> arrCode <> ";\n" <> bsiLoop <> "    " <> mapPrefix <> "__purust_map_insert_batch_str(__bsi_init, __bsi_vec)\n}")
+                  else Nothing
+            in case lsmMb of
+              Just b | isMapEmptyExpr currentMod init ->
+                let finishExpr = case b.mbScalarRec of
+                      Just sr -> b.lsmVar <> ".into_map_with(|__v| purust_core::" <> sr.structName <> "::into_value(__v))"
+                      Nothing -> b.lsmVar <> ".into_map()"
+                in Just ("{\n" <> b.initCode <> b.loopCode <> "    " <> finishExpr <> "\n}")
+              _ -> case emitBatchStrFold of
+                Just batchCode -> Just batchCode
+                Nothing ->
+                  map (\b ->
+                    let finishExpr = case b.mbScalarRec of
+                          Just sr -> b.lsmVar <> ".into_map_with(|__v| purust_core::" <> sr.structName <> "::into_value(__v))"
+                          Nothing -> b.lsmVar <> ".into_map()"
+                    in case b.rawLoopBody of
+                      Just loopBody | not (isMapEmptyExpr currentMod init) && isNothing b.mbScalarRec ->
+                        "{\n    let __fl_sm_init: " <> accTyStr <> " = " <> initCode <> ";\n" <>
+                        "    let __fl_arr = " <> arrCode <> ";\n" <>
+                        "    let __fl_arr_len = __fl_arr.array_len();\n" <>
+                        "    let __fl_init_sz = " <> mapPrefix <> "__purust_map_sz(__fl_sm_init.as_ref()) as usize;\n" <>
+                        "    if __fl_arr_len >= 16 && (__fl_init_sz == 0 || __fl_arr_len * 4 >= __fl_init_sz) {\n" <>
+                        "        let mut " <> b.lsmVar <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::from_map(__fl_sm_init.as_ref());\n" <>
+                        "        drop(__fl_sm_init);\n" <>
+                        loopBody <>
+                        "        " <> finishExpr <> "\n" <>
+                        "    } else {\n" <>
+                        "        let mut __fl_acc: " <> accTyStr <> " = __fl_sm_init;\n" <>
+                        (mkBoxedIter (mkStepBody unit)) <> "\n" <>
+                        "        __fl_acc\n" <>
+                        "    }\n}"
+                      _ ->
+                        "{\n" <> b.initCode <> b.loopCode <> "    " <> finishExpr <> "\n}"
+                  ) lsmMb
       else Nothing
 
 -- | General defunctionalization of `foldl (\f el -> \x -> step(f x, el)) init arr`:

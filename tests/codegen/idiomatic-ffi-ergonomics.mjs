@@ -193,7 +193,7 @@ pub fn maybeBump(c: Option<&mut Counter>) { if let Some(c) = c { c.n += 1; } }
   assert.doesNotMatch(rcRes.code, /Option<__purust_ffi::Counter>/);
   assert.match(rcRes.code, /try_borrow_mut/);
   assert.match(rcRes.code, /as_deref_mut/);
-  assert.match(rcRes.code, /IntArray\(std::rc::Rc::new\(\(__res\)\.to_vec\(\)\)\)/);
+  assert.match(rcRes.code, /purust_core::mk_int_array\(\(__res\)\.to_vec\(\)\)/);
   const bumpEff = rcRes.directEffs.find((d) => d.name === 'Demo_bump');
   assert.ok(bumpEff && bumpEff.noFastExn === false, 'Managed handle Effect must set noFastExn = false');
 

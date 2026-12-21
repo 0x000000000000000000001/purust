@@ -499,7 +499,7 @@ fn main() {
     assert!(!${M}_elemStrArray(purust_core::PursString::from_str_slice("alpha"), crate::mk_array(vec![])));
 
     // 6. Fused findIndexNumOrNeg1 (IEEE-754: -0.0 == 0.0, NaN != NaN, +Inf == +Inf) + standalone findRecIndexStandalone
-    let fnums = purust_core::Value::NumberArray(${arcOrRc}::new(vec![f64::NAN, -0.0, 2.5, f64::INFINITY]));
+    let fnums = purust_core::Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![f64::NAN, -0.0, 2.5, f64::INFINITY]));
     assert_eq!(${M}_findIndexNumOrNeg1(0.0, fnums.clone()), 1);
     assert_eq!(${M}_findIndexNumOrNeg1(-0.0, fnums.clone()), 1);
     assert_eq!(${M}_findIndexNumOrNeg1(f64::INFINITY, fnums.clone()), 3);

@@ -72,6 +72,19 @@ func BuildCargoBinary(outDir string, binName string, release bool, outputPath st
 		}
 		return fmt.Sprintf("cargo build failed: %v", err)
 	}
+	if strings.TrimSpace(os.Getenv("PURUST_PGO_USE")) != "" && !quiet {
+		lines := strings.Split(stderrBuf.String(), "\n")
+		var missing []string
+		for _, l := range lines {
+			if strings.Contains(l, "no profile data available") {
+				missing = append(missing, strings.TrimSpace(l))
+			}
+		}
+		fmt.Fprintf(os.Stderr, "[purust] pgo: %d missing-function warnings\n", len(missing))
+		for i := 0; i < len(missing) && i < 5; i++ {
+			fmt.Fprintf(os.Stderr, "[purust] pgo: %s\n", missing[i])
+		}
+	}
 
 	profileDir := "debug"
 	if release {

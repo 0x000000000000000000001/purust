@@ -326,13 +326,14 @@ use Purs_Data_Tuple_Ord::*;
 
 #[allow(non_snake_case)]
 mod Purs_Data_Array_ST {
+    use crate::perceus_ptr;
     use std::sync::Mutex;
     pub enum PurustSTBuf {
         Empty,
-        Int32s(${rc}<Vec<i32>>),
-        Ints(${rc}<Vec<i64>>),
-        Numbers(${rc}<Vec<f64>>),
-        Boxed(${rc}<Vec<crate::UnknownType>>),
+        Int32s(perceus_ptr::PerceusPtr<Vec<i32>>),
+        Ints(perceus_ptr::PerceusPtr<Vec<i64>>),
+        Numbers(perceus_ptr::PerceusPtr<Vec<f64>>),
+        Boxed(perceus_ptr::PerceusPtr<Vec<crate::UnknownType>>),
     }
     pub struct StCell(pub Mutex<PurustSTBuf>);
     impl StCell {
@@ -352,7 +353,7 @@ mod Purs_Data_Array_ST {
         let mut g = cell.lock();
         if let PurustSTBuf::Int32s(ref mut rc) = *g {
             if let Ok(u) = usize::try_from(i) {
-                let v = ${rc}::make_mut(rc);
+                let v = perceus_ptr::PerceusPtr::make_mut(rc);
                 if u < v.len() { v[u] = val.unwrap_int() as i32; return crate::mk_bool(true); }
             }
         }

@@ -178,13 +178,13 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    Thunk(perceus_ptr::PerceusPtr<Thunk>),\n" <>
   "    Record_a(perceus_ptr::PerceusPtr<Record_a>),\n" <>
   "    DynamicRecord(perceus_ptr::PerceusPtr<RecordFields>),\n" <>
+  "    Array(perceus_ptr::PerceusPtr<Vec<UnknownType>>),\n" <>
+  "    Int32Array(perceus_ptr::PerceusPtr<Vec<i32>>),\n" <>
+  "    IntArray(perceus_ptr::PerceusPtr<Vec<i64>>),\n" <>
+  "    NumberArray(perceus_ptr::PerceusPtr<Vec<f64>>),\n" <>
   "    FastClass(PurustShared),\n" <>
   "    ClassShared(std::rc::Rc<dyn std::any::Any>),\n" <>
   "    Class(std::rc::Rc<dyn std::any::Any>),\n" <>
-  "    Array(std::rc::Rc<Vec<UnknownType>>),\n" <>
-  "    Int32Array(std::rc::Rc<Vec<i32>>),\n" <>
-  "    IntArray(std::rc::Rc<Vec<i64>>),\n" <>
-  "    NumberArray(std::rc::Rc<Vec<f64>>),\n" <>
   "    SharedString(PursString),\n" <>
   "    String(String),\n" <>
   funcVariants <>
@@ -208,10 +208,6 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::FastClass(v) => Value::FastClass(v.clone()),\n" <>
   "            Value::ClassShared(v) => Value::ClassShared(std::rc::Rc::clone(v)),\n" <>
   "            Value::Class(v) => Value::Class(std::rc::Rc::clone(v)),\n" <>
-  "            Value::Array(v) => Value::Array(std::rc::Rc::clone(v)),\n" <>
-  "            Value::Int32Array(v) => Value::Int32Array(std::rc::Rc::clone(v)),\n" <>
-  "            Value::IntArray(v) => Value::IntArray(std::rc::Rc::clone(v)),\n" <>
-  "            Value::NumberArray(v) => Value::NumberArray(std::rc::Rc::clone(v)),\n" <>
   "            Value::SharedString(v) => Value::SharedString(v.clone()),\n" <>
   "            Value::Func1(v) => Value::Func1(v.clone()),\n" <>
   "            Value::Func2(v) => Value::Func2(v.clone()),\n" <>
@@ -235,6 +231,10 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::Record_a(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::DynamicRecord(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::Record(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::Array(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::Int32Array(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::IntArray(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::NumberArray(p) => Some(p.as_raw_u8()),\n" <>
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -271,6 +271,10 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::Thunk(p) => unsafe { perceus_ptr::PerceusPtr::<Thunk>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::Record_a(p) => unsafe { perceus_ptr::PerceusPtr::<Record_a>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::DynamicRecord(p) => unsafe { perceus_ptr::PerceusPtr::<RecordFields>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            Value::Array(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<UnknownType>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            Value::Int32Array(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<i32>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            Value::IntArray(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<i64>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            Value::NumberArray(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<f64>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            _ => unreachable!(),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -289,10 +293,10 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::FastClass(v) => Some((3, v.as_ptr() as usize)),\n" <>
   "            Value::ClassShared(v) => Some((3, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
   "            Value::Class(v) => Some((0, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
-  "            Value::Array(v) => Some((1, std::rc::Rc::as_ptr(v) as usize)),\n" <>
-  "            Value::IntArray(v) => Some((2, std::rc::Rc::as_ptr(v) as usize)),\n" <>
-  "            Value::Int32Array(v) => Some((4, std::rc::Rc::as_ptr(v) as usize)),\n" <>
-  "            Value::NumberArray(v) => Some((5, std::rc::Rc::as_ptr(v) as usize)),\n" <>
+  "            Value::Array(v) => Some((1, v.as_identity_ptr())),\n" <>
+  "            Value::IntArray(v) => Some((2, v.as_identity_ptr())),\n" <>
+  "            Value::Int32Array(v) => Some((4, v.as_identity_ptr())),\n" <>
+  "            Value::NumberArray(v) => Some((5, v.as_identity_ptr())),\n" <>
   "            Value::NativeArray(v) => Some((6, std::rc::Rc::as_ptr(v) as usize)),\n" <>
   "            Value::NativeRecord(v) => Some((7, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
   "            Value::Record_a(p) => Some((8, p.as_identity_ptr())),\n" <>

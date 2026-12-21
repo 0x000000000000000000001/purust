@@ -283,99 +283,99 @@ primitivesRuntimeSource =
   "    s.windows(2).all(|w| w[0] >= w[1])\n" <>
   "}\n" <>
   "#[inline]\n" <>
-  "pub fn sort_int32_array_asc(ints: std::rc::Rc<Vec<i32>>, xs: Value) -> Value {\n" <>
+  "pub fn sort_int32_array_asc(ints: perceus_ptr::PerceusPtr<Vec<i32>>, xs: Value) -> Value {\n" <>
   "    let s = ints.as_slice();\n" <>
   "    if s.len() <= 1 || (s[0] <= s[1] && is_sorted_asc_i32(s)) {\n" <>
   "        return Value::Int32Array(ints);\n" <>
   "    }\n" <>
   "    if s[0] >= s[1] && is_sorted_desc_i32(s) {\n" <>
   "        drop(xs);\n" <>
-  "        let out = match std::rc::Rc::try_unwrap(ints) {\n" <>
+  "        let out = match perceus_ptr::PerceusPtr::try_unwrap(ints) {\n" <>
   "            Ok(mut v) => { v.reverse(); v }\n" <>
   "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
   "        };\n" <>
-  "        return Value::Int32Array(std::rc::Rc::new(out));\n" <>
+  "        return Value::Int32Array(perceus_ptr::PerceusPtr::new(out));\n" <>
   "    }\n" <>
   "    drop(xs);\n" <>
-  "    let mut out = std::rc::Rc::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
+  "    let mut out = perceus_ptr::PerceusPtr::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
   "    out.sort_unstable();\n" <>
-  "    Value::Int32Array(std::rc::Rc::new(out))\n" <>
+  "    Value::Int32Array(perceus_ptr::PerceusPtr::new(out))\n" <>
   "}\n" <>
   "#[inline]\n" <>
-  "pub fn sort_int32_array_desc(ints: std::rc::Rc<Vec<i32>>, xs: Value) -> Value {\n" <>
+  "pub fn sort_int32_array_desc(ints: perceus_ptr::PerceusPtr<Vec<i32>>, xs: Value) -> Value {\n" <>
   "    let s = ints.as_slice();\n" <>
   "    if s.len() <= 1 || (s[0] >= s[1] && is_sorted_desc_i32(s)) {\n" <>
   "        return Value::Int32Array(ints);\n" <>
   "    }\n" <>
   "    if s[0] <= s[1] && is_sorted_asc_i32(s) {\n" <>
   "        drop(xs);\n" <>
-  "        let out = match std::rc::Rc::try_unwrap(ints) {\n" <>
+  "        let out = match perceus_ptr::PerceusPtr::try_unwrap(ints) {\n" <>
   "            Ok(mut v) => { v.reverse(); v }\n" <>
   "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
   "        };\n" <>
-  "        return Value::Int32Array(std::rc::Rc::new(out));\n" <>
+  "        return Value::Int32Array(perceus_ptr::PerceusPtr::new(out));\n" <>
   "    }\n" <>
   "    drop(xs);\n" <>
-  "    let mut out = std::rc::Rc::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
+  "    let mut out = perceus_ptr::PerceusPtr::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
   "    out.sort_unstable_by(|a, b| b.cmp(a));\n" <>
-  "    Value::Int32Array(std::rc::Rc::new(out))\n" <>
+  "    Value::Int32Array(perceus_ptr::PerceusPtr::new(out))\n" <>
   "}\n" <>
   "#[inline]\n" <>
-  "pub fn sort_int_array_asc(ints: std::rc::Rc<Vec<i64>>, xs: Value) -> Value {\n" <>
+  "pub fn sort_int_array_asc(ints: perceus_ptr::PerceusPtr<Vec<i64>>, xs: Value) -> Value {\n" <>
   "    let s = ints.as_slice();\n" <>
   "    if s.len() <= 1 || (s[0] <= s[1] && is_sorted_asc_i64(s)) {\n" <>
   "        return Value::IntArray(ints);\n" <>
   "    }\n" <>
   "    if s[0] >= s[1] && is_sorted_desc_i64(s) {\n" <>
   "        drop(xs);\n" <>
-  "        let out = match std::rc::Rc::try_unwrap(ints) {\n" <>
+  "        let out = match perceus_ptr::PerceusPtr::try_unwrap(ints) {\n" <>
   "            Ok(mut v) => { v.reverse(); v }\n" <>
   "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
   "        };\n" <>
-  "        return Value::IntArray(std::rc::Rc::new(out));\n" <>
+  "        return Value::IntArray(perceus_ptr::PerceusPtr::new(out));\n" <>
   "    }\n" <>
   "    drop(xs);\n" <>
-  "    let mut out = std::rc::Rc::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
+  "    let mut out = perceus_ptr::PerceusPtr::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
   "    out.sort_unstable();\n" <>
-  "    Value::IntArray(std::rc::Rc::new(out))\n" <>
+  "    Value::IntArray(perceus_ptr::PerceusPtr::new(out))\n" <>
   "}\n" <>
   "#[inline]\n" <>
-  "pub fn sort_int_array_desc(ints: std::rc::Rc<Vec<i64>>, xs: Value) -> Value {\n" <>
+  "pub fn sort_int_array_desc(ints: perceus_ptr::PerceusPtr<Vec<i64>>, xs: Value) -> Value {\n" <>
   "    let s = ints.as_slice();\n" <>
   "    if s.len() <= 1 || (s[0] >= s[1] && is_sorted_desc_i64(s)) {\n" <>
   "        return Value::IntArray(ints);\n" <>
   "    }\n" <>
   "    if s[0] <= s[1] && is_sorted_asc_i64(s) {\n" <>
   "        drop(xs);\n" <>
-  "        let out = match std::rc::Rc::try_unwrap(ints) {\n" <>
+  "        let out = match perceus_ptr::PerceusPtr::try_unwrap(ints) {\n" <>
   "            Ok(mut v) => { v.reverse(); v }\n" <>
   "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
   "        };\n" <>
-  "        return Value::IntArray(std::rc::Rc::new(out));\n" <>
+  "        return Value::IntArray(perceus_ptr::PerceusPtr::new(out));\n" <>
   "    }\n" <>
   "    drop(xs);\n" <>
-  "    let mut out = std::rc::Rc::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
+  "    let mut out = perceus_ptr::PerceusPtr::try_unwrap(ints).unwrap_or_else(|rc| (*rc).clone());\n" <>
   "    out.sort_unstable_by(|a, b| b.cmp(a));\n" <>
-  "    Value::IntArray(std::rc::Rc::new(out))\n" <>
+  "    Value::IntArray(perceus_ptr::PerceusPtr::new(out))\n" <>
   "}\n" <>
   "#[inline]\n" <>
-  "pub fn sort_number_array_asc(nums: std::rc::Rc<Vec<f64>>, xs: Value) -> Value {\n" <>
+  "pub fn sort_number_array_asc(nums: perceus_ptr::PerceusPtr<Vec<f64>>, xs: Value) -> Value {\n" <>
   "    let s = nums.as_slice();\n" <>
   "    if s.len() <= 1 || (s[0] <= s[1] && s.windows(2).all(|w| w[0] <= w[1])) {\n" <>
   "        return Value::NumberArray(nums);\n" <>
   "    }\n" <>
   "    if s[0] >= s[1] && s.windows(2).all(|w| w[0] >= w[1]) {\n" <>
   "        drop(xs);\n" <>
-  "        let out = match std::rc::Rc::try_unwrap(nums) {\n" <>
+  "        let out = match perceus_ptr::PerceusPtr::try_unwrap(nums) {\n" <>
   "            Ok(mut v) => { v.reverse(); v }\n" <>
   "            Err(rc) => rev_copy_vec(rc.as_slice()),\n" <>
   "        };\n" <>
-  "        return Value::NumberArray(std::rc::Rc::new(out));\n" <>
+  "        return Value::NumberArray(perceus_ptr::PerceusPtr::new(out));\n" <>
   "    }\n" <>
   "    drop(xs);\n" <>
-  "    let mut out = std::rc::Rc::try_unwrap(nums).unwrap_or_else(|rc| (*rc).clone());\n" <>
+  "    let mut out = perceus_ptr::PerceusPtr::try_unwrap(nums).unwrap_or_else(|rc| (*rc).clone());\n" <>
   "    out.sort_unstable_by(|a, b| if *a < *b { std::cmp::Ordering::Less } else if *a > *b { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });\n" <>
-  "    Value::NumberArray(std::rc::Rc::new(out))\n" <>
+  "    Value::NumberArray(perceus_ptr::PerceusPtr::new(out))\n" <>
   "}\n" <>
   "    #[inline(always)]\n" <>
   "pub fn int_bit_not(a: i64) -> i64 { (!(a as i32)) as i64 }\n" <>
@@ -411,13 +411,13 @@ primitivesRuntimeSource =
   "    #[inline(always)]\n" <>
   "pub fn mk_char(val: char) -> UnknownType { Value::Char(val) }\n" <>
   "    #[inline(always)]\n" <>
-  "pub fn mk_array(val: Vec<UnknownType>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Array(std::rc::Rc::new(val)) } }\n\n" <>
+  "pub fn mk_array(val: Vec<UnknownType>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Array(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
   "    #[inline(always)]\n" <>
-  "pub fn mk_int32_array(val: Vec<i32>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Int32Array(std::rc::Rc::new(val)) } }\n\n" <>
+  "pub fn mk_int32_array(val: Vec<i32>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Int32Array(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
   "    #[inline(always)]\n" <>
-  "pub fn mk_int_array(val: Vec<i64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::IntArray(std::rc::Rc::new(val)) } }\n\n" <>
+  "pub fn mk_int_array(val: Vec<i64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::IntArray(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
   "    #[inline(always)]\n" <>
-  "pub fn mk_number_array(val: Vec<f64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::NumberArray(std::rc::Rc::new(val)) } }\n\n" <>
+  "pub fn mk_number_array(val: Vec<f64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::NumberArray(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
   "#[inline]\n" <>
   "pub fn purust_nub_i32_slice(xs: &[i32]) -> UnknownType {\n" <>
   "    if xs.is_empty() { return mk_int32_array(Vec::new()); }\n" <>

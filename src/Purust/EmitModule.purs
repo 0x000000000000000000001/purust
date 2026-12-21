@@ -3,6 +3,12 @@ module Purust.EmitModule
   ( ModuleInput
   , EmitEnv
   , EmittedModuleResult
+  , CrossModState
+  , emptyCrossModState
+  , mergeCrossModState
+  , directEffMapToCached
+  , cachedToDirectEffMap
+  , computeModuleCross
   , loadStandardDirectives
   , hashDirectives
   , readModuleInput
@@ -35,8 +41,11 @@ import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), 
 import Purust.Analysis.ASTCollector as Purust.ASTCollector
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.Cache.Bin as Bin
+import Purust.Cache.Wire (CachedFfiDirectEff)
 import Purust.Cargo.Deps (checkLegacyCargoSidecar, encodeCrateList, scanRustExternalCrates)
-import Purust.CodeGen (codegenModuleWithCross, codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
+import Purust.CodeGen (codegenModuleWithCross, codegenExprTypeWithValueEnums, computeModuleRcPborrowFns, computeModuleStrBorrowFns, computeModuleUnboxedRetFns, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
+import Purust.CodeGen.Loop.Analysis (computeModuleDirectEffFns)
+import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
 import Purust.CodeGen.Types (DirectEffFnInfo, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
 import Purust.ForeignTypes (foreignTypeForwards, foreignUnboundTypes)
@@ -83,6 +92,57 @@ type EmittedModuleResult =
   , elapsed :: Int
   , hasFfi :: Boolean
   }
+
+type CrossModState =
+  { strBorrow :: Map.Map String (Set.Set Int)
+  , rcPborrow :: Map.Map String (Set.Set Int)
+  , unboxedRet :: Map.Map String UnboxedRetKind
+  , phantom :: Set.Set String
+  , directEffs :: Map.Map String DirectEffFnInfo
+  }
+
+emptyCrossModState :: CrossModState
+emptyCrossModState =
+  { strBorrow: Map.empty
+  , rcPborrow: Map.empty
+  , unboxedRet: Map.empty
+  , phantom: Set.empty
+  , directEffs: Map.empty
+  }
+
+mergeCrossModState :: CrossModState -> CrossModState -> CrossModState
+mergeCrossModState a b =
+  { strBorrow: Map.union a.strBorrow b.strBorrow
+  , rcPborrow: Map.union a.rcPborrow b.rcPborrow
+  , unboxedRet: Map.union a.unboxedRet b.unboxedRet
+  , phantom: Set.union a.phantom b.phantom
+  , directEffs: Map.union a.directEffs b.directEffs
+  }
+
+directEffMapToCached :: Map.Map String DirectEffFnInfo -> Array CachedFfiDirectEff
+directEffMapToCached m =
+  map (\(Tuple name info) -> { name, effName: info.effName, argTypes: info.argTypes, isST: info.isST })
+    (Map.toUnfoldable m :: Array (Tuple String DirectEffFnInfo))
+
+cachedToDirectEffMap :: Array CachedFfiDirectEff -> Map.Map String DirectEffFnInfo
+cachedToDirectEffMap arr =
+  Map.fromFoldable $ map (\d -> Tuple d.name
+    { effName: d.effName
+    , argTypes: d.argTypes
+    , isST: d.isST
+    , inlineSpec: Nothing
+    , tailRecSpec: Nothing
+    , intRefParam: Nothing
+    }) arr
+
+computeModuleCross :: EmitEnv -> CrossModState -> Module Ann -> BackendModule -> CrossModState
+computeModuleCross env cur coreFnMod backendMod =
+  let modBor = computeModuleStrBorrowFns env.globalArities env.globalClassFields cur.strBorrow coreFnMod backendMod
+      modRcPbor = computeModuleRcPborrowFns env.globalValueEnums env.globalArities (Map.union env.ffiPborrowFns cur.rcPborrow) modBor coreFnMod backendMod
+      modUnb = computeModuleUnboxedRetFns env.fieldRenameMap env.globalValueEnums env.globalArities env.globalClassFields modRcPbor cur.unboxedRet coreFnMod backendMod
+      modPhan = computeModulePhantomFunctors backendMod
+      modEff = computeModuleDirectEffFns env.globalValueEnums env.globalArities env.globalClassFields (Map.union env.ffiDirectEffFns cur.directEffs) coreFnMod backendMod
+  in { strBorrow: modBor, rcPborrow: modRcPbor, unboxedRet: modUnb, phantom: modPhan, directEffs: modEff }
 
 needsForeignFile :: Map.Map Ident (Maybe ExprType) -> String -> Boolean
 needsForeignFile values source =
@@ -204,16 +264,13 @@ generateModuleRust
   -> ModuleInput
   -> Module Ann
   -> BackendModule
-  -> Map.Map String (Set.Set Int)
-  -> Map.Map String (Set.Set Int)
-  -> Map.Map String UnboxedRetKind
-  -> Set.Set String
+  -> CrossModState
   -> Effect EmittedModuleResult
-generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns externalRcPborrowFns externalUnboxedRetFns externalPhantomFunctors = do
+generateModuleRust env input (Module coreFnMod) backendMod cross = do
   tModStart <- if env.profileBuild then Metrics.now else pure 0.0
   let dotted = unwrap backendMod.name
   when env.tracePhases $ env.logProgress ("[purust] codegen " <> dotted)
-  let rsFile = codegenModuleWithCross env.devMode env.autoPar env.autoGpu true externalPhantomFunctors env.ffiDirectEffFns (Map.union env.ffiPborrowFns externalRcPborrowFns) externalUnboxedRetFns env.typedRecordLayouts
+  let rsFile = codegenModuleWithCross env.devMode env.autoPar env.autoGpu true cross.phantom (Map.union env.ffiDirectEffFns cross.directEffs) (Map.union env.ffiPborrowFns cross.rcPborrow) cross.unboxedRet env.typedRecordLayouts
         { threaded: env.threaded
         , moduleValues: eligibleValues (Module coreFnMod)
         , moduleExports: Set.fromFoldable coreFnMod.exports
@@ -223,7 +280,7 @@ generateModuleRust env input (Module coreFnMod) backendMod externalStrBorrowFns 
         , jsonLayouts: env.jsonLayouts
         , jsonArrays: env.jsonArrays
         , uncurriedFns: env.globalUncurriedFns
-        , externalStrBorrowFns
+        , externalStrBorrowFns: cross.strBorrow
         }
         env.globalValueEnums env.globalArities env.globalClassFields (Module coreFnMod) backendMod
   elapsed <- if env.profileBuild then do

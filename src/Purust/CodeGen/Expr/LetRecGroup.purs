@@ -22,8 +22,8 @@ import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, STWorkerSpec)
 import Purust.CodeGen.TypeRepr (stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, codegenExprTypeWithValueEnums, boxUnbox, exprChildren, exprMentionsVar, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
-import Purust.CodeGen.Ir.Core (clearNestedFnLocals, dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars, tcoLoopHead)
-import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, clearNestedFnLocals, dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars, tcoLoopHead)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, evalEffectCode, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, expandLocalFnCaptures, bodyMayThrowWith)
 import Purust.CodeGen.Array.Analysis (wrapHoistedLoopArraySlices, isGuaranteedEffectBody, wrapSTWorkerLockBlock, analyzeSTWorkerGroup, executesInEffectBlockWith)
@@ -40,7 +40,7 @@ tryEmitDirectGroupLetRec ctx bindsArray newMbLoop body =
 tryEmitDirectLetFn :: ExprCtx -> String -> NeutralExpr -> Maybe LoopContext -> NeutralExpr -> Maybe String
 tryEmitDirectLetFn ctx name val newMbLoop body =
   if isJust ctx.reuseContext.targetArrayPush || sanitizeIdent name /= name || exprMentionsVar name val then Nothing
-  else tryEmitDirectGroupLetRecWith false false ctx [ Tuple (Ident name) val ] newMbLoop body
+  else tryEmitDirectGroupLetRecWith false true ctx [ Tuple (Ident name) val ] newMbLoop body
 
 tryEmitDirectGroupLetRecWith :: Boolean -> Boolean -> ExprCtx -> Array (Tuple Ident NeutralExpr) -> Maybe LoopContext -> NeutralExpr -> Maybe String
 tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } bindsArray newMbLoop body =
@@ -561,7 +561,12 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                          in (if not isEff && Array.length items == 1 && not (Array.null it.lrInfo.argTypes) && exprSizeWithin (if allowEscaping then 90 else 25) it.innerExpr then "#[inline]\n    " else "") <> "fn " <> fnName <> ltDecl <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> fnBodyCode <> "\n    }"
                    fnsCode = String.joinWith "\n    " (map emitFn items)
                    bodyAlive = Set.union alive groupCapturesSet
-                   bodyCodeRaw = emitExpr renames valueEnums currentMod allZeroArity groupReuse newMbLoop aritiesMap globalClassFields groupBound bodyAlive inEffectBlock body
+                   bodyCodeRaw =
+                     if inEffectBlock && not (executesInEffectBlockWith groupReuse currentMod body) && not (continuesLoop currentMod newMbLoop body) && not (alwaysDiverges body) then
+                       let raw = emitExpr renames valueEnums currentMod allZeroArity groupReuse newMbLoop aritiesMap globalClassFields groupBound bodyAlive false body
+                       in evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields groupBound body) raw)
+                     else
+                       emitExpr renames valueEnums currentMod allZeroArity groupReuse newMbLoop aritiesMap globalClassFields groupBound bodyAlive inEffectBlock body
                    outerBoundForBody = if allowEscaping then bound else Array.foldl (\b it -> Map.insert it.nSan (inferTypeExpr currentMod aritiesMap globalClassFields bound it.val) b) bound items
                    outerBodyTy = inferTypeExpr currentMod aritiesMap globalClassFields outerBoundForBody body
                    innerBodyTy = inferTypeExpr currentMod aritiesMap globalClassFields groupBound body

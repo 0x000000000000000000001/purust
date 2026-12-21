@@ -91,7 +91,7 @@ fn runtime_only_keys_are_not_lost_or_confused_with_reserved_names() {
 
 #[test]
 fn shallow_copy_preserves_array_and_function_identity_and_releases_captures() {
-    let array = Rc::new(vec![mk_int(42)]);
+    let array = perceus_ptr::PerceusPtr::new(vec![mk_int(42)]);
     let calls = Rc::new(AtomicUsize::new(0));
     let weak = Rc::downgrade(&calls);
     let seen = calls.clone();
@@ -104,7 +104,7 @@ fn shallow_copy_preserves_array_and_function_identity_and_releases_captures() {
     record = Record_Unsafe_unsafeSet("callback".into(), Value::Func1(function.clone()), record);
     let changed = Record_Unsafe_unsafeSet("passed".into(), mk_int(8), record.clone());
     let returned_array = Record_Unsafe_unsafeGet("label".into(), changed.clone()).unwrap_array();
-    assert!(Rc::ptr_eq(&array, &returned_array));
+    assert!(perceus_ptr::PerceusPtr::ptr_eq(&array, &returned_array));
     let returned_function =
         Record_Unsafe_unsafeGet("callback".into(), changed.clone()).unwrap_func1();
     assert_eq!(calls.load(Ordering::SeqCst), 0);

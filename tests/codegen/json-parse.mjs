@@ -131,6 +131,7 @@ fn describe(value: Value) -> Value {
         Value::Number(n) => ("number", mk_string(&if *n == 0.0 && n.is_sign_negative() { "-0".into() } else { ryu_js::Buffer::new().format(*n).to_owned() })),
         Value::Bool(_) => ("boolean", value.clone()),
         Value::String(_) => ("string", value.clone()),
+        Value::EmptyArray => ("array", Value::EmptyArray),
         Value::Array(items) => ("array", mk_array(items.iter().cloned().map(describe).collect())),
         Value::Class(native) => if let Some(n) = native.downcast_ref::<std::rc::Rc<BigInt>>() {
             ("bigint", mk_string(&n.to_string()))

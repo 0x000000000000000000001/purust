@@ -32,6 +32,7 @@ import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, i
 import Purust.CodeGen.Map.Analysis (inlineRecHelperCall, isLinearStringMapRecField, isMapEmptyExpr)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Map.Emit (emitLinearStringMapChain, tryEmitFusedLetLeaf)
+import Purust.CodeGen.Map.BatchStrInsert (emitBatchStrInsertStmt, isBatchStrInsertRecField)
 import Purust.CodeGen.Map.ScalarRecLeaf (tryEmitScalarRecMapLeaf)
 import Purust.CodeGen.Array.EmitFoldMapBatch (tryEmitLinearStrMapFoldBuild)
 import Purust.CodeGen.Array.EmitFoldTypes (FoldCtx)
@@ -149,6 +150,16 @@ tryEmitFoldScalarRecAcc fc =
                            ) fieldEntries
                          else Map.empty
                        strMapFieldSet = Map.keys strMapFields
+                       batchStrMapFields =
+                         if hasMapAdt && Map.member "Data_Ord_ordString" aritiesMap then
+                           Map.fromFoldable $ Array.mapMaybe (\f ->
+                             if not (Map.member f.varName strMapFields)
+                                && codegenExprTypeWithValueEnums valueEnums currentMod false f.ty == mapRustRepr
+                                && isBatchStrInsertRecField currentMod reuseContext.localOrdKinds reuseContext.localFoldStepFns accParam f.key f.varName rwBody
+                             then Just (Tuple f.varName ("__fl_bsi_" <> f.varName))
+                             else Nothing
+                           ) fieldEntries
+                         else Map.empty
                        scalarStepReuse = stepReuseContext { linearLoopMaps = Map.union strMapFields stepReuseContext.linearLoopMaps }
                        initFrees = map (\f -> freeVariables f.expr) fieldEntries
                        initBinds = String.joinWith "" (Array.mapWithIndex (\i f ->
@@ -158,17 +169,23 @@ tryEmitFoldScalarRecAcc fc =
                              iTy = inferTypeExpr currentMod aritiesMap globalClassFields bound f.expr
                              iCode = boxUnbox renames valueEnums globalClassFields currentMod f.ty iTy iRaw
                              tyStr = codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
-                         in case Map.lookup f.varName strMapFields of
-                           Just lm ->
+                         in case Map.lookup f.varName strMapFields, Map.lookup f.varName batchStrMapFields of
+                           Just lm, _ ->
                              "    let mut " <> lm.varName <> ": " <> mapPrefix <> "__PurustLinearStringMap = " <> mapPrefix <> "__PurustLinearStringMap::new();\n"
-                           Nothing ->
+                           Nothing, Just bsiVec ->
+                             "    let mut " <> f.varName <> ": " <> tyStr <> " = " <> iCode <> ";\n" <>
+                             "    let mut " <> bsiVec <> ": std::vec::Vec<(crate::UnknownType, crate::UnknownType)> = std::vec::Vec::new();\n"
+                           Nothing, Nothing ->
                              "    let mut " <> f.varName <> ": " <> tyStr <> " = " <> iCode <> ";\n"
                        ) fieldEntries)
                        postLoopMat = String.joinWith "" (Array.mapMaybe (\f ->
-                         map (\lm ->
-                           let tyStr = codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
-                           in "    let mut " <> f.varName <> ": " <> tyStr <> " = " <> lm.varName <> ".into_map();\n"
-                         ) (Map.lookup f.varName strMapFields)
+                         case Map.lookup f.varName strMapFields, Map.lookup f.varName batchStrMapFields of
+                           Just lm, _ ->
+                             let tyStr = codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
+                             in Just ("    let mut " <> f.varName <> ": " <> tyStr <> " = " <> lm.varName <> ".into_map();\n")
+                           Nothing, Just bsiVec ->
+                             Just ("    " <> f.varName <> " = " <> mapPrefix <> "__purust_map_insert_batch_str(" <> f.varName <> ", " <> bsiVec <> ");\n")
+                           Nothing, Nothing -> Nothing
                        ) fieldEntries)
                        scalarBound0 = Array.foldl (\b f -> Map.insert f.varName f.ty b) bound fieldEntries
                        scalarLoopBound = if elParam /= "_" then Map.insert elParam elTy scalarBound0 else scalarBound0
@@ -182,7 +199,7 @@ tryEmitFoldScalarRecAcc fc =
                                orderedExprs = map (\f -> fromMaybe f.expr (Map.lookup f.key propMap)) fieldEntries
                                eFrees = map freeVariables orderedExprs
                                allLeafFvs = Array.foldl Set.union Set.empty eFrees
-                               strMapFvs = Array.foldl (\acc (Tuple idx f) -> if Map.member f.varName strMapFields then Set.union acc (fromMaybe Set.empty (Array.index eFrees idx)) else acc) Set.empty (Array.mapWithIndex Tuple fieldEntries)
+                               strMapFvs = Array.foldl (\acc (Tuple idx f) -> if Map.member f.varName strMapFields || Map.member f.varName batchStrMapFields then Set.union acc (fromMaybe Set.empty (Array.index eFrees idx)) else acc) Set.empty (Array.mapWithIndex Tuple fieldEntries)
                                unchangedVars = Set.fromFoldable (Array.mapMaybe (\(Tuple f e) -> if localVarName e == Just f.varName then Just f.varName else Nothing) (Array.zip fieldEntries orderedExprs))
                                perField = Array.mapWithIndex (\i f ->
                                  let exprI = fromMaybe f.expr (Array.index orderedExprs i)
@@ -190,10 +207,14 @@ tryEmitFoldScalarRecAcc fc =
                                      subF = Array.drop (i + 1) eFrees
                                      aAlive = Set.unions [ curAlive, strMapFvs, unchangedVars, Array.foldl Set.union Set.empty subF ]
                                  in if unchanged then { prep: "", apply: "" }
-                                    else case Map.lookup f.varName strMapFields of
-                                      Just lm ->
+                                    else case Map.lookup f.varName strMapFields, Map.lookup f.varName batchStrMapFields of
+                                      Just lm, _ ->
                                         emitLinearStringMapChain emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) (Set.delete f.varName strMapFieldSet) f.varName lm.varName ("sr_" <> show i) exprI
-                                      Nothing ->
+                                      Nothing, Just bsiVec ->
+                                        { prep: ""
+                                        , apply: emitBatchStrInsertStmt emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound (Set.union curAlive allLeafFvs) f.varName bsiVec ("srbsi_" <> show i) exprI
+                                        }
+                                      Nothing, Nothing ->
                                         let raw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound aAlive false exprI
                                             ty = inferTypeExpr currentMod aritiesMap globalClassFields curBound exprI
                                             code = boxUnbox renames valueEnums globalClassFields currentMod f.ty ty raw
@@ -220,7 +241,7 @@ tryEmitFoldScalarRecAcc fc =
                                  Just (Ident n) -> sanitizeIdent n
                                  Nothing -> "lvl_" <> show (unwrap lLvl)
                                vAlive = Set.union accVarSet (Set.union curAlive (freeVariables lBody))
-                           in case tryEmitScalarRecMapLeaf emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound curAlive accParam fieldEntries strMapFieldSet lName lVal lBody (\nr nb b -> emitLeafUpdate nr nb curAlive b) of
+                           in case tryEmitScalarRecMapLeaf emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound curAlive accParam fieldEntries (Set.union strMapFieldSet (Map.keys batchStrMapFields)) lName lVal lBody (\nr nb b -> emitLeafUpdate nr nb curAlive b) of
                              Just fusedMap -> fusedMap
                              Nothing -> case tryEmitFusedLetLeaf emitExpr renames valueEnums currentMod allZeroArity curCtx aritiesMap globalClassFields curBound vAlive lName lVal lBody false (\nr nb b -> emitLeafUpdate nr nb curAlive b) of
                                Just fused -> fused
@@ -250,9 +271,10 @@ tryEmitFoldScalarRecAcc fc =
                        updateCode = emitLeafUpdate scalarStepReuse scalarLoopBound scalarLoopAlive rwBody
                        finalRecExpr = NeutralExpr (Typed accTy (NeutralExpr (Lit (LitRecord (map (\f -> Prop f.key (NeutralExpr (Typed f.ty (NeutralExpr (Local (Just (Ident f.varName)) f.lvl))))) fieldEntries)))))
                        finalRecCode = boxToWithAlive accTy scalarBound0 alive finalRecExpr
-                       stateVars = map (\f -> case Map.lookup f.varName strMapFields of
-                         Just lm -> lm.varName
-                         Nothing -> f.varName
+                       stateVars = map (\f -> case Map.lookup f.varName strMapFields, Map.lookup f.varName batchStrMapFields of
+                         Just lm, _ -> lm.varName
+                         Nothing, Just bsiVec -> bsiVec
+                         Nothing, Nothing -> f.varName
                        ) fieldEntries
                        statePat = "(" <> String.joinWith ", " (map (\v -> "mut " <> v) stateVars) <> ",)"
                        stateTuple = "(" <> String.joinWith ", " stateVars <> ",)"

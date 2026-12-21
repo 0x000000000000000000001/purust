@@ -18,10 +18,10 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, boxUnboxedRet, exprChildren, stripCodegenWrappers, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
-import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, clearNestedFnLocals, containsIdentifier, dedupArgs, directSelfCallsOnly, hasTailSelfCall, inferTypeExpr, tcoLoopHead)
-import Purust.CodeGen.Ir.Analysis (continuesLoop, selectInt32LoopVars, wrapInt32LoopBodies)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, clearNestedFnLocals, containsIdentifier, dedupArgs, directSelfCallsOnly, hasTailSelfCall, inferTypeExpr, tcoLoopHead)
+import Purust.CodeGen.Ir.Analysis (continuesLoop, evalEffectCode, selectInt32LoopVars, wrapInt32LoopBodies)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
-import Purust.CodeGen.Array.Analysis (intViewCandidate)
+import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, intViewCandidate)
 import Purust.CodeGen.Map.Analysis (emitLinearLoopMapInit, analyzeLinearLoopMap)
 import Purust.CodeGen.Map.RoAnalysis (analyzeRoDenseIntMaps)
 import Purust.CodeGen.List.Analysis (analyzeStackListParam, analyzeTwoListQueueParam, emitStackListInit, emitStackListPop, emitTwoListQueueInit)
@@ -321,5 +321,10 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               "    assert!(thunk.value.set(val_" <> sanitizeIdent n <> ").is_ok(), \"recursive value initialized twice\");\n" <>
               "} else { unreachable!() }"
             ) bindsArray)
-          bodyCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive inEffectBlock body
+          bodyCode =
+            if inEffectBlock && not (executesInEffectBlockWith reuseContext currentMod body) && not (continuesLoop currentMod newMbLoop body) && not (alwaysDiverges body) then
+              let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive false body
+              in evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound body) raw)
+            else
+              emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive inEffectBlock body
   in "{\n    " <> declCode <> "\n    " <> evalCode <> "\n    " <> mutCode <> "\n    " <> bodyCode <> "\n}"

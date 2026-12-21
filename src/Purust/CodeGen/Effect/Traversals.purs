@@ -70,10 +70,10 @@ reprItemsSource = "pub trait Repr: Sized + Clone {\n" <>
   "}\n\n" <>
   "pub enum IntItems {\n" <>
   "    Empty,\n" <>
-  "    Boxed(std::rc::Rc<Vec<UnknownType>>),\n" <>
-  "    Ints32(std::rc::Rc<Vec<i32>>),\n" <>
-  "    Ints(std::rc::Rc<Vec<i64>>),\n" <>
-  "    Numbers(std::rc::Rc<Vec<f64>>),\n" <>
+  "    Boxed(perceus_ptr::PerceusPtr<Vec<UnknownType>>),\n" <>
+  "    Ints32(perceus_ptr::PerceusPtr<Vec<i32>>),\n" <>
+  "    Ints(perceus_ptr::PerceusPtr<Vec<i64>>),\n" <>
+  "    Numbers(perceus_ptr::PerceusPtr<Vec<f64>>),\n" <>
   "    Native(std::rc::Rc<NativeArrayOwner>),\n" <>
   "}\n" <>
   "#[derive(Copy, Clone)]\n" <>

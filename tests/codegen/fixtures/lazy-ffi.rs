@@ -16,8 +16,9 @@ fn memoization_preserves_shared_identity_and_releases_captures() {
     let seen = calls.clone();
     let capture = Rc::new(());
     let capture_weak = Rc::downgrade(&capture);
-    let array = Rc::new(vec![mk_int(42)]);
-    let result_weak = Rc::downgrade(&array);
+    let result_token = Rc::new(());
+    let result_weak = Rc::downgrade(&result_token);
+    let array = perceus_ptr::PerceusPtr::new(vec![Value::Class(result_token)]);
     let lazy = defer(Func1::Shared(Rc::new(move |_| {
         let _keep = &capture;
         seen.fetch_add(1, Ordering::SeqCst);
@@ -28,14 +29,14 @@ fn memoization_preserves_shared_identity_and_releases_captures() {
     assert!(capture_weak.upgrade().is_some());
     let first = force(lazy.clone()).unwrap_array();
     let second = force(alias.clone()).unwrap_array();
-    assert!(Rc::ptr_eq(&first, &second));
+    assert!(perceus_ptr::PerceusPtr::ptr_eq(&first, &second));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(capture_weak.upgrade().is_none());
     // Exercise the same opaque wrapper used at polymorphic call sites.
     let boxed = Value::Class(Rc::new(alias.clone()));
     let recovered = boxed.unwrap_class::<Rc<Lazy>>().clone();
     assert!(Rc::ptr_eq(&lazy, &recovered));
-    assert!(Rc::ptr_eq(&first, &force(recovered.clone()).unwrap_array()));
+    assert!(perceus_ptr::PerceusPtr::ptr_eq(&first, &force(recovered.clone()).unwrap_array()));
     drop((first, second, recovered, boxed, lazy));
     assert!(result_weak.upgrade().is_some());
     drop(alias);
@@ -181,7 +182,7 @@ fn contended_force(panic_first: bool) {
     let (entered_tx, entered_rx) = mpsc::channel();
     let release = Arc::new(Barrier::new(2));
     let callback_release = release.clone();
-    let array = Arc::new(vec![mk_int(42)]);
+    let array = perceus_ptr::PerceusPtr::new(vec![mk_int(42)]);
     let result = array.clone();
     let lazy = defer(Func1::Shared(Rc::new(move |_| {
         if seen.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -223,20 +224,20 @@ fn contended_force(panic_first: bool) {
             Some(&"first reader")
         );
     } else {
-        assert!(Arc::ptr_eq(
+        assert!(perceus_ptr::PerceusPtr::ptr_eq(
             &first_result.ok().unwrap().unwrap_array(),
             &result
         ));
     }
     for reader in readers {
         done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(Arc::ptr_eq(&reader.join().unwrap(), &result));
+        assert!(perceus_ptr::PerceusPtr::ptr_eq(&reader.join().unwrap(), &result));
     }
     assert_eq!(
         attempts.load(Ordering::SeqCst),
         if panic_first { 2 } else { 1 }
     );
-    assert!(Arc::ptr_eq(&force(lazy).unwrap_array(), &result));
+    assert!(perceus_ptr::PerceusPtr::ptr_eq(&force(lazy).unwrap_array(), &result));
 }
 
 #[cfg(feature = "threaded")]

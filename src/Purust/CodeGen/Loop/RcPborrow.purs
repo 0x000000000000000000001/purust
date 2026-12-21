@@ -22,6 +22,7 @@ import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Module
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.CodeGen.Ir.Analysis (isEffectOrSTType)
 import Purust.CodeGen.Ir.Core (dedupArgs)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.DataLayout (ValueEnums)
@@ -49,9 +50,6 @@ computeRcPborrowFns valueEnums modNameStr aritiesMap externalPborrows excluded e
       identOf mbId lvl = case mbId of
         Just (Ident n) -> sanitizeIdent n
         Nothing -> "lvl_" <> show (unwrap lvl)
-      isEffectRetTy ty = case unwrapType ty of
-        ADT _ fqn _ -> Array.last fqn == Just "Effect"
-        _ -> false
       hasFuncArg = Array.any (\ty -> case unwrapType ty of
         Func _ _ -> true
         _ -> false)
@@ -78,7 +76,7 @@ computeRcPborrowFns valueEnums modNameStr aritiesMap externalPborrows excluded e
                    || Set.member identName excluded
                    || (exportedNonRecOnly && not (Set.member ident exportedIdents))
                    || Array.null argTypes
-                   || isEffectRetTy retType
+                   || isEffectOrSTType retType
                    || isEffectNode innerExpr
                    || (exportedNonRecOnly && hasFuncArg argTypes)
                 then Nothing

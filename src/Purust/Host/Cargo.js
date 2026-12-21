@@ -37,6 +37,13 @@ export const buildCargoBinary = outDir => binName => release => outputPath => qu
     const detail = (result.stderr || result.stdout || "").trim();
     return detail ? `cargo build failed:\n${detail}` : `cargo build exited with status ${result.status}`;
   }
+  if (pgoUse && !quiet) {
+    const missing = (result.stderr || "").split("\n").filter(l => l.includes("no profile data available"));
+    process.stderr.write(`[purust] pgo: ${missing.length} missing-function warnings\n`);
+    for (const line of missing.slice(0, 5)) {
+      process.stderr.write(`[purust] pgo: ${line.trim()}\n`);
+    }
+  }
 
   const profileDir = release ? "release" : "debug";
   const targetDir = process.env.CARGO_TARGET_DIR

@@ -254,7 +254,9 @@ inlineEffectLetWith reuseContext currentMod letName letVal letBody
           | localVarName (stripEffectWrappers ebVal) == Just letName
           , not (Set.member letName (freeVariables ebCont)) ->
               Just (NeutralExpr (EffectBind ebMbId ebLvl letVal ebCont))
-        _ -> sinkSingleEffectLet currentMod letName letVal letBody
+        _ ->
+          let effArs = map (Array.length <<< _.argTypes) reuseContext.directEffFns
+          in sinkSingleEffectLet currentMod effArs letName letVal letBody
   | otherwise = inlineSingleCurriedEffectLet currentMod letName letVal letBody
 
 inlineEffectLet :: String -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
@@ -267,15 +269,21 @@ inlineEffectLet currentMod letName letVal letBody
           | localVarName ebVal == Just letName
           , not (Set.member letName (freeVariables ebCont)) ->
               Just (NeutralExpr (EffectBind ebMbId ebLvl letVal ebCont))
-        _ -> sinkSingleEffectLet currentMod letName letVal letBody
+        _ -> sinkSingleEffectLet currentMod Map.empty letName letVal letBody
   | otherwise = inlineSingleCurriedEffectLet currentMod letName letVal letBody
 
 -- | Sink a pure non-throwing `Effect` thunk `let act = e in body` into its
 -- | single direct effect-execution site inside `body` (e.g. a `when`/`unless`
 -- | branch arm) without duplicating code or crossing variable shadowing.
-sinkSingleEffectLet :: String -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
-sinkSingleEffectLet currentMod letName letVal letBody =
-  if pureExprMayThrowWith currentMod letVal || not (Set.member letName (freeVariables letBody)) then Nothing
+sinkSingleEffectLet :: String -> Map String Int -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
+sinkSingleEffectLet currentMod effArities letName letVal letBody =
+  let thunkBuildMayThrow = case stripCodegenWrappers letVal of
+        NeutralExpr (App fn args)
+          | Just nm <- directCallName currentMod fn
+          , Map.lookup nm effArities == Just (NonEmptyArray.length args) ->
+              Array.any (pureExprMayThrowWith currentMod) (NonEmptyArray.toArray args)
+        _ -> pureExprMayThrowWith currentMod letVal
+  in if thunkBuildMayThrow || not (Set.member letName (freeVariables letBody)) then Nothing
   else case subst letBody of
     Just { count: 1, expr: rewritten } -> Just rewritten
     _ -> Nothing
@@ -418,24 +426,70 @@ inlineSingleCurriedEffectLet currentMod letName letVal letBody =
      else Nothing
 
 isGuaranteedEffectBody :: String -> Map String Int -> NeutralExpr -> Boolean
-isGuaranteedEffectBody currentMod effArities = go
+isGuaranteedEffectBody currentMod initEffArities = go initEffArities
   where
-  go (NeutralExpr syn) = case syn of
+  nameOf mbId lvl = case mbId of
+    Just (Ident n) -> sanitizeIdent n
+    Nothing -> "lvl_" <> show (unwrap lvl)
+  peelAbs e = goAbs 0 e
+    where
+    goAbs n cur = case stripCodegenWrappers cur of
+      NeutralExpr (Abs ps b) -> goAbs (n + NonEmptyArray.length ps) b
+      NeutralExpr (UncurriedAbs ps b) | n == 0 && Array.length ps > 0 -> { arity: Array.length ps, body: b }
+      other -> { arity: n, body: other }
+  inlineLetWith arities letName letVal letBody
+    | go arities letVal =
+        if localVarName letBody == Just letName then Just letVal
+        else case stripEffectWrappers letBody of
+          NeutralExpr (EffectBind ebMbId ebLvl ebVal ebCont)
+            | localVarName (stripEffectWrappers ebVal) == Just letName
+            , not (Set.member letName (freeVariables ebCont)) ->
+                Just (NeutralExpr (EffectBind ebMbId ebLvl letVal ebCont))
+          _ -> sinkSingleEffectLet currentMod arities letName letVal letBody
+    | otherwise = inlineSingleCurriedEffectLet currentMod letName letVal letBody
+  refineLetRec depth baseArities cands =
+    if depth > 4 || Array.null cands then baseArities
+    else
+      let arMap = Map.union (Map.fromFoldable (map (\c -> Tuple c.name c.arity) cands)) baseArities
+          kept = Array.filter (\c -> go arMap c.body) cands
+      in if Array.length kept == Array.length cands then arMap
+         else refineLetRec (depth + 1) baseArities kept
+  go effArities (NeutralExpr syn) = case syn of
     EffectBind _ _ _ _ -> true
     EffectPure _ -> true
     PrimEffect _ -> true
     UncurriedEffectApp _ _ -> true
-    Typed _ inner -> go inner
-    Syn.TypeApp inner _ -> go inner
-    EffectDefer inner -> go inner
-    Let _ _ _ b -> go b
-    LetRec _ _ b -> go b
+    Typed _ inner -> go effArities inner
+    Syn.TypeApp inner _ -> go effArities inner
+    EffectDefer inner -> go effArities inner
+    Let mbId lvl v b ->
+      let nm = nameOf mbId lvl
+      in case inlineLetWith effArities nm v b of
+        Just inlined -> go effArities inlined
+        Nothing ->
+          let inner = peelAbs v
+              shadowed = Map.delete nm effArities
+          in if inner.arity >= 1 && inner.arity <= 12 && go shadowed inner.body then
+               go (Map.insert nm inner.arity effArities) b
+             else go shadowed b
+    LetRec _ binds b ->
+      let bindsArr = NonEmptyArray.toArray binds
+          bindNames = map (\(Tuple (Ident n) _) -> sanitizeIdent n) bindsArr
+          baseArities = Array.foldl (flip Map.delete) effArities bindNames
+          cands = Array.mapMaybe (\(Tuple (Ident n) v) ->
+            let inner = peelAbs v
+            in if inner.arity >= 1 && inner.arity <= 12
+               then Just { name: sanitizeIdent n, arity: inner.arity, body: inner.body }
+               else Nothing
+          ) bindsArr
+          nextArities = refineLetRec 0 baseArities cands
+      in go nextArities b
     Branch bs def ->
       let arms = Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray bs)) def
           nonFail = Array.filter (\a -> case stripCodegenWrappers a of
             NeutralExpr (Fail _) -> false
             _ -> true) arms
-      in not (Array.null nonFail) && Array.all go nonFail
+      in not (Array.null nonFail) && Array.all (go effArities) nonFail
     App fn args ->
       let argsArr = NonEmptyArray.toArray args
       in isJust (directNowEffectCall Map.empty currentMod fn argsArr)

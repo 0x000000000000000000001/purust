@@ -549,7 +549,7 @@ fn main() {
     }
     let mut native_array_cases = 0;
     for input in [
-        Value::IntArray(Rc::new(vec![-1, 0, 2147483648])),
+        Value::IntArray(perceus_ptr::PerceusPtr::new(vec![-1, 0, 2147483648])),
         Value::NativeArray(Rc::new(NativeArrayOwner::Numbers(vec![-0.0, 0.5, 1.0]))),
         Value::NativeArray(Rc::new(NativeArrayOwner::Booleans(vec![true, false, true]))),
         Value::NativeArray(Rc::new(NativeArrayOwner::Strings(vec!["x".into(), "".into(),

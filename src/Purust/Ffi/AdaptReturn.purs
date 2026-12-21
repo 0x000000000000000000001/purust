@@ -106,8 +106,8 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
     RImplIntoIter elemRust ->
       let elemPs = fromMaybe Any (asArrayElem psTy)
       in case elemRust of
-        RI64 -> "purust_core::Value::IntArray(std::rc::Rc::new((" <> expr <> ").into_iter().collect::<Vec<i64>>()))"
-        RF64 -> "purust_core::Value::NumberArray(std::rc::Rc::new((" <> expr <> ").into_iter().collect::<Vec<f64>>()))"
+        RI64 -> "purust_core::mk_int_array((" <> expr <> ").into_iter().collect::<Vec<i64>>())"
+        RF64 -> "purust_core::mk_number_array((" <> expr <> ").into_iter().collect::<Vec<f64>>())"
         RValue false -> "purust_core::mk_array((" <> expr <> ").into_iter().collect::<Vec<purust_core::Value>>())"
         _ ->
           let elExpr = adaptReturn cfg parsed handleModes elemPs true "crate::UnknownType" elemRust "__el"
@@ -155,8 +155,8 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
     RVec elemRust ->
       let elemPs = fromMaybe Any (asArrayElem psTy)
       in case elemRust of
-        RI64 -> "purust_core::Value::IntArray(std::rc::Rc::new(" <> expr <> "))"
-        RF64 -> "purust_core::Value::NumberArray(std::rc::Rc::new(" <> expr <> "))"
+        RI64 -> "purust_core::mk_int_array(" <> expr <> ")"
+        RF64 -> "purust_core::mk_number_array(" <> expr <> ")"
         RValue false -> "purust_core::mk_array(" <> expr <> ")"
         _ ->
           let elExpr = adaptReturn cfg parsed handleModes elemPs true "crate::UnknownType" elemRust "__el"
@@ -168,8 +168,8 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
     RSlice elemRust ->
       let elemPs = fromMaybe Any (asArrayElem psTy)
       in case elemRust of
-        RI64 -> "purust_core::Value::IntArray(std::rc::Rc::new((" <> expr <> ").to_vec()))"
-        RF64 -> "purust_core::Value::NumberArray(std::rc::Rc::new((" <> expr <> ").to_vec()))"
+        RI64 -> "purust_core::mk_int_array((" <> expr <> ").to_vec())"
+        RF64 -> "purust_core::mk_number_array((" <> expr <> ").to_vec())"
         RI32 -> intSliceRet expr
         RIsize -> intSliceRet expr
         RU64 -> intSliceRet expr
@@ -177,7 +177,7 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
         RU16 -> intSliceRet expr
         RU8 -> intSliceRet expr
         RUsize -> intSliceRet expr
-        RF32 -> "purust_core::Value::NumberArray(std::rc::Rc::new((" <> expr <> ").iter().map(|__el| (*__el) as f64).collect()))"
+        RF32 -> "purust_core::mk_number_array((" <> expr <> ").iter().map(|__el| (*__el) as f64).collect())"
         RBool -> "purust_core::mk_array((" <> expr <> ").iter().map(|__el| purust_core::Value::Bool(*__el)).collect())"
         RChar -> "purust_core::mk_array((" <> expr <> ").iter().map(|__el| purust_core::Value::Char(*__el)).collect())"
         RString -> "purust_core::mk_array((" <> expr <> ").iter().map(|__el| purust_core::Value::String(purust_core::purust_string_from_utf8(__el))).collect())"
@@ -251,7 +251,7 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
        else if targetAbiTy == "String" then raw
        else "purust_core::PursString::from_std_string(" <> raw <> ")"
   intSliceRet e =
-    "purust_core::Value::IntArray(std::rc::Rc::new((" <> e <> ").iter().map(|__el| (*__el) as i64).collect()))"
+    "purust_core::mk_int_array((" <> e <> ").iter().map(|__el| (*__el) as i64).collect())"
 
 unboxValueToAbi :: IdiomaticFfiConfig -> ExprType -> String -> String -> String
 unboxValueToAbi cfg psTy targetAbiTy expr = case targetAbiTy of

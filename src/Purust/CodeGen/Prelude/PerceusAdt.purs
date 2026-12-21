@@ -57,7 +57,7 @@ perceusAdtRuntimeSource =
   "}\n" <>
   "impl PurustFreeze for Record_a {\n" <>
   "    #[inline] fn freeze_immortal(&self) {\n" <>
-  "        if let Some(ref v) = self.vals { for x in v.iter() { x.freeze_immortal(); } }\n" <>
+  "        if let Some(ref v) = self.vals { if v.mark_immortal() { for x in v.iter() { x.freeze_immortal(); } } }\n" <>
   "        for (_, x) in &self.fields { x.freeze_immortal(); }\n" <>
   "    }\n" <>
   "}\n" <>
@@ -86,7 +86,10 @@ perceusAdtRuntimeSource =
   "            Value::FastPerceus(p) => p.freeze_immortal(),\n" <>
   "            Value::Record(p) => p.freeze_immortal(),\n" <>
   "            Value::SharedString(s) => s.freeze_immortal(),\n" <>
-  "            Value::Array(arr) => { for v in arr.iter() { v.freeze_immortal(); } }\n" <>
+  "            Value::Array(arr) => { if arr.mark_immortal() { for v in arr.iter() { v.freeze_immortal(); } } }\n" <>
+  "            Value::Int32Array(arr) => { arr.mark_immortal(); }\n" <>
+  "            Value::IntArray(arr) => { arr.mark_immortal(); }\n" <>
+  "            Value::NumberArray(arr) => { arr.mark_immortal(); }\n" <>
   "            Value::DynamicRecord(p) => p.freeze_immortal(),\n" <>
   "            Value::Record_a(p) => p.freeze_immortal(),\n" <>
   "            Value::TypedFunc(p) => p.freeze_immortal(),\n" <>

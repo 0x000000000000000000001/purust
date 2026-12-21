@@ -50,9 +50,9 @@ fn main() {
     let convert = Func1::Static(Unsafe_Coerce_unsafeCoerce);
     assert_eq!(through_callback(convert.clone(), mk_int(42)).unwrap_int(), 42);
     assert_eq!(through_callback(convert.clone(), mk_string("unchanged")).unwrap_string(), "unchanged");
-    let array = Rc::new(vec![mk_int(7), mk_int(11)]);
+    let array = perceus_ptr::PerceusPtr::new(vec![mk_int(7), mk_int(11)]);
     let returned = through_callback(convert.clone(), Value::Array(array.clone())).unwrap_array();
-    assert!(Rc::ptr_eq(&array, &returned));
+    assert!(perceus_ptr::PerceusPtr::ptr_eq(&array, &returned));
     let payload: Rc<dyn std::any::Any> = Rc::new((42_i64, "same payload"));
     match through_callback(convert.clone(), Value::Class(payload.clone())) {
         Value::Class(returned) => assert!(Rc::ptr_eq(&payload, &returned)),

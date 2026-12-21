@@ -28,7 +28,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, isEffectNode, leadingAbsArity, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, uncurriedFnSignature, unwrapType)
 import Purust.CodeGen.Expr.CtorHelperExpand (expandLocalCtorHelpers)
 import Purust.CodeGen.Ir.Core (dedupArgs, hasTailSelfCall)
-import Purust.CodeGen.Ir.Analysis (copyScalarType)
+import Purust.CodeGen.Ir.Analysis (copyScalarType, isEffectOrSTType)
 import Purust.CodeGen.Ir.Simplify (tryBranchEtaLift)
 import Purust.CodeGen.Loop.RcPborrow (computeRcPborrowFns)
 import Purust.CodeGen.Loop.ScalarRec (betaApplyTopLetRec)
@@ -55,7 +55,8 @@ computeStrBorrowFns modNameStr aritiesMap globalClassFields externalStrBorrowFns
            let identName = modNameStr <> "_" <> sanitizeIdent rawNm
                fnTy = fromMaybe Any (Map.lookup identName aritiesMap)
                argTypes = extractAllArgTypes fnTy
-           in if Array.null argTypes then Nothing
+               retType = extractFinalRetType fnTy
+           in if Array.null argTypes || isEffectOrSTType retType then Nothing
               else
                 let strIdxs = Set.fromFoldable $ Array.mapMaybe (\(Tuple i ty) -> if unwrapType ty == String then Just i else Nothing) (Array.mapWithIndex Tuple argTypes)
                 in if Set.isEmpty strIdxs then Nothing
@@ -480,7 +481,7 @@ computeAdtBorrowFns valueEnums modNameStr aritiesMap globalClassFields externalP
               Just nm -> nm == "Maybe" || nm == "Either" || nm == "Tuple"
               Nothing -> false
             _ -> false
-      in if rawNm == "main" || Array.null argTypes || isEffectNode innerExpr || isUnboxedContainerRet then Nothing
+      in if rawNm == "main" || Array.null argTypes || isEffectOrSTType retType || isEffectNode innerExpr || isUnboxedContainerRet then Nothing
          else case extractAbsParams (Array.length argTypes) innerExpr of
            Nothing -> Nothing
            Just (Tuple params body) | not (isEffectNode body) ->

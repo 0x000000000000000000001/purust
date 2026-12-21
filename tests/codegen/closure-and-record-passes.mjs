@@ -417,27 +417,27 @@ fn main() {
         exp_asc.sort();
         let mut exp_desc = v.clone();
         exp_desc.sort_by(|a, b| b.cmp(a));
-        // Unique Rc/Arc path
-        let rc_u = ${rc}::new(v.clone());
-        let val_u = Value::IntArray(${rc}::clone(&rc_u));
+        // Unique PerceusPtr path
+        let rc_u = perceus_ptr::PerceusPtr::new(v.clone());
+        let val_u = Value::IntArray(perceus_ptr::PerceusPtr::clone(&rc_u));
         let out_asc_u = sort_int_array_asc(rc_u, val_u);
         assert_eq!(out_asc_u.int_array_slice_now().unwrap(), exp_asc.as_slice());
-        // Shared Rc/Arc path (extra clone keeps strong_count > 1)
-        let rc_s = ${rc}::new(v.clone());
-        let keep = ${rc}::clone(&rc_s);
-        let val_s = Value::IntArray(${rc}::clone(&rc_s));
+        // Shared PerceusPtr path (extra clone keeps strong_count > 1)
+        let rc_s = perceus_ptr::PerceusPtr::new(v.clone());
+        let keep = perceus_ptr::PerceusPtr::clone(&rc_s);
+        let val_s = Value::IntArray(perceus_ptr::PerceusPtr::clone(&rc_s));
         let out_asc_s = sort_int_array_asc(rc_s, val_s);
         assert_eq!(out_asc_s.int_array_slice_now().unwrap(), exp_asc.as_slice());
         assert_eq!(keep.as_slice(), v.as_slice());
         // Desc
-        let rc_d = ${rc}::new(v.clone());
-        let val_d = Value::IntArray(${rc}::clone(&rc_d));
+        let rc_d = perceus_ptr::PerceusPtr::new(v.clone());
+        let val_d = Value::IntArray(perceus_ptr::PerceusPtr::clone(&rc_d));
         let out_desc = sort_int_array_desc(rc_d, val_d);
         assert_eq!(out_desc.int_array_slice_now().unwrap(), exp_desc.as_slice());
     }
     let num_desc = vec![5.5, 3.0, 2.0, -1.5, -10.0];
-    let nrc = ${rc}::new(num_desc.clone());
-    let nval = Value::NumberArray(${rc}::clone(&nrc));
+    let nrc = perceus_ptr::PerceusPtr::new(num_desc.clone());
+    let nval = Value::NumberArray(perceus_ptr::PerceusPtr::clone(&nrc));
     let nout = sort_number_array_asc(nrc, nval);
     assert_eq!(nout.number_array_slice_now().unwrap(), &[-10.0, -1.5, 2.0, 3.0, 5.5]);
 }

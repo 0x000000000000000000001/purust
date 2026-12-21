@@ -137,7 +137,7 @@ fn one_continuation_can_run_multiple_times_with_current_values() {
 fn bind_may_short_circuit_without_forcing_callback() {
     let calls = Rc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let original = Rc::new(vec![mk_int(42)]);
+    let original = perceus_ptr::PerceusPtr::new(vec![mk_int(42)]);
     let result = fold_m(
         Func2::Shared(Rc::new(move |z, _| {
             seen.fetch_add(1, Ordering::SeqCst);
@@ -147,7 +147,7 @@ fn bind_may_short_circuit_without_forcing_callback() {
         Value::Array(original.clone()),
         native(vec![("a", Value::Null), ("b", Value::Unit)]),
     );
-    assert!(Rc::ptr_eq(&original, &result.unwrap_array()));
+    assert!(perceus_ptr::PerceusPtr::ptr_eq(&original, &result.unwrap_array()));
     assert_eq!(calls.load(Ordering::SeqCst), EXPECTED_SHORT_CIRCUIT_BINDS);
 }
 

@@ -651,7 +651,7 @@ wrapClosedLoopCellWithSelfParams mbSelfLoop valueEnums currentMod reuseContext a
             let mutKw = if a.readOnly then "" else "mut "
                 initEmpty = if a.readOnly then "" else
                   "        if matches!(*__st_g_" <> show i <> ", " <> arrStPrefix <> "PurustSTBuf::Empty) {\n" <>
-                  "            *__st_g_" <> show i <> " = " <> arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind <> "(std::rc::Rc::new(std::vec::Vec::new()));\n" <>
+                  "            *__st_g_" <> show i <> " = " <> arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind <> "(perceus_ptr::PerceusPtr::new(std::vec::Vec::new()));\n" <>
                   "        }\n"
             in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n" <> initEmpty
           ) arrs)
@@ -660,7 +660,7 @@ wrapClosedLoopCellWithSelfParams mbSelfLoop valueEnums currentMod reuseContext a
             in if a.readOnly then
                  "match &*__st_g_" <> show i <> " { " <> arrStPrefix <> "PurustSTBuf::Empty => std::option::Option::Some(&[][..]), " <> variant <> "(ref __rc) => std::option::Option::Some(__rc.as_slice()), _ => std::option::Option::None }"
                else
-                 "match *__st_g_" <> show i <> " { " <> variant <> "(ref mut __rc) => std::option::Option::Some(std::rc::Rc::make_mut(__rc)), _ => std::option::Option::None }"
+                 "match *__st_g_" <> show i <> " { " <> variant <> "(ref mut __rc) => std::option::Option::Some(perceus_ptr::PerceusPtr::make_mut(__rc)), _ => std::option::Option::None }"
           ) arrs
           patBinds = map (\a -> "std::option::Option::Some(mut __purust_starr_vec_" <> a.varName <> ")") arrs
           patStr = if n == 1 then fromMaybe "_" (Array.head patBinds) else "(" <> String.joinWith ", " patBinds <> ")"

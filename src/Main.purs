@@ -37,12 +37,10 @@ import Purust.Build (buildModulesInScopeWithProfile)
 import Purust.CLI (usageText)
 import Purust.Cache.Driver (runCachedBuild)
 import Purust.Cargo.Deps (loadCargoCatalog)
-import Purust.CodeGen (computeModuleRcPborrowFns, computeModuleStrBorrowFns, computeModuleUnboxedRetFns, fieldRenames, recordStructName)
-import Purust.CodeGen.Types (UnboxedRetKind)
-import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
+import Purust.CodeGen (fieldRenames, recordStructName)
 import Purust.DataLayout (opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, foreignHandleKey, valueEnumsForModules)
 import Purust.Emission (withEffectEmitter)
-import Purust.EmitModule (generateModuleRust, loadStandardDirectives, readModuleInput)
+import Purust.EmitModule (computeModuleCross, emptyCrossModState, generateModuleRust, loadStandardDirectives, mergeCrossModState, readModuleInput)
 import Purust.ForeignTypes (foreignUnboundTypes)
 import Purust.Frontend.Compile (runMuFrontend)
 import Purust.Frontend.MuHost as MuHost
@@ -287,13 +285,10 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
     let globalUncurriedFns = buildGlobalUncurriedFns finalModules
     modulesRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String GeneratedModule)
     extraShapesRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String (Array Purust.ASTCollector.ShapeOccurrence))
-    strBorrowFnsRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String (Set.Set Int))
-    rcPborrowFnsRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String (Set.Set Int))
-    unboxedRetFnsRef <- liftEffect $ Ref.new (Map.empty :: Map.Map String UnboxedRetKind)
-    phantomFunctorsRef <- liftEffect $ Ref.new (Set.empty :: Set.Set String)
-    pure { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, rcPborrowFnsRef, unboxedRetFnsRef, phantomFunctorsRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes }
+    crossRef <- liftEffect $ Ref.new emptyCrossModState
+    pure { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, crossRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes }
 
-  let { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, strBorrowFnsRef, rcPborrowFnsRef, unboxedRetFnsRef, phantomFunctorsRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes } = prepared
+  let { globalArities, globalClassFields, globalValueEnums, globalUncurriedFns, directives, modulesRef, extraShapesRef, crossRef, moduleInputs, typedRecordLayouts, activeKnownRecordShapes } = prepared
   let
     autoThreadedReason =
       if threadedFlag || singleThreadedFlag then Nothing
@@ -334,11 +329,11 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
         }
   Metrics.measureVerbose "optimize + generate" \_ -> do
     let
-      generate { coreFnMod: mod@(Module m), backendMod, externalStrBorrowFns, externalRcPborrowFns, externalUnboxedRetFns, externalPhantomFunctors } = do
+      generate { coreFnMod: mod@(Module m), backendMod, externalCross } = do
         input <- case Map.lookup (unwrap m.name) moduleInputs of
           Just value -> pure value
           Nothing -> Exception.throw ("Missing prepared module inputs: " <> unwrap m.name)
-        generateModuleRust emitEnv input mod backendMod externalStrBorrowFns externalRcPborrowFns externalUnboxedRetFns externalPhantomFunctors
+        generateModuleRust emitEnv input mod backendMod externalCross
       publish res = do
         when profileBuild $
           Ref.modify_ (\xs -> Array.snoc xs { name: res.dotted, ms: res.elapsed }) modTimingsRef
@@ -358,24 +353,11 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
             pure mod
         , onSkipModule: \_ _ -> pure Nothing
         , onCodegenModule: \_ coreFnMod backendMod _ -> do
-            curBorrowFns <- if devMode then pure Map.empty else liftEffect $ Ref.read strBorrowFnsRef
-            curRcPborrowFns <- if devMode then pure Map.empty else liftEffect $ Ref.read rcPborrowFnsRef
-            curUnboxedRetFns <- if devMode then pure Map.empty else liftEffect $ Ref.read unboxedRetFnsRef
-            curPhantomFunctors <- if devMode then pure Set.empty else liftEffect $ Ref.read phantomFunctorsRef
+            curCross <- if devMode then pure emptyCrossModState else liftEffect $ Ref.read crossRef
             when (not devMode) do
-              let modBorrowFns = computeModuleStrBorrowFns globalArities globalClassFields curBorrowFns coreFnMod backendMod
-              when (not (Map.isEmpty modBorrowFns)) $
-                liftEffect $ Ref.modify_ (Map.union modBorrowFns) strBorrowFnsRef
-              let modRcPborrowFns = computeModuleRcPborrowFns globalValueEnums globalArities (Map.union ffiPborrowFns curRcPborrowFns) modBorrowFns coreFnMod backendMod
-              when (not (Map.isEmpty modRcPborrowFns)) $
-                liftEffect $ Ref.modify_ (Map.union modRcPborrowFns) rcPborrowFnsRef
-              let modUnboxedRetFns = computeModuleUnboxedRetFns fieldRenameMap globalValueEnums globalArities globalClassFields modRcPborrowFns curUnboxedRetFns coreFnMod backendMod
-              when (not (Map.isEmpty modUnboxedRetFns)) $
-                liftEffect $ Ref.modify_ (Map.union modUnboxedRetFns) unboxedRetFnsRef
-              let modPhantomFunctors = computeModulePhantomFunctors backendMod
-              when (not (Set.isEmpty modPhantomFunctors)) $
-                liftEffect $ Ref.modify_ (Set.union modPhantomFunctors) phantomFunctorsRef
-            enqueue { coreFnMod, backendMod, externalStrBorrowFns: curBorrowFns, externalRcPborrowFns: curRcPborrowFns, externalUnboxedRetFns: curUnboxedRetFns, externalPhantomFunctors: curPhantomFunctors }
+              let modCross = computeModuleCross emitEnv curCross coreFnMod backendMod
+              liftEffect $ Ref.modify_ (mergeCrossModState modCross) crossRef
+            enqueue { coreFnMod, backendMod, externalCross: curCross }
         }
         finalModules
 

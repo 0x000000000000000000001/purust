@@ -7,6 +7,7 @@ module Purust.CodeGen.Loop.Ownership
   , rewriteOwnedFields
   , reuseTestedNullaries
   , computeDirectEffFns
+  , computeModuleDirectEffFns
   , canScalarizeLocalIntRef
   , canScalarizeLocalValRef
   , canDirectSlotMutate
@@ -20,7 +21,7 @@ module Purust.CodeGen.Loop.Ownership
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendEffect(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
+import PureScript.Backend.Optimizer.Convert (BackendBindingGroup, BackendModule)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.Analysis.ShareNullaries (reuseNullaries)
@@ -29,7 +30,7 @@ import Purust.Opt.MapCowHelpers (isStandardMapReprIn)
 import Purust.DataLayout (ValueEnums)
 import Purust.ListIntrinsics as ListIntrinsics
 import Purust.MapIntrinsics as MapIntrinsics
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Literal(..), Module(..), Prop(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
@@ -40,7 +41,7 @@ import Data.Set (Set)
 import Data.Set as Set
 import Data.Map (Map)
 import Data.Map as Map
-import Data.String.Pattern (Pattern(..))
+import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (DirectEffFnInfo, FusedOptCall(..), LoopContext, ReuseContext)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
@@ -123,9 +124,10 @@ computeDirectEffFns
   -> Boolean
   -> Boolean
   -> Boolean
+  -> Map.Map String DirectEffFnInfo
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> Map.Map String DirectEffFnInfo
-computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields blockedNames hasStandardMap hasStandardListTypes hasStandardListMod namedGroups =
+computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields blockedNames hasStandardMap hasStandardListTypes hasStandardListMod externalDirectEffFns namedGroups =
   let
     hasLambdaOrRec (NeutralExpr syn) = case syn of
       Abs _ _ -> true
@@ -176,18 +178,21 @@ computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields blo
              Nothing -> Nothing
       ) g.bindings
     ) namedGroups
+    extArMap = map (\info -> Array.length info.argTypes) externalDirectEffFns
+    extStSet = Set.fromFoldable $ Array.mapMaybe (\(Tuple k info) -> if info.isST then Just k else Nothing) (Map.toUnfoldable externalDirectEffFns :: Array (Tuple String DirectEffFnInfo))
     refineEff depth cands =
       if depth > 6 || Array.null cands then cands
       else
-        let arMap = Map.fromFoldable (map (\c -> Tuple c.identName (Array.length c.argTypes)) cands)
+        let arMap = Map.union (Map.fromFoldable (map (\c -> Tuple c.identName (Array.length c.argTypes)) cands)) extArMap
             kept = Array.filter (\c -> isGuaranteedEffectBody modNameStr arMap c.body) cands
         in if Array.length kept == Array.length cands then kept else refineEff (depth + 1) kept
     valid = refineEff 0 initial
     refineST depth stSet =
       if depth > 6 || Set.isEmpty stSet then stSet
       else
-        let kept = Set.fromFoldable (Array.mapMaybe (\c ->
-              if Set.member c.identName stSet && not (bodyMayThrowWith modNameStr stSet c.body)
+        let allSt = Set.union stSet extStSet
+            kept = Set.fromFoldable (Array.mapMaybe (\c ->
+              if Set.member c.identName stSet && not (bodyMayThrowWith modNameStr allSt c.body)
                 then Just c.identName
                 else Nothing) valid)
         in if kept == stSet then stSet else refineST (depth + 1) kept
@@ -217,6 +222,26 @@ computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields blo
          , tailRecSpec: c.tailRecSpec
          , intRefParam: findIntRefParam c
          }) valid)
+
+-- | Compute exported cross-module `__eff` companions for a module in topological order.
+-- | Restricted to exported bindings outside native-overridden stdlib modules so every
+-- | published entry matches an emitted `pub fn <name>__eff(...) -> crate::UnknownType`.
+computeModuleDirectEffFns
+  :: ValueEnums
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String DirectEffFnInfo
+  -> Module Ann
+  -> BackendModule
+  -> Map.Map String DirectEffFnInfo
+computeModuleDirectEffFns valueEnums globalAritiesMap globalClassFields externalDirectEffFns (Module coreFnMod) backendMod =
+  let modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap backendMod.name)
+  in if modNameStr == "Data_Map_Internal" || modNameStr == "Data_Map" || modNameStr == "Data_List_Types" || modNameStr == "Data_List" then Map.empty
+     else
+       let exportedNames = Set.fromFoldable (map (\(Ident n) -> modNameStr <> "_" <> sanitizeIdent n) coreFnMod.exports)
+           found = computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields Set.empty false false false externalDirectEffFns backendMod.bindings
+       in Map.filterKeys (\k -> Set.member k exportedNames && Map.member k globalAritiesMap && not (Map.member k externalDirectEffFns))
+            (map (\info -> info { inlineSpec = Nothing, tailRecSpec = Nothing, intRefParam = Nothing }) found)
 
 -- | Check whether every occurrence of `targetVar` in `rootExpr` is a non-escaping
 -- | `Int` ref operation of kind `isST` (or a call to a direct-effect helper whose

@@ -51,7 +51,7 @@ fn main() {
     assert!(thunk.value.set(record).is_ok());
     assert!(matches!(ObjectBridge_convert(Value::Thunk(thunk)).get("value"), Some(Value::Null)));
     std::panic::set_hook(Box::new(|_| {}));
-    for invalid in [Value::Null, Value::Unit, Value::Int(1), Value::Array(std::rc::Rc::new(vec![])), Value::Class(std::rc::Rc::new(1_i64))] {
+    for invalid in [Value::Null, Value::Unit, Value::Int(1), Value::Array(perceus_ptr::PerceusPtr::new(vec![])), Value::Class(std::rc::Rc::new(1_i64))] {
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ObjectBridge_convert(invalid))).is_err());
     }
 }

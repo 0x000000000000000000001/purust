@@ -95,7 +95,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
           let itemCode = boxToWithAlive Any bound alive item
           in case reuseContext.inPlaceCompact, localVarName arr of
             Just ip, Just arrNm | arrNm == ip.svParam ->
-              boxUnbox renames valueEnums globalClassFields currentMod appTy Any ("{ let __sv_el: crate::UnknownType = " <> itemCode <> "; if " <> ip.writeVar <> " < " <> ip.vecVar <> ".len() { std::mem::forget(std::mem::replace(&mut " <> ip.vecVar <> "[" <> ip.writeVar <> "], __sv_el)); } else { " <> ip.vecVar <> ".push(__sv_el); } " <> ip.writeVar <> " += 1; " <> ip.vecVar <> ".truncate(" <> ip.writeVar <> "); *std::rc::Rc::get_mut(&mut " <> ip.rcVar <> ").unwrap() = " <> ip.vecVar <> "; purust_core::Value::Array(" <> ip.rcVar <> ") }")
+              boxUnbox renames valueEnums globalClassFields currentMod appTy Any ("{ let __sv_el: crate::UnknownType = " <> itemCode <> "; if " <> ip.writeVar <> " < " <> ip.vecVar <> ".len() { std::mem::forget(std::mem::replace(&mut " <> ip.vecVar <> "[" <> ip.writeVar <> "], __sv_el)); } else { " <> ip.vecVar <> ".push(__sv_el); } " <> ip.writeVar <> " += 1; " <> ip.vecVar <> ".truncate(" <> ip.writeVar <> "); *perceus_ptr::PerceusPtr::get_mut(&mut " <> ip.rcVar <> ").unwrap() = " <> ip.vecVar <> "; purust_core::Value::Array(" <> ip.rcVar <> ") }")
             _, _ ->
               boxUnbox renames valueEnums globalClassFields currentMod appTy Any ("{ let __sv_el: crate::UnknownType = " <> itemCode <> "; " <> vecVar <> ".push(__sv_el); crate::mk_array(" <> vecVar <> ") }")
         Nothing, Nothing ->
@@ -462,7 +462,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                           if withIndex then "            for (__map_i, __map_ref) in __map_rc.iter().enumerate() { __map_out.push(__map_fn(__map_i, " <> sharedArg <> ")); }\n"
                           else "            for __map_ref in __map_rc.iter() { __map_out.push(__map_fn(" <> sharedArg <> ")); }\n"
                         seqMatch =
-                          "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(__map_rc) {\n"
+                          "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = perceus_ptr::PerceusPtr::get_mut(__map_rc) {\n"
                             <> cowL <> "            __map_arr\n"
                             <> "        } else {\n"
                             <> "            {\n" <> fnDef
@@ -532,7 +532,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                           else
                             "            for __map_ref in __map_rc.iter() {\n" <> sharedBindEl <> "                __map_out.push(" <> sharedOutPush <> ");\n            }\n"
                         cowSeqMatch =
-                          "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = std::rc::Rc::get_mut(__map_rc) {\n" <> cowLoop <> "            __map_arr\n        } else {\n            {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n" <> sharedLoop <> "                " <> outWrap <> "\n            }\n        },\n        _ => {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
+                          "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = perceus_ptr::PerceusPtr::get_mut(__map_rc) {\n" <> cowLoop <> "            __map_arr\n        } else {\n            {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n" <> sharedLoop <> "                " <> outWrap <> "\n            }\n        },\n        _ => {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
                             (if unwrapType elTy == Any then
                               "            match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
                               "                purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n                }\n" <>

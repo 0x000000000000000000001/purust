@@ -296,7 +296,7 @@ tryEmitCowTraverseMaybe { emitExpr, renames, valueEnums, currentMod, allZeroArit
     "            let mut __cow_owned = std::mem::replace(&mut " <> arrNm <> ", purust_core::Value::Unit);\n" <>
     "            match &mut __cow_owned {\n" <>
     "                purust_core::Value::EmptyArray => std::option::Option::Some(purust_core::Value::EmptyArray),\n" <>
-    "                purust_core::Value::Array(__cow_rc) => if let std::option::Option::Some(__cow_vec) = std::rc::Rc::get_mut(__cow_rc) {\n" <>
+    "                purust_core::Value::Array(__cow_rc) => if let std::option::Option::Some(__cow_vec) = perceus_ptr::PerceusPtr::get_mut(__cow_rc) {\n" <>
     "                    for __cow_slot in __cow_vec.iter_mut() {\n" <>
     cowSlotBody <>
     "                    }\n" <>

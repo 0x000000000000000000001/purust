@@ -13,7 +13,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident, Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level, Pair(..))
-import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
+import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inlineEffectLetWith)
 import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
 import Purust.CodeGen.Expr.AppPreludeEmit (isKnownPreludeDict)
 import Purust.CodeGen.Array.EmitTraverseCow (tryEmitCowTraverseMaybe)
@@ -27,7 +27,7 @@ import Purust.CodeGen.Expr.LetOptBranch (tryEmitFusedOptBranch)
 import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectLetFn)
 import Purust.CodeGen.Expr.LetTailJoin (tryEmitTailJoinBlock)
 import Purust.CodeGen.Expr.LetUnboxed (shadowLetReuseContext, tryEmitBorrowedRefOrAdtLet, tryEmitCuSliceOrStackStrLet, tryEmitDeadCellTransfer, tryEmitDeferredDirectEffLet, tryEmitLinearOrQueueLet, tryEmitRecDeltaOrDirectRecLet, tryEmitUnboxedFieldLet, tryEmitUnboxedLet)
-import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, canHitFailCtor, continuesLoop, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, tailRecEffectCall)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, canHitFailCtor, continuesLoop, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, tailRecEffectCall)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, containsIdentifier, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.ReuseContextOps (firstLazyOr)
@@ -209,7 +209,13 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
           emitPlainFallback _ = case skipDeadCountedIdxLet of
             Just skipped -> skipped
             Nothing ->
-              let int32s = activeInt32Vars reuseContext mbLoop
+              let emitPlainBody r =
+                    if inEffectBlock && not (executesInEffectBlockWith r currentMod body) && not (continuesLoop currentMod newMbLoop body) && not (alwaysDiverges body) then
+                      let raw = emitExpr renames valueEnums currentMod allZeroArity r newMbLoop aritiesMap globalClassFields newBound alive false body
+                      in evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields newBound body) raw)
+                    else
+                      emitExpr renames valueEnums currentMod allZeroArity r newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
+                  int32s = activeInt32Vars reuseContext mbLoop
                   canNarrowLetI32 =
                     not (Set.isEmpty int32s)
                       && unwrapType valTy == Int
@@ -222,13 +228,13 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                 let i32ValCode = emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound (aliveForValOf unit) val
                     i32BodyReuse = bodyReuse { localInt32Vars = Set.insert name bodyReuse.localInt32Vars }
                 in "{\n    let mut " <> name <> ": i32 = " <> i32ValCode <> ";\n" <>
-                   "    " <> emitExpr renames valueEnums currentMod allZeroArity i32BodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body <> "\n}"
+                   "    " <> emitPlainBody i32BodyReuse <> "\n}"
               else
                 let plainBodyReuse = case bodyReuse.activeArena of
                       Just ar | letValProducesArena ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound val ->
                         bodyReuse { activeArena = Just (ar { localArenaVars = Set.insert name ar.localArenaVars, rcInParams = Set.delete name ar.rcInParams }) }
                       _ -> bodyReuse
-                    plainBodyCode = emitExpr renames valueEnums currentMod allZeroArity plainBodyReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
+                    plainBodyCode = emitPlainBody plainBodyReuse
                 in if not reuseContext.devMode && (isPureConstDictRecord val || isKnownPreludeDict currentMod val || isDeadPureValue val) && not (containsIdentifier name plainBodyCode) then
                      plainBodyCode
                    else

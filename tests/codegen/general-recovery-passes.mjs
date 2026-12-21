@@ -342,11 +342,11 @@ ${body}
 
 fn main() {
     // A. Codegen execution tests
-    let arr_i32 = Value::Int32Array(${rc}::new(vec![10, 20, 30, 40]));
+    let arr_i32 = Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![10, 20, 30, 40]));
     assert_eq!(${M}_stSliceSum(arr_i32.clone()), 200, "2 iterations x sum([10,20,30,40]) = 200");
-    let arr_i64 = Value::IntArray(${rc}::new(vec![100_i64, 5_i64]));
+    let arr_i64 = Value::IntArray(perceus_ptr::PerceusPtr::new(vec![100_i64, 5_i64]));
     assert_eq!(${M}_stSliceSum(arr_i64), 210, "i64 fallback slice works");
-    let arr_i64_wrap = Value::IntArray(${rc}::new(vec![100_000_000_000_i64, 5_i64]));
+    let arr_i64_wrap = Value::IntArray(perceus_ptr::PerceusPtr::new(vec![100_000_000_000_i64, 5_i64]));
     assert_eq!(${M}_stSliceSum(arr_i64_wrap), ((100_000_000_000_i64 as i32).wrapping_add(5).wrapping_mul(2)) as i64, "32-bit Int wrapping preserved on i64 fallback");
 
     let esc = ${M}_escapedSliceFn(arr_i32.clone());
