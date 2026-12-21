@@ -345,7 +345,7 @@ emitFuncBinding emitExpr threaded isGroupRecursive renames valueEnums modNameStr
             })
     comp = buildBorrowCompanion
       { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
-      , identName, isSelfRecursive, mbLoop, deduped, pCode, borrowedPCode, retType, extracted
+      , identName, isSelfRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, pCode, borrowedPCode, retType, extracted
       , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbValBorrow, mbUnboxedAscii, mbSborrowAscii
       }
     hoComp = buildHoCompanion

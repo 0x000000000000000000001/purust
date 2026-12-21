@@ -20,7 +20,7 @@ gpuRuntimeRecordsLib =
   "    if len == 0 {\n" <>
   "        return Some(Vec::new());\n" <>
   "    }\n" <>
-  "    if wg_size == 0 || out_words == 0 || out_words > 16 {\n" <>
+  "    if wg_size == 0 || out_words == 0 || out_words > 64 {\n" <>
   "        return None;\n" <>
   "    }\n" <>
   "    let ctx = gpu_context()?;\n" <>
@@ -70,7 +70,7 @@ gpuRuntimeRecordsLib =
   "    ops: &[u8],\n" <>
   ") -> Option<Vec<i32>> {\n" <>
   "    let k = init.len();\n" <>
-  "    if k == 0 || k > 16 || k != ops.len() || wg_size == 0 || lo < i32::MIN as i64 || lo > i32::MAX as i64 || hi < i32::MIN as i64 || hi > i32::MAX as i64 {\n" <>
+  "    if k == 0 || k > 64 || k != ops.len() || wg_size == 0 || lo < i32::MIN as i64 || lo > i32::MAX as i64 || hi < i32::MIN as i64 || hi > i32::MAX as i64 {\n" <>
   "        return None;\n" <>
   "    }\n" <>
   "    let (len_u64, step): (u64, i32) = if lo <= hi {\n" <>
@@ -97,11 +97,27 @@ gpuRuntimeRecordsLib =
   "        return None;\n" <>
   "    }\n" <>
   "    let t0 = if route_trace_enabled() { Some(Instant::now()) } else { None };\n" <>
-  "    let pipeline = get_or_build_pipeline(ctx, kernel_id, wgsl)?;\n" <>
   "    let mut range_bytes = [0u8; 16];\n" <>
   "    range_bytes[0..4].copy_from_slice(&(lo as i32).to_le_bytes());\n" <>
   "    range_bytes[4..8].copy_from_slice(&step.to_le_bytes());\n" <>
   "    range_bytes[8..12].copy_from_slice(&(len_u64 as i32).to_le_bytes());\n" <>
+  "    #[cfg(target_os = \"macos\")]\n" <>
+  "    if wgsl_needs_strict_f32(wgsl) {\n" <>
+  "        if let Some(partials) = strict_metal_f32::dispatch_range_i32_out(kernel_id, wgsl, wg_size, wg_u64, &range_bytes, params, total_words) {\n" <>
+  "            let mut acc = init.to_vec();\n" <>
+  "            for g in 0..(wg_u64 as usize) {\n" <>
+  "                let base = g * k;\n" <>
+  "                for j in 0..k {\n" <>
+  "                    acc[j] = apply_assoc_i32_tag(ops[j], acc[j], partials[base + j]);\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            if let Some(start) = t0 {\n" <>
+  "                eprintln!(\"[purust-route] tier=gpu-wgsl op=foldl-range-rec-strict-f32 kernel={} len={} words={} wg={} us={}\", kernel_id, len_u64, k, wg_u64, start.elapsed().as_micros());\n" <>
+  "            }\n" <>
+  "            return Some(acc);\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    let pipeline = get_or_build_pipeline(ctx, kernel_id, wgsl)?;\n" <>
   "    let range_buf = create_uniform_buf(ctx, &range_bytes);\n" <>
   "    let out_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {\n" <>
   "        label: Some(\"buf_out\"),\n" <>
@@ -271,7 +287,7 @@ gpuRuntimeRecordsLib =
   "    out_hash: u64,\n" <>
   "    unpack: fn(&[i32]) -> Vec<purust_core::Value>,\n" <>
   ") -> Option<purust_core::Value> {\n" <>
-  "    if wg_size == 0 || out_words == 0 || out_words > 16 { return None; }\n" <>
+  "    if wg_size == 0 || out_words == 0 || out_words > 64 { return None; }\n" <>
   "    let ctx = gpu_context()?;\n" <>
   "    let (buf_in, n, res_in) = resolve_i32_value_buf(ctx, arr_val)?;\n" <>
   "    if n == 0 { release_cap_buf(ctx, buf_in); return Some(purust_core::mk_array(Vec::new())); }\n" <>
@@ -321,7 +337,7 @@ gpuRuntimeRecordsLib =
   "    out_hash: u64,\n" <>
   "    unpack: fn(&[i32]) -> Vec<purust_core::Value>,\n" <>
   ") -> Option<purust_core::Value> {\n" <>
-  "    if wg_size == 0 || out_words == 0 || out_words > 16 { return None; }\n" <>
+  "    if wg_size == 0 || out_words == 0 || out_words > 64 { return None; }\n" <>
   "    let (len_u64, step) = compute_range_len_step(lo, hi, bidir)?;\n" <>
   "    if len_u64 == 0 { return Some(purust_core::mk_array(Vec::new())); }\n" <>
   "    if len_u64 > i32::MAX as u64 { return None; }\n" <>

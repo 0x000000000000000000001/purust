@@ -27,7 +27,7 @@ import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), ExprCtx, STArrElemKind(..), UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCallWithArities, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, hasTailSelfCall, inferTypeExpr, isClassDictType, isPureClosedExpr, matchBalancedSlabCall, shadowReuseVars, unboxRet)
-import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, directNowEffectCall, evalEffectCode, extractTailRecCallback, matchFusedOptCall, ownedFieldsPattern, tailRecEffectCall)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, directNowEffectCall, evalEffectCode, extractTailRecCallback, inlineLocalNonEscapingEffectLets, matchFusedOptCall, ownedFieldsPattern, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (betaReduceApp, expandLocalFnCaptures, inlineEffectLoopCall, inlineRefModifyCall, rewriteLazyDictApp, rewriteLazyForceApp)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
 import Purust.CodeGen.Loop.Analysis (ownedFieldSources, rewriteOwnedFields, tailRecPureCall, convertUnboxedRet)
@@ -366,7 +366,8 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
             Just trPure | isJust (extractTailRecCallback currentMod Map.empty aritiesMap globalClassFields bound trPure.callback) -> wrapUnboxedApp (emitTailRecPure emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive appTy trPure)
             _ -> case mbDirectFn, argsArr of
               Just "Control_Monad_ST_Internal_run", [ action ] | not isDev && executesInEffectBlockWith reuseContext currentMod action ->
-                wrapUnboxedApp (boxUnbox renames valueEnums globalClassFields currentMod appTy Any (fromMaybe (emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive true action) (tryEmitSTHistogram emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive action)))
+                let optAction = inlineLocalNonEscapingEffectLets currentMod action
+                in wrapUnboxedApp (boxUnbox renames valueEnums globalClassFields currentMod appTy Any (fromMaybe (emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive true optAction) (tryEmitSTHistogram emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive optAction)))
               Just "Foreign_Object_runST", [ action ] | not isDev && executesInEffectBlockWith reuseContext currentMod action ->
                 case emitForeignObjectIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr of
                   Just foCode -> wrapUnboxedApp foCode
@@ -756,12 +757,10 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                       _ -> case emitLocalDirectFn unit of
                         Just r | r.alreadyUnboxed -> Just r.code
                         _ -> Nothing
-                  directUnboxedOpt _ =
-                    if isDev || not (Map.member "Data_Maybe_Just" aritiesMap) then Nothing
-                    else do
-                      uk <- reuseContext.targetUnboxedRet
-                      optCall <- matchFusedOptCall currentMod (NeutralExpr (App fn args))
-                      emitUnboxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive uk optCall
+                  directUnboxedOpt _ = if isDev || not (Map.member "Data_Maybe_Just" aritiesMap) then Nothing else do
+                    uk <- reuseContext.targetUnboxedRet
+                    optCall <- matchFusedOptCall currentMod (NeutralExpr (App fn args))
+                    emitUnboxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive uk optCall
                 in case (if isJust mbUnboxedTraverseTarget then emitStateIdTraverse unit else Nothing), directUnboxedST unit, emitArrDirectUnboxed unit, directUnboxedOpt unit of
                   Just stCode, _, _, _ -> stCode
                   _, Just stUCode, _, _ -> stUCode
@@ -771,29 +770,25 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                     Just code -> case reuseContext.targetUnboxedRet of
                       Just uk -> unboxRet renames valueEnums globalClassFields currentMod uk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed uk) appTy code)
                       Nothing -> code
-                    Nothing ->
-                      case betaReduceApp currentMod reuseContext mbLoop aritiesMap globalClassFields bound fn argsArr of
-                        Just reduced ->
-                          if inEffectBlock then
-                            if executesInEffectBlockWith reuseContext currentMod reduced then
-                              emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive true reduced
-                            else
-                              let rawCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive false reduced
-                                  redTy = inferTypeExpr currentMod aritiesMap globalClassFields bound reduced
-                              in evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any redTy rawCode)
-                          else if continuesLoop currentMod mbLoop reduced || alwaysDiverges reduced || isJust reuseContext.targetUnboxedRet then
-                            emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock reduced
-                          else if unwrapType appTy /= Any then
-                            emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock (NeutralExpr (Typed appTy reduced))
+                    Nothing -> case betaReduceApp currentMod reuseContext mbLoop aritiesMap globalClassFields bound fn argsArr of
+                      Just reduced ->
+                        if inEffectBlock then
+                          if executesInEffectBlockWith reuseContext currentMod reduced then
+                            emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive true reduced
                           else
-                            let rawCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock reduced
-                                redTy = inferTypeExpr currentMod aritiesMap globalClassFields bound reduced
-                            in boxUnbox renames valueEnums globalClassFields currentMod Any redTy rawCode
-                        Nothing ->
-                          let dictTyStr = if isDev then "" else codegenExprTypeWithValueEnums valueEnums currentMod true appTy
-                          in if not isDev && not (Map.isEmpty bound) && not inEffectBlock && isNothing reuseContext.targetUnboxedRet && SCU.take 12 dictTyStr == "std::rc::Rc<" && isClassDictType globalClassFields appTy && isJust mbDirectFn && isPureClosedExpr aritiesMap allZeroArity bound expr then
-                               let innerDict = genApp emitExpr false renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields Map.empty Set.empty appTy fn argsArr
-                               in "{ std::thread_local! { static __PURUST_DICT: std::cell::OnceCell<" <> dictTyStr <> "> = const { std::cell::OnceCell::new() }; } __PURUST_DICT.with(|slot| slot.get_or_init(|| { " <> innerDict <> " }).clone()) }"
-                             else
-                               genApp emitExpr false renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr
+                            let rawCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound alive false reduced
+                            in evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound reduced) rawCode)
+                        else if continuesLoop currentMod mbLoop reduced || alwaysDiverges reduced || isJust reuseContext.targetUnboxedRet then
+                          emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock reduced
+                        else if unwrapType appTy /= Any then
+                          emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock (NeutralExpr (Typed appTy reduced))
+                        else
+                          let rawCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive inEffectBlock reduced
+                          in boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound reduced) rawCode
+                      Nothing ->
+                        let dictTyStr = if isDev then "" else codegenExprTypeWithValueEnums valueEnums currentMod true appTy
+                        in if not isDev && not (Map.isEmpty bound) && not inEffectBlock && isNothing reuseContext.targetUnboxedRet && SCU.take 12 dictTyStr == "std::rc::Rc<" && isClassDictType globalClassFields appTy && isJust mbDirectFn && isPureClosedExpr aritiesMap allZeroArity bound expr then
+                             let innerDict = genApp emitExpr false renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields Map.empty Set.empty appTy fn argsArr
+                             in "{ std::thread_local! { static __PURUST_DICT: std::cell::OnceCell<" <> dictTyStr <> "> = const { std::cell::OnceCell::new() }; } __PURUST_DICT.with(|slot| slot.get_or_init(|| { " <> innerDict <> " }).clone()) }"
+                           else genApp emitExpr false renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn argsArr
 

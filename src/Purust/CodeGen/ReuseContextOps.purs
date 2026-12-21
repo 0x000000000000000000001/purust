@@ -554,5 +554,5 @@ emptyReuseContext =
   , cowStrTupleFns: Map.empty
   , targetCowStr: false
   , devMode: false
-  , autoPar: true, threadedMode: false, localPureFns: Map.empty, gpuCtx: Nothing, extGpuMods: Map.empty, explainRouting: false
+  , autoPar: true, threadedMode: false, privateArcAdts: Set.empty, localPureFns: Map.empty, gpuCtx: Nothing, extGpuMods: Map.empty, explainRouting: false
   }

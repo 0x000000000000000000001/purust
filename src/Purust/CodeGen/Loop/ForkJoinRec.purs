@@ -5,6 +5,7 @@
 -- | with automatic `fj_depth_cutoff()` and lazy spine-depth wakeup) worker pair.
 module Purust.CodeGen.Loop.ForkJoinRec
   ( tryEmitForkJoinRec
+  , hasAnyForkJoinSite
   ) where
 
 import Prelude
@@ -18,14 +19,15 @@ import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Purust.CodeGen.Array.AutoPar (estimateExprCost, isPureExprWith, isValueSendSync)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind)
+import Purust.CodeGen.Loop.ForkJoinRecGuard (buildRootDepthGuard)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 
 type ForkJoinInput =
@@ -95,10 +97,16 @@ isReadOnlyScalarAdtBody currentMod identName valueEnums aritiesMap globalClassFi
     Unit -> true
     _ -> isValueSendSync false valueEnums currentMod t
 
+  isScalarOrRecTy t = isScalarTy t || case unwrapType t of
+    Record (Row ps Nothing) -> Array.all (\(Tuple _ ft) -> isScalarTy ft) ps
+    _ -> false
+
   go curB e = case stripCodegenWrappers e of
     NeutralExpr (Local _ _) ->
       localVarName e == Just adtParam
-        || isScalarTy (inferTypeExpr currentMod aritiesMap globalClassFields curB e)
+        || isScalarOrRecTy (inferTypeExpr currentMod aritiesMap globalClassFields curB e)
+    NeutralExpr (Lit (LitRecord rps)) ->
+      Array.all (\(Prop _ fe) -> go curB fe) rps
     NeutralExpr (Lit _) ->
       isScalarTy (inferTypeExpr currentMod aritiesMap globalClassFields curB e)
     NeutralExpr (PrimOp _) ->
@@ -107,6 +115,9 @@ isReadOnlyScalarAdtBody currentMod identName valueEnums aritiesMap globalClassFi
       GetCtorField _ _ _ _ _ _ ->
         localVarName base == Just adtParam
           || go curB base
+      GetProp _ ->
+        isScalarOrRecTy (inferTypeExpr currentMod aritiesMap globalClassFields curB base)
+          && go curB base
       _ -> false
     NeutralExpr (Let mbId lvl val inner) ->
       let nm = localIdentOf mbId lvl
@@ -115,7 +126,7 @@ isReadOnlyScalarAdtBody currentMod identName valueEnums aritiesMap globalClassFi
             NeutralExpr (Accessor base (GetCtorField _ _ _ _ _ _)) ->
               localVarName base == Just adtParam
             _ -> false
-      in (valIsChildAdt || (isScalarTy vTy && go curB val))
+      in (valIsChildAdt || (isScalarOrRecTy vTy && go curB val))
            && go (if nm == "_" then curB else Map.insert nm vTy curB) inner
     NeutralExpr (Branch bs def) ->
       Array.all (\(Pair c b) -> go curB c && go curB b) (NonEmptyArray.toArray bs)
@@ -127,15 +138,15 @@ isReadOnlyScalarAdtBody currentMod identName valueEnums aritiesMap globalClassFi
           argsArr = peeled.args
       in if fnNm == Just identName then
            Array.all (\a ->
-             isScalarTy (inferTypeExpr currentMod aritiesMap globalClassFields curB a)
+             isScalarOrRecTy (inferTypeExpr currentMod aritiesMap globalClassFields curB a)
                || isChildAdtExpr curB a
            ) argsArr
          else
-           isScalarTy (inferTypeExpr currentMod aritiesMap globalClassFields curB e)
-             && Array.all (\a -> isScalarTy (inferTypeExpr currentMod aritiesMap globalClassFields curB a) && go curB a) argsArr
+           isScalarOrRecTy (inferTypeExpr currentMod aritiesMap globalClassFields curB e)
+             && Array.all (\a -> isScalarOrRecTy (inferTypeExpr currentMod aritiesMap globalClassFields curB a) && go curB a) argsArr
     NeutralExpr (UncurriedApp _ args) ->
-      isScalarTy (inferTypeExpr currentMod aritiesMap globalClassFields curB e)
-        && Array.all (\a -> isScalarTy (inferTypeExpr currentMod aritiesMap globalClassFields curB a) && go curB a) args
+      isScalarOrRecTy (inferTypeExpr currentMod aritiesMap globalClassFields curB e)
+        && Array.all (\a -> isScalarOrRecTy (inferTypeExpr currentMod aritiesMap globalClassFields curB a) && go curB a) args
     NeutralExpr (LetRec lvl bs inner) ->
       let
         findCallArgTys bNm e0 = case stripCodegenWrappers e0 of
@@ -260,51 +271,63 @@ extractForkJoinSites currentMod identName arity retTy expr =
             _ -> Nothing
         _ -> Nothing
 
-  -- Form B: 2 (or 4) direct self-calls inside `PrimOp`, `CtorSaturated`, `App`, `UncurriedApp`
+  -- Form B: 2 (or 4) direct self-calls inside pure spine expressions
+  -- (`PrimOp`, `CtorSaturated`, `App`, `UncurriedApp`), descending up to depth 3
+  -- without crossing `Branch`/`Let`/`LetRec`/`Abs`.
   tryInlineExpr e =
     let
-      step st sub =
+      stepDepth :: Int -> { calls :: Array SelfCallSite, expr :: NeutralExpr } -> NeutralExpr -> { calls :: Array SelfCallSite, expr :: NeutralExpr }
+      stepDepth d st sub =
         if Array.length st.calls >= 4 then { calls: st.calls, expr: sub }
         else case matchSelfCall currentMod identName arity sub of
           Just args | not (Array.any (containsSelfCall currentMod identName) args) ->
             let idx = Array.length st.calls
                 t = mkTmp idx
             in { calls: Array.snoc st.calls { args, tmpName: t.nm, tmpLvl: t.lvl }, expr: t.ref }
+          _ | d <= 0 -> { calls: st.calls, expr: sub }
           _ -> case stripCodegenWrappers sub of
-            -- One level inside binary `PrimOp` so `(f l + f r) + v` also matches!
             NeutralExpr (PrimOp (Op2 op a b)) ->
-              let rA = step st a
-                  rB = step { calls: rA.calls, expr: b } b
+              let rA = stepDepth (d - 1) st a
+                  rB = stepDepth (d - 1) { calls: rA.calls, expr: b } b
               in { calls: rB.calls, expr: NeutralExpr (PrimOp (Op2 op rA.expr rB.expr)) }
+            NeutralExpr (CtorSaturated q ct pn cn fields) ->
+              let res = Array.foldl (\acc (Tuple fnm fe) ->
+                    let r = stepDepth (d - 1) { calls: acc.calls, expr: fe } fe
+                    in { calls: r.calls, fs: Array.snoc acc.fs (Tuple fnm r.expr) }
+                  ) { calls: st.calls, fs: [] } fields
+              in { calls: res.calls, expr: NeutralExpr (CtorSaturated q ct pn cn res.fs) }
+            NeutralExpr (App fn args) ->
+              let res = Array.foldl (\acc ae ->
+                    let r = stepDepth (d - 1) { calls: acc.calls, expr: ae } ae
+                    in { calls: r.calls, as: Array.snoc acc.as r.expr }
+                  ) { calls: st.calls, as: [] } (NonEmptyArray.toArray args)
+              in case NonEmptyArray.fromArray res.as of
+                Just asNe -> { calls: res.calls, expr: NeutralExpr (App fn asNe) }
+                Nothing -> { calls: st.calls, expr: sub }
+            NeutralExpr (UncurriedApp fn args) ->
+              let res = Array.foldl (\acc ae ->
+                    let r = stepDepth (d - 1) { calls: acc.calls, expr: ae } ae
+                    in { calls: r.calls, as: Array.snoc acc.as r.expr }
+                  ) { calls: st.calls, as: [] } args
+              in { calls: res.calls, expr: NeutralExpr (UncurriedApp fn res.as) }
             _ -> { calls: st.calls, expr: sub }
       finish calls rewritten =
         if Array.length calls == 2 || Array.length calls == 4 then
           Just { calls, rewritten, preLets: [] }
         else Nothing
     in case stripCodegenWrappers e of
-      NeutralExpr (PrimOp (Op2 op a b)) ->
-        let rA = step { calls: [], expr: a } a
-            rB = step { calls: rA.calls, expr: b } b
-        in finish rB.calls (NeutralExpr (PrimOp (Op2 op rA.expr rB.expr)))
-      NeutralExpr (CtorSaturated q ct pn cn fields) ->
-        let res = Array.foldl (\acc (Tuple fnm fe) ->
-              let r = step { calls: acc.calls, expr: fe } fe
-              in { calls: r.calls, fs: Array.snoc acc.fs (Tuple fnm r.expr) }
-            ) { calls: [], fs: [] } fields
-        in finish res.calls (NeutralExpr (CtorSaturated q ct pn cn res.fs))
-      NeutralExpr (App fn args) ->
-        let res = Array.foldl (\acc ae ->
-              let r = step { calls: acc.calls, expr: ae } ae
-              in { calls: r.calls, as: Array.snoc acc.as r.expr }
-            ) { calls: [], as: [] } (NonEmptyArray.toArray args)
-        in NonEmptyArray.fromArray res.as >>= \asNe ->
-             finish res.calls (NeutralExpr (App fn asNe))
-      NeutralExpr (UncurriedApp fn args) ->
-        let res = Array.foldl (\acc ae ->
-              let r = step { calls: acc.calls, expr: ae } ae
-              in { calls: r.calls, as: Array.snoc acc.as r.expr }
-            ) { calls: [], as: [] } args
-        in finish res.calls (NeutralExpr (UncurriedApp fn res.as))
+      NeutralExpr (PrimOp (Op2 _ _ _)) ->
+        let r = stepDepth 3 { calls: [], expr: e } e
+        in finish r.calls r.expr
+      NeutralExpr (CtorSaturated _ _ _ _ _) ->
+        let r = stepDepth 3 { calls: [], expr: e } e
+        in finish r.calls r.expr
+      NeutralExpr (App _ _) ->
+        let r = stepDepth 3 { calls: [], expr: e } e
+        in finish r.calls r.expr
+      NeutralExpr (UncurriedApp _ _) ->
+        let r = stepDepth 3 { calls: [], expr: e } e
+        in finish r.calls r.expr
       _ -> Nothing
 
 -- | Check whether `body` has at least one reachable fork-join site (without descending into closures).
@@ -320,50 +343,100 @@ hasAnyForkJoinSite currentMod identName arity retTy = go
       NeutralExpr (LetRec _ _ inner) -> go inner
       _ -> false
 
+isPrivateArcAdtTy :: String -> Set String -> ExprType -> Boolean
+isPrivateArcAdtTy modNameStr arcAdts ty =
+  not (Set.isEmpty arcAdts) && case unwrapType ty of
+    ADT className fqn [] ->
+      let m = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
+          nm = sanitizeIdent (fromMaybe className (Array.last fqn))
+      in m == modNameStr && Set.member nm arcAdts
+    _ -> false
+
+isFjValSendSync :: Boolean -> ValueEnums -> String -> Set String -> ExprType -> Boolean
+isFjValSendSync threaded valueEnums modNameStr arcAdts ty =
+  isValueSendSync threaded valueEnums modNameStr ty
+    || isPrivateArcAdtTy modNameStr arcAdts ty
+
+-- | Check whether an unboxed return representation is `Send + Sync` across worker threads.
+unboxedRetIsSendSync :: Boolean -> ValueEnums -> String -> Set String -> UnboxedRetKind -> Boolean
+unboxedRetIsSendSync threaded valueEnums modNameStr arcAdts = case _ of
+  UnboxedTuple t0 t1 ->
+    chk t0 && chk t1
+  UnboxedEither tl tr ->
+    chk tl && chk tr
+  UnboxedEitherTuple tl t0 t1 ->
+    chk tl && chk t0 && chk t1
+  UnboxedMaybe t ->
+    chk t
+  UnboxedRecord fs ->
+    Array.all (\(Tuple _ ft) -> chk ft) fs
+  UnboxedScalarDelta fs ->
+    Array.all (\(Tuple _ ft) -> chk ft) fs
+  UnboxedAdt info ->
+    Array.all (Array.all chk) (Array.fromFoldable (Map.values info.ctors))
+  _ -> false
+  where
+  chk = isFjValSendSync threaded valueEnums modNameStr arcAdts
+
 tryEmitForkJoinRec :: ForkJoinInput -> NeutralExpr -> Maybe String
 tryEmitForkJoinRec inp body
   | not inp.fnReuseContext.autoPar || inp.fnReuseContext.devMode = Nothing
   | isJust inp.fnReuseContext.activeArena || isJust inp.fnReuseContext.activeScopedEnv = Nothing
-  | not inp.isSelfRecursive || isJust inp.mbStrBorrow || isJust inp.mbValBorrow || isJust inp.mbUnboxedRet = Nothing
+  | not inp.isSelfRecursive || isJust inp.mbStrBorrow || isJust inp.mbValBorrow = Nothing
   | otherwise = do
       let
+        arcAdts = inp.fnReuseContext.privateArcAdts
+        valSend = isFjValSendSync inp.threaded inp.valueEnums inp.modNameStr arcAdts
         arity = Array.length inp.argTypes
-        retCode = codegenExprTypeWithValueEnums inp.valueEnums inp.modNameStr true inp.retType
-      if arity == 0 || retCode == "" then Nothing
+        retCode = case inp.mbUnboxedRet of
+          Just uk -> unboxedRetRustType inp.valueEnums inp.modNameStr uk
+          Nothing -> codegenExprTypeWithValueEnums inp.valueEnums inp.modNameStr true inp.retType
+        retSend = case inp.mbUnboxedRet of
+          Just uk -> unboxedRetIsSendSync inp.threaded inp.valueEnums inp.modNameStr arcAdts uk
+          Nothing -> valSend inp.retType
+      if arity == 0 || retCode == "" || not retSend then Nothing
       else do
         -- Check Send + Sync safety:
-        --   1. Direct Send (scalar in Rc, or any value in Arc)
-        --   2. Borrowed &Adt (Rc read-only proven scalar body, or Arc any &Adt / &PerceusPtr<Adt>!)
+        --   1. Direct Send (scalar in Rc, module-private Arc ADT, or any value in Arc)
+        --   2. Borrowed &Adt (Rc read-only proven scalar body, private Arc ADT, or Arc any &Adt)
         roBorrowIdx <- case inp.mbAdtBorrow of
           Nothing ->
-            let allSend = Array.all (isValueSendSync inp.threaded inp.valueEnums inp.modNameStr) inp.argTypes
-                  && isValueSendSync inp.threaded inp.valueEnums inp.modNameStr inp.retType
+            let allSend = Array.all valSend inp.argTypes
             in if allSend then Just Nothing else Nothing
           Just ab ->
             let otherArgsSend = Array.all (\(Tuple i ty) ->
-                  i == ab.paramIdx || isValueSendSync inp.threaded inp.valueEnums inp.modNameStr ty
+                  i == ab.paramIdx || valSend ty
                 ) (Array.mapWithIndex Tuple inp.argTypes)
-                retSend = isValueSendSync inp.threaded inp.valueEnums inp.modNameStr inp.retType
                 adtParamNm = fromMaybe "_" (map sanitizeIdent (Array.index inp.deduped ab.paramIdx))
                 borrowTargetTy = if ab.rcBorrow then ab.adtRepr else ab.innerAdt
+                adtIsArc = case Array.index inp.argTypes ab.paramIdx of
+                  Just pt -> isPrivateArcAdtTy inp.modNameStr arcAdts pt
+                  Nothing -> false
                 safeAdt = inp.threaded
+                  || adtIsArc
                   || isReadOnlyScalarAdtBody inp.modNameStr inp.identName inp.valueEnums inp.mergedArities inp.globalClassFields inp.bound adtParamNm body
-            in if otherArgsSend && retSend && safeAdt then Just (Just { idx: ab.paramIdx, adtRepr: ab.adtRepr, innerAdt: borrowTargetTy, rcBorrow: ab.rcBorrow, paramNm: adtParamNm })
+            in if otherArgsSend && safeAdt then Just (Just { idx: ab.paramIdx, adtRepr: ab.adtRepr, innerAdt: borrowTargetTy, rcBorrow: ab.rcBorrow, paramNm: adtParamNm })
                else Nothing
         let
           pureOk = isPureExprWith inp.modNameStr inp.fnReuseContext.localPureFns (Set.singleton inp.identName) body
           hasSite = hasAnyForkJoinSite inp.modNameStr inp.identName arity inp.retType body
           est = estimateExprCost inp.modNameStr (Map.delete inp.identName inp.fnReuseContext.localPureFns) Set.empty body
-          heavyEnough = est.hasLoop || est.ops >= 16
+          usesPrivateArc = not (Set.isEmpty arcAdts)
+            && (isPrivateArcAdtTy inp.modNameStr arcAdts inp.retType
+                || Array.any (isPrivateArcAdtTy inp.modNameStr arcAdts) inp.argTypes)
+          heavyEnough = est.hasLoop || est.ops >= 16 || (usesPrivateArc && est.ops >= 2)
+          isHeavyLeaf = est.hasLoop || est.ops >= 64
         if not pureOk || not hasSite || not heavyEnough then Nothing
-        else Just (emitDualWorkers roBorrowIdx arity retCode)
+        else Just (emitDualWorkers isHeavyLeaf roBorrowIdx arity retCode)
   where
-  emitDualWorkers roBorrowIdx arity retCode =
+  emitDualWorkers isHeavyLeaf roBorrowIdx arity retCode =
     let
       abSuffix = if Set.member inp.identName inp.fnReuseContext.exportedPborrowFns then "__pborrow" else "__aborrow"
-      seqFnName = case roBorrowIdx of
-        Just _ -> inp.identName <> abSuffix
-        Nothing -> inp.identName
+      seqFnName = case inp.mbUnboxedRet, roBorrowIdx of
+        Just _, _ -> inp.identName <> "__unboxed"
+        Nothing, Just _ -> inp.identName <> abSuffix
+        Nothing, Nothing -> inp.identName
+      argReuse = inp.fnReuseContext { targetUnboxedRet = Nothing, targetArrayPush = Nothing }
       -- Parameter declarations for sequential worker and parallel worker
       seqParamDecls = String.joinWith ", " $ Array.mapWithIndex (\i (Tuple pName ty) ->
         let p = sanitizeIdent pName
@@ -402,7 +475,9 @@ tryEmitForkJoinRec inp body
           _ -> ""
       -- Standard sequential body (nested inside fn __fj_seq shadowing `seqFnName`)
       seqBodyRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext Nothing inp.mergedArities inp.globalClassFields inp.bound Set.empty false body
-      seqBodyBoxed = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr inp.retType (inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields inp.bound body) seqBodyRaw
+      seqBodyBoxed = case inp.mbUnboxedRet of
+        Just _ -> seqBodyRaw
+        Nothing -> boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr inp.retType (inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields inp.bound body) seqBodyRaw
 
       -- Zero-clone `&Adt` (or `&PerceusPtr<Adt>` when rcBorrow=true) extraction.
       -- Must verify the constructor field's actual Rust representation matches `rb.adtRepr`
@@ -456,16 +531,21 @@ tryEmitForkJoinRec inp body
                     "{\n            let " <> nm <> ": &" <> rb.innerAdt <> " = " <> borrowCode <> ";\n            " <> emitPreLets (idx + 1) bnd' (Set.insert nm bs) lets <> "\n        }"
                   _, _ ->
                     let lTyStr = codegenExprTypeWithValueEnums inp.valueEnums inp.modNameStr true lTy
-                        lRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext Nothing inp.mergedArities inp.globalClassFields bnd (Set.union curAlive (freeVariables site.rewritten)) false l.val
+                        lRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity argReuse Nothing inp.mergedArities inp.globalClassFields bnd (Set.union curAlive (freeVariables site.rewritten)) false l.val
                         lBox = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr lTy lTy lRaw
                     in "{\n            let mut " <> nm <> ": " <> lTyStr <> " = " <> lBox <> ";\n            " <> emitPreLets (idx + 1) bnd' bs lets <> "\n        }"
             emitJoinSite bnd bs =
               let
-                -- Evaluate all call arguments BEFORE entering `move ||` closures (clean lifetimes + exact order!)
-                allCallsFvs = Array.foldl (\s sc -> Array.foldl (\s2 a -> Set.union s2 (freeVariables a)) s sc.args) (Set.union curAlive (freeVariables site.rewritten)) site.calls
-                evalCallArg cIdx aIdx argExpr =
+                -- Evaluate all call arguments BEFORE entering `move ||` closures (clean lifetimes + exact order!).
+                -- Pass strictly subsequent free variables so the last use of a unique parent node
+                -- can `try_unwrap` and drop the parent BEFORE `par_join_rec`, preserving Perceus uniqueness!
+                postJoinFvs = Set.union curAlive (freeVariables site.rewritten)
+                laterCallsFvs cIdx =
+                  Array.foldl (\s sc -> Array.foldl (\s2 a -> Set.union s2 (freeVariables a)) s sc.args) postJoinFvs (Array.drop (cIdx + 1) site.calls)
+                evalCallArg cIdx callArgs aIdx argExpr =
                   let expTy = fromMaybe Any (Array.index inp.argTypes aIdx)
                       vNm = "__fj_c" <> show cIdx <> "_a" <> show aIdx
+                      argAlive = Array.foldl (\s a -> Set.union s (freeVariables a)) (laterCallsFvs cIdx) (Array.drop (aIdx + 1) callArgs)
                   in case roBorrowIdx of
                     Just rb | aIdx == rb.idx ->
                       case extractChildBorrowExpr bs argExpr of
@@ -474,7 +554,7 @@ tryEmitForkJoinRec inp body
                           , pass: vNm
                           }
                         Nothing ->
-                            let argRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext Nothing inp.mergedArities inp.globalClassFields bnd allCallsFvs false argExpr
+                            let argRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity argReuse Nothing inp.mergedArities inp.globalClassFields bnd argAlive false argExpr
                                 argTy = inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields bnd argExpr
                                 argBox = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr expTy argTy argRaw
                                 ownNm = "__fj_own_" <> vNm
@@ -483,14 +563,58 @@ tryEmitForkJoinRec inp body
                                , pass: vNm
                                }
                     _ ->
-                      let argRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext Nothing inp.mergedArities inp.globalClassFields bnd allCallsFvs false argExpr
-                          argTy = inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields bnd argExpr
-                          argBox = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr expTy argTy argRaw
-                      in { bind: "let " <> vNm <> " = " <> argBox <> ";"
-                         , pass: vNm
-                         }
+                      let
+                        peelDirectCall e0 = case stripCodegenWrappers e0 of
+                          NeutralExpr (App f as) ->
+                            case peelDirectCall f of
+                              Just r -> Just { fn: r.fn, args: r.args <> NonEmptyArray.toArray as, uncurried: false }
+                              Nothing -> Just { fn: f, args: NonEmptyArray.toArray as, uncurried: false }
+                          NeutralExpr (UncurriedApp f as) -> Just { fn: f, args: as, uncurried: true }
+                          _ -> Nothing
+                        mbDeferred = do
+                          dc <- peelDirectCall argExpr
+                          if isJust (directCallName inp.modNameStr dc.fn)
+                            && not (Array.null dc.args)
+                            && not (Array.any (containsSelfCall inp.modNameStr inp.identName) dc.args)
+                          then do
+                            let subTys = map (inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields bnd) dc.args
+                                arcAdts = inp.fnReuseContext.privateArcAdts
+                            if Array.all (isFjValSendSync inp.threaded inp.valueEnums inp.modNameStr arcAdts) subTys then do
+                              let
+                                subItems = Array.mapWithIndex (\sIdx subArg ->
+                                  let sNm = vNm <> "_s" <> show sIdx
+                                      sLvl = Level (-980 - cIdx * 32 - aIdx * 8 - sIdx)
+                                      sTy = fromMaybe Any (Array.index subTys sIdx)
+                                      subAlive = Array.foldl (\s a -> Set.union s (freeVariables a)) argAlive (Array.drop (sIdx + 1) dc.args)
+                                      sRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity argReuse Nothing inp.mergedArities inp.globalClassFields bnd subAlive false subArg
+                                      sBox = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr sTy sTy sRaw
+                                  in { bind: "let mut " <> sNm <> " = " <> sBox <> ";"
+                                     , nm: sNm
+                                     , ty: sTy
+                                     , ref: NeutralExpr (Typed sTy (NeutralExpr (Local (Just (Ident sNm)) sLvl)))
+                                     }
+                                ) dc.args
+                                bndSub = Array.foldl (\b it -> Map.insert it.nm it.ty b) bnd subItems
+                              deferredExpr <-
+                                if dc.uncurried then Just (NeutralExpr (UncurriedApp dc.fn (map _.ref subItems)))
+                                else map (\ne -> NeutralExpr (App dc.fn ne)) (NonEmptyArray.fromArray (map _.ref subItems))
+                              let argTy = inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields bnd argExpr
+                                  passRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity argReuse Nothing inp.mergedArities inp.globalClassFields bndSub Set.empty false deferredExpr
+                                  passBox = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr expTy argTy passRaw
+                              Just { bind: String.joinWith "\n            " (map _.bind subItems), pass: passBox }
+                            else Nothing
+                          else Nothing
+                      in case mbDeferred of
+                        Just res -> res
+                        Nothing ->
+                          let argRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity argReuse Nothing inp.mergedArities inp.globalClassFields bnd argAlive false argExpr
+                              argTy = inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields bnd argExpr
+                              argBox = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr expTy argTy argRaw
+                          in { bind: "let " <> vNm <> " = " <> argBox <> ";"
+                             , pass: vNm
+                             }
                 callPlans = Array.mapWithIndex (\cIdx sc ->
-                  let argPlans = Array.mapWithIndex (evalCallArg cIdx) sc.args
+                  let argPlans = Array.mapWithIndex (evalCallArg cIdx sc.args) sc.args
                       callExpr = "__fj_par(__fj_depth + 1, __fj_cutoff, " <> String.joinWith ", " (map _.pass argPlans) <> ")"
                   in { binds: map _.bind argPlans, callExpr, tmpName: sc.tmpName }
                 ) site.calls
@@ -502,8 +626,13 @@ tryEmitForkJoinRec inp body
                     "let ((mut " <> c0.tmpName <> ", mut " <> c1.tmpName <> "), (mut " <> c2.tmpName <> ", mut " <> c3.tmpName <> ")) = purust_core::purust_par::par_join_rec(__fj_depth, move || purust_core::purust_par::par_join_rec(__fj_depth + 1, move || " <> c0.callExpr <> ", move || " <> c1.callExpr <> "), move || purust_core::purust_par::par_join_rec(__fj_depth + 1, move || " <> c2.callExpr <> ", move || " <> c3.callExpr <> "));"
                   _ -> ""
                 bndAfter = Array.foldl (\b sc -> Map.insert sc.tmpName inp.retType b) bnd site.calls
-                rewrittenRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext Nothing inp.mergedArities inp.globalClassFields bndAfter curAlive false site.rewritten
-                rewrittenBox = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr inp.retType (inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields bndAfter site.rewritten) rewrittenRaw
+                rewrittenReuse = case inp.mbUnboxedRet of
+                  Just uk -> inp.fnReuseContext { unboxedVars = Array.foldl (\uv sc -> Map.insert sc.tmpName uk uv) inp.fnReuseContext.unboxedVars site.calls }
+                  Nothing -> inp.fnReuseContext
+                rewrittenRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity rewrittenReuse Nothing inp.mergedArities inp.globalClassFields bndAfter curAlive false site.rewritten
+                rewrittenBox = case inp.mbUnboxedRet of
+                  Just _ -> rewrittenRaw
+                  Nothing -> boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr inp.retType (inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields bndAfter site.rewritten) rewrittenRaw
               in "{\n            " <> allBinds <> "\n            " <> joinStmt <> "\n            " <> rewrittenBox <> "\n        }"
           in emitPreLets 0 curBound bSet site.preLets
         Nothing -> case stripCodegenWrappers e of
@@ -511,7 +640,7 @@ tryEmitForkJoinRec inp body
             let
               arms = NonEmptyArray.toArray bs
               emitCond c =
-                let raw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext Nothing inp.mergedArities inp.globalClassFields curBound (Set.union curAlive (freeVariables e)) false c
+                let raw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity argReuse Nothing inp.mergedArities inp.globalClassFields curBound (Set.union curAlive (freeVariables e)) false c
                 in boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr Boolean (inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields curBound c) raw
               goArms idx = case Array.index arms idx of
                 Nothing -> emitParExpr curBound curAlive bSet def
@@ -527,17 +656,17 @@ tryEmitForkJoinRec inp body
                 "{\n            let " <> nm <> ": &" <> rb.innerAdt <> " = " <> borrowCode <> ";\n            " <> emitParExpr bnd' curAlive (Set.insert nm bSet) inner <> "\n        }"
               _, _ ->
                 let vTyStr = codegenExprTypeWithValueEnums inp.valueEnums inp.modNameStr true vTy
-                    vRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext Nothing inp.mergedArities inp.globalClassFields curBound (Set.union curAlive (freeVariables inner)) false val
+                    vRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity argReuse Nothing inp.mergedArities inp.globalClassFields curBound (Set.union curAlive (freeVariables inner)) false val
                     vBox = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr vTy vTy vRaw
                 in "{\n            let mut " <> nm <> ": " <> vTyStr <> " = " <> vBox <> ";\n            " <> emitParExpr bnd' curAlive bSet inner <> "\n        }"
           _ -> case matchSelfCall inp.modNameStr inp.identName arity e of
             -- Non-join recursive call inside `__fj_par` (e.g., `queensRange` `lo == hi` descending a row):
             -- recurse directly into `__fj_par(__fj_depth, __fj_cutoff, ...)` without resetting depth!
             Just singleArgs | not (Array.any (containsSelfCall inp.modNameStr inp.identName) singleArgs) ->
-              let allFvs = Array.foldl (\s a -> Set.union s (freeVariables a)) curAlive singleArgs
-                  evalSingle aIdx argExpr =
+              let evalSingle aIdx argExpr =
                     let expTy = fromMaybe Any (Array.index inp.argTypes aIdx)
                         vNm = "__fj_s_a" <> show aIdx
+                        argAlive = Array.foldl (\s a -> Set.union s (freeVariables a)) curAlive (Array.drop (aIdx + 1) singleArgs)
                     in case roBorrowIdx of
                       Just rb | aIdx == rb.idx ->
                         case extractChildBorrowExpr bSet argExpr of
@@ -546,7 +675,7 @@ tryEmitForkJoinRec inp body
                             , pass: vNm
                             }
                           Nothing ->
-                            let argRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext Nothing inp.mergedArities inp.globalClassFields curBound allFvs false argExpr
+                            let argRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity argReuse Nothing inp.mergedArities inp.globalClassFields curBound argAlive false argExpr
                                 argTy = inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields curBound argExpr
                                 argBox = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr expTy argTy argRaw
                                 ownNm = "__fj_own_" <> vNm
@@ -555,7 +684,7 @@ tryEmitForkJoinRec inp body
                                , pass: vNm
                                }
                       _ ->
-                        let argRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext Nothing inp.mergedArities inp.globalClassFields curBound allFvs false argExpr
+                        let argRaw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity argReuse Nothing inp.mergedArities inp.globalClassFields curBound argAlive false argExpr
                             argTy = inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields curBound argExpr
                             argBox = boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr expTy argTy argRaw
                         in { bind: "let " <> vNm <> " = " <> argBox <> ";"
@@ -565,9 +694,21 @@ tryEmitForkJoinRec inp body
               in "{\n            " <> String.joinWith "\n            " (map _.bind plans) <> "\n            __fj_par(__fj_depth + 1, __fj_cutoff, " <> String.joinWith ", " (map _.pass plans) <> ")\n        }"
             _ ->
               let raw = inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext Nothing inp.mergedArities inp.globalClassFields curBound curAlive false e
-              in boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr inp.retType (inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields curBound e) raw
+              in case inp.mbUnboxedRet of
+                Just _ -> raw
+                Nothing -> boxUnbox inp.renames inp.valueEnums inp.globalClassFields inp.modNameStr inp.retType (inferTypeExpr inp.modNameStr inp.mergedArities inp.globalClassFields curBound e) raw
 
       parBodyCode = emitParExpr inp.bound Set.empty initBorrowedSet body
+      rootGuard = buildRootDepthGuard
+        { modNameStr: inp.modNameStr
+        , valueEnums: inp.valueEnums
+        , isHeavyLeaf
+        , paramPairs: inp.paramPairs
+        , mbAdtBorrow: inp.mbAdtBorrow
+        , roBorrowParamNm: map _.paramNm roBorrowIdx
+        , ctorFieldRepr
+        , extractSite: \e -> map (\s -> { calls: map _.args s.calls, preLets: s.preLets }) (extractForkJoinSites inp.modNameStr inp.identName arity inp.retType e)
+        } body
     in
       "{\n"
         <> "    #[inline(always)]\n"
@@ -577,6 +718,7 @@ tryEmitForkJoinRec inp body
         <> "        }\n"
         <> "        " <> seqFnName <> "(" <> rootSeqArgs <> ")\n"
         <> "    }\n"
+        <> rootGuard.helper
         <> "    fn __fj_par(__fj_depth: u32, __fj_cutoff: u32, " <> parParamDecls <> ") -> " <> retCode <> " {\n"
         <> parUnwrapRo
         <> "        if __fj_depth >= __fj_cutoff {\n"
@@ -586,7 +728,7 @@ tryEmitForkJoinRec inp body
         <> "        " <> parBodyCode <> "\n"
         <> "    }\n"
         <> "    let __fj_cutoff: u32 = purust_core::purust_par::fj_depth_cutoff();\n"
-        <> "    if __fj_cutoff == 0u32 {\n"
+        <> "    if __fj_cutoff == 0u32" <> rootGuard.cond <> " {\n"
         <> "        __fj_seq(" <> rootSeqArgs <> ")\n"
         <> "    } else {\n"
         <> "        __fj_par(0u32, __fj_cutoff, " <> rootParArgs <> ")\n"

@@ -129,6 +129,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
     coreSetCheck mutRecExpr fk valVar field = case fk of
       FieldInt -> "if let Value::Int(__sv) = " <> valVar <> " { " <> mutRecExpr <> "." <> field <> " = " <> fieldKindStoreExpr fk "__sv" <> ";"
       FieldNumber -> "if let Value::Number(__sv) = " <> valVar <> " { " <> mutRecExpr <> "." <> field <> " = __sv;"
+      FieldFloat32 -> "if let Value::Float32(__sv) = " <> valVar <> " { " <> mutRecExpr <> "." <> field <> " = __sv;"
       FieldBoolean -> "if let Value::Bool(__sv) = " <> valVar <> " { " <> mutRecExpr <> "." <> field <> " = __sv;"
       FieldChar -> "if let Value::Char(__sv) = " <> valVar <> " { " <> mutRecExpr <> "." <> field <> " = __sv;"
       FieldValueEnum _ _ enumId -> "if let Some(__sv) = __purust_unbox_value_enum(" <> show enumId <> ", &" <> valVar <> ") { " <> mutRecExpr <> "." <> field <> " = __sv;"
@@ -612,6 +613,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
                 rhs = case fieldKindOfStruct structName f of
                   Just FieldInt -> fieldKindStoreExpr FieldInt (rawGet <> ".map(|__v| __v.into_int()).unwrap_or_default()")
                   Just FieldNumber -> rawGet <> ".map(|__v| __v.into_number()).unwrap_or_default()"
+                  Just FieldFloat32 -> rawGet <> ".map(|__v| __v.into_float32()).unwrap_or_default()"
                   Just FieldBoolean -> rawGet <> ".map(|__v| __v.into_bool()).unwrap_or_default()"
                   Just FieldChar -> rawGet <> ".map(|__v| __v.into_char()).unwrap_or_default()"
                   Just (FieldValueEnum _ _ enumId) -> rawGet <> ".and_then(|__v| __purust_unbox_value_enum(" <> show enumId <> ", &__v)).unwrap_or(0u8)"

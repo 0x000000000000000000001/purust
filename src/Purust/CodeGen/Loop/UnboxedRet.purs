@@ -170,7 +170,7 @@ computeUnboxedRetFns renames valueEnums modNameStr aritiesMap globalClassFields 
                    Nothing -> Map.lookup (codegenExprTypeWithValueEnums valueEnums modNameStr true retType) localUnboxedAdts
              in case mbDirect, extracted, unwrapType retType of
                Nothing, Just (Tuple _ body), Record (Row ps Nothing)
-                 | Array.length ps >= 1 && Array.length ps <= 4 ->
+                 | Array.length ps >= 1 && (Array.length ps <= 4 || (Array.length ps <= 8 && Array.all (\(Tuple _ t) -> copyScalarType valueEnums modNameStr t) ps)) ->
                      let sortedPs = Array.sortWith (\(Tuple k _) -> k) ps
                          keys = map (\(Tuple k _) -> k) sortedPs
                          keySet = Set.fromFoldable keys

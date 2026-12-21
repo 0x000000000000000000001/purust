@@ -25,8 +25,8 @@ import Purust.CodeGen.Expr.LetRecFoldEmit (emitAnyMapFoldWorker, emitFlatMapFold
 import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectGroupLetRec)
 import Purust.CodeGen.Expr.LetRecGeneral (emitGeneralLetRec, tryEmitInlinedMapMapValues)
 import Purust.CodeGen.Expr.LetRecRefine (collectSelfCalls, findWorkerAdtBorrowParam, refineLetRecSignature, renderCyclicViewLoop, selectBorrowedCaps, tryEmitStridedI32Loop)
-import Purust.CodeGen.Ir.Analysis (allNonRecLeavesHaveCtor, continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapInt32LoopBodies)
-import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, refinedRetMatchesUnboxed, tcoLoopHead, unboxRet)
+import Purust.CodeGen.Ir.Analysis (allNonRecLeavesHaveCtor, continuesLoop, extractSelfCallArgsEff, matchInlineEffectLetRec, paramIsInvariantInSelfCalls, selectInt32LoopVars, stripEffectWrappers, varyingLoopParams, wrapInt32LoopBodies)
+import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, refinedRetMatchesUnboxed, shadowReuseVars, tcoLoopHead, unboxRet)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, hoistLoopAsciiStrs, simplifyCtorLets, simplifySingleTagSelfLet)
 import Purust.CodeGen.List.Analysis (analyzeLazyStackListBranch, analyzeStackListParam, analyzeTwoListQueueParam, emitStackListInit, emitStackListPop, emitTwoListQueueInit)
 import Purust.CodeGen.List.Emit (emitTrmcListFilter)
@@ -84,12 +84,104 @@ emitLetRecArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity,
       Nothing -> emitGeneralLetRec exprCtx bindsArray newMbLoop body
   in firstLazyOr
     [ tryNonRecSingleton
+    , \_ -> tryEmitInlineEffectLetRec exprCtx lvl bindsArray newMbLoop body
     , \_ -> tryEmitControlParallelLetRec emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive lvl bindsArray body
     , \_ -> tryEmitInlinedMapMapValues exprCtx bindsArray body
     , trySliceForwardGroup
     , \_ -> tryEmitDirectSingletonLetRec exprCtx bindsArray newMbLoop body
     , \_ -> tryEmitDirectGroupLetRec exprCtx bindsArray newMbLoop body
     ] fallback
+
+tryEmitInlineEffectLetRec :: ExprCtx -> Level -> Array (Tuple Ident NeutralExpr) -> Maybe LoopContext -> NeutralExpr -> Maybe String
+tryEmitInlineEffectLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound, alive, inEffectBlock } lvl bindsArray newMbLoop body =
+  if not inEffectBlock || reuseContext.devMode then Nothing
+  else case bindsArray of
+    [ Tuple ident val ] ->
+      let valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
+      in case matchInlineEffectLetRec currentMod valTy bindsArray body of
+        Nothing -> Nothing
+        Just info ->
+          let
+            nSan = info.name
+            arity = Array.length info.params
+            valFvs = Set.delete nSan (freeVariables val)
+            mkRec b = NeutralExpr (LetRec lvl (NonEmptyArray.singleton (Tuple ident val)) b)
+            reEmit e = Just (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true e)
+            isSpecialArg a = case localVarName a of
+              Just v -> Map.member v reuseContext.intSTArrVars || Map.member v reuseContext.intRefVars || Map.member v reuseContext.valRefVars
+              Nothing -> false
+            emitDirectCall callArgs =
+              if Array.any isSpecialArg callArgs then Nothing
+              else
+                let
+                  dedupedParams = dedupArgs info.params
+                  Tuple refinedArgTypes _ = refineLetRecSignature valueEnums currentMod aritiesMap globalClassFields bound nSan arity dedupedParams info.argTypes info.retType [ callArgs ] info.rhsBody
+                  paramPairs = Array.zip dedupedParams refinedArgTypes
+                  outerRhsFvs = Set.difference (freeVariables info.rhsBody) (Set.fromFoldable (Array.snoc dedupedParams nSan))
+                  argsFree = map freeVariables callArgs
+                  initTemps = Array.mapWithIndex (\i argExpr ->
+                    let subFree = Array.foldl Set.union Set.empty (Array.drop (i + 1) argsFree)
+                        aAlive = Set.unions [ alive, outerRhsFvs, subFree ]
+                        expTy = fromMaybe Any (Array.index refinedArgTypes i)
+                        argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound argExpr
+                        aRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aAlive false argExpr
+                        aConv = boxUnbox renames valueEnums globalClassFields currentMod expTy argTy aRaw
+                        tyStr = codegenExprTypeWithValueEnums valueEnums currentMod true expTy
+                    in "    let __etco_init_" <> show i <> ": " <> tyStr <> " = " <> aConv <> ";\n"
+                  ) callArgs
+                  paramBinds = Array.mapWithIndex (\i (Tuple p ty) ->
+                    if p == "_" then "    let _ = __etco_init_" <> show i <> ";\n"
+                    else
+                      let tyStr = codegenExprTypeWithValueEnums valueEnums currentMod true ty
+                      in "    let mut " <> sanitizeIdent p <> ": " <> tyStr <> " = __etco_init_" <> show i <> ";\n"
+                  ) paramPairs
+                  innerBound = Array.foldl (\b (Tuple p ty) ->
+                    if p == "_" then b else Map.insert (sanitizeIdent p) ty b
+                  ) bound paramPairs
+                  loopLabel = "'__purust_etco_" <> nSan
+                  loopCtx = { name: nSan, params: dedupedParams, view: Nothing, tco: true, impl: Nothing, captures: [], int32Vars: Set.empty }
+                  loopReuse = (shadowReuseVars dedupedParams reuseContext)
+                    { tcoLoopLabel = Just loopLabel
+                    , countedLoopBounds = Nothing
+                    , altFailJoin = Nothing
+                    }
+                  loopAlive = Set.union alive outerRhsFvs
+                  bodyCode = emitExpr renames valueEnums currentMod allZeroArity loopReuse (Just loopCtx) aritiesMap globalClassFields innerBound loopAlive true info.rhsBody
+                in Just ("{\n" <> String.joinWith "" initTemps <> String.joinWith "" paramBinds <> "    " <> loopLabel <> ": loop {\n        break " <> bodyCode <> ";\n    }\n}")
+          in case extractSelfCallArgsEff nSan arity body of
+            Just callArgs -> emitDirectCall callArgs
+            Nothing -> case body of
+              NeutralExpr (Typed _ inner) -> reEmit (mkRec inner)
+              NeutralExpr (Syn.TypeApp inner _) -> reEmit (mkRec inner)
+              NeutralExpr (EffectDefer inner) -> reEmit (mkRec inner)
+              NeutralExpr (UncurriedEffectAbs [] inner) -> reEmit (mkRec inner)
+              NeutralExpr (EffectBind ebMbId ebLvl ebVal ebCont) ->
+                let bNm = localIdentOf ebMbId ebLvl
+                in if not (Set.member nSan (freeVariables ebVal)) && bNm /= nSan && not (Set.member bNm valFvs) then
+                     reEmit (NeutralExpr (EffectBind ebMbId ebLvl ebVal (mkRec ebCont)))
+                   else if not (Set.member nSan (freeVariables ebCont)) then
+                     reEmit (NeutralExpr (EffectBind ebMbId ebLvl (mkRec ebVal) ebCont))
+                   else Nothing
+              NeutralExpr (Let lMbId lLvl lVal lBody) ->
+                let bNm = localIdentOf lMbId lLvl
+                in if not (Set.member nSan (freeVariables lVal)) && bNm /= nSan && not (Set.member bNm valFvs) then
+                     reEmit (NeutralExpr (Let lMbId lLvl lVal (mkRec lBody)))
+                   else if not (Set.member nSan (freeVariables lBody)) then
+                     case stripEffectWrappers lBody of
+                       NeutralExpr (EffectBind ebMbId ebLvl ebVal ebCont)
+                         | localVarName (stripEffectWrappers ebVal) == Just bNm
+                         , not (Set.member bNm (freeVariables ebCont)) ->
+                             reEmit (NeutralExpr (EffectBind ebMbId ebLvl (mkRec lVal) ebCont))
+                       other | localVarName other == Just bNm -> reEmit (mkRec lVal)
+                       _ -> Nothing
+                   else Nothing
+              NeutralExpr (Branch bs def)
+                | not (Array.any (\(Pair c _) -> Set.member nSan (freeVariables c)) (NonEmptyArray.toArray bs)) ->
+                    let bs' = map (\(Pair c a) -> Pair c (if Set.member nSan (freeVariables a) then mkRec a else a)) bs
+                        def' = if Set.member nSan (freeVariables def) then mkRec def else def
+                    in reEmit (NeutralExpr (Branch bs' def'))
+              _ -> Nothing
+    _ -> Nothing
 
 tryEmitDirectSingletonLetRec :: ExprCtx -> Array (Tuple Ident NeutralExpr) -> Maybe LoopContext -> NeutralExpr -> Maybe String
 tryEmitDirectSingletonLetRec exprCtx@{ currentMod, aritiesMap, globalClassFields, bound } bindsArray newMbLoop body =

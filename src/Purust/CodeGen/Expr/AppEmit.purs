@@ -266,9 +266,10 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
         Just fullName ->
           if maybe false (\loop -> loop.tco && fullName == loop.name && Array.length argsArray == Array.length loop.params && (isInvariantTcoArg loop.params i || maybe false (\ase -> ase.fnName == fullName && i == ase.envIdx) reuseContext.activeScopedEnv || isJust (Array.index loop.params i >>= \pn -> Map.lookup (sanitizeIdent pn) reuseContext.unboxedRecStateVars) || isJust (Array.index loop.params i >>= \pn -> Map.lookup (sanitizeIdent pn) reuseContext.ownedDirectRecVars) || fromMaybe false (map (\pn -> maybe false (\ar -> Set.member (sanitizeIdent pn) ar.rcInParams || Set.member (sanitizeIdent pn) ar.localArenaVars) reuseContext.activeArena) (Array.index loop.params i)))) mbLoop then true
           else if maybe false (\ase -> not ase.isArena && ase.fnName == fullName && Array.length argsArray == lookupArity fullName) reuseContext.activeScopedEnv then true
-          else if (case reuseContext.activeArena, Map.lookup fullName reuseContext.arenaFns of
-                Just ar, Just sp -> sp.adtName == ar.adt.rustEnumName && Array.length argsArray == sp.arity
-                _, _ -> false) then true
+          else if (case reuseContext.activeArena of
+                Just ar | Just sp <- Map.lookup ar.adt.rustEnumName reuseContext.arenaFns >>= Map.lookup fullName ->
+                  sp.adtName == ar.adt.rustEnumName && Array.length argsArray == sp.arity
+                _ -> false) then true
           else if (case targetUnboxed, Map.lookup fullName reuseContext.unboxedRecStateFns of
                 Just (UnboxedRecord targetFs), Just sp
                   | Array.length argsArray == sp.arity && Array.length targetFs == Array.length sp.stateFields

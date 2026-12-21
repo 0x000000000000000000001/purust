@@ -138,28 +138,29 @@ emitArenaCompanions emitExpr renames valueEnums modNameStr allZeroArity reuseCon
 
   emitArenaBinding isSelfRec (Tuple (Ident rawNm) bExpr) =
     let fullName = modNameStr <> "_" <> sanitizeIdent rawNm
-    in case Map.lookup fullName reuseContext.arenaFns of
+    in case Map.lookup fullName aritiesMap of
       Nothing -> ""
-      Just sp -> case Map.lookup sp.adtName reuseContext.arenaAdts, Map.lookup fullName aritiesMap of
-        Just adt, Just fnTy ->
-          let argTypes = extractAllArgTypes fnTy
-              retType = extractFinalRetType fnTy
-              innerE = case bExpr of
-                NeutralExpr (Typed _ inn) -> inn
-                _ -> bExpr
-          in case extractAbsParams sp.arity innerE of
-            Nothing -> ""
-            Just (Tuple rawPs rawBody) ->
-              let body = inlineLeadingJoins rawBody
-                  deduped = dedupArgs rawPs
-                  paramPairs = Array.zip deduped argTypes
-                  bound = Map.fromFoldable (Array.filter (\(Tuple k _) -> k /= "_") (map (\(Tuple p t) -> Tuple (sanitizeIdent p) t) paramPairs))
-                  mainCompanion = emitOneArenaWorker false Nothing isSelfRec fullName sp adt deduped paramPairs retType bound body
-                  rcInCompanion = case sp.rcInParamIdx of
-                    Just rcIdx -> emitOneArenaWorker true (Just rcIdx) isSelfRec fullName sp adt deduped paramPairs retType bound body
-                    Nothing -> ""
-              in mainCompanion <> rcInCompanion
-        _, _ -> ""
+      Just fnTy ->
+        let argTypes = extractAllArgTypes fnTy
+            retType = extractFinalRetType fnTy
+            innerE = case bExpr of
+              NeutralExpr (Typed _ inn) -> inn
+              _ -> bExpr
+            emitForAdt (Tuple adtName adtFns) = case Map.lookup fullName adtFns, Map.lookup adtName reuseContext.arenaAdts of
+              Just sp, Just adt -> case extractAbsParams sp.arity innerE of
+                Nothing -> ""
+                Just (Tuple rawPs rawBody) ->
+                  let body = inlineLeadingJoins rawBody
+                      deduped = dedupArgs rawPs
+                      paramPairs = Array.zip deduped argTypes
+                      bound = Map.fromFoldable (Array.filter (\(Tuple k _) -> k /= "_") (map (\(Tuple p t) -> Tuple (sanitizeIdent p) t) paramPairs))
+                      mainCompanion = emitOneArenaWorker false Nothing isSelfRec fullName sp adt deduped paramPairs retType bound body
+                      rcInCompanion = case sp.rcInParamIdx of
+                        Just rcIdx -> emitOneArenaWorker true (Just rcIdx) isSelfRec fullName sp adt deduped paramPairs retType bound body
+                        Nothing -> ""
+                  in mainCompanion <> rcInCompanion
+              _, _ -> ""
+        in foldMap emitForAdt (Map.toUnfoldable reuseContext.arenaFns :: Array (Tuple String _))
 
   emitOneArenaWorker isRcIn mbRcIdx isSelfRec fullName sp adt deduped paramPairs retType bound body =
     let
@@ -225,7 +226,8 @@ emitArenaCompanions emitExpr renames valueEnums modNameStr allZeroArity reuseCon
       retTyStr = case sp.unboxedRet of
         Just uk -> unboxedRetRustTypeInArena (Just ar) valueEnums modNameStr uk
         Nothing -> if sp.returnsArena then ar.arenaRefTy else codegenExprTypeWithValueEnums valueEnums modNameStr true retType
-      fnSuffix = if isRcIn then "__arena_rc_in" else "__arena"
+      arenaTag = "__arena_" <> adt.rustEnumName
+      fnSuffix = if isRcIn then arenaTag <> "_rc_in" else arenaTag
       inlineAttr = if not isSelfRec && exprSizeWithin 60 body then "#[inline]\n" else ""
     in case mbScopedSpec of
       Just { seSpec, envParam } ->
@@ -239,8 +241,8 @@ emitArenaCompanions emitExpr renames valueEnums modNameStr allZeroArity reuseCon
             arenaPass = if sp.allocates then [ "__purust_arena" ] else []
             nonEnvPass = Array.catMaybes (Array.mapWithIndex (\i p -> if i == seSpec.envIdx then Nothing else Just (sanitizeIdent p)) deduped)
             asciiPass = map (\i -> "__purust_ascii_" <> show i) sp.asciiIdxs
-            wrapBody = "let mut __purust_se_owner = " <> scopedEnvNewExpr mapPrefix seSpec.keyKind seSpec.valKind (envParam <> ".as_ref()") <> ";\n    " <> fullName <> "__arena__scoped(" <> String.joinWith ", " (arenaPass <> nonEnvPass <> asciiPass <> [ "&mut __purust_se_owner" ]) <> ")"
-        in "fn " <> fullName <> "__arena__scoped" <> scLtDecl <> "(" <> scParamsDecl <> ")" <> (if retTyStr == "" then "" else " -> " <> retTyStr) <> " {\n    " <> scBody <> "\n}\n\n" <>
+            wrapBody = "let mut __purust_se_owner = " <> scopedEnvNewExpr mapPrefix seSpec.keyKind seSpec.valKind (envParam <> ".as_ref()") <> ";\n    " <> fullName <> arenaTag <> "__scoped(" <> String.joinWith ", " (arenaPass <> nonEnvPass <> asciiPass <> [ "&mut __purust_se_owner" ]) <> ")"
+        in "fn " <> fullName <> arenaTag <> "__scoped" <> scLtDecl <> "(" <> scParamsDecl <> ")" <> (if retTyStr == "" then "" else " -> " <> retTyStr) <> " {\n    " <> scBody <> "\n}\n\n" <>
            "#[inline]\nfn " <> fullName <> fnSuffix <> ltDecl <> "(" <> paramsDecl <> ")" <> (if retTyStr == "" then "" else " -> " <> retTyStr) <> " {\n    " <> wrapBody <> "\n}\n\n"
       Nothing ->
         inlineAttr <> "fn " <> fullName <> fnSuffix <> ltDecl <> "(" <> paramsDecl <> ")" <> (if retTyStr == "" then "" else " -> " <> retTyStr) <> " {\n    " <> bodyFinal <> "\n}\n\n"
@@ -338,7 +340,7 @@ tryEmitArenaTopCall
 tryEmitArenaTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, appTy, fn, argsArray, argsFree, borrowEnv, isAnyTcoCall } =
   if isAnyTcoCall then Nothing
   else case reuseContext.activeArena, directCallName modNameStr fn of
-    Just ar, Just fullName -> case Map.lookup fullName reuseContext.arenaFns of
+    Just ar, Just fullName -> case Map.lookup ar.adt.rustEnumName reuseContext.arenaFns >>= Map.lookup fullName of
       Just sp | sp.adtName == ar.adt.rustEnumName && Array.length argsArray == sp.arity ->
         let
           fnTy = fromMaybe Any (Map.lookup fullName aritiesMap)
@@ -379,9 +381,10 @@ tryEmitArenaTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity, r
                           actTy = inferTypeExpr modNameStr aritiesMap globalClassFields bound argExpr
                       in boxUnbox renames valueEnums globalClassFields modNameStr expTy actTy raw
           ) argsArray
+          arenaTag = "__arena_" <> ar.adt.rustEnumName
           calleeName = case activeSeMb of
-            Just _ -> fullName <> "__arena__scoped"
-            Nothing -> fullName <> (if useRcIn then "__arena_rc_in" else "__arena")
+            Just _ -> fullName <> arenaTag <> "__scoped"
+            Nothing -> fullName <> (if useRcIn then arenaTag <> "_rc_in" else arenaTag)
           arenaLead = if sp.allocates then [ ar.arenaVar ] else []
           rawCall = case activeSeMb of
             Just { ase, inserts } ->

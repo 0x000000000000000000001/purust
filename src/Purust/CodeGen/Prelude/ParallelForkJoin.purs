@@ -260,11 +260,26 @@ parallelForkJoinLib =
   "    #[inline]\n" <>
   "    pub fn fj_depth_cutoff() -> u32 {\n" <>
   "        let n = configured_threads();\n" <>
-  "        if n <= 1 {\n" <>
+  "        if n <= 1 || IN_WORKER.with(|c| c.get()) || WS_REC_DEPTH.with(|c| c.get() > 0) {\n" <>
   "            return 0;\n" <>
   "        }\n" <>
   "        let target = (n * 8).next_power_of_two();\n" <>
   "        target.trailing_zeros().clamp(5, 10)\n" <>
+  "    }\n\n" <>
+  "    struct WsRecDepthGuard(usize);\n" <>
+  "    impl WsRecDepthGuard {\n" <>
+  "        #[inline(always)]\n" <>
+  "        fn enter() -> Self {\n" <>
+  "            let prev = WS_REC_DEPTH.with(|c| { let p = c.get(); c.set(p + 1); p });\n" <>
+  "            Self(prev)\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    impl Drop for WsRecDepthGuard {\n" <>
+  "        #[inline(always)]\n" <>
+  "        fn drop(&mut self) {\n" <>
+  "            let prev = self.0;\n" <>
+  "            WS_REC_DEPTH.with(|c| c.set(prev));\n" <>
+  "        }\n" <>
   "    }\n\n" <>
   "    /// Eager 2-way work-stealing fork-join (for `Control.Parallel` `parallel a <*> parallel b`).\n" <>
   "    #[inline(never)]\n" <>
@@ -285,6 +300,7 @@ parallelForkJoinLib =
   "    /// Lazy-wakeup recursive fork-join: zero thread-spawn and zero wakeup on shallow/small trees (depth < 6).\n" <>
   "    #[inline(never)]\n" <>
   "    pub fn par_join_rec<A: Send, B: Send, FA: FnOnce() -> A + Send, FB: FnOnce() -> B + Send>(depth: u32, fa: FA, fb: FB) -> (A, B) {\n" <>
+  "        let _rec_guard = WsRecDepthGuard::enter();\n" <>
   "        let pool = match WS_POOL.get() {\n" <>
   "            Some(p) => p,\n" <>
   "            None => {\n" <>

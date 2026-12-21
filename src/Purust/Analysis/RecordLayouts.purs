@@ -88,6 +88,7 @@ maxStackRecordBytes = 2048
 data RecordFieldKind
   = FieldInt
   | FieldNumber
+  | FieldFloat32
   | FieldBoolean
   | FieldChar
   | FieldValueEnum String String Int
@@ -111,10 +112,19 @@ peelFieldType = case _ of
   TypeApp t _ -> peelFieldType t
   t -> t
 
+isFloat32FieldTy :: ExprType -> Boolean
+isFloat32FieldTy ty = case peelFieldType ty of
+  ADT className fqn _ ->
+    let mn = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
+        cn = fromMaybe className (Array.last fqn)
+    in mn == "Data_Float32" && cn == "Float32"
+  _ -> false
+
 fieldKindExprType :: RecordFieldKind -> ExprType
 fieldKindExprType = case _ of
   FieldInt -> Int
   FieldNumber -> Number
+  FieldFloat32 -> ADT "Float32" [ "Data", "Float32", "Float32" ] []
   FieldBoolean -> Boolean
   FieldChar -> Char
   FieldValueEnum modName enumName _ -> ADT enumName [ modName, enumName ] []
@@ -124,6 +134,7 @@ fieldKindMatchesType :: RecordFieldKind -> ExprType -> Boolean
 fieldKindMatchesType fk ty = case fk, peelFieldType ty of
   FieldInt, Int -> true
   FieldNumber, Number -> true
+  FieldFloat32, t | isFloat32FieldTy t -> true
   FieldBoolean, Boolean -> true
   FieldChar, Char -> true
   FieldValueEnum modName enumName _, ADT className fqn _ ->
@@ -137,6 +148,7 @@ fieldKindRustType :: RecordFieldKind -> String
 fieldKindRustType = case _ of
   FieldInt -> "i32"
   FieldNumber -> "f64"
+  FieldFloat32 -> "f32"
   FieldBoolean -> "bool"
   FieldChar -> "char"
   FieldValueEnum _ _ _ -> "u8"
@@ -166,6 +178,7 @@ fieldKindCoreBoxExpr :: RecordFieldKind -> String -> String
 fieldKindCoreBoxExpr kind expr = case kind of
   FieldInt -> "Value::Int((" <> expr <> ") as i64)"
   FieldNumber -> "Value::Number(" <> expr <> ")"
+  FieldFloat32 -> "Value::Float32(" <> expr <> ")"
   FieldBoolean -> "Value::Bool(" <> expr <> ")"
   FieldChar -> "Value::Char(" <> expr <> ")"
   FieldValueEnum _ _ enumId -> "__purust_box_value_enum(" <> show enumId <> ", " <> expr <> ")"
@@ -178,6 +191,7 @@ fieldKindUnwrapFromValue :: String -> RecordFieldKind -> String -> String
 fieldKindUnwrapFromValue currentMod kind valExpr = case kind of
   FieldInt -> "(" <> valExpr <> ").unwrap_int()"
   FieldNumber -> "(" <> valExpr <> ").unwrap_number()"
+  FieldFloat32 -> "(" <> valExpr <> ").unwrap_float32()"
   FieldBoolean -> "(" <> valExpr <> ").unwrap_bool()"
   FieldChar -> "(" <> valExpr <> ").unwrap_char()"
   FieldValueEnum modName enumName _ ->
@@ -188,6 +202,7 @@ fieldKindStoreFromValue :: RecordFieldKind -> String -> String
 fieldKindStoreFromValue kind valExpr = case kind of
   FieldInt -> "((" <> valExpr <> ").unwrap_int() as i32)"
   FieldNumber -> "(" <> valExpr <> ").unwrap_number()"
+  FieldFloat32 -> "(" <> valExpr <> ").unwrap_float32()"
   FieldBoolean -> "(" <> valExpr <> ").unwrap_bool()"
   FieldChar -> "(" <> valExpr <> ").unwrap_char()"
   FieldValueEnum _ _ enumId ->
@@ -199,6 +214,7 @@ fieldKindByteSize :: RecordFieldKind -> Int
 fieldKindByteSize = case _ of
   FieldInt -> 4
   FieldNumber -> 8
+  FieldFloat32 -> 4
   FieldBoolean -> 1
   FieldChar -> 4
   FieldValueEnum _ _ _ -> 1
@@ -208,6 +224,7 @@ fieldKindAlign :: RecordFieldKind -> Int
 fieldKindAlign = case _ of
   FieldInt -> 4
   FieldNumber -> 8
+  FieldFloat32 -> 4
   FieldBoolean -> 1
   FieldChar -> 4
   FieldValueEnum _ _ _ -> 1
@@ -265,12 +282,14 @@ scalarRecordFieldKind = case _ of
   Char -> Just FieldChar
   ForAll _ t -> scalarRecordFieldKind t
   TypeApp t _ -> scalarRecordFieldKind t
+  t | isFloat32FieldTy t -> Just FieldFloat32
   _ -> Nothing
 
 kindTag :: RecordFieldKind -> String
 kindTag = case _ of
   FieldInt -> "I"
   FieldNumber -> "N"
+  FieldFloat32 -> "F"
   FieldBoolean -> "B"
   FieldChar -> "C"
   FieldValueEnum m n _ -> "E_" <> m <> "_" <> sanitizeIdentPure n
@@ -389,7 +408,8 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
       ADT className fqn _ ->
         let mn = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
             cn = fromMaybe className (Array.last fqn)
-        in if Set.member (Tuple mn cn) eligibleValueEnums
+        in if mn == "Data_Float32" && cn == "Float32" then ObsScalar FieldFloat32
+           else if Set.member (Tuple mn cn) eligibleValueEnums
            then ObsScalar (FieldValueEnum mn cn 0)
            else ObsConflict
       Record (Row childFs Nothing) ->

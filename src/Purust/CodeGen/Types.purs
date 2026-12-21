@@ -483,7 +483,7 @@ type ReuseContext =
   , rangeListFns :: Map String RangeListFn
   , localRangeFns :: Map String LocalRangeFn
   , arenaAdts :: Map String ArenaAdtSpec
-  , arenaFns :: Map String ArenaFnSpec
+  , arenaFns :: Map String (Map String ArenaFnSpec)
   , arenaEqWorkers :: Set String
   , activeArena :: Maybe ActiveArenaSpec
   , localArenaRecLoops :: Map String { arenaParamIdxs :: Set Int, takesArena :: Boolean }
@@ -496,7 +496,7 @@ type ReuseContext =
   , activeScopedEnv :: Maybe ActiveScopedEnv
   , cowStrTupleFns :: Map String { strSlot :: Int, strParamIdx :: Int }
   , targetCowStr :: Boolean
-  , devMode :: Boolean, autoPar :: Boolean, threadedMode :: Boolean, localPureFns :: Map String PureFnInfo, gpuCtx :: Maybe BackendModule, extGpuMods :: Map String GpuExportMod, explainRouting :: Boolean
+  , devMode :: Boolean, autoPar :: Boolean, threadedMode :: Boolean, privateArcAdts :: Set String, localPureFns :: Map String PureFnInfo, gpuCtx :: Maybe BackendModule, extGpuMods :: Map String GpuExportMod, explainRouting :: Boolean
   }
 
 type StringIntoSpec =

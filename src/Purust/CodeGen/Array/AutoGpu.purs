@@ -50,6 +50,7 @@ import Purust.Cache.Bin as Bin
 import Purust.CodeGen.Array.AutoGpuClosure (buildClosureModulesAndTypes, hasLargeConstIntMulAcross)
 import Purust.CodeGen.Array.AutoPar (FoldAssocOp(..), ParPlan, foldAssocCombineRust, hasSpecialLocalCapture)
 import Purust.CodeGen.TypeRepr (directCallName, freeVariables, localIdentOf, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (float32ExprType, isFloat32Type)
 import Purust.CodeGen.Types (ReuseContext)
 import Purwgsl.Kernel as Kernel
 
@@ -208,10 +209,18 @@ prepareCaptures reuseContext bound localParams body =
       else do
         rawTy <- Map.lookup nm bound
         let uTy = unwrapType rawTy
-        if uTy /= Int && uTy /= Boolean then Nothing
-        else do
-          Tuple mbId lvl <- Map.lookup nm freeLocals
-          Just { name: nm, mbId, lvl, ty: uTy }
+            capTyMb =
+              if uTy == Int then Just Int
+              else if uTy == Boolean then Just Boolean
+              else if isFloat32Type rawTy then Just float32ExprType
+              else Nothing
+        capTy <- capTyMb
+        Tuple mbId lvl <- Map.lookup nm freeLocals
+        Just { name: nm, mbId, lvl, ty: capTy }
+    capWordExpr c =
+      if c.ty == Int then "(" <> c.name <> " as i32).to_le_bytes()"
+      else if isFloat32Type c.ty then "(" <> c.name <> " as f32).to_le_bytes()"
+      else "(if " <> c.name <> " { 1u32 } else { 0u32 }).to_le_bytes()"
   in
     if Array.length outerFvs > 16 then Nothing
     else case Array.foldl (\acc nm -> acc >>= \arr -> map (Array.snoc arr) (resolveCap nm)) (Just []) outerFvs of
@@ -228,9 +237,7 @@ prepareCaptures reuseContext bound localParams body =
         }
       Just [ c0 ] ->
         let
-          wordExpr =
-            if c0.ty == Int then "(" <> c0.name <> " as i32).to_le_bytes()"
-            else "(if " <> c0.name <> " { 1u32 } else { 0u32 }).to_le_bytes()"
+          wordExpr = capWordExpr c0
         in Just
           { hasParams: true
           , capBinders: [ Tuple c0.mbId c0.lvl ]
@@ -256,9 +263,7 @@ prepareCaptures reuseContext bound localParams body =
           ) inner indexed
           packLines = Array.mapWithIndex (\i c ->
             let off = i * 4
-                wExpr =
-                  if c.ty == Int then "(" <> c.name <> " as i32).to_le_bytes()"
-                  else "(if " <> c.name <> " { 1u32 } else { 0u32 }).to_le_bytes()"
+                wExpr = capWordExpr c
             in "__gpu_pb[" <> show off <> ".." <> show (off + 4) <> "].copy_from_slice(&" <> wExpr <> ");\n"
           ) caps
         in Just

@@ -672,6 +672,7 @@ hashCoreInputs exeFp threaded tokens fieldRenameMap typedRecordLayouts allShapes
     kindTag = case _ of
       FieldInt -> "I"
       FieldNumber -> "N"
+      FieldFloat32 -> "F"
       FieldBoolean -> "B"
       FieldChar -> "C"
       FieldValueEnum mn en id_ -> "E:" <> mn <> ":" <> en <> ":" <> show id_
@@ -681,7 +682,7 @@ hashCoreInputs exeFp threaded tokens fieldRenameMap typedRecordLayouts allShapes
     ) (Map.toUnfoldable typedRecordLayouts :: Array _)
   in
     Bin.sha256Utf8 $ String.joinWith "\x00"
-      [ "core-v5"
+      [ "core-v6"
       , exeFp
       , show threaded
       , String.joinWith "," tokens

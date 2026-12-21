@@ -285,6 +285,7 @@ writeRecordFieldKind w = case _ of
     writeStr w sn
     writeVarInt w bytes
     writeVarInt w align
+  FieldFloat32 -> writeU8 w 6
 
 readRecordFieldKind :: BinReader -> Effect RecordFieldKind
 readRecordFieldKind r = readU8 r >>= case _ of
@@ -302,6 +303,7 @@ readRecordFieldKind r = readU8 r >>= case _ of
     bytes <- readVarInt r
     align <- readVarInt r
     pure (FieldRecord sn bytes align)
+  6 -> pure FieldFloat32
   _ -> do
     failReader r
     pure FieldInt

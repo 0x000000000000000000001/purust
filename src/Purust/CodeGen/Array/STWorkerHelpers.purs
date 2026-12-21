@@ -32,7 +32,7 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (FusedOptCall(..), ReuseContext, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec)
 import Purust.CodeGen.TypeRepr (boundNames, boxSTWorkerRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrBufVariant, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, extractPeekImplCall, inferTypeExpr)
-import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, matchFusedOptCall)
+import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, extractSelfCallArgsEff, matchFusedOptCall, matchInlineEffectLetRec)
 
 wrapSTWorkerLockBlock
   :: TypedRecordLayouts
@@ -312,7 +312,7 @@ inferEffectScalarLeafTyWith
   -> Map.Map String ExprType
   -> NeutralExpr
   -> Maybe ExprType
-inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap globalClassFields = go
+inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap globalClassFields = go Nothing
   where
   stripEff e = case stripCodegenWrappers e of
     NeutralExpr (EffectDefer inner) -> stripEff inner
@@ -322,14 +322,23 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
     NeutralExpr (LetRec l bindings innerBody) -> NeutralExpr (LetRec l bindings (stripEff innerBody))
     NeutralExpr (Typed ty inner) -> NeutralExpr (Typed ty (stripEff inner))
     other -> other
-  go curBound e = case stripCodegenWrappers e of
-    NeutralExpr (EffectDefer inner) -> go curBound inner
+  isSelfTailRec mbSelf e = case mbSelf of
+    Nothing -> false
+    Just s -> case stripCodegenWrappers e of
+      NeutralExpr (EffectDefer inner) -> isSelfTailRec mbSelf inner
+      NeutralExpr (EffectBind _ _ _ b) -> isSelfTailRec mbSelf b
+      NeutralExpr (Let _ _ _ b) -> isSelfTailRec mbSelf b
+      _ -> case extractSelfCallArgsEff s.name s.arity e of
+        Just _ -> true
+        Nothing -> false
+  go mbSelf curBound e = case stripCodegenWrappers e of
+    NeutralExpr (EffectDefer inner) -> go mbSelf curBound inner
     NeutralExpr (EffectPure p) ->
       let pt = unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curBound p)
       in if pt == Boolean || pt == Int || pt == Number || pt == Char || pt == Unit then Just pt else Nothing
     NeutralExpr (Branch bs def) ->
-      let arms = Array.filter (not <<< alwaysDiverges) (Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray bs)) def)
-      in case traverse (go curBound) arms of
+      let arms = Array.filter (\a -> not (alwaysDiverges a) && not (isSelfTailRec mbSelf a)) (Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray bs)) def)
+      in case traverse (go mbSelf curBound) arms of
         Just tys | Just firstT <- Array.head tys, Array.all (_ == firstT) tys -> Just firstT
         _ -> Nothing
     NeutralExpr (Let lId lLvl lVal lBody) ->
@@ -337,7 +346,18 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
             Just (Ident ln) -> sanitizeIdent ln
             Nothing -> "lvl_" <> show (unwrap lLvl)
           lTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound lVal
-      in go (Map.insert lNm lTy curBound) lBody
+      in go mbSelf (Map.insert lNm lTy curBound) lBody
+    NeutralExpr (LetRec _ binds lBody) ->
+      let bindsArr = NonEmptyArray.toArray binds
+      in case bindsArr of
+        [ Tuple (Ident _) val ] ->
+          let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
+          in case matchInlineEffectLetRec currentMod valTy bindsArr lBody of
+            Just info ->
+              let rhsBound = Array.foldl (\b (Tuple p ty) -> if p == "_" then b else Map.insert p ty b) curBound (Array.zip info.params info.argTypes)
+              in go (Just { name: info.name, arity: Array.length info.params }) rhsBound info.rhsBody
+            Nothing -> Nothing
+        _ -> Nothing
     NeutralExpr (EffectBind eId eLvl eVal eBody) ->
       let eNm = case eId of
             Just (Ident en) -> sanitizeIdent en
@@ -351,8 +371,8 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
                 Nothing -> Any
           in case extractFusedPeekBranch eNm fVar eBody of
             Just br ->
-              let jT = go (Map.insert fVar fTy curBound) br.justArm
-                  nT = go curBound br.nothingArm
+              let jT = go mbSelf (Map.insert fVar fTy curBound) br.justArm
+                  nT = go mbSelf curBound br.nothingArm
               in case jT, nT of
                 Just t1, Just t2 | t1 == t2 -> Just t1
                 _, _ -> Nothing
@@ -361,7 +381,7 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
                 let jTy = inferTypeExpr currentMod aritiesMap globalClassFields (Map.insert fVar fTy curBound) pl.justVal
                     nTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound pl.nothingVal
                     lTy = if codegenExprTypeWithValueEnums valueEnums currentMod true jTy == codegenExprTypeWithValueEnums valueEnums currentMod true nTy then jTy else Any
-                in go (Map.insert pl.letName lTy curBound) pl.rest
+                in go mbSelf (Map.insert pl.letName lTy curBound) pl.rest
               _ -> Nothing
         Nothing ->
           let ebTy = case matchActiveSTWorkerCall currentMod reuseContext eReal of
@@ -369,7 +389,7 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
                 _ -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curBound eVal) of
                   ADT _ _ [t] -> t
                   _ -> Any
-          in go (Map.insert eNm ebTy curBound) eBody
+          in go mbSelf (Map.insert eNm ebTy curBound) eBody
     _ -> case matchActiveSTWorkerCall currentMod reuseContext e of
       Just (STRetScalar stTy) -> Just stTy
       _ -> Nothing

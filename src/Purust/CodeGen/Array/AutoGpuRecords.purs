@@ -39,6 +39,7 @@ import Purust.CodeGen.Array.AutoGpuClosure (buildClosureModulesAndTypes, hasLarg
 import Purust.CodeGen.Array.AutoPar (FoldAssocOp(..), ParOpKind(..), ParPlan, analyzeParBody)
 import Purust.CodeGen.Array.ExplainRouting (explainRangeFoldSite)
 import Purust.CodeGen.Ir.Core (enterClosureScope, inferTypeExpr)
+import Purust.CodeGen.Map.Analysis (inlineRecHelperCall)
 import Purust.CodeGen.Ir.Int32 (exprSmallIntBound)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, closedRecordStruct, directCallName, freeVariables, localIdentOf, localVarName, recordFieldIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, ReuseContext)
@@ -76,7 +77,7 @@ type AssocIntRecFoldMatch =
   , elemRecExpr :: NeutralExpr
   }
 
--- | Match a closed record type with `1 <= K <= 16` unique `Int` fields.
+-- | Match a closed record type with `1 <= K <= 64` unique `Int` fields.
 -- | Returns field names sorted alphabetically (matching both `purust` and `purwgsl`).
 matchFlatIntRecordFields :: ExprType -> Maybe (Array String)
 matchFlatIntRecordFields ty = case unwrapType ty of
@@ -86,7 +87,7 @@ matchFlatIntRecordFields ty = case unwrapType ty of
       labels = map (\(Tuple fld _) -> fld) sorted
       k = Array.length labels
     in
-      if k >= 1 && k <= 16
+      if k >= 1 && k <= 64
         && Array.length (Array.nub labels) == k
         && Array.all (\(Tuple _ ft) -> unwrapType ft == Int) sorted
       then Just labels
@@ -298,6 +299,7 @@ tryEmitFlatIntRecMap c =
 -- | or `acc { sum = acc.sum + f idx, mx = max acc.mx (g idx) }`.
 matchAssocIntRecordFold
   :: String
+  -> Map String { params :: Array String, argTypes :: Array ExprType, body :: NeutralExpr }
   -> Map String ExprType
   -> Map String (Array (Tuple String ExprType))
   -> Map String ExprType
@@ -306,16 +308,16 @@ matchAssocIntRecordFold
   -> Array String
   -> NeutralExpr
   -> Maybe AssocIntRecFoldMatch
-matchAssocIntRecordFold currentMod aritiesMap globalClassFields loopBound accParam accTy sortedFields rawBody
+matchAssocIntRecordFold currentMod localFoldStepFns aritiesMap globalClassFields loopBound accParam accTy sortedFields rawBody
   | accParam == "_" = Nothing
-  | otherwise = peelOuter [] Map.empty loopBound rawBody
+  | otherwise = peelOuter 0 [] Map.empty loopBound rawBody
   where
   usesAny :: Set String -> NeutralExpr -> Boolean
   usesAny banned e =
     let fvs = freeVariables e
     in Array.any (\v -> Set.member v fvs) (Array.fromFoldable banned)
 
-  peelOuter lets aliases curBound e = case stripCodegenWrappers e of
+  peelOuter depth lets aliases curBound e = case stripCodegenWrappers e of
     NeutralExpr (Let mbId lvl val inner) ->
       let
         nm = localIdentOf mbId lvl
@@ -325,16 +327,19 @@ matchAssocIntRecordFold currentMod aritiesMap globalClassFields loopBound accPar
         else case stripCodegenWrappers val of
           NeutralExpr (Accessor base (GetProp fk))
             | localVarName base == Just accParam && Array.elem fk sortedFields ->
-                peelOuter lets (Map.insert nm fk aliases) curBound inner
+                peelOuter depth lets (Map.insert nm fk aliases) curBound inner
           _ | not (usesAny banned val) ->
                 let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-                in peelOuter (Array.snoc lets { mbId, lvl, val }) aliases (Map.insert nm valTy curBound) inner
+                in peelOuter depth (Array.snoc lets { mbId, lvl, val }) aliases (Map.insert nm valTy curBound) inner
           _ -> Nothing
     NeutralExpr (Lit (LitRecord props)) ->
       finish lets aliases curBound props
     NeutralExpr (Update target props)
       | localVarName target == Just accParam ->
           finish lets aliases curBound props
+    _ | depth < 2 ->
+        inlineRecHelperCall currentMod localFoldStepFns accParam ("ar" <> show depth) e
+          >>= peelOuter (depth + 1) lets aliases curBound
     _ -> Nothing
 
   finish lets aliases curBound props =
@@ -544,7 +549,7 @@ isHeavyFlatIntRecRangeFold valueEnums currentMod aritiesMap globalClassFields cl
     else isJust do
       sortedFields <- matchFlatIntRecordFields accTy
       _ <- resolveFlatIntRecStruct cleanedReuse renames accTy sortedFields
-      matched <- matchAssocIntRecordFold currentMod aritiesMap globalClassFields loopBound accParam accTy sortedFields body
+      matched <- matchAssocIntRecordFold currentMod cleanedReuse.localFoldStepFns aritiesMap globalClassFields loopBound accParam accTy sortedFields body
       plan <- analyzeParBody valueEnums currentMod cleanedReuse bound [ elParam ] ParFold matched.elemRecExpr
       if plan.hasLoop || plan.estimatedOps >= 16 then Just unit else Nothing
 
@@ -574,7 +579,7 @@ tryEmitFlatIntRecRangeFold
 tryEmitFlatIntRecRangeFold c = do
   sortedFields <- matchFlatIntRecordFields c.accTy
   rec <- resolveFlatIntRecStruct c.cleanedReuse c.renames c.accTy sortedFields
-  matched <- matchAssocIntRecordFold c.currentMod c.aritiesMap c.globalClassFields c.loopBound c.accParam c.accTy sortedFields c.body
+  matched <- matchAssocIntRecordFold c.currentMod c.cleanedReuse.localFoldStepFns c.aritiesMap c.globalClassFields c.loopBound c.accParam c.accTy sortedFields c.body
   plan <- analyzeParBody c.valueEnums c.currentMod c.cleanedReuse c.bound [ c.elParam ] ParFold matched.elemRecExpr
   let
     k = Array.length sortedFields

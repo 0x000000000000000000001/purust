@@ -42,6 +42,7 @@ import Purust.Opt.DecoderSchemas (specializeDecoderSchemas)
 import Purust.Opt.BalancedLoop (prepareBalancedLoops)
 import Purust.Opt.ArenaRegion.Analysis (collectArenaAdts, collectArenaFns)
 import Purust.Opt.ArenaRegion.Emit (emitArenaAdtDefs, emitArenaCompanions)
+import Purust.Opt.PrivateArcAdts (computePrivateArcAdts, promotePrivateArcAdts)
 import Purust.Opt.ScopedEnvMap (collectScopedEnvFns)
 import Purust.Opt.GenericFusion (optimizeGenericInstances)
 import Purust.Opt.EndoWorkers (optimizeEndoWorkers)
@@ -628,14 +629,16 @@ codegenModuleWithCrossRouting crossRouting devMode autoPar autoGpu externalPhant
       ) g.bindings
     ) namedGroups
     endoListBuilders = if devMode then Map.empty else computeEndoListBuilders modNameStr globalAritiesMap namedGroups
+    modLocalPureFns = if autoPar then Map.union (computeModulePureFnsWithExternal valueEnums modNameStr globalAritiesMap crossRouting.externalPureFns namedGroups) crossRouting.externalPureFns else Map.empty
     candArenaAdts = if devMode then Map.empty else collectArenaAdts valueEnums modNameStr hasStandardMap moduleDataDecls
-    arenaBlockedNames = Set.unions
-      [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys roStrMapFns, Map.keys hoSpecFns
-      , Map.keys unboxedRecStateFns, Map.keys tcoRecValFns, Map.keys spineProducers, Map.keys spineConsumers, Map.keys endoListBuilders ]
-    arenaInfo = if devMode then { arenaAdts: Map.empty, arenaFns: Map.empty, arenaEqWorkers: Set.empty } else collectArenaFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns unboxedRetFns unboxedAsciiFns sborrowAsciiFns arenaBlockedNames localEqWorkers localEqAliases candArenaAdts namedGroups
+    arenaBlockedNames = Set.unions [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys roStrMapFns, Map.keys hoSpecFns, Map.keys unboxedRecStateFns, Map.keys tcoRecValFns, Map.keys spineProducers, Map.keys spineConsumers, Map.keys endoListBuilders ]
+    arenaInfo0 = if devMode then { arenaAdts: Map.empty, arenaFns: Map.empty, arenaEqWorkers: Set.empty } else collectArenaFns valueEnums modNameStr globalAritiesMap globalClassFields strBorrowFns unboxedRetFns unboxedAsciiFns sborrowAsciiFns arenaBlockedNames localEqWorkers localEqAliases candArenaAdts namedGroups
+    privateArcAdts = computePrivateArcAdts { autoPar, devMode, threaded: options.threaded, hasForeign: not (Map.isEmpty schemas.module.foreign), valueEnums, modNameStr, modDotted: unwrap backendMod.name, exportedIdents: options.moduleExports, dataDecls: moduleDataDecls, localUnboxedAdts, aritiesMap: globalAritiesMap, globalClassFields, localPureFns: modLocalPureFns, arenaAdts: arenaInfo0.arenaAdts, arenaFns: arenaInfo0.arenaFns, namedGroups }
+    arenaInfo = if Set.isEmpty privateArcAdts then arenaInfo0 else arenaInfo0 { arenaAdts = Map.filterWithKey (\k _ -> not (Set.member k privateArcAdts)) arenaInfo0.arenaAdts, arenaFns = Map.filterWithKey (\k _ -> not (Set.member k privateArcAdts)) arenaInfo0.arenaFns }
+    allArenaFnNames = Array.foldl (\acc m -> Set.union acc (Map.keys m)) Set.empty (Array.fromFoldable (Map.values arenaInfo.arenaFns))
     scopedEnvFns = if devMode then Map.empty else collectScopedEnvFns valueEnums modNameStr globalAritiesMap localOrdKinds (Set.unions [ arenaBlockedNames, Map.keys unboxedRetFns, Map.keys strBorrowFns ]) namedGroups
     stringIntoFns = if devMode then Map.empty else computeStringIntoFns modNameStr globalAritiesMap strBorrowFns adtBorrowFns sborrowAsciiFns (Set.unions [ privateWorkerSet, fnIterSet, Map.keys directEffFns, Map.keys hoSpecFns, Map.keys unboxedRetFns, Map.keys roStrMapFns ]) namedGroups
-    valBorrowFns = if devMode || hasStandardMap || hasStandardListTypes || hasStandardListMod then Map.empty else computeValBorrowFns valueEnums modNameStr globalAritiesMap (Set.unions [ arenaBlockedNames, Map.keys strBorrowFns, Map.keys adtBorrowFns, Map.keys scopedEnvFns, Map.keys stringIntoFns, Map.keys arenaInfo.arenaFns, Map.keys linearListInfo.headPeelListFns, Map.keys linearListInfo.rangeListFns ]) namedGroups
+    valBorrowFns = if devMode || hasStandardMap || hasStandardListTypes || hasStandardListMod then Map.empty else computeValBorrowFns valueEnums modNameStr globalAritiesMap (Set.unions [ arenaBlockedNames, Map.keys strBorrowFns, Map.keys adtBorrowFns, Map.keys scopedEnvFns, Map.keys stringIntoFns, allArenaFnNames, Map.keys linearListInfo.headPeelListFns, Map.keys linearListInfo.rangeListFns ]) namedGroups
     arenaEnumsCode = if devMode then "" else emitArenaAdtDefs valueEnums modNameStr arenaInfo.arenaAdts
     baseReuseContext = emptyReuseContext
       { workers = workerOriginals
@@ -674,7 +677,7 @@ codegenModuleWithCrossRouting crossRouting devMode autoPar autoGpu externalPhant
       , spineConsumers = spineConsumers
       , adtBorrowFns = adtBorrowFns
       , valBorrowFns = valBorrowFns
-      , flatRecFns = if devMode then Map.empty else computeFlatRecFns typedRecordLayouts renames valueEnums modNameStr options.knownRecordShapes globalAritiesMap globalClassFields (Set.unions [ arenaBlockedNames, Map.keys strBorrowFns, Map.keys adtBorrowFns, Map.keys scopedEnvFns, Map.keys arenaInfo.arenaFns ]) (Map.keys unboxedRetFns) namedGroups
+      , flatRecFns = if devMode then Map.empty else computeFlatRecFns typedRecordLayouts renames valueEnums modNameStr options.knownRecordShapes globalAritiesMap globalClassFields (Set.unions [ arenaBlockedNames, Map.keys strBorrowFns, Map.keys adtBorrowFns, Map.keys scopedEnvFns, allArenaFnNames ]) (Map.keys unboxedRetFns) namedGroups
       , localStateIdApps = localStateIdApps
       , phantomFunctors = if devMode then Set.empty else Set.union externalPhantomFunctors (computeModulePhantomFunctors backendMod)
       , localTraversables = localTraversables
@@ -700,7 +703,7 @@ codegenModuleWithCrossRouting crossRouting devMode autoPar autoGpu externalPhant
       , arenaEqWorkers = arenaInfo.arenaEqWorkers
       , scopedEnvFns = scopedEnvFns
       , stringIntoFns = stringIntoFns
-      , devMode = devMode, autoPar = autoPar, threadedMode = options.threaded, localPureFns = if autoPar then Map.union (computeModulePureFnsWithExternal valueEnums modNameStr globalAritiesMap crossRouting.externalPureFns namedGroups) crossRouting.externalPureFns else Map.empty, gpuCtx = if not devMode && autoGpu then Just backendMod else Nothing, extGpuMods = if not devMode && autoGpu then crossRouting.externalGpuMods else Map.empty, explainRouting = crossRouting.explainRouting
+      , devMode = devMode, autoPar = autoPar, threadedMode = options.threaded, privateArcAdts = privateArcAdts, localPureFns = modLocalPureFns, gpuCtx = if not devMode && autoGpu then Just backendMod else Nothing, extGpuMods = if not devMode && autoGpu then crossRouting.externalGpuMods else Map.empty, explainRouting = crossRouting.explainRouting
       }
     workerGroups = map (\worker -> { recursive: worker.recursive, bindings: [Tuple (Ident worker.name) worker.expr] }) workers
     helperArities = Map.fromFoldable $ map (\helper -> Tuple (modNameStr <> "_" <> helper.name)
@@ -710,7 +713,7 @@ codegenModuleWithCrossRouting crossRouting devMode autoPar autoGpu externalPhant
     balancedLoops = if devMode then { pairs: [], code: "" } else prepareBalancedLoops
       { modName: backendMod.name
       , modNameStr
-      , dataDecls: moduleDataDecls
+      , dataDecls: Array.filter (\d -> not (Set.member (sanitizeIdent d.name) privateArcAdts)) moduleDataDecls
       , namedGroups
       , plainTrees
       , closedCalls
@@ -740,9 +743,5 @@ codegenModuleWithCrossRouting crossRouting devMode autoPar autoGpu externalPhant
     ) { chunks: initChunks, arities: baseArities } (namedGroups <> workerGroups)
     arenaCompanionsCode = if devMode || Map.isEmpty arenaInfo.arenaFns then "" else emitArenaCompanions codegenExpr_ renames valueEnums modNameStr Set.empty reuseContext bindingsRes.arities globalClassFields namedGroups
     bindingsCode = String.joinWith "" (Array.reverse (List.toUnfoldable bindingsRes.chunks)) <> arenaCompanionsCode
-  in
-    "// Code generated by purust for module " <> modNameStr <> "\n\n" <>
-    enumsCode <> "\n" <>
-    arenaEnumsCode <> "\n" <>
-    classesCode <> "\n" <>
-    bindingsCode <> "\n" <> schemas.code
+  in promotePrivateArcAdts privateArcAdts
+    ("// Code generated by purust for module " <> modNameStr <> "\n\n" <> enumsCode <> "\n" <> arenaEnumsCode <> "\n" <> classesCode <> "\n" <> bindingsCode <> "\n" <> schemas.code)
