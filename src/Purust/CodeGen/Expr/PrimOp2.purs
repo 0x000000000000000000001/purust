@@ -462,7 +462,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                   , Set.member k rec.fieldSet
                   , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                       let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-                      in Just ("({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> callSuffix <> " } else { __rb.__purust_borrow_" <> fieldBase renames k <> "()" <> callSuffix <> " } })")
+                      in Just ("({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> callSuffix <> " } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")" <> callSuffix <> " } })")
                 _ -> case localVarName arrBase of
                   Just aNm
                     | not (Map.member aNm reuseContext.unboxedVars)

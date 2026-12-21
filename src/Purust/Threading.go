@@ -186,7 +186,7 @@ func isPerceusTarget(modKey string, perceusSet map[string]struct{}, raw string) 
 }
 
 var keepRcNewPrefixes = []string{
-	"::Shared(", "Value::Class(", "Value::ClassShared(",
+	"::Shared(", "Value::Class(", "Value::ClassShared(", "PurustShared::from_rc(",
 	"Value::Array(", "Value::IntArray(", "Value::Int32Array(",
 	"Value::NumberArray(", "Value::NativeRecord(", "Value::NativeArray(",
 	"PurustSTBuf::Boxed(",

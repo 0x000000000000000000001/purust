@@ -261,7 +261,7 @@ hoistUntouchedPropsForBoxedPoke typedLayouts renames valueEnums currentMod known
                                  let directVal = case lookupRecordFieldKind typedLayouts rec.structName k of
                                        Just fldKind -> fieldKindBoxExpr fldKind ("__rr." <> recordFieldIdent renames k)
                                        Nothing -> "__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().clone()"
-                                 in "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&(" <> baseNm <> ")) { " <> directVal <> " } else { (&(" <> baseNm <> ")).get_" <> fk <> "() }"
+                                 in "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&(" <> baseNm <> ")) { " <> directVal <> " } else { (&(" <> baseNm <> ")).__purust_dyn_get_slow(" <> show k <> ") }"
                                Nothing, _ -> "(" <> baseNm <> ").get_" <> fk <> "()"
                          in { vn, fieldTy, decl: "    let mut " <> vn <> " = " <> readExpr <> ";\n" }
                        ) propList

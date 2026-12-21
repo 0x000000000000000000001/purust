@@ -126,13 +126,16 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
                     fallbackSetters = map (\m ->
                       "_base.set_" <> fieldBase renames m.key <> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any m.sTy ("__st_u_" <> show m.idx) <> ");"
                     ) stagedMeta
+                    coldFallbackSetters = map (\m ->
+                      "_base.__purust_dyn_set_slow(" <> show m.key <> ", " <> boxUnbox renames valueEnums globalClassFields currentMod Any m.sTy ("__st_u_" <> show m.idx) <> ");"
+                    ) stagedMeta
                     slotBody = case mbClosedRec of
                       Just rec | Array.all (\m -> Set.member m.key rec.fieldSet) stagedMeta ->
                         let directAssigns = map (\m ->
                               emitRecordFieldMut (lookupRecordFieldKind boxCtx.typedRecordLayouts rec.structName m.key) "__rm" (recordFieldIdent renames m.key) m.sTy ("__st_u_" <> show m.idx)
                             ) stagedMeta
                             directStr = String.joinWith " " directAssigns
-                        in "{ let mut _base = " <> baseNm <> "; if purust_core::" <> rec.structName <> "::ptr_eq_values(&*__slot, &_base) { drop(_base); let __rm = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut *__slot).unwrap(); " <> directStr <> " } else { *__slot = purust_core::Value::Unit; if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut _base) { " <> directStr <> " } else { " <> String.joinWith " " fallbackSetters <> " } std::mem::forget(std::mem::replace(&mut *__slot, _base)); } }"
+                        in "{ let mut _base = " <> baseNm <> "; if purust_core::" <> rec.structName <> "::ptr_eq_values(&*__slot, &_base) { drop(_base); let __rm = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut *__slot).unwrap(); " <> directStr <> " } else { *__slot = purust_core::Value::Unit; if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut _base) { " <> directStr <> " } else { " <> String.joinWith " " coldFallbackSetters <> " } std::mem::forget(std::mem::replace(&mut *__slot, _base)); } }"
                       _ ->
                         "*__slot = purust_core::Value::Unit; let mut _base = " <> baseNm <> "; " <> String.joinWith " " fallbackSetters <> " std::mem::forget(std::mem::replace(__slot, _base));"
                 in "{ let __st_i: i64 = " <> idxInt <> "; " <> String.joinWith " " stagedVals <> " if let std::result::Result::Ok(__u) = usize::try_from(__st_i) { if let std::option::Option::Some(__slot) = " <> stInfo.vecVar <> ".get_mut(__u) { " <> slotBody <> " " <> retTrue <> " }" <> elseArm <> " }" <> elseArm <> " }"

@@ -194,8 +194,8 @@ fn purust_is_perceus_target(mod_key: &str, perceus_set: &std::collections::HashS
 fn purust_rewrite_adt_new_calls(code: &str) -> String {
     const NEEDLE: &str = "std::rc::Rc::new(";
     if !code.contains(NEEDLE) { return code.to_owned(); }
-    const KEEP_PREFIXES: [&str; 10] = [
-        "::Shared(", "Value::Class(", "Value::ClassShared(",
+    const KEEP_PREFIXES: [&str; 11] = [
+        "::Shared(", "Value::Class(", "Value::ClassShared(", "PurustShared::from_rc(",
         "Value::Array(", "Value::IntArray(", "Value::Int32Array(",
         "Value::NumberArray(", "Value::NativeRecord(", "Value::NativeArray(",
         "PurustSTBuf::Boxed(",
@@ -253,8 +253,8 @@ fn purust_rewrite_perceus_adt_new_calls(
 ) -> String {
     const NEEDLE: &str = "std::rc::Rc::new(";
     if !code.contains(NEEDLE) { return code.to_owned(); }
-    const KEEP_PREFIXES: [&str; 10] = [
-        "::Shared(", "Value::Class(", "Value::ClassShared(",
+    const KEEP_PREFIXES: [&str; 11] = [
+        "::Shared(", "Value::Class(", "Value::ClassShared(", "PurustShared::from_rc(",
         "Value::Array(", "Value::IntArray(", "Value::Int32Array(",
         "Value::NumberArray(", "Value::NativeRecord(", "Value::NativeArray(",
         "PurustSTBuf::Boxed(",

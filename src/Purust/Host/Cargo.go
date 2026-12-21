@@ -12,6 +12,19 @@ import (
 	"strings"
 )
 
+func detectRustcHostTriple() string {
+	out, err := exec.Command("rustc", "-vV").Output()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "host:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "host:"))
+		}
+	}
+	return ""
+}
+
 func BuildCargoBinary(outDir string, binName string, release bool, outputPath string, quiet bool) string {
 	manifestPath := filepath.Join(outDir, "Cargo.toml")
 	args := []string{"build", "--manifest-path", manifestPath, "--bin", binName}
@@ -20,6 +33,15 @@ func BuildCargoBinary(outDir string, binName string, release bool, outputPath st
 	}
 	if quiet {
 		args = append(args, "--quiet")
+	}
+	pgoGen := strings.TrimSpace(os.Getenv("PURUST_PGO_GENERATE"))
+	pgoUse := strings.TrimSpace(os.Getenv("PURUST_PGO_USE"))
+	targetTriple := ""
+	if pgoGen != "" || pgoUse != "" {
+		targetTriple = detectRustcHostTriple()
+		if targetTriple != "" {
+			args = append(args, "--target", targetTriple)
+		}
 	}
 
 	cmd := exec.Command("cargo", args...)
@@ -35,15 +57,24 @@ func BuildCargoBinary(outDir string, binName string, release bool, outputPath st
 		}
 		env = append(env, name+"="+val)
 	}
-	if pgoGen := strings.TrimSpace(os.Getenv("PURUST_PGO_GENERATE")); pgoGen != "" {
+	if pgoGen != "" {
 		if abs, err := filepath.Abs(pgoGen); err == nil {
 			pgoGen = abs
 		}
-		appendFlag("RUSTFLAGS", "-Cprofile-generate="+pgoGen)
+		flag := "-Cprofile-generate=" + pgoGen
+		curFlags := os.Getenv("RUSTFLAGS")
+		hasLto := strings.Contains(curFlags, "-Clto") || strings.Contains(curFlags, "-C lto")
+		if targetTriple != "" &&
+			strings.TrimSpace(os.Getenv("PURUST_RELEASE_LTO")) == "fat" &&
+			strings.TrimSpace(os.Getenv("PURUST_PGO_GEN_LTO")) != "fat" &&
+			!hasLto {
+			flag += " -Clto=thin"
+		}
+		appendFlag("RUSTFLAGS", flag)
 		if runtime.GOOS == "darwin" {
 			appendFlag("CFLAGS", "-fno-profile-generate")
 		}
-	} else if pgoUse := strings.TrimSpace(os.Getenv("PURUST_PGO_USE")); pgoUse != "" {
+	} else if pgoUse != "" {
 		if abs, err := filepath.Abs(pgoUse); err == nil {
 			pgoUse = abs
 		}
@@ -99,6 +130,9 @@ func BuildCargoBinary(outDir string, binName string, release bool, outputPath st
 		exeName += ".exe"
 	}
 	builtPath := filepath.Join(targetDir, profileDir, exeName)
+	if targetTriple != "" {
+		builtPath = filepath.Join(targetDir, targetTriple, profileDir, exeName)
+	}
 	if _, err := os.Stat(builtPath); err != nil {
 		return fmt.Sprintf("cargo succeeded but expected binary was not found at %s", builtPath)
 	}

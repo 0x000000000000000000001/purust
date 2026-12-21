@@ -3,6 +3,15 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+const detectRustcHostTriple = () => {
+  const res = spawnSync("rustc", ["-vV"], { encoding: "utf8" });
+  if (res.status !== 0 || !res.stdout) return "";
+  for (const line of res.stdout.split("\n")) {
+    if (line.startsWith("host:")) return line.slice(5).trim();
+  }
+  return "";
+};
+
 export const buildCargoBinary = outDir => binName => release => outputPath => quiet => () => {
   const manifestPath = join(outDir, "Cargo.toml");
   const args = ["build", "--manifest-path", manifestPath, "--bin", binName];
@@ -12,8 +21,23 @@ export const buildCargoBinary = outDir => binName => release => outputPath => qu
   const env = { ...process.env, RUST_MIN_STACK: process.env.RUST_MIN_STACK || "33554432" };
   const pgoGen = (process.env.PURUST_PGO_GENERATE || "").trim();
   const pgoUse = (process.env.PURUST_PGO_USE || "").trim();
+  let targetTriple = "";
+  if (pgoGen || pgoUse) {
+    targetTriple = detectRustcHostTriple();
+    if (targetTriple) args.push("--target", targetTriple);
+  }
   if (pgoGen) {
-    env.RUSTFLAGS = [env.RUSTFLAGS, `-Cprofile-generate=${resolve(pgoGen)}`].filter(Boolean).join(" ");
+    const flags = [env.RUSTFLAGS, `-Cprofile-generate=${resolve(pgoGen)}`];
+    const hasLtoOverride = /(?:^|\s)-C\s*lto(?:=|\s|$)/.test(env.RUSTFLAGS || "");
+    if (
+      targetTriple &&
+      (process.env.PURUST_RELEASE_LTO || "").trim() === "fat" &&
+      (process.env.PURUST_PGO_GEN_LTO || "").trim() !== "fat" &&
+      !hasLtoOverride
+    ) {
+      flags.push("-Clto=thin");
+    }
+    env.RUSTFLAGS = flags.filter(Boolean).join(" ");
     if (process.platform === "darwin") {
       env.CFLAGS = [env.CFLAGS, "-fno-profile-generate"].filter(Boolean).join(" ");
     }
@@ -50,7 +74,9 @@ export const buildCargoBinary = outDir => binName => release => outputPath => qu
     ? resolve(process.env.CARGO_TARGET_DIR)
     : join(outDir, "target");
   const exeSuffix = process.platform === "win32" ? ".exe" : "";
-  const builtPath = join(targetDir, profileDir, binName + exeSuffix);
+  const builtPath = targetTriple
+    ? join(targetDir, targetTriple, profileDir, binName + exeSuffix)
+    : join(targetDir, profileDir, binName + exeSuffix);
   if (!existsSync(builtPath)) {
     return `cargo succeeded but expected binary was not found at ${builtPath}`;
   }

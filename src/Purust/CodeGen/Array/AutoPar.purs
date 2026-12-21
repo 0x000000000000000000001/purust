@@ -334,6 +334,7 @@ hasSpecialLocalCaptureExceptSlices r v =
     || Map.member v r.packedStr7Vars
     || Set.member v r.borrowedAdtVars
     || Set.member v r.borrowedRcAdtVars
+    || Set.member v r.borrowedFuncVars
     || Map.member v r.directRecPtrVars
     || Map.member v r.borrowedTupleVars
     || Map.member v r.unboxedTupleElemVars

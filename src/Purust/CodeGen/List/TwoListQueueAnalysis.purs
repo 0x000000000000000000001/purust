@@ -319,7 +319,7 @@ emitTwoListQueueInit renames knownRecordShapes currentMod ql =
       borrowProp prop =
         case uniqueRecordShapeForField renames knownRecordShapes prop of
           Just rec ->
-            "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> ql.paramName <> ") { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames prop <> ".as_ref().unwrap()) } else { (&" <> ql.paramName <> ").__purust_borrow_" <> fieldBase renames prop <> "() }"
+            "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> ql.paramName <> ") { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames prop <> ".as_ref().unwrap()) } else { (&" <> ql.paramName <> ").__purust_dyn_borrow_slow(" <> show prop <> ") }"
           Nothing ->
             "(&" <> ql.paramName <> ").__purust_borrow_" <> fieldBase renames prop <> "()"
   in "let mut " <> ql.varName <> ": std::collections::VecDeque<" <> elemRustTy <> "> = {\n"

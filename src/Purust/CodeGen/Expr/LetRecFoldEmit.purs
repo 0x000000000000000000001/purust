@@ -414,6 +414,7 @@ type DirectCallEnv =
   , capturedArr :: Array String
   , borrowedRefCaps :: Set.Set String
   , borrowedRcCaps :: Set.Set String
+  , borrowedFuncCaps :: Set.Set String
   , capAsciiParams :: Array String
   , workerAsciiParams :: Array Int
   , snocStrByIdx :: Map.Map Int String
@@ -434,7 +435,7 @@ type DirectCallEnv =
   }
 
 emitLetRecDirectCall :: DirectCallEnv -> Array NeutralExpr -> Set.Set String -> String
-emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound }, fnName, dedupedParams, refinedArgTypes, capturedArr, borrowedRefCaps, borrowedRcCaps, capAsciiParams, workerAsciiParams, snocStrByIdx, snocVecByIdx, worklistByIdx, stackStrAccSet, workerStrBorrowParams, workerAdtBorrowParam, flatMapFoldSpec, hasInPlaceCompact, isRoStrMapCap, activeSpineInitVec, viewCandidate, dropViewSource, arenaCallSpec, directLinearStrMap, omitArgIdxs } callArgs aliveAfterCall =
+emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound }, fnName, dedupedParams, refinedArgTypes, capturedArr, borrowedRefCaps, borrowedRcCaps, borrowedFuncCaps, capAsciiParams, workerAsciiParams, snocStrByIdx, snocVecByIdx, worklistByIdx, stackStrAccSet, workerStrBorrowParams, workerAdtBorrowParam, flatMapFoldSpec, hasInPlaceCompact, isRoStrMapCap, activeSpineInitVec, viewCandidate, dropViewSource, arenaCallSpec, directLinearStrMap, omitArgIdxs } callArgs aliveAfterCall =
   let
     argsFree = map freeVariables callArgs
     capSet = Set.fromFoldable capturedArr
@@ -567,7 +568,8 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
           exprStr = if Set.member c reuseContext.borrowedStrVars || isRoStrMapCap c || isArenaCap then cSan
                     else if Set.member c borrowedRefCaps then if Set.member c reuseContext.borrowedRefValVars then cSan else "&" <> cSan
                     else if Set.member c borrowedRcCaps then if Set.member c reuseContext.borrowedRcAdtVars then cSan else "&" <> cSan
-                    else if Set.member c reuseContext.borrowedRefValVars then "(*" <> cSan <> ").clone()"
+                    else if Set.member c borrowedFuncCaps then if Set.member c reuseContext.borrowedFuncVars then cSan else "&" <> cSan
+                    else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> cSan <> ").clone()"
                     else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> cSan <> ")"
                     else case Map.lookup c reuseContext.unboxedVars of
                       Just uk | isBorrowedUnboxedCap uk ->

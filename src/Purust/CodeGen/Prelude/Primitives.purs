@@ -8,8 +8,10 @@ import Purust.CodeGen.Prelude.PerceusAdt (perceusAdtRuntimeSource)
 import Purust.CodeGen.Prelude.StackStrings (stackStringsRuntimeSource)
 import Purust.CodeGen.Prelude.StringSearch (stringSearchRuntimeSource)
 
-primitivesRuntimeSource :: String
-primitivesRuntimeSource =
+primitivesRuntimeSource :: Boolean -> String
+primitivesRuntimeSource arenaArrays =
+  let arrAlloc = if arenaArrays then "perceus_ptr::PerceusPtr::new_arena" else "perceus_ptr::PerceusPtr::new"
+  in
   "    #[inline(always)]\n" <>
   "pub fn str_cu_length(s: &str) -> i64 {\n" <>
   "    if s.is_ascii() { return s.len() as i64; }\n" <>
@@ -411,13 +413,13 @@ primitivesRuntimeSource =
   "    #[inline(always)]\n" <>
   "pub fn mk_char(val: char) -> UnknownType { Value::Char(val) }\n" <>
   "    #[inline(always)]\n" <>
-  "pub fn mk_array(val: Vec<UnknownType>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Array(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
+  "pub fn mk_array(val: Vec<UnknownType>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Array(" <> arrAlloc <> "(val)) } }\n\n" <>
   "    #[inline(always)]\n" <>
-  "pub fn mk_int32_array(val: Vec<i32>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Int32Array(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
+  "pub fn mk_int32_array(val: Vec<i32>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Int32Array(" <> arrAlloc <> "(val)) } }\n\n" <>
   "    #[inline(always)]\n" <>
-  "pub fn mk_int_array(val: Vec<i64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::IntArray(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
+  "pub fn mk_int_array(val: Vec<i64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::IntArray(" <> arrAlloc <> "(val)) } }\n\n" <>
   "    #[inline(always)]\n" <>
-  "pub fn mk_number_array(val: Vec<f64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::NumberArray(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
+  "pub fn mk_number_array(val: Vec<f64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::NumberArray(" <> arrAlloc <> "(val)) } }\n\n" <>
   "#[inline]\n" <>
   "pub fn purust_nub_i32_slice(xs: &[i32]) -> UnknownType {\n" <>
   "    if xs.is_empty() { return mk_int32_array(Vec::new()); }\n" <>

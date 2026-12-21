@@ -62,6 +62,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                             predReuse = (shadowReuseVars [ name ] reuseContext)
                               { borrowedRefValVars = Set.empty
                               , borrowedRcAdtVars = Set.empty
+                              , borrowedFuncVars = Set.empty
                               , borrowedStrVars = Set.empty
                               , linearLoopMaps = Map.empty
                               , activeScopedEnv = Nothing
@@ -70,7 +71,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                             bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields bound' body
                             captureName capturedName = "__purust_cap_" <> capturedName
                             cloneCapture capturedName =
-                              if Set.member capturedName reuseContext.borrowedRefValVars then "(*" <> capturedName <> ").clone()"
+                              if Set.member capturedName reuseContext.borrowedRefValVars || Set.member capturedName reuseContext.borrowedFuncVars then "(*" <> capturedName <> ").clone()"
                               else if Set.member capturedName reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> capturedName <> ")"
                               else if Set.member capturedName reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> capturedName <> ")"
                               else capturedName <> ".clone()"
@@ -206,7 +207,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     , Set.member k rec.fieldSet
                     , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                         let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-                        in "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().array_len() } else { __rb.__purust_borrow_" <> fieldBase renames k <> "().array_len() } } as i64)"
+                        in "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().array_len() } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ").array_len() } } as i64)"
                   _ -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.worklistTupleParams of
                     Just wl -> "(" <> wl.curVar <> ".len() as i64)"
                     Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
@@ -271,7 +272,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         , Just (FieldValueEnum fMod fEnum _) <- lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k
                         , fMod == modName && fEnum == actualClassName && not hasArgs ->
                             let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-                            in "{ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> " == (" <> enumName <> "::" <> cName <> " as u8) } else { matches!(__rb.__purust_borrow_" <> fieldBase renames k <> "().unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> ") } }"
+                            in "{ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> " == (" <> enumName <> "::" <> cName <> " as u8) } else { matches!(__rb.__purust_dyn_borrow_slow(" <> show k <> ").unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> ") } }"
                       NeutralExpr (Accessor recBase (GetProp k))
                         | Just bNm <- localVarName recBase
                         , not (Map.member bNm reuseContext.unboxedVars)
@@ -282,7 +283,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         , Set.member k rec.fieldSet
                         , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                             let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-                            in "{ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { matches!(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> suffix <> ") } else { matches!(__rb.__purust_borrow_" <> fieldBase renames k <> "().unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> suffix <> ") } }"
+                            in "{ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { matches!(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> suffix <> ") } else { matches!(__rb.__purust_dyn_borrow_slow(" <> show k <> ").unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> suffix <> ") } }"
                       _ ->
                         let boxedA = boxUnbox renames valueEnums globalClassFields currentMod (ADT className fqn []) aTy (mkAStrRaw unit)
                         in "matches!((" <> boxedA <> "), " <> enumName <> "::" <> cName <> suffix <> ")"

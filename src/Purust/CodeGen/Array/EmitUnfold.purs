@@ -468,6 +468,7 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
           { hoistedCtorFields = Map.empty
           , borrowedRefValVars = Set.empty
           , borrowedRcAdtVars = Set.empty
+          , borrowedFuncVars = Set.empty
           , borrowedStrVars = Set.empty
           , lazySelfVars = Map.empty
           }
@@ -481,11 +482,12 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                   Set.member v alive
                     || Set.member v reuseContext.borrowedRefValVars
                     || Set.member v reuseContext.borrowedRcAdtVars
+                    || Set.member v reuseContext.borrowedFuncVars
                     || Set.member v reuseContext.borrowedStrVars
                 toCloneOutside = Array.filter mustOwn capVars
                 ownExpr v =
                   let sv = sanitizeIdent v
-                  in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+                  in if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars then "(*" <> sv <> ").clone()"
                      else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
                      else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
                      else sv <> ".clone()"

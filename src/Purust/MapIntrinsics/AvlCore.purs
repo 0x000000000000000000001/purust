@@ -83,7 +83,7 @@ avlCoreLines =
   , "    std::rc::Rc::new(node)"
   , "}"
   , ""
-  , "#[inline]"
+  , "#[inline(never)]"
   , "fn __purust_map_balance_reuse("
   , "    slot: std::option::Option<std::rc::Rc<crate::Map>>,"
   , "    k: crate::UnknownType,"

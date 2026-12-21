@@ -415,10 +415,10 @@ tryEmitFusedFindMinMaxAlter ctx justReuse justBound newMbLoop spec = do
       "        std::mem::forget(std::mem::replace(&mut __rm." <> rField <> ", std::option::Option::Some(purust_core::Value::box_shared(__fmm_new_m))));\n" <>
       "        __fmm_r\n" <>
       "    } else {\n" <>
-      "        let __fmm_m = __fmm_base.get_" <> fBase <> "();\n" <>
-      "        __fmm_base.set_" <> fBase <> "(purust_core::Value::Unit);\n" <>
+      "        let __fmm_m = __fmm_base.__purust_dyn_get_slow(" <> show fieldName <> ");\n" <>
+      "        __fmm_base.__purust_dyn_set_slow(" <> show fieldName <> ", purust_core::Value::Unit);\n" <>
       "        let (__fmm_new_m, __fmm_r) = " <> spec.mapPrefix <> alterFn <> "(__fmm_guard, __fmm_alter, (__fmm_m).into_class_shared::<" <> spec.mapPrefix <> "Map>());\n" <>
-      "        __fmm_base.set_" <> fBase <> "(purust_core::Value::box_shared(__fmm_new_m));\n" <>
+      "        __fmm_base.__purust_dyn_set_slow(" <> show fieldName <> ", purust_core::Value::box_shared(__fmm_new_m));\n" <>
       "        __fmm_r\n" <>
       "    };\n" <>
       "    " <> recNm <> " = __fmm_base;\n" <>
@@ -556,10 +556,10 @@ tryEmitFusedFindMinMaxPop ctx justReuse justBound spec = do
       "        std::mem::forget(std::mem::replace(&mut __rm." <> rField <> ", std::option::Option::Some(purust_core::Value::box_shared(__fmm_new_m))));\n" <>
       "        __fmm_o\n" <>
       "    } else {\n" <>
-      "        let __fmm_m = __fmm_base.get_" <> fBase <> "();\n" <>
-      "        __fmm_base.set_" <> fBase <> "(purust_core::Value::Unit);\n" <>
+      "        let __fmm_m = __fmm_base.__purust_dyn_get_slow(" <> show fieldName <> ");\n" <>
+      "        __fmm_base.__purust_dyn_set_slow(" <> show fieldName <> ", purust_core::Value::Unit);\n" <>
       "        let (__fmm_new_m, __fmm_o) = " <> spec.mapPrefix <> popFn <> "((__fmm_m).into_class_shared::<" <> spec.mapPrefix <> "Map>());\n" <>
-      "        __fmm_base.set_" <> fBase <> "(purust_core::Value::box_shared(__fmm_new_m));\n" <>
+      "        __fmm_base.__purust_dyn_set_slow(" <> show fieldName <> ", purust_core::Value::box_shared(__fmm_new_m));\n" <>
       "        __fmm_o\n" <>
       "    };\n" <>
       "    " <> recNm <> " = __fmm_base;\n" <>

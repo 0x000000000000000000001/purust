@@ -16,13 +16,13 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level)
-import Purust.CodeGen.Array.Analysis (intViewCandidate, wrapHoistedLoopArraySlices)
+import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, intViewCandidate, wrapHoistedLoopArraySlices)
 import Purust.CodeGen.Expr.LetRecFoldEmit (emitAnyMapFoldWorker, emitFlatMapFoldWorker, emitLetRecDirectCall)
 import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectGroupLetRec)
 import Purust.CodeGen.Expr.LetRecGeneral (emitGeneralLetRec, tryEmitInlinedMapMapValues)
 import Purust.CodeGen.Expr.LetRecRefine (collectSelfCalls, findWorkerAdtBorrowParam, refineLetRecSignature, renderCyclicViewLoop, selectBorrowedCaps, tryEmitStridedI32Loop)
-import Purust.CodeGen.Ir.Analysis (allNonRecLeavesHaveCtor, continuesLoop, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapInt32LoopBodies)
-import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, refinedRetMatchesUnboxed, tcoLoopHead, unboxRet)
+import Purust.CodeGen.Ir.Analysis (allNonRecLeavesHaveCtor, continuesLoop, evalEffectCode, paramIsInvariantInSelfCalls, selectInt32LoopVars, varyingLoopParams, wrapInt32LoopBodies)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, containsIdentifier, dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall, inferTypeExpr, refinedRetMatchesUnboxed, tcoLoopHead, unboxRet)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, hoistLoopAsciiStrs, simplifyCtorLets, simplifySingleTagSelfLet)
 import Purust.CodeGen.List.Analysis (analyzeLazyStackListBranch, analyzeStackListParam, analyzeTwoListQueueParam, emitStackListInit, emitStackListPop, emitTwoListQueueInit)
 import Purust.CodeGen.List.Emit (emitTrmcListFilter)
@@ -270,7 +270,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       if not noSpecialContainer || not (Map.isEmpty snocStrParamsMap) || not (Set.isEmpty stackStrAccSet) || not (Map.isEmpty worklistTupleMap) || isJust mbAlwaysOkCtor || not (Set.isEmpty workerStrBorrowParams) || isJust workerAdtBorrowParam then Nothing
       else analyzeInPlaceCompact valueEnums currentMod nSan capturedArr paramPairs bound entryCalls snocVecParamsMap innerExpr
     directBor =
-      if isJust flatMapFoldSpec || isJust anyMapFoldSpec || isJust trmcListFilterSpec then { refCaps: Set.empty, rcCaps: Set.empty }
+      if isJust flatMapFoldSpec || isJust anyMapFoldSpec || isJust trmcListFilterSpec then { refCaps: Set.empty, rcCaps: Set.empty, funcCaps: Set.empty }
       else
         let excl = Set.fromFoldable
               (Array.fromFoldable (map _.source viewCandidate)
@@ -279,7 +279,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
                 <> Array.filter isRoStrMapCap capturedArr
                 <> maybe [] (Array.fromFoldable <<< _.arenaCapNames) arenaWorkerInfo)
         in selectBorrowedCaps valueEnums currentMod reuseContext bound excl capturedArr [ innerExpr ]
-    isDirectBor c = Set.member c directBor.refCaps || Set.member c directBor.rcCaps
+    isDirectBor c = Set.member c directBor.refCaps || Set.member c directBor.rcCaps || Set.member c directBor.funcCaps
     isBorrowedUnboxedCap = case _ of
       UnboxedMaybeRef -> true
       UnboxedMaybeStrRef -> true
@@ -300,6 +300,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
             , localCapAsciiLoops = if Array.null capAsciiParams then boxCtx.localCapAsciiLoops else Map.insert nSan capAsciiParams boxCtx.localCapAsciiLoops
             , borrowedRefValVars = directBor.refCaps
             , borrowedRcAdtVars = directBor.rcCaps
+            , borrowedFuncVars = directBor.funcCaps
             , snocVecParams = snocVecNames, snocStrParams = snocStrNames, stackStrAccParams = stackStrAccSet
             , stackStrVars = Set.union boxCtx.stackStrVars stackStrAccSet, worklistTupleParams = worklistTupleMap
             }
@@ -391,7 +392,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
         Just aw | aw.retIsArena -> aw.workerAr.arenaRefTy
         _ -> codegenExprTypeWithValueEnums valueEnums currentMod true refinedRetType
     borrowedStrCapSet = Set.fromFoldable (Array.filter (\c -> Set.member c reuseContext.borrowedStrVars) capturedArr)
-    mkLoop vw = Just { name: nSan, params: dedupedParams, view: vw, tco: true, impl: Just { name: fnName, result: refinedRetType, paramTypes: refinedArgTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: directBor.refCaps, borrowedRcCaps: directBor.rcCaps }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
+    mkLoop vw = Just { name: nSan, params: dedupedParams, view: vw, tco: true, impl: Just { name: fnName, result: refinedRetType, paramTypes: refinedArgTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: directBor.refCaps, borrowedRcCaps: directBor.rcCaps, borrowedFuncCaps: directBor.funcCaps }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
     workerLoop = mkLoop Nothing
     i32Names = if isNothing trmcListFilterSpec && isNothing anyMapFoldSpec && hasTailSelfCall currentMod workerLoop innerExpr then selectInt32LoopVars currentMod nSan paramPairs capPairs innerExpr else []
     i32Set = Set.fromFoldable i32Names
@@ -497,6 +498,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
     specWorkerBoxCtx = (clearNestedFnLocals boxCtx)
       { borrowedRefValVars = directBor.refCaps
       , borrowedRcAdtVars = directBor.rcCaps
+      , borrowedFuncVars = directBor.funcCaps
       , unboxedVars = Map.filter (not <<< isBorrowedUnboxedCap) boxCtx.unboxedVars
       }
     specWorkerCtx = exprCtx { boxCtx = specWorkerBoxCtx }
@@ -509,24 +511,31 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       fromMaybe "" (map (\(Tuple a b) -> "fn " <> fnName <> "_view32" <> ltDecl <> "(__purust_view: &[i32], " <> viewAllArgsCode <> ") -> " <> retTyStr <> " {\n        " <> wrapInt32LoopBodies i32Names b a <> "\n    }\n    ") boxedView32BodyMb)
       <> fromMaybe "" (map (\(Tuple a b) -> "fn " <> fnName <> "_view" <> ltDecl <> "(__purust_view: &[i64], " <> viewAllArgsCode <> ") -> " <> retTyStr <> " {\n        " <> wrapInt32LoopBodies i32Names b a <> "\n    }\n    ") boxedViewBodyMb)
       <> fromMaybe "" (map (\(Tuple a b) -> "fn " <> fnName <> "_bview" <> ltDecl <> "(__purust_view: &[purust_core::Value], " <> viewAllArgsCode <> ") -> " <> retTyStr <> " {\n        " <> wrapInt32LoopBodies i32Names b a <> "\n    }") boxedBViewBodyMb)
-    directCallEnv = { ctx: exprCtx, fnName, dedupedParams, refinedArgTypes, capturedArr, borrowedRefCaps: directBor.refCaps, borrowedRcCaps: directBor.rcCaps, capAsciiParams, workerAsciiParams, snocStrByIdx, snocVecByIdx, worklistByIdx, stackStrAccSet, workerStrBorrowParams, workerAdtBorrowParam, flatMapFoldSpec, hasInPlaceCompact: isJust inPlaceCompactSpec, isRoStrMapCap, activeSpineInitVec: map _.vecVar activeSpineInit, viewCandidate, dropViewSource, arenaCallSpec: map (\aw -> { ar: aw.ar, arenaParamIdxs: aw.arenaParamIdxs, takesArena: aw.takesArena }) arenaWorkerInfo, directLinearStrMap: map (\d -> { paramIdx: d.paramIdx, isIntVal: d.isIntVal }) directLinearStrMap, omitArgIdxs: fisOmitIdxSet }
+    directCallEnv = { ctx: exprCtx, fnName, dedupedParams, refinedArgTypes, capturedArr, borrowedRefCaps: directBor.refCaps, borrowedRcCaps: directBor.rcCaps, borrowedFuncCaps: directBor.funcCaps, capAsciiParams, workerAsciiParams, snocStrByIdx, snocVecByIdx, worklistByIdx, stackStrAccSet, workerStrBorrowParams, workerAdtBorrowParam, flatMapFoldSpec, hasInPlaceCompact: isJust inPlaceCompactSpec, isRoStrMapCap, activeSpineInitVec: map _.vecVar activeSpineInit, viewCandidate, dropViewSource, arenaCallSpec: map (\aw -> { ar: aw.ar, arenaParamIdxs: aw.arenaParamIdxs, takesArena: aw.takesArena }) arenaWorkerInfo, directLinearStrMap: map (\d -> { paramIdx: d.paramIdx, isIntVal: d.isIntVal }) directLinearStrMap, omitArgIdxs: fisOmitIdxSet }
     emitDirectCall = emitLetRecDirectCall directCallEnv
   in if Array.any (\c -> Set.member c reuseContext.sliceOnlyIntVars) capturedArr then Nothing
      else case matchBodyCall of
+       Just (Left _) | inEffectBlock && (isJust reuseContext.targetUnboxedRet || isJust reuseContext.targetUnboxedEffScalar) ->
+         Nothing
        Just (Left callArgs) ->
          let expectedTy = inferTypeExpr currentMod aritiesMap globalClassFields bound body
          in case tryEmitFusedHeadPeelFold emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive nSan paramPairs refinedRetType innerExpr callArgs of
            Just fusedHp ->
              let directCall = case reuseContext.targetUnboxedRet of
                    Just uk -> unboxRet renames valueEnums globalClassFields currentMod uk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed uk) refinedRetType fusedHp)
-                   Nothing -> boxUnbox renames valueEnums globalClassFields currentMod expectedTy refinedRetType fusedHp
+                   Nothing ->
+                     if inEffectBlock then evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any refinedRetType fusedHp)
+                     else boxUnbox renames valueEnums globalClassFields currentMod expectedTy refinedRetType fusedHp
              in Just directCall
            Nothing ->
              let rawDirect = emitDirectCall callArgs alive
                  directCall = case localUnboxedRet, reuseContext.targetUnboxedRet of
                    Just lk, Just tk -> if lk == tk then rawDirect else convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod lk tk rawDirect
                    Nothing, Just uk -> unboxRet renames valueEnums globalClassFields currentMod uk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed uk) refinedRetType rawDirect)
-                   _, Nothing -> if fromMaybe false (map _.retIsArena arenaWorkerInfo) then rawDirect else boxUnbox renames valueEnums globalClassFields currentMod expectedTy refinedRetType rawDirect
+                   _, Nothing ->
+                     if inEffectBlock then evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any refinedRetType rawDirect)
+                     else if fromMaybe false (map _.retIsArena arenaWorkerInfo) then rawDirect
+                     else boxUnbox renames valueEnums globalClassFields currentMod expectedTy refinedRetType rawDirect
              in Just ("{\n    " <> fnCode <> "\n    " <> viewFnCode <> "\n    " <> directCall <> "\n}")
        Just (Right { bMbId, bLvl, callExpr, callArgs, restBody }) ->
          let bName = localIdentOf bMbId bLvl
@@ -537,10 +546,16 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
              restMbLoop = case newMbLoop of
                Just l | l.name == bName -> Nothing
                _ -> newMbLoop
+             emitRest r =
+               if inEffectBlock && not (executesInEffectBlockWith r currentMod restBody) && not (continuesLoop currentMod restMbLoop restBody) && not (alwaysDiverges restBody) then
+                 let raw = emitExpr renames valueEnums currentMod allZeroArity r restMbLoop aritiesMap globalClassFields restBound alive false restBody
+                 in evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields restBound restBody) raw)
+               else
+                 emitExpr renames valueEnums currentMod allZeroArity r restMbLoop aritiesMap globalClassFields restBound alive inEffectBlock restBody
          in case tryEmitFusedHeadPeelFold emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound (Set.union alive restVars) nSan paramPairs refinedRetType innerExpr callArgs of
            Just fusedCode ->
              let restReuse = reuseContext { unboxedVars = Map.delete bName reuseContext.unboxedVars }
-                 restCode = emitExpr renames valueEnums currentMod allZeroArity restReuse restMbLoop aritiesMap globalClassFields restBound alive inEffectBlock restBody
+                 restCode = emitRest restReuse
              in Just ("{\n    let mut " <> bName <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod callTy refinedRetType fusedCode <> ";\n" <> deadStmt <> "    " <> restCode <> "\n}")
            Nothing ->
              let rawDirect = emitDirectCall callArgs (Set.union alive restVars)
@@ -550,14 +565,19 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
                  restReuse = case localUnboxedRet of
                    Just uk -> reuseContext { unboxedVars = Map.insert bName uk reuseContext.unboxedVars }
                    Nothing -> reuseContext { unboxedVars = Map.delete bName reuseContext.unboxedVars }
-                 restCode = emitExpr renames valueEnums currentMod allZeroArity restReuse restMbLoop aritiesMap globalClassFields restBound alive inEffectBlock restBody
+                 restCode = emitRest restReuse
              in Just ("{\n    " <> fnCode <> "\n    " <> viewFnCode <> "\n    let mut " <> bName <> " = " <> directCall <> ";\n" <> deadStmt <> "    " <> restCode <> "\n}")
        Nothing | directSelfCallsOnly nSan arity body && not (maybe false _.tco newMbLoop && hasTailSelfCall currentMod newMbLoop body) ->
-         let bodyLoop = Just { name: nSan, params: dedupedParams, view: Nothing, tco: false, impl: Just { name: fnName, result: refinedRetType, paramTypes: refinedArgTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: directBor.refCaps, borrowedRcCaps: directBor.rcCaps }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
+         let bodyLoop = Just { name: nSan, params: dedupedParams, view: Nothing, tco: false, impl: Just { name: fnName, result: refinedRetType, paramTypes: refinedArgTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: directBor.refCaps, borrowedRcCaps: directBor.rcCaps, borrowedFuncCaps: directBor.funcCaps }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
              bodyReuseWithRange = case matchRangeWorker currentMod nSan val of
                Just lr -> bodyReuseContext { localRangeFns = Map.insert nSan lr bodyReuseContext.localRangeFns }
                Nothing -> bodyReuseContext
-             bodyCode = emitExpr renames valueEnums currentMod allZeroArity bodyReuseWithRange bodyLoop aritiesMap globalClassFields bound (Set.union alive (Set.fromFoldable capturedArr)) inEffectBlock body
+             bodyCode =
+               if inEffectBlock && not (executesInEffectBlockWith bodyReuseWithRange currentMod body) && not (continuesLoop currentMod bodyLoop body) && not (alwaysDiverges body) then
+                 let raw = emitExpr renames valueEnums currentMod allZeroArity bodyReuseWithRange bodyLoop aritiesMap globalClassFields bound (Set.union alive (Set.fromFoldable capturedArr)) false body
+                 in evalEffectCode (boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound body) raw)
+               else
+                 emitExpr renames valueEnums currentMod allZeroArity bodyReuseWithRange bodyLoop aritiesMap globalClassFields bound (Set.union alive (Set.fromFoldable capturedArr)) inEffectBlock body
          in if not (String.contains (Pattern fnName) bodyCode) then Just bodyCode
             else Just ("{\n    " <> fnCode <> "\n    " <> bodyCode <> "\n}")
        Nothing | inEffectBlock, NeutralExpr (EffectPure pureInner) <- stripCodegenWrappers body, directSelfCallsOnly nSan arity pureInner && not (maybe false _.tco newMbLoop && hasTailSelfCall currentMod newMbLoop pureInner) ->
@@ -566,7 +586,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
            else tryEmitFusedHeadPeelFold emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive nSan paramPairs refinedRetType innerExpr callArgs of
            Just fusedCode -> Just (boxUnbox renames valueEnums globalClassFields currentMod Any refinedRetType fusedCode)
            Nothing ->
-             let bodyLoop = Just { name: nSan, params: dedupedParams, view: Nothing, tco: false, impl: Just { name: fnName, result: refinedRetType, paramTypes: refinedArgTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: directBor.refCaps, borrowedRcCaps: directBor.rcCaps }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
+             let bodyLoop = Just { name: nSan, params: dedupedParams, view: Nothing, tco: false, impl: Just { name: fnName, result: refinedRetType, paramTypes: refinedArgTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: directBor.refCaps, borrowedRcCaps: directBor.rcCaps, borrowedFuncCaps: directBor.funcCaps }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
                  bodyReuseWithRange = case matchRangeWorker currentMod nSan val of
                    Just lr -> bodyReuseContext { localRangeFns = Map.insert nSan lr bodyReuseContext.localRangeFns }
                    Nothing -> bodyReuseContext

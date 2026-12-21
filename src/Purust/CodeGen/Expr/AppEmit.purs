@@ -217,7 +217,9 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
         "(" <> emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForFn false base <> ")." <> recordFieldIdent renames field
       Nothing ->
         let targetFn = fromMaybe fn (firstLazy [ \_ -> map _.inner directTypedFunc, \_ -> map _.inner directDynamicFn ])
-        in emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForFn false targetFn
+        in case localVarName targetFn of
+             Just v | borrowFn && Set.member v reuseContext.borrowedFuncVars -> v
+             _ -> emitExpr renames valueEnums modNameStr allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForFn false targetFn
     lookupArity fname =
       case Map.lookup (if fname == "main" then "main" else fname) aritiesMap of
         Just ty -> Array.length (extractAllArgTypes ty)
@@ -716,7 +718,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                   argNames = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__rc_a" <> show i) argsCodeArray)
                   fIdent = recordFieldIdent renames k
                   fBase = fieldBase renames k
-                  callExpr = "{ " <> String.joinWith "" argBinds <> "let __rb = " <> baseRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().call_func" <> show m <> "(" <> argNames <> ") } else { purust_core::cold_call(|| (__rb.__purust_borrow_" <> fBase <> "()).call_func" <> show m <> "(" <> argNames <> ")) } }"
+                  callExpr = "{ " <> String.joinWith "" argBinds <> "let __rb = " <> baseRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().call_func" <> show m <> "(" <> argNames <> ") } else { purust_core::cold_call(|| (__rb.__purust_dyn_borrow_slow(" <> show k <> ")).call_func" <> show m <> "(" <> argNames <> ")) } }"
               in Just (wrapTargetBoxed (boxUnbox renames valueEnums globalClassFields modNameStr appTy Any callExpr))
         _ -> Nothing
     ] (\_ -> let pr = emitPlainResult unit in if isAnyTcoCall then pr else wrapTargetBoxed pr)

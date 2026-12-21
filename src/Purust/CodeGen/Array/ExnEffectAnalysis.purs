@@ -186,6 +186,11 @@ pureExprMayThrowWith currentMod = pureExprMayThrow
               NeutralExpr (Abs _ cbBody) -> pureExprMayThrow cbBody
               _ -> true
       _ -> true
+    UncurriedApp fn args -> case directCallName currentMod fn of
+      Just name
+        | isFirstOrderNonThrowing name ->
+            Array.any pureExprMayThrow args
+      _ -> true
     UncurriedEffectApp fn args -> case directCallName currentMod fn of
       Just name
         | isFirstOrderNonThrowing name ->
@@ -204,6 +209,44 @@ pureExprMayThrowWith currentMod = pureExprMayThrow
       || name == "Control_Monad_ST_Internal_modifyImpl"
   isFirstOrderNonThrowing name =
     name == "Data_Unit_unit"
+      || name == "Data_Maybe_Just"
+      || name == "Data_Maybe_Nothing"
+      || name == "Data_Either_Left"
+      || name == "Data_Either_Right"
+      || name == "Data_Tuple_Tuple"
+      || name == "Data_Array_length"
+      || name == "Data_Array_null"
+      || name == "Data_Array_index"
+      || name == "Data_Array_indexImpl"
+      || name == "Data_String_CodeUnits_length"
+      || name == "Data_String_CodeUnits_null"
+      || name == "Data_String_CodeUnits_charAt"
+      || name == "Data_String_CodeUnits__charAt"
+      || name == "Data_String_CodeUnits_indexOf"
+      || name == "Data_String_CodeUnits__indexOf"
+      || name == "Data_String_CodeUnits_indexOf_prime"
+      || name == "Data_String_CodeUnits__indexOfStartingAt"
+      || name == "Data_String_CodeUnits_lastIndexOf"
+      || name == "Data_String_CodeUnits__lastIndexOf"
+      || name == "Data_String_CodeUnits_lastIndexOf_prime"
+      || name == "Data_String_CodeUnits__lastIndexOfStartingAt"
+      || name == "Data_Number_isFinite"
+      || name == "Data_Number_fromStringImpl"
+      || name == "Data_Int_fromString"
+      || name == "Data_Int_fromStringAsImpl"
+      || name == "Foreign_Object_lookup"
+      || name == "Foreign_Object__lookup"
+      || name == "Data_Maybe_isJust"
+      || name == "Data_Maybe_isNothing"
+      || name == "Data_Tuple_fst"
+      || name == "Data_Tuple_snd"
+      || name == "Data_Int_Bits_and"
+      || name == "Data_Int_Bits_or"
+      || name == "Data_Int_Bits_xor"
+      || name == "Data_Int_Bits_shl"
+      || name == "Data_Int_Bits_shr"
+      || name == "Data_Int_Bits_zshr"
+      || name == "Data_Int_Bits_complement"
       || name == "Effect_Ref_new"
       || name == "Effect_Ref_read"
       || name == "Effect_Ref_write"
@@ -255,7 +298,9 @@ inlineEffectLetWith reuseContext currentMod letName letVal letBody
           , not (Set.member letName (freeVariables ebCont)) ->
               Just (NeutralExpr (EffectBind ebMbId ebLvl letVal ebCont))
         _ ->
-          let effArs = map (Array.length <<< _.argTypes) reuseContext.directEffFns
+          let effArs = Map.union
+                (map (Array.length <<< _.argTypes) reuseContext.directEffFns)
+                (Map.mapMaybe (\info -> if info.isEffect then Just (Array.length info.paramTypes) else Nothing) reuseContext.localDirectFns)
           in sinkSingleEffectLet currentMod effArs letName letVal letBody
   | otherwise = inlineSingleCurriedEffectLet currentMod letName letVal letBody
 
@@ -277,12 +322,64 @@ inlineEffectLet currentMod letName letVal letBody
 -- | branch arm) without duplicating code or crossing variable shadowing.
 sinkSingleEffectLet :: String -> Map String Int -> String -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
 sinkSingleEffectLet currentMod effArities letName letVal letBody =
-  let thunkBuildMayThrow = case stripCodegenWrappers letVal of
-        NeutralExpr (App fn args)
-          | Just nm <- directCallName currentMod fn
-          , Map.lookup nm effArities == Just (NonEmptyArray.length args) ->
-              Array.any (pureExprMayThrowWith currentMod) (NonEmptyArray.toArray args)
-        _ -> pureExprMayThrowWith currentMod letVal
+  let thunkBuildMayThrow = goThunk letVal
+      isKnownEffCall fn argsLen =
+        (case directCallName currentMod fn >>= \nm -> Map.lookup nm effArities of
+          Just ar -> ar == argsLen
+          Nothing -> false)
+        || (case localVarName fn >>= \nm -> Map.lookup nm effArities of
+          Just ar -> ar == argsLen
+          Nothing -> false)
+      goThunk e@(NeutralExpr syn) = case syn of
+        Typed _ inner -> goThunk inner
+        Syn.TypeApp inner _ -> goThunk inner
+        Local _ _ -> false
+        Lit (LitArray xs) -> Array.any goThunk xs
+        Lit (LitRecord ps) -> Array.any (\(Prop _ v) -> goThunk v) ps
+        Lit _ -> false
+        Abs _ _ -> false
+        UncurriedAbs _ _ -> false
+        UncurriedEffectAbs _ _ -> false
+        CtorDef _ _ _ _ -> false
+        PrimUndefined -> false
+        -- Deferred effect nodes allocate a closure without executing their body.
+        EffectDefer _ -> false
+        EffectBind _ _ _ _ -> false
+        PrimEffect _ -> false
+        UncurriedEffectApp _ _ -> false
+        EffectPure inner -> goThunk inner
+        PrimOp (Op1 _ a) -> goThunk a
+        PrimOp (Op2 _ a b) -> goThunk a || goThunk b
+        Accessor base _ -> goThunk base
+        Update base props ->
+          goThunk base || Array.any (\(Prop _ v) -> goThunk v) props
+        CtorSaturated _ _ _ _ fields ->
+          Array.any (\(Tuple _ v) -> goThunk v) fields
+        Let _ _ v b -> goThunk v || goThunk b
+        LetRec _ bs b ->
+          Array.any (\(Tuple _ v) -> goThunk v) (NonEmptyArray.toArray bs) || goThunk b
+        Branch branches def ->
+          let bsArr = NonEmptyArray.toArray branches
+              defMayThrow = case stripCodegenWrappers def of
+                NeutralExpr (Fail _) | Array.length bsArr >= 2 -> false
+                _ -> goThunk def
+          in Array.any (\(Pair cond arm) -> goThunk cond || goThunk arm) bsArr || defMayThrow
+        App fn args ->
+          let argsArr = NonEmptyArray.toArray args
+              nArgs = Array.length argsArr
+          in if isKnownEffCall fn nArgs
+                || isJust (inlineEffectLoopCall currentMod fn argsArr)
+                || isJust (inlineRefModifyCall currentMod fn argsArr)
+                || isJust (tailRecEffectCall currentMod fn argsArr)
+                || isJust (directNowEffectCall Map.empty currentMod fn argsArr)
+                || isEffectArrayIntrinsic currentMod fn argsArr
+               then Array.any goThunk argsArr
+               else pureExprMayThrowWith currentMod e
+        UncurriedApp fn args ->
+          if isKnownEffCall fn (Array.length args)
+            then Array.any goThunk args
+            else pureExprMayThrowWith currentMod e
+        _ -> pureExprMayThrowWith currentMod e
   in if thunkBuildMayThrow || not (Set.member letName (freeVariables letBody)) then Nothing
   else case subst letBody of
     Just { count: 1, expr: rewritten } -> Just rewritten
@@ -315,13 +412,23 @@ sinkSingleEffectLet currentMod effArities letName letVal letBody =
           guard (rv.count + rb.count <= 1)
           pure { count: rv.count + rb.count, expr: NeutralExpr (EffectBind mbId lvl rv.expr rb.expr) }
       Let mbId lvl v b -> do
-        guard (not (Set.member letName (freeVariables v)))
         let bName = nameOf mbId lvl
-        if bName == letName then pure { count: 0, expr: e }
+        rv <- subst v
+        if bName == letName then pure { count: rv.count, expr: NeutralExpr (Let mbId lvl rv.expr b) }
         else do
-          guard (not (Set.member bName valFvs))
+          guard (not (Set.member bName valFvs && Set.member letName (freeVariables b)))
           rb <- subst b
-          pure { count: rb.count, expr: NeutralExpr (Let mbId lvl v rb.expr) }
+          guard (rv.count + rb.count <= 1)
+          pure { count: rv.count + rb.count, expr: NeutralExpr (Let mbId lvl rv.expr rb.expr) }
+      LetRec l bs b -> do
+        let bsArr = NonEmptyArray.toArray bs
+            bNames = Set.fromFoldable (map (\(Tuple (Ident n) _) -> sanitizeIdent n) bsArr)
+        guard (not (Array.any (\(Tuple _ v) -> Set.member letName (freeVariables v)) bsArr))
+        if Set.member letName bNames then pure { count: 0, expr: e }
+        else do
+          guard (Set.isEmpty (Set.intersection bNames valFvs))
+          rb <- subst b
+          pure { count: rb.count, expr: NeutralExpr (LetRec l bs rb.expr) }
       Branch bs def -> do
         rbs <- combineArr (\(Pair c b) -> do
           guard (not (Set.member letName (freeVariables c)))
@@ -549,8 +656,17 @@ executesInEffectBlockWith reuseContext currentMod (NeutralExpr e) = case e of
       || (let bName = case mbId of
                 Just (Ident n) -> sanitizeIdent n
                 Nothing -> "lvl_" <> show (unwrap lvl)
-          in localVarName body == Just bName && executesInEffectBlockWith reuseContext currentMod val)
-  LetRec _ _ body -> executesInEffectBlockWith reuseContext currentMod body
+              effArs = Map.union
+                (map (Array.length <<< _.argTypes) reuseContext.directEffFns)
+                (Map.mapMaybe (\info -> if info.isEffect then Just (Array.length info.paramTypes) else Nothing) reuseContext.localDirectFns)
+          in (localVarName body == Just bName && executesInEffectBlockWith reuseContext currentMod val)
+             || isGuaranteedEffectBody currentMod effArs (NeutralExpr e))
+  LetRec _ _ body ->
+    executesInEffectBlockWith reuseContext currentMod body
+      || (let effArs = Map.union
+                (map (Array.length <<< _.argTypes) reuseContext.directEffFns)
+                (Map.mapMaybe (\info -> if info.isEffect then Just (Array.length info.paramTypes) else Nothing) reuseContext.localDirectFns)
+          in isGuaranteedEffectBody currentMod effArs (NeutralExpr e))
   Local _ _ -> case localVarName (NeutralExpr e) >>= \nm -> Map.lookup nm reuseContext.deferredDirectEffVars of
     Just _ -> true
     Nothing -> false

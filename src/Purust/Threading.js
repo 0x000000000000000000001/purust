@@ -85,6 +85,7 @@ const KEEP_RC_NEW_PREFIXES = [
   "::Shared(",
   "Value::Class(",
   "Value::ClassShared(",
+  "PurustShared::from_rc(",
   "Value::Array(",
   "Value::IntArray(",
   "Value::Int32Array(",

@@ -571,7 +571,7 @@ tryEmitFoldMapToArray fc =
                   , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
                   , Set.member k rec.fieldSet ->
                       let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-                      in Tuple ("    let __mta_m_cow: std::borrow::Cow<'_, crate::UnknownType> = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refE <> ") { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { std::borrow::Cow::Owned((" <> refE <> ").get_" <> fieldBase renames k <> "()) };\n") ("__mta_m_cow.unwrap_class::<" <> mapPrefix' <> "Map>()")
+                      in Tuple ("    let __mta_m_cow: std::borrow::Cow<'_, crate::UnknownType> = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refE <> ") { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { (" <> refE <> ").__purust_dyn_borrow_slow(" <> show k <> ") };\n") ("__mta_m_cow.unwrap_class::<" <> mapPrefix' <> "Map>()")
                 _ -> Tuple ("    let __mta_m = " <> boxToWithAlive mapTy' bound srcAlive mpExpr <> ";\n") "__mta_m.as_ref()"
               accPat = if accParam == "_" then "__mta_acc" else "mut " <> accParam
               useVirtualTuple = elParam /= "_" && onlyTupleFieldProj elParam body

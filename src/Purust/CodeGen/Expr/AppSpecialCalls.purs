@@ -178,7 +178,7 @@ tryEmitDirectHoTopCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
           _ -> false
         n = lookupArity fullName
         blockedHoVars = Set.unions
-          [ reuseContext.borrowedStrVars, reuseContext.stackStrVars, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedRefValVars
+          [ reuseContext.borrowedStrVars, reuseContext.stackStrVars, reuseContext.borrowedAdtVars, reuseContext.borrowedRcAdtVars, reuseContext.borrowedRefValVars, reuseContext.borrowedFuncVars
           , activeInt32Vars reuseContext mbLoop, Map.keys reuseContext.linearLoopMaps, Map.keys reuseContext.stackListParams
           , Map.keys reuseContext.twoListQueues, Map.keys reuseContext.intRefVars, Map.keys reuseContext.valRefVars, Map.keys reuseContext.intSTArrVars
           , Map.keys reuseContext.intArraySliceVars, Map.keys reuseContext.numArraySliceVars, Map.keys reuseContext.scalarizedRecExitVars

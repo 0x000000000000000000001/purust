@@ -148,7 +148,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    -- Inner function definition
                    fnName = sanitizeIdent n <> "_impl"
                    genBor = selectBorrowedCaps valueEnums currentMod reuseContext bound (Set.fromFoldable (Array.fromFoldable (map _.source viewCandidate) <> map _.paramName roDenseMaps)) capturedArr [ innerExpr ]
-                   isGenBor c = Set.member c genBor.refCaps || Set.member c genBor.rcCaps
+                   isGenBor c = Set.member c genBor.refCaps || Set.member c genBor.rcCaps || Set.member c genBor.funcCaps
                    isBorrowedUnboxedCap = case _ of
                      UnboxedMaybeRef -> true
                      UnboxedMaybeStrRef -> true
@@ -162,7 +162,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    paramPairs = Array.zip dedupedParams allArgTypes
                    funcArgs = map (\(Tuple p ty) -> "mut " <> sanitizeIdent p <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false ty) paramPairs
                    allArgsCode = String.joinWith ", " (capturedArgs <> funcArgs)
-                   mkGenLoop vw = Just { name: sanitizeIdent n, params: dedupedParams, view: vw, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes, borrowedStrCaps: Set.empty, borrowedRefCaps: genBor.refCaps, borrowedRcCaps: genBor.rcCaps }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
+                   mkGenLoop vw = Just { name: sanitizeIdent n, params: dedupedParams, view: vw, tco: true, impl: Just { name: fnName, result: retType, paramTypes: allArgTypes, borrowedStrCaps: Set.empty, borrowedRefCaps: genBor.refCaps, borrowedRcCaps: genBor.rcCaps, borrowedFuncCaps: genBor.funcCaps }, captures: map sanitizeIdent capturedArr, int32Vars: Set.empty }
                    workerLoop = mkGenLoop Nothing
                    view32Loop = mkGenLoop int32ViewContext
                    viewLoop = mkGenLoop intViewContext
@@ -194,6 +194,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                            , borrowedStrVars = Set.empty
                            , borrowedRefValVars = genBor.refCaps
                            , borrowedRcAdtVars = genBor.rcCaps
+                           , borrowedFuncVars = genBor.funcCaps
                            , linearLoopMaps = Map.empty
                            , lazySelfVars = if useLazySelf then Map.singleton (sanitizeIdent n) (mkSelfFn <> "(" <> capRefArgs <> ")") else Map.empty
                            }
@@ -304,7 +305,7 @@ emitGeneralLetRec { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                    capturedClones = String.joinWith "\n        " (map (\c ->
                      let cs = sanitizeIdent c
                      in if Set.member c reuseContext.borrowedStrVars then "let mut " <> cs <> " = purust_core::PursString::from_str_slice(" <> cs <> ");"
-                        else if Set.member c reuseContext.borrowedRefValVars then "let mut " <> cs <> " = (*" <> cs <> ").clone();"
+                        else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "let mut " <> cs <> " = (*" <> cs <> ").clone();"
                         else if Set.member c reuseContext.borrowedRcAdtVars then "let mut " <> cs <> " = std::rc::Rc::clone(" <> cs <> ");"
                         else case Map.lookup c reuseContext.unboxedVars of
                           Just uk | isBorrowedUnboxedCap uk -> "let mut " <> cs <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cs) <> ";"

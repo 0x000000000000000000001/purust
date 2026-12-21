@@ -33,8 +33,8 @@ import Purust.DataLayout (ValueEnums)
 import Purust.Opt.MapCowHelpers (isStandardMapReprIn)
 
 -- | Select captured outer variables that a local worker can safely take by
--- | shared reference (`&crate::UnknownType` or `&std::rc::Rc<T>`) instead of
--- | cloning on every entry and recursive call.
+-- | shared reference (`&crate::UnknownType`, `&std::rc::Rc<T>`, or
+-- | `&purust_core::FuncN<...>`) instead of cloning on every entry and recursive call.
 selectBorrowedCaps
   :: ValueEnums
   -> String
@@ -43,7 +43,7 @@ selectBorrowedCaps
   -> Set.Set String
   -> Array String
   -> Array NeutralExpr
-  -> { refCaps :: Set.Set String, rcCaps :: Set.Set String }
+  -> { refCaps :: Set.Set String, rcCaps :: Set.Set String, funcCaps :: Set.Set String }
 selectBorrowedCaps valueEnums currentMod reuseContext bound excluded capturedArr _bodies =
   let
     blocked = Set.unions
@@ -84,7 +84,13 @@ selectBorrowedCaps valueEnums currentMod reuseContext bound excluded capturedArr
         && String.indexOf (Pattern "std::rc::Rc<") r == Just 0
         && SCU.takeRight 1 r == ">"
     ) capturedArr)
-  in { refCaps, rcCaps }
+    funcCaps = Set.fromFoldable (Array.filter (\c ->
+      let r = reprOf c
+      in canBorrow c
+        && String.indexOf (Pattern "purust_core::Func") r == Just 0
+        && SCU.takeRight 1 r == ">"
+    ) capturedArr)
+  in { refCaps, rcCaps, funcCaps }
 
 collectSelfCalls :: String -> Int -> NeutralExpr -> Array (Array NeutralExpr)
 collectSelfCalls nSan arity e = case stripCodegenWrappers e of

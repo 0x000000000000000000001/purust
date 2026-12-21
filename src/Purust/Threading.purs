@@ -42,6 +42,8 @@ type CoreUsageFilter =
   , mutatedStructs :: Set.Set String
   , pruneUnused :: Boolean
   , arenaRecords :: Boolean
+  , arenaRecordsAll :: Boolean
+  , arenaArrays :: Boolean
   }
 
 scanPurustCoreUsage :: Array String -> CoreUsageFilter
@@ -58,6 +60,8 @@ parseCoreUsageTokens tokens =
     , mutatedStructs: Set.empty
     , pruneUnused: true
     , arenaRecords: false
+    , arenaRecordsAll: false
+    , arenaArrays: false
     }
     tokens
   where

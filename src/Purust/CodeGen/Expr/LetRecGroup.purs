@@ -280,13 +280,13 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                      else map (Tuple it.nSan) (analyzeDirectGroupUnboxedRecRet reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes it.nSan (Array.length it.lrInfo.argTypes) it.lrInfo.retType it.innerExpr)
                    ) items)
                    borrowedStrCapSet = Set.fromFoldable (Array.filter (\c -> Set.member c reuseContext.borrowedStrVars) groupCaptures)
-                   grpBor = if Array.any (\it -> Set.member it.nSan effNamesSet) items then { refCaps: Set.empty, rcCaps: Set.empty } else selectBorrowedCaps valueEnums currentMod reuseContext bound allSliceCapSet groupCaptures (map _.innerExpr items)
+                   grpBor = selectBorrowedCaps valueEnums currentMod reuseContext bound allSliceCapSet groupCaptures (map _.innerExpr items)
                    groupEntries = Map.fromFoldable (map (\it ->
                      let isEff = Set.member it.nSan effNamesSet
                          isST = Set.member it.nSan stNamesSet
                      in Tuple it.nSan
                           { fnName: it.nSan <> "_impl", captures: groupCaptures, paramTypes: it.lrInfo.argTypes, retType: if isEff then Any else it.lrInfo.retType, isEffect: isEff, isST: isST
-                          , intSliceCaps: intSliceCapSet, boxedSliceCaps: boxedSliceCapSet, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: grpBor.refCaps, borrowedRcCaps: grpBor.rcCaps
+                          , intSliceCaps: intSliceCapSet, boxedSliceCaps: boxedSliceCapSet, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: grpBor.refCaps, borrowedRcCaps: grpBor.rcCaps, borrowedFuncCaps: grpBor.funcCaps
                           , unboxedRet: if isEff then Nothing else Map.lookup it.nSan itemUnboxedMap
                           }
                    ) items)
@@ -353,7 +353,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                    capturedArgs = map (\c ->
                      if Set.member c intSliceCapSet then intSliceArgName c <> ": " <> intSliceTyOf c
                      else if Set.member c boxedSliceCapSet then boxedSliceArgName c <> ": &'__sl [crate::UnknownType]"
-                     else if Set.member c grpBor.refCaps || Set.member c grpBor.rcCaps then
+                     else if Set.member c grpBor.refCaps || Set.member c grpBor.rcCaps || Set.member c grpBor.funcCaps then
                        sanitizeIdent c <> ": &" <> codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))
                      else
                        let tyStr = if Set.member c reuseContext.borrowedStrVars then strTyRef
@@ -393,6 +393,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                            , targetUnboxedRet = itemUnboxed
                            , borrowedRefValVars = grpBor.refCaps
                            , borrowedRcAdtVars = grpBor.rcCaps
+                           , borrowedFuncVars = grpBor.funcCaps
                            , localDirectFns = groupReuse.localDirectFns
                            , stWorkerSpecs = groupReuse.stWorkerSpecs
                            , localRangeFns = groupReuse.localRangeFns
@@ -400,7 +401,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                          isSelfRec = Set.member it.nSan it.valFvs
                          workerLoop =
                            if isSelfRec then
-                             Just { name: it.nSan, params: it.dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: if isEff then Any else it.lrInfo.retType, paramTypes: it.lrInfo.argTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: grpBor.refCaps, borrowedRcCaps: grpBor.rcCaps }, captures: groupCaptures, int32Vars: Set.empty }
+                             Just { name: it.nSan, params: it.dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: if isEff then Any else it.lrInfo.retType, paramTypes: it.lrInfo.argTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: grpBor.refCaps, borrowedRcCaps: grpBor.rcCaps, borrowedFuncCaps: grpBor.funcCaps }, captures: groupCaptures, int32Vars: Set.empty }
                            else Nothing
                          hasSelfTail = isSelfRec && hasTailSelfCall currentMod workerLoop it.innerExpr
                      in case isEff, Map.lookup it.nSan groupStSpecs of
@@ -447,7 +448,9 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                              ) it.dedupedParams)
                              stFnReuseBase = stWorkerApplyTargetRet stSpec.retKind (fnReuse0
                                { intSTArrVars = Map.union (Map.fromFoldable stEntries) fnReuse0.intSTArrVars
-                               , borrowedRefValVars = Set.union (Set.union stSpec.borrowedRefCaps stBorrowedRefParamNames) fnReuse0.borrowedRefValVars
+                               , borrowedRefValVars = Set.union stSpec.borrowedRefCaps stBorrowedRefParamNames
+                               , borrowedRcAdtVars = Set.empty
+                               , borrowedFuncVars = Set.empty
                                })
                              stFnReuse = case stSpec.borrowedAdtParam of
                                Just ab ->
@@ -457,7 +460,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                                    , localAdtBorrowLoops = Map.insert it.nSan ab stFnReuseBase.localAdtBorrowLoops
                                    }
                                Nothing -> stFnReuseBase
-                             stWorkerLoop = map (\l -> l { impl = Just { name: stSpec.workerName, result: Any, paramTypes: it.lrInfo.argTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: Set.empty, borrowedRcCaps: Set.empty } }) workerLoop
+                             stWorkerLoop = map (\l -> l { impl = Just { name: stSpec.workerName, result: Any, paramTypes: it.lrInfo.argTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: stSpec.borrowedRefCaps, borrowedRcCaps: Set.empty, borrowedFuncCaps: Set.empty } }) workerLoop
                              stRetRust = stWorkerRetRustType valueEnums currentMod stSpec.retKind
                              stBodyCode =
                                if hasSelfTail then
@@ -474,7 +477,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                                      stEffBound = case stScalarRecMb of
                                        Just sr -> Array.foldl (\b (Tuple nm ty) -> Map.insert nm ty b) innerBound (sr.readOnlyBound <> sr.extraParamPairs)
                                        Nothing -> innerBound
-                                     stEffLoop = map (\l -> l { params = stEffParams, impl = Just { name: stSpec.workerName, result: Any, paramTypes: stEffParamTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: Set.empty, borrowedRcCaps: Set.empty } }) workerLoop
+                                     stEffLoop = map (\l -> l { params = stEffParams, impl = Just { name: stSpec.workerName, result: Any, paramTypes: stEffParamTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: stSpec.borrowedRefCaps, borrowedRcCaps: Set.empty, borrowedFuncCaps: Set.empty } }) workerLoop
                                      stEffReuse0 = case stScalarRecMb of
                                        Just sr -> stFnReuse { scalarizedRecExitVars = Map.insert sr.param { dirtyVar: sr.dirtyVar, structName: sr.structName, fields: sr.exitFields } stFnReuse.scalarizedRecExitVars }
                                        Nothing -> stFnReuse
@@ -503,7 +506,11 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                                let cs = sanitizeIdent c
                                in if Set.member c intSliceCapSet then intSliceArgName c
                                   else if Set.member c boxedSliceCapSet then boxedSliceArgName c
-                                  else if Set.member c stSpec.borrowedRefCaps then "&" <> cs else cs
+                                  else if Set.member c stSpec.borrowedRefCaps then
+                                    if Set.member c grpBor.refCaps then cs else "&" <> cs
+                                  else if Set.member c grpBor.refCaps || Set.member c grpBor.funcCaps then "(*" <> cs <> ").clone()"
+                                  else if Set.member c grpBor.rcCaps then "std::rc::Rc::clone(" <> cs <> ")"
+                                  else cs
                              ) groupCaptures
                              wrapperParamArgs = Array.mapWithIndex (\i p ->
                                let ps = sanitizeIdent p

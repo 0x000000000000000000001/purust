@@ -120,6 +120,7 @@ enterClosureScope params ctx =
     , linearLoopMaps = Map.empty
     , borrowedRefValVars = Set.empty
     , borrowedRcAdtVars = Set.empty
+    , borrowedFuncVars = Set.empty
     , borrowedStrVars = Set.empty
     }
 
@@ -137,6 +138,7 @@ shadowReuseVars names ctx =
           || Set.member s r.borrowedAdtVars
           || Set.member s r.borrowedRcAdtVars
           || Set.member s r.borrowedRefValVars
+          || Set.member s r.borrowedFuncVars
           || Map.member s r.directRecPtrVars
           || Map.member s r.borrowedTupleVars
           || Map.member s r.unboxedTupleElemVars
@@ -205,6 +207,7 @@ shadowReuseVars names ctx =
             , borrowedAdtVars = Set.delete s r.borrowedAdtVars
             , borrowedRcAdtVars = Set.delete s r.borrowedRcAdtVars
             , borrowedRefValVars = Set.delete s r.borrowedRefValVars
+            , borrowedFuncVars = Set.delete s r.borrowedFuncVars
             , directRecPtrVars = Map.delete s r.directRecPtrVars
             , borrowedTupleVars = Map.delete s r.borrowedTupleVars
             , unboxedTupleElemVars = Map.delete s r.unboxedTupleElemVars
@@ -340,6 +343,7 @@ isSpecialLocalVar r v =
     || Set.member v r.borrowedAdtVars
     || Set.member v r.borrowedRcAdtVars
     || Set.member v r.borrowedRefValVars
+    || Set.member v r.borrowedFuncVars
     || Set.member v r.stackStrVars
     || Map.member v r.packedStr7Vars
     || Map.member v r.knownAsciiStrVars
@@ -442,6 +446,7 @@ emptyReuseContext =
   , borrowedAdtVars: Set.empty
   , borrowedRcAdtVars: Set.empty
   , borrowedRefValVars: Set.empty
+  , borrowedFuncVars: Set.empty
   , directRecPtrVars: Map.empty
   , borrowedTupleVars: Map.empty
   , unboxedTupleElemVars: Map.empty

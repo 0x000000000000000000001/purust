@@ -398,7 +398,7 @@ type ReuseContext =
   , localEqAliases :: Map String String
   , borrowedAdtVars :: Set String
   , borrowedRcAdtVars :: Set String
-  , borrowedRefValVars :: Set String
+  , borrowedRefValVars :: Set String, borrowedFuncVars :: Set String
   , directRecPtrVars :: Map String { structName :: String, fieldSet :: Set String, ptrVar :: String, isMut :: Boolean, stSlot :: Maybe { arrNm :: String, idxExpr :: NeutralExpr } }
   , borrowedTupleVars :: Map String { kVar :: String, vVar :: String, kIsStr :: Boolean }
   , unboxedTupleElemVars :: Map String UnboxedTupleElemVar
@@ -466,7 +466,7 @@ type ReuseContext =
   , lazySelfVars :: Map String String
   , directEffFns :: Map String DirectEffFnInfo
   , deferredDirectEffVars :: Map String { effName :: String, arity :: Int, isST :: Boolean }
-  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, boxedSliceCaps :: Set String, borrowedStrCaps :: Set String, borrowedRefCaps :: Set String, borrowedRcCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
+  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, boxedSliceCaps :: Set String, borrowedStrCaps :: Set String, borrowedRefCaps :: Set String, borrowedRcCaps :: Set String, borrowedFuncCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
   , tailLocalFnCaps :: Map String (Set String)
   , stWorkerSpecs :: Map String STWorkerSpec
   , deadCellCandidates :: Map String String
@@ -517,7 +517,7 @@ type LoopContext =
   -- Rust worker `fn` emitted for a local recursive binding, with its leading
   -- captured arguments. A non-tail self-call then lowers to a direct call
   -- instead of allocating a closure for every element.
-  , impl :: Maybe { name :: String, result :: ExprType, paramTypes :: Array ExprType, borrowedStrCaps :: Set.Set String, borrowedRefCaps :: Set.Set String, borrowedRcCaps :: Set.Set String }
+  , impl :: Maybe { name :: String, result :: ExprType, paramTypes :: Array ExprType, borrowedStrCaps :: Set.Set String, borrowedRefCaps :: Set.Set String, borrowedRcCaps :: Set.Set String, borrowedFuncCaps :: Set.Set String }
   , captures :: Array String
   -- Loop-carried or invariant `Int` bindings narrowed to native `i32` inside a
   -- guarded TCO loop body. Every other site widens them back via `(x as i64)`.

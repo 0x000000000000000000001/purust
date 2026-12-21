@@ -89,11 +89,13 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                       if Set.member c reuseContext.borrowedRefValVars then c else "&" <> c
                     else if Set.member c lInfo.borrowedRcCaps then
                       if Set.member c reuseContext.borrowedRcAdtVars then c else "&" <> c
+                    else if Set.member c lInfo.borrowedFuncCaps then
+                      if Set.member c reuseContext.borrowedFuncVars then c else "&" <> c
                     else if Set.member c (activeInt32Vars reuseContext mbLoop) then "(" <> c <> " as i64)"
                     else if Set.member c lInfo.borrowedStrCaps then
                       if Set.member c reuseContext.borrowedStrVars then c else c <> ".as_str()"
                     else if Set.member c reuseContext.borrowedStrVars then c
-                    else if Set.member c reuseContext.borrowedRefValVars then "(*" <> c <> ").clone()"
+                    else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> c <> ").clone()"
                     else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
                     else c <> ".clone()"
                   ) lInfo.captures
@@ -109,6 +111,8 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                               else if Set.member c lInfo.borrowedStrCaps then
                                 if Set.member c reuseContext.borrowedStrVars then c else c <> ".as_str()"
                               else if Set.member c reuseContext.borrowedStrVars then c
+                              else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> c <> ").clone()"
+                              else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
                               else c <> ".clone()"
                             ) lInfo.captures
                         in tryEmitSTWorkerCall emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive stSpec stCapCodes lInfo.paramTypes args

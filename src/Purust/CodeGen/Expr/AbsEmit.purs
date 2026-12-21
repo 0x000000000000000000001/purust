@@ -108,13 +108,14 @@ closureMustCloneOutside reuseContext alive =
     , Map.keys reuseContext.linearLoopMaps
     , reuseContext.borrowedRefValVars
     , reuseContext.borrowedRcAdtVars
+    , reuseContext.borrowedFuncVars
     , reuseContext.borrowedStrVars
     ]
 
 closureCloneOutsideExpr :: ReuseContext -> String -> String
 closureCloneOutsideExpr reuseContext v =
   let sv = sanitizeIdent v
-  in if Set.member v reuseContext.borrowedRefValVars then "(*" <> sv <> ").clone()"
+  in if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars then "(*" <> sv <> ").clone()"
      else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
      else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
      else sv <> ".clone()"

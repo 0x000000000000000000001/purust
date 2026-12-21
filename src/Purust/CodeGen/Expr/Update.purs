@@ -481,7 +481,7 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                   | Array.all (\k -> Set.member k rec.fieldSet) dp.detachedList
                   , Array.all (\k -> Set.member k rec.fieldSet) dp.dropFields ->
                       let fastDrops = map (\k -> "__rm." <> recordFieldIdent renames k <> " = std::option::Option::None;") dp.dropFields
-                          slowDrops = map (\k -> baseVarName <> ".set_" <> fieldBase renames k <> "(purust_core::Value::Unit);") dp.dropFields
+                          slowDrops = map (\k -> baseVarName <> ".__purust_dyn_set_slow(" <> show k <> ", purust_core::Value::Unit);") dp.dropFields
                           fastDropPrefix = if Array.null fastDrops then "" else String.joinWith " " fastDrops <> " "
                           slowDropPrefix = if Array.null slowDrops then "" else String.joinWith " " slowDrops <> " "
                       in if Array.null dp.detachedList then
@@ -497,8 +497,7 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                                  [ e0 ] -> e0
                                  es -> "(" <> String.joinWith ", " es <> ")"
                                slowBinds = Array.mapWithIndex (\i k ->
-                                 let fk = fieldBase renames k
-                                 in "let __d" <> show i <> " = " <> baseVarName <> ".get_" <> fk <> "(); " <> baseVarName <> ".set_" <> fk <> "(purust_core::Value::Unit);") dp.detachedList
+                                 "let __d" <> show i <> " = " <> baseVarName <> ".__purust_dyn_get_slow(" <> show k <> "); " <> baseVarName <> ".__purust_dyn_set_slow(" <> show k <> ", purust_core::Value::Unit);") dp.detachedList
                                slowRet = case dp.detachedList of
                                  [ _ ] -> "__d0"
                                  ks -> "(" <> String.joinWith ", " (Array.mapWithIndex (\i _ -> "__d" <> show i) ks) <> ")"
@@ -541,7 +540,7 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                      emitRecordFieldMut mFk "__rm" (recordFieldIdent renames k) tTy (valueName 0 i)) reps
               slowAssigns = Array.mapWithIndex (\i (Prop k _) ->
                 let tTy = fromMaybe Any (Array.index stagedTargetTys i)
-                in baseVarName <> ".set_" <> fieldBase renames k <> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any tTy (valueName 0 i) <> ");") reps
+                in baseVarName <> ".__purust_dyn_set_slow(" <> show k <> ", " <> boxUnbox renames valueEnums globalClassFields currentMod Any tTy (valueName 0 i) <> ");") reps
           in "if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut " <> baseVarName <> ") {\n        " <>
              String.joinWith "\n        " fastAssigns <>
              "\n    } else {\n        " <>

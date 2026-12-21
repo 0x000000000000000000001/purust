@@ -353,7 +353,9 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "}\n\n" <>
   fastExnAndTailSource <>
   runtimeHelpers <> ModuleValues.runtime <> RecordFields.runtime <> NativeArrays.runtime <> ffiRuntimeSource <>
-  primitivesRuntimeSource <>
+  primitivesRuntimeSource (case mbUsage of
+    Just u -> u.arenaArrays
+    Nothing -> false) <>
   arenaRuntimeSource <>
   arrayAndShowRuntimeSource <>
   reprItemsSource <>

@@ -208,7 +208,7 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
         , Set.member k rec.fieldSet
         , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
             let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-            in Tuple ("let " <> tag <> "_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { std::borrow::Cow::Owned(__rb.get_" <> fieldBase renames k <> "()) } }; ") ("(&*" <> tag <> "_cow)")
+            in Tuple ("let " <> tag <> "_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ") } }; ") ("(&*" <> tag <> "_cow)")
       _ -> Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") ("(&" <> tag <> ")")
   in case optCall of
     OptFromString sExpr ->

@@ -152,6 +152,7 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
              else baseLoop
                { borrowedRefValVars = Set.empty
                , borrowedRcAdtVars = Set.empty
+               , borrowedFuncVars = Set.empty
                , borrowedStrVars = Set.empty
                , lazySelfVars = Map.empty
                }
@@ -328,11 +329,12 @@ emitTailRecEffect emitExpr renames valueEnums currentMod allZeroArity reuseConte
               Set.member v alive
                 || Set.member v baseReuse.borrowedRefValVars
                 || Set.member v baseReuse.borrowedRcAdtVars
+                || Set.member v baseReuse.borrowedFuncVars
                 || Set.member v baseReuse.borrowedStrVars
             toCloneOutside = Array.filter mustOwnOutside captureVars
             ownOutsideExpr v =
               let sv = sanitizeIdent v
-              in if Set.member v baseReuse.borrowedRefValVars then "(*" <> sv <> ").clone()"
+              in if Set.member v baseReuse.borrowedRefValVars || Set.member v baseReuse.borrowedFuncVars then "(*" <> sv <> ").clone()"
                  else if Set.member v baseReuse.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
                  else if Set.member v baseReuse.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
                  else sv <> ".clone()"

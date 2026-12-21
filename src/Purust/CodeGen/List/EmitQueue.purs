@@ -47,9 +47,9 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
       case uniqueRecordShapeForField renames reuseContext.knownRecordShapes prop of
         Just rec -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName prop of
           Just fk ->
-            "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Owned(" <> fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames prop) <> ") } else { __rb.__purust_borrow_" <> fieldBase renames prop <> "() } }"
+            "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Owned(" <> fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames prop) <> ") } else { __rb.__purust_dyn_borrow_slow(" <> show prop <> ") } }"
           Nothing ->
-            "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames prop <> ".as_ref().unwrap()) } else { __rb.__purust_borrow_" <> fieldBase renames prop <> "() } }"
+            "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames prop <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show prop <> ") } }"
         Nothing ->
           "(" <> refExpr <> ").__purust_borrow_" <> fieldBase renames prop <> "()"
     emitPushVal curBound curAlive elemExpr = case sl.unboxedAdt of

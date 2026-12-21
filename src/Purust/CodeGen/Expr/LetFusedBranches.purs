@@ -211,7 +211,7 @@ tryEmitFusedMapFindMinMax exprCtx@{ emitExpr, renames, valueEnums, currentMod, a
                 , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
                 , Set.member k rec.fieldSet ->
                     let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-                    in Tuple ("let __fmm_m_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { std::borrow::Cow::Owned(__rb.get_" <> fieldBase renames k <> "()) } }; ") ("__fmm_m_cow.unwrap_class::<" <> mapPrefix <> "Map>()")
+                    in Tuple ("let __fmm_m_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ") } }; ") ("__fmm_m_cow.unwrap_class::<" <> mapPrefix <> "Map>()")
               _ -> Tuple ("let __fmm_m = " <> emitBoxed mapTy aliveAfter info.mp <> "; ") "__fmm_m.as_ref()"
             stripFA (ForAll _ inner) = stripFA inner
             stripFA t = t

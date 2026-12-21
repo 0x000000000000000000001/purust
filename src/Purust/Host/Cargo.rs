@@ -1,4 +1,21 @@
 // Handwritten FFI for Purust.Host.Cargo (Rust host).
+fn detect_rustc_host_triple() -> Option<String> {
+    let out = std::process::Command::new("rustc").arg("-vV").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("host:") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
 pub fn buildCargoBinary(
     out_dir: &str,
     bin_name: &str,
@@ -39,8 +56,28 @@ pub fn buildCargoBinary(
     };
     let pgo_gen = std::env::var("PURUST_PGO_GENERATE").unwrap_or_default();
     let pgo_use = std::env::var("PURUST_PGO_USE").unwrap_or_default();
+    let target_triple = if !pgo_gen.trim().is_empty() || !pgo_use.trim().is_empty() {
+        let triple = detect_rustc_host_triple();
+        if let Some(ref t) = triple {
+            cmd.arg("--target").arg(t);
+        }
+        triple
+    } else {
+        None
+    };
     if !pgo_gen.trim().is_empty() {
-        let flag = format!("-Cprofile-generate={}", resolve_abs(pgo_gen.trim()));
+        let mut flag = format!("-Cprofile-generate={}", resolve_abs(pgo_gen.trim()));
+        let cur_flags = std::env::var("RUSTFLAGS").unwrap_or_default();
+        let has_lto = cur_flags.contains("-Clto") || cur_flags.contains("-C lto");
+        let lto_env = std::env::var("PURUST_RELEASE_LTO").unwrap_or_default();
+        let gen_lto_env = std::env::var("PURUST_PGO_GEN_LTO").unwrap_or_default();
+        if target_triple.is_some()
+            && lto_env.trim() == "fat"
+            && gen_lto_env.trim() != "fat"
+            && !has_lto
+        {
+            flag.push_str(" -Clto=thin");
+        }
         cmd.env("RUSTFLAGS", append_flag("RUSTFLAGS", &flag));
         if cfg!(target_os = "macos") {
             cmd.env("CFLAGS", append_flag("CFLAGS", "-fno-profile-generate"));
@@ -90,7 +127,10 @@ pub fn buildCargoBinary(
     } else {
         bin_name.to_owned()
     };
-    let built_path = target_dir.join(profile_dir).join(exe_name);
+    let built_path = match target_triple {
+        Some(ref t) => target_dir.join(t).join(profile_dir).join(exe_name),
+        None => target_dir.join(profile_dir).join(exe_name),
+    };
     if !built_path.exists() {
         return format!(
             "cargo succeeded but expected binary was not found at {}",
