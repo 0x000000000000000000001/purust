@@ -16,6 +16,13 @@
   <strong>Zero Node.js · Zero <a href="https://github.com/purescript/purescript"><code>purs</code></a> · Just Rust</strong>
 </p>
 
+<p align="center">
+  <strong>Official compiler of</strong>
+  <a href="https://github.com/0x000000000000000000001/gopurs"><code>gopurs</code></a> ·
+  <a href="https://github.com/0x000000000000000000001/phpurs"><code>phpurs</code></a> ·
+  <a href="https://github.com/0x000000000000000000001/typurs"><code>typurs</code></a>
+</p>
+
 ---
 
 `purust` is a **self-hosted native binary** embedding the [mu](https://github.com/0x000000000000000000001/mu) micro-compiler,
