@@ -247,6 +247,14 @@ pub mod Purs_Data_Map_Internal {
     pub fn __purust_map_insert_purs_str(k: &PursString, v: purust_core::Value, m: ${ptr}<Map>) -> ${ptr}<Map> {
         __purust_map_insert_str(k.as_str().to_owned(), v, m)
     }
+    pub fn __purust_map_insert_batch_str(m: ${ptr}<Map>, deltas: Vec<(purust_core::Value, purust_core::Value)>) -> ${ptr}<Map> {
+        let mut entries = BTreeMap::new();
+        collect(&m, &mut entries);
+        for (k, v) in deltas {
+            entries.insert(k.unwrap_string(), v);
+        }
+        from_btree(&entries)
+    }
     pub struct __PurustLinearStringMap(BTreeMap<String, purust_core::Value>);
     impl __PurustLinearStringMap {
         pub fn new() -> Self { Self(BTreeMap::new()) }
