@@ -30,7 +30,7 @@
 It emits a standalone Cargo workspace and invokes your **Rust 1.85+ / Cargo** toolchain (`cargo build`) to produce standalone zero-GC native executables.
 Targets **Linux amd64**, **Linux arm64**, and **macOS arm64**.
 
-> Runtime and compile-time performance are under continuous improvement. If your codebase hits a corner case or an unexpected slowdown, please [open an issue](https://github.com/0x000000000000000000001/purust/issues) with a minimal repro.
+> Runtime and compile-time performance are under continuous improvement. If your codebase hits a corner case or an unexpected slowdown, please [open an issue](https://github.com/0x000000000000000000001/purust/issues) with a minimal repro. Quick-and-dirty issues or repros written by your AI are welcome: what matters most is getting feedback to keep improving the compiler.
 
 ![purust single-binary pipeline: PureScript source through purust and cargo build into a standalone zero-GC native binary, with zero Node.js and zero purs](docs/assets/purust-funnel.png)
 
