@@ -1,25 +1,92 @@
 use std::alloc::{alloc, dealloc, Layout};
 use std::cell::UnsafeCell;
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 
-/// Thread-safe interior-mutable lock matching the single-threaded `RefCell` API.
-pub struct CellLock<T>(Mutex<T>);
+/// Lightweight thread-safe interior-mutable lock matching the single-threaded
+/// `RefCell` API without `pthread_mutex_t` allocation or syscall overhead.
+/// `STArray` and `STRef` are thread-local by rank-2 typing, so locks are almost
+/// always uncontended; shared `Effect.Ref` / `SharedRecord` accesses remain
+/// 100% synchronized via TTAS acquire/release with spin+yield fallback.
+pub struct CellLock<T> {
+    locked: AtomicBool,
+    value: UnsafeCell<T>,
+}
 
-pub type CellLockGuard<'a, T> = MutexGuard<'a, T>;
+unsafe impl<T: Send> Send for CellLock<T> {}
+unsafe impl<T: Send> Sync for CellLock<T> {}
+
+pub struct CellLockGuard<'a, T> {
+    lock: &'a CellLock<T>,
+}
+
+impl<T> Deref for CellLockGuard<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        unsafe { &*self.lock.value.get() }
+    }
+}
+
+impl<T> DerefMut for CellLockGuard<'_, T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.lock.value.get() }
+    }
+}
+
+impl<T> Drop for CellLockGuard<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+    }
+}
 
 impl<T> CellLock<T> {
     #[inline(always)]
-    pub fn new(value: T) -> Self {
-        Self(Mutex::new(value))
+    pub const fn new(value: T) -> Self {
+        Self {
+            locked: AtomicBool::new(false),
+            value: UnsafeCell::new(value),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lock_contended(&self) {
+        let mut spins = 0u32;
+        loop {
+            while self.locked.load(Ordering::Relaxed) {
+                if spins < 32 {
+                    std::hint::spin_loop();
+                    spins += 1;
+                } else {
+                    thread::yield_now();
+                }
+            }
+            if self
+                .locked
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return;
+            }
+        }
     }
 
     #[inline(always)]
     pub fn lock(&self) -> CellLockGuard<'_, T> {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        if self
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            self.lock_contended();
+        }
+        CellLockGuard { lock: self }
     }
 }
 
@@ -1462,5 +1529,24 @@ mod tests {
             assert_eq!(drops.load(Ordering::SeqCst), 1);
         }
         assert_eq!(ARENA_TOTAL_BYTES.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn test_cell_lock_multithreaded_contention() {
+        let cell = Arc::new(CellLock::new(Vec::<usize>::new()));
+        let mut hs = Vec::new();
+        for tid in 0..8_usize {
+            let c = cell.clone();
+            hs.push(thread::spawn(move || {
+                for i in 0..2000_usize {
+                    let mut g = c.lock();
+                    g.push(tid * 10000 + i);
+                }
+            }));
+        }
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert_eq!(cell.lock().len(), 16000);
     }
 }

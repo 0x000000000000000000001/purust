@@ -293,7 +293,7 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn int32_array_slice_now(&self) -> Option<&[i32]> {\n" <>
-  "        match self { Value::Int32Array(v) => Some(v.as_slice()), _ => None }\n" <>
+  "        match self { Value::EmptyArray => Some(&[]), Value::Int32Array(v) => Some(v.as_slice()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn int_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i64>>> {\n" <>
@@ -307,7 +307,7 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn int_array_slice_now(&self) -> Option<&[i64]> {\n" <>
-  "        match self { Value::IntArray(v) => Some(v.as_slice()), _ => None }\n" <>
+  "        match self { Value::EmptyArray => Some(&[]), Value::IntArray(v) => Some(v.as_slice()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn number_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<f64>>> {\n" <>
@@ -319,7 +319,7 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn number_array_slice_now(&self) -> Option<&[f64]> {\n" <>
-  "        match self { Value::NumberArray(v) => Some(v.as_slice()), _ => None }\n" <>
+  "        match self { Value::EmptyArray => Some(&[]), Value::NumberArray(v) => Some(v.as_slice()), _ => None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn boxed_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>> {\n" <>

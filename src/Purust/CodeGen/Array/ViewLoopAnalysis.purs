@@ -238,7 +238,7 @@ collectHoistableLoopArrays
   -> Map.Map String ExprType
   -> Set.Set String
   -> NeutralExpr
-  -> Array { varName :: String, kind :: String, adtInner :: Maybe { innerAdt :: String, isScalarAdt :: Boolean } }
+  -> Array { varName :: String, kind :: String, isPoly :: Boolean, adtInner :: Maybe { innerAdt :: String, isScalarAdt :: Boolean } }
 collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody =
   let
     identOf mbId lvl = case mbId of
@@ -297,9 +297,13 @@ collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext 
                 Array Int -> "int"
                 Array Number -> "num"
                 _ -> "boxed"
+              isPoly = case unwrapType ty of
+                Array elTy -> unwrapType elTy == Any
+                _ -> true
               adtInner = case unwrapType ty of
                 Array elTy
                   | kind == "boxed"
+                  , not isPoly
                   , Set.member nm info.optArrs
                   , not (Set.member nm info.rawIdxArrs) ->
                       sharedAdtUnboxInner valueEnums currentMod globalClassFields elTy >>= \innerAdt ->
@@ -307,7 +311,7 @@ collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext 
                           Just { innerAdt, isScalarAdt: true }
                         else Nothing
                 _ -> Nothing
-          in Just { varName: nm, kind, adtInner }
+          in Just { varName: nm, kind, isPoly, adtInner }
         _ -> Nothing
     ) (Array.fromFoldable info.arrs)
   in Array.take 2 eligible
@@ -354,7 +358,8 @@ wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields reuseContext 
          else
            let m0 = sliceMethodFor false s0
                fastReuse = addSlice false reuseContext s0 sv0
-           in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ")." <> m0 <> "() {\n        " <> wrapAdtVec s0 sv0 emitLoop fastReuse <> "\n    } else {\n        " <> wrapColdFallback (emitLoop reuseContext) <> "\n    }"
+               fallback = if s0.isPoly then emitLoop reuseContext else wrapColdFallback (emitLoop reuseContext)
+           in "if let std::option::Option::Some(" <> sv0 <> ") = (" <> s0.varName <> ")." <> m0 <> "() {\n        " <> wrapAdtVec s0 sv0 emitLoop fastReuse <> "\n    } else {\n        " <> fallback <> "\n    }"
     [ s0, s1 ] ->
       let sv0 = sliceVarFor s0
           sv1 = sliceVarFor s1
@@ -371,5 +376,6 @@ wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields reuseContext 
            let m0 = sliceMethodFor false s0
                m1 = sliceMethodFor false s1
                fastReuse = addSlice false (addSlice false reuseContext s0 sv0) s1 sv1
-           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0 <> "(), (" <> s1.varName <> ")." <> m1 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) fastReuse <> "\n    } else {\n        " <> wrapColdFallback (emitLoop reuseContext) <> "\n    }"
+               fallback = if s0.isPoly || s1.isPoly then emitLoop reuseContext else wrapColdFallback (emitLoop reuseContext)
+           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0 <> "(), (" <> s1.varName <> ")." <> m1 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) fastReuse <> "\n    } else {\n        " <> fallback <> "\n    }"
     _ -> emitLoop reuseContext

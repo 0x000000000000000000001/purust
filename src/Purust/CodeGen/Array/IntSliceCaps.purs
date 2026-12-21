@@ -140,7 +140,7 @@ collectTopLevelBoxedSliceParams valueEnums currentMod paramPairs body =
         isBoxedArr = case unwrapType pTy of
           Array elTy ->
             let et = unwrapType elTy
-            in et /= Int && et /= Number && et /= String
+            in et /= Int && et /= Number && et /= String && et /= Any
           _ -> false
     in if pSan /= "_"
           && isBoxedArr
