@@ -26,7 +26,7 @@ import {
 } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import {
   Abs, Accessor, App, Branch, CtorSaturated, Fail, GetCtorField, GetProp, Let, LetRec,
-  Lit, Local, Op1, Op2, OpAdd, OpBooleanAnd, OpBooleanOr, OpEq, OpIntNum, OpIntOrd,
+  Lit, Local, Op1, Op2, OpAdd, OpBooleanAnd, OpBooleanNot, OpBooleanOr, OpEq, OpIntNum, OpIntOrd,
   OpIsTag, OpLt, OpNumberNum, Pair, PrimOp, Typed, UncurriedApp, Var,
 } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
@@ -63,6 +63,7 @@ const eqI = (a, b) => typed(bTy, new PrimOp(new Op2(new OpIntOrd(OpEq.value), a,
 const ltI = (a, b) => typed(bTy, new PrimOp(new Op2(new OpIntOrd(OpLt.value), a, b)));
 const andB = (a, b) => typed(bTy, new PrimOp(new Op2(OpBooleanAnd.value, a, b)));
 const orB = (a, b) => typed(bTy, new PrimOp(new Op2(OpBooleanOr.value, a, b)));
+const notB = a => typed(bTy, new PrimOp(new Op1(OpBooleanNot.value, a)));
 const getProp = (fTy, base, k) => typed(fTy, new Accessor(base, new GetProp(k)));
 const failExpr = new Fail('Pattern match failed');
 
@@ -107,6 +108,42 @@ const shortCircuitOr = typed(new Func([iTy, iTy], bTy), new Abs([p('x', 0), p('y
     typed(bTy, new Let(new Just('boomStep'), 3, typed(iTy, new App(new Var(q('explodeIfZero')), [loc(iTy, 'y', 1)])),
       orB(loc(bTy, 'cond', 2), eqI(loc(iTy, 'boomStep', 3), litI(7)))))))));
 
+// 3b. Chained intermediate boolean ops in a flat Let chain (mirrors PBO ANF output):
+// ((x == 1 && explodeIfZero y == 7) || (x == 2 && explodeIfZero z == 9)) && (w == 1 || explodeIfZero q == 5)
+const letChain = (bindings, body) =>
+  bindings.reduceRight((acc, [name, lvl, val]) => typed(bTy, new Let(new Just(name), lvl, val, acc)), body);
+
+const shortCircuitChained = typed(new Func([iTy, iTy, iTy, iTy, iTy], bTy),
+  new Abs([p('x', 0), p('y', 1), p('z', 2), p('w', 3), p('q', 4)],
+    letChain([
+      ['a', 5, eqI(loc(iTy, 'x', 0), litI(1))],
+      ['ey', 6, eqI(typed(iTy, new App(new Var(q('explodeIfZero')), [loc(iTy, 'y', 1)])), litI(7))],
+      ['lhs1', 7, andB(loc(bTy, 'a', 5), loc(bTy, 'ey', 6))],
+      ['b', 8, eqI(loc(iTy, 'x', 0), litI(2))],
+      ['ez', 9, eqI(typed(iTy, new App(new Var(q('explodeIfZero')), [loc(iTy, 'z', 2)])), litI(9))],
+      ['rhs1', 10, andB(loc(bTy, 'b', 8), loc(bTy, 'ez', 9))],
+      ['left', 11, orB(loc(bTy, 'lhs1', 7), loc(bTy, 'rhs1', 10))],
+      ['c', 12, eqI(loc(iTy, 'w', 3), litI(1))],
+      ['eq', 13, eqI(typed(iTy, new App(new Var(q('explodeIfZero')), [loc(iTy, 'q', 4)])), litI(5))],
+      ['right', 14, orB(loc(bTy, 'c', 12), loc(bTy, 'eq', 13))],
+    ], andB(loc(bTy, 'left', 11), loc(bTy, 'right', 14)))));
+
+// 3c. Alpha-capture safety: a kept shadowing binding (`v` at lvl 2) must prevent
+// sinking an earlier binding (`rhsVal`) whose value reads the outer `v` (same name, lvl 2).
+const shortCircuitShadowSafe = typed(new Func([iTy, iTy], bTy), new Abs([p('x', 0), p('y', 1)],
+  typed(bTy, new Let(new Just('v'), 2, addI(loc(iTy, 'x', 0), litI(10)),
+    typed(bTy, new Let(new Just('rhsVal'), 3, eqI(loc(iTy, 'v', 2), litI(15)),
+      typed(bTy, new Let(new Just('v'), 2, addI(loc(iTy, 'y', 1), litI(100)),
+        andB(eqI(loc(iTy, 'v', 2), litI(101)), loc(bTy, 'rhsVal', 3))))))))));
+
+// 3d. Negated op + Branch head guard short-circuiting.
+const shortCircuitNotAndBranch = typed(new Func([iTy, iTy], iTy), new Abs([p('x', 0), p('y', 1)],
+  typed(iTy, new Let(new Just('c'), 2, eqI(loc(iTy, 'x', 0), litI(1)),
+    typed(iTy, new Let(new Just('ey'), 3, eqI(typed(iTy, new App(new Var(q('explodeIfZero')), [loc(iTy, 'y', 1)])), litI(7)),
+      typed(iTy, new Branch([
+        new Pair(notB(andB(loc(bTy, 'c', 2), loc(bTy, 'ey', 3))), litI(42)),
+      ], litI(99)))))))));
+
 const explodeIfZero = typed(new Func([iTy], iTy), new Abs([p('v', 0)],
   typed(iTy, new Branch([
     new Pair(eqI(loc(iTy, 'v', 0), litI(0)), failExpr),
@@ -141,6 +178,9 @@ const arities = mapFromFoldable(ordString)(foldableArray)([
   new Tuple(`${M}_recLoopWithBorrowedCaps`, new Func([recTy, treeTy, iTy], iTy)),
   new Tuple(`${M}_shortCircuitAnd`, new Func([iTy, iTy], bTy)),
   new Tuple(`${M}_shortCircuitOr`, new Func([iTy, iTy], bTy)),
+  new Tuple(`${M}_shortCircuitChained`, new Func([iTy, iTy, iTy, iTy, iTy], bTy)),
+  new Tuple(`${M}_shortCircuitShadowSafe`, new Func([iTy, iTy], bTy)),
+  new Tuple(`${M}_shortCircuitNotAndBranch`, new Func([iTy, iTy], iTy)),
   new Tuple(`${M}_explodeIfZero`, new Func([iTy], iTy)),
   new Tuple(`${M}_shrinkRecord`, new Func([recTy], outRecTy)),
   new Tuple(`${M}_fuseLocalPartial`, new Func([new Func([nTy, nTy], nTy), nTy, nTy], nTy)),
@@ -182,6 +222,7 @@ const generated = codegenModuleWithOptions({
   moduleValues: emptySet,
   moduleExports: setFromFoldable(foldableArray)(ordString)([
     'readFieldHelper', 'recLoopWithBorrowedCaps', 'shortCircuitAnd', 'shortCircuitOr',
+    'shortCircuitChained', 'shortCircuitShadowSafe', 'shortCircuitNotAndBranch',
     'explodeIfZero', 'shrinkRecord', 'fuseLocalPartial', 'anyPositive',
   ]),
   fieldRenames: emptyMap,
@@ -202,6 +243,9 @@ const generated = codegenModuleWithOptions({
         new Tuple('recLoopWithBorrowedCaps', recLoopWithBorrowedCaps),
         new Tuple('shortCircuitAnd', shortCircuitAnd),
         new Tuple('shortCircuitOr', shortCircuitOr),
+        new Tuple('shortCircuitChained', shortCircuitChained),
+        new Tuple('shortCircuitShadowSafe', shortCircuitShadowSafe),
+        new Tuple('shortCircuitNotAndBranch', shortCircuitNotAndBranch),
         new Tuple('shrinkRecord', shrinkRecord),
         new Tuple('fuseLocalPartial', fuseLocalPartial),
         new Tuple('anyPositive', anyPositive),
@@ -260,6 +304,21 @@ fn main() {
     assert_eq!(${M}_shortCircuitOr(1, 0), true);
     assert_eq!(${M}_shortCircuitOr(0, 7), true);
     assert_eq!(${M}_shortCircuitOr(0, 3), false);
+    // 3b: chained intermediate boolean ops MUST short-circuit every branch
+    assert_eq!(${M}_shortCircuitChained(0, 0, 0, 0, 0), false);
+    assert_eq!(${M}_shortCircuitChained(1, 7, 0, 1, 0), true);
+    assert_eq!(${M}_shortCircuitChained(1, 7, 0, 0, 5), true);
+    assert_eq!(${M}_shortCircuitChained(1, 3, 0, 0, 0), false);
+    assert_eq!(${M}_shortCircuitChained(2, 0, 9, 1, 0), true);
+    assert_eq!(${M}_shortCircuitChained(2, 0, 4, 0, 0), false);
+    // 3c: shadowing binding must not be captured by sunk binding
+    assert_eq!(${M}_shortCircuitShadowSafe(5, 1), true);
+    assert_eq!(${M}_shortCircuitShadowSafe(4, 1), false);
+    assert_eq!(${M}_shortCircuitShadowSafe(5, 2), false);
+    // 3d: negated op and Branch head guard short-circuiting
+    assert_eq!(${M}_shortCircuitNotAndBranch(0, 0), 42);
+    assert_eq!(${M}_shortCircuitNotAndBranch(1, 7), 99);
+    assert_eq!(${M}_shortCircuitNotAndBranch(1, 3), 42);
     // 4: dead-record projection on both shared and unique records (preserving original on shared!)
     let shared_out = ${M}_shrinkRecord(r.clone());
     assert_eq!(shared_out.get_field().unwrap_int(), 10);

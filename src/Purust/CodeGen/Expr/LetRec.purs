@@ -15,7 +15,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level)
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level, Pair(..))
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, intViewCandidate, wrapHoistedLoopArraySlices)
 import Purust.CodeGen.Expr.LetRecFoldEmit (emitAnyMapFoldWorker, emitFlatMapFoldWorker, emitLetRecDirectCall)
 import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectGroupLetRec)
@@ -208,6 +208,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       else findWorkerAdtBorrowParam valueEnums currentMod aritiesMap nSan arity paramPairs refinedRetType innerExpr
     localUnboxedRet = case matchBodyCall, reuseContext.targetUnboxedRet of
       Just (Left _), Just uk | isNothing flatMapFoldSpec && isNothing anyMapFoldSpec && isNothing viewCandidate && isNothing workerAdtBorrowParam && refinedRetMatchesUnboxed valueEnums currentMod aritiesMap refinedRetType uk -> Just uk
+      Nothing, Just uk | not inEffectBlock && directSelfCallsOnly nSan arity body && allSelfCallsInTailPosition nSan arity body && isNothing flatMapFoldSpec && isNothing anyMapFoldSpec && isNothing viewCandidate && isNothing workerAdtBorrowParam && refinedRetMatchesUnboxed valueEnums currentMod aritiesMap refinedRetType uk -> Just uk
       _, _ -> Nothing
     noSpecialContainer = isNothing flatMapFoldSpec && isNothing anyMapFoldSpec && isNothing linearMapParam && isNothing stackListParam && isNothing twoListQueueParam && isNothing viewCandidate
     snocStrParamsMap = if localUnboxedRet /= Just UnboxedStrArray || not noSpecialContainer || isNothing matchBodyCall then Map.empty else analyzeSnocStrParams valueEnums currentMod nSan paramPairs entryCalls innerExpr
@@ -595,3 +596,23 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
              in if not (String.contains (Pattern fnName) pureCode) then Just boxedPure
                 else Just ("{\n    " <> fnCode <> "\n    " <> boxedPure <> "\n}")
        Nothing -> Nothing
+
+allSelfCallsInTailPosition :: String -> Int -> NeutralExpr -> Boolean
+allSelfCallsInTailPosition nSan arity = go
+  where
+  mentions e = Set.member nSan (freeVariables e)
+  go e = case stripCodegenWrappers e of
+    NeutralExpr (App fn args)
+      | localVarName fn == Just nSan && NonEmptyArray.length args == arity ->
+          not (Array.any mentions (NonEmptyArray.toArray args))
+    NeutralExpr (UncurriedApp fn args)
+      | localVarName fn == Just nSan && Array.length args == arity ->
+          not (Array.any mentions args)
+    NeutralExpr (Let mbId lvl val rest) ->
+      not (mentions val) && (localIdentOf mbId lvl == nSan || go rest)
+    NeutralExpr (LetRec _ binds rest) ->
+      let shadowed = Array.any (\(Tuple (Ident nm) _) -> sanitizeIdent nm == nSan) (NonEmptyArray.toArray binds)
+      in not (Array.any (\(Tuple _ v) -> mentions v) (NonEmptyArray.toArray binds)) && (shadowed || go rest)
+    NeutralExpr (Branch pairs def) ->
+      Array.all (\(Pair cond br) -> not (mentions cond) && go br) (NonEmptyArray.toArray pairs) && go def
+    other -> not (mentions other)

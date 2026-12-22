@@ -19,7 +19,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractFinalRetType, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractFinalRetType, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (flattenLambda, inferTypeExpr, isNativeInt32Expr, rangeApplication, replaceIdentifier, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.List.Analysis (matchStackListTagTest)

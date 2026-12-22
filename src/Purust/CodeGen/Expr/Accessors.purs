@@ -113,7 +113,6 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                 emitDirectFieldRead refExpr = case mbClosedBaseRec of
                   Just rec | Set.member k rec.fieldSet ->
                     let fIdent = recordFieldIdent renames k
-                        sf = fieldBase renames k
                     in case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
                       Just fk ->
                         if fieldKindMatchesType fk resultTy then
@@ -225,7 +224,6 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                                      , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts innerRec.structName innerK) ->
                                          let dStr = show depth
                                              fIdent = recordFieldIdent renames innerK
-                                             sf = fieldBase renames innerK
                                              cowVar = "__purust_br_cow_" <> dStr
                                              rbVar = "__purust_br_rb_" <> dStr
                                              rrVar = "__purust_br_rr_" <> dStr
@@ -286,7 +284,6 @@ emitAccessorPropArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
                               , not (Map.member recNm reuseContext.scalarizedRecExitVars)
                               , Set.member k rec.fieldSet ->
                                   let fIdent = recordFieldIdent renames k
-                                      sf = fieldBase renames k
                                   in case unwrapType resultTy of
                                     Int -> Nothing
                                     Number -> Nothing

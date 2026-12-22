@@ -255,6 +255,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     [ inlineTailRecInLet
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineReplicateIntoThawLet currentMod name val body) else Nothing
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineEffectLetWith reuseContext currentMod name val body) else Nothing
+    , \_ -> if isJust reuseContext.altFailJoin then Nothing else map reEmitInlined (sinkShortCircuitLets mbId lvl val body)
     , \_ -> tryEmitFusedMapLookup exprCtx name newBound newMbLoop val body
     , \_ -> if isJust reuseContext.targetArrayPush then Nothing else tryEmitFusedMapFindMinMax exprCtx name newBound newMbLoop val body
     , \_ -> if isJust reuseContext.targetArrayPush then Nothing else tryEmitFusedOptBranch exprCtx name newBound newMbLoop val body
@@ -268,7 +269,6 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
     , \_ -> if isJust reuseContext.altFailJoin || isJust reuseContext.targetArrayPush || isJust reuseContext.targetUnboxedRet then Nothing else map reEmitInlined (floatLetRhsLambda reuseContext.localDirectFns mbId lvl val body)
     , \_ -> map reEmitInlined (inlineBranchAppLet name val body)
     , tryInlinePartialApp
-    , \_ -> if inEffectBlock || isJust reuseContext.altFailJoin then Nothing else map reEmitInlined (sinkShortCircuitLets mbId lvl val body)
     , \_ -> if isJust reuseContext.altFailJoin || isJust reuseContext.targetArrayPush || isJust reuseContext.targetUnboxedRet then Nothing else map reEmitInlined (sinkPureAbsIntoBranch reuseContext.localDirectFns mbId lvl val body)
     , \_ -> if isJust reuseContext.altFailJoin || isJust reuseContext.targetArrayPush || isJust reuseContext.targetUnboxedRet then Nothing else map reEmitInlined (tightenDeadClosureLet reuseContext.localDirectFns mbId lvl val body)
     , \_ -> map reEmitInlined (inlineSingleStateTraverseLet currentMod reuseContext name val body)

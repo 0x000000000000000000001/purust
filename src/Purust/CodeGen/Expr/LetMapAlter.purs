@@ -263,7 +263,6 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           ks = emitKeySetup (Set.unions [ alive, closureFvs, nothingFvs, Set.singleton baseNm ])
           baseMove = if Set.member baseNm alive then baseNm <> ".clone()" else baseNm
           mapFldId = recordFieldIdent renames mapField
-          mapFldBase = fieldBase renames mapField
           allDetachLhs = if Array.null sibDetached then "let mut __purust_upd_map"
             else "let (mut __purust_upd_map, " <> String.joinWith ", " (map (\pk -> "mut " <> sibVarName pk) sibDetached) <> ")"
           allDetachFast = if Array.null sibDetached then "__rm." <> mapFldId <> ".take().unwrap()"
@@ -427,7 +426,6 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           ks = emitKeySetup (Set.unions [ alive, closureFvs, Set.singleton baseNm ])
           baseMove = if Set.member baseNm alive then baseNm <> ".clone()" else baseNm
           mapFldId = recordFieldIdent renames mapField
-          mapFldBase = fieldBase renames mapField
           detachCode = "let mut _base = " <> baseMove <> "; let mut __purust_upd_map = if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut _base) { __rm." <> mapFldId <> ".take().unwrap() } else { let __d0 = _base.__purust_dyn_get_slow(" <> show mapField <> "); _base.__purust_dyn_set_slow(" <> show mapField <> ", purust_core::Value::Unit); __d0 }; "
           closReuse = boxCtx { borrowedRefValVars = Set.insert baseNm boxCtx.borrowedRefValVars }
           keyFvsB2 = if info.keyKind == Just OrdString then freeVariables info.key else Set.empty

@@ -120,7 +120,7 @@ tryEmitTailJoinBlock
               defCode = "{\n        " <> emitSpine activeMap curReuse curBound outerAlive def <> "\n    }"
           in String.joinWith " else " bsCode <> " else " <> defCode
         NeutralExpr (Let lId lLvl lVal lBody) ->
-          case if inEffectBlock || mentionsAnyActive activeMap lVal then Nothing else sinkShortCircuitLets lId lLvl lVal lBody of
+          case if mentionsAnyActive activeMap lVal then Nothing else sinkShortCircuitLets lId lLvl lVal lBody of
             Just sunkExpr -> emitSpine activeMap curReuse curBound outerAlive sunkExpr
             Nothing ->
               let lNm = localIdentOf lId lLvl

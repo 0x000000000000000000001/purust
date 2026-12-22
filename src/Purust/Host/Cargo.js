@@ -47,6 +47,13 @@ export const buildCargoBinary = outDir => binName => release => outputPath => qu
       env.CFLAGS = [env.CFLAGS, "-fno-profile-use"].filter(Boolean).join(" ");
     }
   }
+  const releaseStrip = (process.env.PURUST_RELEASE_STRIP || "").trim();
+  if (release && !pgoGen && (releaseStrip === "symbols" || releaseStrip === "debuginfo" || releaseStrip === "none")) {
+    const hasStrip = /(?:^|\s)-C\s*strip(?:=|\s|$)/.test(env.RUSTFLAGS || "");
+    if (!hasStrip) {
+      env.RUSTFLAGS = [env.RUSTFLAGS, `-Cstrip=${releaseStrip}`].filter(Boolean).join(" ");
+    }
+  }
 
   const result = spawnSync("cargo", args, {
     encoding: "utf8",

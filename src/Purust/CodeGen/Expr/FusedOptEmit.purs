@@ -23,7 +23,7 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn, UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, classifyOrderingTag, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, fieldBase, freeVariables, isTrivialPureArg, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, classifyOrderingTag, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 

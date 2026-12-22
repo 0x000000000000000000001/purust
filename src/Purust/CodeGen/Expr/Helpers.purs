@@ -408,7 +408,6 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName propK) ->
                    let recRef = if Set.member recNm reuseContext.borrowedRefValVars then recNm else "&" <> recNm
                        fIdent = recordFieldIdent renames propK
-                       sf = fieldBase renames propK
                    in "{ let __purust_rf_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> recRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show propK <> ") } }; " <> onRef ("__purust_rf_cow.unwrap_class::<" <> enumName <> ">()") <> " }"
              NeutralExpr (Accessor _ (GetProp _))
                | not reuseContext.devMode
@@ -526,7 +525,6 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName propK) ->
                    let recRef = if Set.member recNm reuseContext.borrowedRefValVars then recNm else "&" <> recNm
                        fIdent = recordFieldIdent renames propK
-                       sf = fieldBase renames propK
                    in "{ let __purust_rf_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> recRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show propK <> ") } }; " <> onRef ("__purust_rf_cow.unwrap_class::<" <> enumName <> ">()") <> " }"
              NeutralExpr (Accessor _ (GetProp _))
                | not reuseContext.devMode

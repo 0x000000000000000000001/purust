@@ -29,7 +29,7 @@ import Purust.CodeGen.Ir.Core (alwaysDiverges, emitStackTupleKeyPart, inferTypeE
 import Purust.CodeGen.Ir.KeyOrd (foldHashMapKeyExprs)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses)
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, firstLazy, firstLazyOr, isArenaLocalVar, isArenaRcInVar)
-import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAllArgTypes, freeVariables, isEffectNode, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ExprCtx, FlatMapKind(..), LinearLoopMapKind(..), LoopContext, ScopedEnvKeyKind(..), ScopedEnvValKind(..), UnboxedRetKind(..))
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics

@@ -226,19 +226,13 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
         else
           Array.fromFoldable (Map.keys resolvedAll)
   releaseLtoEnv <- Process.lookupEnv "PURUST_RELEASE_LTO"
-  releaseStripEnv <- Process.lookupEnv "PURUST_RELEASE_STRIP"
-  let releaseStripExtra = case releaseStripEnv of
-        Just "symbols" -> "strip = \"symbols\"\n"
-        Just "debuginfo" -> "strip = \"debuginfo\"\n"
-        Just "none" -> "strip = \"none\"\n"
-        _ -> ""
-      releaseProfileExtra = (case releaseLtoEnv of
+  let releaseProfileExtra = case releaseLtoEnv of
         Just "thin" -> "lto = \"thin\"\nincremental = false\ncodegen-units = 16\n"
         Just "fat" -> "lto = \"fat\"\nincremental = false\ncodegen-units = 1\n"
         Just "off" -> "incremental = true\ncodegen-units = 64\nlto = \"off\"\n"
         _ ->
           if Array.length activeModKeys <= 512 then "lto = \"thin\"\n"
-          else "incremental = true\ncodegen-units = 64\nlto = \"off\"\n") <> releaseStripExtra
+          else "incremental = true\ncodegen-units = 64\nlto = \"off\"\n"
       rawCrateRefs = Array.mapMaybe (\k ->
         map (\r -> { modKey: k, ffiPath: Map.lookup k ffiPaths, crates: decodeCrateList r.cargo }) (Map.lookup k resolvedAll)
       ) activeModKeys
@@ -431,11 +425,8 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
   writeTextFileIfChanged (outDir <> "/src/main.rs") (if threaded then threadedRust mainEntry else mainEntry)
 
   arenaRecordsEnv <- Process.lookupEnv "PURUST_ARENA_RECORDS"
-  arenaArraysEnv <- Process.lookupEnv "PURUST_ARENA_ARRAYS"
-  let useArenaRecordsAll = threaded && arenaRecordsEnv == Just "all"
-      useArenaRecords = threaded && (arenaRecordsEnv == Just "1" || useArenaRecordsAll)
-      useArenaArrays = threaded && arenaArraysEnv == Just "1"
-  emitCoreCrate outDir threaded allCoreTokens (Just (coreUsage { pruneUnused = useGrouped, arenaRecords = useArenaRecords, arenaRecordsAll = useArenaRecordsAll, arenaArrays = useArenaArrays })) fieldRenameMap typedRecordLayouts allShapes
+  let useArenaRecords = threaded && arenaRecordsEnv /= Just "0"
+  emitCoreCrate outDir threaded allCoreTokens (Just (coreUsage { pruneUnused = useGrouped, arenaRecords = useArenaRecords })) fieldRenameMap typedRecordLayouts allShapes
   when usesGpu do
     let gpuDir = outDir <> "/purust_gpu"
     ensureDir gpuDir
@@ -496,9 +487,7 @@ emitCoreCrate outDir threaded allCoreTokens mbCoreUsage fieldRenameMap typedReco
       coreTokensKey = case mbCoreUsage of
         Just u ->
           let b0 = if u.pruneUnused then allCoreTokens else Array.cons "__all__" allCoreTokens
-              b1 = if u.arenaRecords then Array.cons "__arena_records__" b0 else b0
-              b2 = if u.arenaRecordsAll then Array.cons "__arena_records_all__" b1 else b1
-          in if u.arenaArrays then Array.cons "__arena_arrays__" b2 else b2
+          in if u.arenaRecords then Array.cons "__arena_records__" b0 else b0
         Nothing -> [ "__all__" ]
       coreInputHash = hashCoreInputs exeFp threaded coreTokensKey fieldRenameMap typedRecordLayouts allShapes
   coreLibExists <- FS.exists coreLibPath

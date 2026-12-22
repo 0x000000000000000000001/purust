@@ -21,7 +21,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType)
 import Purust.CodeGen.Ir.Core (clearBranchTargets, inferTypeExpr)
 import Purust.CodeGen.Loop.Analysis (detectUnboxedLetKind)
-import Purust.CodeGen.TypeRepr (localIdentOf, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
+import Purust.CodeGen.TypeRepr (localIdentOf, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
@@ -380,7 +380,6 @@ tryEmitFusedFindMinMaxAlter ctx justReuse justBound newMbLoop spec = do
       errPat = if spec.elseUsesKey then "mut " <> spec.kVar else "_"
       alterFn = if spec.isMax then "__purust_map_alter_max_int" else "__purust_map_alter_min_int"
       rField = recordFieldIdent ctx.renames fieldName
-      fBase = fieldBase ctx.renames fieldName
       missArms =
         if not spec.elseUsesKey && elseCode == nothingCode then
           "        std::option::Option::Some(std::result::Result::Err(_)) | std::option::Option::None => { " <> nothingCode <> " }\n"
@@ -527,7 +526,6 @@ tryEmitFusedFindMinMaxPop ctx justReuse justBound spec = do
         if spec.kIsInt then (if spec.isMax then "__purust_map_pop_max_int" else "__purust_map_pop_min_int")
         else (if spec.isMax then "__purust_map_pop_max_pair" else "__purust_map_pop_min_pair")
       rField = recordFieldIdent ctx.renames fieldName
-      fBase = fieldBase ctx.renames fieldName
       justCode = spec.genArmWith justReuse justBound rw.expr
       nothingCode = spec.genArmWith ctx.reuseContext ctx.bound spec.nothingArm
       vBind = if spec.vIsInt then "let mut " <> spec.vVar <> ": i64 = (__fmm_v_raw).into_int(); " else "let mut " <> spec.vVar <> " = __fmm_v_raw; "

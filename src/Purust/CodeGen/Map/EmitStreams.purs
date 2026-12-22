@@ -374,7 +374,8 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
                     else if borrowKey then "let " <> kP <> " = __k; "
                     else "let mut " <> kP <> " = " <> unboxValRef kTy "__k" <> "; "
             bindV = if vP == "_" then "" else "let mut " <> vP <> " = " <> unboxValRef vTy "__v" <> "; "
-            bodyRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields pBound pAlive false pBody
+            pReuse = if borrowKey then reuseContext { borrowedRefValVars = Set.insert kP reuseContext.borrowedRefValVars } else reuseContext
+            bodyRaw = emitExpr renames valueEnums currentMod allZeroArity pReuse Nothing aritiesMap globalClassFields pBound pAlive false pBody
             bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields pBound pBody
             bodyCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean bodyTy bodyRaw
         in { bind: "", fn: "|__k: &crate::UnknownType, __v: &crate::UnknownType| -> bool { " <> bindK <> bindV <> bodyCode <> " }" }

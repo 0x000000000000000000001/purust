@@ -131,7 +131,7 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                av = fromMaybe "false" (localVarName sArg >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars)
            in Just ("{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; " <> sBind <> cuPrefix <> "Data_String_CodeUnits_slice_cow_ascii(__sl_b, __sl_e, " <> sRef <> ", " <> av <> ") }")
          else case localVarName sArg of
-           Just nm | not (Set.member nm reuseContext.borrowedStrVars), map unwrapType (Map.lookup nm bound) == Just String ->
+           Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams), map unwrapType (Map.lookup nm bound) == Just String ->
              Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("{ let __sl_b: i64 = " <> bCode <> "; let __sl_e: i64 = " <> eCode <> "; (" <> nm <> ").slice_cu(__sl_b, __sl_e) }"))
            _ ->
              let sCode = emitBoxed String alive sArg

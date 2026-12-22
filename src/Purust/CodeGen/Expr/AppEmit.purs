@@ -34,7 +34,7 @@ import Purust.CodeGen.List.SpineFusion (tryEmitSpineFusedCall)
 import Purust.CodeGen.Loop.Analysis (convertUnboxedRet, emitUnboxedVarAs, isBorrowableLocal)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (firstLazy, firstLazyOr)
-import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, fieldBase, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, uncurriedFnArity, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, uncurriedFnArity, unwrapType)
 import Purust.CodeGen.Types (ArrayPushTarget(..), EmitExprFn, FusedOptCall(..), LinearLoopMapKind(..), LoopContext, ReuseContext, ScopedEnvKeyKind(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
@@ -249,6 +249,28 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
       Nothing -> Set.empty
     argBaseCtx = reuseContext { targetUnboxedRet = Nothing, targetCowStr = false, targetUnboxedEffScalar = Nothing, targetArrayPush = Nothing }
     borrowEnv = { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, calleeDefArgs, argsArray, argsFree, isTco: isJust tcoLoopParams }
+    roStrMapMatch = case directCallName modNameStr fn of
+      Just fullName ->
+        let n = lookupArity fullName
+        in if n > 0 && Array.length argsArray == n then
+             case Map.lookup fullName reuseContext.roStrMapFns of
+               Just ro -> case Array.index argsArray ro.paramIdx of
+                 Just mArg ->
+                   if maybe false (\lm -> lm.kind == LinearRoStrHashMap) (localVarName mArg >>= \mNm -> Map.lookup mNm reuseContext.linearLoopMaps)
+                      || (case stripCodegenWrappers mArg of
+                           NeutralExpr (App sFn sArgs) -> case MapIntrinsics.matchMapIntrinsicCall modNameStr reuseContext.localOrdKinds true true sFn (NonEmptyArray.toArray sArgs) of
+                             Just (SetFromFoldableArray { keyKind: Just OrdString }) -> true
+                             _ -> false
+                           NeutralExpr (UncurriedApp sFn sArgs) -> case MapIntrinsics.matchMapIntrinsicCall modNameStr reuseContext.localOrdKinds true true sFn sArgs of
+                             Just (SetFromFoldableArray { keyKind: Just OrdString }) -> true
+                             _ -> false
+                           _ -> false)
+                   then Just ro
+                   else Nothing
+                 Nothing -> Nothing
+               Nothing -> Nothing
+           else Nothing
+      Nothing -> Nothing
     skipOwnedArg i = case mbLoop, mbFnName of
       Just loop, Just n | n == loop.name && Array.length argsArray == Array.length loop.params ->
         let paramMapHit :: forall v. Map.Map String v -> Boolean
@@ -281,23 +303,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
           else
             let n = lookupArity fullName
             in if n > 0 && Array.length argsArray == n then
-                 let roInfo = case Map.lookup fullName reuseContext.roStrMapFns of
-                       Just ro -> case Array.index argsArray ro.paramIdx of
-                         Just mArg ->
-                           if maybe false (\lm -> lm.kind == LinearRoStrHashMap) (localVarName mArg >>= \mNm -> Map.lookup mNm reuseContext.linearLoopMaps)
-                              || (case stripCodegenWrappers mArg of
-                                   NeutralExpr (App sFn sArgs) -> case MapIntrinsics.matchMapIntrinsicCall modNameStr reuseContext.localOrdKinds true true sFn (NonEmptyArray.toArray sArgs) of
-                                     Just (SetFromFoldableArray { keyKind: Just OrdString }) -> true
-                                     _ -> false
-                                   NeutralExpr (UncurriedApp sFn sArgs) -> case MapIntrinsics.matchMapIntrinsicCall modNameStr reuseContext.localOrdKinds true true sFn sArgs of
-                                     Just (SetFromFoldableArray { keyKind: Just OrdString }) -> true
-                                     _ -> false
-                                   _ -> false)
-                           then Just ro
-                           else Nothing
-                         Nothing -> Nothing
-                       _ -> Nothing
-                 in case roInfo of
+                 case roStrMapMatch of
                    Just ro -> i == ro.paramIdx || maybe false (Set.member i) (Map.lookup fullName reuseContext.strBorrowFns)
                    Nothing -> fullName == "Data_String_Common_split" || case Map.lookup fullName reuseContext.strBorrowFns, Map.lookup fullName reuseContext.adtBorrowFns of
                      Just sIdxs, _ -> Set.member i sIdxs
@@ -439,7 +445,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
     isAnyTcoCall = case mbLoop of
       Just { name: ln, params: lp, tco: true } -> m == Array.length lp && (mbFnName == Just ln || directCallName modNameStr fn == Just ln)
       _ -> false
-    specialEnv = { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, appTy, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, directValLocal, lookupArity, isAnyTcoCall }
+    specialEnv = { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, argBaseCtx, targetUnboxed, mbLoop, aritiesMap, globalClassFields, bound, alive, appTy, fn, argsArray, argsCodeArray, argsFree, argTypeAt, borrowEnv, directValLocal, lookupArity, isAnyTcoCall, isRoStrMapCall: isJust roStrMapMatch }
     emitTcoJump lp =
       let tempsArr = emitTcoTemps tcoEnv lp
           tempsStr = String.joinWith "" (Array.mapMaybe (\i -> Array.index tempsArr i) tcoEvalOrder)
@@ -717,7 +723,6 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
                   argBinds = Array.mapWithIndex (\i aCode -> "let __rc_a" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields modNameStr Any (argTypeAt i) aCode <> "; ") argsCodeArray
                   argNames = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__rc_a" <> show i) argsCodeArray)
                   fIdent = recordFieldIdent renames k
-                  fBase = fieldBase renames k
                   callExpr = "{ " <> String.joinWith "" argBinds <> "let __rb = " <> baseRef <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> fIdent <> ".as_ref().unwrap().call_func" <> show m <> "(" <> argNames <> ") } else { purust_core::cold_call(|| (__rb.__purust_dyn_borrow_slow(" <> show k <> ")).call_func" <> show m <> "(" <> argNames <> ")) } }"
               in Just (wrapTargetBoxed (boxUnbox renames valueEnums globalClassFields modNameStr appTy Any callExpr))
         _ -> Nothing

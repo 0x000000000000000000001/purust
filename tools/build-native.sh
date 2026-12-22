@@ -109,6 +109,10 @@ cp "$ROOT/Cargo.toml" "$WORK/Cargo.toml"
   echo "      path: \"$PBO_DIR\""
   echo "    mu:"
   echo "      path: \"$MU_DIR\""
+  if [[ -d "$HTDOCS/purwgsl/kernel" ]]; then
+    echo "    purwgsl-kernel:"
+    echo "      path: \"$HTDOCS/purwgsl/kernel\""
+  fi
   for d in "$LIB_ROOT"/purust-*; do
     if [[ -d "$d" && -f "$d/spago.yaml" ]]; then
       base="$(basename "$d")"

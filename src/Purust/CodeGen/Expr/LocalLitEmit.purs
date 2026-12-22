@@ -252,7 +252,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
             if reuseContext.targetUnboxedRet == Just UnboxedStrArray then vecVar else vecVar <> ".into_value()"
           Nothing, Just vecVar, _ -> case reuseContext.inPlaceCompact of
             Just ip | ip.svParam == name ->
-              "{ " <> ip.vecVar <> ".truncate(" <> ip.writeVar <> "); *std::rc::Rc::get_mut(&mut " <> ip.rcVar <> ").unwrap() = " <> ip.vecVar <> "; purust_core::Value::Array(" <> ip.rcVar <> ") }"
+              "{ " <> ip.vecVar <> ".truncate(" <> ip.writeVar <> "); *perceus_ptr::PerceusPtr::get_mut(&mut " <> ip.rcVar <> ").unwrap() = " <> ip.vecVar <> "; purust_core::Value::Array(" <> ip.rcVar <> ") }"
             _ -> "crate::mk_array(" <> vecVar <> ")"
           Nothing, Nothing, Just lm | lm.kind == LinearStringMap -> lm.varName <> ".into_map()"
           Nothing, Nothing, Just lm | lm.kind == LinearStringIntMap -> lm.varName <> ".into_map_int()"

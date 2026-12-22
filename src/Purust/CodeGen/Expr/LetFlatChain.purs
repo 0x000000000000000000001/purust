@@ -24,7 +24,7 @@ import Data.String as String
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendSyntax(..), Level, Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Level, Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (projectionChain)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
@@ -515,57 +515,157 @@ tryEmitAltJoinTco { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
 
 -- | Sink pure leading `Let` bindings that are only used in the RHS of a
 -- | short-circuiting `OpBooleanAnd` / `OpBooleanOr` into that RHS so ANF
--- | lifting never defeats short-circuit evaluation.
+-- | lifting never defeats short-circuit evaluation, including chained boolean
+-- | expressions in intermediate `Let` bindings and `Branch` head guards.
 sinkShortCircuitLets :: Maybe Ident -> Level -> NeutralExpr -> NeutralExpr -> Maybe NeutralExpr
 sinkShortCircuitLets mbId0 lvl0 val0 body0 =
   let
     collectLets acc e = case stripCodegenWrappers e of
       NeutralExpr (Let mId l v b) ->
-        collectLets (Array.snoc acc { mbId: mId, lvl: l, name: localIdentOf mId l, val: v }) b
-      other -> Tuple acc other
+        collectLets (Cons { mbId: mId, lvl: l, name: localIdentOf mId l, val: v, fvs: freeVariables v } acc) b
+      _ -> Tuple (Array.reverse (Array.fromFoldable acc)) e
     wrapLets ls inner = Array.foldr (\l acc -> NeutralExpr (Let l.mbId l.lvl l.val acc)) inner ls
     isPureSinkable v = not (isEffectNode v) && not (alwaysDiverges v)
-    splitForRhs allLets neededInit rhsExpr =
-      let step l st =
-            let nmUsedBefore = Set.member l.name st.needed
-                shadowsKept = Set.member l.name st.keptNames
-            in if nmUsedBefore || shadowsKept || not (isPureSinkable l.val) then
-                 { kept: Array.cons l st.kept
-                 , sunk: st.sunk
-                 , needed: Set.union (Set.delete l.name st.needed) (freeVariables l.val)
-                 , keptNames: Set.insert l.name st.keptNames
-                 , rhsNeeded: st.rhsNeeded
+    addCount m nm = Map.alter (\mb -> Just (fromMaybe 0 mb + 1)) nm m
+    decCount m nm = Map.alter (\mb -> case mb of
+      Just n | n > 1 -> Just (n - 1)
+      _ -> Nothing) nm m
+    matchBoolOp e = case stripCodegenWrappers e of
+      NeutralExpr (PrimOp (Op2 op lhs rhs)) | op == OpBooleanAnd || op == OpBooleanOr ->
+        Just { op, lhs, rhs, rewrap: identity }
+      NeutralExpr (PrimOp (Op1 OpBooleanNot inner)) -> case stripCodegenWrappers inner of
+        NeutralExpr (PrimOp (Op2 op lhs rhs)) | op == OpBooleanAnd || op == OpBooleanOr ->
+          Just { op, lhs, rhs, rewrap: \x -> NeutralExpr (PrimOp (Op1 OpBooleanNot x)) }
+        _ -> Nothing
+      _ -> Nothing
+    replaceBranch e newBranch = case e of
+      NeutralExpr (Typed ty inner) -> NeutralExpr (Typed ty (replaceBranch inner newBranch))
+      NeutralExpr (Syn.TypeApp inner t) -> NeutralExpr (Syn.TypeApp (replaceBranch inner newBranch) t)
+      _ -> newBranch
+    splitForRhs prefixLets prefixCounts innerLets neededInit rhsFvs =
+      let
+        innerCounts = Array.foldl (\m l -> addCount m l.name) prefixCounts innerLets
+        initRhsNeeded = Set.filter (\nm -> Map.member nm innerCounts) rhsFvs
+        stepOne isInner availCounts l st =
+          let nmUsedBefore = Set.member l.name st.needed
+              shadowsKept = Set.member l.name st.keptNames
+              capturedByKept = not (Set.isEmpty (Set.intersection l.fvs st.keptNames))
+          in if nmUsedBefore || shadowsKept || capturedByKept || not (isPureSinkable l.val) then
+               st
+                 { prefixKept = if isInner then st.prefixKept else Cons l st.prefixKept
+                 , innerKept = if isInner then Cons l st.innerKept else st.innerKept
+                 , needed = Set.union (Set.delete l.name st.needed) l.fvs
+                 , keptNames = Set.insert l.name st.keptNames
+                 , rhsNeeded = Set.delete l.name st.rhsNeeded
                  }
-               else if Set.member l.name st.rhsNeeded then
-                 { kept: st.kept
-                 , sunk: Array.cons l st.sunk
-                 , needed: st.needed
-                 , keptNames: st.keptNames
-                 , rhsNeeded: Set.union (Set.delete l.name st.rhsNeeded) (freeVariables l.val)
+             else if Set.member l.name st.rhsNeeded then
+               st
+                 { sunk = Cons l st.sunk
+                 , prefixSunk = if isInner then st.prefixSunk else Cons l st.prefixSunk
+                 , rhsNeeded = Set.union (Set.delete l.name st.rhsNeeded) (Set.filter (\nm -> Map.member nm availCounts) l.fvs)
                  }
-               else
-                 { kept: Array.cons l st.kept
-                 , sunk: st.sunk
-                 , needed: Set.union (Set.delete l.name st.needed) (freeVariables l.val)
-                 , keptNames: Set.insert l.name st.keptNames
-                 , rhsNeeded: st.rhsNeeded
+             else
+               st
+                 { prefixKept = if isInner then st.prefixKept else Cons l st.prefixKept
+                 , innerKept = if isInner then Cons l st.innerKept else st.innerKept
+                 , needed = Set.union (Set.delete l.name st.needed) l.fvs
+                 , keptNames = Set.insert l.name st.keptNames
+                 , rhsNeeded = Set.delete l.name st.rhsNeeded
                  }
-          res = Array.foldr step { kept: [], sunk: [], needed: neededInit, keptNames: Set.empty, rhsNeeded: freeVariables rhsExpr } allLets
-      in if Array.null res.sunk then Nothing else Just { kept: res.kept, sunk: res.sunk }
-    Tuple outerTail finalE = collectLets [ { mbId: mbId0, lvl: lvl0, name: localIdentOf mbId0 lvl0, val: val0 } ] body0
-  in case finalE of
-    NeutralExpr (PrimOp (Op2 op lhs rhs)) | op == OpBooleanAnd || op == OpBooleanOr ->
-      map (\r -> wrapLets r.kept (NeutralExpr (PrimOp (Op2 op lhs (wrapLets r.sunk rhs))))) (splitForRhs outerTail (freeVariables lhs) rhs)
-    _ ->
-      -- Also handle a chain `[outer...] -> Let r (inner... -> lhs && rhs) rest`
-      -- where `outer...` and `inner...` are only used in `rhs`.
-      case Array.unsnoc outerTail of
-        Just { init: outerPrefix, last: lastLet } ->
-          let Tuple innerLets innerTail = collectLets [] lastLet.val
-          in case innerTail of
-            NeutralExpr (PrimOp (Op2 op lhs rhs)) | op == OpBooleanAnd || op == OpBooleanOr ->
-              let allLets = outerPrefix <> innerLets
-                  neededInit = Set.union (freeVariables lhs) (Set.delete lastLet.name (freeVariables finalE))
-              in map (\r -> wrapLets r.kept (NeutralExpr (Let lastLet.mbId lastLet.lvl (NeutralExpr (PrimOp (Op2 op lhs (wrapLets r.sunk rhs)))) finalE))) (splitForRhs allLets neededInit rhs)
-            _ -> Nothing
-        Nothing -> Nothing
+        scanArr isInner availCounts arr st0 =
+          let go i st
+                | i < 0 = st
+                | not isInner && Set.isEmpty st.rhsNeeded =
+                    st { untouchedPrefixEnd = i + 1 }
+                | otherwise = case Array.index arr i of
+                    Just l -> go (i - 1) (stepOne isInner availCounts l st)
+                    Nothing -> st
+          in go (Array.length arr - 1) st0
+      in if Set.isEmpty initRhsNeeded then Nothing
+         else
+           let st0 =
+                 { prefixKept: Nil
+                 , innerKept: Nil
+                 , sunk: Nil
+                 , prefixSunk: Nil
+                 , needed: neededInit
+                 , keptNames: Set.empty
+                 , rhsNeeded: initRhsNeeded
+                 , untouchedPrefixEnd: 0
+                 }
+               st1 = scanArr true innerCounts innerLets st0
+               st1' = st1 { rhsNeeded = Set.filter (\nm -> Map.member nm prefixCounts) st1.rhsNeeded }
+               st2 = scanArr false prefixCounts prefixLets st1'
+           in case st2.sunk of
+                Nil -> Nothing
+                _ ->
+                  let prefixKeptArr =
+                        if st2.untouchedPrefixEnd > 0
+                        then Array.slice 0 st2.untouchedPrefixEnd prefixLets <> Array.fromFoldable st2.prefixKept
+                        else Array.fromFoldable st2.prefixKept
+                  in Just
+                       { prefixKept: prefixKeptArr
+                       , innerKept: Array.fromFoldable st2.innerKept
+                       , sunk: Array.fromFoldable st2.sunk
+                       , prefixSunk: Array.fromFoldable st2.prefixSunk
+                       }
+    Tuple outerTail finalE = collectLets (Cons { mbId: mbId0, lvl: lvl0, name: localIdentOf mbId0 lvl0, val: val0, fvs: freeVariables val0 } Nil) body0
+    outerCounts = Array.foldl (\m l -> addCount m l.name) Map.empty outerTail
+    -- Step A: try sinking into `finalE` if it is a short-circuit op or a `Branch` whose head guard is one.
+    stepA = case matchBoolOp finalE of
+      Just { op, lhs, rhs, rewrap } ->
+        case splitForRhs outerTail outerCounts [] (freeVariables lhs) (freeVariables rhs) of
+          Just r ->
+            let counts' = Array.foldl (\m s -> decCount m s.name) outerCounts r.prefixSunk
+                newFinal = rewrap (NeutralExpr (PrimOp (Op2 op lhs (wrapLets r.sunk rhs))))
+            in { lets: r.prefixKept, counts: counts', body: newFinal, changed: true }
+          Nothing -> { lets: outerTail, counts: outerCounts, body: finalE, changed: false }
+      Nothing -> case stripCodegenWrappers finalE of
+        NeutralExpr (Branch bs def) ->
+          let Pair headCond headArm = NonEmptyArray.head bs
+              tailBs = Array.drop 1 (NonEmptyArray.toArray bs)
+          in case matchBoolOp headCond of
+               Just { op, lhs, rhs, rewrap } ->
+                 let neededInit = Set.unions
+                       ([ freeVariables lhs, freeVariables headArm, freeVariables def ]
+                        <> map (\(Pair c a) -> Set.union (freeVariables c) (freeVariables a)) tailBs)
+                 in case splitForRhs outerTail outerCounts [] neededInit (freeVariables rhs) of
+                      Just r ->
+                        let counts' = Array.foldl (\m s -> decCount m s.name) outerCounts r.prefixSunk
+                            newCond = rewrap (NeutralExpr (PrimOp (Op2 op lhs (wrapLets r.sunk rhs))))
+                            newBs = NonEmptyArray.cons' (Pair newCond headArm) tailBs
+                            newFinal = replaceBranch finalE (NeutralExpr (Branch newBs def))
+                        in { lets: r.prefixKept, counts: counts', body: newFinal, changed: true }
+                      Nothing -> { lets: outerTail, counts: outerCounts, body: finalE, changed: false }
+               Nothing -> { lets: outerTail, counts: outerCounts, body: finalE, changed: false }
+        _ -> { lets: outerTail, counts: outerCounts, body: finalE, changed: false }
+    -- Step B: walk the remaining chain right-to-left so every intermediate
+    -- `OpBooleanAnd` / `OpBooleanOr` binding also sinks its RHS-only prefix.
+    walkChain curLets rightLets afterFvs prefixCounts changed = case Array.unsnoc curLets of
+      Nothing ->
+        if changed then Just (wrapLets (Array.fromFoldable rightLets) stepA.body)
+        else Nothing
+      Just { init: prefix, last: cur } ->
+        let prefixCounts' = decCount prefixCounts cur.name
+            Tuple innerLets innerTail = collectLets Nil cur.val
+            afterWithoutCur = Set.delete cur.name afterFvs
+        in case matchBoolOp innerTail of
+             Just { op, lhs, rhs, rewrap } ->
+               let lhsFvs = freeVariables lhs
+                   rhsFvs = freeVariables rhs
+                   neededInit = Set.union lhsFvs afterWithoutCur
+               in case splitForRhs prefix prefixCounts' innerLets neededInit rhsFvs of
+                    Just r ->
+                      let newRhs = wrapLets r.sunk rhs
+                          newVal = wrapLets r.innerKept (rewrap (NeutralExpr (PrimOp (Op2 op lhs newRhs))))
+                          sunkRhsFvs = Array.foldr (\s acc -> Set.union (Set.delete s.name acc) s.fvs) rhsFvs r.sunk
+                          opFvs = Set.union lhsFvs sunkRhsFvs
+                          newFvs = Array.foldr (\k acc -> Set.union (Set.delete k.name acc) k.fvs) opFvs r.innerKept
+                          cur' = cur { val = newVal, fvs = newFvs }
+                          prefixCounts'' = Array.foldl (\m s -> decCount m s.name) prefixCounts' r.prefixSunk
+                      in walkChain r.prefixKept (Cons cur' rightLets) (Set.union afterWithoutCur newFvs) prefixCounts'' true
+                    Nothing ->
+                      walkChain prefix (Cons cur rightLets) (Set.union afterWithoutCur cur.fvs) prefixCounts' changed
+             Nothing ->
+               walkChain prefix (Cons cur rightLets) (Set.union afterWithoutCur cur.fvs) prefixCounts' changed
+  in walkChain stepA.lets Nil (freeVariables stepA.body) stepA.counts stepA.changed

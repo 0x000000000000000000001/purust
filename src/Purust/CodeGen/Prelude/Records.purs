@@ -276,7 +276,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
           ) structFields
           vtableName = "__PURUST_VTABLE_" <> structName
           useArenaRecord = case mbUsage of
-            Just u -> u.arenaRecordsAll || (u.arenaRecords && not (Set.member structName u.mutatedStructs))
+            Just u -> u.arenaRecords && not (Set.member structName u.mutatedStructs)
             Nothing -> false
           recordAllocFn = if useArenaRecord then "perceus_ptr::PerceusPtr::new_arena" else "perceus_ptr::PerceusPtr::new"
           vtableDecl =

@@ -348,7 +348,7 @@ emitCtorSaturatedArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                                | fTy == tyNameStr && fCn == ctorName && fIdx == i ->
                                    localVarName base >>= \nm ->
                                      let r = operandType base
-                                     in if not (Set.member nm reuseContext.borrowedAdtVars) && not (Map.member nm reuseContext.unboxedVars) && (r == expectedRepr || r == "crate::UnknownType" || r == "purust_core::Value")
+                                     in if not (Set.member nm reuseContext.borrowedAdtVars) && not (Set.member nm reuseContext.borrowedRcAdtVars) && not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.borrowedTupleVars) && not (Map.member nm reuseContext.stackListParams) && not (Map.member nm reuseContext.worklistTupleParams) && (r == expectedRepr || r == "crate::UnknownType" || r == "purust_core::Value")
                                         then Just { nm, isAny: r /= expectedRepr }
                                         else Nothing
                              _ -> Nothing

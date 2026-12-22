@@ -40,6 +40,28 @@ isClosedStaticFunc actArity s =
   in SCU.take (SCU.length prefix) stripped == prefix
     && SCU.drop (SCU.length stripped - 1) stripped == ")"
 
+isDivergingTcoBlock :: String -> Boolean
+isDivergingTcoBlock code =
+  let tail = SCU.takeRight 96 code
+      stripTrailing s =
+        let n = SCU.length s
+        in if n == 0 then s
+           else case SCU.takeRight 1 s of
+             "}" -> stripTrailing (SCU.take (n - 1) s)
+             "\n" -> stripTrailing (SCU.take (n - 1) s)
+             " " -> stripTrailing (SCU.take (n - 1) s)
+             _ -> s
+      trimmed = stripTrailing tail
+  in SCU.take 1 code == "{" &&
+       (SCU.takeRight 9 trimmed == "continue;"
+         || case String.lastIndexOf (Pattern "continue '__purust_tco_") trimmed of
+              Just idx ->
+                let rest = SCU.drop idx trimmed
+                in SCU.takeRight 1 rest == ";"
+                  && not (String.contains (Pattern "\n") rest)
+                  && not (String.contains (Pattern "}") rest)
+              Nothing -> false)
+
 -- Keep every recursive step of the reference independent of the native path.
 boxUnboxPure :: Map.Map String String -> ValueEnums -> Map.Map String (Array (Tuple String ExprType)) -> String -> ExprType -> ExprType -> String -> String
 boxUnboxPure renames valueEnums globalClassFields currentMod expected actual code =
@@ -52,7 +74,7 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
     -- allocates an array for every character in the native strings library.
     if expStr == actStr then code
     else if SCU.take (SCU.length "unimplemented!()") code == "unimplemented!()" || (SCU.take (SCU.length "/* Typed ") code == "/* Typed " && String.contains (Pattern "unimplemented!()") code && not (String.contains (Pattern "\n") code)) then code
-    else if SCU.drop (SCU.length code - 15) code == "continue;\n    }" || (SCU.takeRight 7 code == ";\n    }" && String.contains (Pattern "continue '__purust_tco_") (SCU.takeRight 80 code)) then code
+    else if isDivergingTcoBlock code then code
     else case unwrapType expected, unwrapType actual of
       Func expArgs expRet, Func actArgs actRet ->
         let expArity = Array.length expArgs

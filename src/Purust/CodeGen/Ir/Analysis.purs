@@ -26,7 +26,7 @@ import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), maybe)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
@@ -41,7 +41,7 @@ import Purust.CodeGen.Ir.CountedLoop (countedUsizeExpr, matchBoundedLocalExpr, r
 import Purust.CodeGen.Ir.EffTailRec (evalEffectCode, expandSmallDirectEffCalls, extractTailRecCallback, isEffectOrSTType, isEffectType, mergePayload, stripEffectLambda, stripEffectWrappers, tailRecEffectCall) as EffTailRecReExport
 import Purust.CodeGen.Ir.FusedBranches (allNonRecLeavesHaveCtor, canHitFailCtor, extractFusedPeekBranch, extractFusedPeekBranchGuarded, extractFusedPeekLet, extractFusedTryBranch, replaceEitherField, replaceJustField) as FusedBranchesReExport
 import Purust.CodeGen.Ir.UnboxedVars (computeLocalCtorHelpers, computeLocalRecordHelpers, copyScalarType, disjointTupleMoveVars, extractTupleCtorArgs, matchFusedOptCall, matchUnboxedAdtCtorExpr, matchUnboxedVarAccess, onlyCtorFieldOrTagReads, unboxedAccessFieldTy, varUsesTagOrField) as UnboxedVarsReExport
-import Purust.CodeGen.TypeRepr (boundNames, directCallName, exprChildren, getTyPrefix, localVarName, recordStructName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, directCallName, exprChildren, getTyPrefix, localIdentOf, localVarName, recordStructName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (LoopContext, ReuseContext)
 
 uniqueRecordShapeForField :: Map.Map String String -> Set.Set String -> String -> Maybe { structName :: String }
@@ -55,28 +55,44 @@ uniqueRecordShapeForField renames knownShapes prop =
     _ -> Nothing
 
 continuesLoop :: String -> Maybe LoopContext -> NeutralExpr -> Boolean
-continuesLoop currentMod mbLoop = go
+continuesLoop currentMod mbLoop = go Set.empty
   where
   callee (NeutralExpr (Typed _ inner)) = callee inner
   callee (NeutralExpr (Syn.TypeApp inner _)) = callee inner
   callee (NeutralExpr (Var qualified@(Qualified _ (Ident name)))) =
     Just (getTyPrefix currentMod qualified <> sanitizeIdent name)
-  callee (NeutralExpr (Local (Just (Ident name)) _)) = Just (sanitizeIdent name)
+  callee (NeutralExpr (Local mbId lvl)) = Just (localIdentOf mbId lvl)
   callee _ = Nothing
 
-  go (NeutralExpr syntax) = case syntax of
-    Typed _ inner -> go inner
-    Syn.TypeApp inner _ -> go inner
-    EffectDefer inner -> go inner
-    Let _ _ _ body -> go body
-    LetRec _ _ body -> go body
-    Branch branches fallback -> go fallback && Array.all (\(Pair _ body) -> go body) (NonEmptyArray.toArray branches)
-    App fn args -> case mbLoop, callee fn of
-      Just loop, Just name -> loop.tco && name == loop.name && NonEmptyArray.length args == Array.length loop.params
-      _, _ -> false
-    UncurriedApp fn args -> case mbLoop, callee fn of
-      Just loop, Just name -> loop.tco && name == loop.name && Array.length args == Array.length loop.params
-      _, _ -> false
+  unitJoinBody (NeutralExpr syn) = case syn of
+    Typed _ inner -> unitJoinBody inner
+    Syn.TypeApp inner _ -> unitJoinBody inner
+    Abs ps b | NonEmptyArray.length ps == 1 -> Just b
+    UncurriedAbs ps b | Array.length ps == 1 -> Just b
+    _ -> Nothing
+
+  go joins (NeutralExpr syntax) = case syntax of
+    Typed _ inner -> go joins inner
+    Syn.TypeApp inner _ -> go joins inner
+    EffectDefer inner -> go joins inner
+    Let mbId lvl val body ->
+      let nm = localIdentOf mbId lvl
+          joins' = case unitJoinBody val of
+            Just jb | go joins jb -> Set.insert nm joins
+            _ -> Set.delete nm joins
+      in go joins' body
+    LetRec _ _ body -> go joins body
+    Branch branches fallback -> go joins fallback && Array.all (\(Pair _ body) -> go joins body) (NonEmptyArray.toArray branches)
+    App fn args ->
+      (NonEmptyArray.length args == 1 && maybe false (\ln -> Set.member ln joins) (localVarName fn))
+        || case mbLoop, callee fn of
+          Just loop, Just name -> loop.tco && name == loop.name && NonEmptyArray.length args == Array.length loop.params
+          _, _ -> false
+    UncurriedApp fn args ->
+      (Array.length args == 1 && maybe false (\ln -> Set.member ln joins) (localVarName fn))
+        || case mbLoop, callee fn of
+          Just loop, Just name -> loop.tco && name == loop.name && Array.length args == Array.length loop.params
+          _, _ -> false
     _ -> false
 
 paramIsInvariantInSelfCalls :: String -> String -> Int -> String -> NeutralExpr -> Boolean

@@ -28,7 +28,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), UnboxedRetKind(..), LoopContext, ExprCtx)
-import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, stripCodegenWrappers, directCallName, arrayIntrinsicCall, localVarName, extractFoldStep2, freeVariables, fieldBase, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, extractFusedUnconsBranch)
+import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, stripCodegenWrappers, directCallName, arrayIntrinsicCall, localVarName, extractFoldStep2, freeVariables, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, extractFusedUnconsBranch)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, clearBranchTargets, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (continuesLoop, argLoopContext, extractFusedPeekBranch, evalEffectCode)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)

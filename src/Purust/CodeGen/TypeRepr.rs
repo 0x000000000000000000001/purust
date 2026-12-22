@@ -471,10 +471,20 @@ fn purust_codegen_simple_coercion<'a>(
     let actual = purust_codegen_unwrap(actual)?;
     let exp = purust_codegen_render_unwrapped(enums, current_mod, true, &expected)?;
     let act = purust_codegen_render_unwrapped(enums, current_mod, true, &actual)?;
+    let is_diverging_tco_block = if code.starts_with('{') {
+        let tail = &code[code.len().saturating_sub(96)..];
+        let trimmed = tail.trim_end_matches(|c| c == '}' || c == '\n' || c == ' ');
+        trimmed.ends_with("continue;")
+            || trimmed.rfind("continue '__purust_tco_").is_some_and(|idx| {
+                let rest = &trimmed[idx..];
+                rest.ends_with(';') && !rest.contains('\n') && !rest.contains('}')
+            })
+    } else {
+        false
+    };
     if exp == act || code.starts_with("unimplemented!()")
         || (code.starts_with("/* Typed ") && code.contains("unimplemented!()") && !code.contains('\n'))
-        || code.ends_with("continue;\n    }")
-        || (code.ends_with(";\n    }") && code.get(code.len().saturating_sub(80)..).is_some_and(|t| t.contains("continue '__purust_tco_"))) {
+        || is_diverging_tco_block {
         return Some(PurustCodegenCoercion::Wrap("", ""));
     }
     if matches!(expected, PurustCodegenRenderType::Func { .. } | PurustCodegenRenderType::Plain(ExprType::ADT(..)))

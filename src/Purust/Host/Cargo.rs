@@ -65,8 +65,9 @@ pub fn buildCargoBinary(
     } else {
         None
     };
+    let mut extra_rustflags: Vec<String> = Vec::new();
     if !pgo_gen.trim().is_empty() {
-        let mut flag = format!("-Cprofile-generate={}", resolve_abs(pgo_gen.trim()));
+        extra_rustflags.push(format!("-Cprofile-generate={}", resolve_abs(pgo_gen.trim())));
         let cur_flags = std::env::var("RUSTFLAGS").unwrap_or_default();
         let has_lto = cur_flags.contains("-Clto") || cur_flags.contains("-C lto");
         let lto_env = std::env::var("PURUST_RELEASE_LTO").unwrap_or_default();
@@ -76,21 +77,33 @@ pub fn buildCargoBinary(
             && gen_lto_env.trim() != "fat"
             && !has_lto
         {
-            flag.push_str(" -Clto=thin");
+            extra_rustflags.push("-Clto=thin".to_owned());
         }
-        cmd.env("RUSTFLAGS", append_flag("RUSTFLAGS", &flag));
         if cfg!(target_os = "macos") {
             cmd.env("CFLAGS", append_flag("CFLAGS", "-fno-profile-generate"));
         }
     } else if !pgo_use.trim().is_empty() {
-        let flag = format!(
+        extra_rustflags.push(format!(
             "-Cprofile-use={} -Cllvm-args=-pgo-warn-missing-function",
             resolve_abs(pgo_use.trim())
-        );
-        cmd.env("RUSTFLAGS", append_flag("RUSTFLAGS", &flag));
+        ));
         if cfg!(target_os = "macos") {
             cmd.env("CFLAGS", append_flag("CFLAGS", "-fno-profile-use"));
         }
+    }
+    let release_strip = std::env::var("PURUST_RELEASE_STRIP").unwrap_or_default();
+    let release_strip = release_strip.trim();
+    if release
+        && pgo_gen.trim().is_empty()
+        && matches!(release_strip, "symbols" | "debuginfo" | "none")
+    {
+        let cur_flags = std::env::var("RUSTFLAGS").unwrap_or_default();
+        if !cur_flags.contains("-Cstrip") && !cur_flags.contains("-C strip") {
+            extra_rustflags.push(format!("-Cstrip={}", release_strip));
+        }
+    }
+    if !extra_rustflags.is_empty() {
+        cmd.env("RUSTFLAGS", append_flag("RUSTFLAGS", &extra_rustflags.join(" ")));
     }
     let output = match cmd.output() {
         Ok(o) => o,

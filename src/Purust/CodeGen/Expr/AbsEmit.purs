@@ -152,16 +152,17 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
       cloneOutsideExpr = closureCloneOutsideExpr reuseContext
     in if isFuncN then
       let
-        bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
-        rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
-        
         remainingArgs = Array.drop arity expectedArgTys
         innermostExpectedRetTy = if Array.length remainingArgs > 0 then Func remainingArgs expectedRetTy else expectedRetTy
         boxedBody = if executeEffect then
-            boxUnbox renames valueEnums globalClassFields currentMod innermostExpectedRetTy Any ("(" <> rawCode <> ").unwrap_func1()(purust_core::Value::Unit)")
+            let rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
+            in boxUnbox renames valueEnums globalClassFields currentMod innermostExpectedRetTy Any ("(" <> rawCode <> ").unwrap_func1()(purust_core::Value::Unit)")
           else case tryEmitAdaptedAbs emitExpr renames valueEnums currentMod allZeroArity absReuse aritiesMap globalClassFields newBound capturedVars innermostExpectedRetTy body of
             Just adapted -> adapted
-            Nothing -> boxUnbox renames valueEnums globalClassFields currentMod innermostExpectedRetTy bodyTy rawCode
+            Nothing ->
+              let bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
+                  rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
+              in boxUnbox renames valueEnums globalClassFields currentMod innermostExpectedRetTy bodyTy rawCode
         
         argsCodeArr = Array.mapWithIndex (\i _ -> "mut _a" <> show i <> ": " <> codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Array.index expectedArgTys i))) paramsArr
         argsCode = String.joinWith ", " argsCodeArr
@@ -204,15 +205,17 @@ genAbsWithEffect emitExpr renames executeEffect valueEnums currentMod allZeroAri
           freeVars: expandLocalFnCaptures absReuse.localDirectFns (freeVariables body), 
           isInnermost: true, 
           code: 
-            let bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
-                rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
-                remainingArgs = Array.drop (Array.length paramsArr) expectedArgTys
+            let remainingArgs = Array.drop (Array.length paramsArr) expectedArgTys
                 innermostExpectedRetTy = if Array.length remainingArgs > 0 then Func remainingArgs expectedRetTy else expectedRetTy
             in if executeEffect then
-                 boxUnbox renames valueEnums globalClassFields currentMod innermostExpectedRetTy Any ("(" <> rawCode <> ").unwrap_func1()(purust_core::Value::Unit)")
+                 let rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
+                 in boxUnbox renames valueEnums globalClassFields currentMod innermostExpectedRetTy Any ("(" <> rawCode <> ").unwrap_func1()(purust_core::Value::Unit)")
                else case tryEmitAdaptedAbs emitExpr renames valueEnums currentMod allZeroArity absReuse aritiesMap globalClassFields newBound capturedVars innermostExpectedRetTy body of
                  Just adapted -> adapted
-                 Nothing -> boxUnbox renames valueEnums globalClassFields currentMod innermostExpectedRetTy bodyTy rawCode
+                 Nothing ->
+                   let bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
+                       rawCode = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
+                   in boxUnbox renames valueEnums globalClassFields currentMod innermostExpectedRetTy bodyTy rawCode
         }
         
         finalState = Array.foldr (\(Tuple i p) st -> 

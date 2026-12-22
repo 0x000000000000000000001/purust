@@ -57,20 +57,20 @@ func BuildCargoBinary(outDir string, binName string, release bool, outputPath st
 		}
 		env = append(env, name+"="+val)
 	}
+	var extraRustFlags []string
 	if pgoGen != "" {
 		if abs, err := filepath.Abs(pgoGen); err == nil {
 			pgoGen = abs
 		}
-		flag := "-Cprofile-generate=" + pgoGen
+		extraRustFlags = append(extraRustFlags, "-Cprofile-generate="+pgoGen)
 		curFlags := os.Getenv("RUSTFLAGS")
 		hasLto := strings.Contains(curFlags, "-Clto") || strings.Contains(curFlags, "-C lto")
 		if targetTriple != "" &&
 			strings.TrimSpace(os.Getenv("PURUST_RELEASE_LTO")) == "fat" &&
 			strings.TrimSpace(os.Getenv("PURUST_PGO_GEN_LTO")) != "fat" &&
 			!hasLto {
-			flag += " -Clto=thin"
+			extraRustFlags = append(extraRustFlags, "-Clto=thin")
 		}
-		appendFlag("RUSTFLAGS", flag)
 		if runtime.GOOS == "darwin" {
 			appendFlag("CFLAGS", "-fno-profile-generate")
 		}
@@ -78,10 +78,20 @@ func BuildCargoBinary(outDir string, binName string, release bool, outputPath st
 		if abs, err := filepath.Abs(pgoUse); err == nil {
 			pgoUse = abs
 		}
-		appendFlag("RUSTFLAGS", "-Cprofile-use="+pgoUse+" -Cllvm-args=-pgo-warn-missing-function")
+		extraRustFlags = append(extraRustFlags, "-Cprofile-use="+pgoUse+" -Cllvm-args=-pgo-warn-missing-function")
 		if runtime.GOOS == "darwin" {
 			appendFlag("CFLAGS", "-fno-profile-use")
 		}
+	}
+	releaseStrip := strings.TrimSpace(os.Getenv("PURUST_RELEASE_STRIP"))
+	if release && pgoGen == "" && (releaseStrip == "symbols" || releaseStrip == "debuginfo" || releaseStrip == "none") {
+		curFlags := os.Getenv("RUSTFLAGS")
+		if !strings.Contains(curFlags, "-Cstrip") && !strings.Contains(curFlags, "-C strip") {
+			extraRustFlags = append(extraRustFlags, "-Cstrip="+releaseStrip)
+		}
+	}
+	if len(extraRustFlags) > 0 {
+		appendFlag("RUSTFLAGS", strings.Join(extraRustFlags, " "))
 	}
 	cmd.Env = env
 	var stderrBuf bytes.Buffer
