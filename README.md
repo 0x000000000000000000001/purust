@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  Written in PureScript · Self-hosted native binary · <strong>Official compiler of</strong>
+  Written in PureScript · Self-hosted · <strong>Official compiler of</strong>
   <a href="https://github.com/0x000000000000000000001/gopurs"><code>gopurs</code></a> ·
   <a href="https://github.com/0x000000000000000000001/purjs"><code>purjs</code></a> ·
   <a href="https://github.com/0x000000000000000000001/phpurs"><code>phpurs</code></a> ·
