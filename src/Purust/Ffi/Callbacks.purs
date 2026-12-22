@@ -8,8 +8,9 @@ module Purust.Ffi.Callbacks
 import Prelude
 
 import Data.Array as Array
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.String as String
+import Data.String.Pattern (Pattern(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import Purust.CodeGen (codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType)
 import Purust.Ffi.AdaptReturn (adaptReturn)
@@ -20,6 +21,7 @@ import Purust.Ffi.Types
   , asEffect
   , asUncurriedEffectFn
   , asUncurriedPureFn
+  , isPsUnit
   , opaqueHandleSet
   , resolveAliasWith
   )
@@ -54,16 +56,40 @@ adaptCallback cfg parsed handleModes adaptInline psTy abiTy cbRustArgs cbRustRet
               { isUncurried: false, isEffectRet: true, arity: Array.length psArgs, psArgs, psRet: effInner }
             Nothing ->
               { isUncurried: false, isEffectRet: false, arity: Array.length psArgs, psArgs, psRet: psRet0 }
-    cbParams = Array.mapWithIndex (\i rTy -> "__cb" <> show i <> ": " <> renderRustParamType rTy) cbRustArgs
-    convertedArgs = Array.mapWithIndex (\i rTy ->
-      let
-        psArgTy = fromMaybe Any (Array.index info.psArgs i)
-        targetAbi =
-          if info.isUncurried || abiTy == "crate::UnknownType" then "crate::UnknownType"
-          else codegenExprTypeWithValueEnums cfg.valueEnums cfg.modName false psArgTy
-        boxed = info.isUncurried || targetAbi == "crate::UnknownType"
-      in adaptReturn cfg parsed handleModes psArgTy boxed targetAbi rTy ("__cb" <> show i)
-    ) cbRustArgs
+    cbParamTargetAbi i =
+      let psArgTy = fromMaybe Any (Array.index info.psArgs i)
+      in if info.isUncurried || abiTy == "crate::UnknownType" then "crate::UnknownType"
+         else codegenExprTypeWithValueEnums cfg.valueEnums cfg.modName false psArgTy
+    renderCbParam i rTy =
+      let targetAbi = cbParamTargetAbi i
+      in case resolveAliasWith opaqueHandles parsed rTy of
+        RSmartPtr { kind, inner: RValue false } | (kind == "Rc" || kind == "Arc") && String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
+          "__cb" <> show i <> ": " <> targetAbi
+        RRef (RSmartPtr { kind, inner: RValue false }) | (kind == "Rc" || kind == "Arc") && String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
+          "__cb" <> show i <> ": &" <> targetAbi
+        _ -> "__cb" <> show i <> ": " <> renderRustParamType rTy
+    cbParams = Array.mapWithIndex renderCbParam cbRustArgs
+    isUnitZeroArg =
+      Array.null cbRustArgs
+        && info.arity == 1
+        && not info.isEffectRet
+        && maybe false isPsUnit (Array.head info.psArgs)
+    convertedArgs =
+      if isUnitZeroArg then
+        [ if info.isUncurried || abiTy == "crate::UnknownType" then "purust_core::Value::Unit" else "()" ]
+      else
+        Array.mapWithIndex (\i rTy ->
+          let
+            psArgTy = fromMaybe Any (Array.index info.psArgs i)
+            targetAbi = cbParamTargetAbi i
+            boxed = info.isUncurried || targetAbi == "crate::UnknownType"
+          in case resolveAliasWith opaqueHandles parsed rTy of
+            RRef (RSmartPtr { kind, inner: RValue false }) | (kind == "Rc" || kind == "Arc") && String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
+              "(__cb" <> show i <> ").clone()"
+            RSmartPtr { kind, inner: RValue false } | (kind == "Rc" || kind == "Arc") && String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
+              "__cb" <> show i
+            _ -> adaptReturn cfg parsed handleModes psArgTy boxed targetAbi rTy ("__cb" <> show i)
+        ) cbRustArgs
     retAbi =
       if info.isUncurried || info.isEffectRet || abiTy == "crate::UnknownType" then "crate::UnknownType"
       else codegenExprTypeWithValueEnums cfg.valueEnums cfg.modName true info.psRet
@@ -161,5 +187,7 @@ renderRustParamType = case _ of
     in prefix <> "<" <> renderRustParamType inner <> ">"
   RRef inner -> "&" <> renderRustParamType inner
   RMutRef inner -> "&mut " <> renderRustParamType inner
-  RNamed n _ -> "__purust_ffi::" <> n
+  RNamed n args ->
+    if Array.null args then "__purust_ffi::" <> n
+    else "__purust_ffi::" <> n <> "<" <> String.joinWith ", " (map renderRustParamType args) <> ">"
   _ -> "_"

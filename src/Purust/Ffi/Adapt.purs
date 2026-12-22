@@ -65,13 +65,14 @@ adaptParamList
   -> ParsedRustFile
   -> HandleModes
   -> CallCtx
+  -> Set.Set Int
   -> Array ExprType
   -> Array String
   -> Array RustParam
   -> (Int -> String)
   -> String
   -> ParamListResult
-adaptParamList cfg parsed handleModes ctx psTys abiTys rustParams mkVar tmpPrefix =
+adaptParamList cfg parsed handleModes ctx pborrowIdxs psTys abiTys rustParams mkVar tmpPrefix =
   let
     opaqueHandles = opaqueHandleSet cfg
     prePass =
@@ -85,7 +86,7 @@ adaptParamList cfg parsed handleModes ctx psTys abiTys rustParams mkVar tmpPrefi
         psTy = fromMaybe Any (Array.index psTys i)
         abiTy = fromMaybe "crate::UnknownType" (Array.index abiTys i)
         preboundVar = Map.lookup i prePass.prebound
-        res = adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy rp.ty (mkVar i) (tmpPrefix <> show i)
+        res = adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx (Set.member i pborrowIdxs) preboundVar psTy abiTy rp.ty (mkVar i) (tmpPrefix <> show i)
       in { pre: acc.pre <> res.pre, exprs: Array.snoc acc.exprs res.expr }
     adapted = foldl step { pre: [], exprs: [] } (Array.mapWithIndex Tuple rustParams)
   in
@@ -153,7 +154,7 @@ adaptArg
   -> String
   -> ArgAdapt
 adaptArg cfg parsed handleModes ctx =
-  adaptArgWithPrebound cfg parsed (opaqueHandleSet cfg) handleModes ctx Nothing
+  adaptArgWithPrebound cfg parsed (opaqueHandleSet cfg) handleModes ctx false Nothing
 
 adaptArgWithPrebound
   :: IdiomaticFfiConfig
@@ -161,6 +162,7 @@ adaptArgWithPrebound
   -> Set.Set String
   -> HandleModes
   -> CallCtx
+  -> Boolean
   -> Maybe String
   -> ExprType
   -> String
@@ -168,7 +170,7 @@ adaptArgWithPrebound
   -> String
   -> String
   -> ArgAdapt
-adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy rawRustTy varExpr tmp =
+adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam preboundVar psTy abiTy rawRustTy varExpr tmp =
   case resolveAliasWith opaqueHandles parsed rawRustTy of
     RUnit -> { pre: [], expr: "()" }
     RBool ->
@@ -241,7 +243,7 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
 
     RImplInto inner -> case resolveAliasWith opaqueHandles parsed inner of
       RString -> { pre: [], expr: utf8LossyExpr abiTy varExpr }
-      other -> adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy other varExpr tmp
+      other -> adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam preboundVar psTy abiTy other varExpr tmp
 
     RImplIntoIter elemRust ->
       { pre: [], expr: adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp }
@@ -327,6 +329,11 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
             compileErrorAdapt ("purust FFI: `" <> kind <> "<" <> name <> ">` cannot be mixed with `&mut " <> name <> "` or `// purust:consume` on the same handle; take `&" <> name <> "`, `&mut " <> name <> "`, or `" <> name <> "` by value")
           else
             { pre: [], expr: unboxHandleRc cfg parsed name abiTy varExpr }
+        RValue false | kind == "Rc" || kind == "Arc" ->
+          if startsWith "std::rc::Rc<" abiTy then
+            { pre: [], expr: varExpr }
+          else
+            { pre: [], expr: wrapSmartPtr kind (boxAbiToValue cfg psTy abiTy varExpr) }
         _ ->
           { pre: [], expr: varExpr }
 
@@ -353,6 +360,13 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
 
     RRef inner ->
       case resolveAliasWith opaqueHandles parsed inner of
+        RSmartPtr { kind, inner: RValue false } | kind == "Rc" || kind == "Arc" ->
+          if startsWith "std::rc::Rc<" abiTy then
+            { pre: [], expr: if isBorrowedParam then varExpr else "&" <> varExpr }
+          else
+            { pre: ["let " <> tmp <> "_rc = " <> wrapSmartPtr kind (boxAbiToValue cfg psTy abiTy varExpr) <> ";"]
+            , expr: "&" <> tmp <> "_rc"
+            }
         RNamed "PursString" [] ->
           if abiTy == "purust_core::PursString" then
             { pre: [], expr: "&" <> varExpr }
@@ -656,7 +670,11 @@ adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp =
     elemPs = fromMaybe Any (asArrayElem psTy)
   in case elemRust of
     RI64 ->
-      "match (" <> varExpr <> ").int_array() { std::option::Option::Some(__ints) => __ints.as_ref().clone(), std::option::Option::None => (" <> varExpr <> ").unwrap_array().iter().map(|__el| __el.unwrap_int()).collect::<Vec<i64>>() }"
+      "match (" <> varExpr <> ").int32_array() { std::option::Option::Some(__ints) => __ints.iter().map(|&__x| __x as i64).collect::<Vec<i64>>(), std::option::Option::None => match (" <> varExpr <> ").int_array() { std::option::Option::Some(__ints) => __ints.as_ref().clone(), std::option::Option::None => (" <> varExpr <> ").unwrap_array().iter().map(|__el| __el.unwrap_int()).collect::<Vec<i64>>() } }"
+    RUsize ->
+      "match (" <> varExpr <> ").int32_array() { std::option::Option::Some(__ints) => __ints.iter().map(|&__x| __x as usize).collect::<Vec<usize>>(), std::option::Option::None => match (" <> varExpr <> ").int_array() { std::option::Option::Some(__ints) => __ints.iter().map(|&__x| __x as usize).collect::<Vec<usize>>(), std::option::Option::None => (" <> varExpr <> ").unwrap_array().iter().map(|__el| __el.unwrap_int() as usize).collect::<Vec<usize>>() } }"
+    RI32 ->
+      "match (" <> varExpr <> ").int32_array() { std::option::Option::Some(__ints) => __ints.as_ref().clone(), std::option::Option::None => match (" <> varExpr <> ").int_array() { std::option::Option::Some(__ints) => __ints.iter().map(|&__x| __x as i32).collect::<Vec<i32>>(), std::option::Option::None => (" <> varExpr <> ").unwrap_array().iter().map(|__el| __el.unwrap_int() as i32).collect::<Vec<i32>>() } }"
     RF64 ->
       "match (" <> varExpr <> ").number_array() { std::option::Option::Some(__nums) => __nums.as_ref().clone(), std::option::Option::None => (" <> varExpr <> ").unwrap_array().iter().map(|__el| __el.unwrap_number()).collect::<Vec<f64>>() }"
     RValue false ->

@@ -13,14 +13,14 @@
 </p>
 
 <p align="center">
-  <strong>Zero Node.js · Zero <a href="https://github.com/purescript/purescript"><code>purs</code></a> · Just Rust</strong>
-</p>
-
-<p align="center">
-  <strong>Official compiler of</strong>
+  Written in PureScript · Self-hosted native binary · <strong>Official compiler of</strong>
   <a href="https://github.com/0x000000000000000000001/gopurs"><code>gopurs</code></a> ·
   <a href="https://github.com/0x000000000000000000001/phpurs"><code>phpurs</code></a> ·
   <a href="https://github.com/0x000000000000000000001/typurs"><code>typurs</code></a>
+</p>
+
+<p align="center">
+  <strong>Zero Node.js · Zero <a href="https://github.com/purescript/purescript"><code>purs</code></a> · Just Rust</strong>
 </p>
 
 ---

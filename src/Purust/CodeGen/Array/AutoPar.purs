@@ -5,6 +5,8 @@ module Purust.CodeGen.Array.AutoPar
   , module ExportAutoParWrap
   , computeModulePureFns
   , computeModulePureFnsWithExternal
+  , computeModulePureFnsWithForeign
+  , computeForeignPureFns
   , computeModuleRoutingExports
   , analyzeParBody
   , isScalarCopyType
@@ -32,7 +34,7 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.Convert (BackendModule)
-import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Literal(..), Module, ModuleName(..), Prop(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Literal(..), Module(..), ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendEffect(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(..), Pair(..))
 import Purust.CodeGen.Array.AutoGpuClosure (extractGpuExportMod, isWgslEligibleBinding)
@@ -84,8 +86,11 @@ isThreadedSafeType ty = case unwrapType ty of
   Unit -> true
   String -> true
   Any -> true
+  TypeLevelString _ -> true
   Array elemTy -> isThreadedSafeType elemTy
   Record (Row fields _) -> Array.all (\(Tuple _ fty) -> isThreadedSafeType fty) fields
+  Record inner -> isThreadedSafeType inner
+  Row fields _ -> Array.all (\(Tuple _ fty) -> isThreadedSafeType fty) fields
   ADT className fqn args ->
     let modName = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
         actualName = fromMaybe className (Array.last fqn)
@@ -98,16 +103,8 @@ isThreadedSafeType ty = case unwrapType ty of
 isEffectOrForbiddenMod :: String -> Boolean
 isEffectOrForbiddenMod modName =
   modName == "Effect"
-    || modName == "Effect_Aff"
-    || modName == "Effect_Aff_AVar"
-    || modName == "Effect_Aff_Compat"
-    || modName == "Effect_AVar"
-    || modName == "Effect_Console"
-    || modName == "Effect_Exception"
-    || modName == "Effect_Exception_Unsafe"
-    || modName == "Effect_Ref"
-    || modName == "Effect_Uncurried"
-    || modName == "Effect_Unsafe"
+    || String.indexOf (Pattern "Effect_") modName == Just 0
+    || modName == "Control_Promise"
     || modName == "Control_Monad_ST"
     || modName == "Control_Monad_ST_Internal"
     || modName == "Control_Monad_ST_Ref"
@@ -233,53 +230,109 @@ computeModulePureFnsWithExternal
   -> Array { recursive :: Boolean, bindings :: Array (Tuple Ident NeutralExpr) }
   -> Map String PureFnInfo
 computeModulePureFnsWithExternal valueEnums currentMod aritiesMap externalPureFns groups =
+  computeModulePureFnsWithForeign valueEnums currentMod aritiesMap externalPureFns [] groups
+
+-- | Like `computeModulePureFnsWithExternal`, also propagating pure `foreign import`
+-- | signatures declared in `currentMod` so pure cross-module FFI calls (such as
+-- | `Data.String.*`, `Foreign.Object`, scanners, or thread-local memoizers) do not
+-- | block `AutoPar` on downstream pure functions.
+computeForeignPureFns
+  :: ValueEnums
+  -> String
+  -> Map String ExprType
+  -> Array Ident
+  -> Map String PureFnInfo
+computeForeignPureFns valueEnums currentMod aritiesMap foreignIdents =
+  if isEffectOrForbiddenMod currentMod then Map.empty
+  else foldl (\m (Ident nm) ->
+    let fullName = currentMod <> "_" <> sanitizeIdent nm
+    in case Map.lookup fullName aritiesMap of
+      Nothing -> m
+      Just rawTy ->
+        let args = extractAllArgTypes rawTy
+            retTy = extractFinalRetType rawTy
+            sigOk = not (hasPartialConstraint rawTy)
+              && Array.all isThreadedSafeType args
+              && isThreadedSafeType retTy
+            rcOk =
+              if Array.null args then isScalarCopyType valueEnums currentMod retTy
+              else Array.all (isScalarCopyType valueEnums currentMod) args
+                && isScalarCopyType valueEnums currentMod retTy
+            cost = fromMaybe 8 (knownPureExternalCost fullName)
+        in if sigOk then
+             Map.insert fullName
+               { cost
+               , hasLoop: false
+               , sendSyncRc: rcOk
+               , sendSyncArc: sigOk
+               , wgslEligible: false
+               } m
+           else m
+  ) Map.empty foreignIdents
+
+computeModulePureFnsWithForeign
+  :: ValueEnums
+  -> String
+  -> Map String ExprType
+  -> Map String PureFnInfo
+  -> Array Ident
+  -> Array { recursive :: Boolean, bindings :: Array (Tuple Ident NeutralExpr) }
+  -> Map String PureFnInfo
+computeModulePureFnsWithForeign valueEnums currentMod aritiesMap externalPureFns foreignIdents groups =
   let
+    foreignSeed = computeForeignPureFns valueEnums currentMod aritiesMap foreignIdents
+    extWithForeign = Map.union foreignSeed externalPureFns
     pass prev = foldl (\acc g ->
       let selfNames = if g.recursive then Set.fromFoldable (map (\(Tuple (Ident nm) _) -> currentMod <> "_" <> sanitizeIdent nm) g.bindings) else Set.empty
       in foldl (\m (Tuple (Ident nm) expr) ->
         let fullName = currentMod <> "_" <> sanitizeIdent nm
-        in case Map.lookup fullName aritiesMap of
-          Nothing -> m
-          Just rawTy ->
-            let args = extractAllArgTypes rawTy
-                retTy = extractFinalRetType rawTy
-                sigOk = not (hasPartialConstraint rawTy)
-                  && Array.all isThreadedSafeType args
-                  && isThreadedSafeType retTy
-                isPureConst = Array.null args && isThreadedSafeType retTy
-                rcOk =
-                  if Array.null args then isPureConst
-                  else Array.all (isScalarCopyType valueEnums currentMod) args
-                    && isScalarCopyType valueEnums currentMod retTy
-                unwrappedBody = stripLeadingLambdas expr
-                knownMap = Map.union (Map.union m prev) externalPureFns
-                pureBody = isPureExprWith currentMod knownMap selfNames unwrappedBody
-            in if sigOk && (not (Array.null args) || isPureConst) && pureBody then
-                 let est0 = if isPureConst then { ops: 0, hasLoop: false } else estimateExprCost currentMod knownMap selfNames unwrappedBody
-                     est = if g.recursive then
-                             let trip = fromMaybe 16 (extractLoopTripHint "" unwrappedBody unwrappedBody)
-                                 scaled = min 50000 (max 1 est0.ops * trip)
-                             in { ops: max 32 scaled, hasLoop: true }
-                           else est0
-                     wgslOk = not g.recursive && isWgslEligibleBinding currentMod knownMap Set.empty rawTy expr
-                 in Map.insert fullName
-                      { cost: min 50000 est.ops
-                      , hasLoop: est.hasLoop
-                      , sendSyncRc: rcOk
-                      , sendSyncArc: sigOk
-                      , wgslEligible: wgslOk
-                      } m
-               else m
+            mbRawTy = case Map.lookup fullName aritiesMap of
+              Just t -> Just t
+              Nothing -> case expr of
+                NeutralExpr (Typed t _) -> Just t
+                _ -> Nothing
+            hasKnownTy = isJust mbRawTy
+            rawTy = fromMaybe Any mbRawTy
+            args = extractAllArgTypes rawTy
+            retTy = extractFinalRetType rawTy
+            sigOk = not (isEffectOrForbiddenMod currentMod)
+              && not (hasPartialConstraint rawTy)
+              && Array.all isThreadedSafeType args
+              && isThreadedSafeType retTy
+            isPureConst = Array.null args && isThreadedSafeType retTy
+            rcOk = hasKnownTy && (
+              if Array.null args then isPureConst
+              else Array.all (isScalarCopyType valueEnums currentMod) args
+                && isScalarCopyType valueEnums currentMod retTy)
+            unwrappedBody = stripLeadingLambdas expr
+            knownMap = Map.union (Map.union m prev) extWithForeign
+            pureBody = isPureExprWith currentMod knownMap selfNames expr
+        in if sigOk && (not (Array.null args) || isPureConst) && pureBody then
+             let est0 = if isPureConst && hasKnownTy then { ops: 0, hasLoop: false } else estimateExprCost currentMod knownMap selfNames unwrappedBody
+                 est = if g.recursive then
+                         let trip = fromMaybe 16 (extractLoopTripHint "" unwrappedBody unwrappedBody)
+                             scaled = min 500000 (max 1 est0.ops * trip)
+                         in { ops: max 32 scaled, hasLoop: true }
+                       else est0
+                 wgslOk = hasKnownTy && not g.recursive && isWgslEligibleBinding currentMod knownMap Set.empty rawTy expr
+             in Map.insert fullName
+                  { cost: min 500000 est.ops
+                  , hasLoop: est.hasLoop
+                  , sendSyncRc: rcOk
+                  , sendSyncArc: sigOk
+                  , wgslEligible: wgslOk
+                  } m
+           else m
       ) acc g.bindings
-    ) Map.empty groups
+    ) foreignSeed groups
     fixpoint remaining prev =
       if remaining <= 0 then prev
       else
         let next = pass prev
         in if Map.size next <= Map.size prev then next
            else fixpoint (remaining - 1) next
-    p1 = pass Map.empty
-  in fixpoint 7 p1
+    p1 = pass foreignSeed
+  in fixpoint 32 p1
 
 -- | Compute per-module cross-module routing exports (`pureFns` + minimal `GpuExportMod`)
 -- | for topological propagation and incremental cache persistence.
@@ -290,10 +343,11 @@ computeModuleRoutingExports
   -> Module Ann
   -> BackendModule
   -> { pureFns :: Map String PureFnInfo, gpuExport :: Maybe GpuExportMod }
-computeModuleRoutingExports valueEnums aritiesMap externalPureFns coreFnMod backendMod =
+computeModuleRoutingExports valueEnums aritiesMap externalPureFns coreFnMod@(Module cm) backendMod =
   let
     modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap backendMod.name)
-    pureFns = computeModulePureFnsWithExternal valueEnums modNameStr aritiesMap externalPureFns backendMod.bindings
+    foreignIdents = Array.fromFoldable (Map.keys cm.foreign)
+    pureFns = computeModulePureFnsWithForeign valueEnums modNameStr aritiesMap externalPureFns foreignIdents backendMod.bindings
     gpuExport = extractGpuExportMod coreFnMod backendMod aritiesMap pureFns
   in { pureFns, gpuExport }
 
@@ -392,6 +446,8 @@ isPureExprWith currentMod pureFns allowedRec = go false Set.empty
         -- capture itself passed `isValueSendSync` (checked separately on outerFree).
         OpArrayIndex -> go inST localBinds a && go inST localBinds b
         _ -> go inST localBinds a && go inST localBinds b
+    NeutralExpr PrimUndefined -> true
+    NeutralExpr (CtorDef _ _ _ _) -> true
     NeutralExpr (CtorSaturated (Qualified mbMod _) _ _ _ fields) ->
       let modStr = case mbMod of
             Just (ModuleName m) -> String.replaceAll (Pattern ".") (Replacement "_") m
@@ -410,9 +466,9 @@ isPureExprWith currentMod pureFns allowedRec = go false Set.empty
     NeutralExpr (Let mbId lvl val body) ->
       let nm = localIdentOf mbId lvl
       in go inST localBinds val && go inST (Set.insert nm localBinds) body
-    NeutralExpr (LetRec _ binds body) ->
-      let recNames = foldl (\s (Tuple (Ident n) _) -> Set.insert (sanitizeIdent n) s) localBinds (NonEmptyArray.toArray binds)
-      in Array.all (\(Tuple _ rhs) -> go inST recNames (stripLeadingLambdas rhs)) (NonEmptyArray.toArray binds)
+    NeutralExpr (LetRec lvl binds body) ->
+      let recNames = foldl (\s (Tuple ident _) -> Set.insert (localIdentOf (Just ident) lvl) s) localBinds (NonEmptyArray.toArray binds)
+      in Array.all (\(Tuple _ rhs) -> go inST recNames rhs) (NonEmptyArray.toArray binds)
            && go inST recNames body
     NeutralExpr (Branch branches fallback) ->
       Array.all (\(Pair c b) -> go inST localBinds c && go inST localBinds b) (NonEmptyArray.toArray branches)
@@ -523,7 +579,7 @@ hasSpecialLocalCaptureExceptSlices r v =
 estimateExprCost :: String -> Map String PureFnInfo -> Set String -> NeutralExpr -> CostEst
 estimateExprCost currentMod pureFns allowedRec = go
   where
-  addC a b = { ops: min 50000 (a.ops + b.ops), hasLoop: a.hasLoop || b.hasLoop }
+  addC a b = { ops: min 500000 (a.ops + b.ops), hasLoop: a.hasLoop || b.hasLoop }
   maxC a b = { ops: max a.ops b.ops, hasLoop: a.hasLoop || b.hasLoop }
   go expr = case stripCodegenWrappers expr of
     NeutralExpr (Local _ _) -> { ops: 0, hasLoop: false }
@@ -559,16 +615,16 @@ estimateExprCost currentMod pureFns allowedRec = go
                 NeutralExpr (Lit (LitInt a)), NeutralExpr (Lit (LitInt b)) | b > a -> min 4096 (b - a)
                 _, _ -> 32
               bc = go body
-          in addC (addC (go lo) (go hi)) { ops: min 50000 (max 32 (max 1 bc.ops * trip)), hasLoop: true }
+          in addC (addC (go lo) (go hi)) { ops: min 500000 (max 32 (max 1 bc.ops * trip)), hasLoop: true }
         Just "Control_Monad_ST_Internal_while", [ cond, body ] ->
           let c = addC (go cond) (go body)
-          in { ops: min 50000 (max 64 (max 1 c.ops * 32)), hasLoop: true }
+          in { ops: min 500000 (max 64 (max 1 c.ops * 32)), hasLoop: true }
         Just "Control_Monad_ST_Internal_until", [ cond ] ->
           let c = go cond
-          in { ops: min 50000 (max 64 (max 1 c.ops * 32)), hasLoop: true }
+          in { ops: min 500000 (max 64 (max 1 c.ops * 32)), hasLoop: true }
         Just "Control_Monad_ST_Internal_foreach", [ arrE, body ] ->
           let bc = go body
-          in addC (go arrE) { ops: min 50000 (max 32 (max 1 bc.ops * 32)), hasLoop: true }
+          in addC (go arrE) { ops: min 500000 (max 32 (max 1 bc.ops * 32)), hasLoop: true }
         _, _ -> case matchFusedOptCall currentMod expr of
           Just (OptArrayIndex arrE idxE) -> addC { ops: 3, hasLoop: false } (addC (go arrE) (go idxE))
           Just (OptArrayUpdateAt idxE valE arrE) -> addC { ops: 8, hasLoop: false } (addC (go idxE) (addC (go valE) (go arrE)))
@@ -577,7 +633,7 @@ estimateExprCost currentMod pureFns allowedRec = go
                 ac = foldl (\a e -> addC a (go e)) { ops: 0, hasLoop: false } argsArr
                 isLoopComb = maybe false isPureArrayLoopCombinator (directCallName currentMod fn)
             in if isLoopComb then
-                 addC { ops: min 50000 (max 32 (ac.ops * 8)), hasLoop: true } fc
+                 addC { ops: min 500000 (max 32 (ac.ops * 8)), hasLoop: true } fc
                else addC { ops: 1, hasLoop: false } (addC fc ac)
     NeutralExpr (UncurriedApp fn args) ->
       case directCallName currentMod fn, args of
@@ -590,7 +646,7 @@ estimateExprCost currentMod pureFns allowedRec = go
                 ac = foldl (\a e -> addC a (go e)) { ops: 0, hasLoop: false } args
                 isLoopComb = maybe false isPureArrayLoopCombinator (directCallName currentMod fn)
             in if isLoopComb then
-                 addC { ops: min 50000 (max 32 (ac.ops * 8)), hasLoop: true } fc
+                 addC { ops: min 500000 (max 32 (ac.ops * 8)), hasLoop: true } fc
                else addC { ops: 1, hasLoop: false } (addC fc ac)
     NeutralExpr (EffectDefer inner) -> go inner
     NeutralExpr (EffectPure inner) -> go inner
@@ -614,7 +670,7 @@ estimateExprCost currentMod pureFns allowedRec = go
       let loopsC = foldl (\acc (Tuple (Ident bName) rhs) ->
             let raw = go (stripLeadingLambdas rhs)
                 trip = fromMaybe 16 (extractLoopTripHint (sanitizeIdent bName) rhs body)
-                scaled = min 50000 (max 1 raw.ops * trip)
+                scaled = min 500000 (max 1 raw.ops * trip)
             in addC acc { ops: max 32 scaled, hasLoop: true }
           ) { ops: 0, hasLoop: false } (NonEmptyArray.toArray binds)
       in addC loopsC (go body)
@@ -701,20 +757,21 @@ planFromCost :: ParOpKind -> Int -> Boolean -> ParPlan
 planFromCost opKind rawOps hasLoop =
   let
     effOps = max 1 (if hasLoop then max 32 rawOps else rawOps)
+    veryHeavyLoop = hasLoop && effOps >= 100000
     heavyLoop = hasLoop && effOps >= 10000
     minLen = case opKind of
       ParMap ->
-        let cMin = max (if heavyLoop then 16 else 64) ((1800000 + effOps - 1) / effOps)
+        let cMin = max (if veryHeavyLoop then 4 else if heavyLoop then 16 else 64) ((1800000 + effOps - 1) / effOps)
         in if effOps <= 4 then max 200000 cMin
            else if effOps <= 12 then max 64000 cMin
            else cMin
       ParZipWith ->
-        let cMin = max (if heavyLoop then 16 else 64) ((1800000 + effOps - 1) / effOps)
+        let cMin = max (if veryHeavyLoop then 4 else if heavyLoop then 16 else 64) ((1800000 + effOps - 1) / effOps)
         in if effOps <= 4 then max 200000 cMin
            else if effOps <= 12 then max 64000 cMin
            else cMin
       ParFilter ->
-        let cMin = max (if heavyLoop then 16 else 128) ((2200000 + effOps - 1) / effOps)
+        let cMin = max (if veryHeavyLoop then 4 else if heavyLoop then 16 else 128) ((2200000 + effOps - 1) / effOps)
         in if effOps <= 8 then max 100000 cMin
            else cMin
       ParFold ->

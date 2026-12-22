@@ -47,7 +47,7 @@ import Purust.Cache.RoutingWire (insertMaybeGpuExport)
 import Purust.Cache.Wire (CachedFfiDirectEff)
 import Purust.Cargo.Deps (checkLegacyCargoSidecar, encodeCrateList, scanRustExternalCrates)
 import Purust.CodeGen (codegenModuleWithFullCross, codegenExprTypeWithValueEnums, computeModuleRcPborrowFns, computeModuleStrBorrowFns, computeModuleUnboxedRetFns, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
-import Purust.CodeGen.Array.AutoPar (computeModuleRoutingExports)
+import Purust.CodeGen.Array.AutoPar (computeForeignPureFns, computeModuleRoutingExports)
 import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
 import Purust.CodeGen.Array.ExplainRouting (extractAndStripRoutingLines)
 import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
@@ -283,7 +283,8 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
   tModStart <- if env.profileBuild then Metrics.now else pure 0.0
   let dotted = unwrap backendMod.name
   when env.tracePhases $ env.logProgress ("[purust] codegen " <> dotted)
-  let crossRouting = { externalPureFns: cross.pureFns, externalGpuMods: cross.gpuMods, explainRouting: env.explainRouting }
+  let localForeignPure = computeForeignPureFns env.globalValueEnums (String.replaceAll (Pattern ".") (Replacement "_") dotted) env.globalArities (Array.fromFoldable (Map.keys coreFnMod.foreign))
+      crossRouting = { externalPureFns: Map.union localForeignPure cross.pureFns, externalGpuMods: cross.gpuMods, explainRouting: env.explainRouting }
       rsFileRaw = codegenModuleWithFullCross crossRouting env.devMode env.autoPar env.autoGpu true cross.phantom (Map.union env.ffiDirectEffFns cross.directEffs) (Map.union env.ffiPborrowFns cross.rcPborrow) cross.unboxedRet env.typedRecordLayouts
         { threaded: env.threaded
         , moduleValues: eligibleValues (Module coreFnMod)

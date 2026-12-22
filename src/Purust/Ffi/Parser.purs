@@ -59,6 +59,7 @@ type RustConst =
 type RustStruct =
   { isPub :: Boolean
   , name :: String
+  , typeParams :: Array String
   , fields :: Array RustParam
   }
 
@@ -67,6 +68,7 @@ type ParsedRustFile =
   , consts :: Array RustConst
   , structs :: Map String RustStruct
   , pubTypes :: Set String
+  , pubTypeParams :: Map String (Array String)
   , clonedTypes :: Set String
   , consumedTypes :: Set String
   , typeAliases :: Map String RustTy
@@ -175,7 +177,7 @@ parseRustFile src =
     bareValueIsJson = detectBareJsonValueUse toks
     normalizeValueStrings = String.contains (Pattern "::String(") src && not (String.contains (Pattern "::SharedString(") src)
   in go bareValueIsJson 0 emptyPending
-       { fns: [], consts: [], structs: Map.empty, pubTypes: Set.empty
+       { fns: [], consts: [], structs: Map.empty, pubTypes: Set.empty, pubTypeParams: Map.empty
        , clonedTypes: Set.empty, consumedTypes: Set.empty, typeAliases: Map.empty, stripSpans: []
        , normalizeValueStrings
        }
@@ -259,6 +261,10 @@ parseRustFile src =
                   Just st -> acc
                     { structs = Map.insert st.name st acc.structs
                     , pubTypes = if isPub then Set.insert st.name acc.pubTypes else acc.pubTypes
+                    , pubTypeParams =
+                        if isPub && not (Array.null st.typeParams) then
+                          Map.insert st.name st.typeParams acc.pubTypeParams
+                        else acc.pubTypeParams
                     , clonedTypes = if pending.hasClone then Set.insert st.name acc.clonedTypes else acc.clonedTypes
                     , consumedTypes = if pending.hasConsume then Set.insert st.name acc.consumedTypes else acc.consumedTypes
                     }
@@ -270,12 +276,17 @@ parseRustFile src =
           nextAcc = case tokAt (idx + 1) toks of
             Just { kind: TokIdent _ name } ->
               let
+                genInfo = parseGenerics (idx + 2) toks
                 acc1 = acc
                   { pubTypes = if isPub then Set.insert name acc.pubTypes else acc.pubTypes
+                  , pubTypeParams =
+                      if isPub && not (Array.null genInfo.typeParams) then
+                        Map.insert name genInfo.typeParams acc.pubTypeParams
+                      else acc.pubTypeParams
                   , consumedTypes = if pending.hasConsume then Set.insert name acc.consumedTypes else acc.consumedTypes
                   }
-              in if isPunct "=" (tokAt (idx + 2) toks) then
-                   let targetToks = Array.slice (idx + 3) (endIdx - 1) toks
+              in if Array.null genInfo.typeParams && isPunct "=" (tokAt genInfo.afterIdx toks) then
+                   let targetToks = Array.slice (genInfo.afterIdx + 1) (endIdx - 1) toks
                    in acc1 { typeAliases = Map.insert name (parseTy targetToks) acc1.typeAliases }
                  else acc1
             _ -> acc
@@ -283,11 +294,17 @@ parseRustFile src =
       else if isIdent "enum" (tokAt idx toks) || isIdent "trait" (tokAt idx toks) then
         let
           nextAcc = case tokAt (idx + 1) toks of
-            Just { kind: TokIdent _ name } -> acc
-              { pubTypes = if isPub then Set.insert name acc.pubTypes else acc.pubTypes
-              , clonedTypes = if pending.hasClone then Set.insert name acc.clonedTypes else acc.clonedTypes
-              , consumedTypes = if pending.hasConsume then Set.insert name acc.consumedTypes else acc.consumedTypes
-              }
+            Just { kind: TokIdent _ name } ->
+              let genInfo = parseGenerics (idx + 2) toks
+              in acc
+                { pubTypes = if isPub then Set.insert name acc.pubTypes else acc.pubTypes
+                , pubTypeParams =
+                    if isPub && not (Array.null genInfo.typeParams) then
+                      Map.insert name genInfo.typeParams acc.pubTypeParams
+                    else acc.pubTypeParams
+                , clonedTypes = if pending.hasClone then Set.insert name acc.clonedTypes else acc.clonedTypes
+                , consumedTypes = if pending.hasConsume then Set.insert name acc.consumedTypes else acc.consumedTypes
+                }
             _ -> acc
         in go bareValueIsJson (skipItemEnd (idx + 1) toks) emptyPending nextAcc toks
       else if isIdent "use" (tokAt idx toks) then
@@ -447,15 +464,15 @@ parseRustFile src =
   parseStructItem parseTy isPub idx toks = case tokAt idx toks of
     Just { kind: TokIdent _ name } ->
       let
-        afterGen = skipAngles (idx + 1) toks
-        afterWhere = skipWhereClause afterGen toks
+        genInfo = parseGenerics (idx + 1) toks
+        afterWhere = skipWhereClause genInfo.afterIdx toks
       in if isPunct "{" (tokAt afterWhere toks) then
         let
           closeBrace = skipBalanced "{" "}" afterWhere toks
           fields = parseStructFields parseTy (afterWhere + 1) (closeBrace - 1) toks
-        in Tuple (Just { isPub, name, fields }) closeBrace
+        in Tuple (Just { isPub, name, typeParams: genInfo.typeParams, fields }) closeBrace
       else
-        Tuple (Just { isPub, name, fields: [] }) (skipItemEnd afterWhere toks)
+        Tuple (Just { isPub, name, typeParams: genInfo.typeParams, fields: [] }) (skipItemEnd afterWhere toks)
     _ -> Tuple Nothing (skipItemEnd idx toks)
 
   skipWhereClause idx toks =

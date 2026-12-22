@@ -35,7 +35,7 @@ import Purust.Ffi.Handles
   )
 import Purust.Ffi.Json (jsonHelpersSource, moduleUsesJson)
 import Purust.Ffi.LegacyString (adaptLegacyFfi, isFastExnSafeMod, rewriteIdiomaticPursFuncStrings)
-import Purust.Ffi.Parser (ParsedRustFile, RustConst, RustFn, RustParam, RustTy(..), parseRustFile)
+import Purust.Ffi.Parser (ParsedRustFile, RustConst, RustFn, RustTy(..), parseRustFile)
 import Purust.Ffi.Types (IdiomaticFfiConfig) as FfiTypes
 import Purust.Ffi.Types
   ( IdiomaticFfiConfig
@@ -128,7 +128,8 @@ adaptFfi cfg foreignMap rustSource =
           reexports = Array.mapMaybe (\rawDataName ->
             let native = String.replaceAll (Pattern "'") (Replacement "_prime") rawDataName
             in if Set.member native parsed'.pubTypes then
-                 Just (emitHandleWrapper native (fromMaybe HandleRaw (Map.lookup native handleModes)))
+                 let tps = fromMaybe [] (Map.lookup native parsed'.pubTypeParams)
+                 in Just (emitHandleWrapper native tps (fromMaybe HandleRaw (Map.lookup native handleModes)))
                else Nothing
           ) (Array.nub cfg.foreignDataNames)
           srcMentionsFastExn =
@@ -256,7 +257,6 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
           _, _ ->
             let
               guardFastExn = not srcMentionsFastExn && not (isFastExnSafeMod cfg.modName)
-              body = emitFnBridgeBody cfg parsed handleModes guardFastExn rawName resolvedFn argTypes abiArgTys retType abiRetTy
               isPureSync =
                 isNothing (asEffectFnAff retType)
                   && isNothing (asEffect cfg retType)
@@ -265,8 +265,7 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
                   && not resolvedFn.isAsync
                   && not (Array.null argTypes)
                   && Array.length argTypes == Array.length resolvedFn.params
-                  && not (String.contains (Pattern "compile_error!(") body)
-              pborrowIdxs =
+              candPborrowIdxs =
                 if not isPureSync then Set.empty
                 else Set.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i rp ->
                   let psArg = fromMaybe Any (Array.index argTypes i)
@@ -275,12 +274,18 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
                     Just "purust_core::PursString", RImplAsRef (RNamed "str" []) -> Just i
                     Just "purust_core::PursString", RSlice RU16 | isPsString psArg -> Just i
                     Just "purust_core::PursString", RRef (RNamed "PursString" []) -> Just i
-                    Just abiTy, RRef (RNamed name [])
+                    Just abiTy, RRef (RNamed name _)
                       | String.indexOf (Pattern "std::rc::Rc<") abiTy == Just 0
                       , Set.member name opaqueHandles
                       , not (maybe false isManagedMode (Map.lookup name handleModes)) -> Just i
+                    Just abiTy, RRef (RSmartPtr { kind, inner: RValue false })
+                      | (kind == "Rc" || kind == "Arc")
+                      , String.indexOf (Pattern "std::rc::Rc<") abiTy == Just 0 -> Just i
                     _, _ -> Nothing
                 ) resolvedFn.params
+              body = emitFnBridgeBody cfg parsed handleModes guardFastExn candPborrowIdxs rawName resolvedFn argTypes abiArgTys retType abiRetTy
+              pborrowIdxs =
+                if String.contains (Pattern "compile_error!(") body then Set.empty else candPborrowIdxs
             in if Set.isEmpty pborrowIdxs then
               Just { rawName, code: sig <> " {\n" <> body <> "\n}", directEff: Nothing, pborrow: Nothing, usesJson }
             else
@@ -328,14 +333,15 @@ rustTyMentionsName target = go
     RFuncN f -> Array.any go f.args || go f.ret
     _ -> false
 
-fnTurbofish :: RustFn -> Array RustParam -> String
-fnTurbofish fn origParams
+fnTurbofish :: ParsedRustFile -> RustFn -> String
+fnTurbofish parsed fn
   | Array.null fn.typeParams || fn.hasLifetimeParams = ""
   | otherwise =
       let
-        allInParams = Array.all (\tp -> Array.any (\p -> rustTyMentionsName tp p.ty) origParams) fn.typeParams
-      in if allInParams then ""
-         else "::<" <> String.joinWith ", " (map (\_ -> "purust_core::Value") fn.typeParams) <> ">"
+        origParams = fromMaybe fn.params (map _.params (Array.find (\f -> f.rustName == fn.rustName) parsed.fns))
+        inParams tp = Array.any (\p -> rustTyMentionsName tp p.ty) origParams
+      in if Array.all inParams fn.typeParams then ""
+         else "::<" <> String.joinWith ", " (map (\tp -> if inParams tp then "_" else "purust_core::Value") fn.typeParams) <> ">"
 
 arityMismatchBody :: String -> String -> String -> Int -> Int -> String
 arityMismatchBody modName rawName rustName expected actual =
@@ -359,6 +365,7 @@ emitFnBridgeBody
   -> ParsedRustFile
   -> HandleModes
   -> Boolean
+  -> Set Int
   -> String
   -> RustFn
   -> Array ExprType
@@ -366,7 +373,7 @@ emitFnBridgeBody
   -> ExprType
   -> String
   -> String
-emitFnBridgeBody cfg parsed handleModes guardFastExn rawName fn argTypes abiArgTys retType abiRetTy =
+emitFnBridgeBody cfg parsed handleModes guardFastExn pborrowIdxs rawName fn argTypes abiArgTys retType abiRetTy =
   case asEffectFnAff retType of
     Just affInner ->
       emitEffectFnAffBody cfg parsed handleModes guardFastExn rawName fn argTypes abiArgTys affInner
@@ -380,7 +387,7 @@ emitFnBridgeBody cfg parsed handleModes guardFastExn rawName fn argTypes abiArgT
           Just unc ->
             emitUncurriedBody cfg parsed handleModes guardFastExn rawName false fn argTypes abiArgTys unc.arity unc.args unc.ret
           Nothing ->
-            emitPureBody cfg parsed handleModes rawName fn argTypes abiArgTys retType abiRetTy
+            emitPureBody cfg parsed handleModes pborrowIdxs rawName fn argTypes abiArgTys retType abiRetTy
 
 -- 1. EffectFnAff a
 
@@ -441,9 +448,9 @@ emitEffectFnAffBody cfg parsed handleModes guardFastExn rawName fn argTypes abiA
       CancelAtomicBool false -> ["__cancel.flag()"]
     clones = Array.mapWithIndex (\i _ -> "        let a" <> show i <> " = a" <> show i <> ".clone();") argTypes
     callCtx = if fn.isAsync then CtxAsyncAff else CtxSyncAff
-    adapted = adaptParamList cfg parsed handleModes callCtx argTypes abiArgTys userParams (\i -> "a" <> show i) "__arg"
+    adapted = adaptParamList cfg parsed handleModes callCtx Set.empty argTypes abiArgTys userParams (\i -> "a" <> show i) "__arg"
     callArgs = cancelArg <> adapted.exprs
-    rawCall = "__purust_ffi::" <> fn.rustName <> "(" <> String.joinWith ", " callArgs <> ")"
+    rawCall = "__purust_ffi::" <> fn.rustName <> fnTurbofish parsed fn <> "(" <> String.joinWith ", " callArgs <> ")"
   in case compileErrorBody adapted.pre of
     Just errBody -> errBody
     Nothing ->
@@ -633,8 +640,8 @@ emitEffectDirectBody
   -> String
 emitEffectDirectBody cfg parsed handleModes guardFastExn fn argTypes abiArgTys effInner =
   let
-    adapted = adaptParamList cfg parsed handleModes CtxSyncEff argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
-    rawCall = "__purust_ffi::" <> fn.rustName <> "(" <> String.joinWith ", " adapted.exprs <> ")"
+    adapted = adaptParamList cfg parsed handleModes CtxSyncEff Set.empty argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
+    rawCall = "__purust_ffi::" <> fn.rustName <> fnTurbofish parsed fn <> "(" <> String.joinWith ", " adapted.exprs <> ")"
   in case compileErrorBody adapted.pre of
     Just errBody -> errBody
     Nothing -> emitSyncEffectCore cfg parsed handleModes guardFastExn "    " fn adapted.pre rawCall effInner
@@ -656,8 +663,8 @@ emitEffectBody cfg parsed handleModes guardFastExn rawName fn argTypes abiArgTys
   else
   let
     clones = Array.mapWithIndex (\i _ -> "        let a" <> show i <> " = a" <> show i <> ".clone();") argTypes
-    adapted = adaptParamList cfg parsed handleModes CtxSyncEff argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
-    rawCall = "__purust_ffi::" <> fn.rustName <> "(" <> String.joinWith ", " adapted.exprs <> ")"
+    adapted = adaptParamList cfg parsed handleModes CtxSyncEff Set.empty argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
+    rawCall = "__purust_ffi::" <> fn.rustName <> fnTurbofish parsed fn <> "(" <> String.joinWith ", " adapted.exprs <> ")"
   in case compileErrorBody adapted.pre of
     Just errBody -> errBody
     Nothing ->
@@ -701,8 +708,8 @@ emitUncurriedBody cfg parsed handleModes guardFastExn rawName isEffect fn outerA
     clones = Array.mapWithIndex (\i _ -> "        let a" <> show i <> " = a" <> show i <> ".clone();") outerArgTys
     uncParams = Array.mapWithIndex (\i _ -> "__u" <> show i <> ": crate::UnknownType") uncArgTys
     callCtx = if isEffect then CtxSyncEff else CtxPure
-    adapted = adaptParamList cfg parsed handleModes callCtx allPsTys allAbiTys fn.params varName "__arg"
-    rawCall = "__purust_ffi::" <> fn.rustName <> "(" <> String.joinWith ", " adapted.exprs <> ")"
+    adapted = adaptParamList cfg parsed handleModes callCtx Set.empty allPsTys allAbiTys fn.params varName "__arg"
+    rawCall = "__purust_ffi::" <> fn.rustName <> fnTurbofish parsed fn <> "(" <> String.joinWith ", " adapted.exprs <> ")"
   in case compileErrorBody adapted.pre of
     Just errBody -> errBody
     Nothing ->
@@ -737,6 +744,7 @@ emitPureBody
   :: IdiomaticFfiConfig
   -> ParsedRustFile
   -> HandleModes
+  -> Set Int
   -> String
   -> RustFn
   -> Array ExprType
@@ -744,15 +752,13 @@ emitPureBody
   -> ExprType
   -> String
   -> String
-emitPureBody cfg parsed handleModes rawName fn argTypes abiArgTys retType abiRetTy =
+emitPureBody cfg parsed handleModes pborrowIdxs rawName fn argTypes abiArgTys retType abiRetTy =
   if Array.length argTypes /= Array.length fn.params then
     arityMismatchBody cfg.modName rawName fn.rustName (Array.length argTypes) (Array.length fn.params)
   else
   let
-    adapted = adaptParamList cfg parsed handleModes CtxPure argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
-    origParams = fromMaybe fn.params (map _.params (Array.find (\f -> f.rustName == fn.rustName) parsed.fns))
-    turbo = fnTurbofish fn origParams
-    rawCall = "__purust_ffi::" <> fn.rustName <> turbo <> "(" <> String.joinWith ", " adapted.exprs <> ")"
+    adapted = adaptParamList cfg parsed handleModes CtxPure pborrowIdxs argTypes abiArgTys fn.params (\i -> "a" <> show i) "__arg"
+    rawCall = "__purust_ffi::" <> fn.rustName <> fnTurbofish parsed fn <> "(" <> String.joinWith ", " adapted.exprs <> ")"
     retExpr = adaptReturn cfg parsed handleModes retType (abiRetTy == "crate::UnknownType") abiRetTy fn.retTy "__res"
   in case compileErrorBody adapted.pre of
     Just errBody -> errBody

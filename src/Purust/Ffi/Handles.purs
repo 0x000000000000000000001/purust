@@ -27,6 +27,7 @@ import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust)
 import Data.Set as Set
+import Data.String as String
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType, Ident(..))
 import Purust.CodeGen (extractFinalRetType, sanitizeIdent)
@@ -197,22 +198,28 @@ rustTyUsesManagedHandle modes = go
     RSmartPtr s -> go s.inner
     _ -> false
 
-emitHandleWrapper :: String -> HandleMode -> String
-emitHandleWrapper name = case _ of
-  HandleRaw ->
-    "pub use __purust_ffi::" <> name <> ";"
-  HandleMut LockCell ->
-    "pub struct " <> name <> "(pub(crate) std::cell::RefCell<__purust_ffi::" <> name <> ">);"
-  HandleMut LockStdMutex ->
-    "pub struct " <> name <> "(pub(crate) std::sync::Mutex<__purust_ffi::" <> name <> ">);"
-  HandleMut LockTokioMutex ->
-    "pub struct " <> name <> "(pub(crate) tokio::sync::Mutex<__purust_ffi::" <> name <> ">);"
-  HandleOwned LockCell ->
-    "pub struct " <> name <> "(pub(crate) std::cell::RefCell<std::option::Option<__purust_ffi::" <> name <> ">>);"
-  HandleOwned LockStdMutex ->
-    "pub struct " <> name <> "(pub(crate) std::sync::Mutex<std::option::Option<__purust_ffi::" <> name <> ">>);"
-  HandleOwned LockTokioMutex ->
-    "pub struct " <> name <> "(pub(crate) tokio::sync::Mutex<std::option::Option<__purust_ffi::" <> name <> ">>);"
+emitHandleWrapper :: String -> Array String -> HandleMode -> String
+emitHandleWrapper name typeParams mode =
+  let
+    ffiPath =
+      if Array.null typeParams then "__purust_ffi::" <> name
+      else "__purust_ffi::" <> name <> "<" <> String.joinWith ", " (map (\_ -> "purust_core::Value") typeParams) <> ">"
+  in case mode of
+    HandleRaw ->
+      if Array.null typeParams then "pub use __purust_ffi::" <> name <> ";"
+      else "pub type " <> name <> " = " <> ffiPath <> ";"
+    HandleMut LockCell ->
+      "pub struct " <> name <> "(pub(crate) std::cell::RefCell<" <> ffiPath <> ">);"
+    HandleMut LockStdMutex ->
+      "pub struct " <> name <> "(pub(crate) std::sync::Mutex<" <> ffiPath <> ">);"
+    HandleMut LockTokioMutex ->
+      "pub struct " <> name <> "(pub(crate) tokio::sync::Mutex<" <> ffiPath <> ">);"
+    HandleOwned LockCell ->
+      "pub struct " <> name <> "(pub(crate) std::cell::RefCell<std::option::Option<" <> ffiPath <> ">>);"
+    HandleOwned LockStdMutex ->
+      "pub struct " <> name <> "(pub(crate) std::sync::Mutex<std::option::Option<" <> ffiPath <> ">>);"
+    HandleOwned LockTokioMutex ->
+      "pub struct " <> name <> "(pub(crate) tokio::sync::Mutex<std::option::Option<" <> ffiPath <> ">>);"
 
 wrapHandleExpr :: HandleModes -> String -> String -> String
 wrapHandleExpr modes name expr = case Map.lookup name modes of
