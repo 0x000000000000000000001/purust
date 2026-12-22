@@ -27,9 +27,11 @@ import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.Traversable (for_)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Aff (Aff)
+import Effect.Console as Console
 import Effect.Exception as Exception
 import Node.Encoding (Encoding(..))
 import Node.FS.Sync as FS
@@ -41,11 +43,15 @@ import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), 
 import Purust.Analysis.ASTCollector as Purust.ASTCollector
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.Cache.Bin as Bin
+import Purust.Cache.RoutingWire (insertMaybeGpuExport)
 import Purust.Cache.Wire (CachedFfiDirectEff)
 import Purust.Cargo.Deps (checkLegacyCargoSidecar, encodeCrateList, scanRustExternalCrates)
-import Purust.CodeGen (codegenModuleWithCross, codegenExprTypeWithValueEnums, computeModuleRcPborrowFns, computeModuleStrBorrowFns, computeModuleUnboxedRetFns, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
-import Purust.CodeGen.Loop.Analysis (computeModuleDirectEffFns)
+import Purust.CodeGen (codegenModuleWithFullCross, codegenExprTypeWithValueEnums, computeModuleRcPborrowFns, computeModuleStrBorrowFns, computeModuleUnboxedRetFns, extractAllArgTypes, extractFinalRetType, sanitizeIdent)
+import Purust.CodeGen.Array.AutoPar (computeModuleRoutingExports)
 import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
+import Purust.CodeGen.Array.ExplainRouting (extractAndStripRoutingLines)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
+import Purust.CodeGen.Loop.Analysis (computeModuleDirectEffFns)
 import Purust.CodeGen.Types (DirectEffFnInfo, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
 import Purust.ForeignTypes (foreignTypeForwards, foreignUnboundTypes)
@@ -72,6 +78,7 @@ type EmitEnv =
   , jsonArrays :: Boolean
   , autoPar :: Boolean
   , autoGpu :: Boolean
+  , explainRouting :: Boolean
   , fieldRenameMap :: Map.Map String String
   , activeKnownRecordShapes :: Set.Set String
   , typedRecordLayouts :: TypedRecordLayouts
@@ -99,6 +106,9 @@ type CrossModState =
   , unboxedRet :: Map.Map String UnboxedRetKind
   , phantom :: Set.Set String
   , directEffs :: Map.Map String DirectEffFnInfo
+  , pureFns :: Map.Map String PureFnInfo
+  , gpuMods :: Map.Map String GpuExportMod
+  , gpuExport :: Maybe GpuExportMod
   }
 
 emptyCrossModState :: CrossModState
@@ -108,6 +118,9 @@ emptyCrossModState =
   , unboxedRet: Map.empty
   , phantom: Set.empty
   , directEffs: Map.empty
+  , pureFns: Map.empty
+  , gpuMods: Map.empty
+  , gpuExport: Nothing
   }
 
 mergeCrossModState :: CrossModState -> CrossModState -> CrossModState
@@ -117,6 +130,9 @@ mergeCrossModState a b =
   , unboxedRet: Map.union a.unboxedRet b.unboxedRet
   , phantom: Set.union a.phantom b.phantom
   , directEffs: Map.union a.directEffs b.directEffs
+  , pureFns: Map.union a.pureFns b.pureFns
+  , gpuMods: insertMaybeGpuExport a.gpuExport (Map.union a.gpuMods b.gpuMods)
+  , gpuExport: Nothing
   }
 
 directEffMapToCached :: Map.Map String DirectEffFnInfo -> Array CachedFfiDirectEff
@@ -142,7 +158,8 @@ computeModuleCross env cur coreFnMod backendMod =
       modUnb = computeModuleUnboxedRetFns env.fieldRenameMap env.globalValueEnums env.globalArities env.globalClassFields modRcPbor cur.unboxedRet coreFnMod backendMod
       modPhan = computeModulePhantomFunctors backendMod
       modEff = computeModuleDirectEffFns env.globalValueEnums env.globalArities env.globalClassFields (Map.union env.ffiDirectEffFns cur.directEffs) coreFnMod backendMod
-  in { strBorrow: modBor, rcPborrow: modRcPbor, unboxedRet: modUnb, phantom: modPhan, directEffs: modEff }
+      modRout = computeModuleRoutingExports env.globalValueEnums env.globalArities cur.pureFns coreFnMod backendMod
+  in { strBorrow: modBor, rcPborrow: modRcPbor, unboxedRet: modUnb, phantom: modPhan, directEffs: modEff, pureFns: modRout.pureFns, gpuMods: insertMaybeGpuExport modRout.gpuExport Map.empty, gpuExport: modRout.gpuExport }
 
 needsForeignFile :: Map.Map Ident (Maybe ExprType) -> String -> Boolean
 needsForeignFile values source =
@@ -194,6 +211,7 @@ loadStandardDirectives jsonSchemas globalArities = do
       , Tuple "Effect.Ref" "modify_"
       , Tuple "Control.Monad.ST.Internal" "modify_"
       , Tuple "Data.Traversable" "traversableArray"
+      , Tuple "Data.Traversable" "scanl"
       , Tuple "Data.TraversableWithIndex" "traversableWithIndexArray"
       , Tuple "Data.Foldable" "foldM"
       , Tuple "Data.Foldable" "foldMap"
@@ -213,7 +231,6 @@ loadStandardDirectives jsonSchemas globalArities = do
       , Tuple "Data.Map.Internal" "insert"
       , Tuple "Data.Map.Internal" "insertWith"
       , Tuple "Data.Map.Internal" "delete"
-      , Tuple "Data.Map.Internal" "pop"
       , Tuple "Data.Map.Internal" "alter"
       , Tuple "Data.Map.Internal" "union"
       , Tuple "Data.Map.Internal" "unionWith"
@@ -226,11 +243,7 @@ loadStandardDirectives jsonSchemas globalArities = do
       , Tuple "Data.Map.Internal" "toUnfoldable"
       , Tuple "Data.Map.Internal" "toUnfoldableUnordered"
       , Tuple "Data.Map.Internal" "eqMap"
-      , Tuple "Data.Map.Internal" "foldableMap"
-      , Tuple "Data.Map.Internal" "foldableWithIndexMap"
       , Tuple "Data.Set" "fromFoldable"
-      , Tuple "Data.Set" "toUnfoldable"
-      , Tuple "Data.Set" "foldableSet"
       , Tuple "Data.List" "length"
       , Tuple "Data.List" "reverse"
       , Tuple "Data.List" "filter"
@@ -270,7 +283,8 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
   tModStart <- if env.profileBuild then Metrics.now else pure 0.0
   let dotted = unwrap backendMod.name
   when env.tracePhases $ env.logProgress ("[purust] codegen " <> dotted)
-  let rsFile = codegenModuleWithCross env.devMode env.autoPar env.autoGpu true cross.phantom (Map.union env.ffiDirectEffFns cross.directEffs) (Map.union env.ffiPborrowFns cross.rcPborrow) cross.unboxedRet env.typedRecordLayouts
+  let crossRouting = { externalPureFns: cross.pureFns, externalGpuMods: cross.gpuMods, explainRouting: env.explainRouting }
+      rsFileRaw = codegenModuleWithFullCross crossRouting env.devMode env.autoPar env.autoGpu true cross.phantom (Map.union env.ffiDirectEffFns cross.directEffs) (Map.union env.ffiPborrowFns cross.rcPborrow) cross.unboxedRet env.typedRecordLayouts
         { threaded: env.threaded
         , moduleValues: eligibleValues (Module coreFnMod)
         , moduleExports: Set.fromFoldable coreFnMod.exports
@@ -283,6 +297,11 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
         , externalStrBorrowFns: cross.strBorrow
         }
         env.globalValueEnums env.globalArities env.globalClassFields (Module coreFnMod) backendMod
+  rsFile <- if env.explainRouting then do
+      let extracted = extractAndStripRoutingLines rsFileRaw
+      for_ extracted.lines \line -> Console.error ("[purust-routing] " <> line)
+      pure extracted.code
+    else pure rsFileRaw
   elapsed <- if env.profileBuild then do
       tModEnd <- Metrics.now
       pure (Int.round (tModEnd - tModStart))
@@ -346,7 +365,10 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
       ffiCrates = case ffiPathMb of
         Just _ -> scanRustExternalCrates ffiContent
         Nothing -> []
-      gpuCrates = if String.contains (Pattern "purust_gpu::") rsFile then [ "purust_gpu" ] else []
+      gpuCrates =
+        if String.contains (Pattern "purust_gpu::") rsFile
+          && Array.elem "purust_gpu" (scanRustExternalCrates rsFile) then [ "purust_gpu" ]
+        else []
       cargo = encodeCrateList (ffiCrates <> gpuCrates)
       combinedRust = rsFile <> "\n" <> ffiContent
       opaqueTypes = foreignTypeForwards source combinedRust

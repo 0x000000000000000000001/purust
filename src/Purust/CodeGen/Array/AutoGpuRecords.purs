@@ -33,9 +33,13 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendOperatorOrd(..), BackendSyntax(..), Pair(..))
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), lookupRecordFieldKind)
 import Purust.Cache.Bin as Bin
-import Purust.CodeGen.Array.AutoGpu (buildModuleAndTypes, collectFreeLocals, emptyNewtypeInfo, foldAssocOpTag, gpuMinLenForCost, gpuWorthTrying, hasLargeConstIntMul, lookupBinder, prepareCaptures, rustRawWgsl, toWgslFoldOp, verifyParamsStructLayout)
+import Purust.CodeGen.Array.AutoGpu (collectFreeLocals, foldAssocOpTag, gpuMinLenForCost, gpuWorthTrying, lookupBinder, prepareCaptures, rustRawWgsl, toWgslFoldOp, verifyParamsStructLayout)
+import Purust.CodeGen.Array.AutoGpuWords (tryEmitFlatWordsMap)
+import Purust.CodeGen.Array.AutoGpuClosure (buildClosureModulesAndTypes, hasLargeConstIntMulAcross)
 import Purust.CodeGen.Array.AutoPar (FoldAssocOp(..), ParOpKind(..), ParPlan, analyzeParBody)
+import Purust.CodeGen.Array.ExplainRouting (explainRangeFoldSite)
 import Purust.CodeGen.Ir.Core (enterClosureScope, inferTypeExpr)
+import Purust.CodeGen.Map.Analysis (inlineRecHelperCall)
 import Purust.CodeGen.Ir.Int32 (exprSmallIntBound)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, closedRecordStruct, directCallName, freeVariables, localIdentOf, localVarName, recordFieldIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, ReuseContext)
@@ -73,7 +77,7 @@ type AssocIntRecFoldMatch =
   , elemRecExpr :: NeutralExpr
   }
 
--- | Match a closed record type with `1 <= K <= 16` unique `Int` fields.
+-- | Match a closed record type with `1 <= K <= 64` unique `Int` fields.
 -- | Returns field names sorted alphabetically (matching both `purust` and `purwgsl`).
 matchFlatIntRecordFields :: ExprType -> Maybe (Array String)
 matchFlatIntRecordFields ty = case unwrapType ty of
@@ -83,7 +87,7 @@ matchFlatIntRecordFields ty = case unwrapType ty of
       labels = map (\(Tuple fld _) -> fld) sorted
       k = Array.length labels
     in
-      if k >= 1 && k <= 16
+      if k >= 1 && k <= 64
         && Array.length (Array.nub labels) == k
         && Array.all (\(Tuple _ ft) -> unwrapType ft == Int) sorted
       then Just labels
@@ -190,67 +194,6 @@ resolveOutRecWordIdxs sortedFields art =
       else Nothing
     _ -> Nothing
 
-tryPlanGpuMapIntRec
-  :: String
-  -> Map String ExprType
-  -> ReuseContext
-  -> Map String ExprType
-  -> ParPlan
-  -> Boolean
-  -> String
-  -> String
-  -> ExprType
-  -> ExprType
-  -> Array String
-  -> NeutralExpr
-  -> Maybe GpuMapIntRecPlan
-tryPlanGpuMapIntRec currentMod aritiesMap reuseContext bound plan withIndex idxParam elParam elTy0 outTy0 sortedFields body
-  | not (gpuWorthTrying plan) = Nothing
-  | isJust reuseContext.activeArena || isJust reuseContext.activeScopedEnv = Nothing
-  | otherwise = do
-      backendMod <- reuseContext.gpuCtx
-      let elTy = unwrapType elTy0
-          outTy = unwrapType outTy0
-          k = Array.length sortedFields
-      if elTy /= Int || hasLargeConstIntMul currentMod backendMod body then Nothing
-      else do
-        let localParams = if withIndex then [ idxParam, elParam ] else [ elParam ]
-        cap <- prepareCaptures reuseContext bound localParams body
-        let freeLocals = collectFreeLocals body
-            elBinder = lookupBinder freeLocals elParam (-91)
-            idxBinder = lookupBinder freeLocals idxParam (-92)
-            bindersArr = cap.capBinders <> (if withIndex then [ idxBinder, elBinder ] else [ elBinder ])
-            argTypes = cap.capTypes <> (if withIndex then [ Int, elTy ] else [ elTy ])
-        bindersNe <- NonEmptyArray.fromArray bindersArr
-        let entryTy = Func argTypes outTy
-            entryExpr = NeutralExpr (Typed entryTy (NeutralExpr (Abs bindersNe (cap.wrapBody body))))
-            entryIdent = Ident "__purust_gpu_map_rec"
-            ctx = buildModuleAndTypes currentMod aritiesMap backendMod entryIdent entryTy entryExpr
-            spec =
-              { mainModule: backendMod.name
-              , targetFn: ctx.entryQual
-              , withIndex
-              , hasParams: cap.hasParams
-              }
-        case Kernel.tryCompileMapKernel Kernel.defaultKernelOptions spec ctx.rawTypes emptyNewtypeInfo ctx.modules of
-          Left _ -> Nothing
-          Right art ->
-            if not (verifyParamsStructLayout cap art) then Nothing
-            else do
-              fieldWordIdxs <- resolveOutRecWordIdxs sortedFields art
-              let kernelId = "gpu_" <> String.take 16 (Bin.sha256Utf8 art.wgsl)
-                  minLen = gpuMinLenForCost plan.estimatedOps art.cost.estimatedOps
-              Just
-                { kernelId
-                , wgsl: art.wgsl
-                , wgSize: art.workgroupSize
-                , minLen
-                , outWords: k
-                , fieldWordIdxs
-                , paramsSetup: cap.paramsSetup
-                , paramsOpt: cap.paramsOpt
-                }
-
 -- | Emit 3-tier (1c -> N-core CPU -> Metal GPU) routing for `map`/`mapWithIndex`
 -- | returning a flat closed `Int` record (`1 <= K <= 16`).
 tryEmitFlatIntRecMap
@@ -280,87 +223,83 @@ tryEmitFlatIntRecMap
      , seqBody :: String
      }
   -> Maybe String
-tryEmitFlatIntRecMap c = do
-  plan <- c.parPlanMb
-  sortedFields <- matchFlatIntRecordFields c.outBodyTy
-  rec <- resolveFlatIntRecStruct c.baseCtx c.renames c.outBodyTy sortedFields
-  let uElTy = unwrapType c.elTy
-      canRoute = uElTy == Int || uElTy == Number || uElTy == Any || c.baseCtx.threadedMode
-  if not canRoute then Nothing
-  else
-    let
-      k = Array.length sortedFields
-      parReuse = enterClosureScope (if c.withIndex then [ c.elParam, c.idxParam ] else [ c.elParam ]) c.baseCtx
-      parRaw = c.emitExpr c.renames c.valueEnums c.currentMod c.allZeroArity parReuse Nothing c.aritiesMap c.globalClassFields c.loopBound (Set.union c.loopAlive c.outerFree) false c.body
-      parBoxed = boxUnbox c.renames c.valueEnums c.globalClassFields c.currentMod Any (inferTypeExpr c.currentMod c.aritiesMap c.globalClassFields c.loopBound c.body) parRaw
-      pArrExpr = emitReadFlatIntRecToArr c.renames rec parBoxed
-      parFn = if c.withIndex then "par_map_indexed_slice" else "par_map_slice"
-      wrapParVec v =
-        "crate::mk_array(" <> v <> ".into_iter().map(|__rw: [i32; " <> show k <> "]| "
-          <> emitBuildFlatIntRec c.renames rec (\i -> "__rw[" <> show i <> "]")
-          <> ").collect())"
-      mkCall sl pat b =
-        wrapParVec ("purust_core::purust_par::" <> parFn <> "(" <> sl <> ", " <> show plan.minChunk <> "usize, "
-          <> (if c.withIndex then "|__map_i, " <> pat <> "|" else "|" <> pat <> "|")
-          <> " -> [i32; " <> show k <> "] {\n" <> b <> "\n                })")
-      i32Cpu = mkCall "__map_ints" "&__map_el32" ("                    let __map_el: i64 = __map_el32 as i64;\n" <> c.bindIdx <> c.bindElInt <> "                    " <> pArrExpr)
-      gpuMb =
-        if uElTy == Int || uElTy == Any then
-          tryPlanGpuMapIntRec c.currentMod c.aritiesMap c.baseCtx c.bound plan c.withIndex c.idxParam c.elParam Int c.outBodyTy sortedFields c.body
-        else Nothing
-      outerMinLen = min plan.minLen (maybe plan.minLen _.minLen gpuMb)
-      i32ArmExpr = case gpuMb of
-        Nothing ->
-          "if __map_ints.len() >= " <> show plan.minLen <> "usize { std::option::Option::Some(" <> i32Cpu <> ") } else { std::option::Option::None }"
-        Just g ->
-          let
-            buildFromGpu =
-              "{ let mut __gv: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__map_ints.len()); "
-                <> "for __rc in __gw.chunks_exact(" <> show g.outWords <> "usize) { "
-                <> "__gv.push(" <> emitBuildFlatIntRec c.renames rec (\i -> "__rc[" <> show (fromMaybe i (Array.index g.fieldWordIdxs i)) <> "]") <> "); } "
-                <> "crate::mk_array(__gv) }"
-            cpuFallback =
-              "if __map_ints.len() >= " <> show plan.minLen <> "usize { std::option::Option::Some(" <> i32Cpu <> ") } else { std::option::Option::None }"
-          in
-            "{\n"
-              <> "                    let __gpu_res: std::option::Option<crate::UnknownType> = if __map_ints.len() >= " <> show g.minLen <> "usize {\n"
-              <> "                        const __GPU_WGSL: &str = " <> rustRawWgsl g.wgsl <> ";\n"
-              <> "                        " <> g.paramsSetup
-              <> "                        purust_gpu::try_map_i32_to_words(" <> show g.kernelId <> ", __GPU_WGSL, " <> show g.wgSize <> "u32, __map_ints, " <> g.paramsOpt <> ", " <> show g.outWords <> "usize).map(|__gw| " <> buildFromGpu <> ")\n"
-              <> "                    } else { std::option::Option::None };\n"
-              <> "                    if __gpu_res.is_some() { __gpu_res } else { " <> cpuFallback <> " }\n"
-              <> "                }"
-      intArms =
-        if uElTy == Int || uElTy == Any then
-          "                purust_core::IntItemsRef::Ints32(__map_ints) => " <> i32ArmExpr <> ",\n"
-            <> "                purust_core::IntItemsRef::Ints(__map_ints) => if __map_ints.len() >= " <> show plan.minLen <> "usize { std::option::Option::Some(" <> mkCall "__map_ints" "&__map_el" (c.bindIdx <> c.bindElInt <> "                    " <> pArrExpr) <> ") } else { std::option::Option::None },\n"
-        else ""
-      numArm =
-        if uElTy == Number || uElTy == Any then
-          "                purust_core::IntItemsRef::Numbers(__map_nums) => if __map_nums.len() >= " <> show plan.minLen <> "usize { std::option::Option::Some(" <> mkCall "__map_nums" "&__map_el" (c.bindIdx <> c.bindElNum <> "                    " <> pArrExpr) <> ") } else { std::option::Option::None },\n"
-        else ""
-      boxBind =
-        if c.elParam == "_" then ""
-        else "                    let mut " <> c.elParam <> " = " <> boxUnbox c.renames c.valueEnums c.globalClassFields c.currentMod c.elTy Any "__map_ref.clone()" <> ";\n"
-      boxArm =
-        if c.baseCtx.threadedMode then
-          "                purust_core::IntItemsRef::Boxed(__map_vals) => if __map_vals.len() >= " <> show plan.minLen <> "usize { std::option::Option::Some(" <> mkCall "__map_vals" "__map_ref" (c.bindIdx <> boxBind <> "                    " <> pArrExpr) <> ") } else { std::option::Option::None },\n"
-        else ""
-    in Just $
-      "{\n    let mut __map_arr = " <> c.arrCode <> ";\n"
-        <> "    let __par_res: std::option::Option<crate::UnknownType> = if __map_arr.array_len() >= " <> show outerMinLen <> "usize {\n"
-        <> "        match purust_core::IntItemsRef::from(&__map_arr) {\n"
-        <> intArms <> numArm <> boxArm
-        <> "            _ => std::option::Option::None,\n"
-        <> "        }\n    } else { std::option::Option::None };\n"
-        <> "    if let std::option::Option::Some(__par_v) = __par_res { __par_v } else {\n"
-        <> c.seqBody <> "\n    }\n}"
+tryEmitFlatIntRecMap c =
+  let
+    cpuOnlyInnerMb = do
+      plan <- c.parPlanMb
+      sortedFields <- matchFlatIntRecordFields c.outBodyTy
+      rec <- resolveFlatIntRecStruct c.baseCtx c.renames c.outBodyTy sortedFields
+      let uElTy = unwrapType c.elTy
+          canRoute = uElTy == Int || uElTy == Number || uElTy == Any || c.baseCtx.threadedMode
+      if not canRoute then Nothing
+      else
+        let
+          k = Array.length sortedFields
+          parReuse = enterClosureScope (if c.withIndex then [ c.elParam, c.idxParam ] else [ c.elParam ]) c.baseCtx
+          parRaw = c.emitExpr c.renames c.valueEnums c.currentMod c.allZeroArity parReuse Nothing c.aritiesMap c.globalClassFields c.loopBound (Set.union c.loopAlive c.outerFree) false c.body
+          parBoxed = boxUnbox c.renames c.valueEnums c.globalClassFields c.currentMod Any (inferTypeExpr c.currentMod c.aritiesMap c.globalClassFields c.loopBound c.body) parRaw
+          pArrExpr = emitReadFlatIntRecToArr c.renames rec parBoxed
+          parFn = if c.withIndex then "par_map_indexed_slice" else "par_map_slice"
+          wrapParVec v =
+            "crate::mk_array(" <> v <> ".into_iter().map(|__rw: [i32; " <> show k <> "]| "
+              <> emitBuildFlatIntRec c.renames rec (\i -> "__rw[" <> show i <> "]")
+              <> ").collect())"
+          mkCall sl pat b =
+            wrapParVec ("purust_core::purust_par::" <> parFn <> "(" <> sl <> ", " <> show plan.minChunk <> "usize, "
+              <> (if c.withIndex then "|__map_i, " <> pat <> "|" else "|" <> pat <> "|")
+              <> " -> [i32; " <> show k <> "] {\n" <> b <> "\n                })")
+          i32Cpu = mkCall "__map_ints" "&__map_el32" ("                    let __map_el: i64 = __map_el32 as i64;\n" <> c.bindIdx <> c.bindElInt <> "                    " <> pArrExpr)
+          intArms =
+            if uElTy == Int || uElTy == Any then
+              "                purust_core::IntItemsRef::Ints32(__map_ints) => if __map_ints.len() >= " <> show plan.minLen <> "usize { std::option::Option::Some(" <> i32Cpu <> ") } else { std::option::Option::None },\n"
+                <> "                purust_core::IntItemsRef::Ints(__map_ints) => if __map_ints.len() >= " <> show plan.minLen <> "usize { std::option::Option::Some(" <> mkCall "__map_ints" "&__map_el" (c.bindIdx <> c.bindElInt <> "                    " <> pArrExpr) <> ") } else { std::option::Option::None },\n"
+            else ""
+          numArm =
+            if uElTy == Number || uElTy == Any then
+              "                purust_core::IntItemsRef::Numbers(__map_nums) => if __map_nums.len() >= " <> show plan.minLen <> "usize { std::option::Option::Some(" <> mkCall "__map_nums" "&__map_el" (c.bindIdx <> c.bindElNum <> "                    " <> pArrExpr) <> ") } else { std::option::Option::None },\n"
+            else ""
+          boxBind =
+            if c.elParam == "_" then ""
+            else "                    let mut " <> c.elParam <> " = " <> boxUnbox c.renames c.valueEnums c.globalClassFields c.currentMod c.elTy Any "__map_ref.clone()" <> ";\n"
+          boxArm =
+            if c.baseCtx.threadedMode then
+              "                purust_core::IntItemsRef::Boxed(__map_vals) => if __map_vals.len() >= " <> show plan.minLen <> "usize { std::option::Option::Some(" <> mkCall "__map_vals" "__map_ref" (c.bindIdx <> boxBind <> "                    " <> pArrExpr) <> ") } else { std::option::Option::None },\n"
+            else ""
+        in Just $
+          "    let __par_res: std::option::Option<crate::UnknownType> = if __map_arr.array_len() >= " <> show plan.minLen <> "usize {\n"
+            <> "        match purust_core::IntItemsRef::from(&__map_arr) {\n"
+            <> intArms <> numArm <> boxArm
+            <> "            _ => std::option::Option::None,\n"
+            <> "        }\n    } else { std::option::Option::None };\n"
+            <> "    if let std::option::Option::Some(__par_v) = __par_res { __par_v } else {\n"
+            <> c.seqBody <> "\n    }"
+    wordsMb = tryEmitFlatWordsMap
+      { renames: c.renames
+      , valueEnums: c.valueEnums
+      , currentMod: c.currentMod
+      , baseCtx: c.baseCtx
+      , aritiesMap: c.aritiesMap
+      , bound: c.bound
+      , parPlanMb: c.parPlanMb
+      , withIndex: c.withIndex
+      , idxParam: c.idxParam
+      , elParam: c.elParam
+      , elTy: c.elTy
+      , outBodyTy: c.outBodyTy
+      , body: c.body
+      , arrCode: c.arrCode
+      , fallbackCode: fromMaybe c.seqBody cpuOnlyInnerMb
+      }
+  in case wordsMb of
+    Just code -> Just code
+    Nothing -> map (\inner -> "{\n    let mut __map_arr = " <> c.arrCode <> ";\n" <> inner <> "\n}") cpuOnlyInnerMb
 
 -- | Match an associative per-field 32-bit `Int` fold over a closed flat `Int` record:
 -- | e.g. `let h = f idx in { h0: acc.h0 + h.h0, ..., h7: acc.h7 + h.h7 }`
 -- | or `acc { sum = acc.sum + f idx, mx = max acc.mx (g idx) }`.
 matchAssocIntRecordFold
   :: String
+  -> Map String { params :: Array String, argTypes :: Array ExprType, body :: NeutralExpr }
   -> Map String ExprType
   -> Map String (Array (Tuple String ExprType))
   -> Map String ExprType
@@ -369,16 +308,16 @@ matchAssocIntRecordFold
   -> Array String
   -> NeutralExpr
   -> Maybe AssocIntRecFoldMatch
-matchAssocIntRecordFold currentMod aritiesMap globalClassFields loopBound accParam accTy sortedFields rawBody
+matchAssocIntRecordFold currentMod localFoldStepFns aritiesMap globalClassFields loopBound accParam accTy sortedFields rawBody
   | accParam == "_" = Nothing
-  | otherwise = peelOuter [] Map.empty loopBound rawBody
+  | otherwise = peelOuter 0 [] Map.empty loopBound rawBody
   where
   usesAny :: Set String -> NeutralExpr -> Boolean
   usesAny banned e =
     let fvs = freeVariables e
     in Array.any (\v -> Set.member v fvs) (Array.fromFoldable banned)
 
-  peelOuter lets aliases curBound e = case stripCodegenWrappers e of
+  peelOuter depth lets aliases curBound e = case stripCodegenWrappers e of
     NeutralExpr (Let mbId lvl val inner) ->
       let
         nm = localIdentOf mbId lvl
@@ -388,16 +327,19 @@ matchAssocIntRecordFold currentMod aritiesMap globalClassFields loopBound accPar
         else case stripCodegenWrappers val of
           NeutralExpr (Accessor base (GetProp fk))
             | localVarName base == Just accParam && Array.elem fk sortedFields ->
-                peelOuter lets (Map.insert nm fk aliases) curBound inner
+                peelOuter depth lets (Map.insert nm fk aliases) curBound inner
           _ | not (usesAny banned val) ->
                 let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-                in peelOuter (Array.snoc lets { mbId, lvl, val }) aliases (Map.insert nm valTy curBound) inner
+                in peelOuter depth (Array.snoc lets { mbId, lvl, val }) aliases (Map.insert nm valTy curBound) inner
           _ -> Nothing
     NeutralExpr (Lit (LitRecord props)) ->
       finish lets aliases curBound props
     NeutralExpr (Update target props)
       | localVarName target == Just accParam ->
           finish lets aliases curBound props
+    _ | depth < 2 ->
+        inlineRecHelperCall currentMod localFoldStepFns accParam ("ar" <> show depth) e
+          >>= peelOuter (depth + 1) lets aliases curBound
     _ -> Nothing
 
   finish lets aliases curBound props =
@@ -535,7 +477,7 @@ tryPlanGpuFoldRangeIntRec currentMod aritiesMap reuseContext bound plan accTy fi
   | isJust reuseContext.activeArena || isJust reuseContext.activeScopedEnv = Nothing
   | otherwise = do
       backendMod <- reuseContext.gpuCtx
-      if hasLargeConstIntMul currentMod backendMod elemRecExpr then Nothing
+      if hasLargeConstIntMulAcross currentMod reuseContext.extGpuMods backendMod elemRecExpr then Nothing
       else do
         cap <- prepareCaptures reuseContext bound [ elParam ] elemRecExpr
         let freeLocals = collectFreeLocals elemRecExpr
@@ -546,14 +488,14 @@ tryPlanGpuFoldRangeIntRec currentMod aritiesMap reuseContext bound plan accTy fi
         let entryTy = Func argTypes (unwrapType accTy)
             entryExpr = NeutralExpr (Typed entryTy (NeutralExpr (Abs bindersNe (cap.wrapBody elemRecExpr))))
             entryIdent = Ident "__purust_gpu_range_rec_el"
-            ctx = buildModuleAndTypes currentMod aritiesMap backendMod entryIdent entryTy entryExpr
-            spec =
+        ctx <- buildClosureModulesAndTypes currentMod aritiesMap reuseContext.extGpuMods backendMod entryIdent entryTy entryExpr
+        let spec =
               { mainModule: backendMod.name
               , fieldOps: map (\f -> { psName: f.field, assocOp: toWgslFoldOp f.op }) fieldOps
               , mapFn: ctx.entryQual
               , hasParams: cap.hasParams
               }
-        case Kernel.tryCompileRecordRangeFoldKernel Kernel.defaultKernelOptions spec ctx.rawTypes emptyNewtypeInfo ctx.modules of
+        case Kernel.tryCompileRecordRangeFoldKernel Kernel.defaultKernelOptions spec ctx.rawTypes ctx.newtypeInfo ctx.modules of
           Left _ -> Nothing
           Right art ->
             if not (verifyParamsStructLayout cap art) then Nothing
@@ -607,7 +549,7 @@ isHeavyFlatIntRecRangeFold valueEnums currentMod aritiesMap globalClassFields cl
     else isJust do
       sortedFields <- matchFlatIntRecordFields accTy
       _ <- resolveFlatIntRecStruct cleanedReuse renames accTy sortedFields
-      matched <- matchAssocIntRecordFold currentMod aritiesMap globalClassFields loopBound accParam accTy sortedFields body
+      matched <- matchAssocIntRecordFold currentMod cleanedReuse.localFoldStepFns aritiesMap globalClassFields loopBound accParam accTy sortedFields body
       plan <- analyzeParBody valueEnums currentMod cleanedReuse bound [ elParam ] ParFold matched.elemRecExpr
       if plan.hasLoop || plan.estimatedOps >= 16 then Just unit else Nothing
 
@@ -637,7 +579,7 @@ tryEmitFlatIntRecRangeFold
 tryEmitFlatIntRecRangeFold c = do
   sortedFields <- matchFlatIntRecordFields c.accTy
   rec <- resolveFlatIntRecStruct c.cleanedReuse c.renames c.accTy sortedFields
-  matched <- matchAssocIntRecordFold c.currentMod c.aritiesMap c.globalClassFields c.loopBound c.accParam c.accTy sortedFields c.body
+  matched <- matchAssocIntRecordFold c.currentMod c.cleanedReuse.localFoldStepFns c.aritiesMap c.globalClassFields c.loopBound c.accParam c.accTy sortedFields c.body
   plan <- analyzeParBody c.valueEnums c.currentMod c.cleanedReuse c.bound [ c.elParam ] ParFold matched.elemRecExpr
   let
     k = Array.length sortedFields
@@ -670,7 +612,7 @@ tryEmitFlatIntRecRangeFold c = do
         let
           opTags = String.joinWith ", " (map (\f -> show (foldAssocOpTag f.op) <> "u8") matched.fieldOps)
         in
-          "            let __gpu_res: std::option::Option<std::vec::Vec<i32>> = if __rf_par_len >= " <> show g.minLen <> "u64 {\n"
+          "            let __gpu_res: std::option::Option<std::vec::Vec<i32>> = if __rf_par_len >= (purust_gpu::effective_gpu_min_len(" <> show g.minLen <> "usize, false) as u64) {\n"
             <> "                const __GPU_WGSL: &str = " <> rustRawWgsl g.wgsl <> ";\n"
             <> "                " <> g.paramsSetup
             <> "                purust_gpu::try_fold_range_i32_vec(" <> show g.kernelId <> ", __GPU_WGSL, " <> show g.wgSize <> "u32, __rf_lo, __rf_hi, " <> bidirStr <> ", " <> g.paramsOpt <> ", &__init_arr[..], &[" <> opTags <> "])\n"
@@ -680,7 +622,7 @@ tryEmitFlatIntRecRangeFold c = do
             <> "            } else {\n"
             <> cpuArm
             <> "            }\n"
-  Just $
+  Just $ explainRangeFoldSite c.valueEnums c.currentMod c.cleanedReuse c.bound false c.accTy [ c.elParam ] matched.elemRecExpr (Just plan) (map _.minLen gpuMb) $
     "    let __rf_par_len: u64 = " <> lenExpr <> ";\n"
       <> "    if __rf_par_len >= " <> show outerMinLen <> "u64 {\n"
       <> "        if let std::option::Option::Some(__init_arr) = " <> emitCheckedInitArrOpt c.renames rec "__fl_acc" <> " {\n"

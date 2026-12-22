@@ -381,7 +381,7 @@ refinedRetMatchesUnboxed valueEnums currentMod aritiesMap retTy uk =
     UnboxedMaybeAdtRef _ -> false
     UnboxedStrArray -> repr == "crate::UnknownType"
     UnboxedAdt u -> repr == "std::rc::Rc<crate::" <> u.tyName <> ">"
-    UnboxedClosedRecord _ -> false
+    UnboxedClosedRecord _ -> repr == "crate::UnknownType"
     UnboxedScalarDelta _ -> false
     UnboxedRightTupleUnpacked _ _ _ -> false
     UnboxedRecord fs ->

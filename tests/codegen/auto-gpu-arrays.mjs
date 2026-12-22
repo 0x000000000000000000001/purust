@@ -402,7 +402,13 @@ test('3-tier GPU routing structural assertions, WGSL emission, and strict conser
 
   // Strictly rejected kernels emit ZERO purust_gpu calls
   assert.equal(extractFn(rsGpu, 'AutoGpuTest_mapIntLight').includes('purust_gpu::'), false, 'light map must stay on CPU');
-  assert.equal(extractFn(rsGpu, 'AutoGpuTest_mapNumHeavy').includes('purust_gpu::'), false, 'Array Number must NOT silently lower to f32 GPU');
+  // Phase 11.1: heavy Array Number NEVER silently lowers to f32; only native SHADER_F64 gated by has_shader_f64()
+  const mapNumHeavyFn = extractFn(rsGpu, 'AutoGpuTest_mapNumHeavy');
+  assert.equal(mapNumHeavyFn.includes('try_map_f32'), false, 'Array Number must NOT silently lower to f32 GPU');
+  assert.equal(mapNumHeavyFn.includes('array<f32>'), false, 'Array Number WGSL must NOT emit f32');
+  assert.match(mapNumHeavyFn, /purust_gpu::has_shader_f64\(\)/);
+  assert.match(mapNumHeavyFn, /purust_gpu::try_map_f64_to_f64\(/);
+  assert.match(mapNumHeavyFn, /array<f64>/);
   assert.equal(extractFn(rsGpu, 'AutoGpuTest_mapStrHeavy').includes('purust_gpu::'), false, 'Array String must stay on CPU');
   assert.equal(extractFn(rsGpu, 'AutoGpuTest_mapBigMul').includes('purust_gpu::'), false, 'large const Int mul (>2^21) must stay on CPU');
   assert.equal(extractFn(rsGpu, 'AutoGpuTest_mapUnsafePartial').includes('purust_gpu::'), false, 'Partial/unsafeCrashWith must stay on CPU');
@@ -428,15 +434,15 @@ test('3-tier GPU routing structural assertions, WGSL emission, and strict conser
   assert.match(effAffFn, /Effect_Aff__sequential\(/);
   assert.equal(effAffFn.includes('purust_aff_from_blocking'), false, 'effectful parTraverse must stay on Aff fibers');
 
-  // Phase 5.2: General flat Int-record 3-tier map & associative range fold
+  // Phase 5.2 + Phase 9.4: General flat Int-record 3-tier map (resident VRAM words) & associative range fold
   const mapRec4Fn = extractFn(rsGpu, 'AutoGpuTest_mapFlatRec4');
-  assert.match(mapRec4Fn, /purust_gpu::try_map_i32_to_words\(/);
+  assert.match(mapRec4Fn, /purust_gpu::try_map_i32_to_words_resident\(/);
   assert.match(mapRec4Fn, /par_map_slice\(/);
-  // Non-alphabetical { z, a, m, b } maps WGSL words [z@0, a@1, m@2, b@3] to Rust struct fields a:__rc[1], b:__rc[3], m:__rc[2], z:__rc[0]
-  assert.match(mapRec4Fn, /a: __rc\[1\], b: __rc\[3\], m: __rc\[2\], z: __rc\[0\]/);
+  // Non-alphabetical { z, a, m, b } maps WGSL words [z@0, a@1, m@2, b@3] to Rust struct fields
+  assert.match(mapRec4Fn, /Record_a_b_m_z \{ z: __chunk\[0\], a: __chunk\[1\], m: __chunk\[2\], b: __chunk\[3\]/);
 
   const mapRec2Fn = extractFn(rsGpu, 'AutoGpuTest_mapWithIdxFlatRec2');
-  assert.match(mapRec2Fn, /purust_gpu::try_map_i32_to_words\(/);
+  assert.match(mapRec2Fn, /purust_gpu::try_map_i32_to_words_resident\(/);
   assert.match(mapRec2Fn, /par_map_indexed_slice\(/);
 
   const foldRec4Fn = extractFn(rsGpu, 'AutoGpuTest_foldRangeRec4Mixed');

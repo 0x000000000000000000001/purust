@@ -12,7 +12,7 @@ First official stable release of `purust`, the self-hosted autonomous PureScript
 
 ### Added
 
-- **Full 151/151 Stable `altbak.pub` benchmark suite (0 WIP)**:
+- **Full 151/151 Stable `polypurs` benchmark suite (0 WIP)**:
   all 151 benchmarks (core, library, algorithmic, optics, MTL, RowToList,
   Variant, existential fold, and diagnostics) run with exact oracle validation:
   **`15.35 ms`** total (**`0.61x` vs C `-O3`**, **`0.045x` vs `purs` JS** /
@@ -69,7 +69,7 @@ First official stable release of `purust`, the self-hosted autonomous PureScript
     (`tools/release/release-smoke.mjs`), idempotent draft GitHub releases
     (`tools/ci/release-draft.mjs`), and separate reviewed publication workflow
     with post-publish registry verification.
-- **3-layer CI `altbak.pub` compile-time & runtime guardrail with same-runner
+- **3-layer CI `polypurs` compile-time & runtime guardrail with same-runner
   A/B comparison** (`tools/ci-benchmark-guard.mjs`, `tools/ci-benchmark-baseline.json`,
   `--profile-build`, `--base-compiler`): blocks regressions on module
   completeness, rewrite-limit warnings, incremental mtime preservation, emitted

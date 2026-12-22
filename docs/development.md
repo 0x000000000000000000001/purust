@@ -52,7 +52,7 @@ npm run check:identity    # Byte-for-byte JS vs native Rust emission identity
 npm run test:tast         # Fresh TAST through generated Rust
 npm run test:native       # Compare JS/native output on 150+ TAST modules, then run app
 npm run release:smoke     # Release smoke test (init, idiomatic FFI, hello-world, hello-ffi)
-npm run check:bench-guard # 3-layer altbak.pub compile-time & runtime guardrail
+npm run check:bench-guard # 3-layer polypurs compile-time & runtime guardrail
 ```
 
 See [Codebase conventions](conventions.md) for module layering and size rules,
@@ -67,7 +67,7 @@ in [`tests/integration/`](../tests/integration/README.md).
 `npm run build:native:go` builds the optional Go-hosted native compiler fallback.
 Native host contract tests are documented in [`tests/native/`](../tests/native/README.md).
 Use [`bench/`](../bench/README.md) for profiling; performance comparisons use
-the official baselines in `altbak.pub/README.md`.
+the official baselines in `polypurs/README.md`.
 
 ## Generated files
 

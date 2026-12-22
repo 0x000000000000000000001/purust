@@ -61,6 +61,8 @@ selectBorrowedCaps valueEnums currentMod reuseContext bound excluded capturedArr
       , Map.keys reuseContext.intArraySliceVars
       , Map.keys reuseContext.boxedArraySliceVars
       , Map.keys reuseContext.numArraySliceVars
+      , Map.keys reuseContext.f32ArraySliceVars
+      , Map.keys reuseContext.flatRecSliceVars
       , Map.keys reuseContext.adtArraySliceVars
       , reuseContext.sliceOnlyIntVars
       , Map.keys reuseContext.scalarizedRecExitVars

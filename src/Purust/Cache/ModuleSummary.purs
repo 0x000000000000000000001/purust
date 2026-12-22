@@ -255,9 +255,11 @@ hashGlobalLayout threaded fieldRenameMap activeKnownRecordShapes typedRecordLayo
     kindTag = case _ of
       FieldInt -> "I"
       FieldNumber -> "N"
+      FieldFloat32 -> "F"
       FieldBoolean -> "B"
       FieldChar -> "C"
       FieldValueEnum mn en id_ -> "E:" <> mn <> ":" <> en <> ":" <> show id_
+      FieldRecord sn b a -> "R:" <> sn <> ":" <> show b <> ":" <> show a
     layoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
       sn <> ":" <> String.joinWith "," (map (\(Tuple f fk) -> f <> "=" <> kindTag fk) (Map.toUnfoldable fm :: Array _))
     ) (Map.toUnfoldable typedRecordLayouts :: Array _)

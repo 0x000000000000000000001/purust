@@ -11,21 +11,20 @@ import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isJust, isNothing)
+import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..))
-import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level, Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith)
+import Purust.CodeGen.Expr.LetFlatChain (sinkShortCircuitLetsWith)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, evalEffectCode)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, inferTypeExpr)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures)
-import Purust.CodeGen.Expr.LetFlatChain (sinkShortCircuitLets)
 import Purust.CodeGen.Ir.TailJoin (extractUnitJoinBody, isTailOnlyJoinSpine, matchTailUnitJoin)
 import Purust.CodeGen.ReuseContextOps (clearBranchTargets, shadowReuseVars)
 import Purust.CodeGen.TypeRepr (boxUnbox, exprMentionsVar, freeVariables, isEffectNode, localIdentOf, localVarName)
@@ -62,9 +61,7 @@ tryEmitTailJoinBlock
     expectedTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
     expandFvs rCtx e = expandLocalFnCaptures rCtx.localDirectFns (freeVariables e)
     joinFvs = expandFvs reuseContext joinBody
-
-    activeFvs activeMap e =
-      Array.foldl (\acc (Tuple nm info) -> if exprMentionsVar nm e then Set.union acc info.fvs else acc) Set.empty (Map.toUnfoldable activeMap :: Array (Tuple String { label :: String, fvs :: Set.Set String }))
+    spineAlive = Set.union alive joinFvs
 
     emitResultExpr curReuse curBound curAlive e =
       if continuesLoop currentMod newMbLoop e || alwaysDiverges e || isJust curReuse.targetUnboxedRet then
@@ -84,44 +81,44 @@ tryEmitTailJoinBlock
     mentionsAnyActive activeMap e =
       Array.any (\nm -> exprMentionsVar nm e) (Array.fromFoldable (Map.keys activeMap))
 
-    emitSpine activeMap curReuse curBound outerAlive e =
+    emitSpine activeMap curReuse curBound curAlive e =
       if not (mentionsAnyActive activeMap e) then
-        let leafCode = emitResultExpr curReuse curBound outerAlive e
+        let leafCode = emitResultExpr curReuse curBound curAlive e
         in if continuesLoop currentMod newMbLoop e || alwaysDiverges e then leafCode
            else "break " <> retLabel <> " " <> leafCode <> ";"
       else case e of
-        NeutralExpr (Typed _ inner) -> emitSpine activeMap curReuse curBound outerAlive inner
-        NeutralExpr (Syn.TypeApp inner _) -> emitSpine activeMap curReuse curBound outerAlive inner
+        NeutralExpr (Typed _ inner) -> emitSpine activeMap curReuse curBound curAlive inner
+        NeutralExpr (Syn.TypeApp inner _) -> emitSpine activeMap curReuse curBound curAlive inner
         NeutralExpr (App fn _)
           | Just nm <- localVarName fn
-          , Just info <- Map.lookup nm activeMap ->
-              "break " <> info.label <> ";"
+          , Just lbl <- Map.lookup nm activeMap ->
+              "break " <> lbl <> ";"
         NeutralExpr (UncurriedApp fn _)
           | Just nm <- localVarName fn
-          , Just info <- Map.lookup nm activeMap ->
-              "break " <> info.label <> ";"
+          , Just lbl <- Map.lookup nm activeMap ->
+              "break " <> lbl <> ";"
         NeutralExpr (Branch branches def) ->
           let bsArr = NonEmptyArray.toArray branches
               condBoxCtx = clearBranchTargets curReuse
-              defFvs = Set.union (expandFvs curReuse def) (activeFvs activeMap def)
-              armFvsArr = map (\(Pair c arm) -> Set.unions [ expandFvs curReuse c, expandFvs curReuse arm, activeFvs activeMap arm ]) bsArr
+              defFvs = expandFvs curReuse def
+              armFvsArr = map (\(Pair c arm) -> Set.union (expandFvs curReuse c) (expandFvs curReuse arm)) bsArr
               nBs = Array.length bsArr
               subseqFvs idx =
                 Array.foldl Set.union defFvs (Array.slice (idx + 1) nBs armFvsArr)
               emitBranch idx (Pair cond arm) =
-                let armFvs = Set.union (expandFvs curReuse arm) (activeFvs activeMap arm)
-                    condAlive = Set.unions [ outerAlive, armFvs, subseqFvs idx ]
+                let armFvs = expandFvs curReuse arm
+                    condAlive = Set.unions [ curAlive, armFvs, subseqFvs idx ]
                     condTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound cond
                     condRaw = emitExpr renames valueEnums currentMod allZeroArity condBoxCtx (argLoopContext newMbLoop) aritiesMap globalClassFields curBound condAlive false cond
                     condCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean condTy condRaw
-                    armCode = emitSpine activeMap curReuse curBound outerAlive arm
+                    armCode = emitSpine activeMap curReuse curBound curAlive arm
                 in "if (" <> condCode <> ") {\n        " <> armCode <> "\n    }"
               bsCode = Array.mapWithIndex emitBranch bsArr
-              defCode = "{\n        " <> emitSpine activeMap curReuse curBound outerAlive def <> "\n    }"
+              defCode = "{\n        " <> emitSpine activeMap curReuse curBound curAlive def <> "\n    }"
           in String.joinWith " else " bsCode <> " else " <> defCode
         NeutralExpr (Let lId lLvl lVal lBody) ->
-          case if mentionsAnyActive activeMap lVal then Nothing else sinkShortCircuitLets lId lLvl lVal lBody of
-            Just sunkExpr -> emitSpine activeMap curReuse curBound outerAlive sunkExpr
+          case if mentionsAnyActive activeMap lVal then Nothing else sinkShortCircuitLetsWith (maybe Set.empty (\lp -> Set.singleton lp.name) newMbLoop) lId lLvl lVal lBody of
+            Just sunkExpr -> emitSpine activeMap curReuse curBound curAlive sunkExpr
             Nothing ->
               let lNm = localIdentOf lId lLvl
                   nestedJoinMb =
@@ -135,23 +132,22 @@ tryEmitTailJoinBlock
               in case nestedJoinMb of
                 Just jb2 ->
                   let fall2 = "'__jp_f_" <> labelSuffix lNm lLvl
-                      jb2Fvs = Set.union (expandFvs curReuse jb2) (activeFvs activeMap jb2)
-                      activeMap2 = Map.insert lNm { label: fall2, fvs: jb2Fvs } activeMap
-                      bodyCode2 = emitSpine activeMap2 curReuse curBound outerAlive lBody
-                      jb2Code = emitSpine activeMap curReuse curBound outerAlive jb2
+                      jb2Fvs = expandFvs curReuse jb2
+                      bodyCode2 = emitSpine (Map.insert lNm fall2 activeMap) curReuse curBound (Set.union curAlive jb2Fvs) lBody
+                      jb2Code = emitSpine activeMap curReuse curBound curAlive jb2
                   in "{\n    " <> fall2 <> ": {\n        " <> bodyCode2 <> "\n    };\n    " <> jb2Code <> "\n}"
                 Nothing ->
                   let lValTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound lVal
-                      lActive = Map.delete lNm activeMap
-                      lBodyFvs = Set.union (Set.delete lNm (expandFvs curReuse lBody)) (activeFvs lActive lBody)
-                      lValAlive = Set.union outerAlive lBodyFvs
+                      lBodyFvs = Set.delete lNm (expandFvs curReuse lBody)
+                      lValAlive = Set.union curAlive lBodyFvs
                       lValCode = emitExpr renames valueEnums currentMod allZeroArity (clearBranchTargets curReuse) (argLoopContext newMbLoop) aritiesMap globalClassFields curBound lValAlive false lVal
                       lReuse = shadowReuseVars [ lNm ] curReuse
                       lBound = Map.insert lNm lValTy curBound
+                      lActive = Map.delete lNm activeMap
                       bindStmt = if lNm == "_" then "let _ = " <> lValCode <> ";\n" else "let mut " <> lNm <> " = " <> lValCode <> ";\n"
-                  in "{\n    " <> bindStmt <> "    " <> emitSpine lActive lReuse lBound outerAlive lBody <> "\n}"
+                  in "{\n    " <> bindStmt <> "    " <> emitSpine lActive lReuse lBound curAlive lBody <> "\n}"
         _ ->
-          let leafCode = emitResultExpr curReuse curBound (Set.union outerAlive (activeFvs activeMap e)) e
+          let leafCode = emitResultExpr curReuse curBound curAlive e
           in if continuesLoop currentMod newMbLoop e || alwaysDiverges e then leafCode
              else "break " <> retLabel <> " " <> leafCode <> ";"
 
@@ -164,7 +160,7 @@ tryEmitTailJoinBlock
       , tailLocalFnCaps = Map.mapMaybe (\cs -> let cs' = Set.difference cs joinFvs in if Set.isEmpty cs' then Nothing else Just cs') reuseContext.tailLocalFnCaps
       }
     joinReuse = reuseContext { tcoLoopLabel = loopLabelMb }
-    spineCode = emitSpine (Map.singleton name { label: fallLabel, fvs: joinFvs }) spineReuse bound alive body
+    spineCode = emitSpine (Map.singleton name fallLabel) spineReuse bound spineAlive body
     joinCode = emitResultExpr joinReuse bound alive joinBody
     usesRet = String.contains (Pattern ("break " <> retLabel)) spineCode
     innerBlock = fallLabel <> ": {\n        " <> spineCode <> "\n    };\n    " <> joinCode

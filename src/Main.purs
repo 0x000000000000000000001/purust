@@ -128,6 +128,7 @@ runMain opts = do
           && not opts.emitTcorefn
           && not opts.forceBuild
           && not opts.monomorphize
+          && not opts.explainRouting
           && noCacheEnv /= Just "1"
 
   if useNativeCache then
@@ -161,6 +162,7 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
     , jsonArrays
     , autoPar
     , autoGpu
+    , explainRouting
     , jsonErrors
     , ffiDir
     , cargoToml
@@ -323,7 +325,7 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
   tPrepEnd <- liftEffect Metrics.now
 
   let emitEnv =
-        { devMode, threaded, tracePhases, profileBuild, jsonSchemas, jsonLayouts, jsonArrays, autoPar, autoGpu
+        { devMode, threaded, tracePhases, profileBuild, jsonSchemas, jsonLayouts, jsonArrays, autoPar, autoGpu, explainRouting
         , fieldRenameMap, activeKnownRecordShapes, typedRecordLayouts
         , globalValueEnums, globalArities, globalClassFields, globalUncurriedFns, ffiDirectEffFns, ffiPborrowFns, logProgress
         }

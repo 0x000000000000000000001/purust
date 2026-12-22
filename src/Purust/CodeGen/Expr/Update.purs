@@ -8,7 +8,7 @@ import Prelude
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import Purust.Analysis.RecordUpdates (RecordUpdate(..), RecordReplacement(..), recordUpdate)
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), fieldKindBoxExpr, fieldKindExprType, lookupRecordFieldKind)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Prop(..))
 import Data.String as String
 import Data.Array as Array
@@ -262,24 +262,44 @@ tryEmitUrecUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                 tupExpr = "(" <> String.joinWith ", " outItems <> (if Array.length outItems == 1 then ",)" else ")")
                 boxedExpr = boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod (UnboxedRecord srcFs) tupExpr
             in Just ("{ " <> decls <> " " <> boxedExpr <> " }")
-      _, _ -> case reuseContext.targetUnboxedRet, localVarName base >>= \nm -> Map.lookup nm reuseContext.directRecPtrVars of
-        Just (UnboxedClosedRecord sn), Just dr
-          | dr.structName == sn
+      _, _ -> case reuseContext.targetUnboxedRet, localVarName base >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.directRecPtrVars) of
+        mbRet, Just (Tuple baseNm dr)
+          | (case mbRet of
+              Just (UnboxedClosedRecord sn) -> dr.structName == sn
+              Nothing -> true
+              _ -> false)
           , Array.all (\(Prop k _) -> Set.member k dr.fieldSet) props ->
-              let staged = Array.mapWithIndex (\i (Prop k v) ->
+              let sn = dr.structName
+                  ownedDeadMb = case Map.lookup baseNm reuseContext.ownedDirectRecVars of
+                    Just ov | not (Set.member baseNm alive) -> Just ov
+                    _ -> Nothing
+                  outVar = fromMaybe "__cr_out" ownedDeadMb
+                  staged = Array.mapWithIndex (\i (Prop k v) ->
                     let mbFk = lookupRecordFieldKind reuseContext.typedRecordLayouts sn k
-                        tTy = case mbFk of
-                          Just fk -> fieldKindExprType fk
-                          Nothing -> Any
-                        laterVars = Array.foldl (\acc (Prop _ sv) -> Set.union acc (freeVariables sv)) alive (Array.drop (i + 1) props)
-                        raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound laterVars false v
-                        vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
-                        conv = boxUnbox renames valueEnums globalClassFields currentMod tTy vTy raw
+                        laterBase = if isJust ownedDeadMb then Set.insert baseNm alive else alive
+                        laterVars = Array.foldl (\acc (Prop _ sv) -> Set.union acc (freeVariables sv)) laterBase (Array.drop (i + 1) props)
                         tmp = "__cr_upd_" <> show i
                         fIdent = recordFieldIdent renames k
-                    in { decl: "let " <> tmp <> " = " <> conv <> ";", stmt: emitRecordFieldMut mbFk "__cr_out" fIdent tTy tmp }
+                    in case mbFk of
+                      Just (FieldRecord childSn _ _) ->
+                        let raw = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord childSn) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound laterVars false v
+                        in { decl: "let " <> tmp <> " = " <> raw <> ";", stmt: outVar <> "." <> fIdent <> " = " <> tmp <> ";" }
+                      _ ->
+                        let tTy = case mbFk of
+                              Just fk -> fieldKindExprType fk
+                              Nothing -> Any
+                            raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound laterVars false v
+                            vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
+                            conv = boxUnbox renames valueEnums globalClassFields currentMod tTy vTy raw
+                        in { decl: "let " <> tmp <> " = " <> conv <> ";", stmt: emitRecordFieldMut mbFk outVar fIdent tTy tmp }
                   ) props
-              in Just ("{ " <> String.joinWith " " (map _.decl staged) <> " let mut __cr_out = *" <> dr.ptrVar <> "; " <> String.joinWith " " (map _.stmt staged) <> " __cr_out }")
+                  initOut = case ownedDeadMb of
+                    Just _ -> ""
+                    Nothing -> " let mut __cr_out = (*(" <> dr.ptrVar <> ")).clone();"
+                  retExpr = case mbRet of
+                    Just (UnboxedClosedRecord _) -> outVar
+                    _ -> "purust_core::" <> sn <> "::into_value(" <> outVar <> ")"
+              in Just ("{ " <> String.joinWith " " (map _.decl staged) <> initOut <> " " <> String.joinWith " " (map _.stmt staged) <> " " <> retExpr <> " }")
         _, _ -> Nothing
 
 emitNormalUpdateArm :: ExprCtx -> NeutralExpr -> Array (Prop NeutralExpr) -> String
@@ -300,7 +320,7 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
         Record (Row _ (Just _)) -> false
         _ ->
           isUnconvertedLocal operandType base && operandType base == "crate::UnknownType"
-            && fromMaybe true (map (\nm -> not (Set.member nm reuseContext.borrowedRefValVars) && not (Map.member nm reuseContext.unboxedVars)) (localVarName base))
+            && fromMaybe true (map (\nm -> not (Set.member nm reuseContext.borrowedRefValVars) && not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.directRecPtrVars)) (localVarName base))
             && Set.isEmpty (Set.intersection baseVars alive)
             && not (Set.isEmpty (Set.intersection baseVars propVars))
       mbClosedRec = closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes baseTy
@@ -350,7 +370,8 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                 _ -> false
               detachCandidates = Set.fromFoldable $ Array.mapMaybe (\(Prop k rep) -> case rep of
                 RecordValue _ ->
-                  case Array.find (\(Tuple fk _) -> fk == k) rowFields of
+                  if maybe false (\rec -> isJust (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)) mbClosedRec then Nothing
+                  else case Array.find (\(Tuple fk _) -> fk == k) rowFields of
                     Just (Tuple _ ft) | isScalarFieldTy ft -> Nothing
                     _ -> Just k
                 RecordChild _ -> Nothing) topReps
@@ -628,16 +649,22 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
             { directRecPtrVars = Map.insert np.leafVar { structName: np.leafRec.structName, ptrVar: leafRm, fieldSet: np.leafRec.fieldSet, isMut: true, stSlot: Nothing } reuseContext.directRecPtrVars }
           leafStaged = Array.mapWithIndex (\i (Prop k v) ->
             let mbFk = lookupRecordFieldKind reuseContext.typedRecordLayouts np.leafRec.structName k
-                tTy = case mbFk of
-                  Just fk -> fieldKindExprType fk
-                  Nothing ->
-                    let vt = inferTypeExpr currentMod aritiesMap globalClassFields leafBound v
-                    in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
                 tmp = "_nu_" <> show i
-                vCode = stagedValueWith leafReuse leafBound outerKeepAlive tTy v
-            in { bind: "let " <> tmp <> " = " <> vCode <> ";"
-               , assign: emitRecordFieldMut mbFk leafRm (recordFieldIdent renames k) tTy tmp
-               }
+                fIdent = recordFieldIdent renames k
+            in case mbFk of
+              Just (FieldRecord childSn _ _) ->
+                let vCode = emitExpr renames valueEnums currentMod allZeroArity (leafReuse { targetUnboxedRet = Just (UnboxedClosedRecord childSn) }) (argLoopContext mbLoop) aritiesMap globalClassFields leafBound outerKeepAlive false v
+                in { bind: "let " <> tmp <> " = " <> vCode <> ";", assign: leafRm <> "." <> fIdent <> " = " <> tmp <> ";" }
+              _ ->
+                let tTy = case mbFk of
+                      Just fk -> fieldKindExprType fk
+                      Nothing ->
+                        let vt = inferTypeExpr currentMod aritiesMap globalClassFields leafBound v
+                        in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
+                    vCode = stagedValueWith leafReuse leafBound outerKeepAlive tTy v
+                in { bind: "let " <> tmp <> " = " <> vCode <> ";"
+                   , assign: emitRecordFieldMut mbFk leafRm fIdent tTy tmp
+                   }
           ) np.leafProps
           leafBody =
             String.joinWith "\n" (map _.bind leafStaged) <> "\n" <>

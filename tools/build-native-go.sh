@@ -74,7 +74,7 @@ cp "$ROOT/spago.lock" "$WORK/spago.lock"
   echo "    mu:"
   echo "      path: \"$MU_DIR\""
   echo "    purwgsl-kernel:"
-  echo "      path: \"$HTDOCS/purwgsl/kernel\""
+  echo "      path: \"$HTDOCS/purwgsl-router/kernel\""
   for d in "$LIB_ROOT"/gopurs-*; do
     if [[ -d "$d" && -f "$d/spago.yaml" ]]; then
       base="$(basename "$d")"

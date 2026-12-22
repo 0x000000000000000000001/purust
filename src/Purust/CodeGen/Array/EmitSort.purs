@@ -73,16 +73,24 @@ emitArraySort emitExpr renames valueEnums currentMod allZeroArity reuseContext m
       in case ordKind of
         Just SortIntAsc ->
           let arrCode = boxToWithAlive Any bound alive arr
+              arm32 =
+                if baseCtx.autoPar then
+                  "if __sa_ints.len() >= 131072usize { crate::mk_int32_array(purust_core::purust_par::par_radix_sort_i32(__sa_ints.as_slice(), false)) } else { purust_core::sort_int32_array_asc(__sa_ints, __sa_xs) }"
+                else "purust_core::sort_int32_array_asc(__sa_ints, __sa_xs)"
           in if isST then
             emitResult (arrStPrefix <> "Data_Array_ST_sort_ints_asc_now(" <> arrCode <> ")")
           else
-            emitResult ("{\n    let __sa_xs = " <> arrCode <> ";\n    match purust_core::IntItems::from(&__sa_xs) {\n        purust_core::IntItems::Ints32(__sa_ints) => purust_core::sort_int32_array_asc(__sa_ints, __sa_xs),\n        purust_core::IntItems::Ints(__sa_ints) => purust_core::sort_int_array_asc(__sa_ints, __sa_xs),\n        _ => {\n            let mut __sa_out = __sa_xs.unwrap_array().as_ref().clone();\n            __sa_out.sort_by(|__sa_l, __sa_r| __sa_l.unwrap_int().cmp(&__sa_r.unwrap_int()));\n            crate::mk_array(__sa_out)\n        }\n    }\n}")
+            emitResult ("{\n    let __sa_xs = " <> arrCode <> ";\n    match purust_core::IntItems::from(&__sa_xs) {\n        purust_core::IntItems::Ints32(__sa_ints) => " <> arm32 <> ",\n        purust_core::IntItems::Ints(__sa_ints) => purust_core::sort_int_array_asc(__sa_ints, __sa_xs),\n        _ => {\n            let mut __sa_out = __sa_xs.unwrap_array().as_ref().clone();\n            __sa_out.sort_by(|__sa_l, __sa_r| __sa_l.unwrap_int().cmp(&__sa_r.unwrap_int()));\n            crate::mk_array(__sa_out)\n        }\n    }\n}")
         Just SortIntDesc ->
           let arrCode = boxToWithAlive Any bound alive arr
+              arm32 =
+                if baseCtx.autoPar then
+                  "if __sa_ints.len() >= 131072usize { crate::mk_int32_array(purust_core::purust_par::par_radix_sort_i32(__sa_ints.as_slice(), true)) } else { purust_core::sort_int32_array_desc(__sa_ints, __sa_xs) }"
+                else "purust_core::sort_int32_array_desc(__sa_ints, __sa_xs)"
           in if isST then
             emitResult (arrStPrefix <> "Data_Array_ST_sort_ints_desc_now(" <> arrCode <> ")")
           else
-            emitResult ("{\n    let __sa_xs = " <> arrCode <> ";\n    match purust_core::IntItems::from(&__sa_xs) {\n        purust_core::IntItems::Ints32(__sa_ints) => purust_core::sort_int32_array_desc(__sa_ints, __sa_xs),\n        purust_core::IntItems::Ints(__sa_ints) => purust_core::sort_int_array_desc(__sa_ints, __sa_xs),\n        _ => {\n            let mut __sa_out = __sa_xs.unwrap_array().as_ref().clone();\n            __sa_out.sort_by(|__sa_l, __sa_r| __sa_r.unwrap_int().cmp(&__sa_l.unwrap_int()));\n            crate::mk_array(__sa_out)\n        }\n    }\n}")
+            emitResult ("{\n    let __sa_xs = " <> arrCode <> ";\n    match purust_core::IntItems::from(&__sa_xs) {\n        purust_core::IntItems::Ints32(__sa_ints) => " <> arm32 <> ",\n        purust_core::IntItems::Ints(__sa_ints) => purust_core::sort_int_array_desc(__sa_ints, __sa_xs),\n        _ => {\n            let mut __sa_out = __sa_xs.unwrap_array().as_ref().clone();\n            __sa_out.sort_by(|__sa_l, __sa_r| __sa_r.unwrap_int().cmp(&__sa_l.unwrap_int()));\n            crate::mk_array(__sa_out)\n        }\n    }\n}")
         Just SortStrAsc ->
           let arrCode = boxToWithAlive Any bound alive arr
           in if isST then

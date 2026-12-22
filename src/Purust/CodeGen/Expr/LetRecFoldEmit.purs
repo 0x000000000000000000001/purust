@@ -420,6 +420,7 @@ type DirectCallEnv =
   , snocStrByIdx :: Map.Map Int String
   , snocVecByIdx :: Map.Map Int String
   , worklistByIdx :: Map.Map Int WorklistTupleParam
+  , closedRecByIdx :: Map.Map Int { structName :: String, fieldSet :: Set.Set String }
   , stackStrAccSet :: Set.Set String
   , workerStrBorrowParams :: Set.Set Int
   , workerAdtBorrowParam :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
@@ -435,7 +436,7 @@ type DirectCallEnv =
   }
 
 emitLetRecDirectCall :: DirectCallEnv -> Array NeutralExpr -> Set.Set String -> String
-emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound }, fnName, dedupedParams, refinedArgTypes, capturedArr, borrowedRefCaps, borrowedRcCaps, borrowedFuncCaps, capAsciiParams, workerAsciiParams, snocStrByIdx, snocVecByIdx, worklistByIdx, stackStrAccSet, workerStrBorrowParams, workerAdtBorrowParam, flatMapFoldSpec, hasInPlaceCompact, isRoStrMapCap, activeSpineInitVec, viewCandidate, dropViewSource, arenaCallSpec, directLinearStrMap, omitArgIdxs } callArgs aliveAfterCall =
+emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, aritiesMap, globalClassFields, bound }, fnName, dedupedParams, refinedArgTypes, capturedArr, borrowedRefCaps, borrowedRcCaps, borrowedFuncCaps, capAsciiParams, workerAsciiParams, snocStrByIdx, snocVecByIdx, worklistByIdx, closedRecByIdx, stackStrAccSet, workerStrBorrowParams, workerAdtBorrowParam, flatMapFoldSpec, hasInPlaceCompact, isRoStrMapCap, activeSpineInitVec, viewCandidate, dropViewSource, arenaCallSpec, directLinearStrMap, omitArgIdxs } callArgs aliveAfterCall =
   let
     argsFree = map freeVariables callArgs
     capSet = Set.fromFoldable capturedArr
@@ -555,26 +556,33 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
                             pTy = fromMaybe Any (Array.index refinedArgTypes i)
                             mCode = boxUnbox renames valueEnums globalClassFields currentMod pTy (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) aRaw
                         in "let __lr_arg_" <> show i <> ": " <> mapPfx <> "__PurustLinearStringMap" <> valTyStr <> " = { let __dlsm_m = " <> mCode <> "; " <> mapPfx <> "__PurustLinearStringMap::" <> fromMethod <> "(__dlsm_m.as_ref()) };"
-               _ ->
-                 let aRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aAlive false arg
-                     pTy = fromMaybe Any (Array.index refinedArgTypes i)
-                 in "let __lr_arg_" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod pTy (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) aRaw <> ";"
+               _ -> case Map.lookup i closedRecByIdx of
+                 Just rec ->
+                   let aRec = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord rec.structName) }) Nothing aritiesMap globalClassFields bound aAlive false arg
+                   in "let __lr_arg_" <> show i <> ": purust_core::" <> rec.structName <> " = " <> aRec <> ";"
+                 Nothing ->
+                   let aRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aAlive false arg
+                       pTy = fromMaybe Any (Array.index refinedArgTypes i)
+                   in "let __lr_arg_" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod pTy (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) aRaw <> ";"
     ) callArgs)
     capDecls = Array.mapWithIndex (\i c ->
       let cSan = sanitizeIdent c
           isArenaCap = case arenaCallSpec of
             Just ac -> Set.member c ac.ar.localArenaVars
             Nothing -> false
-          exprStr = if Set.member c reuseContext.borrowedStrVars || isRoStrMapCap c || isArenaCap then cSan
-                    else if Set.member c borrowedRefCaps then if Set.member c reuseContext.borrowedRefValVars then cSan else "&" <> cSan
-                    else if Set.member c borrowedRcCaps then if Set.member c reuseContext.borrowedRcAdtVars then cSan else "&" <> cSan
-                    else if Set.member c borrowedFuncCaps then if Set.member c reuseContext.borrowedFuncVars then cSan else "&" <> cSan
-                    else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> cSan <> ").clone()"
-                    else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> cSan <> ")"
-                    else case Map.lookup c reuseContext.unboxedVars of
-                      Just uk | isBorrowedUnboxedCap uk ->
-                        boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cSan)
-                      _ -> if Set.member c aliveAfterCall || Set.member c capAsciiSet || Map.member c reuseContext.intArraySliceVars then cSan <> ".clone()" else cSan
+          exprStr = case Map.lookup c reuseContext.directRecPtrVars of
+            Just dr -> dr.ptrVar
+            Nothing ->
+              if Set.member c reuseContext.borrowedStrVars || isRoStrMapCap c || isArenaCap then cSan
+              else if Set.member c borrowedRefCaps then if Set.member c reuseContext.borrowedRefValVars then cSan else "&" <> cSan
+              else if Set.member c borrowedRcCaps then if Set.member c reuseContext.borrowedRcAdtVars then cSan else "&" <> cSan
+              else if Set.member c borrowedFuncCaps then if Set.member c reuseContext.borrowedFuncVars then cSan else "&" <> cSan
+              else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> cSan <> ").clone()"
+              else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> cSan <> ")"
+              else case Map.lookup c reuseContext.unboxedVars of
+                Just uk | isBorrowedUnboxedCap uk ->
+                  boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cSan)
+                _ -> if Set.member c aliveAfterCall || Set.member c capAsciiSet || Map.member c reuseContext.intArraySliceVars then cSan <> ".clone()" else cSan
       in "let __lr_cap_" <> show i <> " = " <> exprStr <> ";"
     ) capturedArr
     isBorrowedUnboxedCap = case _ of

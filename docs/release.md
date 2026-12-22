@@ -17,7 +17,7 @@ artifacts:
      and docs-only scope classification), `build-js` (deterministic
      `bin/purust.js`), `build` (`linux-amd64`), `arch-linux-arm64` (native
      ARM64 runtime, architecture-sensitive codegen, and smoke), and
-     `benchmark-guard` (3-layer `altbak.pub` guardrails + best-effort
+     `benchmark-guard` (3-layer `polypurs` guardrails + best-effort
      same-runner A/B comparison against `main` on PRs).
    - **Full / tag mode** (`v*` tags or `workflow_dispatch` with `full=true`):
      runs across all three release platforms (`linux-amd64`, `linux-arm64`,
@@ -59,7 +59,7 @@ artifacts:
    - Record dated qualification results in [`docs/quality.md`](quality.md).
 3. **Verify pinned inputs in `bootstrap-sources.json`**:
    Ensure `frontend` (`mu`), `optimizer` (`purescript-backend-optimizer`),
-   `compiler` (`purescript`), `benchmark.altbak`, and all 57 `libraries` point
+   `compiler` (`purescript`), `benchmark.polypurs`, and all 57 `libraries` point
    to pushed commits.
 4. **Rebuild both hosts and run local verification**:
    ```bash

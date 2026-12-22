@@ -21,10 +21,10 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
-import Purust.CodeGen.Types (EmitExprFn, InlineEffectLoop(..), PureTailRecKind(..), ReuseContext, ScalarFieldInfo)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (extractStateValueBody, inferTypeExpr, shadowReuseVars)
-import Purust.CodeGen.Ir.Analysis (evalEffectCode, expandSmallDirectEffCalls, extractTailRecCallback, stripEffectLambda)
+import Purust.CodeGen.Types (CountedLoopBounds, EmitExprFn, InlineEffectLoop(..), PureTailRecKind(..), ReuseContext, ScalarFieldInfo)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, freeVariables, localIdentOf, localVarName, sanitizeIdent, stArrElemRustType, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractStateValueBody, inferTypeExpr, shadowReuseVars)
+import Purust.CodeGen.Ir.Analysis (evalEffectCode, expandSmallDirectEffCalls, extractTailRecCallback, resolveCountedOffsetWith, stripEffectLambda)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, wrapHoistedLoopArraySlices)
 import Purust.CodeGen.Loop.Analysis (analyzeClosedLoopCellWithSelf, analyzeScalarTailRecRecord, wrapClosedLoopCell)
 import Purust.CodeGen.Effect.EmitSTOps (emitDiscardedIntCellEffect)
@@ -215,7 +215,126 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
                                 Just s -> "        " <> s <> ";\n"
                                 Nothing -> "        (" <> execEff r loopBound loopAlive innerReal <> ").drop_fast();\n"
                               chk = if isClosed then "" else exnCheck
-                          in "for __purust_for_i in __purust_for_lo..__purust_for_hi {\n" <> bindIdx <> stepStmt <> chk <> "    }\n    crate::Value::Unit"
+                              plainLoop = "for __purust_for_i in __purust_for_lo..__purust_for_hi {\n" <> bindIdx <> stepStmt <> chk <> "    }\n    crate::Value::Unit"
+                              mbProvenFor =
+                                if isClosed || isEff || idxName == "_" || Map.isEmpty r.intSTArrVars || r.devMode || isJust r.countedLoopBounds then Nothing
+                                else
+                                  let
+                                    extractPoke e' = case stripCodegenWrappers e' of
+                                      NeutralExpr (App fn' args') -> case directCallName currentMod fn', NonEmptyArray.toArray args' of
+                                        Just "Data_Array_ST_poke", [ idxE, valE, arrE ] -> Just { idx: idxE, val: valE, arr: arrE }
+                                        _, _ -> Nothing
+                                      NeutralExpr (UncurriedEffectApp fn' args') -> case directCallName currentMod fn', args' of
+                                        Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ] -> Just { idx: idxE, val: valE, arr: arrE }
+                                        _, _ -> Nothing
+                                      _ -> Nothing
+                                    markBad nm m = Map.insert nm { minOff: 0, maxOff: 0, written: true, ok: false } m
+                                    recordAcc sh nm isWr idxE m =
+                                      if Set.member idxName sh || Set.member nm (freeVariables idxE) then markBad nm m
+                                      else case resolveCountedOffsetWith idxName Set.empty Map.empty idxE of
+                                        Just { base: Nothing, off } | off >= -16 && off <= 16 ->
+                                          case Map.lookup nm m of
+                                            Nothing -> Map.insert nm { minOff: off, maxOff: off, written: isWr, ok: true } m
+                                            Just prev ->
+                                              if not prev.ok then m
+                                              else Map.insert nm { minOff: min prev.minOff off, maxOff: max prev.maxOff off, written: prev.written || isWr, ok: true } m
+                                        _ -> markBad nm m
+                                    markAllFreeBad sh e' m =
+                                      Array.foldl (\acc v -> if not (Set.member v sh) && Map.member v r.intSTArrVars then markBad v acc else acc) m (Array.fromFoldable (freeVariables e'))
+                                    scan sh m e'@(NeutralExpr syn') = case extractPeekImplCall currentMod e' of
+                                      Just pk | Just arrNm <- localVarName pk.arr, not (Set.member arrNm sh), Map.member arrNm r.intSTArrVars ->
+                                        recordAcc sh arrNm false pk.idx (scan sh m pk.idx)
+                                      _ -> case extractPoke e' of
+                                        Just pk | Just arrNm <- localVarName pk.arr, not (Set.member arrNm sh), Map.member arrNm r.intSTArrVars ->
+                                          recordAcc sh arrNm true pk.idx (scan sh (scan sh m pk.idx) pk.val)
+                                        _ -> case syn' of
+                                          Local mId l ->
+                                            let nm = localIdentOf mId l
+                                            in if not (Set.member nm sh) && Map.member nm r.intSTArrVars then markBad nm m else m
+                                          Let mId l v b ->
+                                            let nm = localIdentOf mId l
+                                                m1 = scan sh m v
+                                            in scan (if nm == "_" then sh else Set.insert nm sh) m1 b
+                                          EffectBind mId l v b ->
+                                            let nm = localIdentOf mId l
+                                                m1 = scan sh m v
+                                            in scan (if nm == "_" then sh else Set.insert nm sh) m1 b
+                                          Abs _ _ -> markAllFreeBad sh e' m
+                                          UncurriedAbs _ _ -> markAllFreeBad sh e' m
+                                          UncurriedEffectAbs ps b ->
+                                            if Array.null ps then scan sh m b else markAllFreeBad sh e' m
+                                          LetRec _ _ _ -> markAllFreeBad sh e' m
+                                          _ -> Array.foldl (scan sh) m (exprChildren e')
+                                    scanned = scan Set.empty Map.empty innerReal
+                                    vecVarUseCounts = Array.foldl (\acc (Tuple arrNm info) ->
+                                      case Map.lookup arrNm r.intSTArrVars of
+                                        Just stI ->
+                                          let prev = fromMaybe { count: 0, anyWrite: false } (Map.lookup stI.vecVar acc)
+                                          in Map.insert stI.vecVar { count: prev.count + 1, anyWrite: prev.anyWrite || info.written } acc
+                                        Nothing -> acc
+                                    ) Map.empty (Map.toUnfoldable scanned :: Array (Tuple String { minOff :: Int, maxOff :: Int, written :: Boolean, ok :: Boolean }))
+                                    provenList = Array.mapMaybe (\(Tuple arrNm info) ->
+                                      if not info.ok then Nothing
+                                      else case Map.lookup arrNm r.intSTArrVars of
+                                        Just stI ->
+                                          let conflict = case Map.lookup stI.vecVar vecVarUseCounts of
+                                                Just u -> u.count > 1 && u.anyWrite
+                                                Nothing -> false
+                                          in if conflict || (info.written && stI.readOnly) then Nothing
+                                             else Just { arrNm, stI, minOff: info.minOff, maxOff: info.maxOff, readOnly: not info.written, sliceVar: "__cl_st_" <> arrNm }
+                                        Nothing -> Nothing
+                                    ) (Map.toUnfoldable scanned :: Array (Tuple String { minOff :: Int, maxOff :: Int, written :: Boolean, ok :: Boolean }))
+                                  in if Array.null provenList then Nothing
+                                     else
+                                       let
+                                         minStart = Array.foldl (\acc p -> max acc (-p.minOff)) 0 provenList
+                                         usizeVar = "__rng_" <> idxName
+                                         endExprFor maxOff =
+                                           if maxOff == 0 then "(__purust_for_hi as usize)"
+                                           else if maxOff > 0 then "((__purust_for_hi + " <> show maxOff <> "_i64) as usize)"
+                                           else "((__purust_for_hi - " <> show (-maxOff) <> "_i64) as usize)"
+                                         lenGuards = map (\p -> endExprFor p.maxOff <> " <= " <> p.stI.vecVar <> ".len()") provenList
+                                         guardExpr = "__purust_for_lo >= " <> show minStart <> "_i64 && __purust_for_hi > __purust_for_lo && __purust_for_hi < 2147483640_i64" <> foldMap (\g -> " && " <> g) lenGuards
+                                         sliceDecls = foldMap (\p ->
+                                           let elemTy = stArrElemRustType p.stI.elemKind
+                                               endE = endExprFor p.maxOff
+                                           in if p.readOnly then
+                                                "        let " <> p.sliceVar <> ": &[" <> elemTy <> "] = &" <> p.stI.vecVar <> "[.." <> endE <> "];\n"
+                                              else
+                                                "        let " <> p.sliceVar <> ": &mut [" <> elemTy <> "] = &mut " <> p.stI.vecVar <> "[.." <> endE <> "];\n"
+                                         ) provenList
+                                         clb :: CountedLoopBounds
+                                         clb =
+                                           { idxVar: idxName
+                                           , usizeVar
+                                           , invariantIntVars: Set.empty
+                                           , idxAliases: Map.empty
+                                           , affineAliases: Map.empty
+                                           , provenIntSlices: Map.empty
+                                           , provenNumSlices: Map.empty
+                                           , provenSTArrs: Map.fromFoldable (map (\p -> Tuple p.arrNm { sliceVar: p.sliceVar, base: Nothing, elemKind: p.stI.elemKind, readOnly: p.readOnly, minOff: p.minOff, maxOff: p.maxOff }) provenList)
+                                           , provenSTRoSlices: Map.empty
+                                           , provenSTAffine: Map.empty
+                                           , provenInvIntReads: Map.empty
+                                           , guardedInvIntReads: Set.empty
+                                           , provenInvNumReads: Map.empty
+                                           , boundedRoVars: Set.empty
+                                           , boundedRoIdxAliases: Map.empty
+                                           }
+                                         fastCtx = r { countedLoopBounds = Just clb }
+                                         fastStep = "            (" <> execEff fastCtx loopBound loopAlive innerReal <> ").drop_fast();\n"
+                                         fastLoop =
+                                           "if " <> guardExpr <> " {\n"
+                                             <> sliceDecls
+                                             <> "        for " <> usizeVar <> " in (__purust_for_lo as usize)..(__purust_for_hi as usize) {\n"
+                                             <> "            let mut " <> idxName <> ": i64 = " <> usizeVar <> " as i64;\n"
+                                             <> fastStep
+                                             <> "        }\n"
+                                             <> "    } else {\n"
+                                             <> "        for __purust_for_i in __purust_for_lo..__purust_for_hi {\n" <> bindIdx <> stepStmt <> chk <> "        }\n"
+                                             <> "    }\n    crate::Value::Unit"
+                                       in Just fastLoop
+                          in fromMaybe plainLoop mbProvenFor
                     in if isClosed || not hasCell then
                          wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields ctx loopBound loopParams innerReal emitCore
                        else emitCore ctx

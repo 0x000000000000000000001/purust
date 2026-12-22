@@ -2,11 +2,11 @@
 
 Run these tools from the repository root. Published reference timings and the
 benchmark protocol live in the
-[altbak.pub README](../../../altbak.pub/README.md). Instrumented runs are for
+[polypurs README](../../../polypurs/README.md). Instrumented runs are for
 profiling and diagnosis only; they do not replace the official baselines.
 
 The JSON corpus tools require Python 3, Rust/Cargo, a built `purust` compiler,
-and the sibling `../../altbak.pub` repository (harness and corpus). The Node.js
+and the sibling `../../polypurs` repository (harness and corpus). The Node.js
 scripts require project dependencies. All outputs are written to the workspaces
 passed on the command line, outside these tool sources.
 
@@ -14,14 +14,14 @@ passed on the command line, outside these tool sources.
 
 | Tool | Role |
 | --- | --- |
-| [build-json.py](build-json.py) | Rebuild the corpus with the official `altbak` drivers, verify input checksums, and optionally preserve the binary via `--snapshot`. |
+| [build-json.py](build-json.py) | Rebuild the corpus with the official `polypurs` drivers, verify input checksums, and optionally preserve the binary via `--snapshot`. |
 | [paired.py](paired.py) | Run all six phase permutations, verify oracle outputs and sample counts, and report medians; accepts preserved Go/C binaries and a Rust reference binary. |
 | [consume-json.py](consume-json.py) | Build a separate variant including the PureScript consumer inside the timed window (distinct scope from the published JSON cell). |
 
 ```bash
-python3 bench/build-json.py --workspace ../../altbak.pub/var/benchmark/json-decoding-rs4
-python3 bench/paired.py --workspace ../../altbak.pub/var/benchmark/json-decoding-rs4 \
-  --corpus ../../altbak.pub/test/fixtures/json-decoding/corpus.json \
+python3 bench/build-json.py --workspace ../../polypurs/var/benchmark/json-decoding-rs4
+python3 bench/paired.py --workspace ../../polypurs/var/benchmark/json-decoding-rs4 \
+  --corpus ../../polypurs/test/fixtures/json-decoding/corpus.json \
   --go /path/to/benchmark-go --c /path/to/benchmark-c
 ```
 
@@ -42,8 +42,8 @@ To symbolize backtraces from the allocator template, compile with
 `CARGO_PROFILE_RELEASE_DEBUG=true`.
 
 ```bash
-python3 bench/instrument.py --workspace ../../altbak.pub/var/benchmark/json-decoding-rs4 \
-  --purust bin/purust --corpus ../../altbak.pub/test/fixtures/json-decoding/corpus.json \
+python3 bench/instrument.py --workspace ../../polypurs/var/benchmark/json-decoding-rs4 \
+  --purust bin/purust --corpus ../../polypurs/test/fixtures/json-decoding/corpus.json \
   --single-cases /tmp/json-single
 python3 bench/aggregate-bt.py /path/to/allocations.log
 ```

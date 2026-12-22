@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rebuild JsonDecoding from canonical drivers, with strict exit checking.
 
-Uses altbak.pub's official Rust build stages (spago, purust, release Cargo).
+Uses polypurs's official Rust build stages (spago, purust, release Cargo).
 An optional snapshot preserves the executable and its manifest before the
 workspace is rebuilt again. Compiler bundling is deliberately explicit.
 """
@@ -17,7 +17,7 @@ def main():
     parser.add_argument('--workspace', required=True)
     parser.add_argument('--snapshot')
     args = parser.parse_args()
-    harness = Path(__file__).resolve().parents[3] / 'altbak.pub/bin/benchmark/json-diagnostic.py'
+    harness = Path(__file__).resolve().parents[3] / 'polypurs/bin/benchmark/json-diagnostic.py'
     spec = importlib.util.spec_from_file_location('diagnostic', harness)
     diagnostic = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(diagnostic)

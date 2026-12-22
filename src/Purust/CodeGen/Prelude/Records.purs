@@ -81,12 +81,25 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       }
     ) validShapes
     rawEntries = baseEntries <> specializedShapesFromLayouts typedLayouts
+    closeEmbeddedDeps seed =
+      let step s = Array.foldl (\acc entry ->
+            if not (Set.member entry.structName acc) then acc
+            else Array.foldl (\a f -> case lookupRecordFieldKind typedLayouts entry.structName f of
+              Just (FieldRecord childSn _ _) -> Set.insert childSn a
+              _ -> a) acc entry.fields
+          ) s rawEntries
+          next = step seed
+      in if Set.size next == Set.size seed then seed else closeEmbeddedDeps next
     allEntries = case mbPruneUsage of
       Nothing -> rawEntries
-      Just u -> Array.filter (\entry -> Set.member entry.structName u.structs || Set.member entry.structName u.materializeMethods) rawEntries
+      Just u ->
+        let needed = closeEmbeddedDeps (Set.union u.structs u.materializeMethods)
+        in Array.filter (\entry -> Set.member entry.structName needed) rawEntries
     matEntries = case mbPruneUsage of
       Nothing -> allEntries
-      Just u -> Array.filter (\entry -> Set.member entry.structName u.materializeMethods) allEntries
+      Just u ->
+        let neededMat = closeEmbeddedDeps u.materializeMethods
+        in Array.filter (\entry -> Set.member entry.structName neededMat) allEntries
 
     fieldKindOfStruct structName f = lookupRecordFieldKind typedLayouts structName f
 
@@ -119,9 +132,11 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
     coreSetCheck mutRecExpr fk valVar field = case fk of
       FieldInt -> "if let Value::Int(__sv) = " <> valVar <> " { " <> mutRecExpr <> "." <> field <> " = " <> fieldKindStoreExpr fk "__sv" <> ";"
       FieldNumber -> "if let Value::Number(__sv) = " <> valVar <> " { " <> mutRecExpr <> "." <> field <> " = __sv;"
+      FieldFloat32 -> "if let Value::Float32(__sv) = " <> valVar <> " { " <> mutRecExpr <> "." <> field <> " = __sv;"
       FieldBoolean -> "if let Value::Bool(__sv) = " <> valVar <> " { " <> mutRecExpr <> "." <> field <> " = __sv;"
       FieldChar -> "if let Value::Char(__sv) = " <> valVar <> " { " <> mutRecExpr <> "." <> field <> " = __sv;"
       FieldValueEnum _ _ enumId -> "if let Some(__sv) = __purust_unbox_value_enum(" <> show enumId <> ", &" <> valVar <> ") { " <> mutRecExpr <> "." <> field <> " = __sv;"
+      FieldRecord sn _ _ -> "if let Some(__sv) = " <> sn <> "::borrow_from_value(" <> valVar <> ".resolve()) { " <> mutRecExpr <> "." <> field <> " = *__sv;"
 
     copyFieldsOf recExpr structName names = Array.foldMap (\f -> case fieldKindOfStruct structName f of
       Just fk -> "        fields.push(" <> show f <> ", " <> fieldKindCoreBoxExpr fk (recExpr <> "." <> recordNames.field f) <> ");\n"
@@ -254,8 +269,8 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
           readFieldsExpr = if inlineRec then "r.__purust_fields()" else "unsafe { Self::__purust_v_fields(r.ptr.0) }"
           borrowArms = Array.foldMap (\f ->
             let rhs = case fieldKindOfStruct structName f of
-                  Just fk -> "Some(std::borrow::Cow::Owned(" <> fieldKindCoreBoxExpr fk (recRef <> "." <> recordNames.field f) <> "))"
-                  Nothing -> recRef <> "." <> recordNames.field f <> ".as_ref().map(std::borrow::Cow::Borrowed)"
+                  Just fk -> "Some(std::borrow::Cow::Owned(" <> fieldKindCoreBoxExpr fk ("self." <> recordNames.field f) <> "))"
+                  Nothing -> "self." <> recordNames.field f <> ".as_ref().map(std::borrow::Cow::Borrowed)"
             in "            " <> show f <> " => " <> rhs <> ",\n"
           ) structFields
           borrowIdArms =
@@ -312,7 +327,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               "    pub fn ptr_eq_values(_a: &Value, _b: &Value) -> bool { false }\n" <>
               "    #[inline(never)]\n" <>
               "    fn __purust_borrow(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
-              "        match name {\n" <> borrowArms <> "            _ => None,\n        }\n    }\n" <>
+              "        self.__purust_field_borrow(name)\n    }\n" <>
               "    #[cold] #[inline(never)]\n" <>
               "    fn __purust_fields(&self) -> RecordFields {\n" <>
               "        let mut fields = RecordFields::with_capacity(" <> show (Array.length structFields) <> ");\n" <>
@@ -341,8 +356,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               "    pub fn ptr_eq_values(a: &Value, b: &Value) -> bool { matches!((a, b), (Value::Record(ra), Value::Record(rb)) if ra.is_vtable(&" <> vtableName <> ") && rb.is_vtable(&" <> vtableName <> ") && ra.ptr_eq(rb)) }\n" <>
               "    #[inline(never)]\n" <>
               "    unsafe fn __purust_v_borrow<'a>(r: &'a PurustRecord, name: &str) -> Option<std::borrow::Cow<'a, Value>> {\n" <>
-              "        let __rec = unsafe { perceus_ptr::PerceusPtr::<Self>::ref_from_raw(r.ptr.0) };\n" <>
-              "        match name {\n" <> borrowArms <> "            _ => None,\n        }\n    }\n" <>
+              "        unsafe { perceus_ptr::PerceusPtr::<Self>::ref_from_raw(r.ptr.0) }.__purust_field_borrow(name)\n    }\n" <>
               "    #[inline(never)]\n" <>
               "    unsafe fn __purust_v_borrow_id<'a>(r: &'a PurustRecord, fid: u16) -> Option<std::borrow::Cow<'a, Value>> {\n" <>
               "        let __rec = unsafe { perceus_ptr::PerceusPtr::<Self>::ref_from_raw(r.ptr.0) };\n" <>
@@ -370,13 +384,22 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
             freezeImpl <>
             "impl " <> structName <> " {\n" <>
             accessHelpers <>
+            "    #[inline]\n" <>
+            "    pub fn __purust_field_borrow(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
+            "        match name {\n" <> borrowArms <> "            _ => None,\n        }\n    }\n" <>
             "    #[inline(never)]\n" <>
             setOrWidenFnPrefix <> "__purust_set_or_widen(r: &mut " <> slotTy <> ", name: &str, value: Value) -> Option<Value> {\n" <>
             "        match name {\n" <> setArms <> "            _ => {},\n        }\n" <>
             "        let mut fields = " <> readFieldsExpr <> ";\n" <>
             "        fields.insert(name.to_owned(), value);\n" <>
             "        Some(Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields)))\n" <>
-            "    }\n}\n\n"
+            "    }\n}\n\n" <>
+            "impl FlatRecordElem for " <> structName <> " {\n" <>
+            "    #[inline(always)]\n" <>
+            "    fn into_val(self) -> Value { Self::into_value(self) }\n" <>
+            "    #[inline(always)]\n" <>
+            "    fn from_val_opt(v: &Value) -> Option<Self> { Self::borrow_from_value(v.resolve()).cloned() }\n" <>
+            "}\n\n"
       in deriveAttr <> "\npub struct " <> structName <> " {\n" <>
          Array.foldMap (\f ->
            let rustTy = case lookupRecordFieldKind typedLayouts structName f of
@@ -392,7 +415,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
     ) inlineEntries
 
     inlineCopyPat =
-      "Value::Unit | Value::Null | Value::Int(_) | Value::Number(_) | Value::Bool(_) | Value::Char(_) | Value::EmptyArray" <>
+      "Value::Unit | Value::Null | Value::Int(_) | Value::Number(_) | Value::Float32(_) | Value::Bool(_) | Value::Char(_) | Value::EmptyArray" <>
       Array.foldMap (\entry -> " | Value::" <> entry.structName <> "(_)") inlineEntries
 
     getMethods = Array.foldMap (\f ->
@@ -597,9 +620,11 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
                 rhs = case fieldKindOfStruct structName f of
                   Just FieldInt -> fieldKindStoreExpr FieldInt (rawGet <> ".map(|__v| __v.into_int()).unwrap_or_default()")
                   Just FieldNumber -> rawGet <> ".map(|__v| __v.into_number()).unwrap_or_default()"
+                  Just FieldFloat32 -> rawGet <> ".map(|__v| __v.into_float32()).unwrap_or_default()"
                   Just FieldBoolean -> rawGet <> ".map(|__v| __v.into_bool()).unwrap_or_default()"
                   Just FieldChar -> rawGet <> ".map(|__v| __v.into_char()).unwrap_or_default()"
                   Just (FieldValueEnum _ _ enumId) -> rawGet <> ".and_then(|__v| __purust_unbox_value_enum(" <> show enumId <> ", &__v)).unwrap_or(0u8)"
+                  Just (FieldRecord sn _ _) -> rawGet <> ".map(|__v| if let Some(__r) = " <> sn <> "::borrow_from_value(__v.resolve()) { *__r } else { *__v.__purust_materialize_" <> sn <> "() }).unwrap_or_default()"
                   Nothing -> rawGet
             in "            " <> rf <> ": " <> rhs <> ",\n"
           ) fs

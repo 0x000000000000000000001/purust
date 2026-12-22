@@ -22,7 +22,7 @@ def main():
     parser.add_argument('--no-arrays', action='store_true', help='Use ordinary array element layouts')
     args = parser.parse_args()
     compiler = Path(__file__).resolve().parents[1]
-    harness = compiler.parents[1] / 'altbak.pub/bin/benchmark/json-diagnostic.py'
+    harness = compiler.parents[1] / 'polypurs/bin/benchmark/json-diagnostic.py'
     spec = importlib.util.spec_from_file_location('diagnostic', harness)
     diagnostic = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(diagnostic)

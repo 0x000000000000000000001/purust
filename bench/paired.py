@@ -3,7 +3,7 @@
 
 Runs one or more JSON-decoding binaries through six phase-order permutations
 and prints the median of the per-phase minima, like the preserved-build
-campaigns of altbak.pub. Reports must carry the corpus oracle fingerprints;
+campaigns of polypurs. Reports must carry the corpus oracle fingerprints;
 parsing the trailing JSON line of stdout and checking the oracle fields keeps
 the tool independent from the harness.
 
@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 PHASES = ['parse', 'decode', 'combined']
-DEFAULT_EXPECTED = Path(__file__).resolve().parents[3] / 'altbak.pub/test/fixtures/json-decoding/expected.json'
+DEFAULT_EXPECTED = Path(__file__).resolve().parents[3] / 'polypurs/test/fixtures/json-decoding/expected.json'
 RUST_BINARY = 'rust/rust-project/target/release/purust_output'
 
 

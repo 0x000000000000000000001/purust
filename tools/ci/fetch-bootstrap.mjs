@@ -65,7 +65,7 @@ Options:
   --lib-root <dir>        Directory for purust-* libraries (default: ..)
   --deps                  Fetch pinned mu and purescript-backend-optimizer
   --with-purescript       Also fetch pinned purescript repo (for passing fixtures)
-  --altbak <dir>          Fetch pinned altbak.pub into <dir>
+  --polypurs <dir>          Fetch pinned polypurs into <dir>
   --libs <spec>           Fetch purust-* libraries: all | core | comma-separated list
   --verify-libs <dir>     Verify installed purust-* git revisions match manifest
   --jobs <n>              Parallel git clone concurrency (default: 8)
@@ -79,7 +79,7 @@ function parseArgs(argv) {
     libRoot: path.resolve(ROOT, ".."),
     deps: false,
     withPurescript: false,
-    altbakDir: null,
+    polypursDir: null,
     libs: null,
     verifyLibs: null,
     jobs: 8,
@@ -92,7 +92,7 @@ function parseArgs(argv) {
     else if (a === "--lib-root") opts.libRoot = path.resolve(argv[++i]);
     else if (a === "--deps") opts.deps = true;
     else if (a === "--with-purescript") opts.withPurescript = true;
-    else if (a === "--altbak") opts.altbakDir = path.resolve(argv[++i]);
+    else if (a === "--polypurs") opts.polypursDir = path.resolve(argv[++i]);
     else if (a === "--libs") opts.libs = argv[++i];
     else if (a === "--verify-libs") opts.verifyLibs = path.resolve(argv[++i]);
     else if (a === "--jobs") opts.jobs = Math.max(1, Number.parseInt(argv[++i], 10) || 8);
@@ -207,9 +207,9 @@ async function main() {
     console.log(`Fetched pinned purescript fixtures (${manifest.compiler.rev.slice(0, 12)}).`);
   }
 
-  if (opts.altbakDir) {
-    await fetchRepo(opts.altbakDir, manifest.benchmark.altbak);
-    console.log(`Fetched pinned altbak.pub (${manifest.benchmark.altbak.rev.slice(0, 12)}).`);
+  if (opts.polypursDir) {
+    await fetchRepo(opts.polypursDir, manifest.benchmark.polypurs);
+    console.log(`Fetched pinned polypurs (${manifest.benchmark.polypurs.rev.slice(0, 12)}).`);
   }
 
   if (opts.libs) {

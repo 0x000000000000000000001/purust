@@ -13,10 +13,10 @@ import {
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
-test("bootstrap-sources.json pins benchmark.altbak url and 40-char rev", () => {
+test("bootstrap-sources.json pins benchmark.polypurs url and 40-char rev", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "bootstrap-sources.json"), "utf8"));
-  assert.match(manifest.benchmark?.altbak?.url ?? "", /^https:\/\/github\.com\/.+\/altbak\.pub\.git$/);
-  assert.match(manifest.benchmark?.altbak?.rev ?? "", /^[a-f0-9]{40}$/);
+  assert.match(manifest.benchmark?.polypurs?.url ?? "", /^https:\/\/github\.com\/.+\/polypurs\.git$/);
+  assert.match(manifest.benchmark?.polypurs?.rev ?? "", /^[a-f0-9]{40}$/);
 });
 
 test("canonicalLabel normalizes trailing mode tags and colons", () => {

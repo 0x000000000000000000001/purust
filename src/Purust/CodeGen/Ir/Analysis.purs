@@ -38,7 +38,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.OwnedFields (OwnedFields)
 import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, bodyUsesInt32Ops, unsafeInt32Vars, varsUsedInInt32Ops)
 import Purust.CodeGen.Ir.CountedLoop (countedUsizeExpr, matchBoundedLocalExpr, resolveAffineOffset, resolveAffineOffsetWith, resolveBoundedRoIdx, resolveBoundedRoIdxWith, resolveCountedOffset, resolveCountedOffsetWith, resolveInvariantOffsetWith, varyingLoopParams) as CountedLoopReExport
-import Purust.CodeGen.Ir.EffTailRec (evalEffectCode, expandSmallDirectEffCalls, extractTailRecCallback, isEffectOrSTType, isEffectType, mergePayload, stripEffectLambda, stripEffectWrappers, tailRecEffectCall) as EffTailRecReExport
+import Purust.CodeGen.Ir.EffTailRec (InlineEffectLetRecInfo, evalEffectCode, expandSmallDirectEffCalls, extractSelfCallArgsEff, extractTailRecCallback, inlineLocalNonEscapingEffectLets, isEffectOrSTType, isEffectType, matchInlineEffectLetRec, mergePayload, onlyTailSelfCallsEff, stripEffectLambda, stripEffectWrappers, tailRecEffectCall) as EffTailRecReExport
 import Purust.CodeGen.Ir.FusedBranches (allNonRecLeavesHaveCtor, canHitFailCtor, extractFusedPeekBranch, extractFusedPeekBranchGuarded, extractFusedPeekLet, extractFusedTryBranch, replaceEitherField, replaceJustField) as FusedBranchesReExport
 import Purust.CodeGen.Ir.UnboxedVars (computeLocalCtorHelpers, computeLocalRecordHelpers, copyScalarType, disjointTupleMoveVars, extractTupleCtorArgs, matchFusedOptCall, matchUnboxedAdtCtorExpr, matchUnboxedVarAccess, onlyCtorFieldOrTagReads, unboxedAccessFieldTy, varUsesTagOrField) as UnboxedVarsReExport
 import Purust.CodeGen.TypeRepr (boundNames, directCallName, exprChildren, getTyPrefix, localIdentOf, localVarName, recordStructName, sanitizeIdent, stripCodegenWrappers, unwrapType)
@@ -75,6 +75,7 @@ continuesLoop currentMod mbLoop = go Set.empty
     Typed _ inner -> go joins inner
     Syn.TypeApp inner _ -> go joins inner
     EffectDefer inner -> go joins inner
+    EffectBind _ _ _ body -> go joins body
     Let mbId lvl val body ->
       let nm = localIdentOf mbId lvl
           joins' = case unitJoinBody val of

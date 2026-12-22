@@ -210,6 +210,7 @@ emitMapValuesBuild emitExpr renames valueEnums currentMod allZeroArity reuseCont
       , borrowedRefValVars = Set.delete pf.accParam (Set.delete pf.elParam reuseContext.borrowedRefValVars)
       , unboxedVars = Map.delete pf.accParam (Map.delete pf.elParam reuseContext.unboxedVars)
       , directRecPtrVars = Map.delete pf.accParam (Map.delete pf.elParam reuseContext.directRecPtrVars)
+      , ownedDirectRecVars = Map.delete pf.accParam (Map.delete pf.elParam reuseContext.ownedDirectRecVars)
       }
     emitStep isBorrowed =
       let sr = if isBorrowed then stepReuse0 { borrowedRefValVars = Set.insert pf.elParam stepReuse0.borrowedRefValVars } else stepReuse0
@@ -470,6 +471,8 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
           , borrowedRcAdtVars = Set.empty
           , borrowedFuncVars = Set.empty
           , borrowedStrVars = Set.empty
+          , directRecPtrVars = Map.empty
+          , ownedDirectRecVars = Map.empty
           , lazySelfVars = Map.empty
           }
         innerCode = emitArrayTraverseOrFoldM emitExpr renames valueEnums currentMod allZeroArity innerReuse argLoop aritiesMap globalClassFields innerBound innerAlive accTy
@@ -484,13 +487,17 @@ emitArrayUnfold emitExpr renames valueEnums currentMod allZeroArity reuseContext
                     || Set.member v reuseContext.borrowedRcAdtVars
                     || Set.member v reuseContext.borrowedFuncVars
                     || Set.member v reuseContext.borrowedStrVars
+                    || Map.member v reuseContext.directRecPtrVars
                 toCloneOutside = Array.filter mustOwn capVars
                 ownExpr v =
                   let sv = sanitizeIdent v
-                  in if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars then "(*" <> sv <> ").clone()"
-                     else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
-                     else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
-                     else sv <> ".clone()"
+                  in case Map.lookup v reuseContext.directRecPtrVars of
+                       Just dr -> "purust_core::" <> dr.structName <> "::into_value((*(" <> dr.ptrVar <> ")).clone())"
+                       Nothing ->
+                         if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars then "(*" <> sv <> ").clone()"
+                         else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
+                         else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
+                         else sv <> ".clone()"
                 outClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> ownExpr v <> ";\n") toCloneOutside)
                 inClones = String.joinWith "" (map (\v -> "    let mut " <> sanitizeIdent v <> " = " <> sanitizeIdent v <> ".clone();\n") capVars)
             in "{\n" <> outClones <> "    purust_core::Func1::Shared(std::rc::Rc::new(move |mut __purust_pf_arr: crate::UnknownType| -> " <> accTyStr <> " {\n" <> inClones <> "    " <> innerCode <> "\n}))\n}"

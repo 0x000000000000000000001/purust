@@ -166,6 +166,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    Null,\n" <>
   "    Int(i64),\n" <>
   "    Number(f64),\n" <>
+  "    Float32(f32),\n" <>
   "    Bool(bool),\n" <>
   "    Char(char),\n" <>
   "    EmptyArray,\n" <>
@@ -182,6 +183,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    Int32Array(perceus_ptr::PerceusPtr<Vec<i32>>),\n" <>
   "    IntArray(perceus_ptr::PerceusPtr<Vec<i64>>),\n" <>
   "    NumberArray(perceus_ptr::PerceusPtr<Vec<f64>>),\n" <>
+  "    Float32Array(perceus_ptr::PerceusPtr<Vec<f32>>),\n" <>
   "    FastClass(PurustShared),\n" <>
   "    ClassShared(std::rc::Rc<dyn std::any::Any>),\n" <>
   "    Class(std::rc::Rc<dyn std::any::Any>),\n" <>
@@ -235,6 +237,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::Int32Array(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::IntArray(p) => Some(p.as_raw_u8()),\n" <>
   "            Value::NumberArray(p) => Some(p.as_raw_u8()),\n" <>
+  "            Value::Float32Array(p) => Some(p.as_raw_u8()),\n" <>
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -275,6 +278,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::Int32Array(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<i32>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::IntArray(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<i64>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            Value::NumberArray(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<f64>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
+  "            Value::Float32Array(p) => unsafe { perceus_ptr::PerceusPtr::<Vec<f32>>::drop_unique_raw(p.as_raw_u8()); },\n" <>
   "            _ => unreachable!(),\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -297,6 +301,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            Value::IntArray(v) => Some((2, v.as_identity_ptr())),\n" <>
   "            Value::Int32Array(v) => Some((4, v.as_identity_ptr())),\n" <>
   "            Value::NumberArray(v) => Some((5, v.as_identity_ptr())),\n" <>
+  "            Value::Float32Array(v) => Some((10, v.as_identity_ptr())),\n" <>
   "            Value::NativeArray(v) => Some((6, std::rc::Rc::as_ptr(v) as usize)),\n" <>
   "            Value::NativeRecord(v) => Some((7, std::rc::Rc::as_ptr(v) as *const () as usize)),\n" <>
   "            Value::Record_a(p) => Some((8, p.as_identity_ptr())),\n" <>
@@ -319,6 +324,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "            (Value::Unit, Value::Unit) | (Value::Null, Value::Null) | (Value::EmptyArray, Value::EmptyArray) => true,\n" <>
   "            (Value::Int(x), Value::Int(y)) => x == y,\n" <>
   "            (Value::Number(x), Value::Number(y)) => x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),\n" <>
+  "            (Value::Float32(x), Value::Float32(y)) => x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),\n" <>
   "            (Value::Bool(x), Value::Bool(y)) => x == y,\n" <>
   "            (Value::Char(x), Value::Char(y)) => x == y,\n" <>
   "            _ => match (a.typed_ptr_identity(), b.typed_ptr_identity()) {\n" <>

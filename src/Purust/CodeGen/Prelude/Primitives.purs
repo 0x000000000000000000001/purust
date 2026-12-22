@@ -399,6 +399,8 @@ primitivesRuntimeSource =
   "pub fn mk_bool(val: bool) -> UnknownType { Value::Bool(val) }\n" <>
   "    #[inline(always)]\n" <>
   "pub fn mk_number(val: f64) -> UnknownType { Value::Number(val) }\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn mk_float32(val: f32) -> UnknownType { Value::Float32(val) }\n" <>
   "    #[inline]\n" <>
   "#[inline(always)]\n" <>
   "pub fn mk_shared_string(val: impl Into<PursString>) -> UnknownType {\n" <>
@@ -418,6 +420,8 @@ primitivesRuntimeSource =
   "pub fn mk_int_array(val: Vec<i64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::IntArray(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
   "    #[inline(always)]\n" <>
   "pub fn mk_number_array(val: Vec<f64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::NumberArray(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn mk_float32_array(val: Vec<f32>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Float32Array(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
   "#[inline]\n" <>
   "pub fn purust_nub_i32_slice(xs: &[i32]) -> UnknownType {\n" <>
   "    if xs.is_empty() { return mk_int32_array(Vec::new()); }\n" <>

@@ -20,9 +20,12 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Either (Either(..))
 import Purust.CodeGen.Types (UnboxedRetKind(..), FusedOptCall(..), LoopContext, ExprCtx)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, exprChildren, freeVariables, isEffectNode, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (float32ExprType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, hasLitRecordMentioning, inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, continuesLoop, countedUsizeExpr, evalEffectCode, extractFusedPeekBranchGuarded, matchFusedOptCall, resolveCountedOffset, stripEffectWrappers, varUsesTagOrField)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, maySetFastExnWith, onlyBorrowedRefValUses)
+import Purust.CodeGen.Array.FlatRecFns (isPureDirectRecElem, producesDirectClosedRec)
+import Purust.CodeGen.Array.FlatRecords (resolveFlatRec)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses, detectUnboxedLetKind)
 import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr)
 import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
@@ -35,8 +38,8 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
         Just optCall ->
           let fieldVar = "__purust_opt_" <> name
           in case extractFusedPeekBranchGuarded name fieldVar body of
-            Just br -> Just { optCall, fieldVar, guard: br.guard, justArm: br.justArm, nothingArm: br.nothingArm, continuation: Nothing }
-            Nothing -> case stripCodegenWrappers body of
+            Just br | isNothing reuseContext.targetArrayPush -> Just { optCall, fieldVar, guard: br.guard, justArm: br.justArm, nothingArm: br.nothingArm, continuation: Nothing }
+            _ -> case stripCodegenWrappers body of
               NeutralExpr (Let nextMbId nextLvl nextVal nextBody)
                 | not (Set.member name (freeVariables nextBody))
                 , Just br <- extractFusedPeekBranchGuarded name fieldVar nextVal ->
@@ -86,20 +89,24 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
             arrSliceOptMode = case info.optCall of
               OptArrayIndex arrExpr idxExpr -> case localVarName arrExpr of
                 Just arrNm | Just ip <- reuseContext.inPlaceCompact, ip.arrVar == arrNm ->
-                  Just { kind: "inplace", sv: ip.vecVar, idxExpr, adtElTy: Nothing }
+                  Just { kind: "inplace", sv: ip.vecVar, idxExpr, adtElTy: Nothing, flatRec: Nothing }
                 Just arrNm | Just sv <- Map.lookup arrNm reuseContext.intArraySliceVars ->
-                  Just { kind: if Set.member arrNm reuseContext.int32SliceVars then "int32" else "int", sv, idxExpr, adtElTy: Nothing }
+                  Just { kind: if Set.member arrNm reuseContext.int32SliceVars then "int32" else "int", sv, idxExpr, adtElTy: Nothing, flatRec: Nothing }
                 Just arrNm | Just sv <- Map.lookup arrNm reuseContext.numArraySliceVars ->
-                  Just { kind: "num", sv, idxExpr, adtElTy: Nothing }
+                  Just { kind: "num", sv, idxExpr, adtElTy: Nothing, flatRec: Nothing }
+                Just arrNm | Just sv <- Map.lookup arrNm reuseContext.f32ArraySliceVars ->
+                  Just { kind: "f32", sv, idxExpr, adtElTy: Nothing, flatRec: Nothing }
                 Just arrNm | Just ai <- Map.lookup arrNm reuseContext.adtArraySliceVars ->
                   let elTy = case Map.lookup arrNm bound of
                         Just t -> case unwrapType t of
                           Array et -> Just et
                           _ -> Nothing
                         Nothing -> Nothing
-                  in Just { kind: if ai.isScalarAdt then "adt_scalar" else "adt_ref", sv: ai.sliceVar, idxExpr, adtElTy: elTy }
+                  in Just { kind: if ai.isScalarAdt then "adt_scalar" else "adt_ref", sv: ai.sliceVar, idxExpr, adtElTy: elTy, flatRec: Nothing }
+                Just arrNm | Just fr <- Map.lookup arrNm reuseContext.flatRecSliceVars ->
+                  Just { kind: "flat_rec", sv: fr.sliceVar, idxExpr, adtElTy: Nothing, flatRec: Just { structName: fr.structName, fieldSet: fr.fieldSet } }
                 Just arrNm | Just sv <- Map.lookup arrNm reuseContext.boxedArraySliceVars ->
-                  Just { kind: "boxed", sv, idxExpr, adtElTy: Nothing }
+                  Just { kind: "boxed", sv, idxExpr, adtElTy: Nothing, flatRec: Nothing }
                 Just arrNm
                   | isNothing info.continuation
                   , isNothing info.guard
@@ -118,7 +125,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                   , not (Map.member arrNm reuseContext.twoListQueues)
                   , not (Map.member arrNm reuseContext.worklistTupleParams)
                   , not (Map.member arrNm reuseContext.intSTArrVars) ->
-                    Just { kind: "arr_cow", sv: arrNm, idxExpr, adtElTy: Nothing }
+                    Just { kind: "arr_cow", sv: arrNm, idxExpr, adtElTy: Nothing, flatRec: Nothing }
                 _ -> Nothing
               OptForeignObjectLookup keyExpr objExpr -> case localVarName objExpr of
                 Just objNm
@@ -126,9 +133,28 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                   , isNothing info.continuation
                   , noClosureCaptureOpt info.fieldVar info.justArm
                   , maybe true (noClosureCaptureOpt info.fieldVar) info.guard ->
-                    Just { kind: "fo_ref", sv: guardRef, idxExpr: keyExpr, adtElTy: Nothing }
+                    Just { kind: "fo_ref", sv: guardRef, idxExpr: keyExpr, adtElTy: Nothing, flatRec: Nothing }
                 _ -> Nothing
               _ -> Nothing
+            updateOrSelfTarget = case info.guard, info.optCall of
+              Nothing, OptArrayUpdateAt idxExpr valExpr arrExpr
+                | Just arrNm <- localVarName arrExpr
+                , not (Set.member arrNm (case info.continuation of
+                    Just _ -> Set.union alive contVars
+                    Nothing -> alive))
+                , not (Set.member arrNm ajOptAlive)
+                , not (Set.member arrNm (freeVariables info.justArm))
+                , Set.member arrNm (freeVariables info.nothingArm)
+                , not (Set.member arrNm boxCtx.borrowedRefValVars)
+                , not (Map.member arrNm boxCtx.unboxedVars)
+                , not (Map.member arrNm boxCtx.intArraySliceVars)
+                , not (Map.member arrNm boxCtx.numArraySliceVars)
+                , not (Map.member arrNm boxCtx.f32ArraySliceVars)
+                , not (Map.member arrNm boxCtx.boxedArraySliceVars)
+                , not (Map.member arrNm boxCtx.flatRecSliceVars)
+                , codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup arrNm bound)) == "crate::UnknownType" ->
+                    Just { arrNm, idxExpr, valExpr }
+              _, _ -> Nothing
             Tuple optBind optExpr = case arrSliceOptMode of
               Just { kind: "fo_ref", sv, idxExpr: keyExpr } ->
                 let Tuple kBind kRef = case stripCodegenWrappers keyExpr of
@@ -159,6 +185,10 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                 let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveAfterOpt false idxExpr
                     idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxExpr) idxRaw
                 in Tuple "" ("{ let __na_i: i64 = " <> idxCode <> "; if __na_i >= 0 { " <> sv <> ".get(__na_i as usize).copied() } else { std::option::Option::None } }")
+              Just { kind: "f32", sv, idxExpr } ->
+                let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveAfterOpt false idxExpr
+                    idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxExpr) idxRaw
+                in Tuple "" ("{ let __fa_i: i64 = " <> idxCode <> "; if __fa_i >= 0 { " <> sv <> ".get(__fa_i as usize).copied() } else { std::option::Option::None } }")
               Just { kind: "adt_ref", sv, idxExpr } ->
                 let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveAfterOpt false idxExpr
                     idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxExpr) idxRaw
@@ -173,7 +203,8 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                     idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxExpr) idxRaw
                 in Tuple "" ("{ let __ba_i: i64 = " <> idxCode <> "; if __ba_i >= 0 { " <> sv <> ".get(__ba_i as usize) } else { std::option::Option::None } }")
               Nothing ->
-                emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound aliveAfterOpt info.optCall
+                if isJust updateOrSelfTarget then Tuple "" ""
+                else emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound aliveAfterOpt info.optCall
             optArrayClosedRecTy = case info.optCall of
               OptArrayIndex arrExpr _ ->
                 let stripFA (ForAll _ inner) = stripFA inner
@@ -197,6 +228,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
               Just { kind: "int32" } -> Map.insert info.fieldVar Int bound
               Just { kind: "int" } -> Map.insert info.fieldVar Int bound
               Just { kind: "num" } -> Map.insert info.fieldVar Number bound
+              Just { kind: "f32" } -> Map.insert info.fieldVar float32ExprType bound
               Just { kind: "adt_scalar", adtElTy: Just et } -> Map.insert info.fieldVar et bound
               Just { kind: "adt_ref", adtElTy: Just et } -> Map.insert info.fieldVar et bound
               Just _ -> Map.insert info.fieldVar (fromMaybe Any optArrayClosedRecTy) bound
@@ -215,6 +247,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
               Just { kind: "int32" } -> "let mut " <> info.fieldVar <> ": i64 = __purust_opt_raw;\n        "
               Just { kind: "int" } -> "let mut " <> info.fieldVar <> ": i64 = __purust_opt_raw;\n        "
               Just { kind: "num" } -> "let mut " <> info.fieldVar <> ": f64 = __purust_opt_raw;\n        "
+              Just { kind: "f32" } -> "let mut " <> info.fieldVar <> ": f32 = __purust_opt_raw;\n        "
               Just { kind: "arr_cow" } -> "let " <> info.fieldVar <> ": &crate::UnknownType = &*__purust_opt_cow;\n        "
               Just _ -> ""
               Nothing -> case info.optCall of
@@ -228,26 +261,31 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                 OptCharToEnum _ -> "let mut " <> info.fieldVar <> ": char = __purust_opt_raw;\n        "
                 OptCharAt _ _ -> "let mut " <> info.fieldVar <> ": char = __purust_opt_raw;\n        "
                 OptArrayIndex _ _ -> ""
+                OptArrayUpdateAt _ _ _ -> ""
                 OptForeignObjectLookup _ _ -> ""
             somePat = case arrSliceOptMode of
               Just { kind: "inplace" } -> "mut " <> info.fieldVar
               Just { kind: "int32" } -> "__purust_opt_raw"
               Just { kind: "int" } -> "__purust_opt_raw"
               Just { kind: "num" } -> "__purust_opt_raw"
+              Just { kind: "f32" } -> "__purust_opt_raw"
               Just { kind: "arr_cow" } -> "__purust_opt_cow"
               Just _ -> info.fieldVar
               Nothing -> case info.optCall of
                 OptArrayIndex _ _ -> "mut " <> info.fieldVar
+                OptArrayUpdateAt _ _ _ -> "mut " <> info.fieldVar
                 OptForeignObjectLookup _ _ -> "mut " <> info.fieldVar
                 _ -> "__purust_opt_raw"
             matchedVal = case arrSliceOptMode of
               Just { kind: "int32" } -> "__purust_opt_raw"
               Just { kind: "int" } -> "__purust_opt_raw"
               Just { kind: "num" } -> "__purust_opt_raw"
+              Just { kind: "f32" } -> "__purust_opt_raw"
               Just { kind: "arr_cow" } -> "__purust_opt_cow"
               Just _ -> info.fieldVar
               Nothing -> case info.optCall of
                 OptArrayIndex _ _ -> info.fieldVar
+                OptArrayUpdateAt _ _ _ -> info.fieldVar
                 OptForeignObjectLookup _ _ -> info.fieldVar
                 _ -> "__purust_opt_raw"
             branchExprTy = case info.continuation of
@@ -304,6 +342,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
               , altFailJoin = ajOpt
               }
             justArmReuse0 = case arrSliceOptMode of
+              Just { kind: "flat_rec", flatRec: Just fr } -> armReuse { directRecPtrVars = Map.insert info.fieldVar { structName: fr.structName, fieldSet: fr.fieldSet, ptrVar: info.fieldVar, isMut: false, stSlot: Nothing } armReuse.directRecPtrVars }
               Just { kind: "boxed" } -> armReuse { borrowedRefValVars = Set.insert info.fieldVar armReuse.borrowedRefValVars }
               Just { kind: "arr_cow" } -> armReuse { borrowedRefValVars = Set.insert info.fieldVar armReuse.borrowedRefValVars }
               Just { kind: "fo_ref" } -> armReuse { borrowedRefValVars = Set.insert info.fieldVar armReuse.borrowedRefValVars }
@@ -315,6 +354,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                 justArmReuse0 { knownAsciiCharVars = Set.insert info.fieldVar justArmReuse0.knownAsciiCharVars }
               _ -> justArmReuse0
             guardReuse = case arrSliceOptMode of
+              Just { kind: "flat_rec", flatRec: Just fr } -> boxCtx { directRecPtrVars = Map.insert info.fieldVar { structName: fr.structName, fieldSet: fr.fieldSet, ptrVar: info.fieldVar, isMut: false, stSlot: Nothing } boxCtx.directRecPtrVars }
               Just { kind: "boxed" } -> boxCtx { borrowedRefValVars = Set.insert info.fieldVar boxCtx.borrowedRefValVars }
               Just { kind: "fo_ref" } -> boxCtx { borrowedRefValVars = Set.insert info.fieldVar boxCtx.borrowedRefValVars }
               Just { kind: "adt_scalar", adtElTy: Just _ } -> boxCtx { borrowedAdtVars = Set.insert info.fieldVar boxCtx.borrowedAdtVars }
@@ -419,16 +459,33 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                       Just ("{\n        let mut " <> info.fieldVar <> ": f64 = " <> ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "];\n        " <> justCode <> "\n    }")
                     _ -> Nothing
               _, _, _ -> Nothing
-            ifExpr = case provenOptInt of
-              Just directCode -> directCode
-              Nothing -> case info.guard of
-                Nothing ->
-                  "if let std::option::Option::Some(" <> somePat <> ") = " <> optExpr <> " {\n        " <> valBindCode <> justCode <> "\n    } else {\n        " <> nothingCode <> "\n    }"
-                Just guardExpr ->
-                  let guardAlive = Set.unions [ branchAlive, freeVariables info.justArm, freeVariables info.nothingArm, ajOptAlive ]
-                      guardRaw = emitExpr renames valueEnums currentMod allZeroArity guardReuse (argLoopContext branchMbLoop) aritiesMap globalClassFields justBound guardAlive false guardExpr
-                      guardCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields justBound guardExpr) guardRaw
-                  in "{\n        let mut __purust_opt_match = std::option::Option::None;\n        if let std::option::Option::Some(" <> somePat <> ") = " <> optExpr <> " {\n            " <> valBindCode <> "if " <> guardCode <> " {\n                __purust_opt_match = std::option::Option::Some(" <> matchedVal <> ");\n            }\n        }\n        if let std::option::Option::Some(" <> somePat <> ") = __purust_opt_match {\n            " <> valBindCode <> justCode <> "\n        } else {\n            " <> nothingCode <> "\n        }\n    }"
+            ifExpr = case updateOrSelfTarget of
+              Just u ->
+                let aliveForIdx = Set.unions [ Set.delete u.arrNm aliveAfterOpt, Set.singleton u.arrNm, freeVariables u.valExpr ]
+                    aliveForVal = Set.union (Set.delete u.arrNm aliveAfterOpt) (Set.singleton u.arrNm)
+                    idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForIdx false u.idxExpr
+                    idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound u.idxExpr) idxRaw
+                    valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForVal false u.valExpr
+                    valCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound u.valExpr) valRaw
+                    okPat = if info.fieldVar == "_" then "_" else "mut " <> info.fieldVar
+                    isTcoArr = case branchMbLoop of
+                      Just l -> l.tco && Array.elem u.arrNm l.params
+                      Nothing -> false
+                    restoreErr = if isTcoArr then u.arrNm <> " = __ua_orig;\n        " else "let mut " <> u.arrNm <> " = __ua_orig;\n        "
+                in "match { let __ua_i: i64 = " <> idxCode <> "; let __ua_v = " <> valCode <> "; (" <> u.arrNm <> ").array_update_at_or_self(__ua_i, __ua_v) } {\n" <>
+                   "        std::result::Result::Ok(" <> okPat <> ") => {\n            " <> justCode <> "\n        }\n" <>
+                   "        std::result::Result::Err(__ua_orig) => {\n            " <> restoreErr <> nothingCode <> "\n        }\n" <>
+                   "    }"
+              Nothing -> case provenOptInt of
+                Just directCode -> directCode
+                Nothing -> case info.guard of
+                  Nothing ->
+                    "if let std::option::Option::Some(" <> somePat <> ") = " <> optExpr <> " {\n        " <> valBindCode <> justCode <> "\n    } else {\n        " <> nothingCode <> "\n    }"
+                  Just guardExpr ->
+                    let guardAlive = Set.unions [ branchAlive, freeVariables info.justArm, freeVariables info.nothingArm, ajOptAlive ]
+                        guardRaw = emitExpr renames valueEnums currentMod allZeroArity guardReuse (argLoopContext branchMbLoop) aritiesMap globalClassFields justBound guardAlive false guardExpr
+                        guardCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields justBound guardExpr) guardRaw
+                    in "{\n        let mut __purust_opt_match = std::option::Option::None;\n        if let std::option::Option::Some(" <> somePat <> ") = " <> optExpr <> " {\n            " <> valBindCode <> "if " <> guardCode <> " {\n                __purust_opt_match = std::option::Option::Some(" <> matchedVal <> ");\n            }\n        }\n        if let std::option::Option::Some(" <> somePat <> ") = __purust_opt_match {\n            " <> valBindCode <> justCode <> "\n        } else {\n            " <> nothingCode <> "\n        }\n    }"
         in case effContPlan, info.continuation of
           _, Nothing -> "{\n    " <> optBind <> ifExpr <> "\n}"
           Just (Left _), _ -> "{\n    " <> optBind <> ifExpr <> "\n}"
@@ -482,6 +539,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                         && not (Map.member arrNm reuseContext.unboxedVars)
                         && not (Map.member arrNm reuseContext.intArraySliceVars)
                         && not (Map.member arrNm reuseContext.numArraySliceVars)
+                        && not (Map.member arrNm reuseContext.f32ArraySliceVars)
                         && not (Map.member arrNm reuseContext.boxedArraySliceVars))
                     , not (case contMbLoop of
                         Just l -> l.tco && Array.elem arrNm l.params && continuesLoop currentMod contMbLoop c.nextBody
@@ -489,6 +547,37 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                     , strVarIsBorrowSafe currentMod aritiesMap reuseContext.strBorrowFns Nothing c.nextName c.nextBody
                     , onlyBorrowingArrayReads currentMod arrNm c.nextBody ->
                         Just { arrNm, idxExpr, litStr, isUnboxedStrArr }
+                  _, _, _ -> Nothing
+                mbBorrowedFlatRecIdx = case info.guard, info.optCall, arrSliceOptMode of
+                  Nothing, OptArrayIndex _ idxExpr, Just { kind: "flat_rec", sv, flatRec: Just fr }
+                    | isNothing mbBorrowedStrArrIdx
+                    , localVarName info.justArm == Just info.fieldVar
+                    , Set.member c.nextName contVars
+                    , isNothing contUnboxedKind
+                    , not (alwaysDiverges info.nothingArm)
+                    , not (case contMbLoop of
+                        Just l -> l.tco && Array.elem c.nextName l.params
+                        Nothing -> false)
+                    , noClosureCaptureOpt c.nextName c.nextBody ->
+                        Just { sv, idxExpr, fr }
+                  _, _, _ -> Nothing
+                mbFlatRecLitIdx = case info.guard, info.optCall, arrSliceOptMode of
+                  Nothing, OptArrayIndex arrExpr idxExpr, Nothing
+                    | isNothing mbBorrowedStrArrIdx
+                    , isNothing mbBorrowedFlatRecIdx
+                    , localVarName info.justArm == Just info.fieldVar
+                    , Set.member c.nextName contVars
+                    , isNothing contUnboxedKind
+                    , not (alwaysDiverges info.nothingArm)
+                    , not (case contMbLoop of
+                        Just l -> l.tco && Array.elem c.nextName l.params
+                        Nothing -> false)
+                    , noClosureCaptureOpt c.nextName c.nextBody
+                    , NeutralExpr (Lit (LitArray elems)) <- stripCodegenWrappers arrExpr
+                    , not (Array.null elems) && Array.length elems <= 32
+                    , Just fr <- optArrayClosedRecTy >>= resolveFlatRec boxCtx renames
+                    , Array.all (\el -> isPureDirectRecElem el && producesDirectClosedRec currentMod boxCtx fr.structName el) elems ->
+                        Just { elems, idxExpr, fr }
                   _, _, _ -> Nothing
                 mbBorrowedBoxedArrIdx = case info.guard, info.optCall, arrSliceOptMode of
                   Nothing, OptArrayIndex _ idxExpr, Just { kind: "boxed", sv }
@@ -511,8 +600,41 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                               pure rec
                         in Just { sv, idxExpr, mbRec }
                   _, _, _ -> Nothing
-            in case mbBorrowedStrArrIdx, mbBorrowedBoxedArrIdx of
-              Just bsi, _ ->
+            in case mbBorrowedFlatRecIdx, mbFlatRecLitIdx, mbBorrowedStrArrIdx, mbBorrowedBoxedArrIdx of
+              Just bfi, _, _, _ ->
+                let contBound = Map.insert c.nextName branchExprTy bound
+                    idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveAfterOpt false bfi.idxExpr
+                    idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound bfi.idxExpr) idxRaw
+                    idxVar = "__dr_idx_" <> c.nextName
+                    fbVar = "__dr_fb_" <> c.nextName
+                    ptrVar = "__dr_rr_" <> c.nextName
+                    nothingRecCtx = boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord bfi.fr.structName) }
+                    nothingRecCode = emitExpr renames valueEnums currentMod allZeroArity nothingRecCtx branchMbLoop aritiesMap globalClassFields bound branchAlive false info.nothingArm
+                    drReuse = reuseContext
+                      { unboxedVars = Map.delete c.nextName reuseContext.unboxedVars
+                      , directRecPtrVars = Map.insert c.nextName { structName: bfi.fr.structName, fieldSet: bfi.fr.fieldSet, ptrVar, isMut: false, stSlot: Nothing } reuseContext.directRecPtrVars
+                      , borrowedRefValVars = Set.delete c.nextName reuseContext.borrowedRefValVars
+                      }
+                    contCode = emitExpr renames valueEnums currentMod allZeroArity drReuse contMbLoop aritiesMap globalClassFields contBound alive inEffectBlock c.nextBody
+                in "{\n    let " <> idxVar <> ": i64 = " <> idxCode <> ";\n    let " <> fbVar <> ": purust_core::" <> bfi.fr.structName <> ";\n    let " <> ptrVar <> ": &purust_core::" <> bfi.fr.structName <> " = if let std::option::Option::Some(__el) = (if " <> idxVar <> " >= 0 { " <> bfi.sv <> ".get(" <> idxVar <> " as usize) } else { std::option::Option::None }) {\n        __el\n    } else {\n        " <> fbVar <> " = " <> nothingRecCode <> ";\n        &" <> fbVar <> "\n    };\n    " <> contCode <> "\n}"
+              Nothing, Just fli, _, _ ->
+                let contBound = Map.insert c.nextName branchExprTy bound
+                    idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveAfterOpt false fli.idxExpr
+                    idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound fli.idxExpr) idxRaw
+                    valVar = "__dr_val_" <> c.nextName
+                    elemRecCtx = boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord fli.fr.structName) }
+                    armsCode = String.joinWith ", " (Array.mapWithIndex (\i el ->
+                      show i <> " => " <> emitExpr renames valueEnums currentMod allZeroArity elemRecCtx branchMbLoop aritiesMap globalClassFields bound aliveAfterOpt false el
+                    ) fli.elems)
+                    nothingRecCode = emitExpr renames valueEnums currentMod allZeroArity elemRecCtx branchMbLoop aritiesMap globalClassFields bound branchAlive false info.nothingArm
+                    drReuse = reuseContext
+                      { unboxedVars = Map.delete c.nextName reuseContext.unboxedVars
+                      , directRecPtrVars = Map.insert c.nextName { structName: fli.fr.structName, fieldSet: fli.fr.fieldSet, ptrVar: "(&" <> valVar <> ")", isMut: false, stSlot: Nothing } reuseContext.directRecPtrVars
+                      , borrowedRefValVars = Set.delete c.nextName reuseContext.borrowedRefValVars
+                      }
+                    contCode = emitExpr renames valueEnums currentMod allZeroArity drReuse contMbLoop aritiesMap globalClassFields contBound alive inEffectBlock c.nextBody
+                in "{\n    let " <> valVar <> ": purust_core::" <> fli.fr.structName <> " = match (" <> idxCode <> ") { " <> armsCode <> ", _ => " <> nothingRecCode <> " };\n    " <> contCode <> "\n}"
+              Nothing, Nothing, Just bsi, _ ->
                 let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.insert bsi.arrNm (Set.union alive contVars)) false bsi.idxExpr
                     idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound bsi.idxExpr) idxRaw
                     cowVar = "__purust_cow_" <> c.nextName
@@ -532,7 +654,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                      "{\n    let mut " <> c.nextName <> ": &str = " <> bsi.arrNm <> ".get_str(" <> idxCode <> ").unwrap_or(" <> rustStrLiteral bsi.litStr <> ");\n    " <> contCode <> "\n}"
                    else
                      "{\n    let " <> cowVar <> " = (&" <> bsi.arrNm <> ").array_get_str_cow(" <> idxCode <> ");\n    let mut " <> c.nextName <> ": &str = " <> cowVar <> ".as_deref().unwrap_or(" <> rustStrLiteral bsi.litStr <> ");\n    " <> contCode <> "\n}"
-              Nothing, Just bbi ->
+              Nothing, Nothing, Nothing, Just bbi ->
                 let contBound = Map.insert c.nextName branchExprTy bound
                 in case bbi.mbRec of
                   Just rec ->
@@ -562,7 +684,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                           }
                         brContCode = emitExpr renames valueEnums currentMod allZeroArity brReuse contMbLoop aritiesMap globalClassFields contBound alive inEffectBlock c.nextBody
                     in "{\n    " <> optBind <> "let " <> fbVar <> ": crate::UnknownType;\n    let " <> c.nextName <> ": &crate::UnknownType = if let std::option::Option::Some(__br_el) = " <> optExpr <> " {\n        __br_el\n    } else {\n        " <> fbVar <> " = " <> nothingCode <> ";\n        &" <> fbVar <> "\n    };\n    " <> brContCode <> "\n}"
-              Nothing, Nothing ->
+              Nothing, Nothing, Nothing, Nothing ->
                 let contBound = Map.insert c.nextName branchExprTy bound
                     contDead = if Set.member c.nextName contVars then "" else "    drop(" <> c.nextName <> ");\n"
                     contReuse = case contUnboxedKind of

@@ -21,6 +21,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
 import Purust.CodeGen.Ir.Analysis (continuesLoop)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, extractUncurriedAbs, hasTailSelfCall, inferTypeExpr, tcoLoopHead)
 import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec)
+import Purust.CodeGen.Loop.ForkJoinRec (tryEmitForkJoinRec)
 import Purust.CodeGen.TypeRepr (boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, extractAbsParams, leadingAbsArity, localIdentOf, sanitizeIdent, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
@@ -50,8 +51,11 @@ type BorrowCompanionInput =
   , bound :: Map.Map String ExprType
   , identName :: String
   , isSelfRecursive :: Boolean
+  , threaded :: Boolean
   , mbLoop :: Maybe LoopContext
   , deduped :: Array String
+  , argTypes :: Array ExprType
+  , paramPairs :: Array (Tuple String ExprType)
   , pCode :: String
   , borrowedPCode :: String
   , retType :: ExprType
@@ -67,7 +71,7 @@ type BorrowCompanionInput =
 buildBorrowCompanion :: BorrowCompanionInput -> Maybe BorrowCompanionSpec
 buildBorrowCompanion
   { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseContext, fnReuseContext, mergedArities, globalClassFields, bound
-  , identName, isSelfRecursive, mbLoop, deduped, pCode, borrowedPCode, retType, extracted
+  , identName, isSelfRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, pCode, borrowedPCode, retType, extracted
   , mbUnboxedRet, mbStrBorrow, mbAdtBorrow, mbValBorrow, mbUnboxedAscii, mbSborrowAscii
   } =
   let isExportedUnboxed = Set.member identName reuseContext.exportedUnboxedRetFnKeys && not (Set.member identName reuseContext.privateWorkers)
@@ -209,16 +213,25 @@ buildBorrowCompanion
           hybridOwned = case extracted of
             Just (Tuple _ body) | isTreeRewriter ->
               let pSan = sanitizeIdent (fromMaybe "" (Array.index deduped ab.paramIdx))
-                  hasTail = isSelfRecursive && hasTailSelfCall modNameStr mbLoop body
-                  ownedLoop = if hasTail then mbLoop else Nothing
-                  ownedRaw = emitExpr renames valueEnums modNameStr allZeroArity reuseContext ownedLoop mergedArities globalClassFields bound Set.empty false body
-                  ownedTy = inferTypeExpr modNameStr mergedArities globalClassFields bound body
-                  ownedRes = if continuesLoop modNameStr ownedLoop body then ownedRaw
-                             else boxUnbox renames valueEnums globalClassFields modNameStr retType ownedTy ownedRaw
                   guardStmt = "if std::rc::Rc::strong_count(&" <> pSan <> ") > 1 {\n        return " <> borrowCall <> ";\n    }\n    "
-              in if hasTail
-                then Just (tcoLoopHead identName ownedRes <> "\n    " <> guardStmt <> "break " <> ownedRes <> ";\n}")
-                else Just (guardStmt <> ownedRes)
+                  mbFj = tryEmitForkJoinRec
+                    { emitExpr, renames, valueEnums, modNameStr, allZeroArity
+                    , fnReuseContext: reuseContext, mergedArities, globalClassFields, bound
+                    , identName, isSelfRecursive, threaded, mbLoop, deduped, argTypes, paramPairs, retType
+                    , mbStrBorrow: Nothing, mbAdtBorrow: Nothing, mbValBorrow: Nothing, mbUnboxedRet: Nothing
+                    } body
+              in case mbFj of
+                Just fjCode -> Just (guardStmt <> fjCode)
+                Nothing ->
+                  let hasTail = isSelfRecursive && hasTailSelfCall modNameStr mbLoop body
+                      ownedLoop = if hasTail then mbLoop else Nothing
+                      ownedRaw = emitExpr renames valueEnums modNameStr allZeroArity reuseContext ownedLoop mergedArities globalClassFields bound Set.empty false body
+                      ownedTy = inferTypeExpr modNameStr mergedArities globalClassFields bound body
+                      ownedRes = if continuesLoop modNameStr ownedLoop body then ownedRaw
+                                 else boxUnbox renames valueEnums globalClassFields modNameStr retType ownedTy ownedRaw
+                  in if hasTail
+                    then Just (tcoLoopHead identName ownedRes <> "\n    " <> guardStmt <> "break " <> ownedRes <> ";\n}")
+                    else Just (guardStmt <> ownedRes)
             _ -> Nothing
       in case hybridOwned of
         Just ownedCode ->

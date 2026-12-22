@@ -90,6 +90,7 @@ const KEEP_RC_NEW_PREFIXES = [
   "Value::IntArray(",
   "Value::Int32Array(",
   "Value::NumberArray(",
+  "Value::Float32Array(",
   "Value::NativeRecord(",
   "Value::NativeArray(",
   "PurustSTBuf::Boxed(",
@@ -327,7 +328,11 @@ export const threadedModuleRust = modKey => perceusTypes => upgradeFfiRc => sour
 
 export const threadedPrelude = source => mapCode(source, code => ownershipWithPrefix(code, "crate::")
   .replaceAll(") -> R>),", ") -> R + Send + Sync>),")
-  .replaceAll("dyn std::any::Any>", "dyn std::any::Any + Send + Sync>"));
+  .replaceAll("dyn std::any::Any>", "dyn std::any::Any + Send + Sync>")
+  .replaceAll(
+    "std::thread_local! { static EMPTY: UnknownType = Value::Array(std::sync::Arc::new(Vec::new())); }",
+    "std::thread_local! { static EMPTY: UnknownType = crate::module_values::with_immortal_heap(|| Value::Array(std::sync::Arc::new(Vec::new()))); }"
+  ));
 
 export const rustModules = source => {
   const modules = new Set();

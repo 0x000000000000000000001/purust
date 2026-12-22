@@ -369,7 +369,7 @@ jobs:
           node tools/release/release-smoke.mjs --bin bin/purust.js --require-examples --lib-root ..
 
   benchmark-guard:
-    name: altbak benchmark guard (linux-amd64)
+    name: polypurs benchmark guard (linux-amd64)
     needs: [plan, build]
     if: needs.plan.outputs.build == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-24.04
@@ -446,14 +446,14 @@ jobs:
           path: |
             ~/.cache/spago
             ~/.cache/spago-nodejs
-          key: spago-altbak-v1-${{ runner.os }}-${{ hashFiles('purust/purust/tools/ci-benchmark-baseline.json') }}
+          key: spago-polypurs-v1-${{ runner.os }}-${{ hashFiles('purust/purust/tools/ci-benchmark-baseline.json') }}
           restore-keys: |
-            spago-altbak-v1-${{ runner.os }}-
+            spago-polypurs-v1-${{ runner.os }}-
 
       - name: Fetch pinned purust-* libraries
         run: node tools/ci/fetch-bootstrap.mjs --libs all --lib-root "$RUNNER_TEMP/purust-libs"
 
-      - name: Run 3-layer altbak.pub compile-time and runtime guardrails
+      - name: Run 3-layer polypurs compile-time and runtime guardrails
         run: |
           extra=()
           if [[ -n "${{ steps.base.outputs.bin }}" ]]; then
@@ -462,7 +462,7 @@ jobs:
           node tools/ci-benchmark-guard.mjs \
             --compiler "${{ steps.candidate.outputs.bin }}" \
             "${extra[@]}" \
-            --clone-altbak "$RUNNER_TEMP/altbak.pub" \
+            --clone-polypurs "$RUNNER_TEMP/polypurs" \
             --lib-root "$RUNNER_TEMP/purust-libs" \
             --skip-dev-run \
             --report "$RUNNER_TEMP/benchmark-guard/report.json" \

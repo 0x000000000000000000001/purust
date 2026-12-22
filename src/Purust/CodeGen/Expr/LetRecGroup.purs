@@ -20,10 +20,11 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
-import Purust.CodeGen.Types (ExprCtx, LoopContext, STWorkerSpec)
-import Purust.CodeGen.TypeRepr (stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, codegenExprTypeWithValueEnums, boxUnbox, exprChildren, exprMentionsVar, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
+import Purust.Analysis.RecordLayouts (isStackEligibleRecord)
+import Purust.CodeGen.Types (ExprCtx, LoopContext, STWorkerSpec, UnboxedRetKind(..))
+import Purust.CodeGen.TypeRepr (closedRecordStruct, stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, codegenExprTypeWithValueEnums, boxUnbox, exprChildren, exprMentionsVar, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, clearNestedFnLocals, dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars, tcoLoopHead)
-import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, evalEffectCode, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
+import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, evalEffectCode, paramIsInvariantInSelfCalls, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, expandLocalFnCaptures, bodyMayThrowWith)
 import Purust.CodeGen.Array.Analysis (wrapHoistedLoopArraySlices, isGuaranteedEffectBody, wrapSTWorkerLockBlock, analyzeSTWorkerGroup, executesInEffectBlockWith)
@@ -114,11 +115,11 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
               localDirectSliceCompatible isBoxed c =
                 Array.all (\it ->
                   Array.all (\(Tuple lNm lInfo) ->
-                    not (Set.member lNm it.valFvs) || not (Array.elem c lInfo.captures) || Set.member c (if isBoxed then lInfo.boxedSliceCaps else lInfo.intSliceCaps)
+                    not (Set.member lNm it.valFvs) || not (Array.elem c lInfo.captures) || Set.member c (if isBoxed == 1 then lInfo.boxedSliceCaps else if isBoxed == 2 then lInfo.f32SliceCaps else if isBoxed == 3 then lInfo.numSliceCaps else lInfo.intSliceCaps)
                   ) (Map.toUnfoldable reuseContext.localDirectFns :: Array (Tuple String _))
                 ) items
               rawSliceCands = Set.fromFoldable (Array.filter (\c ->
-                Map.member c reuseContext.intArraySliceVars || Map.member c reuseContext.boxedArraySliceVars
+                Map.member c reuseContext.intArraySliceVars || Map.member c reuseContext.numArraySliceVars || Map.member c reuseContext.f32ArraySliceVars || Map.member c reuseContext.boxedArraySliceVars
               ) groupCaptures)
               baseBlockedCaptureVars = Set.unions
                 [ reuseContext.borrowedAdtVars
@@ -132,8 +133,8 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                 , Map.keys reuseContext.valRefVars
                 , Map.keys reuseContext.intSTArrVars
                 , Set.difference reuseContext.sliceOnlyIntVars rawSliceCands
-                , Map.keys reuseContext.numArraySliceVars
                 , Map.keys reuseContext.scalarizedRecExitVars
+                , Map.keys reuseContext.directRecPtrVars
                 , Map.keys reuseContext.unboxedVars
                 , Map.keys reuseContext.hoParamVars
                 ]
@@ -239,7 +240,30 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                 if not effCallsDirectOk || groupUsedInClosure || hasEscaping then Set.empty
                 else Set.fromFoldable (Array.filter (\c ->
                   Map.member c reuseContext.intArraySliceVars
-                    && localDirectSliceCompatible false c
+                    && localDirectSliceCompatible 0 c
+                    && Array.all (\it ->
+                         Array.elem c (map sanitizeIdent it.dedupedParams)
+                           || onlyUsedAsIntArraySlice currentMod c it.innerExpr
+                       ) items
+                ) groupCaptures)
+              numSliceCapSet =
+                if not effCallsDirectOk || groupUsedInClosure || hasEscaping then Set.empty
+                else Set.fromFoldable (Array.filter (\c ->
+                  Map.member c reuseContext.numArraySliceVars
+                    && not (Set.member c intSliceCapSet)
+                    && localDirectSliceCompatible 3 c
+                    && Array.all (\it ->
+                         Array.elem c (map sanitizeIdent it.dedupedParams)
+                           || onlyUsedAsIntArraySlice currentMod c it.innerExpr
+                       ) items
+                ) groupCaptures)
+              f32SliceCapSet =
+                if not effCallsDirectOk || groupUsedInClosure || hasEscaping then Set.empty
+                else Set.fromFoldable (Array.filter (\c ->
+                  Map.member c reuseContext.f32ArraySliceVars
+                    && not (Set.member c intSliceCapSet)
+                    && not (Set.member c numSliceCapSet)
+                    && localDirectSliceCompatible 2 c
                     && Array.all (\it ->
                          Array.elem c (map sanitizeIdent it.dedupedParams)
                            || onlyUsedAsIntArraySlice currentMod c it.innerExpr
@@ -250,14 +274,16 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                 else Set.fromFoldable (Array.filter (\c ->
                   Map.member c reuseContext.boxedArraySliceVars
                     && not (Set.member c intSliceCapSet)
-                    && localDirectSliceCompatible true c
+                    && not (Set.member c numSliceCapSet)
+                    && not (Set.member c f32SliceCapSet)
+                    && localDirectSliceCompatible 1 c
                     && Array.all (\it ->
                          Array.elem c (map sanitizeIdent it.dedupedParams)
                            || onlyUsedAsIntArraySlice currentMod c it.innerExpr
                        ) items
                 ) groupCaptures)
-              allSliceCapSet = Set.union intSliceCapSet boxedSliceCapSet
-              blockedCaptureVars = Set.union baseBlockedCaptureVars (Set.difference reuseContext.sliceOnlyIntVars allSliceCapSet)
+              allSliceCapSet = Set.unions [ intSliceCapSet, numSliceCapSet, f32SliceCapSet, boxedSliceCapSet ]
+              blockedCaptureVars = Set.unions [ baseBlockedCaptureVars, Set.difference reuseContext.sliceOnlyIntVars allSliceCapSet, Set.difference (Map.keys reuseContext.numArraySliceVars) numSliceCapSet ]
               capturesOk = Array.all (\c -> not (Set.member c blockedCaptureVars)) groupCaptures
               allDirectOk = capturesOk
                 && (allowEffect || Set.isEmpty effNamesSet)
@@ -274,10 +300,47 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                    strTyRef = if hasBorrowedStr then "&'__ps str" else "&str"
                    intSliceTyOf c = if Set.member c reuseContext.int32SliceVars then "&'__sl [i32]" else "&'__sl [i64]"
                    intSliceArgName c = "__purust_isl_" <> sanitizeIdent c
+                   numSliceArgName c = "__purust_nsl_" <> sanitizeIdent c
+                   f32SliceArgName c = "__purust_fsl_" <> sanitizeIdent c
                    boxedSliceArgName c = "__purust_bsl_" <> sanitizeIdent c
+                   itemDirectRecParamsMap = Map.fromFoldable (map (\it ->
+                     let isEff = Set.member it.nSan effNamesSet
+                         isEsc = Set.member it.nSan escapingNames
+                         isSelf = Set.member it.nSan it.valFvs
+                         pPairs = Array.zip it.dedupedParams it.lrInfo.argTypes
+                         recPs =
+                           if isEff || isEsc || reuseContext.devMode then Map.empty
+                           else Map.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i (Tuple p ty) ->
+                             let pSan = sanitizeIdent p
+                             in if pSan == "_" || codegenExprTypeWithValueEnums valueEnums currentMod false ty /= "crate::UnknownType"
+                                   || (isSelf && not (paramIsInvariantInSelfCalls currentMod it.nSan i pSan it.innerExpr))
+                                then Nothing
+                                else case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes ty of
+                                  Just rec | rec.structName /= "Record_a" && isStackEligibleRecord reuseContext.typedRecordLayouts rec.structName (Array.fromFoldable rec.fieldSet) ->
+                                    Just (Tuple i { structName: rec.structName, fieldSet: rec.fieldSet })
+                                  _ -> Nothing
+                           ) pPairs
+                     in Tuple it.nSan recPs
+                   ) items)
                    itemUnboxedMap = Map.fromFoldable (Array.mapMaybe (\it ->
-                     if Set.member it.nSan effNamesSet || Set.member it.nSan escapingNames || not (Set.member it.nSan it.valFvs) then Nothing
-                     else map (Tuple it.nSan) (analyzeDirectGroupUnboxedRecRet reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes it.nSan (Array.length it.lrInfo.argTypes) it.lrInfo.retType it.innerExpr)
+                     if Set.member it.nSan effNamesSet || Set.member it.nSan escapingNames || reuseContext.devMode then Nothing
+                     else
+                       let isSelf = Set.member it.nSan it.valFvs
+                           fromSmallRec =
+                             if isSelf then analyzeDirectGroupUnboxedRecRet reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes it.nSan (Array.length it.lrInfo.argTypes) it.lrInfo.retType it.innerExpr
+                             else Nothing
+                           fromClosedRec =
+                             if codegenExprTypeWithValueEnums valueEnums currentMod true it.lrInfo.retType /= "crate::UnknownType" then Nothing
+                             else case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes it.lrInfo.retType of
+                               Just retRec
+                                 | retRec.structName /= "Record_a"
+                                 , isStackEligibleRecord reuseContext.typedRecordLayouts retRec.structName (Array.fromFoldable retRec.fieldSet)
+                                 , not (Map.isEmpty (fromMaybe Map.empty (Map.lookup it.nSan itemDirectRecParamsMap))) ->
+                                     Just (UnboxedClosedRecord retRec.structName)
+                               _ -> Nothing
+                       in case fromSmallRec of
+                         Just uk -> Just (Tuple it.nSan uk)
+                         Nothing -> map (Tuple it.nSan) fromClosedRec
                    ) items)
                    borrowedStrCapSet = Set.fromFoldable (Array.filter (\c -> Set.member c reuseContext.borrowedStrVars) groupCaptures)
                    grpBor = selectBorrowedCaps valueEnums currentMod reuseContext bound allSliceCapSet groupCaptures (map _.innerExpr items)
@@ -286,7 +349,8 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                          isST = Set.member it.nSan stNamesSet
                      in Tuple it.nSan
                           { fnName: it.nSan <> "_impl", captures: groupCaptures, paramTypes: it.lrInfo.argTypes, retType: if isEff then Any else it.lrInfo.retType, isEffect: isEff, isST: isST
-                          , intSliceCaps: intSliceCapSet, boxedSliceCaps: boxedSliceCapSet, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: grpBor.refCaps, borrowedRcCaps: grpBor.rcCaps, borrowedFuncCaps: grpBor.funcCaps
+                          , intSliceCaps: intSliceCapSet, numSliceCaps: numSliceCapSet, f32SliceCaps: f32SliceCapSet, boxedSliceCaps: boxedSliceCapSet, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: grpBor.refCaps, borrowedRcCaps: grpBor.rcCaps, borrowedFuncCaps: grpBor.funcCaps
+                          , directRecParams: if isEff then Map.empty else fromMaybe Map.empty (Map.lookup it.nSan itemDirectRecParamsMap)
                           , unboxedRet: if isEff then Nothing else Map.lookup it.nSan itemUnboxedMap
                           }
                    ) items)
@@ -352,6 +416,8 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                      }
                    capturedArgs = map (\c ->
                      if Set.member c intSliceCapSet then intSliceArgName c <> ": " <> intSliceTyOf c
+                     else if Set.member c numSliceCapSet then numSliceArgName c <> ": &'__sl [f64]"
+                     else if Set.member c f32SliceCapSet then f32SliceArgName c <> ": &'__sl [f32]"
                      else if Set.member c boxedSliceCapSet then boxedSliceArgName c <> ": &'__sl [crate::UnknownType]"
                      else if Set.member c grpBor.refCaps || Set.member c grpBor.rcCaps || Set.member c grpBor.funcCaps then
                        sanitizeIdent c <> ": &" <> codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup c bound))
@@ -363,6 +429,12 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                    sliceCapMap = Map.fromFoldable (Array.mapMaybe (\c ->
                      if Set.member c intSliceCapSet then Just (Tuple c (intSliceArgName c)) else Nothing
                    ) groupCaptures)
+                   numSliceCapMap = Map.fromFoldable (Array.mapMaybe (\c ->
+                     if Set.member c numSliceCapSet then Just (Tuple c (numSliceArgName c)) else Nothing
+                   ) groupCaptures)
+                   f32SliceCapMap = Map.fromFoldable (Array.mapMaybe (\c ->
+                     if Set.member c f32SliceCapSet then Just (Tuple c (f32SliceArgName c)) else Nothing
+                   ) groupCaptures)
                    boxedSliceCapMap = Map.fromFoldable (Array.mapMaybe (\c ->
                      if Set.member c boxedSliceCapSet then Just (Tuple c (boxedSliceArgName c)) else Nothing
                    ) groupCaptures)
@@ -371,12 +443,20 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                    emitFn it =
                      let isEff = Set.member it.nSan effNamesSet
                          itemUnboxed = if isEff then Nothing else Map.lookup it.nSan itemUnboxedMap
+                         itemDirectRecs = if isEff then Map.empty else fromMaybe Map.empty (Map.lookup it.nSan itemDirectRecParamsMap)
                          fnName = it.nSan <> "_impl"
                          paramPairs = Array.zip it.dedupedParams it.lrInfo.argTypes
-                         funcArgs = map (\(Tuple p ty) ->
+                         funcArgs = Array.mapWithIndex (\i (Tuple p ty) ->
                            let pSan = sanitizeIdent p
-                               tyStr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
-                           in (if pSan == "_" then "" else "mut ") <> pSan <> ": " <> tyStr
+                           in case Map.lookup i itemDirectRecs of
+                             Just rp -> pSan <> ": &purust_core::" <> rp.structName
+                             Nothing ->
+                               let tyStr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
+                               in (if pSan == "_" then "" else "mut ") <> pSan <> ": " <> tyStr
+                         ) paramPairs
+                         itemDirectRecPtrs = Map.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i (Tuple p _) ->
+                           let pSan = sanitizeIdent p
+                           in map (\rp -> Tuple pSan { structName: rp.structName, fieldSet: rp.fieldSet, ptrVar: pSan, isMut: false, stSlot: Nothing }) (Map.lookup i itemDirectRecs)
                          ) paramPairs
                          allArgsCode = String.joinWith ", " (capturedArgs <> funcArgs)
                          retTyStr = case itemUnboxed of
@@ -384,10 +464,12 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                            Nothing -> if isEff then "crate::UnknownType" else codegenExprTypeWithValueEnums valueEnums currentMod true it.lrInfo.retType
                          innerBound = Array.foldl (\b (Tuple p ty) -> if p == "_" then b else Map.insert (sanitizeIdent p) ty b) groupBound paramPairs
                          shadowedBoxCtx = shadowReuseVars groupNames boxCtx
-                         fnReuse0 = shadowReuseVars it.dedupedParams ((clearNestedFnLocals shadowedBoxCtx)
+                         fnReuse0 = (shadowReuseVars it.dedupedParams ((clearNestedFnLocals shadowedBoxCtx)
                            { knownAsciiStrVars = Map.empty
                            , intArraySliceVars = sliceCapMap
                            , int32SliceVars = sliceCapI32
+                           , numArraySliceVars = numSliceCapMap
+                           , f32ArraySliceVars = f32SliceCapMap
                            , sliceOnlyIntVars = allSliceCapSet
                            , boxedArraySliceVars = boxedSliceCapMap
                            , targetUnboxedRet = itemUnboxed
@@ -397,7 +479,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                            , localDirectFns = groupReuse.localDirectFns
                            , stWorkerSpecs = groupReuse.stWorkerSpecs
                            , localRangeFns = groupReuse.localRangeFns
-                           })
+                           })) { directRecPtrVars = itemDirectRecPtrs }
                          isSelfRec = Set.member it.nSan it.valFvs
                          workerLoop =
                            if isSelfRec then
@@ -428,6 +510,8 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                              ) paramPairs
                              stCapturedArgs = map (\c ->
                                if Set.member c intSliceCapSet then intSliceArgName c <> ": " <> intSliceTyOf c
+                               else if Set.member c numSliceCapSet then numSliceArgName c <> ": &'__sl [f64]"
+                               else if Set.member c f32SliceCapSet then f32SliceArgName c <> ": &'__sl [f32]"
                                else if Set.member c boxedSliceCapSet then boxedSliceArgName c <> ": &'__sl [crate::UnknownType]"
                                else if Set.member c stSpec.borrowedRefCaps then
                                  sanitizeIdent c <> ": &'__st crate::UnknownType"
@@ -505,6 +589,8 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                              wrapperCapArgs = map (\c ->
                                let cs = sanitizeIdent c
                                in if Set.member c intSliceCapSet then intSliceArgName c
+                                  else if Set.member c numSliceCapSet then numSliceArgName c
+                                  else if Set.member c f32SliceCapSet then f32SliceArgName c
                                   else if Set.member c boxedSliceCapSet then boxedSliceArgName c
                                   else if Set.member c stSpec.borrowedRefCaps then
                                     if Set.member c grpBor.refCaps then cs else "&" <> cs

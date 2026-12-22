@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Generate dark Neon DSO SVG bar charts for purust README.md.
-// All numbers come from the official altbak.pub benchmark baselines (full-suite runtime and b8x 2,711-module compilation).
+// All numbers come from the official polypurs benchmark baselines (full-suite runtime and b8x 2,711-module compilation).
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

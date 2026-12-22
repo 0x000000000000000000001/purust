@@ -43,6 +43,7 @@ import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayo
 import Purust.Cache.Bin as Bin
 import Purust.Cargo.Deps (checkLegacyCargoSidecar, loadCargoCatalog)
 import Purust.Cache.ModuleSummary (ModuleSummary, computeModuleSummary, emptyStubModule, hashGlobalLayout)
+import Purust.Cache.RoutingWire (insertMaybeGpuExport, transitiveDepOwners)
 import Purust.Cache.Store (LoadedEntry, ModuleCacheInput, NativeSession)
 import Purust.Cache.Store as Store
 import Purust.Cache.Wire (CachedFfiDirectEff, CachedMeta, hashImplementations, hashInterface)
@@ -138,6 +139,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       orderedEntries = Array.mapMaybe (\k -> Map.lookup k entryByName) lazy.orderedKeys
   cacheInputs <- liftEffect $ Parallel.parMapEffect jobs (scanCacheInput opts.ffiDir) orderedEntries
   let ffiPaths = Map.fromFoldable $ Array.mapMaybe (\ci -> map (\p -> Tuple (sanitizeModKey ci.name) p) ci.ffiPath) cacheInputs
+      depsByMod = Map.fromFoldable $ map (\ci -> Tuple ci.name ci.deps) cacheInputs
   session <- case Store.prepareSession
     { outputDir: opts.sourceDir
     , outDir: opts.outDir
@@ -178,7 +180,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
   -- can validate downstream candidates as soon as PBO finishes a fresh module.
   when (opts.devMode && hasCandidates) $ liftEffect do
     for_ (Map.toUnfoldable prep.freshSummaries :: Array (Tuple String ModuleSummary)) \(Tuple nm sum) -> do
-      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns Map.empty Set.empty [] [] Map.empty Map.empty Map.empty
+      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns Map.empty Set.empty [] [] Map.empty Map.empty Map.empty Map.empty Nothing
       Store.publishOwnerIfaceHash preloaded.live nm ih
 
   let entryCross e =
@@ -187,6 +189,9 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
         , unboxedRet: e.meta.unboxedRetFns
         , phantom: e.meta.phantomFunctors
         , directEffs: cachedToDirectEffMap e.meta.pureDirectEffs
+        , pureFns: e.meta.pureFns
+        , gpuMods: insertMaybeGpuExport e.meta.gpuExport Map.empty
+        , gpuExport: e.meta.gpuExport
         }
   crossRef <- liftEffect $ Ref.new (foldl (\acc e -> mergeCrossModState (entryCross e) acc) emptyCrossModState provenEntries)
   readsRef <- liftEffect $ Ref.new (Map.empty :: Map String Observation.Reads)
@@ -214,8 +219,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       , jsonSchemas: opts.jsonSchemas
       , jsonLayouts: opts.jsonLayouts
       , jsonArrays: opts.jsonArrays
-      , autoPar: opts.autoPar
-      , autoGpu: opts.autoGpu
+      , autoPar: opts.autoPar, autoGpu: opts.autoGpu, explainRouting: opts.explainRouting
       , fieldRenameMap: prep.fieldRenameMap
       , activeKnownRecordShapes: prep.activeKnownRecordShapes
       , typedRecordLayouts: prep.typedRecordLayouts
@@ -285,7 +289,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
                         ffiD = fromMaybe { effs: [], pborrows: Map.empty } (Map.lookup name prep.ffiDirectByMod)
                     inp <- lookupOrReadInput done.coreFnModule
                     sum <- lookupOrComputeSummary done.coreFnModule inp
-                    ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns modCross.strBorrow modCross.phantom ffiD.effs (directEffMapToCached modCross.directEffs) ffiD.pborrows modCross.rcPborrow modCross.unboxedRet
+                    ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns modCross.strBorrow modCross.phantom ffiD.effs (directEffMapToCached modCross.directEffs) ffiD.pborrows modCross.rcPborrow modCross.unboxedRet modCross.pureFns modCross.gpuExport
                     Store.publishOwnerIfaceHash preloaded.live name ih
                 Parallel.completeJob pboPool done
           )
@@ -428,7 +432,8 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
           hasSpec = String.contains (Pattern ("pub fn " <> modKey <> "_spec()")) item.res.generated.code
           myIdx = fromMaybe 0 (Map.lookup name session'.indexByName)
           isEarlierDep d = d /= name && maybe false (_ < myIdx) (Map.lookup d session'.indexByName)
-          depOwners = Array.filter isEarlierDep $ Array.nub $ sum.imports <> Array.mapMaybe (\k -> Map.lookup k keyToDotted) item.res.generated.imports
+          rawDeps = Array.nub $ sum.imports <> Array.mapMaybe (\k -> Map.lookup k keyToDotted) item.res.generated.imports
+          depOwners = Array.filter isEarlierDep $ if String.contains (Pattern "purust_gpu_runtime") item.res.generated.code then transitiveDepOwners depsByMod rawDeps else rawDeps
           modDirectives = foldl (\acc qual ->
             let ref = EvalExtern qual
             in case Semantics.lookupDirective ref acc, Semantics.lookupDirective ref directives of
@@ -436,7 +441,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
               _, _ -> acc
           ) item.backend.directives (Set.toUnfoldable (untypedPrivateGlobals item.coreFn) :: Array (Qualified Ident))
       let pureEffsCached = directEffMapToCached item.modCross.directEffs
-      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modCross.strBorrow item.modCross.phantom ffiD.effs pureEffsCached ffiD.pborrows item.modCross.rcPborrow item.modCross.unboxedRet
+      ih <- hashInterface sum.arities sum.classFields sum.valueEnums sum.uncurriedFns item.modCross.strBorrow item.modCross.phantom ffiD.effs pureEffsCached ffiD.pborrows item.modCross.rcPborrow item.modCross.unboxedRet item.modCross.pureFns item.modCross.gpuExport
       let meta :: CachedMeta
           meta =
             { moduleName: name
@@ -459,6 +464,7 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , ffiPborrowFns: ffiD.pborrows
             , rcPborrowFns: item.modCross.rcPborrow
             , unboxedRetFns: item.modCross.unboxedRet
+            , pureFns: item.modCross.pureFns, gpuExport: item.modCross.gpuExport
             , monoSigHash: sum.monoSigHash
             , recordTypesHash: sum.recordTypesHash
             , coreUsageTokens: toks

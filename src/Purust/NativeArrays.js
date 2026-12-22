@@ -21,6 +21,145 @@ pub trait LazyInt32Backing: std::any::Any + Send + Sync + 'static {
     fn as_any(&self) -> &dyn std::any::Any;
     fn materialize(&self) -> &[i32];
     fn try_fold_i32(&self, _op: u8, _init: i32) -> Option<i32> { None }
+    fn try_slice(&self, _start: i64, _end: i64) -> Option<Value> { None }
+    fn try_reverse(&self) -> Option<Value> { None }
+    fn try_concat_pair(&self, _other: &Value, _self_is_left: bool) -> Option<Value> { None }
+    fn try_concat_many(&self, _outer: &[Value]) -> Option<Value> { None }
+}
+
+pub trait LazyFloat32Backing: std::any::Any + Send + Sync + 'static {
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn materialize(&self) -> &[f32];
+}
+
+pub trait LazyValuesBacking: std::any::Any + 'static {
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn materialize(&self) -> &[Value];
+    fn try_slice(&self, _start: i64, _end: i64) -> Option<Value> { None }
+}
+
+pub trait FlatRecordElem: Clone + 'static {
+    fn into_val(self) -> Value;
+    fn from_val_opt(v: &Value) -> Option<Self>;
+}
+
+pub struct FlatRecVTable {
+    pub type_id: std::any::TypeId,
+    pub get_value: unsafe fn(*const u8, usize) -> Value,
+    pub set_value_in_place: unsafe fn(*mut u8, usize, &Value) -> bool,
+    pub set_value_cloned: unsafe fn(*const u8, usize, usize, &Value) -> Option<Value>,
+    pub slice_flat: unsafe fn(*const u8, usize, usize) -> Value,
+    pub reverse_flat: unsafe fn(*const u8, usize) -> Value,
+    pub drop_vec: unsafe fn(*mut u8, usize, usize),
+}
+
+// Inline type-erased contiguous Vec<R> storage embedded directly in NativeArrayOwner
+// (zero extra Box allocation, zero indirection on typed slice borrow, preserves
+// size_of::<Value>() == 24). In --multicore mode, Threading rewrites FlatRecordElem's
+// '+ 'static' bound to '+ Send + Sync + 'static', so every stored R is Send + Sync.
+pub struct FlatRecStorage {
+    ptr: *mut u8,
+    len: usize,
+    cap: usize,
+    vtable: &'static FlatRecVTable,
+}
+unsafe impl Send for FlatRecStorage {}
+unsafe impl Sync for FlatRecStorage {}
+
+impl Drop for FlatRecStorage {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe { (self.vtable.drop_vec)(self.ptr, self.len, self.cap) }
+    }
+}
+
+impl FlatRecStorage {
+    #[inline(always)]
+    pub fn from_vec<R: FlatRecordElem>(v: Vec<R>) -> Self {
+        unsafe fn get_v<R: FlatRecordElem>(ptr: *const u8, index: usize) -> Value {
+            let sl = std::slice::from_raw_parts(ptr as *const R, index + 1);
+            sl[index].clone().into_val()
+        }
+        unsafe fn set_ip<R: FlatRecordElem>(ptr: *mut u8, index: usize, val: &Value) -> bool {
+            if let Some(r) = R::from_val_opt(val) {
+                let sl = std::slice::from_raw_parts_mut(ptr as *mut R, index + 1);
+                sl[index] = r;
+                true
+            } else {
+                false
+            }
+        }
+        unsafe fn set_cl<R: FlatRecordElem>(ptr: *const u8, len: usize, index: usize, val: &Value) -> Option<Value> {
+            let r = R::from_val_opt(val)?;
+            let mut next = std::slice::from_raw_parts(ptr as *const R, len).to_vec();
+            next[index] = r;
+            Some(mk_flat_records(next))
+        }
+        unsafe fn sl_flat<R: FlatRecordElem>(ptr: *const u8, start: usize, end: usize) -> Value {
+            let sl = std::slice::from_raw_parts(ptr as *const R, end);
+            mk_flat_records(sl[start..end].to_vec())
+        }
+        unsafe fn rev_flat<R: FlatRecordElem>(ptr: *const u8, len: usize) -> Value {
+            let mut next = std::slice::from_raw_parts(ptr as *const R, len).to_vec();
+            next.reverse();
+            mk_flat_records(next)
+        }
+        unsafe fn drop_v<R: FlatRecordElem>(ptr: *mut u8, len: usize, cap: usize) {
+            drop(Vec::from_raw_parts(ptr as *mut R, len, cap));
+        }
+        let vtable: &'static FlatRecVTable = const {
+            &FlatRecVTable {
+                type_id: std::any::TypeId::of::<R>(),
+                get_value: get_v::<R>,
+                set_value_in_place: set_ip::<R>,
+                set_value_cloned: set_cl::<R>,
+                slice_flat: sl_flat::<R>,
+                reverse_flat: rev_flat::<R>,
+                drop_vec: drop_v::<R>,
+            }
+        };
+        let mut md = std::mem::ManuallyDrop::new(v);
+        Self { ptr: md.as_mut_ptr() as *mut u8, len: md.len(), cap: md.capacity(), vtable }
+    }
+    #[inline(always)]
+    pub fn len(&self) -> usize { self.len }
+    #[inline(always)]
+    pub fn as_slice<R: FlatRecordElem>(&self) -> Option<&[R]> {
+        if self.vtable.type_id == std::any::TypeId::of::<R>() {
+            Some(unsafe { std::slice::from_raw_parts(self.ptr as *const R, self.len) })
+        } else { None }
+    }
+    #[inline(always)]
+    pub fn as_slice_mut<R: FlatRecordElem>(&mut self) -> Option<&mut [R]> {
+        if self.vtable.type_id == std::any::TypeId::of::<R>() {
+            Some(unsafe { std::slice::from_raw_parts_mut(self.ptr as *mut R, self.len) })
+        } else { None }
+    }
+    #[inline]
+    pub fn get_value(&self, index: usize) -> Value {
+        assert!(index < self.len, "Array index out of bounds");
+        unsafe { (self.vtable.get_value)(self.ptr, index) }
+    }
+    #[inline]
+    pub fn set_value_in_place(&mut self, index: usize, val: &Value) -> bool {
+        if index >= self.len { return false; }
+        unsafe { (self.vtable.set_value_in_place)(self.ptr, index, val) }
+    }
+    #[inline]
+    pub fn set_value_cloned(&self, index: usize, val: &Value) -> Option<Value> {
+        if index >= self.len { return None; }
+        unsafe { (self.vtable.set_value_cloned)(self.ptr, self.len, index, val) }
+    }
+    #[inline]
+    pub fn slice_flat(&self, start: usize, end: usize) -> Value {
+        let e = end.min(self.len);
+        let s = start.min(e);
+        unsafe { (self.vtable.slice_flat)(self.ptr, s, e) }
+    }
+    #[inline]
+    pub fn reverse_flat(&self) -> Value {
+        unsafe { (self.vtable.reverse_flat)(self.ptr, self.len) }
+    }
 }
 
 // A thin shared owner keeps (owner, index) within 16 bytes, so adding an
@@ -34,13 +173,19 @@ pub enum NativeArrayOwner {
     Strings(Vec<String>),
     // Lazy device-resident Int32 buffer (e.g. GPU wgpu::Buffer) materialized on first CPU read.
     LazyInt32 { values: Box<dyn LazyInt32Backing>, len: usize },
+    // Lazy device-resident Float32 buffer (e.g. GPU wgpu::Buffer) materialized on first CPU read.
+    LazyFloat32 { values: Box<dyn LazyFloat32Backing>, len: usize },
+    // Lazy device-resident fixed-stride word buffer (flat Record/ADT/Tuple) materialized on demand.
+    LazyValues { values: Box<dyn LazyValuesBacking>, len: usize },
     // Only record/class vectors enter this branch. Cache the length beside
     // the erased vector so indexing needs no virtual call or temporary item.
     Elements { values: Box<dyn NativeArray>, len: usize },
+    // Flat contiguous typed record Vec<R> preserving size_of::<Value>() == 24 (zero extra Box).
+    FlatRecords(FlatRecStorage),
 }
 impl NativeArrayOwner {
     pub fn len(&self) -> usize {
-        match self { Self::Empty => 0, Self::Numbers(v) => v.len(), Self::Booleans(v) => v.len(), Self::Strings(v) => v.len(), Self::LazyInt32 { len, .. } => *len, Self::Elements { len, .. } => *len }
+        match self { Self::Empty => 0, Self::Numbers(v) => v.len(), Self::Booleans(v) => v.len(), Self::Strings(v) => v.len(), Self::LazyInt32 { len, .. } => *len, Self::LazyFloat32 { len, .. } => *len, Self::LazyValues { len, .. } => *len, Self::Elements { len, .. } => *len, Self::FlatRecords(s) => s.len() }
     }
     pub fn item(&self, index: usize) -> NativeItem<'_> {
         match self {
@@ -49,7 +194,10 @@ impl NativeArrayOwner {
             Self::Booleans(v) => NativeItem::Scalar(Value::Bool(v[index])),
             Self::Strings(v) => NativeItem::Scalar(Value::String(v[index].clone())),
             Self::LazyInt32 { values, .. } => NativeItem::Scalar(Value::Int(values.materialize()[index] as i64)),
+            Self::LazyFloat32 { values, .. } => NativeItem::Scalar(Value::Float32(values.materialize()[index])),
+            Self::LazyValues { values, .. } => NativeItem::Scalar(values.materialize()[index].clone()),
             Self::Elements { values, .. } => values.item(index),
+            Self::FlatRecords(s) => NativeItem::Scalar(s.get_value(index)),
         }
     }
     #[inline]
@@ -57,8 +205,20 @@ impl NativeArrayOwner {
         match self { Self::LazyInt32 { values, .. } => Some(values.as_any()), _ => None }
     }
     #[inline]
+    pub fn lazy_f32_any(&self) -> Option<&(dyn std::any::Any)> {
+        match self { Self::LazyFloat32 { values, .. } => Some(values.as_any()), _ => None }
+    }
+    #[inline]
+    pub fn lazy_values_any(&self) -> Option<&(dyn std::any::Any)> {
+        match self { Self::LazyValues { values, .. } => Some(values.as_any()), _ => None }
+    }
+    #[inline]
     pub fn lazy_i32_slice(&self) -> Option<&[i32]> {
         match self { Self::LazyInt32 { values, .. } => Some(values.materialize()), _ => None }
+    }
+    #[inline]
+    pub fn lazy_f32_slice(&self) -> Option<&[f32]> {
+        match self { Self::LazyFloat32 { values, .. } => Some(values.materialize()), _ => None }
     }
     #[inline]
     pub fn try_fold_lazy_i32(&self, op: u8, init: i32) -> Option<i32> {
@@ -78,6 +238,79 @@ impl NativeArrayOwner {
 #[inline]
 pub fn mk_lazy_int32_array(values: Box<dyn LazyInt32Backing>, len: usize) -> Value {
     Value::NativeArray(std::rc::Rc::new(NativeArrayOwner::LazyInt32 { values, len }))
+}
+
+#[inline]
+pub fn mk_lazy_float32_array(values: Box<dyn LazyFloat32Backing>, len: usize) -> Value {
+    Value::NativeArray(std::rc::Rc::new(NativeArrayOwner::LazyFloat32 { values, len }))
+}
+
+#[inline]
+pub fn mk_lazy_values_array(values: Box<dyn LazyValuesBacking>, len: usize) -> Value {
+    Value::NativeArray(std::rc::Rc::new(NativeArrayOwner::LazyValues { values, len }))
+}
+
+#[inline(always)]
+pub fn mk_flat_records<R: FlatRecordElem>(values: Vec<R>) -> Value {
+    Value::NativeArray(std::rc::Rc::new(NativeArrayOwner::FlatRecords(FlatRecStorage::from_vec(values))))
+}
+
+#[inline]
+pub fn try_native_slice(start: i64, end: i64, arr: &Value) -> Option<Value> {
+    match arr.resolve() {
+        Value::NativeArray(na) => match na.as_ref() {
+            NativeArrayOwner::LazyInt32 { values, .. } => values.try_slice(start, end),
+            NativeArrayOwner::LazyValues { values, .. } => values.try_slice(start, end),
+            NativeArrayOwner::FlatRecords(s) => {
+                let n = s.len() as i64;
+                let s_idx = if start < 0 { (n + start).max(0) } else { start.min(n) } as usize;
+                let e_idx = if end < 0 { (n + end).max(0) } else { end.min(n) } as usize;
+                Some(if s_idx >= e_idx { s.slice_flat(0, 0) } else { s.slice_flat(s_idx, e_idx) })
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[inline]
+pub fn try_native_reverse(arr: &Value) -> Option<Value> {
+    match arr.resolve() {
+        Value::NativeArray(na) => match na.as_ref() {
+            NativeArrayOwner::LazyInt32 { values, .. } => values.try_reverse(),
+            NativeArrayOwner::FlatRecords(s) => Some(s.reverse_flat()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[inline]
+pub fn try_native_concat_pair(a: &Value, b: &Value) -> Option<Value> {
+    if let Value::NativeArray(na) = a.resolve() {
+        if let NativeArrayOwner::LazyInt32 { values, .. } = na.as_ref() {
+            return values.try_concat_pair(b, true);
+        }
+    }
+    if let Value::NativeArray(na) = b.resolve() {
+        if let NativeArrayOwner::LazyInt32 { values, .. } = na.as_ref() {
+            return values.try_concat_pair(a, false);
+        }
+    }
+    None
+}
+
+#[inline]
+pub fn try_native_concat_many(outer: &Value) -> Option<Value> {
+    let slice = outer.boxed_array_slice_now()?;
+    for item in slice.iter() {
+        if let Value::NativeArray(na) = item.resolve() {
+            if let NativeArrayOwner::LazyInt32 { values, .. } = na.as_ref() {
+                return values.try_concat_many(slice);
+            }
+        }
+    }
+    None
 }
 
 pub struct NativeRecords<T: NativeRecord>(pub Vec<T>);

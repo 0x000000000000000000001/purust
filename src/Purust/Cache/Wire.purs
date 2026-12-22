@@ -61,7 +61,9 @@ import Purust.Cache.Bin
   , writeU8
   , writeVarInt
   )
+import Purust.Cache.RoutingWire (readGpuExportMod, readPureFns, writeGpuExportMod, writePureFns)
 import Purust.Cache.Wire.Analysis (readAnalysis, readExternImpl, writeAnalysis, writeExternImpl)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
 import Purust.Cache.Wire.ExprType (WireReader, openWireReader, readExprType, wireReaderAtEnd, writeExprType)
 import Purust.CodeGen.Types (UnboxedRetKind(..))
 import Purust.Cache.Wire.Primitives
@@ -117,6 +119,8 @@ type CachedMeta =
   , ffiPborrowFns :: Map String (Set Int)
   , rcPborrowFns :: Map String (Set Int)
   , unboxedRetFns :: Map String UnboxedRetKind
+  , pureFns :: Map String PureFnInfo
+  , gpuExport :: Maybe GpuExportMod
   , monoSigHash :: String
   , recordTypesHash :: String
   , coreUsageTokens :: Array String
@@ -279,6 +283,12 @@ writeRecordFieldKind w = case _ of
     writeStr w mn
     writeStr w en
     writeVarInt w cnt
+  FieldRecord sn bytes align -> do
+    writeU8 w 5
+    writeStr w sn
+    writeVarInt w bytes
+    writeVarInt w align
+  FieldFloat32 -> writeU8 w 6
 
 readRecordFieldKind :: BinReader -> Effect RecordFieldKind
 readRecordFieldKind r = readU8 r >>= case _ of
@@ -291,6 +301,12 @@ readRecordFieldKind r = readU8 r >>= case _ of
     en <- readStr r
     cnt <- readVarInt r
     pure (FieldValueEnum mn en cnt)
+  5 -> do
+    sn <- readStr r
+    bytes <- readVarInt r
+    align <- readVarInt r
+    pure (FieldRecord sn bytes align)
+  6 -> pure FieldFloat32
   _ -> do
     failReader r
     pure FieldInt
@@ -328,8 +344,10 @@ hashInterface
   -> Map String (Set Int)
   -> Map String (Set Int)
   -> Map String UnboxedRetKind
+  -> Map String PureFnInfo
+  -> Maybe GpuExportMod
   -> Effect String
-hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFunctors ffiDirectEffs pureDirectEffs ffiPborrowFns rcPborrowFns unboxedRetFns = do
+hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFunctors ffiDirectEffs pureDirectEffs ffiPborrowFns rcPborrowFns unboxedRetFns pureFns gpuExport = do
   tc <- newTypeHashCache
   w <- newHashWriter tc
   writeMap w writeStr writeExprType arities
@@ -343,6 +361,8 @@ hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFu
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) ffiPborrowFns
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) rcPborrowFns
   writeMap w writeStr writeUnboxedRetKind unboxedRetFns
+  writePureFns w pureFns
+  writeGpuExportMod w gpuExport
   sha256BinBytes <$> finishWriter w
 
 encodeMeta :: CachedMeta -> Effect BinBytes
@@ -368,6 +388,8 @@ encodeMeta m = do
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.ffiPborrowFns
   writeMap w writeStr (\w' s -> writeSet w' writeVarInt s) m.rcPborrowFns
   writeMap w writeStr writeUnboxedRetKind m.unboxedRetFns
+  writePureFns w m.pureFns
+  writeGpuExportMod w m.gpuExport
   writeStr w m.monoSigHash
   writeStr w m.recordTypesHash
   writeArray w writeStr m.coreUsageTokens
@@ -413,6 +435,8 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     ffiPborrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
     rcPborrowFns <- readMap r readStr (\r' -> readSet r' readVarInt)
     unboxedRetFns <- readMap r readStr (\_ -> readUnboxedRetKind wr)
+    pureFns <- readPureFns r
+    gpuExport <- readGpuExportMod wr
     monoSigHash <- readStr r
     recordTypesHash <- readStr r
     coreUsageTokens <- readArray r readStr
@@ -450,6 +474,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
       { moduleName, exports, imports, ffiThreadingReason, ffiRecordStructs
       , arities, classFields, valueEnums, uncurriedFns, shapes, postPboShapes, classShapes
       , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs, pureDirectEffs, ffiPborrowFns, rcPborrowFns, unboxedRetFns
+      , pureFns, gpuExport
       , monoSigHash, recordTypesHash, coreUsageTokens, crateImports, directDeps, codeSize, cargo
       , hasFfi, hasSpecAccessor, libRsSha, cargoTomlSha, interfaceHash
       , globalLayoutHash, directives, implHashes, readImpls, readDirectives

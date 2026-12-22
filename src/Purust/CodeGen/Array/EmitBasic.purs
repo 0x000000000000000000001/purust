@@ -19,19 +19,21 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (float32ExprType, isFloat32Type)
 import Purust.CodeGen.Array.AutoPar (ParOpKind(..), parOutKind, wrapParFilterSlice, wrapParMapSlice)
 import Purust.CodeGen.Array.AutoParCaps (analyzeParBodyWithCaps, applyParSliceCaps, wrapParSliceCaptures, wrapParSliceOpt)
 import Purust.CodeGen.Array.AutoGpu (tryPlanGpuMap, wrapGpu3TierMapBoolToI32)
 import Purust.CodeGen.Array.AutoGpuCaps (tryEmitMapRange, tryPlanGpuMapWithCaps, wrapGpu3TierMapI32ToBoolWithCaps, wrapGpu3TierMapI32WithCaps, wrapGpuResidentMapI32NativeWithCaps, wrapGpuResidentMapI32OptWithCaps)
+import Purust.CodeGen.Array.AutoGpuFloat (tryPlanGpuMapFloat, wrapGpu3TierMapF32, wrapGpu3TierMapF64, wrapGpuResidentMapF32Opt)
 import Purust.CodeGen.Array.AutoGpuRecords (tryEmitFlatIntRecMap)
+import Purust.CodeGen.Array.FlatRecords (tryEmitFlatRecMapBody)
+import Purust.CodeGen.Array.AutoGpuCompact (tryPlanGpuFilter, wrapGpu3TierFilterI32)
+import Purust.CodeGen.Array.ExplainRouting (explainFilterSite, explainMapSite)
 import Purust.CodeGen.Expr.Update (tryEmitInPlaceSlotUpdate)
 import Purust.CodeGen.Ir.Core (bodyTooLargeOrNestedForInt32, enterClosureScope, inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 
-emitArrayBasic
-  :: EmitExprFn -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext
-  -> Maybe LoopContext -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType))
-  -> Map.Map String ExprType -> Set.Set String -> ExprType -> ArrayIntrinsic -> String
+emitArrayBasic :: EmitExprFn -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext -> Maybe LoopContext -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String ExprType -> Set.Set String -> ExprType -> ArrayIntrinsic -> String
 emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy spec =
   let
     tuplePrefix = if currentMod == "Data_Tuple" then "crate::" else "Purs_Data_Tuple::"
@@ -105,22 +107,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
     EnumFromToIntArray lo hi ->
       let loCode = boxToWithAlive Int bound (Set.union alive (freeVariables hi)) lo
           hiCode = boxToWithAlive Int bound alive hi
-          code =
-            "{\n" <>
-            "    let __e_lo: i64 = " <> loCode <> ";\n" <>
-            "    let __e_hi: i64 = " <> hiCode <> ";\n" <>
-            "    if let (std::result::Result::Ok(__e_lo32), std::result::Result::Ok(__e_hi32)) = (i32::try_from(__e_lo), i32::try_from(__e_hi)) {\n" <>
-            "        if __e_lo32 <= __e_hi32 {\n" <>
-            "            crate::mk_int32_array((__e_lo32..=__e_hi32).collect())\n" <>
-            "        } else {\n" <>
-            "            crate::mk_int32_array((__e_hi32..=__e_lo32).rev().collect())\n" <>
-            "        }\n" <>
-            "    } else if __e_lo <= __e_hi {\n" <>
-            "        crate::mk_int_array((__e_lo..=__e_hi).collect())\n" <>
-            "    } else {\n" <>
-            "        crate::mk_int_array((__e_hi..=__e_lo).rev().collect())\n" <>
-            "    }\n" <>
-            "}"
+          code = "{\n    let __e_lo: i64 = " <> loCode <> "; let __e_hi: i64 = " <> hiCode <> ";\n    if let (std::result::Result::Ok(__e_lo32), std::result::Result::Ok(__e_hi32)) = (i32::try_from(__e_lo), i32::try_from(__e_hi)) {\n        if __e_lo32 <= __e_hi32 { crate::mk_int32_array((__e_lo32..=__e_hi32).collect()) } else { crate::mk_int32_array((__e_hi32..=__e_lo32).rev().collect()) }\n    } else if __e_lo <= __e_hi { crate::mk_int_array((__e_lo..=__e_hi).collect()) } else { crate::mk_int_array((__e_hi..=__e_lo).rev().collect()) }\n}"
       in boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
 
     UnzipArray xs ->
@@ -168,20 +155,12 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 Just { f, p0, e1, e2, a }
           _ -> Nothing
         slicePrefix var nExpr =
-          "if " <> var <> ".array_len() == " <> nExpr <> " { " <> var <> " } else { match purust_core::IntItemsRef::from(&" <> var <> ") { purust_core::IntItemsRef::Ints32(__v) => crate::mk_int32_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Ints(__v) => crate::mk_int_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Numbers(__v) => crate::mk_number_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Boxed(__v) => crate::mk_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Native(_) => crate::mk_array(" <> var <> ".array_iter().take(" <> nExpr <> ").collect()) } }"
+          "if " <> var <> ".array_len() == " <> nExpr <> " { " <> var <> " } else { match purust_core::IntItemsRef::from(&" <> var <> ") { purust_core::IntItemsRef::Ints32(__v) => crate::mk_int32_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Ints(__v) => crate::mk_int_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Numbers(__v) => crate::mk_number_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Float32s(__v) => crate::mk_float32_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Boxed(__v) => crate::mk_array(__v[.." <> nExpr <> "].to_vec()), purust_core::IntItemsRef::Native(_) => crate::mk_array(" <> var <> ".array_iter().take(" <> nExpr <> ").collect()) } }"
       in case zipTuplePair of
         Just (Tuple a b) ->
           let aCode = boxToWithAlive Any bound (Set.union alive (freeVariables b)) a
               bCode = boxToWithAlive Any bound alive b
-              code =
-                "{\n" <>
-                "    let __uz_a = " <> aCode <> ";\n" <>
-                "    let __uz_b = " <> bCode <> ";\n" <>
-                "    let __uz_n = __uz_a.array_len().min(__uz_b.array_len());\n" <>
-                "    let __uz_fst = " <> slicePrefix "__uz_a" "__uz_n" <> ";\n" <>
-                "    let __uz_snd = " <> slicePrefix "__uz_b" "__uz_n" <> ";\n" <>
-                "    std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(__uz_fst, __uz_snd))\n" <>
-                "}"
+              code = "{\n    let __uz_a = " <> aCode <> "; let __uz_b = " <> bCode <> "; let __uz_n = __uz_a.array_len().min(__uz_b.array_len());\n    std::rc::Rc::new(" <> tuplePrefix <> "Tuple::Tuple(" <> slicePrefix "__uz_a" "__uz_n" <> ", " <> slicePrefix "__uz_b" "__uz_n" <> "))\n}"
           in boxUnbox renames valueEnums globalClassFields currentMod appTy tupleAdt code
         Nothing -> case zipCustomTuple of
           Just { f, p0, p1, e1, e2, a, b } ->
@@ -285,13 +264,11 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
               idxParam = if withIndex then fromMaybe "_" (Array.index params 0) else "_"
               elParam = fromMaybe "_" (Array.index params (if withIndex then 1 else 0))
               elTy0 = fromMaybe Any (Array.index argTys (if withIndex then 1 else 0))
-              elTy = case unwrapType elTy0 of
-                Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
-                  Array elemT -> case unwrapType elemT of
-                    Record (Row _ Nothing) -> elemT
-                    Int -> Int
-                    Number -> Number
-                    _ -> elTy0
+              elTy = if unwrapType elTy0 /= Any then elTy0 else case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arr) of
+                Array elemT -> case unwrapType elemT of
+                  Record (Row _ Nothing) -> elemT
+                  ADT _ _ _ -> elemT
+                  u | u == Int || u == Number -> u
                   _ -> elTy0
                 _ -> elTy0
               b0 = if withIndex && idxParam /= "_" then Map.insert idxParam Int bound else bound
@@ -302,22 +279,26 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
               outBodyTy = unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body)
               outIsInt = isNothing reuseContext.targetArrayPush && outBodyTy == Int
               outIsNum = isNothing reuseContext.targetArrayPush && outBodyTy == Number
+              outIsF32 = isNothing reuseContext.targetArrayPush && isFloat32Type outBodyTy
               outElemTy = case reuseContext.targetArrayPush of
                 Just (YieldStr _) -> String
-                _ -> if outIsInt then Int else if outIsNum then Number else Any
-              outDecl = if outIsInt then "std::vec::Vec<i32>" else if outIsNum then "std::vec::Vec<f64>" else "std::vec::Vec<crate::UnknownType>"
-              outWrap = if outIsInt then "crate::mk_int32_array(__map_out)" else if outIsNum then "crate::mk_number_array(__map_out)" else "crate::mk_array(__map_out)"
+                _ -> if outIsInt then Int else if outIsNum then Number else if outIsF32 then float32ExprType else Any
+              outDecl = if outIsInt then "std::vec::Vec<i32>" else if outIsNum then "std::vec::Vec<f64>" else if outIsF32 then "std::vec::Vec<f32>" else "std::vec::Vec<crate::UnknownType>"
+              outWrap = if outIsInt then "crate::mk_int32_array(__map_out)" else if outIsNum then "crate::mk_number_array(__map_out)" else if outIsF32 then "crate::mk_float32_array(__map_out)" else "crate::mk_array(__map_out)"
               bodyReuse = shadowReuseVars (if withIndex then [ elParam, idxParam ] else [ elParam ]) baseCtx
               bodyRaw = emitExpr renames valueEnums currentMod allZeroArity bodyReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
               bodyCode = boxUnbox renames valueEnums globalClassFields currentMod outElemTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) bodyRaw
               outElemPush = if outIsInt then "(" <> bodyCode <> ") as i32" else bodyCode
               emitMapEmitStmt = case reuseContext.targetArrayPush of
                 Just (PushVec pv) -> pv <> ".push(" <> outElemPush <> ");"
+                Just (PushFlatRec pv _) -> pv <> ".push(" <> outElemPush <> ");"
+                Just (PushFlatRecStack _ _ _ _) -> ""
                 Just (YieldStr cb) -> cb <> "(0u64, (" <> bodyCode <> ").as_str());"
                 Nothing -> "__map_out.push(" <> outElemPush <> ");"
               bindIdx = if withIndex && idxParam /= "_" then "            let mut " <> idxParam <> ": i64 = __map_i as i64;\n" else ""
               bindElInt = if elParam /= "_" then if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __map_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__map_el)" <> ";\n" else ""
               bindElNum = if elParam /= "_" then if unwrapType elTy == Number then "            let mut " <> elParam <> ": f64 = __map_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__map_el)" <> ";\n" else ""
+              bindElF32 = if elParam /= "_" then if isFloat32Type elTy then "            let mut " <> elParam <> ": f32 = __map_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_float32(__map_el)" <> ";\n" else ""
               bindElBoxed = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__map_el" <> ";\n" else ""
               useCollectInt = isNothing reuseContext.targetArrayPush && outIsInt && (unwrapType elTy == Int || unwrapType elTy == Any) && not (bodyTooLargeOrNestedForInt32 body)
               parCapMb = if isJust reuseContext.targetArrayPush then Nothing else analyzeParBodyWithCaps valueEnums currentMod baseCtx bound (if withIndex then [ elParam, idxParam ] else [ elParam ]) ParMap body
@@ -327,32 +308,53 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 let parReuse = applyParSliceCaps capPlan.sliceCaps (enterClosureScope (if withIndex then [ elParam, idxParam ] else [ elParam ]) baseCtx)
                     parRaw = emitExpr renames valueEnums currentMod allZeroArity parReuse Nothing aritiesMap globalClassFields loopBound (Set.union loopAlive outerFree) false body
                     parBoxed = boxUnbox renames valueEnums globalClassFields currentMod out.elemTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) parRaw
-                in if out.isInt32 then "(" <> parBoxed <> ") as i32" else parBoxed
-              wrapParMapGeneral arrInitSeq seqBody = fromMaybe (case parOutMb of
+                in out.elemWrap (if out.isInt32 then "(" <> parBoxed <> ") as i32" else parBoxed)
+              rcSendElemKind = case unwrapType elTy of
+                Array inner -> case unwrapType inner of
+                  Int -> Just { extract: "__v.int32_array_slice_now().or_else(|| if __v.array_len() == 0 { std::option::Option::Some(&[][..]) } else { std::option::Option::None }).map(|__sl| purust_core::purust_par::RoSendPtr(__sl as *const [i32]))", rebuild: "crate::mk_int32_array(unsafe { __map_ptr.as_ref() }.to_vec())" }
+                  Number -> Just { extract: "__v.number_array_slice_now().or_else(|| if __v.array_len() == 0 { std::option::Option::Some(&[][..]) } else { std::option::Option::None }).map(|__sl| purust_core::purust_par::RoSendPtr(__sl as *const [f64]))", rebuild: "crate::mk_number_array(unsafe { __map_ptr.as_ref() }.to_vec())" }
+                  _ | isFloat32Type inner -> Just { extract: "__v.float32_array_slice_now().or_else(|| if __v.array_len() == 0 { std::option::Option::Some(&[][..]) } else { std::option::Option::None }).map(|__sl| purust_core::purust_par::RoSendPtr(__sl as *const [f32]))", rebuild: "crate::mk_float32_array(unsafe { __map_ptr.as_ref() }.to_vec())" }
+                  _ -> Nothing
+                String -> Just { extract: "__v.as_str().map(|__sl| purust_core::purust_par::RoSendPtr(__sl as *const str))", rebuild: "purust_core::PursString::from_str_slice(unsafe { __map_ptr.as_ref() })" }
+                _ -> Nothing
+              wrapParMapGeneral arrInitSeq seqBodyRaw =
+                let seqBody = fromMaybe seqBodyRaw (tryEmitFlatRecMapBody flatRecMapInput seqBodyRaw)
+                    arrInit = fromMaybe arrInitSeq (map (\fb -> "{\n    let mut __map_arr = " <> arrCode <> ";\n" <> fb <> "\n}") (tryEmitFlatRecMapBody flatRecMapInput seqBodyRaw))
+                in fromMaybe (case parOutMb of
                 Just { capPlan, plan, out }
-                  | unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any || baseCtx.threadedMode || (unwrapType elTy == Boolean && plan.estimatedOps >= 16) ->
+                  | unwrapType elTy == Int || unwrapType elTy == Number || isFloat32Type elTy || unwrapType elTy == Any || baseCtx.threadedMode || (unwrapType elTy == Boolean && plan.estimatedOps >= 16) || (isJust rcSendElemKind && plan.estimatedOps >= 32) ->
                       let pExpr = parEmitExpr capPlan out
                           parFn = if withIndex then "par_map_indexed_slice" else "par_map_slice"
                           mkCall sl pat b = out.wrap ("purust_core::purust_par::" <> parFn <> "(" <> sl <> ", " <> show plan.minChunk <> "usize, " <> (if withIndex then "|__map_i, " <> pat <> "|" else "|" <> pat <> "|") <> " {\n" <> b <> "\n                })")
                           mkLenOpt sl call = "if " <> sl <> ".len() >= " <> show plan.minLen <> "usize { " <> wrapParSliceOpt capPlan.sliceCaps call <> " } else { std::option::Option::None }"
                           i32CpuOpt = mkLenOpt "__map_ints" (mkCall "__map_ints" "&__map_el32" ("                    let __map_el: i64 = __map_el32 as i64;\n" <> bindIdx <> bindElInt <> "                    " <> pExpr))
                           gpuI32Mb = if unwrapType elTy == Int || unwrapType elTy == Any then tryPlanGpuMapWithCaps currentMod aritiesMap baseCtx bound plan withIndex idxParam elParam Int outBodyTy body else Nothing
+                          gpuF32Mb = if isFloat32Type elTy then tryPlanGpuMapFloat currentMod aritiesMap baseCtx bound plan withIndex idxParam elParam float32ExprType outBodyTy body else Nothing
+                          gpuF64Mb = if unwrapType elTy == Number && unwrapType outBodyTy == Number then tryPlanGpuMapFloat currentMod aritiesMap baseCtx bound plan withIndex idxParam elParam Number Number body else Nothing
                           i32ArmExpr = case gpuI32Mb of
-                            Just g | unwrapType outBodyTy == Int ->
-                              "std::option::Option::Some(" <> wrapGpu3TierMapI32WithCaps g "__map_ints" ("if let std::option::Option::Some(__pv) = " <> i32CpuOpt <> " { __pv } else { return std::option::Option::None; }") <> ")"
-                            Just g | unwrapType outBodyTy == Boolean ->
-                              "std::option::Option::Some(" <> wrapGpu3TierMapI32ToBoolWithCaps g "__map_ints" ("if let std::option::Option::Some(__pv) = " <> i32CpuOpt <> " { __pv } else { return std::option::Option::None; }") <> ")"
+                            Just g | unwrapType outBodyTy == Int -> "std::option::Option::Some(" <> wrapGpu3TierMapI32WithCaps g "__map_ints" ("if let std::option::Option::Some(__pv) = " <> i32CpuOpt <> " { __pv } else { return std::option::Option::None; }") <> ")"
+                            Just g | unwrapType outBodyTy == Boolean -> "std::option::Option::Some(" <> wrapGpu3TierMapI32ToBoolWithCaps g "__map_ints" ("if let std::option::Option::Some(__pv) = " <> i32CpuOpt <> " { __pv } else { return std::option::Option::None; }") <> ")"
                             _ -> i32CpuOpt
                           nativeGpuArm = case gpuI32Mb of
                             Just g | unwrapType outBodyTy == Int -> "                purust_core::IntItemsRef::Native(__map_na) => " <> wrapGpuResidentMapI32OptWithCaps g "__map_na" <> ",\n"
-                            _ -> ""
+                            _ -> case gpuF32Mb of
+                              Just gf | gf.outIsF32 -> "                purust_core::IntItemsRef::Native(__map_na) => " <> wrapGpuResidentMapF32Opt gf "__map_na" <> ",\n"
+                              _ -> ""
                           intArms = if unwrapType elTy == Int || unwrapType elTy == Any then
                             "                purust_core::IntItemsRef::Ints32(__map_ints) => (|| -> std::option::Option<crate::UnknownType> { " <> i32ArmExpr <> " })(),\n"
                             <> "                purust_core::IntItemsRef::Ints(__map_ints) => " <> mkLenOpt "__map_ints" (mkCall "__map_ints" "&__map_el" (bindIdx <> bindElInt <> "                    " <> pExpr)) <> ",\n"
-                            <> nativeGpuArm
                             else ""
+                          numCpuOpt = mkLenOpt "__map_nums" (mkCall "__map_nums" "&__map_el" (bindIdx <> bindElNum <> "                    " <> pExpr))
                           numArm = if unwrapType elTy == Number || unwrapType elTy == Any then
-                            "                purust_core::IntItemsRef::Numbers(__map_nums) => " <> mkLenOpt "__map_nums" (mkCall "__map_nums" "&__map_el" (bindIdx <> bindElNum <> "                    " <> pExpr)) <> ",\n"
+                            case gpuF64Mb of
+                              Just gf -> "                purust_core::IntItemsRef::Numbers(__map_nums) => (|| -> std::option::Option<crate::UnknownType> { std::option::Option::Some(" <> wrapGpu3TierMapF64 gf "__map_nums" ("if let std::option::Option::Some(__pv) = " <> numCpuOpt <> " { __pv } else { return std::option::Option::None; }") <> ") })(),\n"
+                              Nothing -> "                purust_core::IntItemsRef::Numbers(__map_nums) => " <> numCpuOpt <> ",\n"
+                            else ""
+                          f32CpuOpt = mkLenOpt "__map_f32s" (mkCall "__map_f32s" "&__map_el" (bindIdx <> bindElF32 <> "                    " <> pExpr))
+                          f32Arm = if isFloat32Type elTy || unwrapType elTy == Any then
+                            case gpuF32Mb of
+                              Just gf -> "                purust_core::IntItemsRef::Float32s(__map_f32s) => (|| -> std::option::Option<crate::UnknownType> { std::option::Option::Some(" <> wrapGpu3TierMapF32 gf "__map_f32s" ("if let std::option::Option::Some(__pv) = " <> f32CpuOpt <> " { __pv } else { return std::option::Option::None; }") <> ") })(),\n"
+                              Nothing -> "                purust_core::IntItemsRef::Float32s(__map_f32s) => " <> f32CpuOpt <> ",\n"
                             else ""
                           boxBind = if elParam == "_" then "" else "                    let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__map_ref.clone()" <> ";\n"
                           boolBind = if elParam == "_" then "" else "                    let mut " <> elParam <> ": bool = __map_b;\n"
@@ -363,45 +365,28 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                               let bCpu = mkCall "&__par_bools" "&__map_b" (bindIdx <> boolBind <> "                    " <> pExpr)
                                   bRes = maybe bCpu (\g -> if unwrapType outBodyTy == Int then wrapGpu3TierMapBoolToI32 g "&__par_bools" bCpu else bCpu) (tryPlanGpuMap currentMod aritiesMap baseCtx bound plan withIndex idxParam elParam Boolean outBodyTy body)
                               in "                purust_core::IntItemsRef::Boxed(__map_vals) => if __map_vals.len() >= " <> show plan.minLen <> "usize {\n                    let __par_bools: std::vec::Vec<bool> = __map_vals.iter().map(|__v| __v.unwrap_bool()).collect();\n                    " <> wrapParSliceOpt capPlan.sliceCaps bRes <> "\n                } else { std::option::Option::None },\n"
-                            else ""
-                      in "{\n    let mut __map_arr = " <> arrCode <> ";\n    let __par_res: std::option::Option<crate::UnknownType> = match purust_core::IntItemsRef::from(&__map_arr) {\n" <> intArms <> numArm <> boxArm <> "        _ => std::option::Option::None,\n    };\n    if let std::option::Option::Some(__par_v) = __par_res { __par_v } else {\n" <> seqBody <> "\n    }\n}"
-                _ -> arrInitSeq) (tryEmitFlatIntRecMap { emitExpr, renames, valueEnums, currentMod, allZeroArity, baseCtx, aritiesMap, globalClassFields, bound, loopBound, loopAlive, outerFree, parPlanMb, withIndex, idxParam, elParam, elTy, outBodyTy, body, arrCode, bindIdx, bindElInt, bindElNum, seqBody })
-              int32CollectExpr =
-                if withIndex then
-                  "__map_ints.iter().enumerate().map(|(__map_i, &__map_el32)| {\n            let __map_el: i64 = __map_el32 as i64;\n" <> bindIdx <> bindElInt <> "            " <> outElemPush <> "\n        }).collect()"
-                else
-                  "__map_ints.iter().map(|&__map_el32| {\n            let __map_el: i64 = __map_el32 as i64;\n" <> bindElInt <> "            " <> outElemPush <> "\n        }).collect()"
-              intCollectExpr =
-                if withIndex then
-                  "__map_ints.iter().enumerate().map(|(__map_i, &__map_el)| {\n            let __map_el: i64 = __map_el;\n" <> bindIdx <> bindElInt <> "            " <> outElemPush <> "\n        }).collect()"
-                else
-                  "__map_ints.iter().map(|&__map_el| {\n" <> bindElInt <> "            " <> outElemPush <> "\n        }).collect()"
-              int32Loop =
-                if withIndex then
-                  "        for (__map_i, &__map_el32) in __map_ints.iter().enumerate() {\n            let __map_el: i64 = __map_el32 as i64;\n" <> bindIdx <> bindElInt <> "            " <> emitMapEmitStmt <> "\n        }"
-                else
-                  "        for &__map_el32 in __map_ints.iter() {\n            let __map_el: i64 = __map_el32 as i64;\n" <> bindElInt <> "            " <> emitMapEmitStmt <> "\n        }"
-              intLoop =
-                if withIndex then
-                  "        for (__map_i, &__map_el) in __map_ints.iter().enumerate() {\n" <> bindIdx <> bindElInt <> "            " <> emitMapEmitStmt <> "\n        }"
-                else
-                  "        for &__map_el in __map_ints.iter() {\n" <> bindElInt <> "            " <> emitMapEmitStmt <> "\n        }"
-              numLoop =
-                if withIndex then
-                  "        for (__map_i, &__map_el) in __map_nums.iter().enumerate() {\n" <> bindIdx <> bindElNum <> "            " <> emitMapEmitStmt <> "\n        }"
-                else
-                  "        for &__map_el in __map_nums.iter() {\n" <> bindElNum <> "            " <> emitMapEmitStmt <> "\n        }"
-              boxedLoop =
-                if withIndex then
-                  "        for (__map_i, __map_el) in __map_arr.array_iter().enumerate() {\n" <> bindIdx <> bindElBoxed <> "            " <> emitMapEmitStmt <> "\n        }"
-                else
-                  "        for __map_el in __map_arr.array_iter() {\n" <> bindElBoxed <> "            " <> emitMapEmitStmt <> "\n        }"
+                            else case rcSendElemKind of
+                              Just sk | plan.estimatedOps >= 32 ->
+                                let elBind = if elParam == "_" then "" else "                    let mut " <> elParam <> " = " <> sk.rebuild <> ";\n"
+                                    sCpu = mkCall "&__par_ptrs" "__map_ptr" (bindIdx <> elBind <> "                    " <> pExpr)
+                                in "                purust_core::IntItemsRef::Boxed(__map_vals) => if __map_vals.len() >= " <> show plan.minLen <> "usize {\n                    if let std::option::Option::Some(__par_ptrs) = __map_vals.iter().map(|__v| " <> sk.extract <> ").collect::<std::option::Option<std::vec::Vec<_>>>() {\n                        " <> wrapParSliceOpt capPlan.sliceCaps sCpu <> "\n                    } else { std::option::Option::None }\n                } else { std::option::Option::None },\n"
+                              _ -> ""
+                      in "{\n    let mut __map_arr = " <> arrCode <> ";\n    let __par_res: std::option::Option<crate::UnknownType> = match purust_core::IntItemsRef::from(&__map_arr) {\n" <> intArms <> numArm <> f32Arm <> nativeGpuArm <> boxArm <> "        _ => std::option::Option::None,\n    };\n    if let std::option::Option::Some(__par_v) = __par_res { __par_v } else {\n" <> seqBody <> "\n    }\n}"
+                _ -> arrInit) (tryEmitFlatIntRecMap { emitExpr, renames, valueEnums, currentMod, allZeroArity, baseCtx, aritiesMap, globalClassFields, bound, loopBound, loopAlive, outerFree, parPlanMb, withIndex, idxParam, elParam, elTy, outBodyTy, body, arrCode, bindIdx, bindElInt, bindElNum, seqBody })
+              int32CollectExpr = if withIndex then "__map_ints.iter().enumerate().map(|(__map_i, &__map_el32)| { let __map_el: i64 = __map_el32 as i64;\n" <> bindIdx <> bindElInt <> " " <> outElemPush <> " }).collect()" else "__map_ints.iter().map(|&__map_el32| { let __map_el: i64 = __map_el32 as i64;\n" <> bindElInt <> " " <> outElemPush <> " }).collect()"
+              intCollectExpr = if withIndex then "__map_ints.iter().enumerate().map(|(__map_i, &__map_el)| {\n" <> bindIdx <> bindElInt <> " " <> outElemPush <> " }).collect()" else "__map_ints.iter().map(|&__map_el| {\n" <> bindElInt <> " " <> outElemPush <> " }).collect()"
+              int32Loop = if withIndex then "        for (__map_i, &__map_el32) in __map_ints.iter().enumerate() { let __map_el: i64 = __map_el32 as i64;\n" <> bindIdx <> bindElInt <> "            " <> emitMapEmitStmt <> "\n        }" else "        for &__map_el32 in __map_ints.iter() { let __map_el: i64 = __map_el32 as i64;\n" <> bindElInt <> "            " <> emitMapEmitStmt <> "\n        }"
+              intLoop = if withIndex then "        for (__map_i, &__map_el) in __map_ints.iter().enumerate() {\n" <> bindIdx <> bindElInt <> "            " <> emitMapEmitStmt <> "\n        }" else "        for &__map_el in __map_ints.iter() {\n" <> bindElInt <> "            " <> emitMapEmitStmt <> "\n        }"
+              numLoop = if withIndex then "        for (__map_i, &__map_el) in __map_nums.iter().enumerate() {\n" <> bindIdx <> bindElNum <> "            " <> emitMapEmitStmt <> "\n        }" else "        for &__map_el in __map_nums.iter() {\n" <> bindElNum <> "            " <> emitMapEmitStmt <> "\n        }"
+              f32Loop = if withIndex then "        for (__map_i, &__map_el) in __map_f32s.iter().enumerate() {\n" <> bindIdx <> bindElF32 <> "            " <> emitMapEmitStmt <> "\n        }" else "        for &__map_el in __map_f32s.iter() {\n" <> bindElF32 <> "            " <> emitMapEmitStmt <> "\n        }"
+              boxedLoop = if withIndex then "        for (__map_i, __map_el) in __map_arr.array_iter().enumerate() {\n" <> bindIdx <> bindElBoxed <> "            " <> emitMapEmitStmt <> "\n        }" else "        for __map_el in __map_arr.array_iter() {\n" <> bindElBoxed <> "            " <> emitMapEmitStmt <> "\n        }"
               useClosedFn = String.length bodyCode > 240
               closedCode =
                 let
                   elIsInt = unwrapType elTy == Int
                   elIsNum = unwrapType elTy == Number
-                  borrowClosedRecEl = not elIsInt && not elIsNum && elParam /= "_" && codegenExprTypeWithValueEnums valueEnums currentMod false elTy == "crate::UnknownType" && onlyRecordPropUse elParam body
+                  elIsF32 = isFloat32Type elTy
+                  borrowClosedRecEl = not elIsInt && not elIsNum && not elIsF32 && elParam /= "_" && codegenExprTypeWithValueEnums valueEnums currentMod false elTy == "crate::UnknownType" && onlyRecordPropUse elParam body
                   closedReuse = if borrowClosedRecEl then bodyReuse { borrowedRefValVars = Set.insert elParam bodyReuse.borrowedRefValVars } else bodyReuse
                   closedOutPush =
                     if borrowClosedRecEl then
@@ -409,25 +394,28 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                           cCode = boxUnbox renames valueEnums globalClassFields currentMod outElemTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) cRaw
                       in if outIsInt then "(" <> cCode <> ") as i32" else cCode
                     else outElemPush
-                  argTyStr = if elIsInt then "i64" else if elIsNum then "f64" else if borrowClosedRecEl then "&crate::UnknownType" else "crate::UnknownType"
+                  argTyStr = if elIsInt then "i64" else if elIsNum then "f64" else if elIsF32 then "f32" else if borrowClosedRecEl then "&crate::UnknownType" else "crate::UnknownType"
                   retTyStr = case reuseContext.targetArrayPush of
                     Just (YieldStr _) -> "purust_core::PursString"
-                    _ -> if outIsInt then "i32" else if outIsNum then "f64" else "crate::UnknownType"
+                    _ -> if outIsInt then "i32" else if outIsNum then "f64" else if outIsF32 then "f32" else "crate::UnknownType"
                   fnParams = if withIndex then "__map_i: usize, __map_arg: " <> argTyStr else "__map_arg: " <> argTyStr
                   fnBindIdx = if withIndex && idxParam /= "_" then "        let mut " <> idxParam <> ": i64 = __map_i as i64;\n" else ""
                   fnBindEl =
                     if elParam == "_" then ""
                     else if elIsInt then "        let mut " <> elParam <> ": i64 = __map_arg;\n"
                     else if elIsNum then "        let mut " <> elParam <> ": f64 = __map_arg;\n"
+                    else if elIsF32 then "        let mut " <> elParam <> ": f32 = __map_arg;\n"
                     else if borrowClosedRecEl then "        let " <> elParam <> " = __map_arg;\n"
                     else "        let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__map_arg" <> ";\n"
                   fnDef = "    let mut __map_fn = |" <> fnParams <> "| -> " <> retTyStr <> " {\n" <> fnBindIdx <> fnBindEl <> "        " <> closedOutPush <> "\n    };\n"
                   callFn arg = if withIndex then "__map_fn(__map_i, " <> arg <> ")" else "__map_fn(" <> arg <> ")"
                   emitCall arg = case reuseContext.targetArrayPush of
                     Just (PushVec pv) -> pv <> ".push(" <> callFn arg <> ");"
+                    Just (PushFlatRec pv _) -> pv <> ".push(" <> callFn arg <> ");"
+                    Just (PushFlatRecStack _ _ _ _) -> ""
                     Just (YieldStr cb) -> cb <> "(0u64, (" <> callFn arg <> ").as_str());"
                     Nothing -> "__map_out.push(" <> callFn arg <> ");"
-                  boxedArg = if elIsInt then "__map_el.into_int()" else if elIsNum then "__map_el.into_number()" else if borrowClosedRecEl then "&__map_el" else "__map_el"
+                  boxedArg = if elIsInt then "__map_el.into_int()" else if elIsNum then "__map_el.into_number()" else if elIsF32 then "__map_el.into_float32()" else if borrowClosedRecEl then "&__map_el" else "__map_el"
                   iterBoxed =
                     if withIndex then "    for (__map_i, __map_el) in __map_arr.array_iter().enumerate() { " <> emitCall boxedArg <> " }\n"
                     else "    for __map_el in __map_arr.array_iter() { " <> emitCall boxedArg <> " }\n"
@@ -441,12 +429,16 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                       "    match purust_core::IntItemsRef::from(&__map_arr) {\n"
                         <> "        purust_core::IntItemsRef::Numbers(__s) => { for " <> (if withIndex then "(__map_i, &__x)" else "&__x") <> " in __s.iter()" <> (if withIndex then ".enumerate()" else "") <> " { " <> emitCall "__x" <> " } }\n"
                         <> "        _ => {\n" <> iterBoxed <> "        }\n    }\n"
+                    else if elIsF32 then
+                      "    match purust_core::IntItemsRef::from(&__map_arr) {\n"
+                        <> "        purust_core::IntItemsRef::Float32s(__s) => { for " <> (if withIndex then "(__map_i, &__x)" else "&__x") <> " in __s.iter()" <> (if withIndex then ".enumerate()" else "") <> " { " <> emitCall "__x" <> " } }\n"
+                        <> "        _ => {\n" <> iterBoxed <> "        }\n    }\n"
                     else iterBoxed
                 in case reuseContext.targetArrayPush of
                   Just _ ->
                     "{\n    let __map_arr = " <> arrCode <> ";\n" <> fnDef <> iterScalarOrBoxed <> "}"
                   Nothing ->
-                    if not outIsInt && not outIsNum && not elIsInt && not elIsNum && elParam /= "_" then
+                    if not outIsInt && not outIsNum && not outIsF32 && not elIsInt && not elIsNum && not elIsF32 && elParam /= "_" then
                       let
                         slotReuse = shadowReuseVars (if withIndex then [ elParam, idxParam ] else [ elParam ]) baseCtx
                         slotCtx = { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext: slotReuse, boxCtx: slotReuse, mbLoop: argLoop, aritiesMap, globalClassFields, bound: loopBound, alive: loopAlive, inEffectBlock: false, expr: body }
@@ -476,14 +468,16 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                     else
                       let seqBody = fnDef <> "    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <> iterScalarOrBoxed <> "    " <> outWrap
                       in wrapParMapGeneral ("{\n    let __map_arr = " <> arrCode <> ";\n" <> seqBody <> "\n}") seqBody
+              flatRecMapInput = { emitExpr, renames, valueEnums, currentMod, allZeroArity, baseCtx, argLoop, aritiesMap, globalClassFields, bound, loopBound, alive, loopAlive, outerFree, withIndex, idxParam, elParam, elTy, outBodyTy, body, arr, arrCode, boxToWithAlive }
               rangeMapMb = if isJust reuseContext.targetArrayPush then Nothing else tryEmitMapRange { emitExpr, renames, valueEnums, currentMod, allZeroArity, baseCtx, argLoop, aritiesMap, globalClassFields, bound, loopBound, alive, loopAlive, outerFree, withIndex, idxParam, elParam, elTy, outBodyTy, body, arr, bindIdx, bindElInt, boxToWithAlive }
               code = fromMaybe (if useClosedFn then closedCode else case reuseContext.targetArrayPush of
                 Just _ ->
                   "{\n    let __map_arr = " <> arrCode <> ";\n" <>
-                  (if unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any then
+                  (if unwrapType elTy == Int || unwrapType elTy == Number || isFloat32Type elTy || unwrapType elTy == Any then
                     "    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
                     (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
                     (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
+                    (if isFloat32Type elTy || unwrapType elTy == Any then "        purust_core::IntItemsRef::Float32s(__map_f32s) => {\n" <> f32Loop <> "\n        }\n" else "") <>
                     "        _ => {\n" <> boxedLoop <> "\n        }\n    }\n"
                   else boxedLoop <> "\n") <>
                   "}"
@@ -502,7 +496,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                     in "{\n    let __map_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
                        "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> armI32 <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> armI64 <> "\n        }\n" <> armNa <>
                        "        _ => {\n" <> boxArm <> "\n        }\n    }\n}"
-                  else if not outIsInt && not outIsNum && unwrapType elTy /= Int && unwrapType elTy /= Number && elParam /= "_" then
+                  else if not outIsInt && not outIsNum && not outIsF32 && unwrapType elTy /= Int && unwrapType elTy /= Number && not (isFloat32Type elTy) && elParam /= "_" then
                     let slotReuse = shadowReuseVars (if withIndex then [ elParam, idxParam ] else [ elParam ]) baseCtx
                         slotCtx = { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext: slotReuse, boxCtx: slotReuse, mbLoop: argLoop, aritiesMap, globalClassFields, bound: loopBound, alive: loopAlive, inEffectBlock: false, expr: body }
                         cowBindEl = "                let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "std::mem::replace(__map_slot, purust_core::Value::Unit)" <> ";\n"
@@ -545,15 +539,17 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   else
                     let seqPlain =
                           "    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
-                          (if unwrapType elTy == Int || unwrapType elTy == Number || unwrapType elTy == Any then
+                          (if unwrapType elTy == Int || unwrapType elTy == Number || isFloat32Type elTy || unwrapType elTy == Any then
                             "    match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
                             (if unwrapType elTy == Int || unwrapType elTy == Any then "        purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n        }\n        purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n        }\n" else "") <>
                             (if unwrapType elTy == Number || unwrapType elTy == Any then "        purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n        }\n" else "") <>
+                            (if isFloat32Type elTy || unwrapType elTy == Any then "        purust_core::IntItemsRef::Float32s(__map_f32s) => {\n" <> f32Loop <> "\n        }\n" else "") <>
                             "        _ => {\n" <> boxedLoop <> "\n        }\n    }\n"
                           else boxedLoop <> "\n") <>
                           "    " <> outWrap
                     in wrapParMapGeneral ("{\n    let __map_arr = " <> arrCode <> ";\n" <> seqPlain <> "\n}") seqPlain) rangeMapMb
-          in if isJust reuseContext.targetArrayPush then code else boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
+          in let codeExpl = explainMapSite valueEnums currentMod reuseContext bound withIndex (if withIndex then [ elParam, idxParam ] else [ elParam ]) elTy outBodyTy body parPlanMb Nothing code
+             in if isJust reuseContext.targetArrayPush then codeExpl else boxUnbox renames valueEnums globalClassFields currentMod appTy Any codeExpl
         Nothing -> "unimplemented!()"
 
     FilterArray { pred, arr } ->
@@ -592,6 +588,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__flt_el.clone()" <> ";\n"
               useClosedPred = String.length predCode > 240
               fltParCapMb = if isJust reuseContext.targetArrayPush then Nothing else analyzeParBodyWithCaps valueEnums currentMod baseCtx bound [ elParam ] ParFilter body
+              gpuFltMb = fltParCapMb >>= \cp -> if Array.null cp.sliceCaps then tryPlanGpuFilter currentMod aritiesMap baseCtx bound cp.plan elParam elTy body else Nothing
               fltParPredCode capPlan =
                 let pReuse = applyParSliceCaps capPlan.sliceCaps (enterClosureScope [ elParam ] baseCtx)
                     pRaw = emitExpr renames valueEnums currentMod allZeroArity pReuse Nothing aritiesMap globalClassFields loopBound (Set.union loopAlive outerFree) false body
@@ -629,12 +626,13 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                     Just (YieldStr cb) ->
                       "{\n    let __flt_arr = " <> arrCode <> ";\n" <> predDef
                         <> "    for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxedOwned <> ") { let __flt_s = __flt_el.into_string(); " <> cb <> "(0u64, __flt_s.as_str()); } }\n}"
+                    Just _ -> ""
                     Nothing ->
                       let cSeqI32 = "let mut __o: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__s.len()); for &__x in __s.iter() { let __flt_el: i64 = __x as i64; if __flt_pred(" <> callArgInt <> ") { __o.push(__x); } } crate::mk_int32_array(__o)"
                           cSeqI64 = "let mut __o: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" <> callArgInt <> ") { __o.push(__flt_el); } } crate::mk_int_array(__o)"
                           cSeqNum = "let mut __o: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" <> callArgNum <> ") { __o.push(__flt_el); } } crate::mk_number_array(__o)"
                           cSeqBox = "let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__s.len()); for __flt_el in __s.iter() { if __flt_pred(" <> callArgBoxedRef <> ") { __o.push(__flt_el.clone()); } } crate::mk_array(__o)"
-                      in "{\n    let __flt_arr = " <> arrCode <> ";\n" <> predDef
+                      in "{\n    let __flt_arr = " <> arrCode <> ";\n" <> wrapGpu3TierFilterI32 gpuFltMb "__flt_arr" (predDef
                            <> "    match purust_core::IntItemsRef::from(&__flt_arr) {\n"
                            <> (if elIsInt || unwrapType elTy == Any then
                                 "        purust_core::IntItemsRef::Ints32(__s) => { " <> wrapFltArm true "__s" "&__flt_el32" ("                let __flt_el: i64 = __flt_el32 as i64;\n" <> fltParBindInt) "crate::mk_int32_array" cSeqI32 <> " }\n"
@@ -644,8 +642,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                                 "        purust_core::IntItemsRef::Numbers(__s) => { " <> wrapFltArm true "__s" "&__flt_el" fltParBindNum "crate::mk_number_array" cSeqNum <> " }\n"
                               else "")
                            <> "        purust_core::IntItemsRef::Boxed(__s) => { " <> wrapFltBoxArm "__s" cSeqBox <> " }\n"
-                           <> "        _ => { let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len()); for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxedOwned <> ") { __o.push(__flt_el); } } crate::mk_array(__o) }\n"
-                           <> "    }\n}"
+                           <> "        _ => { let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len()); for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxedOwned <> ") { __o.push(__flt_el); } } crate::mk_array(__o) }\n    }") <> "\n}"
                 else case reuseContext.targetArrayPush of
                 Just (PushVec pushVec) ->
                   "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>
@@ -660,12 +657,13 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                   "        _ => {\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxedOwned <> "                if " <> predCode <> " { " <> pushVec <> ".push(__flt_el); }\n            }\n        }\n    }\n}"
                 Just (YieldStr cb) ->
                   "{\n    let __flt_arr = " <> arrCode <> ";\n    if let std::option::Option::Some(__flt_sl) = __flt_arr.boxed_array_slice_now() {\n        for __flt_el in __flt_sl.iter() {\n" <> bindElBoxedRef <> "            if " <> predCode <> " { " <> cb <> "(0u64, __flt_el.unwrap_string_ref()); }\n        }\n    } else {\n        for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxedOwned <> "            if " <> predCode <> " { let __flt_s = __flt_el.into_string(); " <> cb <> "(0u64, __flt_s.as_str()); }\n        }\n    }\n}"
+                Just _ -> ""
                 Nothing ->
                   let seqI32 = "            let mut __flt_out: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el32 in __flt_ints.iter() {\n                let __flt_el: i64 = __flt_el32 as i64;\n" <> bindElInt <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el32; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int32_array(__flt_out)"
                       seqI64 = "            let mut __flt_out: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__flt_ints.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el in __flt_ints.iter() {\n" <> bindElInt <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_int_array(__flt_out)"
                       seqNum = "            let mut __flt_out: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__flt_nums.len());\n            let __flt_ptr = __flt_out.as_mut_ptr();\n            let mut __flt_len: usize = 0;\n            for &__flt_el in __flt_nums.iter() {\n" <> bindElNum <> "                if " <> predCode <> " { unsafe { *__flt_ptr.add(__flt_len) = __flt_el; } __flt_len += 1; }\n            }\n            unsafe { __flt_out.set_len(__flt_len); }\n            crate::mk_number_array(__flt_out)"
                       seqBox = "            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_vals.len());\n            for __flt_el in __flt_vals.iter() {\n" <> bindElBoxedRef <> "                if " <> predCode <> " { __flt_out.push(__flt_el.clone()); }\n            }\n            crate::mk_array(__flt_out)"
-                  in "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>
+                  in "{\n    let __flt_arr = " <> arrCode <> ";\n" <> wrapGpu3TierFilterI32 gpuFltMb "__flt_arr" ("    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>
                      (if unwrapType elTy == Int || unwrapType elTy == Any then
                        "        purust_core::IntItemsRef::Ints32(__flt_ints) => {\n" <> wrapFltArm true "__flt_ints" "&__flt_el32" ("                let __flt_el: i64 = __flt_el32 as i64;\n" <> fltParBindInt) "crate::mk_int32_array" seqI32 <> "\n        }\n" <>
                        "        purust_core::IntItemsRef::Ints(__flt_ints) => {\n" <> wrapFltArm true "__flt_ints" "&__flt_el" fltParBindInt "crate::mk_int_array" seqI64 <> "\n        }\n"
@@ -674,8 +672,8 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                        "        purust_core::IntItemsRef::Numbers(__flt_nums) => {\n" <> wrapFltArm true "__flt_nums" "&__flt_el" fltParBindNum "crate::mk_number_array" seqNum <> "\n        }\n"
                      else "") <>
                      "        purust_core::IntItemsRef::Boxed(__flt_vals) => {\n" <> wrapFltBoxArm "__flt_vals" seqBox <> "\n        }\n" <>
-                     "        _ => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len());\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxedOwned <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_array(__flt_out)\n        }\n    }\n}"
-          in if isJust reuseContext.targetArrayPush then code else boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
+                     "        _ => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len());\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxedOwned <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_array(__flt_out)\n        }\n    }") <> "\n}"
+          in let fltExpl = explainFilterSite valueEnums currentMod reuseContext bound [ elParam ] elTy body (map _.plan fltParCapMb) (map _.minLen gpuFltMb) code in if isJust reuseContext.targetArrayPush then fltExpl else boxUnbox renames valueEnums globalClassFields currentMod appTy Any fltExpl
         Nothing -> "unimplemented!()"
 
     AnyAllArray { isAll, pred, arr } ->

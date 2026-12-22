@@ -438,7 +438,7 @@ test('Phase 6 structural codegen: zero-upload map(range), read-only array captur
     assert.match(extractFn(src, `${M}_mapEnumFromTo`), /purust_gpu::try_map_range_i32_resident\(/, `${label} mapEnumFromTo GPU`);
     assert.match(extractFn(src, `${M}_mapRangeWithIdxParam`), /var<uniform> u_params/, `${label} mapRangeWithIdxParam uniform`);
     assert.match(extractFn(src, `${M}_mapRangeBool`), /purust_gpu::try_map_range_i32_to_bool\(/, `${label} mapRangeBool GPU`);
-    assert.match(extractFn(src, `${M}_mapRangeFlatRec`), /purust_gpu::try_map_range_i32_to_words\(/, `${label} mapRangeFlatRec GPU`);
+    assert.match(extractFn(src, `${M}_mapRangeFlatRec`), /purust_gpu::try_map_range_to_words_resident\(/, `${label} mapRangeFlatRec GPU`);
 
     // 6.2 Read-only Array Int captures (1..2 caps) on GPU + CPU (even in Rc mode!)
     const s1 = extractFn(src, `${M}_stencil1D`);

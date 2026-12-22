@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { codegenModuleWithOptions, codegenPrelude } from '../../output/Purust.CodeGen/index.js';
+import { scanRustExternalCrates } from '../../output/Purust.Cargo.Deps/index.js';
 import { empty as emptyMap, fromFoldable as mapFromFoldable } from '../../output/Data.Map/index.js';
 import { empty as emptySet, fromFoldable as setFromFoldable } from '../../output/Data.Set/index.js';
 import { foldableArray } from '../../output/Data.Foldable/index.js';
@@ -163,6 +164,20 @@ const fuseLocalPartial = typed(new Func([new Func([nTy, nTy], nTy), nTy, nTy], n
       typed(new Func([nTy], nTy), new App(loc(new Func([nTy, nTy], nTy), 'f', 0), [loc(nTy, 'a', 1)])),
       typed(nTy, new App(loc(new Func([nTy], nTy), 'p', 3), [loc(nTy, 'b', 2)]))))));
 
+// 3e. Pure outer Let before an intervening LetRec must sink past LetRec into && RHS.
+const shortCircuitAcrossLetRec = typed(new Func([iTy, iTy, iTy], bTy), new Abs([p('x', 0), p('y', 1), p('n', 2)],
+  typed(bTy, new Let(new Just('cond'), 3, eqI(loc(iTy, 'x', 0), litI(1)),
+    typed(bTy, new Let(new Just('boomStep'), 4, eqI(typed(iTy, new App(new Var(q('explodeIfZero')), [loc(iTy, 'y', 1)])), litI(7)),
+      typed(bTy, new LetRec(5, [
+        new Tuple('go', typed(new Func([iTy], bTy), new Abs([p('k', 6)],
+          typed(bTy, new Branch([
+            new Pair(ltI(loc(iTy, 'k', 6), litI(1)), litB(true)),
+          ], typed(bTy, new App(loc(anyTy, 'go', 5), [addI(loc(iTy, 'k', 6), litI(-1))]))))))),
+      ], typed(bTy, new Let(new Just('res'), 7,
+        andB(loc(bTy, 'cond', 3),
+          andB(loc(bTy, 'boomStep', 4), typed(bTy, new App(loc(anyTy, 'go', 5), [loc(iTy, 'n', 2)])))),
+        loc(bTy, 'res', 7)))))))))));
+
 // 6. AnyAllArray with local LetRec callback (`Data.Array.anyImpl`).
 const anyPositive = typed(new Func([new ArrTy(iTy)], bTy), new Abs([p('xs', 0)],
   typed(bTy, new LetRec(1, [
@@ -181,6 +196,7 @@ const arities = mapFromFoldable(ordString)(foldableArray)([
   new Tuple(`${M}_shortCircuitChained`, new Func([iTy, iTy, iTy, iTy, iTy], bTy)),
   new Tuple(`${M}_shortCircuitShadowSafe`, new Func([iTy, iTy], bTy)),
   new Tuple(`${M}_shortCircuitNotAndBranch`, new Func([iTy, iTy], iTy)),
+  new Tuple(`${M}_shortCircuitAcrossLetRec`, new Func([iTy, iTy, iTy], bTy)),
   new Tuple(`${M}_explodeIfZero`, new Func([iTy], iTy)),
   new Tuple(`${M}_shrinkRecord`, new Func([recTy], outRecTy)),
   new Tuple(`${M}_fuseLocalPartial`, new Func([new Func([nTy, nTy], nTy), nTy, nTy], nTy)),
@@ -222,7 +238,7 @@ const generated = codegenModuleWithOptions({
   moduleValues: emptySet,
   moduleExports: setFromFoldable(foldableArray)(ordString)([
     'readFieldHelper', 'recLoopWithBorrowedCaps', 'shortCircuitAnd', 'shortCircuitOr',
-    'shortCircuitChained', 'shortCircuitShadowSafe', 'shortCircuitNotAndBranch',
+    'shortCircuitChained', 'shortCircuitShadowSafe', 'shortCircuitNotAndBranch', 'shortCircuitAcrossLetRec',
     'explodeIfZero', 'shrinkRecord', 'fuseLocalPartial', 'anyPositive',
   ]),
   fieldRenames: emptyMap,
@@ -246,6 +262,7 @@ const generated = codegenModuleWithOptions({
         new Tuple('shortCircuitChained', shortCircuitChained),
         new Tuple('shortCircuitShadowSafe', shortCircuitShadowSafe),
         new Tuple('shortCircuitNotAndBranch', shortCircuitNotAndBranch),
+        new Tuple('shortCircuitAcrossLetRec', shortCircuitAcrossLetRec),
         new Tuple('shrinkRecord', shrinkRecord),
         new Tuple('fuseLocalPartial', fuseLocalPartial),
         new Tuple('anyPositive', anyPositive),
@@ -269,6 +286,21 @@ test('structural assertions for __vborrow, borrowed LetRec captures, short-circu
     generated.indexOf(`pub fn ${M}_shortCircuitOr`),
   );
   assert.match(andFn, /&& \{[\s\S]*explodeIfZero/, 'shortCircuitAnd must sink explodeIfZero inside && RHS');
+  const acrossFn = generated.slice(
+    generated.indexOf(`pub fn ${M}_shortCircuitAcrossLetRec`),
+    generated.indexOf(`pub fn ${M}_shrinkRecord`),
+  );
+  assert.match(acrossFn, /&& \{[\s\S]*explodeIfZero/, 'shortCircuitAcrossLetRec must sink explodeIfZero past LetRec into && RHS');
+  assert.deepEqual(
+    scanRustExternalCrates('pub fn f() -> &str { "purust_gpu::try_map_i32_resident()" }'),
+    [],
+    'string literal containing purust_gpu:: must not trigger purust_gpu crate dependency',
+  );
+  assert.deepEqual(
+    scanRustExternalCrates('pub fn f() { purust_gpu::try_map_i32_resident(); }'),
+    ['purust_gpu'],
+    'actual purust_gpu:: call must trigger purust_gpu crate dependency',
+  );
 });
 
 function buildAndRun(threaded) {
@@ -319,6 +351,10 @@ fn main() {
     assert_eq!(${M}_shortCircuitNotAndBranch(0, 0), 42);
     assert_eq!(${M}_shortCircuitNotAndBranch(1, 7), 99);
     assert_eq!(${M}_shortCircuitNotAndBranch(1, 3), 42);
+    // 3e: short-circuit across intervening LetRec MUST NOT call explodeIfZero(0)
+    assert_eq!(${M}_shortCircuitAcrossLetRec(0, 0, 2), false);
+    assert_eq!(${M}_shortCircuitAcrossLetRec(1, 7, 2), true);
+    assert_eq!(${M}_shortCircuitAcrossLetRec(1, 3, 2), false);
     // 4: dead-record projection on both shared and unique records (preserving original on shared!)
     let shared_out = ${M}_shrinkRecord(r.clone());
     assert_eq!(shared_out.get_field().unwrap_int(), 10);

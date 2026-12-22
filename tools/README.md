@@ -27,7 +27,7 @@ contracts are documented in [`tests/native/`](../tests/native/README.md).
 | `sync-docs.mjs` | Keep versioned release snippets (`README.md`, `docs/quickstart.md`, `docs/libraries.md`, `docs/migration.md`, `docs/publication-scope.md`, `install.sh`) synchronized with `package.json` and `bootstrap-sources.json`. |
 | `gen-readme-charts.mjs` | Regenerate and verify (`--check`) all 7 README benchmark SVG charts and `?v=<sha8>` cache-busting refs. |
 | `checks/check-output-identity.mjs` | Verify byte-for-byte identical generated Rust and Cargo manifests between JS and native hosts across `purust init` and examples (`npm run check:identity`). |
-| `ci-benchmark-guard.mjs` | Run the 3-layer CI compile-time, code-size, oracle, C11 macro-40, calibrated runtime, and optional same-runner `--base-compiler` A/B guardrail against `altbak.pub`. |
+| `ci-benchmark-guard.mjs` | Run the 3-layer CI compile-time, code-size, oracle, C11 macro-40, calibrated runtime, and optional same-runner `--base-compiler` A/B guardrail against `polypurs`. |
 
 ## CI and release automation
 
@@ -35,7 +35,7 @@ contracts are documented in [`tests/native/`](../tests/native/README.md).
 | --- | --- |
 | `ci/policy.mjs` | Select CI scope (docs-only skip, quick Linux + ARM64 arch, or full 3-platform release qualification) and verify tag/lockfile/changelog alignment. |
 | `ci/gates.mjs` | Declare codegen, ARM64 arch-sensitive, quick fixture, and quick library CI inventories. |
-| `ci/fetch-bootstrap.mjs` | Fetch and verify pinned `mu`, `purescript-backend-optimizer`, `purescript`, `altbak.pub`, and `purust-*` libraries from `bootstrap-sources.json`. |
+| `ci/fetch-bootstrap.mjs` | Fetch and verify pinned `mu`, `purescript-backend-optimizer`, `purescript`, `polypurs`, and `purust-*` libraries from `bootstrap-sources.json`. |
 | `ci/select-artifact.mjs` | Select and download the highest valid non-expired GitHub Actions artifact attempt matching the current commit SHA (supports targeted job retries). |
 | `ci/release-draft.mjs` | Idempotently create or reconcile a draft GitHub release with SHA-256 verification. |
 | `release/release-prepare.mjs` | Package deterministic npm tarball (`purust-X.Y.Z.tgz`), verified ELF/Mach-O native binary, CycloneDX 1.6 SBOM (`release-sbom.mjs`), lockfile copies, build metadata, release notes, and `SHA256SUMS`. |

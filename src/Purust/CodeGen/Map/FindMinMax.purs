@@ -270,6 +270,7 @@ tryEmitFusedFindMinMaxAlter ctx justReuse justBound newMbLoop spec = do
     _ -> Nothing
   guard (not (Set.member recNm ctx.alive))
   guard (not (Set.member recNm ctx.reuseContext.borrowedRefValVars))
+  guard (not (Map.member recNm ctx.reuseContext.directRecPtrVars))
   recTy <- Map.lookup recNm ctx.bound
   guard (codegenExprTypeWithValueEnums ctx.valueEnums ctx.currentMod false recTy == "crate::UnknownType")
   rec <- closedRecordStruct ctx.reuseContext.typedRecordLayouts ctx.renames ctx.reuseContext.knownRecordShapes recTy
@@ -455,6 +456,7 @@ tryEmitFusedFindMinMaxPop ctx justReuse justBound spec = do
     _ -> Nothing
   guard (not (Set.member recNm ctx.alive))
   guard (not (Set.member recNm ctx.reuseContext.borrowedRefValVars))
+  guard (not (Map.member recNm ctx.reuseContext.directRecPtrVars))
   recTy <- Map.lookup recNm ctx.bound
   guard (codegenExprTypeWithValueEnums ctx.valueEnums ctx.currentMod false recTy == "crate::UnknownType")
   rec <- closedRecordStruct ctx.reuseContext.typedRecordLayouts ctx.renames ctx.reuseContext.knownRecordShapes recTy

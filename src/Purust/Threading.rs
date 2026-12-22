@@ -194,10 +194,10 @@ fn purust_is_perceus_target(mod_key: &str, perceus_set: &std::collections::HashS
 fn purust_rewrite_adt_new_calls(code: &str) -> String {
     const NEEDLE: &str = "std::rc::Rc::new(";
     if !code.contains(NEEDLE) { return code.to_owned(); }
-    const KEEP_PREFIXES: [&str; 11] = [
+    const KEEP_PREFIXES: [&str; 12] = [
         "::Shared(", "Value::Class(", "Value::ClassShared(", "PurustShared::from_rc(",
         "Value::Array(", "Value::IntArray(", "Value::Int32Array(",
-        "Value::NumberArray(", "Value::NativeRecord(", "Value::NativeArray(",
+        "Value::NumberArray(", "Value::Float32Array(", "Value::NativeRecord(", "Value::NativeArray(",
         "PurustSTBuf::Boxed(",
     ];
     const KEEP_ARGS: [&str; 3] = ["std::vec::Vec", "vec!", "Vec::"];
@@ -253,10 +253,10 @@ fn purust_rewrite_perceus_adt_new_calls(
 ) -> String {
     const NEEDLE: &str = "std::rc::Rc::new(";
     if !code.contains(NEEDLE) { return code.to_owned(); }
-    const KEEP_PREFIXES: [&str; 11] = [
+    const KEEP_PREFIXES: [&str; 12] = [
         "::Shared(", "Value::Class(", "Value::ClassShared(", "PurustShared::from_rc(",
         "Value::Array(", "Value::IntArray(", "Value::Int32Array(",
-        "Value::NumberArray(", "Value::NativeRecord(", "Value::NativeArray(",
+        "Value::NumberArray(", "Value::Float32Array(", "Value::NativeRecord(", "Value::NativeArray(",
         "PurustSTBuf::Boxed(",
     ];
     let mut out = String::with_capacity(code.len() + 64);
@@ -658,7 +658,11 @@ pub fn Purust_Threading_threadedPrelude(source: String) -> String {
         let mut owned = String::with_capacity(code.len());
         purust_thread_ownership(code, "crate::", &mut owned);
         result.push_str(&owned.replace(") -> R>),", ") -> R + Send + Sync>),")
-            .replace("dyn std::any::Any>", "dyn std::any::Any + Send + Sync>"));
+            .replace("dyn std::any::Any>", "dyn std::any::Any + Send + Sync>")
+            .replace(
+                "std::thread_local! { static EMPTY: UnknownType = Value::Array(std::sync::Arc::new(Vec::new())); }",
+                "std::thread_local! { static EMPTY: UnknownType = crate::module_values::with_immortal_heap(|| Value::Array(std::sync::Arc::new(Vec::new()))); }",
+            ));
     })
 }
 

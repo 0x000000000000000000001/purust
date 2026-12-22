@@ -1,26 +1,20 @@
 -- | Purity, Send/Sync capture eligibility, static cost estimation, and associative Int fold matching for 2-tier CPU auto-parallelism.
 module Purust.CodeGen.Array.AutoPar
-  ( PureFnInfo
-  , ParOpKind(..)
-  , ParPlan
-  , FoldAssocOp(..)
+  ( module ExportRoutingTypes
+  , module ExportAutoParFold
+  , module ExportAutoParWrap
   , computeModulePureFns
+  , computeModulePureFnsWithExternal
+  , computeModuleRoutingExports
   , analyzeParBody
   , isScalarCopyType
   , isValueSendSync
   , planFromCost
   , parOutKind
-  , matchAssocIntFold
-  , foldAssocCombineRust
   , hasSpecialLocalCapture
   , hasSpecialLocalCaptureExceptSlices
   , isPureExprWith
   , estimateExprCost
-  , wrapParMapSlice
-  , wrapParFilterSlice
-  , wrapParZipSlice
-  , wrapParFoldSlice
-  , wrapParFoldRange
   ) where
 
 import Prelude
@@ -30,52 +24,28 @@ import Data.Array.NonEmpty as NonEmptyArray
 import Data.Foldable (foldl)
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
+import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
+import PureScript.Backend.Optimizer.Convert (BackendModule)
+import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Ident(..), Literal(..), Module, ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendOperatorOrd(..), BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendEffect(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(..), Pair(..))
+import Purust.CodeGen.Array.AutoGpuClosure (extractGpuExportMod, isWgslEligibleBinding)
+import Purust.CodeGen.Array.AutoParFold (FoldAssocOp(..), foldAssocCombineRust, matchAssocIntFold) as ExportAutoParFold
+import Purust.CodeGen.Array.AutoParWrap (ParOpKind(..), ParPlan, wrapParFilterSlice, wrapParFoldRange, wrapParFoldSlice, wrapParMapSlice, wrapParZipSlice) as ExportAutoParWrap
+import Purust.CodeGen.Array.AutoParWrap (ParOpKind(..), ParPlan)
+import Purust.CodeGen.Array.AutoParWrap as AutoParWrap
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
+import Purust.CodeGen.Array.RoutingTypes (PureFnInfo) as ExportRoutingTypes
 import Purust.CodeGen.Ir.Analysis (matchFusedOptCall)
-import Purust.CodeGen.Ir.Int32 (exprSmallIntBound)
 import Purust.CodeGen.TypeRepr (directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, localIdentOf, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (FusedOptCall(..), ReuseContext)
 import Purust.DataLayout (ValueEnums, isOpaqueForeignType, isValueEnum)
-
-type PureFnInfo =
-  { cost :: Int
-  , hasLoop :: Boolean
-  , sendSyncRc :: Boolean
-  }
-
-data ParOpKind
-  = ParMap
-  | ParZipWith
-  | ParFilter
-  | ParFold
-
-derive instance eqParOpKind :: Eq ParOpKind
-
-type ParPlan =
-  { minLen :: Int
-  , minChunk :: Int
-  , estimatedOps :: Int
-  , hasLoop :: Boolean
-  }
-
-data FoldAssocOp
-  = FoldAddI32
-  | FoldMulI32
-  | FoldBitAndI32
-  | FoldBitOrI32
-  | FoldBitXorI32
-  | FoldMinI32
-  | FoldMaxI32
-
-derive instance eqFoldAssocOp :: Eq FoldAssocOp
 
 type CostEst = { ops :: Int, hasLoop :: Boolean }
 
@@ -91,9 +61,10 @@ isScalarCopyType valueEnums _ ty = case unwrapType ty of
   ADT className fqn _ ->
     let modName = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
         actualName = fromMaybe className (Array.last fqn)
-    in not (isEffectOrForbiddenMod modName)
-         && not (isOpaqueForeignType valueEnums modName actualName)
-         && isValueEnum valueEnums modName actualName
+    in (modName == "Data_Float32" && actualName == "Float32")
+         || (not (isEffectOrForbiddenMod modName)
+               && not (isOpaqueForeignType valueEnums modName actualName)
+               && isValueEnum valueEnums modName actualName)
   _ -> false
 
 -- | Returns true when a captured variable or value of type `ty` is safe to share
@@ -162,9 +133,11 @@ hasPartialConstraint = case _ of
 knownPureExternalCost :: String -> Maybe Int
 knownPureExternalCost name
   | String.indexOf (Pattern "Data_Int_Bits_") name == Just 0 = Just 1
-  | name == "Data_EuclideanRing_intDiv" || name == "Data_EuclideanRing_intMod" = Just 4
-  | name == "Data_Semiring_intAdd" || name == "Data_Ring_intSub" = Just 1
-  | name == "Data_Semiring_intMul" = Just 2
+  | name == "Data_EuclideanRing_intDiv" || name == "Data_EuclideanRing_intMod" || name == "Data_EuclideanRing_numDiv" = Just 4
+  | name == "Data_Semiring_intAdd" || name == "Data_Ring_intSub" || name == "Data_Semiring_numAdd" || name == "Data_Ring_numSub" = Just 1
+  | name == "Data_Semiring_intMul" || name == "Data_Semiring_numMul" = Just 2
+  | name == "Data_Int_imul" = Just 1
+  | name == "Data_Int_quot" || name == "Data_Int_rem" = Just 4
   | name == "Data_Int_toNumber" || name == "Data_Int_even" || name == "Data_Int_odd" = Just 1
   | name == "Data_Int_floor" || name == "Data_Int_ceil" || name == "Data_Int_round" || name == "Data_Int_trunc" = Just 2
   | name == "Data_Int_pow" = Just 16
@@ -172,15 +145,66 @@ knownPureExternalCost name
       || name == "Data_Number_round" || name == "Data_Number_trunc"
       || name == "Data_Number_isFinite" || name == "Data_Number_isNaN"
       || name == "Data_Number_min" || name == "Data_Number_max" = Just 2
+  | name == "Data_Float32_add" || name == "Data_Float32_sub" || name == "Data_Float32_mul"
+      || name == "Data_Float32_neg" || name == "Data_Float32_abs"
+      || name == "Data_Float32_min" || name == "Data_Float32_max"
+      || name == "Data_Float32_eq" || name == "Data_Float32_lt" || name == "Data_Float32_lte"
+      || name == "Data_Float32_gt" || name == "Data_Float32_gte"
+      || name == "Data_Float32_fromNumber" || name == "Data_Float32_toNumber"
+      || name == "Data_Float32_fromInt" || name == "Data_Float32_floorToInt" = Just 2
+  | name == "Data_Float32_div" || name == "Data_Float32_sqrt" || name == "Data_Float32_clamp"
+      || name == "Data_Float32_floor" || name == "Data_Float32_ceil" || name == "Data_Float32_round" = Just 4
+  | String.indexOf (Pattern "Data_Float32_") name == Just 0 = Just 12
   | String.indexOf (Pattern "Data_Number_") name == Just 0 = Just 16
   | String.indexOf (Pattern "Math_") name == Just 0 = Just 16
   | name == "Data_Ord_abs" || name == "Data_Ord_min" || name == "Data_Ord_max" || name == "Data_Ord_clamp" = Just 2
-  | name == "Data_Boolean_otherwise" = Just 0
-  | name == "Control_Category_identity" = Just 0
+  | name == "Data_Boolean_otherwise" || name == "Data_Unit_unit" = Just 0
+  | name == "Control_Category_identity" || name == "Control_Semigroupoid_compose" = Just 0
   | name == "Data_Function_const" || name == "Data_Function_flip" = Just 0
-  | name == "Data_Array_length" = Just 1
-  | name == "Data_Array_index" || name == "Data_Array_indexImpl" = Just 3
+  | name == "Data_Array_length" || name == "Data_Array_null" = Just 1
+  | name == "Data_Array_index" || name == "Data_Array_indexImpl"
+      || name == "Data_Array_head" || name == "Data_Array_tail"
+      || name == "Data_Array_last" || name == "Data_Array_init"
+      || name == "Data_Array_uncons" || name == "Data_Array_unsnoc"
+      || name == "Data_Array_singleton" = Just 3
+  | name == "Data_Array_slice" || name == "Data_Array_sliceImpl"
+      || name == "Data_Array_take" || name == "Data_Array_drop"
+      || name == "Data_Array_takeEnd" || name == "Data_Array_dropEnd"
+      || name == "Data_Array_range" || name == "Data_Array_rangeImpl"
+      || name == "Data_Array_replicate" || name == "Data_Array_replicateImpl"
+      || name == "Data_Array_snoc" || name == "Data_Array_snocImpl" || name == "Data_Array_cons"
+      || name == "Data_Array_updateAt" || name == "Data_Array__updateAt"
+      || name == "Data_Array_insertAt" || name == "Data_Array__insertAt"
+      || name == "Data_Array_deleteAt" || name == "Data_Array__deleteAt"
+      || name == "Data_Array_concat" || name == "Data_Array_catMaybes"
+      || name == "Data_Array_zip" || name == "Data_Array_unzip"
+      || name == "Data_Array_reverse" || name == "Data_Semigroup_concatArray" = Just 8
+  | isPureArrayLoopCombinator name = Just 16
+  | name == "Data_Array_sortBy" || name == "Data_Array_sortByImpl" || name == "Data_Array_sortImpl" = Just 32
+  | name == "Data_String_CodeUnits_length" || name == "Data_String_CodeUnits_singleton"
+      || name == "Data_String_CodeUnits_toCharArray" || name == "Data_String_CodeUnits_fromCharArray"
+      || name == "Data_Semigroup_concatString" = Just 4
+  | name == "Data_Enum_fromEnum" || name == "Data_Enum_toEnum" = Just 2
+  | name == "Data_Show_showIntImpl" || name == "Data_Show_showNumberImpl" = Just 4
+  | name == "Data_Ord_ordIntImpl" || name == "Data_Ord_ordStringImpl"
+      || name == "Data_Ord_ordNumberImpl" || name == "Data_Ord_ordBooleanImpl"
+      || name == "Data_Ord_ordCharImpl" || name == "Data_Ord_compare"
+      || name == "Data_Ordering_semigroupOrdering" || name == "Data_Semigroup_append" = Just 2
   | otherwise = Nothing
+
+isPureArrayLoopCombinator :: String -> Boolean
+isPureArrayLoopCombinator name =
+  name == "Data_Functor_arrayMap"
+    || name == "Data_FunctorWithIndex_mapWithIndexArray"
+    || name == "Data_Array_filter"
+    || name == "Data_Array_filterImpl"
+    || name == "Data_Array_concatMap"
+    || name == "Data_Array_mapMaybe"
+    || name == "Data_Array_zipWith"
+    || name == "Data_Array_zipWithImpl"
+    || name == "Control_Bind_arrayBind"
+    || name == "Data_Foldable_foldlArray"
+    || name == "Data_Foldable_foldrArray"
 
 isUnreachableFallback :: NeutralExpr -> Boolean
 isUnreachableFallback e = case stripCodegenWrappers e of
@@ -196,6 +220,19 @@ computeModulePureFns
   -> Array { recursive :: Boolean, bindings :: Array (Tuple Ident NeutralExpr) }
   -> Map String PureFnInfo
 computeModulePureFns valueEnums currentMod aritiesMap groups =
+  computeModulePureFnsWithExternal valueEnums currentMod aritiesMap Map.empty groups
+
+-- | Cross-module purity & cost propagation: computes pure summaries for `currentMod`
+-- | while consulting already-computed upstream `externalPureFns`. Returns only the
+-- | newly computed entries for `currentMod` (for compact per-module cache persistence).
+computeModulePureFnsWithExternal
+  :: ValueEnums
+  -> String
+  -> Map String ExprType
+  -> Map String PureFnInfo
+  -> Array { recursive :: Boolean, bindings :: Array (Tuple Ident NeutralExpr) }
+  -> Map String PureFnInfo
+computeModulePureFnsWithExternal valueEnums currentMod aritiesMap externalPureFns groups =
   let
     pass prev = foldl (\acc g ->
       let selfNames = if g.recursive then Set.fromFoldable (map (\(Tuple (Ident nm) _) -> currentMod <> "_" <> sanitizeIdent nm) g.bindings) else Set.empty
@@ -209,25 +246,56 @@ computeModulePureFns valueEnums currentMod aritiesMap groups =
                 sigOk = not (hasPartialConstraint rawTy)
                   && Array.all isThreadedSafeType args
                   && isThreadedSafeType retTy
-                isPureScalarConst = Array.null args && isScalarCopyType valueEnums currentMod retTy
-                rcOk = Array.all (isScalarCopyType valueEnums currentMod) args
-                  && isScalarCopyType valueEnums currentMod retTy
+                isPureConst = Array.null args && isThreadedSafeType retTy
+                rcOk =
+                  if Array.null args then isPureConst
+                  else Array.all (isScalarCopyType valueEnums currentMod) args
+                    && isScalarCopyType valueEnums currentMod retTy
                 unwrappedBody = stripLeadingLambdas expr
-                knownMap = Map.union m prev
+                knownMap = Map.union (Map.union m prev) externalPureFns
                 pureBody = isPureExprWith currentMod knownMap selfNames unwrappedBody
-            in if sigOk && (not (Array.null args) || isPureScalarConst) && pureBody then
-                 let est0 = if isPureScalarConst then { ops: 0, hasLoop: false } else estimateExprCost currentMod knownMap selfNames unwrappedBody
+            in if sigOk && (not (Array.null args) || isPureConst) && pureBody then
+                 let est0 = if isPureConst then { ops: 0, hasLoop: false } else estimateExprCost currentMod knownMap selfNames unwrappedBody
                      est = if g.recursive then
                              let trip = fromMaybe 16 (extractLoopTripHint "" unwrappedBody unwrappedBody)
                                  scaled = min 50000 (max 1 est0.ops * trip)
                              in { ops: max 32 scaled, hasLoop: true }
                            else est0
-                 in Map.insert fullName { cost: min 50000 est.ops, hasLoop: est.hasLoop, sendSyncRc: rcOk } m
+                     wgslOk = not g.recursive && isWgslEligibleBinding currentMod knownMap Set.empty rawTy expr
+                 in Map.insert fullName
+                      { cost: min 50000 est.ops
+                      , hasLoop: est.hasLoop
+                      , sendSyncRc: rcOk
+                      , sendSyncArc: sigOk
+                      , wgslEligible: wgslOk
+                      } m
                else m
       ) acc g.bindings
     ) Map.empty groups
+    fixpoint remaining prev =
+      if remaining <= 0 then prev
+      else
+        let next = pass prev
+        in if Map.size next <= Map.size prev then next
+           else fixpoint (remaining - 1) next
     p1 = pass Map.empty
-  in pass p1
+  in fixpoint 7 p1
+
+-- | Compute per-module cross-module routing exports (`pureFns` + minimal `GpuExportMod`)
+-- | for topological propagation and incremental cache persistence.
+computeModuleRoutingExports
+  :: ValueEnums
+  -> Map String ExprType
+  -> Map String PureFnInfo
+  -> Module Ann
+  -> BackendModule
+  -> { pureFns :: Map String PureFnInfo, gpuExport :: Maybe GpuExportMod }
+computeModuleRoutingExports valueEnums aritiesMap externalPureFns coreFnMod backendMod =
+  let
+    modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap backendMod.name)
+    pureFns = computeModulePureFnsWithExternal valueEnums modNameStr aritiesMap externalPureFns backendMod.bindings
+    gpuExport = extractGpuExportMod coreFnMod backendMod aritiesMap pureFns
+  in { pureFns, gpuExport }
 
 stripLeadingLambdas :: NeutralExpr -> NeutralExpr
 stripLeadingLambdas e = case stripCodegenWrappers e of
@@ -235,15 +303,74 @@ stripLeadingLambdas e = case stripCodegenWrappers e of
   NeutralExpr (UncurriedAbs _ body) -> stripLeadingLambdas body
   other -> other
 
+-- | Safe thread-local ST primitives allowed inside self-contained `ST.run`.
+-- | Strictly excludes `unsafeThaw*` (which can mutate an outer captured `Array`)
+-- | as well as all `Effect_*`, `Unsafe_*`, `Partial_*`, `Debug_*`, and `Node_*` APIs.
+isSafeLocalSTPrimName :: String -> Boolean
+isSafeLocalSTPrimName name =
+  name == "Control_Monad_ST_Internal_new"
+    || name == "Control_Monad_ST_Internal_read"
+    || name == "Control_Monad_ST_Internal_write"
+    || name == "Control_Monad_ST_Internal_modify"
+    || name == "Control_Monad_ST_Internal_modify_"
+    || name == "Control_Monad_ST_Internal_modifyImpl"
+    || name == "Control_Monad_ST_Internal_for"
+    || name == "Control_Monad_ST_Internal_while"
+    || name == "Control_Monad_ST_Internal_until"
+    || name == "Control_Monad_ST_Internal_foreach"
+    || name == "Control_Monad_ST_Internal_map_"
+    || name == "Control_Monad_ST_Internal_bind_"
+    || name == "Control_Monad_ST_Internal_pure_"
+    || name == "Control_Monad_ST_Internal_run"
+    || name == "Control_Monad_ST_Ref_new"
+    || name == "Control_Monad_ST_Ref_read"
+    || name == "Control_Monad_ST_Ref_write"
+    || name == "Control_Monad_ST_Ref_modify"
+    || name == "Control_Monad_ST_Ref_modify_"
+    || name == "Data_Array_ST_new"
+    || name == "Data_Array_ST_thaw"
+    || name == "Data_Array_ST_thawImpl"
+    || name == "Data_Array_ST_freeze"
+    || name == "Data_Array_ST_freezeImpl"
+    || name == "Data_Array_ST_unsafeFreeze"
+    || name == "Data_Array_ST_unsafeFreezeImpl"
+    || name == "Data_Array_ST_clone"
+    || name == "Data_Array_ST_cloneImpl"
+    || name == "Data_Array_ST_peek"
+    || name == "Data_Array_ST_peekImpl"
+    || name == "Data_Array_ST_poke"
+    || name == "Data_Array_ST_pokeImpl"
+    || name == "Data_Array_ST_push"
+    || name == "Data_Array_ST_pushImpl"
+    || name == "Data_Array_ST_pushAll"
+    || name == "Data_Array_ST_pushAllImpl"
+    || name == "Data_Array_ST_pop"
+    || name == "Data_Array_ST_popImpl"
+    || name == "Data_Array_ST_length"
+    || name == "Data_Array_ST_lengthImpl"
+    || name == "Data_Array_ST_splice"
+    || name == "Data_Array_ST_spliceImpl"
+    || name == "Data_Array_ST_sort"
+    || name == "Data_Array_ST_sortBy"
+    || name == "Data_Array_ST_sortImpl"
+    || name == "Data_Array_ST_sortByImpl"
+    || name == "Data_Array_ST_shift"
+    || name == "Data_Array_ST_shiftImpl"
+    || name == "Data_Array_ST_unshift"
+    || name == "Data_Array_ST_unshiftImpl"
+    || name == "Data_Array_ST_unshiftAll"
+    || name == "Data_Array_ST_unshiftAllImpl"
+    || name == "Data_Array_ST_withArray"
+
 -- | Conservative purity and non-trapping check for parallel worker bodies.
 isPureExprWith :: String -> Map String PureFnInfo -> Set String -> NeutralExpr -> Boolean
-isPureExprWith currentMod pureFns allowedRec = go Set.empty
+isPureExprWith currentMod pureFns allowedRec = go false Set.empty
   where
-  go localBinds expr = case stripCodegenWrappers expr of
+  go inST localBinds expr = case stripCodegenWrappers expr of
     NeutralExpr (Local _ _) -> true
     NeutralExpr (Lit lit) -> case lit of
-      LitArray elems -> Array.all (go localBinds) elems
-      LitRecord props -> Array.all (\(Prop _ v) -> go localBinds v) props
+      LitArray elems -> Array.all (go inST localBinds) elems
+      LitRecord props -> Array.all (\(Prop _ v) -> go inST localBinds v) props
       _ -> true
     NeutralExpr (Var q@(Qualified mbMod (Ident nm))) ->
       let fullName = case mbMod of
@@ -252,54 +379,82 @@ isPureExprWith currentMod pureFns allowedRec = go Set.empty
           modStr = case mbMod of
             Just (ModuleName m) -> String.replaceAll (Pattern ".") (Replacement "_") m
             Nothing -> currentMod
-      in not (isEffectOrForbiddenMod modStr)
-           && (Map.member fullName pureFns
-                 || Set.member fullName allowedRec
-                 || isJust (knownPureExternalCost fullName)
-                 || isPureCtorVar q)
+      in (inST && isSafeLocalSTPrimName fullName)
+           || (not (isEffectOrForbiddenMod modStr)
+                 && (Map.member fullName pureFns
+                       || Set.member fullName allowedRec
+                       || isJust (knownPureExternalCost fullName)
+                       || isPureCtorVar q))
     NeutralExpr (PrimOp op) -> case op of
-      Op1 _ a -> go localBinds a
+      Op1 _ a -> go inST localBinds a
       Op2 op2 a b -> case op2 of
         -- Indexing an arbitrary captured array in parallel is safe only if the
         -- capture itself passed `isValueSendSync` (checked separately on outerFree).
-        OpArrayIndex -> go localBinds a && go localBinds b
-        _ -> go localBinds a && go localBinds b
+        OpArrayIndex -> go inST localBinds a && go inST localBinds b
+        _ -> go inST localBinds a && go inST localBinds b
     NeutralExpr (CtorSaturated (Qualified mbMod _) _ _ _ fields) ->
       let modStr = case mbMod of
             Just (ModuleName m) -> String.replaceAll (Pattern ".") (Replacement "_") m
             Nothing -> currentMod
       in not (isEffectOrForbiddenMod modStr)
-           && Array.all (\(Tuple _ e) -> go localBinds e) fields
-    NeutralExpr (Accessor target _) -> go localBinds target
+           && Array.all (\(Tuple _ e) -> go inST localBinds e) fields
+    NeutralExpr (Accessor target _) -> go inST localBinds target
     NeutralExpr (Update target props) ->
-      go localBinds target && Array.all (\(Prop _ v) -> go localBinds v) props
+      go inST localBinds target && Array.all (\(Prop _ v) -> go inST localBinds v) props
+    NeutralExpr (Abs ps body) ->
+      let binds' = foldl (\s (Tuple mbId lvl) -> Set.insert (localIdentOf mbId lvl) s) localBinds (NonEmptyArray.toArray ps)
+      in go inST binds' body
+    NeutralExpr (UncurriedAbs ps body) ->
+      let binds' = foldl (\s (Tuple mbId lvl) -> Set.insert (localIdentOf mbId lvl) s) localBinds ps
+      in go inST binds' body
     NeutralExpr (Let mbId lvl val body) ->
       let nm = localIdentOf mbId lvl
-      in go localBinds val && go (Set.insert nm localBinds) body
+      in go inST localBinds val && go inST (Set.insert nm localBinds) body
     NeutralExpr (LetRec _ binds body) ->
       let recNames = foldl (\s (Tuple (Ident n) _) -> Set.insert (sanitizeIdent n) s) localBinds (NonEmptyArray.toArray binds)
-      in Array.all (\(Tuple _ rhs) -> go recNames (stripLeadingLambdas rhs)) (NonEmptyArray.toArray binds)
-           && go recNames body
+      in Array.all (\(Tuple _ rhs) -> go inST recNames (stripLeadingLambdas rhs)) (NonEmptyArray.toArray binds)
+           && go inST recNames body
     NeutralExpr (Branch branches fallback) ->
-      Array.all (\(Pair c b) -> go localBinds c && go localBinds b) (NonEmptyArray.toArray branches)
-        && (isUnreachableFallback fallback || go localBinds fallback)
+      Array.all (\(Pair c b) -> go inST localBinds c && go inST localBinds b) (NonEmptyArray.toArray branches)
+        && (isUnreachableFallback fallback || go inST localBinds fallback)
+    NeutralExpr (EffectDefer inner) | inST -> go true localBinds inner
+    NeutralExpr (EffectPure inner) | inST -> go true localBinds inner
+    NeutralExpr (EffectBind mbId lvl val body) | inST ->
+      let nm = localIdentOf mbId lvl
+      in go true localBinds val && go true (Set.insert nm localBinds) body
+    NeutralExpr (UncurriedEffectAbs ps body) | inST ->
+      let binds' = foldl (\s (Tuple mbId lvl) -> Set.insert (localIdentOf mbId lvl) s) localBinds ps
+      in go true binds' body
+    NeutralExpr (PrimEffect pe) | inST -> case pe of
+      EffectRefNew v -> go true localBinds v
+      EffectRefRead r -> go true localBinds r
+      EffectRefWrite r v -> go true localBinds r && go true localBinds v
+    NeutralExpr (UncurriedEffectApp fn args) | inST ->
+      maybe false isSafeLocalSTPrimName (directCallName currentMod fn)
+        && Array.all (go true localBinds) args
     NeutralExpr (App fn args) ->
-      case matchFusedOptCall currentMod expr of
-        Just (OptArrayIndex arrE idxE) -> go localBinds arrE && go localBinds idxE
-        _ ->
-          let fnOk = case localVarName fn of
-                Just nm -> Set.member nm localBinds
-                Nothing -> go localBinds fn
-          in fnOk && Array.all (go localBinds) (NonEmptyArray.toArray args)
+      case directCallName currentMod fn, NonEmptyArray.toArray args of
+        Just "Control_Monad_ST_Internal_run", [ action ] -> go true localBinds action
+        _, _ -> case matchFusedOptCall currentMod expr of
+          Just (OptArrayIndex arrE idxE) -> go inST localBinds arrE && go inST localBinds idxE
+          Just (OptArrayUpdateAt idxE valE arrE) -> go inST localBinds idxE && go inST localBinds valE && go inST localBinds arrE
+          _ ->
+            let fnOk = case localVarName fn of
+                  Just nm -> Set.member nm localBinds
+                  Nothing -> go inST localBinds fn
+            in fnOk && Array.all (go inST localBinds) (NonEmptyArray.toArray args)
     NeutralExpr (UncurriedApp fn args) ->
-      case matchFusedOptCall currentMod expr of
-        Just (OptArrayIndex arrE idxE) -> go localBinds arrE && go localBinds idxE
-        _ ->
-          let fnOk = case localVarName fn of
-                Just nm -> Set.member nm localBinds
-                Nothing -> go localBinds fn
-          in fnOk && Array.all (go localBinds) args
-    -- Reject Effects, ST, Fail (outside unreachable Branch fallback), closures, dynamic CtorDef, PrimUndefined
+      case directCallName currentMod fn, args of
+        Just "Control_Monad_ST_Internal_run", [ action ] -> go true localBinds action
+        _, _ -> case matchFusedOptCall currentMod expr of
+          Just (OptArrayIndex arrE idxE) -> go inST localBinds arrE && go inST localBinds idxE
+          Just (OptArrayUpdateAt idxE valE arrE) -> go inST localBinds idxE && go inST localBinds valE && go inST localBinds arrE
+          _ ->
+            let fnOk = case localVarName fn of
+                  Just nm -> Set.member nm localBinds
+                  Nothing -> go inST localBinds fn
+            in fnOk && Array.all (go inST localBinds) args
+    -- Reject Effects, unsafe ST, Fail (outside unreachable Branch fallback), dynamic CtorDef, PrimUndefined
     _ -> false
 
   isPureCtorVar (Qualified mbMod (Ident nm)) =
@@ -319,6 +474,7 @@ hasSpecialLocalCapture r v =
     || Set.member v r.int32SliceVars
     || Set.member v r.sliceOnlyIntVars
     || Map.member v r.numArraySliceVars
+    || Map.member v r.f32ArraySliceVars
 
 -- | Same as `hasSpecialLocalCapture`, excluding read-only flat slice vars (`&[i32]`/`&[i64]`/`&[f64]`)
 -- | and `&Value` borrow params (`borrowedRefValVars`), which `AutoParCaps`/`AutoGpuCaps`
@@ -395,19 +551,59 @@ estimateExprCost currentMod pureFns allowedRec = go
               _ -> 1
         in addC { ops: w, hasLoop: false } (addC (go a) (go b))
     NeutralExpr (App fn args) ->
-      case matchFusedOptCall currentMod expr of
-        Just (OptArrayIndex arrE idxE) -> addC { ops: 3, hasLoop: false } (addC (go arrE) (go idxE))
-        _ ->
-          let fc = go fn
-              ac = foldl (\a e -> addC a (go e)) { ops: 0, hasLoop: false } (NonEmptyArray.toArray args)
-          in addC { ops: 1, hasLoop: false } (addC fc ac)
+      let argsArr = NonEmptyArray.toArray args
+      in case directCallName currentMod fn, argsArr of
+        Just "Control_Monad_ST_Internal_run", [ action ] -> go action
+        Just "Control_Monad_ST_Internal_for", [ lo, hi, body ] ->
+          let trip = case stripCodegenWrappers lo, stripCodegenWrappers hi of
+                NeutralExpr (Lit (LitInt a)), NeutralExpr (Lit (LitInt b)) | b > a -> min 4096 (b - a)
+                _, _ -> 32
+              bc = go body
+          in addC (addC (go lo) (go hi)) { ops: min 50000 (max 32 (max 1 bc.ops * trip)), hasLoop: true }
+        Just "Control_Monad_ST_Internal_while", [ cond, body ] ->
+          let c = addC (go cond) (go body)
+          in { ops: min 50000 (max 64 (max 1 c.ops * 32)), hasLoop: true }
+        Just "Control_Monad_ST_Internal_until", [ cond ] ->
+          let c = go cond
+          in { ops: min 50000 (max 64 (max 1 c.ops * 32)), hasLoop: true }
+        Just "Control_Monad_ST_Internal_foreach", [ arrE, body ] ->
+          let bc = go body
+          in addC (go arrE) { ops: min 50000 (max 32 (max 1 bc.ops * 32)), hasLoop: true }
+        _, _ -> case matchFusedOptCall currentMod expr of
+          Just (OptArrayIndex arrE idxE) -> addC { ops: 3, hasLoop: false } (addC (go arrE) (go idxE))
+          Just (OptArrayUpdateAt idxE valE arrE) -> addC { ops: 8, hasLoop: false } (addC (go idxE) (addC (go valE) (go arrE)))
+          _ ->
+            let fc = go fn
+                ac = foldl (\a e -> addC a (go e)) { ops: 0, hasLoop: false } argsArr
+                isLoopComb = maybe false isPureArrayLoopCombinator (directCallName currentMod fn)
+            in if isLoopComb then
+                 addC { ops: min 50000 (max 32 (ac.ops * 8)), hasLoop: true } fc
+               else addC { ops: 1, hasLoop: false } (addC fc ac)
     NeutralExpr (UncurriedApp fn args) ->
-      case matchFusedOptCall currentMod expr of
-        Just (OptArrayIndex arrE idxE) -> addC { ops: 3, hasLoop: false } (addC (go arrE) (go idxE))
-        _ ->
-          let fc = go fn
-              ac = foldl (\a e -> addC a (go e)) { ops: 0, hasLoop: false } args
-          in addC { ops: 1, hasLoop: false } (addC fc ac)
+      case directCallName currentMod fn, args of
+        Just "Control_Monad_ST_Internal_run", [ action ] -> go action
+        _, _ -> case matchFusedOptCall currentMod expr of
+          Just (OptArrayIndex arrE idxE) -> addC { ops: 3, hasLoop: false } (addC (go arrE) (go idxE))
+          Just (OptArrayUpdateAt idxE valE arrE) -> addC { ops: 8, hasLoop: false } (addC (go idxE) (addC (go valE) (go arrE)))
+          _ ->
+            let fc = go fn
+                ac = foldl (\a e -> addC a (go e)) { ops: 0, hasLoop: false } args
+                isLoopComb = maybe false isPureArrayLoopCombinator (directCallName currentMod fn)
+            in if isLoopComb then
+                 addC { ops: min 50000 (max 32 (ac.ops * 8)), hasLoop: true } fc
+               else addC { ops: 1, hasLoop: false } (addC fc ac)
+    NeutralExpr (EffectDefer inner) -> go inner
+    NeutralExpr (EffectPure inner) -> go inner
+    NeutralExpr (UncurriedEffectAbs _ body) -> go body
+    NeutralExpr (EffectBind _ _ val body) -> addC (go val) (go body)
+    NeutralExpr (PrimEffect pe) -> case pe of
+      EffectRefNew v -> addC { ops: 2, hasLoop: false } (go v)
+      EffectRefRead r -> addC { ops: 1, hasLoop: false } (go r)
+      EffectRefWrite r v -> addC { ops: 2, hasLoop: false } (addC (go r) (go v))
+    NeutralExpr (UncurriedEffectApp _ args) ->
+      foldl (\a e -> addC a (go e)) { ops: 3, hasLoop: false } args
+    NeutralExpr (Abs _ body) -> go body
+    NeutralExpr (UncurriedAbs _ body) -> go body
     NeutralExpr (CtorSaturated _ _ _ _ fields) ->
       foldl (\a (Tuple _ e) -> addC a (go e)) { ops: 1, hasLoop: false } fields
     NeutralExpr (Accessor target _) -> addC { ops: 1, hasLoop: false } (go target)
@@ -505,27 +701,28 @@ planFromCost :: ParOpKind -> Int -> Boolean -> ParPlan
 planFromCost opKind rawOps hasLoop =
   let
     effOps = max 1 (if hasLoop then max 32 rawOps else rawOps)
+    heavyLoop = hasLoop && effOps >= 10000
     minLen = case opKind of
       ParMap ->
-        let cMin = max 64 ((1800000 + effOps - 1) / effOps)
+        let cMin = max (if heavyLoop then 16 else 64) ((1800000 + effOps - 1) / effOps)
         in if effOps <= 4 then max 200000 cMin
            else if effOps <= 12 then max 64000 cMin
            else cMin
       ParZipWith ->
-        let cMin = max 64 ((1800000 + effOps - 1) / effOps)
+        let cMin = max (if heavyLoop then 16 else 64) ((1800000 + effOps - 1) / effOps)
         in if effOps <= 4 then max 200000 cMin
            else if effOps <= 12 then max 64000 cMin
            else cMin
       ParFilter ->
-        let cMin = max 128 ((2200000 + effOps - 1) / effOps)
+        let cMin = max (if heavyLoop then 16 else 128) ((2200000 + effOps - 1) / effOps)
         in if effOps <= 8 then max 100000 cMin
            else cMin
       ParFold ->
-        let cMin = max 128 ((2200000 + effOps - 1) / effOps)
+        let cMin = max (if heavyLoop then 16 else 128) ((2200000 + effOps - 1) / effOps)
         in if effOps <= 4 then max 500000 cMin
            else if effOps <= 12 then max 64000 cMin
            else cMin
-    minChunk = max 16 (min 4096 (minLen / 16))
+    minChunk = if heavyLoop then 1 else max 16 (min 4096 (minLen / 16))
   in
     { minLen, minChunk, estimatedOps: effOps, hasLoop }
 
@@ -534,169 +731,6 @@ parOutKind
   -> ValueEnums
   -> String
   -> ExprType
-  -> Maybe { elemTy :: ExprType, isInt32 :: Boolean, wrap :: String -> String }
-parOutKind threaded valueEnums currentMod outTy = case unwrapType outTy of
-  Int -> Just { elemTy: Int, isInt32: true, wrap: \v -> "crate::mk_int32_array(" <> v <> ")" }
-  Number -> Just { elemTy: Number, isInt32: false, wrap: \v -> "crate::mk_number_array(" <> v <> ")" }
-  Boolean | not threaded ->
-    Just { elemTy: Boolean, isInt32: false, wrap: \v -> "crate::mk_array(" <> v <> ".into_iter().map(purust_core::Value::Bool).collect())" }
-  Char | not threaded ->
-    Just { elemTy: Char, isInt32: false, wrap: \v -> "crate::mk_array(" <> v <> ".into_iter().map(purust_core::Value::Char).collect())" }
-  _ | not threaded && isScalarCopyType valueEnums currentMod outTy ->
-    case unwrapType outTy of
-      Unit -> Just { elemTy: Unit, isInt32: false, wrap: \v -> "crate::mk_array(" <> v <> ".into_iter().map(|_| purust_core::Value::Unit).collect())" }
-      _ -> Just { elemTy: outTy, isInt32: false, wrap: \v -> "crate::mk_array(" <> v <> ".into_iter().map(|__pe| __pe.__purust_box()).collect())" }
-  _ | threaded && isValueSendSync true valueEnums currentMod outTy ->
-    Just { elemTy: Any, isInt32: false, wrap: \v -> "crate::mk_array(" <> v <> ")" }
-  _ -> Nothing
-
--- | Match associative 32-bit Int fold steps `op acc elemExpr` (or `op elemExpr acc`)
--- | where `accParam` does not appear free in `elemExpr`.
--- | Strictly excludes `Number` (`f64`) to preserve IEEE-754 non-associativity.
--- | `OpMultiply` is accepted only when `elemExpr` is proven within `[-2^21, 2^21]`
--- | so sequential JS `int_mul` matches exact associative 32-bit `wrapping_mul`.
-matchAssocIntFold :: String -> String -> NeutralExpr -> Maybe { op :: FoldAssocOp, elemExpr :: NeutralExpr }
-matchAssocIntFold currentMod accParam rawBody
-  | accParam == "_" = Nothing
-  | otherwise = go rawBody
-  where
-  splitSym a b =
-    if localVarName a == Just accParam && not (Set.member accParam (freeVariables b)) then Just b
-    else if localVarName b == Just accParam && not (Set.member accParam (freeVariables a)) then Just a
-    else Nothing
-  go e = case stripCodegenWrappers e of
-    NeutralExpr (PrimOp (Op2 (OpIntNum OpAdd) a b)) ->
-      map (\elemExpr -> { op: FoldAddI32, elemExpr }) (splitSym a b)
-    NeutralExpr (PrimOp (Op2 (OpIntNum OpMultiply) a b)) ->
-      case splitSym a b of
-        Just elemExpr | isJust (exprSmallIntBound elemExpr) -> Just { op: FoldMulI32, elemExpr }
-        _ -> Nothing
-    NeutralExpr (PrimOp (Op2 OpIntBitAnd a b)) ->
-      map (\elemExpr -> { op: FoldBitAndI32, elemExpr }) (splitSym a b)
-    NeutralExpr (PrimOp (Op2 OpIntBitOr a b)) ->
-      map (\elemExpr -> { op: FoldBitOrI32, elemExpr }) (splitSym a b)
-    NeutralExpr (PrimOp (Op2 OpIntBitXor a b)) ->
-      map (\elemExpr -> { op: FoldBitXorI32, elemExpr }) (splitSym a b)
-    NeutralExpr (App fn args) -> matchBitOrOrdCall fn (NonEmptyArray.toArray args)
-    NeutralExpr (UncurriedApp fn args) -> matchBitOrOrdCall fn args
-    NeutralExpr (Let mbId lvl val inner)
-      | not (Set.member accParam (freeVariables val)) ->
-          let nm = localIdentOf mbId lvl
-          in if nm == accParam || nm == "_" then Nothing
-             else map (\m -> m { elemExpr = NeutralExpr (Let mbId lvl val m.elemExpr) }) (go inner)
-    NeutralExpr (Branch branches def) -> case NonEmptyArray.toArray branches of
-      [ Pair cond arm ] -> matchMinMaxBranch cond arm def
-      _ -> Nothing
-    _ -> Nothing
-
-  matchBitOrOrdCall fn args = case directCallName currentMod fn, args of
-    Just "Data_Int_Bits_and", [ a, b ] -> map (\elemExpr -> { op: FoldBitAndI32, elemExpr }) (splitSym a b)
-    Just "Data_Int_Bits_or", [ a, b ] -> map (\elemExpr -> { op: FoldBitOrI32, elemExpr }) (splitSym a b)
-    Just "Data_Int_Bits_xor", [ a, b ] -> map (\elemExpr -> { op: FoldBitXorI32, elemExpr }) (splitSym a b)
-    Just "Data_Ord_min", [ dict, a, b ]
-      | directCallName currentMod dict == Just "Data_Ord_ordInt" ->
-          map (\elemExpr -> { op: FoldMinI32, elemExpr }) (splitSym a b)
-    Just "Data_Ord_max", [ dict, a, b ]
-      | directCallName currentMod dict == Just "Data_Ord_ordInt" ->
-          map (\elemExpr -> { op: FoldMaxI32, elemExpr }) (splitSym a b)
-    _, _ -> Nothing
-
-  matchMinMaxBranch cond arm def = case stripCodegenWrappers cond of
-    NeutralExpr (PrimOp (Op2 (OpIntOrd ordOp) lhs rhs)) ->
-      let
-        isAcc x = localVarName x == Just accParam
-        checkWith other isLtLike accOnTrue =
-          if Set.member accParam (freeVariables other) then Nothing
-          else
-            let op = if isLtLike == accOnTrue then FoldMinI32 else FoldMaxI32
-            in Just { op, elemExpr: other }
-        ltLike = ordOp == OpLt || ordOp == OpLte
-        gtLike = ordOp == OpGt || ordOp == OpGte
-      in
-        if not (ltLike || gtLike) then Nothing
-        else if isAcc lhs && isAcc arm && sameSimpleExpr rhs def then
-          checkWith rhs ltLike true
-        else if isAcc lhs && isAcc def && sameSimpleExpr rhs arm then
-          checkWith rhs ltLike false
-        else if isAcc rhs && isAcc arm && sameSimpleExpr lhs def then
-          checkWith lhs gtLike true
-        else if isAcc rhs && isAcc def && sameSimpleExpr lhs arm then
-          checkWith lhs gtLike false
-        else Nothing
-    _ -> Nothing
-
-  sameSimpleExpr x y = case stripCodegenWrappers x, stripCodegenWrappers y of
-    NeutralExpr (Local _ _), NeutralExpr (Local _ _) -> localVarName x == localVarName y
-    NeutralExpr (Lit (LitInt a)), NeutralExpr (Lit (LitInt b)) -> a == b
-    _, _ -> false
-
-foldAssocCombineRust :: FoldAssocOp -> String
-foldAssocCombineRust = case _ of
-  FoldAddI32 -> "|__pa: i32, __pb: i32| __pa.wrapping_add(__pb)"
-  FoldMulI32 -> "|__pa: i32, __pb: i32| __pa.wrapping_mul(__pb)"
-  FoldBitAndI32 -> "|__pa: i32, __pb: i32| __pa & __pb"
-  FoldBitOrI32 -> "|__pa: i32, __pb: i32| __pa | __pb"
-  FoldBitXorI32 -> "|__pa: i32, __pb: i32| __pa ^ __pb"
-  FoldMinI32 -> "|__pa: i32, __pb: i32| __pa.min(__pb)"
-  FoldMaxI32 -> "|__pa: i32, __pb: i32| __pa.max(__pb)"
-
-wrapParMapSlice :: ParPlan -> Boolean -> String -> String -> String -> (String -> String) -> String -> String
-wrapParMapSlice plan withIndex sliceVar elemPat closureBody wrapOut seqArm =
-  let
-    parFn = if withIndex then "par_map_indexed_slice" else "par_map_slice"
-    parParams = if withIndex then "|__map_i, " <> elemPat <> "|" else "|" <> elemPat <> "|"
-    parCall = "purust_core::purust_par::" <> parFn <> "(" <> sliceVar <> ", " <> show plan.minChunk <> "usize, " <> parParams <> " {\n" <> closureBody <> "\n            })"
-  in
-    "if " <> sliceVar <> ".len() >= " <> show plan.minLen <> "usize {\n"
-      <> "            " <> wrapOut parCall <> "\n"
-      <> "        } else {\n"
-      <> seqArm <> "\n"
-      <> "        }"
-
-wrapParFilterSlice :: ParPlan -> Boolean -> String -> String -> String -> String -> String -> String
-wrapParFilterSlice plan isCopy sliceVar elemPat predBody wrapFn seqArm =
-  let
-    parFn = if isCopy then "par_filter_copy_slice" else "par_filter_clone_slice"
-    parCall = "purust_core::purust_par::" <> parFn <> "(" <> sliceVar <> ", " <> show plan.minChunk <> "usize, |" <> elemPat <> "| {\n" <> predBody <> "\n            })"
-  in
-    "if " <> sliceVar <> ".len() >= " <> show plan.minLen <> "usize {\n"
-      <> "            " <> wrapFn <> "(" <> parCall <> ")\n"
-      <> "        } else {\n"
-      <> seqArm <> "\n"
-      <> "        }"
-
-wrapParZipSlice :: ParPlan -> String -> String -> String -> String -> String -> (String -> String) -> String -> String
-wrapParZipSlice plan sliceA sliceB lenVar paramsPat closureBody wrapOut seqArm =
-  let
-    parCall = "purust_core::purust_par::par_zip_with_slice(&" <> sliceA <> "[.." <> lenVar <> "], &" <> sliceB <> "[.." <> lenVar <> "], " <> show plan.minChunk <> "usize, |" <> paramsPat <> "| {\n" <> closureBody <> "\n            })"
-  in
-    "if " <> lenVar <> " >= " <> show plan.minLen <> "usize {\n"
-      <> "            " <> wrapOut parCall <> "\n"
-      <> "        } else {\n"
-      <> seqArm <> "\n"
-      <> "        }"
-
-wrapParFoldSlice :: ParPlan -> FoldAssocOp -> String -> String -> String -> String -> String
-wrapParFoldSlice plan assocOp sliceVar paramsPat mapBody seqArm =
-  "if " <> sliceVar <> ".len() >= " <> show plan.minLen <> "usize && ((__fl_acc as i32) as i64) == __fl_acc {\n"
-    <> "            __fl_acc = purust_core::purust_par::par_foldl_i32_slice(" <> sliceVar <> ", __fl_acc as i32, " <> show plan.minChunk <> "usize, |" <> paramsPat <> "| {\n" <> mapBody <> "\n            }, " <> foldAssocCombineRust assocOp <> ") as i64;\n"
-    <> "        } else {\n"
-    <> seqArm <> "\n"
-    <> "        }"
-
-wrapParFoldRange :: ParPlan -> FoldAssocOp -> Boolean -> String -> String -> String -> String
-wrapParFoldRange plan assocOp bidir paramName mapBody seqArm =
-  let
-    bidirStr = if bidir then "true" else "false"
-    lenExpr =
-      if bidir then
-        "if __rf_lo <= __rf_hi { (__rf_hi as i128 - __rf_lo as i128 + 1) as u64 } else { (__rf_lo as i128 - __rf_hi as i128 + 1) as u64 }"
-      else
-        "if __rf_lo <= __rf_hi { (__rf_hi as i128 - __rf_lo as i128 + 1) as u64 } else { 0u64 }"
-  in
-    "    let __rf_par_len: u64 = " <> lenExpr <> ";\n"
-      <> "    if __rf_par_len >= " <> show plan.minLen <> "u64 && ((__fl_acc as i32) as i64) == __fl_acc {\n"
-      <> "        __fl_acc = purust_core::purust_par::par_foldl_i32_range(__rf_lo, __rf_hi, " <> bidirStr <> ", __fl_acc as i32, " <> show plan.minChunk <> "usize, |" <> paramName <> ": i64| {\n" <> mapBody <> "\n        }, " <> foldAssocCombineRust assocOp <> ") as i64;\n"
-      <> "    } else {\n"
-      <> seqArm
-      <> "    }\n"
+  -> Maybe { elemTy :: ExprType, isInt32 :: Boolean, elemWrap :: String -> String, wrap :: String -> String }
+parOutKind threaded valueEnums currentMod =
+  AutoParWrap.parOutKind (isScalarCopyType valueEnums currentMod) (isValueSendSync true valueEnums currentMod) threaded

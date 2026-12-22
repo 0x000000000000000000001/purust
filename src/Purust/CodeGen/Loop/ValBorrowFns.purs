@@ -9,7 +9,7 @@ import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..))
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Newtype (unwrap)
@@ -17,7 +17,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, freeVariables, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (ArrayIntrinsic(..))
 import Purust.CodeGen.Ir.Core (dedupArgs, directSelfCallsOnly, exprSizeWithin, hasTailSelfCall)
 import Purust.CodeGen.Ir.TailJoin (matchTailUnitJoin)
@@ -149,23 +149,45 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
                 Array.any (\(Tuple i a) -> Set.member i cIdxs && goF a) (Array.mapWithIndex Tuple as)
               Nothing -> false
         _ -> false
-    varConsumedForReuse cMap target = goR
+    varConsumedForReuse cMap allowSmallBindReuse target = goR false
       where
+      isClosedRecArrBind arr cb = case stripCodegenWrappers arr of
+        NeutralExpr (UncurriedApp rFn [ loE, hiE ]) | directCallName modNameStr rFn == Just "Data_Array_rangeImpl" ->
+          isSmallLitRange loE hiE && cbMentionsTarget cb
+        NeutralExpr (App rFn rArgs)
+          | directCallName modNameStr rFn == Just "Data_Array_range"
+          , [ loE, hiE ] <- NonEmptyArray.toArray rArgs ->
+              isSmallLitRange loE hiE && cbMentionsTarget cb
+        NeutralExpr (Lit (LitArray xs)) ->
+          let d = Array.length xs
+          in d >= 1 && d <= 32 && cbMentionsTarget cb
+        _ -> false
+      isSmallLitRange loE hiE = case stripCodegenWrappers loE, stripCodegenWrappers hiE of
+        NeutralExpr (Lit (LitInt a)), NeutralExpr (Lit (LitInt b)) ->
+          let d = if a <= b then b - a + 1 else a - b + 1
+          in d >= 1 && d <= 32
+        _, _ -> false
+      cbMentionsTarget cb = case extractDirectAbsParams 1 cb of
+        Just (Tuple [ elP ] cbBody) -> elP /= target && exprMentionsVar target cbBody
+        _ -> false
       rootOf e = case stripCodegenWrappers e of
         NeutralExpr (Accessor b (GetProp _)) -> rootOf b
         _ -> localVarName e
-      isOwningCall fn args =
+      isOwningCall inLoop fn args =
         case arrayIntrinsicCall modNameStr false fn args of
           Just (TraverseArray { arr }) | localVarName arr == Just target -> true
+          Just (MapArray { arr }) | not inLoop && localVarName arr == Just target -> true
+          Just (ArrayBindArray { arr, fn: cb }) | allowSmallBindReuse && not inLoop && isClosedRecArrBind arr cb -> true
           Just (FoldArray { init }) | varMayFlow cMap target init -> true
           Just (FoldWithIndexArray { init }) | varMayFlow cMap target init -> true
           _ -> case directCallName modNameStr fn of
             Just fnNm ->
               let isStdMutator =
                     fnNm == "Data_Traversable_traverse" || fnNm == "Data_Traversable_traverseArrayImpl"
-                      || fnNm == "Data_Array_updateAt" || fnNm == "Data_Array_modifyAt"
-                      || fnNm == "Data_Array_snoc" || fnNm == "Data_Array_cons"
-                      || fnNm == "Data_Array_deleteAt" || fnNm == "Data_Array_insertAt"
+                      || fnNm == "Data_Array_updateAt" || fnNm == "Data_Array__updateAt" || fnNm == "Data_Array_modifyAt"
+                      || fnNm == "Data_Array_snoc" || fnNm == "Data_Array_snocImpl" || fnNm == "Data_Array_cons"
+                      || fnNm == "Data_Array_deleteAt" || fnNm == "Data_Array__deleteAt"
+                      || fnNm == "Data_Array_insertAt" || fnNm == "Data_Array__insertAt"
                       || fnNm == "Data_Array_reverse" || fnNm == "Data_Array_sortBy"
                       || fnNm == "Data_Map_Internal_insert" || fnNm == "Data_Map_Internal_insertWith"
                       || fnNm == "Data_Map_Internal_delete" || fnNm == "Data_Map_Internal_alter"
@@ -179,32 +201,32 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
                        (Array.mapWithIndex Tuple args)
                    Nothing -> false
             Nothing -> false
-      goR e@(NeutralExpr syn) = case syn of
-        Typed _ inner -> goR inner
-        Syn.TypeApp inner _ -> goR inner
+      goR inLoop e@(NeutralExpr syn) = case syn of
+        Typed _ inner -> goR inLoop inner
+        Syn.TypeApp inner _ -> goR inLoop inner
         Update base _ | rootOf base == Just target -> true
         App fn as
-          | isOwningCall fn (NonEmptyArray.toArray as) -> true
+          | isOwningCall inLoop fn (NonEmptyArray.toArray as) -> true
           | Just ai <- inlineArrayIntrinsicParts fn (NonEmptyArray.toArray as) ->
-              Array.any goR ai.extras || (not (Array.elem target ai.params) && goR ai.cbBody)
+              Array.any (goR inLoop) ai.extras || (not (Array.elem target ai.params) && goR inLoop ai.cbBody)
         UncurriedApp fn as
-          | isOwningCall fn as -> true
+          | isOwningCall inLoop fn as -> true
           | Just ai <- inlineArrayIntrinsicParts fn as ->
-              Array.any goR ai.extras || (not (Array.elem target ai.params) && goR ai.cbBody)
+              Array.any (goR inLoop) ai.extras || (not (Array.elem target ai.params) && goR inLoop ai.cbBody)
         Let mbId lvl v b ->
           let nm = identOf mbId lvl
           in case matchTailUnitJoin nm v b of
-            Just joinBody -> goR joinBody || (nm /= target && goR b)
-            Nothing -> goR v || (nm /= target && goR b) || (nm /= target && varMayFlow cMap target v && varConsumedForReuse cMap nm b)
+            Just joinBody -> goR inLoop joinBody || (nm /= target && goR inLoop b)
+            Nothing -> goR inLoop v || (nm /= target && goR inLoop b) || (nm /= target && varMayFlow cMap target v && varConsumedForReuse cMap false nm b)
         LetRec _ bs b -> case matchDirectLetRec bs b of
           Just lr ->
             let shadowedLr = lr.nSan == target || Array.elem target lr.params
-            in (not shadowedLr && goR lr.lrBody) || (lr.nSan /= target && goR b)
+            in (not shadowedLr && goR true lr.lrBody) || (lr.nSan /= target && goR inLoop b)
           Nothing -> false
         Abs _ _ -> false
         UncurriedAbs _ _ -> false
         UncurriedEffectAbs _ _ -> false
-        _ -> Array.any goR (exprChildren e)
+        _ -> Array.any (goR inLoop) (exprChildren e)
     hasValBorrowUse knownBorrows target = goU
       where
       isReadArrayCall fn args = case directCallName modNameStr fn of
@@ -259,11 +281,21 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
          else case extractAbsParams (Array.length argTypes) innerExpr of
            Just (Tuple params body) | not (isEffectNode body) && exprSizeWithin 4000 body ->
              let deduped = dedupArgs params
+                 retIsClosedRecArr = case unwrapType (extractFinalRetType fnTy) of
+                   Array elTy -> case unwrapType elTy of
+                     Record (Row _ Nothing) -> true
+                     _ -> false
+                   _ -> false
                  valParams = Array.mapMaybe (\(Tuple i (Tuple pNm ty)) ->
                    let pSan = sanitizeIdent pNm
                        repr = codegenExprTypeWithValueEnums valueEnums modNameStr false ty
+                       pIsClosedRecArr = case unwrapType ty of
+                         Array elTy -> case unwrapType elTy of
+                           Record (Row _ Nothing) -> true
+                           _ -> false
+                         _ -> false
                    in if pSan /= "_" && repr == "crate::UnknownType" && exprMentionsVar pSan body
-                        then Just { idx: i, pSan }
+                        then Just { idx: i, pSan, allowSmallBindReuse: retIsClosedRecArr && pIsClosedRecArr }
                         else Nothing
                  ) (Array.mapWithIndex Tuple (Array.zip deduped argTypes))
              in if Array.null valParams then Nothing else Just { identName, body, valParams }
@@ -272,7 +304,7 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
     stepConsumed curMap = Map.fromFoldable $ Array.mapMaybe (\s ->
       let curSet = fromMaybe Set.empty (Map.lookup s.identName curMap)
           nextSet = Set.fromFoldable $ Array.mapMaybe (\p ->
-            if Set.member p.idx curSet || varConsumedForReuse curMap p.pSan s.body
+            if Set.member p.idx curSet || varConsumedForReuse curMap p.allowSmallBindReuse p.pSan s.body
               then Just p.idx
               else Nothing) s.valParams
       in if Set.isEmpty nextSet then Nothing else Just (Tuple s.identName nextSet)

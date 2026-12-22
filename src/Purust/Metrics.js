@@ -1,4 +1,4 @@
-// Like altbak's Bench clock, use monotonic elapsed time, never Date.now().
+// Like polypurs's Bench clock, use monotonic elapsed time, never Date.now().
 import { performance } from "node:perf_hooks";
 
 let quietFlag = process.env.PURUST_QUIET === "1";

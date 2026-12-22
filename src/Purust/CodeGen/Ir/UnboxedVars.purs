@@ -88,6 +88,10 @@ matchFusedOptCall currentMod val =
           | isJustFn jArg && isNothingVal nArg -> Just (OptCharAt idxArg sArg)
         Just "Data_Array_indexImpl", [ jArg, nArg, arrArg, idxArg ]
           | isJustFn jArg && isNothingVal nArg -> Just (OptArrayIndex arrArg idxArg)
+        Just "Data_Array__updateAt", [ jArg, nArg, idxArg, valArg, arrArg ]
+          | isJustFn jArg && isNothingVal nArg -> Just (OptArrayUpdateAt idxArg valArg arrArg)
+        Just "Data_Array_updateAt", [ idxArg, valArg, arrArg ] ->
+          Just (OptArrayUpdateAt idxArg valArg arrArg)
         Just "Data_Array_findIndexImpl", [ jArg, nArg, predArg, arrArg ]
           | isJustFn jArg && isNothingVal nArg -> Just (OptArrayFindIndex predArg arrArg)
         Just "Data_Array_findIndex", [ predArg, arrArg ] ->

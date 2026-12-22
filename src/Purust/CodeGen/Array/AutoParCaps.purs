@@ -14,20 +14,18 @@ module Purust.CodeGen.Array.AutoParCaps
 import Prelude
 
 import Data.Array as Array
-import Data.Array.NonEmpty as NonEmptyArray
 import Data.Foldable (foldl)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust)
 import Data.Set as Set
 import Data.String as String
-import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
-import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
+import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
 import Purust.CodeGen.Array.AutoPar (ParOpKind, ParPlan, estimateExprCost, hasSpecialLocalCapture, hasSpecialLocalCaptureExceptSlices, isPureExprWith, isValueSendSync, planFromCost)
 import Purust.CodeGen.Array.IntSliceCaps (onlyUsedAsIntArraySlice)
-import Purust.CodeGen.TypeRepr (exprChildren, freeVariables, unwrapType)
+import Purust.CodeGen.TypeRepr (freeVariables, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Types (ReuseContext)
 import Purust.DataLayout (ValueEnums)
 
@@ -35,6 +33,7 @@ data ParSliceCapKind
   = ParCapInt32
   | ParCapInt64
   | ParCapNumber
+  | ParCapFloat32
 
 derive instance eqParSliceCapKind :: Eq ParSliceCapKind
 
@@ -50,17 +49,6 @@ type ParCapPlan =
   { plan :: ParPlan
   , sliceCaps :: Array ParSliceCap
   }
-
-usedInsideLetRec :: String -> NeutralExpr -> Boolean
-usedInsideLetRec target = go false
-  where
-  go inRec e@(NeutralExpr syn) =
-    if not (Set.member target (freeVariables e)) then false
-    else case syn of
-      LetRec _ bs b ->
-        Array.any (\(Tuple _ rhs) -> Set.member target (freeVariables rhs)) (NonEmptyArray.toArray bs)
-          || go inRec b
-      _ -> Array.any (go inRec) (exprChildren e)
 
 -- | Like `AutoPar.analyzeParBody`, additionally accepting up to 4 read-only captured
 -- | `Array Int` (`&[i32]`/`&[i64]`) or `Array Number` (`&[f64]`) variables even in
@@ -94,13 +82,20 @@ analyzeParBodyWithCaps valueEnums currentMod reuseContext bound localParams opKi
                   Nothing ->
                     let sv = "__purust_pcap_" <> show (Array.length caps)
                     in Just (Array.snoc caps { varName: v, sliceVar: sv, kind: ParCapInt32, needsExtract: true, isBorrowedRef: Set.member v reuseContext.borrowedRefValVars })
-              Number | onlyUsedAsIntArraySlice currentMod v body && not (usedInsideLetRec v body) ->
+              Number | onlyUsedAsIntArraySlice currentMod v body ->
                 case Map.lookup v reuseContext.numArraySliceVars of
                   Just existingSv ->
                     Just (Array.snoc caps { varName: v, sliceVar: existingSv, kind: ParCapNumber, needsExtract: false, isBorrowedRef: false })
                   Nothing ->
                     let sv = "__purust_pcap_" <> show (Array.length caps)
                     in Just (Array.snoc caps { varName: v, sliceVar: sv, kind: ParCapNumber, needsExtract: true, isBorrowedRef: Set.member v reuseContext.borrowedRefValVars })
+              _ | isFloat32Type elemTy && onlyUsedAsIntArraySlice currentMod v body ->
+                case Map.lookup v reuseContext.f32ArraySliceVars of
+                  Just existingSv ->
+                    Just (Array.snoc caps { varName: v, sliceVar: existingSv, kind: ParCapFloat32, needsExtract: false, isBorrowedRef: false })
+                  Nothing ->
+                    let sv = "__purust_pcap_" <> show (Array.length caps)
+                    in Just (Array.snoc caps { varName: v, sliceVar: sv, kind: ParCapFloat32, needsExtract: true, isBorrowedRef: Set.member v reuseContext.borrowedRefValVars })
               _ -> Nothing
             _ -> Nothing
         classify acc v = do
@@ -143,6 +138,12 @@ applyParSliceCaps caps ctx0 =
         }
     ParCapNumber ->
       r { numArraySliceVars = Map.insert c.varName c.sliceVar r.numArraySliceVars
+        , sliceOnlyIntVars = Set.insert c.varName r.sliceOnlyIntVars
+        , borrowedRefValVars = Set.delete c.varName r.borrowedRefValVars
+        }
+    ParCapFloat32 ->
+      r { f32ArraySliceVars = Map.insert c.varName c.sliceVar r.f32ArraySliceVars
+        , sliceOnlyIntVars = Set.insert c.varName r.sliceOnlyIntVars
         , borrowedRefValVars = Set.delete c.varName r.borrowedRefValVars
         }
 
@@ -160,6 +161,7 @@ wrapParSliceCaptures caps parArm seqArm =
         exprs = map (\c ->
           let fn = case c.kind of
                 ParCapNumber -> "purust_core::purust_par::extract_f64_slice"
+                ParCapFloat32 -> "purust_core::purust_par::extract_f32_slice"
                 _ -> "purust_core::purust_par::extract_i32_slice"
               refArg = if c.isBorrowedRef then c.varName else "&" <> c.varName
           in fn <> "(" <> refArg <> ")"

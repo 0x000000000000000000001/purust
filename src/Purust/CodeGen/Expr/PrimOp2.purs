@@ -19,6 +19,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32MulWith, isLargeIntMulLiteral, isNativeInt32ExprWith, literalPositiveInt32, literalPowerOfTwoMask, viewSliceOf)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, isBorrowableLocal)
@@ -30,11 +31,10 @@ import Purust.Opt.STArrayOpt (shiftFromPowerOfTwoMask)
 
 emitPrimOp2Arm :: ExprCtx -> BackendOperator2 -> NeutralExpr -> NeutralExpr -> String
 emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } op a b =
-  let aliveForA = Set.union alive (freeVariables b)
-      { scalarOperand: scalarOperandA } = mkExprHelpers (ctx { alive = aliveForA })
-      { scalarOperand: scalarOperandB } = mkExprHelpers ctx
+  let { scalarOperand } = mkExprHelpers ctx
   in
-    let aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound a
+    let aliveForA = Set.union alive (freeVariables b)
+        aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound a
         bTy = inferTypeExpr currentMod aritiesMap globalClassFields bound b
         mkAStrRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForA false a
         -- The right operand of `&&`/`||` is the value of the whole expression
@@ -45,14 +45,14 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
           OpBooleanOr -> mbLoop
           _ -> argLoopContext mbLoop
         mkBStrRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext bLoop aritiesMap globalClassFields bound alive false b
-        aStrInt _ = scalarOperandA Int a aTy mkAStrRaw
-        bStrInt _ = scalarOperandB Int b bTy mkBStrRaw
-        aStrBool _ = scalarOperandA Boolean a aTy mkAStrRaw
-        bStrBool _ = scalarOperandB Boolean b bTy mkBStrRaw
-        aStrNum _ = scalarOperandA Number a aTy mkAStrRaw
-        bStrNum _ = scalarOperandB Number b bTy mkBStrRaw
-        aStrChar _ = scalarOperandA Char a aTy mkAStrRaw
-        bStrChar _ = scalarOperandB Char b bTy mkBStrRaw
+        aStrInt _ = scalarOperand Int a aTy mkAStrRaw
+        bStrInt _ = scalarOperand Int b bTy mkBStrRaw
+        aStrBool _ = scalarOperand Boolean a aTy mkAStrRaw
+        bStrBool _ = scalarOperand Boolean b bTy mkBStrRaw
+        aStrNum _ = scalarOperand Number a aTy mkAStrRaw
+        bStrNum _ = scalarOperand Number b bTy mkBStrRaw
+        aStrChar _ = scalarOperand Char a aTy mkAStrRaw
+        bStrChar _ = scalarOperand Char b bTy mkBStrRaw
         aStrStr _ = boxUnbox renames valueEnums globalClassFields currentMod String aTy (mkAStrRaw unit)
         bStrStr _ = boxUnbox renames valueEnums globalClassFields currentMod String bTy (mkBStrRaw unit)
         strOrdOperand canBorrow operand _ mkFallbackStr =
@@ -70,8 +70,17 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
           NeutralExpr (Accessor rec (GetProp field))
             | not reuseContext.devMode
             , Just nm <- localVarName rec
+            , Just dr <- Map.lookup nm reuseContext.directRecPtrVars
+            , Set.member field dr.fieldSet
+            , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName field)
+            , canBorrow || Set.member nm alive || not (Set.member nm (freeVariables b)) ->
+                "(" <> dr.ptrVar <> "." <> recordFieldIdent renames field <> ".as_ref().unwrap().unwrap_string_ref())"
+          NeutralExpr (Accessor rec (GetProp field))
+            | not reuseContext.devMode
+            , Just nm <- localVarName rec
             , not (Map.member nm reuseContext.unboxedVars)
             , not (Map.member nm reuseContext.unboxedRecStateVars)
+            , not (Map.member nm reuseContext.directRecPtrVars)
             , not (Array.elem field [ "", "unwrap", "clone", "as_ref", "vals", "call" ])
             , recTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound rec
             , codegenExprTypeWithValueEnums valueEnums currentMod false recTy == "crate::UnknownType"
@@ -215,7 +224,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                 let cAlive = if canBorrow then alive else aliveForA
                     cTy = inferTypeExpr currentMod aritiesMap globalClassFields bound cArg
                     mkCRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound cAlive false cArg
-                    cCode = (if canBorrow then scalarOperandB else scalarOperandA) Char cArg cTy mkCRaw
+                    cCode = scalarOperand Char cArg cTy mkCRaw
                 in "(&*(" <> cCode <> ").encode_utf8(&mut [0u8; 4]))"
               Nothing -> case localVarName operand of
                 Just nm | Set.member nm reuseContext.borrowedStrVars -> nm
@@ -359,7 +368,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     else
                       let lhsTy = inferTypeExpr currentMod aritiesMap globalClassFields bound lhs
                           mkLhsRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false lhs
-                      in "((" <> scalarOperandB Int lhs lhsTy mkLhsRaw <> ") as i32)"
+                      in "((" <> scalarOperand Int lhs lhsTy mkLhsRaw <> ") as i32)"
                   kLit = if k == bottom then "i32::MIN" else show k <> "_i32"
               in "((" <> lhsI32 <> ").wrapping_rem(" <> kLit <> ") " <> eqOp <> " 0_i32)"
             emitEmptyCheck neg sArg =
@@ -456,6 +465,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                   | Just bNm <- localVarName recBase
                   , not (Map.member bNm reuseContext.unboxedVars)
                   , not (Map.member bNm reuseContext.unboxedRecStateVars)
+                  , not (Map.member bNm reuseContext.directRecPtrVars)
                   , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
                   , codegenExprTypeWithValueEnums valueEnums currentMod false recBaseTy == "crate::UnknownType"
                   , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
@@ -558,19 +568,24 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
               else sliceVar <> "[(" <> idxCode <> ") as usize]"
             Nothing -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.numArraySliceVars of
               Just sliceVar -> sliceVar <> "[(" <> idxCode <> ") as usize]"
-              Nothing -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.boxedArraySliceVars of
-                Just sliceVar -> case unwrapType aTy of
-                  Array Int -> "match &" <> sliceVar <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
-                  Array Number -> "match &" <> sliceVar <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() }"
-                  _ -> sliceVar <> "[(" <> idxCode <> ") as usize].clone()"
-                Nothing ->
-                  let aStrRawBorrowed = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
-                      aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
-                      indexed = "(" <> aStr <> ").array_get((" <> idxCode <> ") as usize)"
-                  in case unwrapType aTy of
-                    Array Int -> "(" <> aStr <> ").array_get_int((" <> idxCode <> ") as usize)"
-                    Array Number -> "(" <> aStr <> ").array_get_number((" <> idxCode <> ") as usize)"
-                    _ -> indexed
+              Nothing -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.f32ArraySliceVars of
+                Just sliceVar -> sliceVar <> "[(" <> idxCode <> ") as usize]"
+                Nothing -> case Tuple (localVarName a >>= flip Map.lookup reuseContext.flatRecSliceVars) (localVarName a >>= flip Map.lookup reuseContext.boxedArraySliceVars) of
+                  Tuple (Just fr) _ -> "purust_core::" <> fr.structName <> "::into_value(" <> fr.sliceVar <> "[(" <> idxCode <> ") as usize].clone())"
+                  Tuple Nothing (Just sliceVar) -> case unwrapType aTy of
+                    Array Int -> "match &" <> sliceVar <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
+                    Array Number -> "match &" <> sliceVar <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() }"
+                    Array elT | isFloat32Type elT -> "match &" <> sliceVar <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Float32(__n) => *__n, __v => __v.unwrap_float32() }"
+                    _ -> sliceVar <> "[(" <> idxCode <> ") as usize].clone()"
+                  Tuple Nothing Nothing ->
+                    let aStrRawBorrowed = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
+                        aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
+                        indexed = "(" <> aStr <> ").array_get((" <> idxCode <> ") as usize)"
+                    in case unwrapType aTy of
+                      Array Int -> "(" <> aStr <> ").array_get_int((" <> idxCode <> ") as usize)"
+                      Array Number -> "(" <> aStr <> ").array_get_number((" <> idxCode <> ") as usize)"
+                      Array elT | isFloat32Type elT -> "(" <> aStr <> ").array_get_float32((" <> idxCode <> ") as usize)"
+                      _ -> indexed
       OpNumberNum OpAdd -> "(" <> aStrNum unit <> " + " <> bStrNum unit <> ")"
       OpNumberNum OpSubtract -> "(" <> aStrNum unit <> " - " <> bStrNum unit <> ")"
       OpNumberNum OpMultiply -> "(" <> aStrNum unit <> " * " <> bStrNum unit <> ")"

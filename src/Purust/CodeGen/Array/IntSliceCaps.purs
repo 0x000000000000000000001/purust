@@ -30,6 +30,7 @@ import Purust.CodeGen.Ir.Core (dedupArgs, inferTypeExpr)
 import Purust.CodeGen.Loop.Analysis (extractLetRecAbs)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.TypeRepr (localIdentOf, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, inlineJoinThunk, inlineLeadingJoins, isEffectNode, isUnboxedRecordScalarTy, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Types (FusedOptCall(..), UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Opt.MapCowHelpers (matchInlinedMapMapValuesLetRec)
@@ -69,6 +70,28 @@ onlyUsedAsIntArraySlice currentMod target = go
           | directCallName currentMod fn == Just "Data_Array_length"
           , [ arrE ] <- NonEmptyArray.toArray args ->
               localVarName arrE == Just target || go arrE
+          | directCallName currentMod fn == Just "Control_Bind_arrayBind"
+          , [ arrE, cbE ] <- NonEmptyArray.toArray args ->
+              go arrE && case stripCodegenWrappers cbE of
+                NeutralExpr (Abs ps b) | NonEmptyArray.length ps == 1 ->
+                  let Tuple mbId lvl = NonEmptyArray.head ps
+                  in localIdentOf mbId lvl == target || go b
+                NeutralExpr (UncurriedAbs ps b) | Array.length ps == 1 ->
+                  case Array.head ps of
+                    Just (Tuple mbId lvl) -> localIdentOf mbId lvl == target || go b
+                    Nothing -> false
+                _ -> false
+        UncurriedApp fn [ arrE, cbE ]
+          | directCallName currentMod fn == Just "Control_Bind_arrayBind" ->
+              go arrE && case stripCodegenWrappers cbE of
+                NeutralExpr (Abs ps b) | NonEmptyArray.length ps == 1 ->
+                  let Tuple mbId lvl = NonEmptyArray.head ps
+                  in localIdentOf mbId lvl == target || go b
+                NeutralExpr (UncurriedAbs ps b) | Array.length ps == 1 ->
+                  case Array.head ps of
+                    Just (Tuple mbId lvl) -> localIdentOf mbId lvl == target || go b
+                    Nothing -> false
+                _ -> false
         Local mbId lvl -> localIdentOf mbId lvl /= target
         Let mbId lvl v b ->
           let nm = localIdentOf mbId lvl
@@ -100,6 +123,12 @@ hasAnyLetRec e@(NeutralExpr syn) = case syn of
   LetRec _ _ _ -> true
   _ -> Array.any hasAnyLetRec (exprChildren e)
 
+hasArrayBindLoop :: String -> NeutralExpr -> Boolean
+hasArrayBindLoop currentMod e@(NeutralExpr syn) = case syn of
+  UncurriedApp fn [ _, _ ] | directCallName currentMod fn == Just "Control_Bind_arrayBind" -> true
+  App fn args | directCallName currentMod fn == Just "Control_Bind_arrayBind" && NonEmptyArray.length args == 2 -> true
+  _ -> Array.any (hasArrayBindLoop currentMod) (exprChildren e)
+
 -- | For a non-recursive top-level function whose body contains a `LetRec`,
 -- | collect up to 2 `Array Int` parameters that are strictly indexed/measured
 -- | as read-only slices, so a single entry dispatch feeds `&[i32]`/`&[i64]`
@@ -111,7 +140,7 @@ collectTopLevelIntSliceParams
   -> NeutralExpr
   -> Array { varName :: String, sliceVar :: String }
 collectTopLevelIntSliceParams valueEnums currentMod paramPairs body =
-  if not (hasAnyLetRec body) then []
+  if not (hasAnyLetRec body || hasArrayBindLoop currentMod body) then []
   else Array.take 2 $ Array.mapMaybe (\(Tuple pRaw pTy) ->
     let pSan = sanitizeIdent pRaw
     in if pSan /= "_"
@@ -134,13 +163,13 @@ collectTopLevelBoxedSliceParams
   -> NeutralExpr
   -> Array { varName :: String, sliceVar :: String }
 collectTopLevelBoxedSliceParams valueEnums currentMod paramPairs body =
-  if not (hasAnyLetRec body) then []
+  if not (hasAnyLetRec body || hasArrayBindLoop currentMod body) then []
   else Array.take 1 $ Array.mapMaybe (\(Tuple pRaw pTy) ->
     let pSan = sanitizeIdent pRaw
         isBoxedArr = case unwrapType pTy of
           Array elTy ->
             let et = unwrapType elTy
-            in et /= Int && et /= Number && et /= String && et /= Any
+            in et /= Int && et /= Number && et /= String && et /= Any && not (isFloat32Type et)
           _ -> false
     in if pSan /= "_"
           && isBoxedArr

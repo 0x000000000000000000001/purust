@@ -6,4 +6,4 @@
 Les chemins relatifs de ce journal partent de la racine du dépôt, son emplacement
 initial. Les versions, mesures et cases ouvertes décrivent les campagnes de
 l’époque ; vérifier leur pertinence avant de reprendre une piste. Les baselines
-publiées restent celles du [README d’altbak.pub](../../../../altbak.pub/README.md).
+publiées restent celles du [README de polypurs](../../../../polypurs/README.md).

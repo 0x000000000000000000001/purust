@@ -188,7 +188,7 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx preboundVar psTy a
     RU8 -> { pre: [], expr: "(" <> asI64 abiTy varExpr <> ") as u8" }
     RUsize -> { pre: [], expr: "(" <> asI64 abiTy varExpr <> ") as usize" }
     RF64 -> { pre: [], expr: asF64 abiTy varExpr }
-    RF32 -> { pre: [], expr: "(" <> asF64 abiTy varExpr <> ") as f32" }
+    RF32 -> { pre: [], expr: if abiTy == "f32" then varExpr else "(" <> asF64 abiTy varExpr <> ") as f32" }
 
     RStr -> adaptStrRef abiTy varExpr tmp
     RString -> { pre: [], expr: utf8LossyExpr abiTy varExpr }
@@ -715,6 +715,7 @@ boxAbiToValue cfg psTy abiTy expr = case abiTy of
   "purust_core::Value" -> expr
   "i64" -> "purust_core::Value::Int(" <> expr <> ")"
   "f64" -> "purust_core::Value::Number(" <> expr <> ")"
+  "f32" -> "purust_core::Value::Float32(" <> expr <> ")"
   "bool" -> "purust_core::Value::Bool(" <> expr <> ")"
   "char" -> "purust_core::Value::Char(" <> expr <> ")"
   "String" -> "purust_core::Value::String(" <> expr <> ")"

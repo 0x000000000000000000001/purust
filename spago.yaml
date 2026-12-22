@@ -34,7 +34,7 @@ workspace:
     mu:
       path: "../../mu-purust"
     purwgsl-kernel:
-      path: "../../purwgsl/kernel"
+      path: "../../purwgsl-router/kernel"
     st:
       path: "../purust-st"
     unsafe-coerce:

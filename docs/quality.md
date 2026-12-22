@@ -13,9 +13,9 @@ Dated qualification snapshot for `purust` (`1.0.0`).
 - **Node.js**: `v24.8.0` (V8)
 - **TAST `purs`**: local typed CoreFn fork (`purs 0.15.17`)
 
-### `altbak.pub` 151-benchmark validated runtime & compilation summary
+### `polypurs` 151-benchmark validated runtime & compilation summary
 
-Official published baselines in `altbak.pub/README.md` (**151 / 151 Stable**, 0 WIP):
+Official published baselines in `polypurs/README.md` (**151 / 151 Stable**, 0 WIP):
 
 | Column | Cases | Total | `/C (-O3)` | `/JS (purs)` | `μ/C` | `G/C` | `Q₂/C` | `Q₄/C` | `G/JS` | `Q₄/JS` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -58,9 +58,9 @@ Official published baselines in `altbak.pub/README.md` (**151 / 151 Stable**, 0 
 - **Node.js**: `v24.8.0` (V8)
 - **TAST `purs`**: local typed CoreFn fork (`purs 0.15.17`)
 
-### `altbak.pub` 146-benchmark validated runtime campaign (2026-12-10)
+### `polypurs` 146-benchmark validated runtime campaign (2026-12-10)
 
-Protocol: frozen release builds via `bin/purust-native`, 3 independent sequential OS processes on quiet CPU, exact oracle + SHA-256 validation across all **146 / 146 Stable** benchmarks (0 WIP, 0 missing cells, all 5 Rust columns complete; archived in `altbak.pub/docs/benchmark-results/2026-12-10-rust-146-benchmarks.json`).
+Protocol: frozen release builds via `bin/purust-native`, 3 independent sequential OS processes on quiet CPU, exact oracle + SHA-256 validation across all **146 / 146 Stable** benchmarks (0 WIP, 0 missing cells, all 5 Rust columns complete; archived in `polypurs/docs/benchmark-results/2026-12-10-rust-146-benchmarks.json`).
 
 | Column | Cases | Total | `/C (-O3)` | `/JS (purs)` | `μ/C` | `G/C` | `Q₂/C` | `Q₄/C` | `G/JS` | `Q₄/JS` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -93,9 +93,9 @@ Protocol: frozen release builds via `bin/purust-native`, 3 independent sequentia
 - **Node.js**: `v24.8.0` (V8)
 - **TAST `purs`**: local typed CoreFn fork (`purs 0.15.17`)
 
-### `altbak.pub` 146-benchmark full-5-column validated runtime campaign (2026-12-09)
+### `polypurs` 146-benchmark full-5-column validated runtime campaign (2026-12-09)
 
-Protocol: frozen release builds via `bin/purust-native`, 3 independent sequential OS processes per column on quiet CPU, exact oracle + SHA-256 validation across all **730 / 730** runs (5 Rust columns × 146 benchmarks, 0 missing cells, 146/146 **Stable**, 0 WIP; archived in `altbak.pub/docs/benchmark-results/2026-12-09-rust-146-benchmarks-full5.json`).
+Protocol: frozen release builds via `bin/purust-native`, 3 independent sequential OS processes per column on quiet CPU, exact oracle + SHA-256 validation across all **730 / 730** runs (5 Rust columns × 146 benchmarks, 0 missing cells, 146/146 **Stable**, 0 WIP; archived in `polypurs/docs/benchmark-results/2026-12-09-rust-146-benchmarks-full5.json`).
 
 | Column | Cases | Total | `/C (-O3)` | `/JS (purs)` | `G/C` | `Q₂/C` | `G/JS` | `Q₂/JS` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -134,9 +134,9 @@ Protocol: frozen release builds via `bin/purust-native`, 3 independent sequentia
 | Package surface & tarball check | `npm run test:package` | **Pass** |
 | Bootstrap manifest checksums | `npm run checksums` | **Pass** |
 
-### `altbak.pub` 106-benchmark validated runtime campaign (2026-12-08 v2)
+### `polypurs` 106-benchmark validated runtime campaign (2026-12-08 v2)
 
-Protocol: frozen release builds via `bin/purust-native`, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `altbak.pub/docs/benchmark-results/2026-12-08-rust-106-benchmarks-v2.json`).
+Protocol: frozen release builds via `bin/purust-native`, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `polypurs/docs/benchmark-results/2026-12-08-rust-106-benchmarks-v2.json`).
 
 | Group | Cases | `purust` | vs C `-O3` + `simdjson` | vs `purs` JS (V8) | vs `backend-es` (V8) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -176,9 +176,9 @@ Protocol: frozen release builds via `bin/purust-native`, 3 independent processes
 | Package surface & tarball check | `npm run test:package` | **Pass** |
 | Bootstrap manifest checksums | `npm run checksums` | **Pass** |
 
-### `altbak.pub` 106-benchmark validated runtime campaign (2026-12-08)
+### `polypurs` 106-benchmark validated runtime campaign (2026-12-08)
 
-Protocol: frozen release builds via `bin/purust-native`, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `altbak.pub/docs/benchmark-results/2026-12-08-rust-106-benchmarks.json`).
+Protocol: frozen release builds via `bin/purust-native`, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `polypurs/docs/benchmark-results/2026-12-08-rust-106-benchmarks.json`).
 
 | Group | Cases | `purust` | vs C `-O3` + `simdjson` | vs `purs` JS (V8) | vs `backend-es` (V8) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -219,9 +219,9 @@ Protocol: frozen release builds via `bin/purust-native`, 3 independent processes
 | Package surface & tarball check | `npm run test:package` | **Pass** |
 | Bootstrap manifest checksums | `npm run checksums` | **Pass** |
 
-### `altbak.pub` 106-benchmark validated runtime campaign (2026-12-07)
+### `polypurs` 106-benchmark validated runtime campaign (2026-12-07)
 
-Protocol: frozen release builds, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `altbak.pub/docs/benchmark-results/2026-12-07-rust-106-benchmarks.json`).
+Protocol: frozen release builds, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `polypurs/docs/benchmark-results/2026-12-07-rust-106-benchmarks.json`).
 
 | Group | Cases | `purust` | vs C `-O3` + `simdjson` | vs `purs` JS (V8) | vs `backend-es` (V8) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -270,9 +270,9 @@ Protocol: frozen release builds, 3 independent processes per campaign, exact ora
   - `purust-yoga-json`: **60 / 61** passing at 2026-12-06 (resolved); the single remaining test (`roundtrips Either`) was a JSON object key serialization ordering difference (`{"type":"right","value":3}` vs `{"value":3,"type":"right"}`) from `Record.Builder` insertion order vs record struct field order.
   - `purust-argonaut-core`: at 2026-12-06 `bin/test` still pointed to the legacy `gopurs` test runner (resolved and switched to `purust`).
 
-### `altbak.pub` 106-benchmark validated runtime campaign
+### `polypurs` 106-benchmark validated runtime campaign
 
-Protocol: frozen release builds, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `altbak.pub/docs/benchmark-results/2026-12-06-rust-106-benchmarks.json`).
+Protocol: frozen release builds, 3 independent processes per campaign, exact oracle validation on all 106/106 cases, median per row across the 3 processes (archived in `polypurs/docs/benchmark-results/2026-12-06-rust-106-benchmarks.json`).
 
 | Group | Cases | `purust` | vs C `-O3` + `simdjson` | vs `purs` JS (V8) | vs `backend-es` (V8) |
 | --- | ---: | ---: | ---: | ---: | ---: |

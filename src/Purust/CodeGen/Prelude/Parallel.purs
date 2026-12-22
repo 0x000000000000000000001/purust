@@ -4,6 +4,7 @@ module Purust.CodeGen.Prelude.Parallel
   ) where
 
 import Prelude
+import Purust.CodeGen.Prelude.ParallelForkJoin (parallelForkJoinLib)
 import Purust.CodeGen.Prelude.ParallelRange (parallelRangeLib)
 
 parallelRuntimeSource :: String
@@ -46,6 +47,11 @@ parallelRuntimeSource =
   "                .and_then(|v| v.parse::<usize>().ok())\n" <>
   "            {\n" <>
   "                return n.clamp(1, 64);\n" <>
+  "            }\n" <>
+  "            if std::env::var(\"PURUST_PCORES_ONLY\").ok().as_deref() == Some(\"1\") {\n" <>
+  "                if let Some(p) = pcore_threads() {\n" <>
+  "                    return p;\n" <>
+  "                }\n" <>
   "            }\n" <>
   "            thread::available_parallelism()\n" <>
   "                .map(|n| n.get())\n" <>
@@ -247,7 +253,7 @@ parallelRuntimeSource =
   "        if max_by_len <= 1 {\n" <>
   "            return 1;\n" <>
   "        }\n" <>
-  "        (num_threads * 4).min(max_by_len).min(len)\n" <>
+  "        (num_threads * 12).min(max_by_len).min(len)\n" <>
   "    }\n\n" <>
   "    struct SendMutPtr<T>(*mut T);\n" <>
   "    unsafe impl<T: Send> Send for SendMutPtr<T> {}\n" <>
@@ -776,4 +782,5 @@ parallelRuntimeSource =
   "        acc\n" <>
   "    }\n" <>
   parallelRangeLib <>
+  parallelForkJoinLib <>
   "}\n"

@@ -565,6 +565,7 @@ tryEmitFoldMapToArray fc =
                   | Just bNm <- localVarName recBase
                   , not (Map.member bNm reuseContext.unboxedVars)
                   , not (Map.member bNm reuseContext.unboxedRecStateVars)
+                  , not (Map.member bNm reuseContext.directRecPtrVars)
                   , not (Map.member bNm reuseContext.scalarizedRecExitVars)
                   , Just bTy <- Map.lookup bNm bound
                   , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"

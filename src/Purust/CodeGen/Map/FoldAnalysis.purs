@@ -218,7 +218,7 @@ inlineRecHelperCall currentMod stepMap curAcc tag e = do
     _ -> Nothing
   nm <- directCallName currentMod fn
   info <- Map.lookup nm stepMap
-  guard (Array.length info.params == Array.length args && exprSizeWithin 320 info.body)
+  guard (Array.length info.params == Array.length args && exprSizeWithin 640 info.body)
   let accIndices = Array.mapMaybe (\(Tuple i a) -> if localVarName a == Just curAcc then Just i else Nothing) (Array.mapWithIndex Tuple args)
   accIdx <- case accIndices of
     [ idx ] -> Just idx

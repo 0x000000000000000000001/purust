@@ -31,7 +31,7 @@ before running host-dependent suites.
 | Examples | `node examples/ffi-session/run.mjs` | Verifies rejected & accepted ownership-protocol programs in normal and `--threaded` modes (plus `examples/hello-world` and `examples/hello-ffi`). |
 | Release smoke test | `npm run release:smoke` | Tests `--version`, `--help`, `purust init` (`--dev`, warm mtime, `--threaded`), idiomatic FFI + invalid-arity diagnostics, and examples (direct binary or `--package <tgz> --native <bin>` offline install). |
 | Release quality campaign | `npm run release:quality` | Runs the complete JSON-evidenced CI quality suite (quick default, or `--full --phase core|fixtures|libraries`). |
-| CI benchmark guardrail | `npm run check:bench-guard` | 3-layer compile-time, code-size, structural sentinel, 148/148 oracle, C11 macro-40, calibrated runtime, and optional `--base-compiler` A/B check against `altbak.pub`. |
+| CI benchmark guardrail | `npm run check:bench-guard` | 3-layer compile-time, code-size, structural sentinel, 148/148 oracle, C11 macro-40, calibrated runtime, and optional `--base-compiler` A/B check against `polypurs`. |
 | Full local gate | `npm run test:all` | Runs conventions, docs, charts, package, embed, launcher, install, ci-tools, runtime, codegen, CLI, TAST, and native checks sequentially. |
 
 ## Running a single test

@@ -20,8 +20,8 @@
     }
   },
   "benchmark": {
-    "altbak": {
-      "url": "https://github.com/0x000000000000000000001/altbak.pub.git",
+    "polypurs": {
+      "url": "https://github.com/0x000000000000000000001/polypurs.git",
       "rev": "bc2a248286672ca66bf793249fa33f97c67bdff7"
     }
   },

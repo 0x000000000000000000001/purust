@@ -18,7 +18,10 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
+import Purust.Analysis.RecordLayouts (isAllCopyRecord, isStackEligibleRecord)
 import Purust.CodeGen.Array.Analysis (collectHoistableLoopArrays, wrapHoistedLoopArraySlices)
+import Purust.CodeGen.Array.FlatRecFns (collectTopLevelFlatRecSliceParams)
+import Purust.CodeGen.Array.FlatRecords (resolveFlatRec)
 import Purust.CodeGen.Array.IntSliceCaps (collectTopLevelBoxedSliceParams, collectTopLevelIntSliceParams)
 import Purust.CodeGen.Expr.CpsDefuncEmit (tryEmitCpsDefunc)
 import Purust.CodeGen.Expr.CtorHelperExpand (analyzeInvariantIntArrayParam, expandLocalCtorHelpers)
@@ -27,11 +30,12 @@ import Purust.CodeGen.Ir.Core (buildCallBindingGroupAt, dedupArgs, hasDirectUncu
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, tryCurriedEffectWorker)
 import Purust.CodeGen.List.TrmcEmit (tryEmitTopTrmcSpine)
 import Purust.CodeGen.Loop.Analysis (betaApplyTopLetRec, wrapClosedLoopCellWithSelf)
+import Purust.CodeGen.Loop.ForkJoinRec (tryEmitForkJoinRec)
 import Purust.CodeGen.Loop.InvariantRecHoist (hoistInvariantRecordFields)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.ReuseContextOps (clearBranchTargets, firstLazy, firstLazyOr)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, leadingAbsArity, sanitizeIdent, stripCodegenWrappers, uncurriedFnSignature, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, leadingAbsArity, sanitizeIdent, stripCodegenWrappers, uncurriedFnSignature, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.ModuleValues as ModuleValues
@@ -89,6 +93,13 @@ emitExtractedFnBody inp body =
       [ \_ -> if inp.isSelfRecursive then map (emitCurriedEffWorker inp) (tryCurriedEffectWorker inp.modNameStr inp.identName inp.rawIdentName inp.mergedArities inp.globalClassFields inp.bound inp.deduped inp.argTypes inp.retType body) else Nothing
       , \_ -> if inp.isSelfRecursive && isNothing inp.mbStrBorrow && isNothing inp.mbAdtBorrow && isNothing inp.mbValBorrow && isNothing inp.mbUnboxedRet then map (\c -> Tuple c true) (tryEmitTopTrmcSpine inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext inp.mergedArities inp.globalClassFields inp.bound inp.identName inp.deduped inp.argTypes inp.retType body) else Nothing
       , \_ -> if inp.isSelfRecursive && isNothing inp.mbValBorrow && isNothing inp.mbUnboxedRet then map (\c -> Tuple c true) (tryEmitCpsDefunc inp.emitExpr inp.renames inp.valueEnums inp.modNameStr inp.allZeroArity inp.fnReuseContext inp.mergedArities inp.globalClassFields inp.bound inp.identName inp.deduped inp.argTypes inp.retType body) else Nothing
+      , \_ -> map (\c -> Tuple c true) (tryEmitForkJoinRec
+          { emitExpr: inp.emitExpr, renames: inp.renames, valueEnums: inp.valueEnums, modNameStr: inp.modNameStr, allZeroArity: inp.allZeroArity
+          , fnReuseContext: inp.fnReuseContext, mergedArities: inp.mergedArities, globalClassFields: inp.globalClassFields, bound: inp.bound
+          , identName: inp.identName, isSelfRecursive: inp.isSelfRecursive, threaded: inp.threaded, mbLoop: inp.mbLoop, deduped: inp.deduped, argTypes: inp.argTypes
+          , paramPairs: inp.paramPairs, retType: inp.retType, mbStrBorrow: inp.mbStrBorrow, mbAdtBorrow: inp.mbAdtBorrow
+          , mbValBorrow: inp.mbValBorrow, mbUnboxedRet: inp.mbUnboxedRet
+          } body)
       ]
   in case specialized of
     Just res -> res
@@ -281,10 +292,46 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
                }
            else Nothing
       ) effParamPairs
-    topLoopReuse =
+    tcoUnboxedClosedRecParams =
+      if not (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody) || topLoopReuse0.devMode then []
+      else Array.mapMaybe (\(Tuple pRaw pTy) ->
+        let p = sanitizeIdent pRaw
+            repr = codegenExprTypeWithValueEnums valueEnums modNameStr false pTy
+            eligible = p /= "_"
+              && Set.member p topVarying
+              && repr == "crate::UnknownType"
+              && not (Map.member p topAsciiHoist.reuse.unboxedVars)
+              && not (Map.member p topAsciiHoist.reuse.unboxedRecStateVars)
+              && not (Map.member p topAsciiHoist.reuse.scalarizedRecExitVars)
+              && not (Map.member p topAsciiHoist.reuse.directRecPtrVars)
+              && not (Set.member p topAsciiHoist.reuse.borrowedAdtVars)
+              && not (Set.member p topAsciiHoist.reuse.borrowedRcAdtVars)
+              && not (Set.member p topAsciiHoist.reuse.borrowedRefValVars)
+        in if not eligible then Nothing
+           else case closedRecordStruct topAsciiHoist.reuse.typedRecordLayouts renames topAsciiHoist.reuse.knownRecordShapes pTy of
+             Just rec
+               | rec.structName /= "Record_a"
+               , recFields <- Array.fromFoldable rec.fieldSet
+               , isAllCopyRecord topAsciiHoist.reuse.typedRecordLayouts rec.structName recFields
+               , isStackEligibleRecord topAsciiHoist.reuse.typedRecordLayouts rec.structName recFields ->
+                   Just
+                     { param: p
+                     , structName: rec.structName
+                     , fieldSet: rec.fieldSet
+                     , initCode: "let mut " <> p <> ": purust_core::" <> rec.structName <> " = if let std::option::Option::Some(__ub_r) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> p <> ") { (*__ub_r).clone() } else { *" <> p <> ".__purust_materialize_" <> rec.structName <> "() };\n"
+                     }
+             _ -> Nothing
+      ) effParamPairs
+    topLoopReuse1 =
       if Array.null tcoUnboxedAdtParams then topAsciiHoist.reuse
       else topAsciiHoist.reuse { unboxedVars = Array.foldl (\m item -> Map.insert item.param item.kind m) topAsciiHoist.reuse.unboxedVars tcoUnboxedAdtParams }
-    topSrInitCode = topAsciiHoist.decls <> String.joinWith "" (map _.initCode tcoUnboxedAdtParams) <> case topScalarRecMb of
+    topLoopReuse =
+      if Array.null tcoUnboxedClosedRecParams then topLoopReuse1
+      else topLoopReuse1
+        { directRecPtrVars = Array.foldl (\m item -> Map.insert item.param { structName: item.structName, fieldSet: item.fieldSet, ptrVar: "(&" <> item.param <> ")", isMut: false, stSlot: Nothing } m) topLoopReuse1.directRecPtrVars tcoUnboxedClosedRecParams
+        , ownedDirectRecVars = Array.foldl (\m item -> Map.insert item.param item.param m) topLoopReuse1.ownedDirectRecVars tcoUnboxedClosedRecParams
+        }
+    topSrInitCode = topAsciiHoist.decls <> String.joinWith "" (map _.initCode tcoUnboxedAdtParams) <> String.joinWith "" (map _.initCode tcoUnboxedClosedRecParams) <> case topScalarRecMb of
       Just sr -> sr.initCode
       Nothing -> ""
     topInvLive = Set.fromFoldable (map _.varName topInvRec.decls)
@@ -332,10 +379,27 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
     topNonRecBoxedSlices =
       if isSelfRecursive || isJust mbDirectEffName || not (Array.null ufnEntries) then []
       else collectTopLevelBoxedSliceParams valueEnums modNameStr effParamPairs effTopBody
+    topNonRecFlatRecSlices =
+      if isSelfRecursive || isJust mbDirectEffName || not (Array.null ufnEntries) || not (Array.null topNonRecBoxedSlices) then []
+      else collectTopLevelFlatRecSliceParams valueEnums modNameStr topLoopReuse renames effParamPairs effTopBody
+    wrapNonRecFlatRecSlices slices curReuse emitCore = case slices of
+      [ s0 ] ->
+        let rFlat = curReuse { flatRecSliceVars = Map.insert s0.varName { structName: s0.structName, fieldSet: s0.fieldSet, sliceVar: s0.sliceVar } curReuse.flatRecSliceVars }
+        in "if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").borrow_flat_records::<purust_core::" <> s0.structName <> ">() {\n        " <> emitCore rFlat <> "\n    } else {\n        " <> wrapColdFallback (emitCore curReuse) <> "\n    }"
+      _ -> emitCore curReuse
     wrapNonRecBoxedSlices slices curReuse emitCore = case slices of
       [ s0 ] ->
         let rBox = curReuse { boxedArraySliceVars = Map.insert s0.varName s0.sliceVar curReuse.boxedArraySliceVars }
-        in "if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").boxed_array_slice_now() {\n        " <> emitCore rBox <> "\n    } else {\n        " <> wrapColdFallback (emitCore curReuse) <> "\n    }"
+            mbFlatRec = Map.lookup s0.varName effBound >>= \t -> case unwrapType t of
+              Array elTy -> resolveFlatRec curReuse renames elTy
+              _ -> Nothing
+        in case mbFlatRec of
+          Just rec ->
+            let fslVar = "__purust_fsl_" <> s0.varName
+                rFlat = curReuse { flatRecSliceVars = Map.insert s0.varName { structName: rec.structName, fieldSet: rec.fieldSet, sliceVar: fslVar } curReuse.flatRecSliceVars }
+            in "if let std::option::Option::Some(" <> fslVar <> ") = (" <> s0.varName <> ").borrow_flat_records::<purust_core::" <> rec.structName <> ">() {\n        " <> emitCore rFlat <> "\n    } else if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").boxed_array_slice_now() {\n        " <> emitCore rBox <> "\n    } else {\n        " <> wrapColdFallback (emitCore curReuse) <> "\n    }"
+          Nothing ->
+            "if let std::option::Option::Some(" <> s0.sliceVar <> ") = (" <> s0.varName <> ").boxed_array_slice_now() {\n        " <> emitCore rBox <> "\n    } else {\n        " <> wrapColdFallback (emitCore curReuse) <> "\n    }"
       _ -> emitCore curReuse
     wrapNonRecIntSlices slices curReuse emitCore = case slices of
       [] -> emitCore curReuse
@@ -348,12 +412,12 @@ emitStandardFnBody { emitExpr, renames, valueEnums, modNameStr, allZeroArity, fn
             r64 = curReuse { intArraySliceVars = Map.insert s1.varName s1.sliceVar (Map.insert s0.varName s0.sliceVar curReuse.intArraySliceVars), int32SliceVars = Set.delete s1.varName (Set.delete s0.varName curReuse.int32SliceVars) }
         in "if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int32_array_slice_now(), (" <> s1.varName <> ").int32_array_slice_now()) {\n        " <> emitCore r32 <> "\n    } else if let (std::option::Option::Some(" <> s0.sliceVar <> "), std::option::Option::Some(" <> s1.sliceVar <> ")) = ((" <> s0.varName <> ").int_array_slice_now(), (" <> s1.varName <> ").int_array_slice_now()) {\n        " <> emitCore r64 <> "\n    } else {\n        " <> emitCore curReuse <> "\n    }"
       _ -> emitCore curReuse
-    hasTopWrapper = not (Array.null topInvRec.decls) || isJust topScalarRecMb || isJust topInvIntArrMb || topAsciiHoist.decls /= "" || not (Array.null tcoUnboxedAdtParams) || (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody && not (Array.null (collectHoistableLoopArrays valueEnums modNameStr globalClassFields topLoopReuse effBound topVarying effTopBody)))
+    hasTopWrapper = not (Array.null topInvRec.decls) || isJust topScalarRecMb || isJust topInvIntArrMb || topAsciiHoist.decls /= "" || not (Array.null tcoUnboxedAdtParams) || not (Array.null tcoUnboxedClosedRecParams) || (isSelfRecursive && hasTailSelfCall modNameStr effMbLoop effTopBody && not (Array.null (collectHoistableLoopArrays valueEnums modNameStr globalClassFields topLoopReuse effBound topVarying effTopBody)))
   in if Array.null i32Names then
     if hasTopWrapper then
       Tuple (ufnDecls <> wrapInvPeel (wrapIntArrSlice (\curReuse -> wrapLoop (renderTopBodyWith curReuse effMbLoop)))) true
-    else if not (Array.null topNonRecIntSlices) || not (Array.null topNonRecBoxedSlices) then
-      Tuple (ufnDecls <> wrapNonRecIntSlices topNonRecIntSlices topLoopReuse (\r1 -> wrapNonRecBoxedSlices topNonRecBoxedSlices r1 (\curReuse -> renderTopBodyWith curReuse effMbLoop))) false
+    else if not (Array.null topNonRecIntSlices) || not (Array.null topNonRecBoxedSlices) || not (Array.null topNonRecFlatRecSlices) then
+      Tuple (ufnDecls <> wrapNonRecIntSlices topNonRecIntSlices topLoopReuse (\r1 -> wrapNonRecBoxedSlices topNonRecBoxedSlices r1 (\r2 -> wrapNonRecFlatRecSlices topNonRecFlatRecSlices r2 (\curReuse -> renderTopBodyWith curReuse effMbLoop)))) false
     else if Array.null ufnEntries then Tuple i64Code false
     else if isSelfRecursive then Tuple (ufnDecls <> tcoLoopHead identName i64Code <> "\n            break " <> i64Code <> ";\n        }") true
     else Tuple (ufnDecls <> i64Code) false

@@ -93,6 +93,12 @@ emitTcoTemps env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
         worklistParamMb = paramNameMb >>= \name -> Map.lookup (sanitizeIdent name) reuseContext.worklistTupleParams
         stackStrAccMb = paramNameMb >>= \name -> let sn = sanitizeIdent name in if Set.member sn reuseContext.stackStrAccParams then Just sn else Nothing
         urecStateParamMb = paramNameMb >>= \name -> map (Tuple (sanitizeIdent name)) (Map.lookup (sanitizeIdent name) reuseContext.unboxedRecStateVars)
+        ownedClosedRecMb = do
+          name <- paramNameMb
+          let pSan = sanitizeIdent name
+          ov <- Map.lookup pSan reuseContext.ownedDirectRecVars
+          dr <- Map.lookup pSan reuseContext.directRecPtrVars
+          pure { pSan, ov, dr }
         scopedEnvMb = case reuseContext.activeScopedEnv, mbLoop of
           Just ase, Just l | l.tco && l.name == ase.fnName && i == ase.envIdx -> Just ase
           _, _ -> Nothing
@@ -230,6 +236,13 @@ emitTcoTemps env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
                  in case mbAb, argExprMb of
                    Just ab, Just argExpr -> "        let _tco_temp_" <> show i <> " = " <> emitBorrowedAdtArg borrowEnv ab argExpr aliveForArg <> ";\n"
                    _, _ -> "        let _tco_temp_" <> show i <> " = " <> argCode <> ";\n"
+               else if isJust ownedClosedRecMb then case ownedClosedRecMb, argExprMb of
+                 Just ocr, Just argExpr ->
+                   if localVarName argExpr == Just ocr.pSan then ""
+                   else
+                     let recRaw = emitExpr renames valueEnums modNameStr allZeroArity (argBaseCtx { targetUnboxedRet = Just (UnboxedClosedRecord ocr.dr.structName) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForArg false argExpr
+                     in "        let _tco_temp_" <> show i <> ": purust_core::" <> ocr.dr.structName <> " = " <> recRaw <> ";\n"
+                 _, _ -> "        let _tco_temp_" <> show i <> " = " <> argCode <> ";\n"
                else if maybe false (\name -> Map.member (sanitizeIdent name) reuseContext.unboxedVars) paramNameMb then
                  "        let _tco_temp_" <> show i <> " = " <> argCode <> ";\n"
                else
@@ -351,7 +364,11 @@ emitTcoAssigns { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reuseC
               Just QueueUpdSame -> ""
               Just (QueueUpdPush _) -> "        " <> ql.varName <> ".push_back(__vd_el_tco_" <> show i <> ");\n"
               Nothing -> ""
-          _, _, _, _ -> "        " <> pSan <> " = _tco_temp_" <> show i <> ";\n"
+          _, _, _, _ -> case Map.lookup pSan reuseContext.ownedDirectRecVars of
+            Just ov ->
+              if maybe false (\argExpr -> localVarName argExpr == Just pSan) (Array.index argsArray i) then ""
+              else "        " <> ov <> " = _tco_temp_" <> show i <> ";\n"
+            Nothing -> "        " <> pSan <> " = _tco_temp_" <> show i <> ";\n"
     ) params
   in snocStrFirst <> restAssigns
 
@@ -416,7 +433,9 @@ tryEmitDirectLocalCall { emitExpr, renames, valueEnums, modNameStr, allZeroArity
             Nothing -> false) then c
           else if Set.member c reuseContext.borrowedRefValVars || Set.member c reuseContext.borrowedFuncVars then "(*" <> c <> ").clone()"
           else if Set.member c reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> c <> ")"
-          else c <> ".clone()") loop.captures
+          else case Map.lookup c reuseContext.directRecPtrVars of
+            Just dr -> dr.ptrVar
+            Nothing -> c <> ".clone()") loop.captures
         arenaLead = case localArenaMb of
           Just { ar, lr } | lr.takesArena -> [ ar.arenaVar ]
           _ -> []

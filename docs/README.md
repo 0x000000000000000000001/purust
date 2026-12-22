@@ -16,6 +16,7 @@ Choose a guide for your task. These pages describe this checkout of `purust`.
 | Understand UTF-16 PureScript strings and chars in Rust | [String representation](string-representation.md) |
 | Browse minimal and FFI examples | [Hello World](../examples/hello-world/README.md) · [Hello FFI](../examples/hello-ffi/README.md) · [FFI session](../examples/ffi-session/README.md) ([all examples](../examples/README.md)) |
 | Look up CLI commands, flags, or environment variables | [CLI reference](cli.md) |
+| Understand automatic 3-tier CPU/GPU routing, `--explain-routing`, and `--no-gpu` | [Adaptive CPU and GPU routing](adaptive-routing.md) |
 | Check current limitations or diagnose an error | [Limitations](limitations.md) · [Troubleshooting & FAQ](troubleshooting.md) |
 
 ## Development and verification
@@ -46,5 +47,5 @@ Technical references for compiler maintainers:
 Link new pages here and run `npm run check:docs` to verify relative links,
 heading anchors, `package.json` `files`, and 1:1 `docs/internals/module-map.md`
 coverage against `src/**/*.purs`. Use the
-[altbak.pub Rust baselines](https://github.com/0x000000000000000000001/altbak.pub#rust)
+[polypurs Rust baselines](https://github.com/0x000000000000000000001/polypurs#rust)
 as the official performance reference.

@@ -98,7 +98,7 @@ def patch_main(path):
 def build(workspace, purust):
     # Reused profiling workspaces may predate a codec ABI marker. Fresh Rust
     # generation alone would then silently exercise the ordinary decoder.
-    harness = Path(__file__).resolve().parents[3] / 'altbak.pub/bin/benchmark/json-diagnostic.py'
+    harness = Path(__file__).resolve().parents[3] / 'polypurs/bin/benchmark/json-diagnostic.py'
     spec = importlib.util.spec_from_file_location('diagnostic', harness)
     diagnostic = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(diagnostic)

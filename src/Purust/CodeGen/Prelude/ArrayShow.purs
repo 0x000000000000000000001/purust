@@ -16,6 +16,7 @@ arrayAndShowRuntimeSource =
   "        Value::EmptyArray => match item {\n" <>
   "            Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![n as i32])) } else { Value::IntArray(perceus_ptr::PerceusPtr::new(vec![n])) },\n" <>
   "            Value::Number(f) => Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![f])),\n" <>
+  "            Value::Float32(f) => Value::Float32Array(perceus_ptr::PerceusPtr::new(vec![f])),\n" <>
   "            other => Value::Array(perceus_ptr::PerceusPtr::new(vec![other])),\n" <>
   "        }\n" <>
   "        Value::Array(v) => {\n" <>
@@ -83,13 +84,24 @@ arrayAndShowRuntimeSource =
   "        Value::EmptyArray => match item {\n" <>
   "            Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![n as i32])) } else { Value::IntArray(perceus_ptr::PerceusPtr::new(vec![n])) },\n" <>
   "            Value::Number(f) => Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![f])),\n" <>
+  "            Value::Float32(f) => Value::Float32Array(perceus_ptr::PerceusPtr::new(vec![f])),\n" <>
   "            other => Value::Array(perceus_ptr::PerceusPtr::new(vec![other])),\n" <>
+  "        }\n" <>
+  "        Value::Float32Array(v) => match item {\n" <>
+  "            Value::Float32(f) => { perceus_ptr::PerceusPtr::make_mut(v).push(f); arr }\n" <>
+  "            other => {\n" <>
+  "                let mut out = Vec::with_capacity(v.len() + 1);\n" <>
+  "                out.extend(v.iter().map(|&x| Value::Float32(x)));\n" <>
+  "                out.push(other);\n" <>
+  "                Value::Array(perceus_ptr::PerceusPtr::new(out))\n" <>
+  "            }\n" <>
   "        }\n" <>
   "        Value::Array(v) => {\n" <>
   "            if v.is_empty() {\n" <>
   "                match item {\n" <>
   "                    Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![n as i32])) } else { Value::IntArray(perceus_ptr::PerceusPtr::new(vec![n])) },\n" <>
   "                    Value::Number(f) => Value::NumberArray(perceus_ptr::PerceusPtr::new(vec![f])),\n" <>
+  "                    Value::Float32(f) => Value::Float32Array(perceus_ptr::PerceusPtr::new(vec![f])),\n" <>
   "                    other => { perceus_ptr::PerceusPtr::make_mut(v).push(other); arr }\n" <>
   "                }\n" <>
   "            } else { perceus_ptr::PerceusPtr::make_mut(v).push(item); arr }\n" <>
@@ -126,9 +138,22 @@ arrayAndShowRuntimeSource =
   "        _ => std::mem::ManuallyDrop::into_inner(this).array_iter().map(|x| x.unwrap_number()).collect(),\n" <>
   "    }\n" <>
   "}\n\n" <>
+  "#[inline]\npub fn purust_array_into_float32_vec(v: UnknownType) -> Vec<f32> {\n" <>
+  "    let mut this = std::mem::ManuallyDrop::new(v);\n" <>
+  "    match &mut *this {\n" <>
+  "        Value::EmptyArray => Vec::new(),\n" <>
+  "        Value::Float32Array(rc) => perceus_ptr::PerceusPtr::try_unwrap(unsafe { std::ptr::read(rc) }).unwrap_or_else(|r| (*r).clone()),\n" <>
+  "        Value::NativeArray(rc) => {\n" <>
+  "            let out = if let Some(sl) = rc.lazy_f32_slice() { sl.to_vec() } else { (0..rc.len()).map(|i| native_array_item(rc, i).unwrap_float32()).collect() };\n" <>
+  "            drop(std::mem::ManuallyDrop::into_inner(this));\n" <>
+  "            out\n" <>
+  "        }\n" <>
+  "        Value::Array(rc) => { let out = rc.iter().map(|x| x.unwrap_float32()).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
+  "        _ => std::mem::ManuallyDrop::into_inner(this).array_iter().map(|x| x.unwrap_float32()).collect(),\n" <>
+  "    }\n" <>
+  "}\n\n" <>
   "#[inline]\npub fn purust_array_into_bool_vec(v: UnknownType) -> Vec<bool> {\n" <>
   "    match &v {\n" <>
-  "        Value::EmptyArray => Vec::new(),\n" <>
   "        Value::Array(rc) => rc.iter().map(|x| x.unwrap_bool()).collect(),\n" <>
   "        _ => v.array_iter().map(|x| x.unwrap_bool()).collect(),\n" <>
   "    }\n" <>
@@ -141,6 +166,7 @@ arrayAndShowRuntimeSource =
   "        Value::Int32Array(rc) => { let out = rc.iter().map(|&x| Value::Int(x as i64)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        Value::IntArray(rc) => { let out = rc.iter().map(|&x| Value::Int(x)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        Value::NumberArray(rc) => { let out = rc.iter().map(|&x| Value::Number(x)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
+  "        Value::Float32Array(rc) => { let out = rc.iter().map(|&x| Value::Float32(x)).collect(); drop(std::mem::ManuallyDrop::into_inner(this)); out }\n" <>
   "        _ => std::mem::ManuallyDrop::into_inner(this).array_iter().collect(),\n" <>
   "    }\n" <>
   "}\n\n" <>
@@ -430,6 +456,102 @@ arrayAndShowRuntimeSource =
   "        out.push(arr[i].clone());\n" <>
   "    }\n" <>
   "    Value::Array(perceus_ptr::PerceusPtr::new(out))\n" <>
+  "}\n\n" <>
+  "impl Value {\n" <>
+  "    #[inline]\n" <>
+  "    pub fn array_update_at_or_self(mut self, index: i64, val: UnknownType) -> Result<UnknownType, UnknownType> {\n" <>
+  "        if index < 0 { return Err(self); }\n" <>
+  "        let idx = index as usize;\n" <>
+  "        match &mut self {\n" <>
+  "            Value::EmptyArray => Err(self),\n" <>
+  "            Value::Array(rc) => {\n" <>
+  "                if idx >= rc.len() { return Err(self); }\n" <>
+  "                if let Some(v) = perceus_ptr::PerceusPtr::get_mut(rc) { v[idx] = val; } else { let mut c = (**rc).clone(); c[idx] = val; *rc = perceus_ptr::PerceusPtr::new(c); }\n" <>
+  "                Ok(self)\n" <>
+  "            }\n" <>
+  "            Value::Int32Array(rc) => {\n" <>
+  "                if idx >= rc.len() { return Err(self); }\n" <>
+  "                if let Value::Int(n) = val {\n" <>
+  "                    if ((n as i32) as i64) == n {\n" <>
+  "                        if let Some(v) = perceus_ptr::PerceusPtr::get_mut(rc) { v[idx] = n as i32; } else { let mut c = (**rc).clone(); c[idx] = n as i32; *rc = perceus_ptr::PerceusPtr::new(c); }\n" <>
+  "                        return Ok(self);\n" <>
+  "                    }\n" <>
+  "                    let mut c: Vec<i64> = rc.iter().map(|&x| x as i64).collect(); c[idx] = n;\n" <>
+  "                    return Ok(Value::IntArray(perceus_ptr::PerceusPtr::new(c)));\n" <>
+  "                }\n" <>
+  "                let mut c: Vec<UnknownType> = rc.iter().map(|&x| Value::Int(x as i64)).collect(); c[idx] = val;\n" <>
+  "                Ok(Value::Array(perceus_ptr::PerceusPtr::new(c)))\n" <>
+  "            }\n" <>
+  "            Value::IntArray(rc) => {\n" <>
+  "                if idx >= rc.len() { return Err(self); }\n" <>
+  "                if let Value::Int(n) = val {\n" <>
+  "                    if let Some(v) = perceus_ptr::PerceusPtr::get_mut(rc) { v[idx] = n; } else { let mut c = (**rc).clone(); c[idx] = n; *rc = perceus_ptr::PerceusPtr::new(c); }\n" <>
+  "                    return Ok(self);\n" <>
+  "                }\n" <>
+  "                let mut c: Vec<UnknownType> = rc.iter().map(|&x| Value::Int(x)).collect(); c[idx] = val;\n" <>
+  "                Ok(Value::Array(perceus_ptr::PerceusPtr::new(c)))\n" <>
+  "            }\n" <>
+  "            Value::NumberArray(rc) => {\n" <>
+  "                if idx >= rc.len() { return Err(self); }\n" <>
+  "                if let Value::Number(x) = val {\n" <>
+  "                    if let Some(v) = perceus_ptr::PerceusPtr::get_mut(rc) { v[idx] = x; } else { let mut c = (**rc).clone(); c[idx] = x; *rc = perceus_ptr::PerceusPtr::new(c); }\n" <>
+  "                    return Ok(self);\n" <>
+  "                }\n" <>
+  "                let mut c: Vec<UnknownType> = rc.iter().map(|&x| Value::Number(x)).collect(); c[idx] = val;\n" <>
+  "                Ok(Value::Array(perceus_ptr::PerceusPtr::new(c)))\n" <>
+  "            }\n" <>
+  "            Value::Float32Array(rc) => {\n" <>
+  "                if idx >= rc.len() { return Err(self); }\n" <>
+  "                if let Value::Float32(x) = val {\n" <>
+  "                    if let Some(v) = perceus_ptr::PerceusPtr::get_mut(rc) { v[idx] = x; } else { let mut c = (**rc).clone(); c[idx] = x; *rc = perceus_ptr::PerceusPtr::new(c); }\n" <>
+  "                    return Ok(self);\n" <>
+  "                }\n" <>
+  "                let mut c: Vec<UnknownType> = rc.iter().map(|&x| Value::Float32(x)).collect(); c[idx] = val;\n" <>
+  "                Ok(Value::Array(perceus_ptr::PerceusPtr::new(c)))\n" <>
+  "            }\n" <>
+  "            Value::NativeArray(rc) => {\n" <>
+  "                let flat_len = match rc.as_ref() { NativeArrayOwner::FlatRecords(s) => Some(s.len()), _ => None };\n" <>
+  "                if let Some(len) = flat_len {\n" <>
+  "                    if idx >= len { return Err(self); }\n" <>
+  "                    if let Some(NativeArrayOwner::FlatRecords(s)) = std::rc::Rc::get_mut(rc) {\n" <>
+  "                        if s.set_value_in_place(idx, &val) { return Ok(self); }\n" <>
+  "                    } else if let NativeArrayOwner::FlatRecords(s) = rc.as_ref() {\n" <>
+  "                        if let Some(next) = s.set_value_cloned(idx, &val) { return Ok(next); }\n" <>
+  "                    }\n" <>
+  "                }\n" <>
+  "                if idx >= self.array_len() { return Err(self); }\n" <>
+  "                let mut c: Vec<UnknownType> = self.array_iter().collect(); c[idx] = val;\n" <>
+  "                Ok(Value::Array(perceus_ptr::PerceusPtr::new(c)))\n" <>
+  "            }\n" <>
+  "            _ => {\n" <>
+  "                if idx >= self.array_len() { return Err(self); }\n" <>
+  "                let mut c: Vec<UnknownType> = self.array_iter().collect(); c[idx] = val;\n" <>
+  "                Ok(Value::Array(perceus_ptr::PerceusPtr::new(c)))\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn array_update_at_opt(self, index: i64, val: UnknownType) -> Option<UnknownType> {\n" <>
+  "        self.array_update_at_or_self(index, val).ok()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn borrow_flat_records<R: FlatRecordElem>(&self) -> Option<&[R]> {\n" <>
+  "        if let Value::NativeArray(rc) = self.resolve() {\n" <>
+  "            if let NativeArrayOwner::FlatRecords(s) = rc.as_ref() {\n" <>
+  "                return s.as_slice::<R>();\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        None\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn try_mut_flat_records<R: FlatRecordElem>(&mut self) -> Option<&mut [R]> {\n" <>
+  "        if let Value::NativeArray(rc) = self {\n" <>
+  "            if let Some(NativeArrayOwner::FlatRecords(s)) = std::rc::Rc::get_mut(rc) {\n" <>
+  "                return s.as_slice_mut::<R>();\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        None\n" <>
+  "    }\n" <>
   "}\n\n"
 
 thunkAndRecordASource :: String

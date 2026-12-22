@@ -7,19 +7,23 @@ import Prelude
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Map as Map
-import Data.Maybe (Maybe(..), isJust)
+import Data.Maybe (Maybe(..), isJust, isNothing, maybe)
 import Data.Set as Set
+import Data.String as String
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident, Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level, Pair(..))
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inlineEffectLetWith)
+import Purust.CodeGen.Array.ConstSliceOpt (onlyUsedAsStackArray)
+import Purust.CodeGen.Array.FlatRecFns (producesDirectClosedRec, shouldUnboxClosedRecLet, tryEmitFlatRecCall)
+import Purust.CodeGen.Array.FlatRecords (resolveFlatRec)
 import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
 import Purust.CodeGen.Expr.AppPreludeEmit (isKnownPreludeDict)
 import Purust.CodeGen.Array.EmitTraverseCow (tryEmitCowTraverseMaybe)
 import Purust.CodeGen.Effect.Emit (emitTailRecEffect)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
-import Purust.CodeGen.Expr.LetFlatChain (sinkShortCircuitLets, tryEmitAltJoinTco, tryEmitFlatLetChain, tryEmitFlatMapLet, tryEmitFusedListOrScalarRecLet, tryEmitTwoListPopLet)
+import Purust.CodeGen.Expr.LetFlatChain (sinkShortCircuitLetsWith, tryEmitAltJoinTco, tryEmitFlatLetChain, tryEmitFlatMapLet, tryEmitFusedListOrScalarRecLet, tryEmitTwoListPopLet)
 import Purust.CodeGen.Expr.LetScope (floatLetRhsLambda, sinkPureAbsIntoBranch, tightenDeadClosureLet)
 import Purust.CodeGen.Expr.LetFusedBranches (tryEmitFusedMapFindMinMax, tryEmitFusedRegexMatchLenBranch, tryEmitFusedSplitFold, tryEmitFusedUnconsBranch)
 import Purust.CodeGen.Expr.LetMapLookup (tryEmitFusedMapLookup)
@@ -31,8 +35,8 @@ import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, canHitFailCt
 import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, containsIdentifier, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.ReuseContextOps (firstLazyOr)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildren, exprMentionsVar, freeVariables, inlineBranchAppLet, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Types (ExprCtx)
+import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, exprBindsName, exprChildren, exprMentionsVar, freeVariables, inlineBranchAppLet, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Types (ExprCtx, UnboxedRetKind(..))
 import Purust.Opt.ArenaRegion.Analysis (letValProducesArena)
 import Purust.Opt.LocalSTArrayOpt (inlineReplicateIntoThawLet)
 import Purust.Opt.UnboxedRecState (withMovableRecStateVars)
@@ -221,7 +225,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                       && unwrapType valTy == Int
                       && usedInBody
                       && name /= "_"
-                      && not (Set.member name (boundNames body))
+                      && not (exprBindsName name body)
                       && not (varCapturedByClosure name body)
                       && isNativeInt32ExprWith reuseContext.smallMulIntVars reuseContext.smallMulMaybeIntVars int32s val
               in if canNarrowLetI32 then
@@ -249,16 +253,104 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
         , \_ -> tryEmitBorrowedRefOrAdtLet exprCtx bodyReuse name newBound newMbLoop usedInBody val body
         , \_ -> tryEmitRecDeltaOrDirectRecLet exprCtx bodyReuse name newBound newMbLoop usedInBody aliveForValOf val body
         , \_ -> if usedInBody then tryEmitDirectLetFn exprCtx name val newMbLoop body else Nothing
+        , \_ ->
+            if usedInBody && name /= "_" && not inEffectBlock && not reuseContext.devMode then
+              let callArgsMb =
+                    if Map.isEmpty reuseContext.flatRecFns then Nothing
+                    else case stripCodegenWrappers val of
+                      NeutralExpr (App f as) -> Just (Tuple f (NonEmptyArray.toArray as))
+                      NeutralExpr (UncurriedApp f as) -> Just (Tuple f as)
+                      _ -> Nothing
+                  hasFlatCallCandidate = case callArgsMb of
+                    Just (Tuple f as) -> case directCallName currentMod f >>= flip Map.lookup reuseContext.flatRecFns of
+                      Just spec -> Array.length as == spec.arity && isJust spec.retStruct
+                      Nothing -> false
+                    Nothing -> false
+                  directRecMb = case resolveFlatRec bodyReuse renames valTy of
+                    Just rec | producesDirectClosedRec currentMod reuseContext rec.structName val -> Just rec
+                    _ -> Nothing
+              in if not hasFlatCallCandidate && isNothing directRecMb then Nothing
+                 else if exprBindsName name body then Nothing
+                 else
+                   let fromFlatCall = case callArgsMb of
+                         Just (Tuple f as) | hasFlatCallCandidate -> do
+                           res <- tryEmitFlatRecCall { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive: aliveForValOf unit, targetUnboxed: Nothing, forDirectLet: true } f as
+                           sn <- res.retStruct
+                           pure { structName: sn, fieldSet: res.retFieldSet, rhsCode: res.callCode }
+                         _ -> Nothing
+                       fromDirectClosedRec = case directRecMb of
+                         Just rec | shouldUnboxClosedRecLet currentMod reuseContext rec.structName rec.fieldSet name body ->
+                           let unboxValCtx = boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord rec.structName) }
+                               rhsCode = emitExpr renames valueEnums currentMod allZeroArity unboxValCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val
+                           in Just { structName: rec.structName, fieldSet: rec.fieldSet, rhsCode }
+                         _ -> Nothing
+                       chosen = case fromFlatCall of
+                         Just c -> Just c
+                         Nothing -> fromDirectClosedRec
+                   in case chosen of
+                     Just { structName, fieldSet, rhsCode } ->
+                       let frVar = "__fr_" <> name
+                           frReuse = bodyReuse
+                             { directRecPtrVars = Map.insert name { structName, fieldSet, ptrVar: "(&" <> frVar <> ")", isMut: false, stSlot: Nothing } bodyReuse.directRecPtrVars
+                             , ownedDirectRecVars = Map.insert name frVar bodyReuse.ownedDirectRecVars
+                             }
+                           bCode = emitExpr renames valueEnums currentMod allZeroArity frReuse newMbLoop aritiesMap globalClassFields newBound alive false body
+                       in Just ("{\n    let mut " <> frVar <> ": purust_core::" <> structName <> " = " <> rhsCode <> ";\n    " <> bCode <> "\n}")
+                     Nothing -> Nothing
+            else Nothing
+        , \_ ->
+            case stripCodegenWrappers val of
+              NeutralExpr (Lit (LitArray elems))
+                | not (Array.null elems) && Array.length elems <= 32
+                , usedInBody && name /= "_" && not inEffectBlock
+                , not (exprBindsName name body)
+                , onlyUsedAsStackArray currentMod name body ->
+                  let n = Array.length elems
+                      arrVar = "__sa_arr_" <> name
+                      slVar = "__sa_sl_" <> name
+                      bodyFvs = Set.delete name (freeVariables body)
+                      baseAliveEl = Set.union alive bodyFvs
+                      emitElems targetElemTy i = case Array.index elems i of
+                        Nothing -> []
+                        Just el ->
+                          let restFvs = Array.foldl (\s e -> Set.union s (freeVariables e)) baseAliveEl (Array.drop (i + 1) elems)
+                              raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound restFvs false el
+                              elTy = inferTypeExpr currentMod aritiesMap globalClassFields bound el
+                          in Array.cons (boxUnbox renames valueEnums globalClassFields currentMod targetElemTy elTy raw) (emitElems targetElemTy (i + 1))
+                  in case unwrapType valTy of
+                    Array Int ->
+                      let cs = emitElems Int 0
+                          sReuse = bodyReuse { intArraySliceVars = Map.insert name slVar bodyReuse.intArraySliceVars, int32SliceVars = Set.delete name bodyReuse.int32SliceVars }
+                      in Just ("{\n    let " <> arrVar <> ": [i64; " <> show n <> "] = [" <> String.joinWith ", " cs <> "];\n    let " <> slVar <> ": &[i64] = &" <> arrVar <> "[..];\n    " <> emitExpr renames valueEnums currentMod allZeroArity sReuse newMbLoop aritiesMap globalClassFields newBound alive false body <> "\n}")
+                    Array Number ->
+                      let cs = emitElems Number 0
+                          sReuse = bodyReuse { numArraySliceVars = Map.insert name slVar bodyReuse.numArraySliceVars }
+                      in Just ("{\n    let " <> arrVar <> ": [f64; " <> show n <> "] = [" <> String.joinWith ", " cs <> "];\n    let " <> slVar <> ": &[f64] = &" <> arrVar <> "[..];\n    " <> emitExpr renames valueEnums currentMod allZeroArity sReuse newMbLoop aritiesMap globalClassFields newBound alive false body <> "\n}")
+                    Array elT | Just rec <- resolveFlatRec bodyReuse renames elT ->
+                      let emitFlatRecElems i = case Array.index elems i of
+                            Nothing -> []
+                            Just el ->
+                              let restFvs = Array.foldl (\s e -> Set.union s (freeVariables e)) baseAliveEl (Array.drop (i + 1) elems)
+                                  c = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord rec.structName) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound restFvs false el
+                              in Array.cons c (emitFlatRecElems (i + 1))
+                          cs = emitFlatRecElems 0
+                          sReuse = bodyReuse { flatRecSliceVars = Map.insert name { structName: rec.structName, fieldSet: rec.fieldSet, sliceVar: slVar } bodyReuse.flatRecSliceVars }
+                      in Just ("{\n    let " <> arrVar <> ": [purust_core::" <> rec.structName <> "; " <> show n <> "] = [" <> String.joinWith ", " cs <> "];\n    let " <> slVar <> ": &[purust_core::" <> rec.structName <> "] = &" <> arrVar <> "[..];\n    " <> emitExpr renames valueEnums currentMod allZeroArity sReuse newMbLoop aritiesMap globalClassFields newBound alive false body <> "\n}")
+                    _ ->
+                      let cs = emitElems Any 0
+                          sReuse = bodyReuse { boxedArraySliceVars = Map.insert name slVar bodyReuse.boxedArraySliceVars }
+                      in Just ("{\n    let " <> arrVar <> ": [crate::UnknownType; " <> show n <> "] = [" <> String.joinWith ", " cs <> "];\n    let " <> slVar <> ": &[crate::UnknownType] = &" <> arrVar <> "[..];\n    " <> emitExpr renames valueEnums currentMod allZeroArity sReuse newMbLoop aritiesMap globalClassFields newBound alive false body <> "\n}")
+              _ -> Nothing
         , \_ -> tryEmitFlatLetChain exprCtx newBound
         ] emitPlainFallback
   in firstLazyOr
     [ inlineTailRecInLet
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineReplicateIntoThawLet currentMod name val body) else Nothing
     , \_ -> if inEffectBlock then map (emitExpr renames valueEnums currentMod allZeroArity reuseContext newMbLoop aritiesMap globalClassFields bound alive true) (inlineEffectLetWith reuseContext currentMod name val body) else Nothing
-    , \_ -> if isJust reuseContext.altFailJoin then Nothing else map reEmitInlined (sinkShortCircuitLets mbId lvl val body)
+    , \_ -> if isJust reuseContext.altFailJoin then Nothing else map reEmitInlined (sinkShortCircuitLetsWith (maybe Set.empty (\lp -> Set.singleton lp.name) mbLoop) mbId lvl val body)
     , \_ -> tryEmitFusedMapLookup exprCtx name newBound newMbLoop val body
     , \_ -> if isJust reuseContext.targetArrayPush then Nothing else tryEmitFusedMapFindMinMax exprCtx name newBound newMbLoop val body
-    , \_ -> if isJust reuseContext.targetArrayPush then Nothing else tryEmitFusedOptBranch exprCtx name newBound newMbLoop val body
+    , \_ -> tryEmitFusedOptBranch exprCtx name newBound newMbLoop val body
     , \_ -> if isJust reuseContext.targetArrayPush then Nothing else tryEmitCowTraverseMaybe exprCtx name newBound newMbLoop val body
     , \_ -> if noUnboxedOrPush then tryEmitFusedUnconsBranch exprCtx name newBound newMbLoop val body else Nothing
     , \_ -> if noUnboxedOrPush then tryEmitFusedRegexMatchLenBranch exprCtx name newBound newMbLoop val body else Nothing

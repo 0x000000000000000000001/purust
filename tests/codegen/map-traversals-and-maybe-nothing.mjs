@@ -28,7 +28,7 @@ import {
   Qualified, Record, Row, String as Str, SumType, Unit,
 } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import {
-  Abs, Accessor, App, Branch, Fail, GetCtorField, GetProp, Let, Lit, Local, Op1, Op2, OpAdd, OpIntNum, OpIntOrd, OpIsTag, OpLt,
+  Abs, Accessor, App, Branch, Fail, GetCtorField, GetProp, Let, Lit, Local, Op1, Op2, OpAdd, OpArrayLength, OpIntNum, OpIntOrd, OpIsTag, OpLt,
   Pair, PrimOp, Typed, Var,
 } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
@@ -76,6 +76,25 @@ const adtIdxBody = typed(maybeTy, new Branch([
   ),
 ], typed(maybeTy, nothingVar)));
 const adtIdxTy = new Func([boxAdtTy, iTy], maybeTy);
+
+// 1b. ADT field borrowed as array_get_opt receiver while dead ADT is also read inside index arg (regression for E0505)
+const adtLastElemBody = typed(maybeTy, new Branch([
+  new Pair(
+    typed(Bool.value, new PrimOp(new Op1(new OpIsTag(q('BoxArr', M)), loc(boxAdtTy, 'b', 0)))),
+    typed(maybeTy, new App(new Var(q('indexImpl', 'Data.Array')), [
+      justVar,
+      nothingVar,
+      typed(anyTy, new Accessor(loc(boxAdtTy, 'b', 0), new GetCtorField(q('BoxArr', M), SumType.value, 'BoxArr', 'BoxArr', 'value1', 1))),
+      typed(iTy, new PrimOp(new Op2(new OpIntNum(OpAdd.value),
+        typed(iTy, new PrimOp(new Op1(OpArrayLength.value,
+          typed(anyTy, new Accessor(loc(boxAdtTy, 'b', 0), new GetCtorField(q('BoxArr', M), SumType.value, 'BoxArr', 'BoxArr', 'value1', 1))),
+        ))),
+        typed(iTy, new Lit(new LitInt(-1))),
+      ))),
+    ])),
+  ),
+], typed(maybeTy, nothingVar)));
+const adtLastElemTy = new Func([boxAdtTy], maybeTy);
 
 // 2. Closed-record field array index: Data.Array.indexImpl Just Nothing rec.items idx
 const recIdxBody = typed(maybeTy, new App(new Var(q('indexImpl', 'Data.Array')), [
@@ -137,6 +156,7 @@ const backendMod = {
   name: M,
   bindings: [
     { recursive: false, bindings: [new Tuple('adtIdx', typed(adtIdxTy, new Abs([p('b', 0), p('i', 1)], adtIdxBody)))] },
+    { recursive: false, bindings: [new Tuple('adtLastElem', typed(adtLastElemTy, new Abs([p('b', 0)], adtLastElemBody)))] },
     { recursive: false, bindings: [new Tuple('recIdx', typed(recIdxTy, new Abs([p('r', 0), p('i', 1)], recIdxBody)))] },
     { recursive: false, bindings: [new Tuple('mapLookup', typed(mapLookupTy, new Abs([p('k', 0), p('m', 1)], mapLookupBody)))] },
     { recursive: false, bindings: [new Tuple('mapValsArr', typed(mapValsArrTy, new Abs([p('m', 0)], mapValsArrBody)))] },
@@ -478,6 +498,14 @@ fn main() {
     assert_eq!(kset_flat_keys, vec!["alpha_long_key", "beta_long_key", "gamma_long_key"]);
     let kset_leaf = Purs_Data_Map_Internal::__purust_map_keys_to_set(leaf.clone());
     assert_eq!(Purs_Data_Map_Internal::__purust_map_sz(&kset_leaf), 0);
+
+    // 8. Borrowed ADT field receiver + same ADT read in index expression (must compile & run without E0505)
+    let box_last = ${rc}::new(BoxArr::BoxArr(1, mk_array(vec![mk_int(11), mk_int(22), mk_int(33)])));
+    match MapTraversalGen_adtLastElem(box_last).as_ref() {
+        Purs_Data_Maybe::Maybe::Just(v) => assert_eq!(v.unwrap_int(), 33),
+        _ => panic!("expected Just(33)"),
+    }
+    assert!(matches!(MapTraversalGen_adtLastElem(${rc}::new(BoxArr::EmptyArr)).as_ref(), Purs_Data_Maybe::Maybe::Nothing));
 
     println!("MAP_TRAVERSAL_MAYBE_OK");
 }

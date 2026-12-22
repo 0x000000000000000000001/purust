@@ -201,6 +201,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     | Just bNm <- localVarName recBase
                     , not (Map.member bNm reuseContext.unboxedVars)
                     , not (Map.member bNm reuseContext.unboxedRecStateVars)
+                    , not (Map.member bNm reuseContext.directRecPtrVars)
                     , bTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
                     , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
                     , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
@@ -212,7 +213,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     Just wl -> "(" <> wl.curVar <> ".len() as i64)"
                     Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
                       Just (Tuple aNm UnboxedStrArray) -> "(" <> aNm <> ".len() as i64)"
-                      _ -> case localVarName a >>= \nm -> Array.head (Array.catMaybes [ Map.lookup nm reuseContext.intArraySliceVars, Map.lookup nm reuseContext.boxedArraySliceVars, Map.lookup nm reuseContext.numArraySliceVars ]) of
+                      _ -> case localVarName a >>= \nm -> Array.head (Array.catMaybes [ Map.lookup nm reuseContext.intArraySliceVars, Map.lookup nm reuseContext.f32ArraySliceVars, Map.lookup nm reuseContext.boxedArraySliceVars, map _.sliceVar (Map.lookup nm reuseContext.flatRecSliceVars), Map.lookup nm reuseContext.numArraySliceVars ]) of
                         Just sv -> "(" <> sv <> ".len() as i64)"
                         Nothing -> case localVarName a of
                           Just aNm
@@ -265,6 +266,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         | Just bNm <- localVarName recBase
                         , not (Map.member bNm reuseContext.unboxedVars)
                         , not (Map.member bNm reuseContext.unboxedRecStateVars)
+                        , not (Map.member bNm reuseContext.directRecPtrVars)
                         , bTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
                         , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
                         , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
@@ -277,6 +279,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         | Just bNm <- localVarName recBase
                         , not (Map.member bNm reuseContext.unboxedVars)
                         , not (Map.member bNm reuseContext.unboxedRecStateVars)
+                        , not (Map.member bNm reuseContext.directRecPtrVars)
                         , bTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
                         , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
                         , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy

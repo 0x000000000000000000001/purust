@@ -74,8 +74,13 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
       if targetIsBoxed then "purust_core::Value::Number(" <> expr <> ")" else expr
 
     RF32 ->
-      let f = "(" <> expr <> ") as f64"
-      in if targetIsBoxed then "purust_core::Value::Number(" <> f <> ")" else f
+      if targetAbiTy == "f32" then expr
+      else if targetIsBoxed && case psTy of
+        ADT _ [ "Data", "Float32", "Float32" ] _ -> true
+        _ -> false then "purust_core::Value::Float32(" <> expr <> ")"
+      else
+        let f = "(" <> expr <> ") as f64"
+        in if targetIsBoxed then "purust_core::Value::Number(" <> f <> ")" else f
 
     RString -> strOwnedRet expr
     RStr -> strRet expr

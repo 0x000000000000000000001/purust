@@ -109,6 +109,10 @@ jsonHelpersSource =
   "            std::option::Option::Some(n) => serde_json::Value::Number(n),\n" <>
   "            std::option::Option::None => serde_json::Value::Null,\n" <>
   "        }),\n" <>
+  "        purust_core::Value::Float32(f) => std::option::Option::Some(match serde_json::Number::from_f64(*f as f64) {\n" <>
+  "            std::option::Option::Some(n) => serde_json::Value::Number(n),\n" <>
+  "            std::option::Option::None => serde_json::Value::Null,\n" <>
+  "        }),\n" <>
   "        purust_core::Value::String(s) => std::option::Option::Some(serde_json::Value::String(purust_core::purust_string_to_utf8_lossy(s))),\n" <>
   "        purust_core::Value::SharedString(s) => std::option::Option::Some(serde_json::Value::String(s.to_utf8_lossy())),\n" <>
   "        purust_core::Value::Char(c) => std::option::Option::Some(serde_json::Value::String(purust_core::purust_string_to_utf8_lossy(&c.to_string()))),\n" <>
@@ -124,6 +128,12 @@ jsonHelpersSource =
   "        )),\n" <>
   "        purust_core::Value::NumberArray(items) => std::option::Option::Some(serde_json::Value::Array(\n" <>
   "            items.iter().map(|&f| match serde_json::Number::from_f64(f) {\n" <>
+  "                std::option::Option::Some(n) => serde_json::Value::Number(n),\n" <>
+  "                std::option::Option::None => serde_json::Value::Null,\n" <>
+  "            }).collect(),\n" <>
+  "        )),\n" <>
+  "        purust_core::Value::Float32Array(items) => std::option::Option::Some(serde_json::Value::Array(\n" <>
+  "            items.iter().map(|&f| match serde_json::Number::from_f64(f as f64) {\n" <>
   "                std::option::Option::Some(n) => serde_json::Value::Number(n),\n" <>
   "                std::option::Option::None => serde_json::Value::Null,\n" <>
   "            }).collect(),\n" <>

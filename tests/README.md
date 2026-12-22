@@ -27,7 +27,7 @@ the repository root.
 | Library suites | `npm run test:libraries -- --verify-pins` | Autonomous sharded runner across all 57 pinned sibling `purust-*` library ports. |
 | Release smoke | `npm run release:smoke` | Offline packaged tarball (`--package ... --native ...`) or direct binary (`--bin`) smoke test. |
 | Release quality | `npm run release:quality` | Complete JSON-evidenced CI quality campaign (quick default, or `--full`). |
-| Benchmark guard | `npm run check:bench-guard` | Built compiler, `altbak.pub`, `purust-*` libraries, C compiler, and Cargo/Rust. |
+| Benchmark guard | `npm run check:bench-guard` | Built compiler, `polypurs`, `purust-*` libraries, C compiler, and Cargo/Rust. |
 | [`integration/`](integration/README.md) | `npm run test:integration` | Prepared `b8x` environment; some checks require running Docker containers. |
 | Passing fixtures (`purs`) | `./bin/test [fixture…]` | Sibling PureScript compiler tests, TAST `purs` fork, and `purust-*` packages. |
 | Package modules | `./bin/modtest --help` | Sibling `purust-*` packages. |

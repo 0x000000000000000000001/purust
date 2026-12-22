@@ -18,7 +18,7 @@ same `src/` tree:
 ## Pinned inputs
 
 All sibling repository pins (`purescript`, `purescript-backend-optimizer`, `mu`,
-`altbak.pub`, and the 57 `purust-*` Rust library ports) are recorded in
+`polypurs`, and the 57 `purust-*` Rust library ports) are recorded in
 [`bootstrap-sources.json`](../bootstrap-sources.json). Fetch or validate them
 with:
 

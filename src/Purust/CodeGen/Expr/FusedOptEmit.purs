@@ -24,6 +24,7 @@ import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn, UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, classifyOrderingTag, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 
@@ -221,6 +222,7 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
       in Tuple ("let __purust_int_r: i64 = " <> rCode <> "; " <> sBind) ("purust_core::purust_int_from_string_opt(__purust_int_r, " <> sRef <> ")")
     OptStrIndexOf patExpr sExpr ->
       let Tuple pBind pRef = emitBorrowedStr "__purust_idx_p" (Set.union alive (freeVariables sExpr)) patExpr
+          sAlive = if String.null pBind then Set.union alive (freeVariables patExpr) else alive
           sIsVal = case localVarName sExpr of
             Just nm ->
               not (Set.member nm reuseContext.borrowedStrVars)
@@ -231,18 +233,19 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
               in repr == "crate::UnknownType" || repr == "purust_core::Value"
       in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
            Just av ->
-             let Tuple sBind sRef = emitBorrowedStr "__purust_idx_s" alive sExpr
+             let Tuple sBind sRef = emitBorrowedStr "__purust_idx_s" sAlive sExpr
              in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_ascii_opt(" <> pRef <> ", " <> sRef <> ", " <> av <> ")")
            Nothing ->
              if sIsVal then
-               let Tuple sBind sRef = emitBorrowedAny "__purust_idx_sv" alive sExpr
+               let Tuple sBind sRef = emitBorrowedAny "__purust_idx_sv" sAlive sExpr
                in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_val_opt(" <> pRef <> ", " <> sRef <> ")")
              else
-               let Tuple sBind sRef = emitBorrowedStr "__purust_idx_s" alive sExpr
+               let Tuple sBind sRef = emitBorrowedStr "__purust_idx_s" sAlive sExpr
                in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_opt(" <> pRef <> ", " <> sRef <> ")")
     OptStrIndexOfStartingAt patExpr startExpr sExpr ->
       let Tuple pBind pRef = emitBorrowedStr "__purust_idxa_p" (Set.union alive (Set.union (freeVariables startExpr) (freeVariables sExpr))) patExpr
-          startCode = emitBoxed Int (Set.union alive (freeVariables sExpr)) startExpr
+          sAlive = if String.null pBind then Set.union alive (freeVariables patExpr) else alive
+          startCode = emitBoxed Int (Set.union sAlive (freeVariables sExpr)) startExpr
           sIsVal = case localVarName sExpr of
             Just nm ->
               not (Set.member nm reuseContext.borrowedStrVars)
@@ -253,17 +256,18 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
               in repr == "crate::UnknownType" || repr == "purust_core::Value"
       in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
            Just av ->
-             let Tuple sBind sRef = emitBorrowedStr "__purust_idxa_s" alive sExpr
+             let Tuple sBind sRef = emitBorrowedStr "__purust_idxa_s" sAlive sExpr
              in Tuple (pBind <> "let __purust_idxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_index_of_at_ascii_opt(" <> pRef <> ", __purust_idxa_i, " <> sRef <> ", " <> av <> ")")
            Nothing ->
              if sIsVal then
-               let Tuple sBind sRef = emitBorrowedAny "__purust_idxa_sv" alive sExpr
+               let Tuple sBind sRef = emitBorrowedAny "__purust_idxa_sv" sAlive sExpr
                in Tuple (pBind <> "let __purust_idxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_index_of_at_val_opt(" <> pRef <> ", __purust_idxa_i, " <> sRef <> ")")
              else
-               let Tuple sBind sRef = emitBorrowedStr "__purust_idxa_s" alive sExpr
+               let Tuple sBind sRef = emitBorrowedStr "__purust_idxa_s" sAlive sExpr
                in Tuple (pBind <> "let __purust_idxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_index_of_at_opt(" <> pRef <> ", __purust_idxa_i, " <> sRef <> ")")
     OptStrLastIndexOf patExpr sExpr ->
       let Tuple pBind pRef = emitBorrowedStr "__purust_lidx_p" (Set.union alive (freeVariables sExpr)) patExpr
+          sAlive = if String.null pBind then Set.union alive (freeVariables patExpr) else alive
           sIsVal = case localVarName sExpr of
             Just nm ->
               not (Set.member nm reuseContext.borrowedStrVars)
@@ -274,18 +278,19 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
               in repr == "crate::UnknownType" || repr == "purust_core::Value"
       in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
            Just av ->
-             let Tuple sBind sRef = emitBorrowedStr "__purust_lidx_s" alive sExpr
+             let Tuple sBind sRef = emitBorrowedStr "__purust_lidx_s" sAlive sExpr
              in Tuple (pBind <> sBind) ("purust_core::purust_str_last_index_of_ascii_opt(" <> pRef <> ", " <> sRef <> ", " <> av <> ")")
            Nothing ->
              if sIsVal then
-               let Tuple sBind sRef = emitBorrowedAny "__purust_lidx_sv" alive sExpr
+               let Tuple sBind sRef = emitBorrowedAny "__purust_lidx_sv" sAlive sExpr
                in Tuple (pBind <> sBind) ("purust_core::purust_str_last_index_of_val_opt(" <> pRef <> ", " <> sRef <> ")")
              else
-               let Tuple sBind sRef = emitBorrowedStr "__purust_lidx_s" alive sExpr
+               let Tuple sBind sRef = emitBorrowedStr "__purust_lidx_s" sAlive sExpr
                in Tuple (pBind <> sBind) ("purust_core::purust_str_last_index_of_opt(" <> pRef <> ", " <> sRef <> ")")
     OptStrLastIndexOfStartingAt patExpr startExpr sExpr ->
       let Tuple pBind pRef = emitBorrowedStr "__purust_lidxa_p" (Set.union alive (Set.union (freeVariables startExpr) (freeVariables sExpr))) patExpr
-          startCode = emitBoxed Int (Set.union alive (freeVariables sExpr)) startExpr
+          sAlive = if String.null pBind then Set.union alive (freeVariables patExpr) else alive
+          startCode = emitBoxed Int (Set.union sAlive (freeVariables sExpr)) startExpr
           sIsVal = case localVarName sExpr of
             Just nm ->
               not (Set.member nm reuseContext.borrowedStrVars)
@@ -296,14 +301,14 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
               in repr == "crate::UnknownType" || repr == "purust_core::Value"
       in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
            Just av ->
-             let Tuple sBind sRef = emitBorrowedStr "__purust_lidxa_s" alive sExpr
+             let Tuple sBind sRef = emitBorrowedStr "__purust_lidxa_s" sAlive sExpr
              in Tuple (pBind <> "let __purust_lidxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_last_index_of_at_ascii_opt(" <> pRef <> ", __purust_lidxa_i, " <> sRef <> ", " <> av <> ")")
            Nothing ->
              if sIsVal then
-               let Tuple sBind sRef = emitBorrowedAny "__purust_lidxa_sv" alive sExpr
+               let Tuple sBind sRef = emitBorrowedAny "__purust_lidxa_sv" sAlive sExpr
                in Tuple (pBind <> "let __purust_lidxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_last_index_of_at_val_opt(" <> pRef <> ", __purust_lidxa_i, " <> sRef <> ")")
              else
-               let Tuple sBind sRef = emitBorrowedStr "__purust_lidxa_s" alive sExpr
+               let Tuple sBind sRef = emitBorrowedStr "__purust_lidxa_s" sAlive sExpr
                in Tuple (pBind <> "let __purust_lidxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_last_index_of_at_opt(" <> pRef <> ", __purust_lidxa_i, " <> sRef <> ")")
     OptCharToEnum nExpr ->
       let nCode = emitBoxed Int alive nExpr
@@ -326,20 +331,75 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
           Just sliceVar ->
             let idxCode = emitBoxed Int alive idxExpr
             in Tuple "" ("{ let __na_i: i64 = " <> idxCode <> "; if __na_i >= 0 && (__na_i as usize) < " <> sliceVar <> ".len() { std::option::Option::Some(crate::mk_number(" <> sliceVar <> "[__na_i as usize])) } else { std::option::Option::None } }")
-          Nothing -> case localVarName arrExpr >>= \nm -> Map.lookup nm reuseContext.boxedArraySliceVars of
+          Nothing -> case localVarName arrExpr >>= \nm -> Map.lookup nm reuseContext.f32ArraySliceVars of
             Just sliceVar ->
               let idxCode = emitBoxed Int alive idxExpr
-              in Tuple "" ("{ let __ba_i: i64 = " <> idxCode <> "; if __ba_i >= 0 { " <> sliceVar <> ".get(__ba_i as usize).cloned() } else { std::option::Option::None } }")
-            Nothing ->
-              let Tuple aBind aRef = emitBorrowedAny "__purust_arr_a" (Set.union alive (freeVariables idxExpr)) arrExpr
-                  idxCode = emitBoxed Int (Set.union alive (freeVariables arrExpr)) idxExpr
-              in Tuple aBind (aRef <> ".array_get_opt(" <> idxCode <> ")")
+              in Tuple "" ("{ let __fa_i: i64 = " <> idxCode <> "; if __fa_i >= 0 && (__fa_i as usize) < " <> sliceVar <> ".len() { std::option::Option::Some(crate::mk_float32(" <> sliceVar <> "[__fa_i as usize])) } else { std::option::Option::None } }")
+            Nothing -> case Tuple (localVarName arrExpr >>= flip Map.lookup reuseContext.flatRecSliceVars) (localVarName arrExpr >>= flip Map.lookup reuseContext.boxedArraySliceVars) of
+              Tuple (Just fr) _ ->
+                let idxCode = emitBoxed Int alive idxExpr
+                in Tuple "" ("{ let __fr_i: i64 = " <> idxCode <> "; if __fr_i >= 0 { " <> fr.sliceVar <> ".get(__fr_i as usize).cloned().map(purust_core::" <> fr.structName <> "::into_value) } else { std::option::Option::None } }")
+              Tuple Nothing (Just sliceVar) ->
+                let idxCode = emitBoxed Int alive idxExpr
+                in Tuple "" ("{ let __ba_i: i64 = " <> idxCode <> "; if __ba_i >= 0 { " <> sliceVar <> ".get(__ba_i as usize).cloned() } else { std::option::Option::None } }")
+              Tuple Nothing Nothing -> case directCallName currentMod arrExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.constStaticSliceCafs) of
+                Just (Tuple nm cs) ->
+                  let idxCode = emitBoxed Int alive idxExpr
+                      boxEl = case cs.kind of
+                        "i32" -> "crate::mk_int(__v as i64)"
+                        "f64" -> "crate::mk_number(__v)"
+                        "bool" -> "crate::mk_bool(__v)"
+                        k -> "purust_core::" <> String.drop 4 k <> "::into_value(__v)"
+                  in Tuple "" ("{ let __si: i64 = " <> idxCode <> "; if __si >= 0 { " <> nm <> "__static_slice().get(__si as usize).copied().map(|__v| " <> boxEl <> ") } else { std::option::Option::None } }")
+                Nothing ->
+                  case stripCodegenWrappers arrExpr of
+                  NeutralExpr (Lit (LitArray elems)) | Array.length elems <= 32 ->
+                    let n = Array.length elems
+                        isSimplePure e = case stripCodegenWrappers e of
+                          NeutralExpr (Local _ _) -> true
+                          NeutralExpr (Lit (LitInt _)) -> true
+                          NeutralExpr (Lit (LitNumber _)) -> true
+                          NeutralExpr (Lit (LitBoolean _)) -> true
+                          NeutralExpr (Lit (LitChar _)) -> true
+                          NeutralExpr (Lit (LitString _)) -> true
+                          _ -> false
+                    in if n == 0 then
+                         let idxCode = emitBoxed Int alive idxExpr
+                         in Tuple "" ("{ let _ = " <> idxCode <> "; std::option::Option::None::<crate::UnknownType> }")
+                       else if Array.all isSimplePure elems then
+                         let elemsFvs = Array.foldl (\s e -> Set.union s (freeVariables e)) Set.empty elems
+                             idxCode = emitBoxed Int (Set.union alive elemsFvs) idxExpr
+                             arms = Array.mapWithIndex (\i el ->
+                               show i <> " => std::option::Option::Some(" <> emitBoxed Any alive el <> ")"
+                             ) elems
+                         in Tuple "" ("match (" <> idxCode <> ") { " <> String.joinWith ", " arms <> ", _ => std::option::Option::None }")
+                       else
+                         let idxFvs = freeVariables idxExpr
+                             emitElems i = case Array.index elems i of
+                               Nothing -> []
+                               Just el ->
+                                 let restFvs = Array.foldl (\s e -> Set.union s (freeVariables e)) idxFvs (Array.drop (i + 1) elems)
+                                     c = emitBoxed Any (Set.union alive restFvs) el
+                                 in Array.cons c (emitElems (i + 1))
+                             elCodes = emitElems 0
+                             idxCode = emitBoxed Int alive idxExpr
+                         in Tuple "" ("{ let mut __la: [crate::UnknownType; " <> show n <> "] = [" <> String.joinWith ", " elCodes <> "]; let __li: i64 = " <> idxCode <> "; if __li >= 0 && (__li as usize) < " <> show n <> "usize { std::option::Option::Some(std::mem::replace(&mut __la[__li as usize], purust_core::Value::Unit)) } else { std::option::Option::None } }")
+                  _ ->
+                    let Tuple aBind aRef = emitBorrowedAny "__purust_arr_a" (Set.union alive (freeVariables idxExpr)) arrExpr
+                        idxAlive = if String.null aBind then Set.union alive (freeVariables arrExpr) else alive
+                        idxCode = emitBoxed Int idxAlive idxExpr
+                    in Tuple aBind (aRef <> ".array_get_opt(" <> idxCode <> ")")
+    OptArrayUpdateAt idxExpr valExpr arrExpr ->
+      let idxCode = emitBoxed Int (Set.unions [ alive, freeVariables valExpr, freeVariables arrExpr ]) idxExpr
+          valCode = emitBoxed Any (Set.union alive (freeVariables arrExpr)) valExpr
+          arrCode = emitBoxed Any alive arrExpr
+      in Tuple "" ("{ let __ua_i: i64 = " <> idxCode <> "; let __ua_v = " <> valCode <> "; (" <> arrCode <> ").array_update_at_opt(__ua_i, __ua_v) }")
     OptArrayFindIndex predExpr arrExpr ->
       let
         baseCtx = reuseContext { targetArrayPush = Nothing, targetUnboxedRet = Nothing }
-        arrAliveKeep = freeVariables arrExpr
-        aliveWithArr = Set.union alive arrAliveKeep
         Tuple aBind aRef = emitBorrowedAny "__fi_arr" (Set.union alive (freeVariables predExpr)) arrExpr
+        arrAliveKeep = if String.null aBind then freeVariables arrExpr else Set.empty
+        aliveWithArr = Set.union alive arrAliveKeep
         refineArrElemTy elTy0 = case unwrapType elTy0 of
           Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arrExpr) of
             Array elemT -> case unwrapType elemT of
@@ -522,14 +582,29 @@ emitUnboxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxC
           let getExpr = if ai.isScalarAdt then ai.sliceVar <> ".get(__ba_i as usize)" else ai.sliceVar <> ".get(__ba_i as usize).copied()"
           in Just ("{ let __ba_i: i64 = " <> emitIdx idxExpr <> "; if __ba_i >= 0 { " <> getExpr <> " } else { std::option::Option::None } }")
     UnboxedMaybe Int, OptArrayIndex arrExpr idxExpr
+      | Just nm <- directCallName currentMod arrExpr
+      , Just cs <- Map.lookup nm boxCtx.constStaticSliceCafs
+      , cs.kind == "i32" ->
+          Just ("{ let __si: i64 = " <> emitIdx idxExpr <> "; if __si >= 0 { " <> nm <> "__static_slice().get(__si as usize).copied().map(|__v| __v as i64) } else { std::option::Option::None } }")
+    UnboxedMaybe Int, OptArrayIndex arrExpr idxExpr
       | Just arrNm <- localVarName arrExpr
       , Just sv <- Map.lookup arrNm boxCtx.intArraySliceVars ->
           let isI32 = Set.member arrNm boxCtx.int32SliceVars
           in Just ("{ let __ia_i: i64 = " <> emitIdx idxExpr <> "; if __ia_i >= 0 { " <> sv <> ".get(__ia_i as usize)" <> (if isI32 then ".copied().map(|__x| __x as i64)" else ".copied()") <> " } else { std::option::Option::None } }")
     UnboxedMaybe Number, OptArrayIndex arrExpr idxExpr
+      | Just nm <- directCallName currentMod arrExpr
+      , Just cs <- Map.lookup nm boxCtx.constStaticSliceCafs
+      , cs.kind == "f64" ->
+          Just ("{ let __si: i64 = " <> emitIdx idxExpr <> "; if __si >= 0 { " <> nm <> "__static_slice().get(__si as usize).copied() } else { std::option::Option::None } }")
+    UnboxedMaybe Number, OptArrayIndex arrExpr idxExpr
       | Just arrNm <- localVarName arrExpr
       , Just sv <- Map.lookup arrNm boxCtx.numArraySliceVars ->
           Just ("{ let __na_i: i64 = " <> emitIdx idxExpr <> "; if __na_i >= 0 { " <> sv <> ".get(__na_i as usize).copied() } else { std::option::Option::None } }")
+    UnboxedMaybe fTy, OptArrayIndex arrExpr idxExpr
+      | isFloat32Type fTy
+      , Just arrNm <- localVarName arrExpr
+      , Just sv <- Map.lookup arrNm boxCtx.f32ArraySliceVars ->
+          Just ("{ let __fa_i: i64 = " <> emitIdx idxExpr <> "; if __fa_i >= 0 { " <> sv <> ".get(__fa_i as usize).copied() } else { std::option::Option::None } }")
     UnboxedMaybe targetTy, OptFromString _ | unwrapType targetTy == Number -> emitDirectNative
     UnboxedMaybe targetTy, OptIntFromString _ _ | unwrapType targetTy == Int -> emitDirectNative
     UnboxedMaybe targetTy, OptStrIndexOf _ _ | unwrapType targetTy == Int -> emitDirectNative
@@ -540,6 +615,7 @@ emitUnboxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxC
     UnboxedMaybe targetTy, OptCharToEnum _ | unwrapType targetTy == Char -> emitDirectNative
     UnboxedMaybe targetTy, OptCharAt _ _ | unwrapType targetTy == Char -> emitDirectNative
     UnboxedMaybe targetTy, OptArrayIndex _ _ | unwrapType targetTy == Any -> emitDirectNative
+    UnboxedMaybe targetTy, OptArrayUpdateAt _ _ _ | unwrapType targetTy == Any -> emitDirectNative
     UnboxedMaybe targetTy, OptForeignObjectLookup _ _ | unwrapType targetTy == Any -> emitDirectNative
     _, _ -> Nothing
 
@@ -571,6 +647,7 @@ emitBoxedFusedOptCall emitExpr renames valueEnums currentMod allZeroArity boxCtx
         OptCharToEnum _ -> "match " <> optExpr <> " { std::option::Option::Some(__c) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::Char(__c))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
         OptCharAt _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__c) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(purust_core::Value::Char(__c))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
         OptArrayIndex _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
+        OptArrayUpdateAt _ _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
         OptArrayFindIndex _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__i) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(crate::mk_int(__i))), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
         OptForeignObjectLookup _ _ -> "match " <> optExpr <> " { std::option::Option::Some(__v) => std::rc::Rc::new(" <> maybePrefix <> "Maybe::Just(__v)), std::option::Option::None => " <> maybePrefix <> "Maybe::__purust_ctor_Nothing() }"
       rawOpt = if optBind == "" then optToMaybe else "{ " <> optBind <> optToMaybe <> " }"

@@ -74,7 +74,7 @@ See [docs/testing.md](docs/testing.md) for the complete test matrix.
 Read [docs/benchmark-protocol.md](docs/benchmark-protocol.md) before publishing
 any performance numbers. Always measure against a frozen release build with
 validated oracles and report host, toolchain, sample count, and comparison
-baselines from [`altbak.pub`](https://github.com/0x000000000000000000001/altbak.pub).
+baselines from [`polypurs`](https://github.com/0x000000000000000000001/polypurs).
 
 ## Pull requests
 

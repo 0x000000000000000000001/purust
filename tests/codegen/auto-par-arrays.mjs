@@ -490,10 +490,10 @@ test('structural codegen assertions for auto-par across Rc, Arc (--threaded), an
     assert.equal(extractFn(src, 'AutoParTest_mapUnsafePartial').includes('purust_par::'), false, `${label} Partial/unsafeCrashWith MUST stay sequential`);
   }
 
-  // Ownership safety: Rc falls back conservatively for Boxed/PursString; Arc parallelizes them!
+  // Ownership safety: Rc falls back conservatively for Record/ADT/captured-Str; String elements use RoSendPtr!
   assert.equal(extractFn(rcPar, 'AutoParTest_mapRec').includes('purust_par::'), false, 'Rc mapRec must fall back to 1 core');
   assert.equal(extractFn(rcPar, 'AutoParTest_mapAdt').includes('purust_par::'), false, 'Rc mapAdt must fall back to 1 core');
-  assert.equal(extractFn(rcPar, 'AutoParTest_mapStr').includes('purust_par::'), false, 'Rc mapStr must fall back to 1 core');
+  assert.match(extractFn(rcPar, 'AutoParTest_mapStr'), /RoSendPtr/, 'Rc mapStr transfers &str safely via RoSendPtr');
   assert.equal(extractFn(rcPar, 'AutoParTest_mapCaptureStr').includes('purust_par::'), false, 'Rc mapCaptureStr must fall back to 1 core');
 
   assert.match(extractFn(arcPar, 'AutoParTest_mapRec'), /purust_par::par_map_slice/, 'Arc mapRec parallelizes');

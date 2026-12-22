@@ -79,8 +79,12 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline(never)]\n" <>
   "    fn unwrap_number_slow(&self) -> f64 {\n" <>
   "        // Foreign numbers can originate from a native PureScript Int.\n" <>
-  "        match self.resolve() { Value::Number(v) => *v, Value::Int(v) => *v as f64, _ => panic!(\"Expected Number\") }\n" <>
+  "        match self.resolve() { Value::Number(v) => *v, Value::Float32(v) => *v as f64, Value::Int(v) => *v as f64, _ => panic!(\"Expected Number\") }\n" <>
   "    }\n" <>
+  "    #[inline(always)]\n    pub fn unwrap_float32(&self) -> f32 { if let Value::Float32(v) = self { *v } else { self.unwrap_float32_slow() } }\n" <>
+  "    #[inline(always)]\n    pub fn into_float32(self) -> f32 { if let Value::Float32(v) = self { std::mem::forget(self); return v; } self.into_float32_slow() }\n" <>
+  "    #[cold]\n    #[inline(never)]\n    fn into_float32_slow(self) -> f32 { self.unwrap_float32_slow() }\n" <>
+  "    #[cold]\n    #[inline(never)]\n    fn unwrap_float32_slow(&self) -> f32 { match self.resolve() { Value::Float32(v) => *v, Value::Number(v) => *v as f32, Value::Int(v) => *v as f32, _ => panic!(\"Expected Float32\") } }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn unwrap_bool(&self) -> bool {\n" <>
   "        if let Value::Bool(v) = self { *v } else { self.unwrap_bool_slow() }\n" <>
@@ -275,13 +279,14 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::Int32Array(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect()),\n" <>
   "            Value::IntArray(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Int(*x)).collect()),\n" <>
   "            Value::NumberArray(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Number(*x)).collect()),\n" <>
+  "            Value::Float32Array(v) => perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Float32(*x)).collect()),\n" <>
   "            Value::NativeArray(v) => perceus_ptr::PerceusPtr::new((0..v.len()).map(|index| native_array_item(v, index)).collect()),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn is_array(&self) -> bool {\n" <>
-  "        matches!(self.resolve(), Value::EmptyArray | Value::Array(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::NativeArray(_))\n" <>
+  "        matches!(self.resolve(), Value::EmptyArray | Value::Array(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::Float32Array(_) | Value::NativeArray(_))\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn int32_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i32>>> {\n" <>
@@ -291,44 +296,18 @@ valueCoreMethodsSource funcUnwraps =
   "    pub fn int32_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i32>>> {\n" <>
   "        match self { Value::Int32Array(v) => Some(v.clone()), _ => None }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn int32_array_slice_now(&self) -> Option<&[i32]> {\n" <>
-  "        match self { Value::EmptyArray => Some(&[]), Value::Int32Array(v) => Some(v.as_slice()), _ => None }\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn int_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i64>>> {\n" <>
-  "        match self.resolve() { Value::IntArray(v) => Some(v.clone()), _ => None }\n" <>
-  "    }\n" <>
+  "    #[inline(always)]\n    pub fn int32_array_slice_now(&self) -> Option<&[i32]> { match self { Value::EmptyArray => Some(&[]), Value::Int32Array(v) => Some(v.as_slice()), _ => None } }\n" <>
+  "    #[inline(always)]\n    pub fn int_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i64>>> { match self.resolve() { Value::IntArray(v) => Some(v.clone()), _ => None } }\n" <>
   -- The same view without walking thunks: a dispatch must not force a value
   -- the program would not otherwise have forced.
-  "    #[inline(always)]\n" <>
-  "    pub fn int_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i64>>> {\n" <>
-  "        match self { Value::IntArray(v) => Some(v.clone()), _ => None }\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn int_array_slice_now(&self) -> Option<&[i64]> {\n" <>
-  "        match self { Value::EmptyArray => Some(&[]), Value::IntArray(v) => Some(v.as_slice()), _ => None }\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn number_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<f64>>> {\n" <>
-  "        match self.resolve() { Value::NumberArray(v) => Some(v.clone()), _ => None }\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn number_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<f64>>> {\n" <>
-  "        match self { Value::NumberArray(v) => Some(v.clone()), _ => None }\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn number_array_slice_now(&self) -> Option<&[f64]> {\n" <>
-  "        match self { Value::EmptyArray => Some(&[]), Value::NumberArray(v) => Some(v.as_slice()), _ => None }\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn boxed_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>> {\n" <>
-  "        match self { Value::Array(v) => Some(v.clone()), _ => None }\n" <>
-  "    }\n" <>
-  "    #[inline(always)]\n" <>
-  "    pub fn boxed_array_slice_now(&self) -> Option<&[UnknownType]> {\n" <>
-  "        match self { Value::EmptyArray => Some(&[]), Value::Array(v) => Some(v.as_slice()), _ => None }\n" <>
-  "    }\n" <>
+  "    #[inline(always)]\n    pub fn int_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<i64>>> { match self { Value::IntArray(v) => Some(v.clone()), _ => None } }\n" <>
+  "    #[inline(always)]\n    pub fn int_array_slice_now(&self) -> Option<&[i64]> { match self { Value::EmptyArray => Some(&[]), Value::IntArray(v) => Some(v.as_slice()), _ => None } }\n" <>
+  "    #[inline(always)]\n    pub fn number_array(&self) -> Option<perceus_ptr::PerceusPtr<Vec<f64>>> { match self.resolve() { Value::NumberArray(v) => Some(v.clone()), _ => None } }\n" <>
+  "    #[inline(always)]\n    pub fn number_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<f64>>> { match self { Value::NumberArray(v) => Some(v.clone()), _ => None } }\n" <>
+  "    #[inline(always)]\n    pub fn number_array_slice_now(&self) -> Option<&[f64]> { match self { Value::EmptyArray => Some(&[]), Value::NumberArray(v) => Some(v.as_slice()), _ => None } }\n" <>
+  "    #[inline(always)]\n    pub fn float32_array_slice_now(&self) -> Option<&[f32]> { match self { Value::EmptyArray => Some(&[]), Value::Float32Array(v) => Some(v.as_slice()), _ => None } }\n" <>
+  "    #[inline(always)]\n    pub fn boxed_array_now(&self) -> Option<perceus_ptr::PerceusPtr<Vec<UnknownType>>> { match self { Value::Array(v) => Some(v.clone()), _ => None } }\n" <>
+  "    #[inline(always)]\n    pub fn boxed_array_slice_now(&self) -> Option<&[UnknownType]> { match self { Value::EmptyArray => Some(&[]), Value::Array(v) => Some(v.as_slice()), _ => None } }\n" <>
   -- Libraries that inspect the raw element vector convert an IntArray on
   -- demand; the boxed buffer is a fresh copy because those callers index or
   -- mutate it directly.
@@ -339,6 +318,7 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::Int32Array(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|&x| Value::Int(x as i64)).collect())),\n" <>
   "            Value::IntArray(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Int(*x)).collect())),\n" <>
   "            Value::NumberArray(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Number(*x)).collect())),\n" <>
+  "            Value::Float32Array(v) => Some(perceus_ptr::PerceusPtr::new(v.iter().map(|x| Value::Float32(*x)).collect())),\n" <>
   "            Value::NativeArray(_) => Some(self.unwrap_array()),\n" <>
   "            _ => None,\n" <>
   "        }\n" <>
@@ -347,7 +327,7 @@ valueCoreMethodsSource funcUnwraps =
   -- buffer reference, which would touch the refcount on every access.
   "    #[inline(always)]\n" <>
   "    pub fn array_len(&self) -> usize {\n" <>
-  "        match self.resolve() { Value::EmptyArray => 0, Value::Array(v) => v.len(), Value::Int32Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
+  "        match self.resolve() { Value::EmptyArray => 0, Value::Array(v) => v.len(), Value::Int32Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::Float32Array(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn array_get(&self, index: usize) -> UnknownType {\n" <>
@@ -357,6 +337,7 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::Int32Array(v) => Value::Int(v[index] as i64),\n" <>
   "            Value::IntArray(v) => Value::Int(v[index]),\n" <>
   "            Value::NumberArray(v) => Value::Number(v[index]),\n" <>
+  "            Value::Float32Array(v) => Value::Float32(v[index]),\n" <>
   "            Value::NativeArray(v) => native_array_item(v, index),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
@@ -371,6 +352,7 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::Int32Array(v) => v.get(idx).map(|&n| Value::Int(n as i64)),\n" <>
   "            Value::IntArray(v) => v.get(idx).map(|&n| Value::Int(n)),\n" <>
   "            Value::NumberArray(v) => v.get(idx).map(|&n| Value::Number(n)),\n" <>
+  "            Value::Float32Array(v) => v.get(idx).map(|&n| Value::Float32(n)),\n" <>
   "            Value::NativeArray(v) => if idx < v.len() { Some(native_array_item(v, idx)) } else { None },\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
@@ -385,6 +367,7 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::Int32Array(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Int(n as i64))),\n" <>
   "            Value::IntArray(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Int(n))),\n" <>
   "            Value::NumberArray(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Number(n))),\n" <>
+  "            Value::Float32Array(v) => v.get(idx).map(|&n| std::borrow::Cow::Owned(Value::Float32(n))),\n" <>
   "            Value::NativeArray(v) => if idx < v.len() { Some(std::borrow::Cow::Owned(native_array_item(v, idx))) } else { None },\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
@@ -419,6 +402,7 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::Int32Array(v) => v[index] as i64,\n" <>
   "            Value::IntArray(v) => v[index],\n" <>
   "            Value::NumberArray(v) => v[index] as i64,\n" <>
+  "            Value::Float32Array(v) => v[index] as i64,\n" <>
   "            Value::NativeArray(v) => native_array_item(v, index).unwrap_int(),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
@@ -429,12 +413,14 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => v[index].unwrap_number(),\n" <>
   "            Value::NumberArray(v) => v[index],\n" <>
+  "            Value::Float32Array(v) => v[index] as f64,\n" <>
   "            Value::Int32Array(v) => v[index] as f64,\n" <>
   "            Value::IntArray(v) => v[index] as f64,\n" <>
   "            Value::NativeArray(v) => native_array_item(v, index).unwrap_number(),\n" <>
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
+  "    #[inline(always)]\n    pub fn array_get_float32(&self, index: usize) -> f32 {\n        match self.resolve() { Value::EmptyArray => panic!(\"Array index out of bounds\"), Value::Float32Array(v) => v[index], Value::Array(v) => v[index].unwrap_float32(), Value::NumberArray(v) => v[index] as f32, Value::NativeArray(v) => native_array_item(v, index).unwrap_float32(), _ => panic!(\"Expected Array\") }\n    }\n" <>
   funcUnwraps <>
   "    #[inline(always)]\n" <>
   "    pub fn box_shared<P: PurustBoxable>(rc: P) -> Value {\n" <>

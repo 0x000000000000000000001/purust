@@ -188,7 +188,7 @@ func isPerceusTarget(modKey string, perceusSet map[string]struct{}, raw string) 
 var keepRcNewPrefixes = []string{
 	"::Shared(", "Value::Class(", "Value::ClassShared(", "PurustShared::from_rc(",
 	"Value::Array(", "Value::IntArray(", "Value::Int32Array(",
-	"Value::NumberArray(", "Value::NativeRecord(", "Value::NativeArray(",
+	"Value::NumberArray(", "Value::Float32Array(", "Value::NativeRecord(", "Value::NativeArray(",
 	"PurustSTBuf::Boxed(",
 }
 
@@ -789,6 +789,11 @@ func ThreadedPrelude(source string) string {
 		s := ownershipWithPrefix(code, "crate::")
 		s = strings.ReplaceAll(s, ") -> R>),", ") -> R + Send + Sync>),")
 		s = strings.ReplaceAll(s, "dyn std::any::Any>", "dyn std::any::Any + Send + Sync>")
+		s = strings.ReplaceAll(
+			s,
+			"std::thread_local! { static EMPTY: UnknownType = Value::Array(std::sync::Arc::new(Vec::new())); }",
+			"std::thread_local! { static EMPTY: UnknownType = crate::module_values::with_immortal_heap(|| Value::Array(std::sync::Arc::new(Vec::new()))); }",
+		)
 		return s
 	})
 }

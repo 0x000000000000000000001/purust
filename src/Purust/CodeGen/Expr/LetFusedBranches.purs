@@ -26,7 +26,8 @@ import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), UnboxedRetKind(..), LoopContext, ExprCtx)
 import Purust.CodeGen.TypeRepr (closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, extractAllArgTypes, stripCodegenWrappers, directCallName, arrayIntrinsicCall, localVarName, extractFoldStep2, freeVariables, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, extractFusedUnconsBranch)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, clearBranchTargets, inferTypeExpr)
@@ -206,6 +207,15 @@ tryEmitFusedMapFindMinMax exprCtx@{ emitExpr, renames, valueEnums, currentMod, a
                     Tuple "" (f.varName <> ".as_ref()")
               NeutralExpr (Accessor recBase (GetProp k))
                 | Just bNm <- localVarName recBase
+                , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+                , Set.member k dr.fieldSet
+                , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+                    Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> mapPrefix <> "Map>()")
+              NeutralExpr (Accessor recBase (GetProp k))
+                | Just bNm <- localVarName recBase
+                , not (Map.member bNm reuseContext.unboxedVars)
+                , not (Map.member bNm reuseContext.unboxedRecStateVars)
+                , not (Map.member bNm reuseContext.directRecPtrVars)
                 , Just bTy <- Map.lookup bNm bound
                 , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
                 , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy

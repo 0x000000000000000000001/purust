@@ -88,7 +88,7 @@ les allocations des passes dominantes du compilateur natif.
   ni test ignoré (82 fichiers codegen et deux fixtures TAST). Sur les mêmes
   **451 modules / 282 019 types**, les **910 fichiers Rust/Cargo** sont identiques
   octet par octet avant/après nettoyage, puis entre le nouveau JS et l'hôte natif.
-- Archive : `../../altbak.pub/var/benchmark/purust-warnings-20261005/`.
+- Archive : `../../polypurs/var/benchmark/purust-warnings-20261005/`.
 
 ## Nouvelle campagne de saturation gopurs Rust (nuit du 4 au 5 octobre 2026)
 
@@ -207,13 +207,13 @@ les allocations des passes dominantes du compilateur natif.
   exécute désormais les applications dans des copies privées ; la reprise
   `production/applications-retry-1` valide aussi les **50 assertions Yoga JSON**
   et les 51 corpus figés, sans modifier les mesures.
-  Publication appliquée dans `altbak.pub/README.md`, avec rapport
+  Publication appliquée dans `polypurs/README.md`, avec rapport
   `docs/benchmark-results/2026-10-05-gopurs-rust-saturation.{md,json}`. Les ratios
   `/JS` du tableau gopurs sont réservés à b8x, au sous-total et au total ; les
   qualifications historiques et la section Purust sont conservées.
 - [x] Arrêter après revue des profils et épuisement des pistes prioritaires,
   avec trois expériences sur des mécanismes distincts sans nouveau gain retenu.
-- Archive : `../../altbak.pub/var/benchmark/gopurs-rust-saturation-20261004/`.
+- Archive : `../../polypurs/var/benchmark/gopurs-rust-saturation-20261004/`.
 - Seuils de travail : au moins 1 % sur le total, ou 3 % sur un cas important
   sans régression significative globale ; vérifier également le bruit apparié.
 
@@ -225,7 +225,7 @@ les allocations des passes dominantes du compilateur natif.
   cinq générations par paquet validé, médiane de `backend total`, workers 8/8/8/8.
 - [x] Vérifier les entrées TAST/FFI figées et les sorties à l'oracle Go natif,
   puis renseigner les cellules et le sous-total Rust avec sa couverture.
-- Archive dédiée : `../../altbak.pub/var/benchmark/gopurs-packages-rust-20261004/`.
+- Archive dédiée : `../../polypurs/var/benchmark/gopurs-packages-rust-20261004/`.
   Cette extension demandée après la campagne nocturne élargit son périmètre
   initialement limité à Aff. Les sources des bibliothèques et les compilateurs
   sont copiés avant exécution ; le frontend est exclu du chronomètre. Les
@@ -244,11 +244,11 @@ les allocations des passes dominantes du compilateur natif.
 - [x] Diagnostiquer les trois écarts d'optimisation et la division par zéro de
   Prelude avant de qualifier leurs temps Rust. Les sources, deux reproductions
   et la backtrace de Prelude sont conservées dans l'archive et `followups/`.
-- Rapport : `../../altbak.pub/docs/benchmark-results/2026-10-04-gopurs-packages-rust.{md,json}`.
+- Rapport : `../../polypurs/docs/benchmark-results/2026-10-04-gopurs-packages-rust.{md,json}`.
 
 ### Correction des quatre diagnostics (4 octobre 2026)
 
-- Archive de reprise : `../../altbak.pub/var/benchmark/gopurs-packages-fixes-20261004/`.
+- Archive de reprise : `../../polypurs/var/benchmark/gopurs-packages-fixes-20261004/`.
   Les échecs et les qualifications des campagnes précédentes restent archivés.
 - [x] Reproduire les défauts par des régressions ciblées avant correction :
   division primitive négative différente de Prelude JS ; tri des modules
@@ -314,7 +314,7 @@ les allocations des passes dominantes du compilateur natif.
   historique Aff du README conserve ses valeurs d'origine.
 - README mis à jour sur **cinq lignes** : quatre cellules Rust et total
   **61,99 s pour 50/50 paquets**, somme des médianes affichées. Rapport final :
-  `../../altbak.pub/docs/benchmark-results/2026-10-04-gopurs-packages-fixes.{md,json}`.
+  `../../polypurs/docs/benchmark-results/2026-10-04-gopurs-packages-fixes.{md,json}`.
 
 ### Actualisation complète des tableaux (4 octobre 2026)
 
@@ -323,7 +323,7 @@ les allocations des passes dominantes du compilateur natif.
   hôte, médianes de `backend total`, exécutions sérialisées et ordre alterné.
 - [x] Contrôler les entrées figées, chaque sortie générée et les applications
   de validation hors chronomètre ; actualiser les cellules et les totaux.
-- Archive : `../../altbak.pub/var/benchmark/compilation-refresh-20261004/`.
+- Archive : `../../polypurs/var/benchmark/compilation-refresh-20261004/`.
   Les cinq exécutables sont ceux de la dernière reconstruction qualifiée.
   Les bibliothèques réutilisent leurs corpus de référence ; le frontend b8x
   est régénéré depuis les sources courantes figées (20 entrées de son cache
@@ -358,7 +358,7 @@ les allocations des passes dominantes du compilateur natif.
   avec stdout exact après compilation Cargo hors chronomètre. Les exécutables
   de validation sont conservés. Les **153 cellules gopurs**, les six cellules
   de totaux et les deux cellules Purust Aff sont publiées dans le README.
-  Rapport : `../../altbak.pub/docs/benchmark-results/2026-10-04-compilation-refresh.{md,json}`.
+  Rapport : `../../polypurs/docs/benchmark-results/2026-10-04-compilation-refresh.{md,json}`.
 
 ### Tableau complet Purust (4 octobre 2026)
 
@@ -505,14 +505,14 @@ les allocations des passes dominantes du compilateur natif.
   réalisée avant les mesures. L'application b8x et sa fermeture d'import native
   compilent hors chronomètre ; les tests dépendant des services relèvent toujours
   du profil de validation d'exécution séparé. Les exécutables sont conservés.
-- Le candidat est appliqué à `../../altbak.pub/README.md`. L'audit indépendant
+- Le candidat est appliqué à `../../polypurs/README.md`. L'audit indépendant
   vérifie **116 cellules de projets, quatre cellules de totaux et 60 ratios**,
   recalcule les médianes depuis les logs, contrôle les rapports et l'identité des
   sections précédentes. README SHA-256 :
   `6e682804067e83d97773562efe7000a4448cdc2de38740c37d1b5fa5f93e6f5b`.
   Preuve : `revision3/publication-audit.json`.
 - Rapport public :
-  `../../altbak.pub/docs/benchmark-results/2026-10-04-purust-packages.{md,json}`.
+  `../../polypurs/docs/benchmark-results/2026-10-04-purust-packages.{md,json}`.
   Les premières campagnes, les échecs, les corrections de harness et leurs
   qualifications restent conservés avec leurs statuts historiques.
 
@@ -527,7 +527,7 @@ des trois hôtes, **30/30 paires favorables**, Go **1 771 / Rust 1 495 ms**
 **JS 6 893 / Go 1 787 / Rust 1 507,5 ms**.
 
 - [x] Figer les hôtes, sources, bootstrap, profils et nouveaux témoins dans
-  `../../altbak.pub/var/benchmark/gopurs-rust-night-20261004/`.
+  `../../polypurs/var/benchmark/gopurs-rust-night-20261004/`.
 - [x] Réduire le travail répété des directives/maps ; étudier les copies de
   `Value`, le partage et les allocations du Rust généré avec contrats ciblés.
 - [x] Mesurer les profils Cargo/codegen, puis PGO sur entraînement distinct si
@@ -731,13 +731,13 @@ Premières sélections (candidats expérimentaux, pas encore production) :
   restant (`post-publication-audit/post-publication-audit.{json,md}`). Les erreurs
   initiales du script d'audit lui-même restent conservées dans `first-run/`.
 
-Rapport : `../../altbak.pub/docs/benchmark-results/2026-10-04-gopurs-rust-night.{md,json}`.
+Rapport : `../../polypurs/docs/benchmark-results/2026-10-04-gopurs-rust-night.{md,json}`.
 
 ## Nouvelle passe allocations gopurs (3 octobre 2026)
 
 - [x] Figer la référence corrigée `cf7a0660…`, ses sources, les trois hôtes,
   les bootstraps Purust et le frontend dans
-  `../../altbak.pub/var/benchmark/gopurs-rust-allocation-20261003/`.
+  `../../polypurs/var/benchmark/gopurs-rust-allocation-20261003/`.
 - [x] Profiler PBO/émission à huit workers : **4 891 échantillons non
   bloquants**, dont maps/sets **989**, allocation **873**, copies de `Value`
   **546**, copies de chaînes **292**. Familles inclusives qui se recouvrent,
@@ -844,7 +844,7 @@ persistantes plutôt qu'une propriété plus forte que l'oracle.
   dans `publication-audit.json`. Les **18 sorties JSON → Typed AST historiques**,
   **six exécutables** et empreintes structurelles ont été relus avec succès.
 
-Rapport : `../../altbak.pub/docs/benchmark-results/2026-10-03-gopurs-rust-allocation.{md,json}`.
+Rapport : `../../polypurs/docs/benchmark-results/2026-10-03-gopurs-rust-allocation.{md,json}`.
 
 ## Correction des valeurs par défaut de gopurs (3 octobre 2026)
 
@@ -884,9 +884,9 @@ types / 1 008 fichiers Rust/Cargo identiques** ; smoke frais et parseur `-race`
 réussis. Les **30 générations / 8 820 fichiers** sont revérifiés indépendamment.
 
 Rust installé : `cf7a066084a8a154312fed6e7df6c9deb3a08f0588d0c9c3e7c1bf9f51d62615`.
-Rapport : `../../altbak.pub/docs/benchmark-results/2026-10-03-gopurs-host-defaults.{md,json}`.
+Rapport : `../../polypurs/docs/benchmark-results/2026-10-03-gopurs-host-defaults.{md,json}`.
 
-Archive : `../../altbak.pub/var/benchmark/gopurs-host-defaults-20261003/`.
+Archive : `../../polypurs/var/benchmark/gopurs-host-defaults-20261003/`.
 
 ## Optimisation de gopurs hébergé en Rust (3 octobre 2026)
 
@@ -936,11 +936,11 @@ Résultats finaux :
   Les sélecteurs Go/JS/Rust et la commande exacte `GOPURS_RUST=1 ./bin/test`
   passent ; `-c` reconstruit et valide également ce compilateur.
 - Rapport et données :
-  `../../altbak.pub/docs/benchmark-results/2026-10-03-gopurs-rust-optimization.{md,json}`.
+  `../../polypurs/docs/benchmark-results/2026-10-03-gopurs-rust-optimization.{md,json}`.
   La ligne `gopurs-aff` du README reprend les dix tours communs. Les autres
   cellules Rust non mesurées et la présentation des deux tableaux sont préservées.
 
-Archive : `../../altbak.pub/var/benchmark/gopurs-rust-optimization-20261003/`.
+Archive : `../../polypurs/var/benchmark/gopurs-rust-optimization-20261003/`.
 Un nettoyage documenté des caches Cargo de l'ancienne qualification libère
 7,84 Go logiques ; ses treize exécutables conservés ont été ré-empreintés.
 
@@ -994,8 +994,8 @@ identiques. La campagne de dix tours donne **gopurs JS 7 718,5 ms / Go 2 116,5 m
 Rust 5 782,5 ms** (Rust/Go **2,732×**, Rust/JS **0,749×**), à paramètres de workers
 identiques. Les 33 générations / 9 702 fichiers Go sont exacts. Cette correction
 ne revendique donc pas la parité Go/Rust pour gopurs.
-Archive : `../../altbak.pub/var/benchmark/gopurs-rust-host-20261003/` ; rapport :
-`../../altbak.pub/docs/benchmark-results/2026-10-03-gopurs-rust-host.md`.
+Archive : `../../polypurs/var/benchmark/gopurs-rust-host-20261003/` ; rapport :
+`../../polypurs/docs/benchmark-results/2026-10-03-gopurs-rust-host.md`.
 
 **Gain majeur qualifié et installé : temps natif réduit de 52,5 % sur les
 238 modules et de 53,0 % sur les 244 modules.** La confirmation principale
@@ -1017,7 +1017,7 @@ stricte reste à atteindre ; ce lot clôt l'objectif du gain nocturne substantie
   `d170ad6a1b2b18627a70dfd873d35105b947835e03f32da998f218206cbcd703`.
   Natifs par défaut et `PURUST_JS=1` vérifiés via le launcher.
 - Rapport et données :
-  `../../altbak.pub/docs/benchmark-results/2026-10-03-purust-native-optimization.{md,json}`.
+  `../../polypurs/docs/benchmark-results/2026-10-03-purust-native-optimization.{md,json}`.
   Les lignes JSON, `gopurs-aff` et `purust-aff` du README sont actualisées.
 
 ## Objectif et point de départ
@@ -1072,7 +1072,7 @@ explicitement JavaScript.
       durables. Terminer les builds avant les mesures et éviter les compilations
       concurrentes pendant celles-ci.
 - [x] Conserver tous les échantillons, empreintes, artefacts et diagnostics
-      d'échec dans une nouvelle archive sous `altbak.pub/var/benchmark/`.
+      d'échec dans une nouvelle archive sous `polypurs/var/benchmark/`.
 
 ## Lot 1 : Réduire le travail PBO rejeté
 
@@ -1166,7 +1166,7 @@ Fichiers principaux dans le fork PBO Purust :
       les empreintes calculées hors chronométrage.
 - [x] Refaire explicitement **JSON → Typed AST Go/Rust**, demandé avant la nuit,
       sur les mêmes entrées et avec l'oracle de fingerprints ; mettre à jour
-      sa ligne dans `altbak.pub/README.md` après qualification.
+      sa ligne dans `polypurs/README.md` après qualification.
 - [x] Confirmer le gain sur le chargement et sur le compilateur complet, puis
       effectuer la qualification commune.
 
@@ -1206,23 +1206,23 @@ répartition peut changer lorsque le coût des passes évolue.
 ## Références et outils
 
 - Comparaison commune Go/Rust :
-  `../../altbak.pub/docs/benchmark-results/2026-10-02-gopurs-aff-go-rust-compilation.{md,json}`.
+  `../../polypurs/docs/benchmark-results/2026-10-02-gopurs-aff-go-rust-compilation.{md,json}`.
 - Dernier lot TAST et stage 2 qualifié :
-  `../../altbak.pub/docs/benchmark-results/2026-10-02-rust-json-typed-ast.{md,json}`.
+  `../../polypurs/docs/benchmark-results/2026-10-02-rust-json-typed-ast.{md,json}`.
 - Diagnostic historique du pipeline et des allocations :
-  `../../altbak.pub/docs/benchmark-results/2026-10-02-purust-pipeline-optimization.{md,json}`.
-- Harness : `../../altbak.pub/bin/benchmark/gopurs-aff/`,
-  `../../altbak.pub/bin/benchmark/purust-tast/` et `tools/`.
+  `../../polypurs/docs/benchmark-results/2026-10-02-purust-pipeline-optimization.{md,json}`.
+- Harness : `../../polypurs/bin/benchmark/gopurs-aff/`,
+  `../../polypurs/bin/benchmark/purust-tast/` et `tools/`.
 - Corpus principal et référence Go :
-  `../../altbak.pub/var/benchmark/gopurs-purust-aff-20261002/`.
+  `../../polypurs/var/benchmark/gopurs-purust-aff-20261002/`.
 - Corpus 244 figé :
-  `../../altbak.pub/var/benchmark/purust-pipeline-20261002/reference/`.
+  `../../polypurs/var/benchmark/purust-pipeline-20261002/reference/`.
 - Dernières mesures, diagnostics et qualification :
-  `../../altbak.pub/var/benchmark/purust-tast-20261002/`.
+  `../../polypurs/var/benchmark/purust-tast-20261002/`.
 
 ## Journal de la campagne nocturne
 
-Archive : `../../altbak.pub/var/benchmark/purust-pbo-20261002/`.
+Archive : `../../polypurs/var/benchmark/purust-pbo-20261002/`.
 
 - Référence native `002ed7b5…`, bundle JS, sources Purust/PBO et frontend
   copiés et empreintés. Le harness accepte désormais une référence native

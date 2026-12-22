@@ -1,2 +1,2 @@
-// Compatibility entry point for altbak.pub qualification scripts.
+// Compatibility entry point for polypurs qualification scripts.
 import '../tests/native/smoke.mjs';

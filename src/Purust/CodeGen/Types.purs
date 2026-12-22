@@ -77,6 +77,7 @@ import Prelude
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.Syntax (Level)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
 import Purust.Analysis.ChildCalls as ChildCalls
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.DataLayout (ValueEnums)
@@ -385,8 +386,9 @@ type ReuseContext =
   , intArraySliceVars :: Map String String
   , int32SliceVars :: Set String
   , sliceOnlyIntVars :: Set String
-  , numArraySliceVars :: Map String String
+  , numArraySliceVars :: Map String String, f32ArraySliceVars :: Map String String
   , boxedArraySliceVars :: Map String String
+  , flatRecSliceVars :: Map String { structName :: String, fieldSet :: Set String, sliceVar :: String }
   , adtArraySliceVars :: Map String { sliceVar :: String, innerAdt :: String, isScalarAdt :: Boolean }
   , plainScalarAdts :: Set String
   , countedLoopBounds :: Maybe CountedLoopBounds
@@ -399,7 +401,7 @@ type ReuseContext =
   , borrowedAdtVars :: Set String
   , borrowedRcAdtVars :: Set String
   , borrowedRefValVars :: Set String, borrowedFuncVars :: Set String
-  , directRecPtrVars :: Map String { structName :: String, fieldSet :: Set String, ptrVar :: String, isMut :: Boolean, stSlot :: Maybe { arrNm :: String, idxExpr :: NeutralExpr } }
+  , directRecPtrVars :: Map String { structName :: String, fieldSet :: Set String, ptrVar :: String, isMut :: Boolean, stSlot :: Maybe { arrNm :: String, idxExpr :: NeutralExpr } }, ownedDirectRecVars :: Map String String
   , borrowedTupleVars :: Map String { kVar :: String, vVar :: String, kIsStr :: Boolean }
   , unboxedTupleElemVars :: Map String UnboxedTupleElemVar
   , borrowedStrVars :: Set String
@@ -413,6 +415,7 @@ type ReuseContext =
   , roStrMapFns :: Map String { paramIdx :: Int, arity :: Int }
   , roStrMapForeachStrFns :: Set String
   , constCharArrays :: Map String (Array Char)
+  , constStaticSliceCafs :: Map String { kind :: String, elemRustTy :: String, staticLit :: String }
   , snocVecParams :: Map String String
   , inPlaceCompact :: Maybe InPlaceCompactSpec
   , suffixCopySpec :: Maybe InPlaceCompactSpec
@@ -436,6 +439,7 @@ type ReuseContext =
   , twoListQueues :: Map String TwoListQueueInfo
   , adtBorrowFns :: Map String { paramIdx :: Int, adtRepr :: String, innerAdt :: String, rcBorrow :: Boolean }
   , valBorrowFns :: Map String (Set Int)
+  , flatRecFns :: Map String { params :: Array { idx :: Int, kind :: String, structName :: String, fieldSet :: Set String }, retStruct :: Maybe String, retFieldSet :: Set String, retType :: ExprType, isSelfRec :: Boolean, arity :: Int }
   , localStateIdApps :: Set String
   , phantomFunctors :: Set String
   , localConstDicts :: Map String { expr :: NeutralExpr, fvs :: Set String }
@@ -466,7 +470,7 @@ type ReuseContext =
   , lazySelfVars :: Map String String
   , directEffFns :: Map String DirectEffFnInfo
   , deferredDirectEffVars :: Map String { effName :: String, arity :: Int, isST :: Boolean }
-  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, boxedSliceCaps :: Set String, borrowedStrCaps :: Set String, borrowedRefCaps :: Set String, borrowedRcCaps :: Set String, borrowedFuncCaps :: Set String, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
+  , localDirectFns :: Map String { fnName :: String, captures :: Array String, intSliceCaps :: Set String, numSliceCaps :: Set String, f32SliceCaps :: Set String, boxedSliceCaps :: Set String, borrowedStrCaps :: Set String, borrowedRefCaps :: Set String, borrowedRcCaps :: Set String, borrowedFuncCaps :: Set String, directRecParams :: Map Int { structName :: String, fieldSet :: Set String }, paramTypes :: Array ExprType, retType :: ExprType, unboxedRet :: Maybe UnboxedRetKind, isEffect :: Boolean, isST :: Boolean }
   , tailLocalFnCaps :: Map String (Set String)
   , stWorkerSpecs :: Map String STWorkerSpec
   , deadCellCandidates :: Map String String
@@ -479,7 +483,7 @@ type ReuseContext =
   , rangeListFns :: Map String RangeListFn
   , localRangeFns :: Map String LocalRangeFn
   , arenaAdts :: Map String ArenaAdtSpec
-  , arenaFns :: Map String ArenaFnSpec
+  , arenaFns :: Map String (Map String ArenaFnSpec)
   , arenaEqWorkers :: Set String
   , activeArena :: Maybe ActiveArenaSpec
   , localArenaRecLoops :: Map String { arenaParamIdxs :: Set Int, takesArena :: Boolean }
@@ -492,8 +496,7 @@ type ReuseContext =
   , activeScopedEnv :: Maybe ActiveScopedEnv
   , cowStrTupleFns :: Map String { strSlot :: Int, strParamIdx :: Int }
   , targetCowStr :: Boolean
-  , devMode :: Boolean
-  , autoPar :: Boolean, threadedMode :: Boolean, localPureFns :: Map String { cost :: Int, hasLoop :: Boolean, sendSyncRc :: Boolean }, gpuCtx :: Maybe BackendModule
+  , devMode :: Boolean, autoPar :: Boolean, threadedMode :: Boolean, privateArcAdts :: Set String, localPureFns :: Map String PureFnInfo, gpuCtx :: Maybe BackendModule, extGpuMods :: Map String GpuExportMod, explainRouting :: Boolean
   }
 
 type StringIntoSpec =
@@ -528,9 +531,7 @@ type LoopContext =
 -- (when `boxed == false && not int32`), or `&[purust_core::Value]` (when `boxed == true`)
 -- for `source`. When `elemVar` is set inside a cyclic-index slice-chunked loop,
 -- reads of `source[idxVar]` read `*elVar` / `elVar` directly from the slice iterator.
-data ArrayPushTarget
-  = PushVec String
-  | YieldStr String
+data ArrayPushTarget = PushVec String | YieldStr String | PushFlatRec String String | PushFlatRecStack String String String Int
 
 derive instance Eq ArrayPushTarget
 
@@ -594,7 +595,7 @@ data ArrayIntrinsic
   | SortWithArray { isST :: Boolean, ordKind :: Maybe SortOrdKind, ordDict :: NeutralExpr, keyFn :: NeutralExpr, arr :: NeutralExpr }
   | SnocArray { arr :: NeutralExpr, item :: NeutralExpr }
   | ParAffPureMap { withIndex :: Boolean, fn :: NeutralExpr, arr :: NeutralExpr, rawTrav :: NeutralExpr }
-
+  | ScanlArray { fn :: NeutralExpr, init :: NeutralExpr, arr :: NeutralExpr }
 data PureTailRecKind = TailRecEither | TailRecMaybe
 
 type ScalarFieldInfo = { key :: String, varName :: String, ty :: ExprType, initExpr :: NeutralExpr }
@@ -606,9 +607,8 @@ data FusedOptCall
   | OptStrIndexOfStartingAt NeutralExpr NeutralExpr NeutralExpr
   | OptStrLastIndexOf NeutralExpr NeutralExpr
   | OptStrLastIndexOfStartingAt NeutralExpr NeutralExpr NeutralExpr
-  | OptCharToEnum NeutralExpr
-  | OptCharAt NeutralExpr NeutralExpr
-  | OptArrayIndex NeutralExpr NeutralExpr
+  | OptCharToEnum NeutralExpr | OptCharAt NeutralExpr NeutralExpr
+  | OptArrayIndex NeutralExpr NeutralExpr | OptArrayUpdateAt NeutralExpr NeutralExpr NeutralExpr
   | OptArrayFindIndex NeutralExpr NeutralExpr
   | OptForeignObjectLookup NeutralExpr NeutralExpr
 

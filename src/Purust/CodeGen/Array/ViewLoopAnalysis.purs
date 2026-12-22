@@ -23,6 +23,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Purust.CodeGen.Types (CyclicViewLoopSpec, FusedOptCall(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (boundNames, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, localVarName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (matchFusedOptCall, wrapColdFallback)
 
@@ -286,6 +287,7 @@ collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext 
         || Set.member nm info.shadowed
         || Map.member nm reuseContext.intArraySliceVars
         || Map.member nm reuseContext.numArraySliceVars
+        || Map.member nm reuseContext.f32ArraySliceVars
         || Map.member nm reuseContext.boxedArraySliceVars
         || Map.member nm reuseContext.adtArraySliceVars
         || Map.member nm reuseContext.unboxedVars
@@ -296,6 +298,7 @@ collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext 
           let kind = case unwrapType ty of
                 Array Int -> "int"
                 Array Number -> "num"
+                Array el | isFloat32Type el -> "f32"
                 _ -> "boxed"
               isPoly = case unwrapType ty of
                 Array elTy -> unwrapType elTy == Any
@@ -328,12 +331,13 @@ wrapHoistedLoopArraySlices
   -> String
 wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody emitLoop =
   let specs = collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody
-      sliceVarFor s = (if s.kind == "int" then "__purust_isl_" else if s.kind == "num" then "__purust_nsl_" else "__purust_bsl_") <> s.varName
-      sliceMethodFor isI32 s = if s.kind == "int" then (if isI32 then "int32_array_slice_now" else "int_array_slice_now") else if s.kind == "num" then "number_array_slice_now" else "boxed_array_slice_now"
+      sliceVarFor s = (if s.kind == "int" then "__purust_isl_" else if s.kind == "num" then "__purust_nsl_" else if s.kind == "f32" then "__purust_fsl_" else "__purust_bsl_") <> s.varName
+      sliceMethodFor isI32 s = if s.kind == "int" then (if isI32 then "int32_array_slice_now" else "int_array_slice_now") else if s.kind == "num" then "number_array_slice_now" else if s.kind == "f32" then "float32_array_slice_now" else "boxed_array_slice_now"
       adtSliceVarFor s = "__purust_tsl_" <> s.varName
       addSlice isI32 r s sv =
         if s.kind == "int" then r { intArraySliceVars = Map.insert s.varName sv r.intArraySliceVars, int32SliceVars = if isI32 then Set.insert s.varName r.int32SliceVars else Set.delete s.varName r.int32SliceVars }
         else if s.kind == "num" then r { numArraySliceVars = Map.insert s.varName sv r.numArraySliceVars }
+        else if s.kind == "f32" then r { f32ArraySliceVars = Map.insert s.varName sv r.f32ArraySliceVars }
         else r { boxedArraySliceVars = Map.insert s.varName sv r.boxedArraySliceVars }
       wrapAdtVec s sv innerEmit r = case s.adtInner of
         Nothing -> innerEmit r

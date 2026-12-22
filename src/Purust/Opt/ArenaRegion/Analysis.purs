@@ -115,7 +115,7 @@ collectArenaFns
   -> Map.Map String ArenaAdtSpec
   -> Array (BackendBindingGroup Ident NeutralExpr)
   -> { arenaAdts :: Map.Map String ArenaAdtSpec
-     , arenaFns :: Map.Map String ArenaFnSpec
+     , arenaFns :: Map.Map String (Map.Map String ArenaFnSpec)
      , arenaEqWorkers :: Set.Set String
      }
 collectArenaFns valueEnums modNameStr aritiesMap globalClassFields strBorrowFns unboxedRetFns unboxedAsciiFns sborrowAsciiFns blockedNames localEqWorkers localEqAliases candAdts namedGroups =
@@ -246,7 +246,7 @@ collectArenaFns valueEnums modNameStr aritiesMap globalClassFields strBorrowFns 
       perAdt = Array.mapMaybe refineForAdt (Array.fromFoldable (Map.values candAdts))
     in
       { arenaAdts: Map.fromFoldable (map (\r -> Tuple r.adt.rustEnumName r.adt) perAdt)
-      , arenaFns: Array.foldl (\acc r -> Map.union r.specs acc) Map.empty perAdt
+      , arenaFns: Map.fromFoldable (map (\r -> Tuple r.adt.rustEnumName r.specs) perAdt)
       , arenaEqWorkers: Array.foldl (\acc r -> Set.union r.eqs acc) Set.empty perAdt
       }
 
@@ -304,7 +304,7 @@ isArenaValueExpr ar valueEnums currentMod reuseContext aritiesMap globalClassFie
              _ -> case stripCodegenWrappers base of
                NeutralExpr (App uFn uArgs)
                  | Just fnNm <- directCallName currentMod uFn
-                 , Just sp <- Map.lookup fnNm reuseContext.arenaFns
+                 , Just sp <- Map.lookup ar.adt.rustEnumName reuseContext.arenaFns >>= Map.lookup fnNm
                  , sp.adtName == ar.adt.rustEnumName
                  , NonEmptyArray.length uArgs == sp.arity
                  , Just (UnboxedTuple t0 t1) <- sp.unboxedRet ->
@@ -315,7 +315,7 @@ isArenaValueExpr ar valueEnums currentMod reuseContext aritiesMap globalClassFie
            in Set.member fIdx recSet && go locA rcP base
          else false
     NeutralExpr (App fn argsNe) ->
-      case directCallName currentMod fn >>= flip Map.lookup reuseContext.arenaFns of
+      case directCallName currentMod fn >>= \fnNm -> Map.lookup ar.adt.rustEnumName reuseContext.arenaFns >>= Map.lookup fnNm of
         Just sp | sp.adtName == ar.adt.rustEnumName && NonEmptyArray.length argsNe == sp.arity -> sp.returnsArena
         _ -> case localVarName fn >>= flip Map.lookup reuseContext.localArenaRecLoops of
           Just _ -> repr (inferTypeExpr currentMod aritiesMap globalClassFields bound e) == ar.adt.rcRepr
@@ -350,7 +350,8 @@ letValProducesArena ar valueEnums currentMod reuseContext aritiesMap globalClass
           _ -> false)
 
 exprAllocatesInArena :: ActiveArenaSpec -> String -> ReuseContext -> NeutralExpr -> Boolean
-exprAllocatesInArena ar currentMod reuseContext = exprAllocatesAdt currentMod ar.adt reuseContext.arenaFns
+exprAllocatesInArena ar currentMod reuseContext =
+  exprAllocatesAdt currentMod ar.adt (fromMaybe Map.empty (Map.lookup ar.adt.rustEnumName reuseContext.arenaFns))
 
 -- | Finds an eligible scoped bump-arena ADT for a non-escaping expression `expr`
 -- | (such as `EffectPure`, a `FoldArray` step, or a non-recursive top-level function body).
@@ -365,7 +366,33 @@ findRegionCandidate
   -> Maybe { adt :: ArenaAdtSpec, bridgeVars :: Set.Set String }
 findRegionCandidate valueEnums currentMod reuseContext aritiesMap globalClassFields bound expr =
   if isJust reuseContext.activeArena || Map.isEmpty reuseContext.arenaAdts || containsBalancedSlab expr then Nothing
-  else Array.findMap checkAdt (Array.fromFoldable (Map.values reuseContext.arenaAdts))
+  else
+    let
+      candidates = Array.mapMaybe checkAdt (Array.fromFoldable (Map.values reuseContext.arenaAdts))
+      adtBranching adt = Array.foldl (\m c -> max m (Set.size c.recFieldIdxs)) 1 adt.ctors
+      countAllocCalls adtFns = goCnt
+        where
+        goCnt e@(NeutralExpr syn) = case syn of
+          App fn args ->
+            let h = case directCallName currentMod fn >>= flip Map.lookup adtFns of
+                  Just sp | sp.allocates -> 1
+                  _ -> 0
+            in h + Array.foldl (\s a -> s + goCnt a) 0 (NonEmptyArray.toArray args)
+          UncurriedApp fn args ->
+            let h = case directCallName currentMod fn >>= flip Map.lookup adtFns of
+                  Just sp | sp.allocates -> 1
+                  _ -> 0
+            in h + Array.foldl (\s a -> s + goCnt a) 0 args
+          _ -> Array.foldl (\s ch -> s + goCnt ch) 0 (exprChildren e)
+      scoreCand c =
+        let adtFns = fromMaybe Map.empty (Map.lookup c.adt.rustEnumName reuseContext.arenaFns)
+            br = adtBranching c.adt
+            calls = max 1 (countAllocCalls adtFns expr)
+        in br * br * calls + Map.size adtFns
+      pickBest best c = if scoreCand c > scoreCand best then c else best
+    in case Array.uncons candidates of
+      Nothing -> Nothing
+      Just { head, tail } -> Just (Array.foldl pickBest head tail)
   where
   repr = codegenExprTypeWithValueEnums valueEnums currentMod false
   containsBalancedSlab e@(NeutralExpr syn) = case syn of
@@ -468,7 +495,7 @@ findRegionCandidate valueEnums currentMod reuseContext aritiesMap globalClassFie
         in Set.union (goV v) (Set.delete nm (goV b))
       _ -> Array.foldl (\acc ch -> Set.union acc (goV ch)) Set.empty (exprChildren e)
   checkAdt adt =
-    let adtFns = Map.filter (\sp -> sp.adtName == adt.rustEnumName) reuseContext.arenaFns
+    let adtFns = fromMaybe Map.empty (Map.lookup adt.rustEnumName reuseContext.arenaFns)
         eqSet = Set.filter (\d -> map _.enumName (Map.lookup d reuseContext.localEqWorkers) == Just ("crate::" <> adt.rustEnumName)) reuseContext.arenaEqWorkers
         retTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
     in if Map.isEmpty adtFns || exprTypeMentionsAdt currentMod adt.rawName retTy then Nothing

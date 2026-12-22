@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Three-layer CI benchmark & compile-time guardrail powered by altbak.pub.
+// Three-layer CI benchmark & compile-time guardrail powered by polypurs.
 //
 // Layer 1 (deterministic, zero timing noise, blocking):
-//   - Zero-purs compilation of altbak.pub full benchmark suite (AppWip, or legacy AppAll) in cold Release,
+//   - Zero-purs compilation of polypurs full benchmark suite (AppWip, or legacy AppAll) in cold Release,
 //     warm incremental no-op (mtime preservation), and --dev
 //   - --profile-build JSON integrity: status === "completed", >= 200 emitted modules,
 //     0 rewrite-limit warnings
 //   - Emitted Rust code-size budget (total .rs bytes <= 1.25x baseline, max file <= 1.50x)
 //   - General structural codegen sentinels on hot emitted modules
-//   - 100% exact oracle validation across all suite benchmarks via altbak.pub/bin/benchmark/validate.py
+//   - 100% exact oracle validation across all suite benchmarks via polypurs/bin/benchmark/validate.py
 //
 // Layer 2 (compile-time ceilings, blocking):
 //   - Cold Release purust compiler <= 60s, slowest single module <= 15s
@@ -55,14 +55,14 @@ const LIBRARY_DEPS = [
 const parseArgs = (argv) => {
   const defaultNative = path.join(ROOT, "bin/purust-native");
   const defaultJs = path.join(ROOT, "bin/purust.js");
-  const defaultAltbak = fs.existsSync(path.resolve(ROOT, "../../altbak.pub-purust"))
-    ? path.resolve(ROOT, "../../altbak.pub-purust")
-    : path.resolve(ROOT, "../../altbak.pub");
+  const defaultPolypurs = fs.existsSync(path.resolve(ROOT, "../../polypurs-purust"))
+    ? path.resolve(ROOT, "../../polypurs-purust")
+    : path.resolve(ROOT, "../../polypurs");
   const opts = {
     bin: fs.existsSync(defaultNative) ? defaultNative : defaultJs,
     baseCompiler: null,
-    altbak: defaultAltbak,
-    cloneAltbak: null,
+    polypurs: defaultPolypurs,
+    clonePolypurs: null,
     libRoot: path.resolve(ROOT, ".."),
     summaryFile: process.env.GITHUB_STEP_SUMMARY || null,
     jsonOut: null,
@@ -94,8 +94,8 @@ const parseArgs = (argv) => {
     const a = argv[i];
     if (a === "--bin" || a === "--compiler") opts.bin = path.resolve(argv[++i]);
     else if (a === "--base-compiler") opts.baseCompiler = argv[++i] ? path.resolve(argv[i]) : null;
-    else if (a === "--altbak") opts.altbak = path.resolve(argv[++i]);
-    else if (a === "--clone-altbak") opts.cloneAltbak = path.resolve(argv[++i]);
+    else if (a === "--polypurs") opts.polypurs = path.resolve(argv[++i]);
+    else if (a === "--clone-polypurs") opts.clonePolypurs = path.resolve(argv[++i]);
     else if (a === "--lib-root") opts.libRoot = path.resolve(argv[++i]);
     else if (a === "--summary-file" || a === "--markdown") opts.summaryFile = path.resolve(argv[++i]);
     else if (a === "--json" || a === "--report") opts.jsonOut = path.resolve(argv[++i]);
@@ -104,7 +104,7 @@ const parseArgs = (argv) => {
     else if (a === "--warn-only") opts.warnOnly = true;
     else if (a === "-h" || a === "--help") {
       console.log(
-        "Usage: node tools/ci-benchmark-guard.mjs [--compiler|--bin <purust>] [--base-compiler <purust>] [--altbak <dir> | --clone-altbak <dir>] [--lib-root <dir>] [--markdown|--summary-file <md>] [--report|--json <file>] [--write-baseline] [--skip-dev-run] [--warn-only]",
+        "Usage: node tools/ci-benchmark-guard.mjs [--compiler|--bin <purust>] [--base-compiler <purust>] [--polypurs <dir> | --clone-polypurs <dir>] [--lib-root <dir>] [--markdown|--summary-file <md>] [--report|--json <file>] [--write-baseline] [--skip-dev-run] [--warn-only]",
       );
       process.exit(0);
     } else {
@@ -165,8 +165,8 @@ fn main() {
   return parsed;
 };
 
-const runMacro40CReference = (altbakDir, workDir) => {
-  const cSrc = path.join(altbakDir, "bin/benchmark/c-reference/macro40.c");
+const runMacro40CReference = (polypursDir, workDir) => {
+  const cSrc = path.join(polypursDir, "bin/benchmark/c-reference/macro40.c");
   if (!fs.existsSync(cSrc)) return null;
   const cc = process.env.CC || "cc";
   const binPath = path.join(workDir, "macro40_c");
@@ -181,16 +181,16 @@ const runMacro40CReference = (altbakDir, workDir) => {
   return JSON.parse(run.stdout);
 };
 
-const prepareWorkspace = (altbakDir, libRoot) => {
-  const isUnified = fs.existsSync(path.join(altbakDir, "bin/benchmark/cases.json"));
-  const hasLegacyAppAll = fs.existsSync(path.join(altbakDir, "src/AppAll.purs"));
+const prepareWorkspace = (polypursDir, libRoot) => {
+  const isUnified = fs.existsSync(path.join(polypursDir, "bin/benchmark/cases.json"));
+  const hasLegacyAppAll = fs.existsSync(path.join(polypursDir, "src/AppAll.purs"));
   if (!isUnified && !hasLegacyAppAll) {
-    throw new Error(`Invalid --altbak checkout (missing bin/benchmark/cases.json and src/AppAll.purs): ${altbakDir}`);
+    throw new Error(`Invalid --polypurs checkout (missing bin/benchmark/cases.json and src/AppAll.purs): ${polypursDir}`);
   }
   const entryModule = isUnified ? "AppWip" : "AppAll";
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "purust-bench-guard-"));
   const srcOut = path.join(work, "src");
-  fs.cpSync(path.join(altbakDir, "src"), srcOut, {
+  fs.cpSync(path.join(polypursDir, "src"), srcOut, {
     recursive: true,
     filter: (p) => {
       const base = path.basename(p);
@@ -207,7 +207,7 @@ const prepareWorkspace = (altbakDir, libRoot) => {
   if (isUnified) {
     const genScript = `
 import pathlib, sys
-sys.path.insert(0, ${JSON.stringify(path.join(altbakDir, "bin/benchmark"))})
+sys.path.insert(0, ${JSON.stringify(path.join(polypursDir, "bin/benchmark"))})
 from status_suite import generate_suite_module, suite_plan
 plan = suite_plan("rust", include_wip=True, mode="pure")
 pathlib.Path(${JSON.stringify(path.join(srcOut, "AppWip.purs"))}).write_text(
@@ -215,7 +215,7 @@ pathlib.Path(${JSON.stringify(path.join(srcOut, "AppWip.purs"))}).write_text(
 )
 print(len(plan["cases"]))
 `;
-    const genRes = runCmd("python3", ["-B", "-c", genScript], { cwd: altbakDir, timeout: 30000 });
+    const genRes = runCmd("python3", ["-B", "-c", genScript], { cwd: polypursDir, timeout: 30000 });
     if (genRes.status !== 0) {
       throw new Error(`Failed to generate AppWip.purs:\n${genRes.stderr || genRes.stdout}`);
     }
@@ -225,13 +225,13 @@ print(len(plan["cases"]))
     }
   }
 
-  const yamlTemplate = fs.readFileSync(path.join(altbakDir, "run/bak/rust/spago.rust.yaml"), "utf8");
+  const yamlTemplate = fs.readFileSync(path.join(polypursDir, "run/bak/rust/spago.rust.yaml"), "utf8");
   let yaml = yamlTemplate.replace(/^(\s*path:\s*)"([^"\n]+)"/gm, (_m, prefix, rel) => {
     const base = path.basename(rel);
     if (base.startsWith("purust-")) {
       return `${prefix}${JSON.stringify(path.join(libRoot, base))}`;
     }
-    return `${prefix}${JSON.stringify(path.resolve(altbakDir, rel))}`;
+    return `${prefix}${JSON.stringify(path.resolve(polypursDir, rel))}`;
   });
 
   const depMatch = yaml.match(/^  dependencies:\n((?:    - [^\n]+\n)*)/m);
@@ -246,9 +246,9 @@ print(len(plan["cases"]))
     yaml.slice(depMatch.index + depMatch[0].length);
   fs.writeFileSync(path.join(work, "spago.yaml"), yaml, "utf8");
 
-  // Reuse cached .spago + spago.lock from altbak locally when available; otherwise run `spago fetch`.
+  // Reuse cached .spago + spago.lock from polypurs locally when available; otherwise run `spago fetch`.
   const cachedDir = ["pure-wip-included", "pure-stable"]
-    .map((name) => path.join(altbakDir, "run/bak/rust/modes", name))
+    .map((name) => path.join(polypursDir, "run/bak/rust/modes", name))
     .find((dir) => fs.existsSync(path.join(dir, ".spago")) && fs.existsSync(path.join(dir, "spago.lock")));
   if (cachedDir) {
     fs.symlinkSync(path.join(cachedDir, ".spago"), path.join(work, ".spago"));
@@ -456,11 +456,11 @@ export const evaluateAbComparison = (baseMap, candMap, opts = {}) => {
   };
 };
 
-const clonePinnedAltbak = (destination) => {
+const clonePinnedPolypurs = (destination) => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "bootstrap-sources.json"), "utf8"));
-  const pin = manifest.benchmark?.altbak;
+  const pin = manifest.benchmark?.polypurs;
   if (!pin?.url || !pin?.rev) {
-    throw new Error("bootstrap-sources.json is missing benchmark.altbak url/rev pin");
+    throw new Error("bootstrap-sources.json is missing benchmark.polypurs url/rev pin");
   }
   fs.rmSync(destination, { recursive: true, force: true });
   fs.mkdirSync(destination, { recursive: true });
@@ -475,7 +475,7 @@ const clonePinnedAltbak = (destination) => {
   git(["checkout", "-q", "FETCH_HEAD"]);
   const actual = git(["rev-parse", "HEAD"]);
   if (actual !== pin.rev) {
-    throw new Error(`Cloned altbak.pub revision ${actual} != pinned ${pin.rev}`);
+    throw new Error(`Cloned polypurs revision ${actual} != pinned ${pin.rev}`);
   }
   return destination;
 };
@@ -493,13 +493,13 @@ const mergeBestOfRuns = (runMaps) => {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const failures = [];
-  const altbakDir = opts.cloneAltbak ? clonePinnedAltbak(opts.cloneAltbak) : opts.altbak;
-  const { work, entryModule, isUnified, expectedCount } = prepareWorkspace(altbakDir, opts.libRoot);
+  const polypursDir = opts.clonePolypurs ? clonePinnedPolypurs(opts.clonePolypurs) : opts.polypurs;
+  const { work, entryModule, isUnified, expectedCount } = prepareWorkspace(polypursDir, opts.libRoot);
 
   try {
     console.log(`[bench-guard] purust: ${opts.bin}`);
     if (opts.baseCompiler) console.log(`[bench-guard] base:   ${opts.baseCompiler}`);
-    console.log(`[bench-guard] altbak: ${altbakDir} (entry: ${entryModule}, ${expectedCount} cases)`);
+    console.log(`[bench-guard] polypurs: ${polypursDir} (entry: ${entryModule}, ${expectedCount} cases)`);
 
     // 1. Cold Release compile with --profile-build
     const relOut = path.join(work, "out-release");
@@ -603,12 +603,12 @@ function main() {
       throw new Error(`${entryModule} binary failed (exit ${runRes.status}):\n${runRes.stderr}`);
     }
 
-    const validatePy = path.join(altbakDir, "bin/benchmark/validate.py");
+    const validatePy = path.join(polypursDir, "bin/benchmark/validate.py");
     const valArgs = isUnified
       ? [validatePy, "--mode", "pure", "--runtime", "rust", "--wip-included"]
       : [validatePy, "--mode", "pure"];
     const valRes = runCmd("python3", valArgs, {
-      cwd: altbakDir,
+      cwd: polypursDir,
       input: runRes.stdout,
       timeout: 60000,
     });
@@ -632,7 +632,7 @@ function main() {
 
     // 6. Layer 3: Rust micro-loop calibration + C11 -O3 macro40 normalization + optional same-runner A/B
     const rustCal = calibrateRustRunner(work);
-    const cMacro40 = runMacro40CReference(altbakDir, work);
+    const cMacro40 = runMacro40CReference(polypursDir, work);
 
     let abComparison = null;
     if (opts.baseCompiler && fs.existsSync(opts.baseCompiler)) {

@@ -1,13 +1,16 @@
 -- | Effect type checks, small direct-effect call expansion, and `tailRecM` callback extraction.
 module Purust.CodeGen.Ir.EffTailRec
-  ( stripEffectWrappers
+  ( module ExportEffInlineLets
   , stripEffectLambda
   , isEffectType
   , isEffectOrSTType
   , expandSmallDirectEffCalls
+  , InlineEffectLetRecInfo
+  , matchInlineEffectLetRec
+  , extractSelfCallArgsEff
+  , onlyTailSelfCallsEff
   , mergePayload
   , evalEffectCode
-  , tailRecEffectCall
   , extractTailRecCallback
   ) where
 
@@ -23,18 +26,13 @@ import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.CodeGen.Ir.Core (inferTypeExpr, isKnownMonadRec, isSTType, substLocalVar)
-import Purust.CodeGen.TypeRepr (directCallName, exprChildren, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Ir.Core (inferTypeExpr, isSTType, substLocalVar)
+import Purust.CodeGen.Ir.EffInlineLets (inlineLocalNonEscapingEffectLets, stripEffectWrappers, tailRecEffectCall) as ExportEffInlineLets
+import Purust.CodeGen.Ir.EffInlineLets (isGuaranteedEffValBody, stripEffectWrappers)
+import Purust.CodeGen.TypeRepr (directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (DirectEffFnInfo, PayloadGuess(..))
-
-stripEffectWrappers :: NeutralExpr -> NeutralExpr
-stripEffectWrappers e@(NeutralExpr syntax) = case syntax of
-  EffectDefer inner -> stripEffectWrappers inner
-  Typed _ inner -> stripEffectWrappers inner
-  Syn.TypeApp inner _ -> stripEffectWrappers inner
-  _ -> e
 
 stripEffectLambda :: NeutralExpr -> NeutralExpr
 stripEffectLambda e@(NeutralExpr syntax) = case syntax of
@@ -195,6 +193,153 @@ expandSmallDirectEffCalls currentMod effFns =
           _ -> e
   in if hasInlinable then go 0 "0" else identity
 
+
+type InlineEffectLetRecInfo =
+  { name :: String
+  , params :: Array String
+  , argTypes :: Array ExprType
+  , retType :: ExprType
+  , rhsBody :: NeutralExpr
+  , val :: NeutralExpr
+  }
+
+extractSelfCallArgsEff :: String -> Int -> NeutralExpr -> Maybe (Array NeutralExpr)
+extractSelfCallArgsEff target arity expr =
+  let
+    peel e = case stripCodegenWrappers e of
+      NeutralExpr (App fn args) ->
+        let inner = peel fn
+        in { head: inner.head, args: inner.args <> NonEmptyArray.toArray args }
+      NeutralExpr (UncurriedApp fn args) ->
+        { head: fn, args }
+      other -> { head: other, args: [] }
+    pa = peel expr
+  in if localVarName pa.head == Just target && Array.length pa.args == arity then
+       Just pa.args
+     else Nothing
+
+onlyTailSelfCallsEff :: String -> Int -> NeutralExpr -> Boolean
+onlyTailSelfCallsEff target arity root = go true root && hasTail root
+  where
+  identOf mbId lvl = case mbId of
+    Just (Ident n) -> sanitizeIdent n
+    Nothing -> "lvl_" <> show (unwrap lvl)
+  go inTail e@(NeutralExpr syn) = case extractSelfCallArgsEff target arity e of
+    Just callArgs -> inTail && Array.all (go false) callArgs
+    Nothing -> case syn of
+      Typed _ inner -> go inTail inner
+      Syn.TypeApp inner _ -> go inTail inner
+      EffectDefer inner -> go inTail inner
+      UncurriedEffectAbs [] inner -> go inTail inner
+      Let mbId lvl v b ->
+        go false v && (identOf mbId lvl == target || go inTail b)
+      EffectBind mbId lvl v b ->
+        go false v && (identOf mbId lvl == target || go inTail b)
+      Branch bs fb ->
+        Array.all (\(Pair c a) -> go false c && go inTail a) (NonEmptyArray.toArray bs)
+          && go inTail fb
+      Local mbId lvl -> identOf mbId lvl /= target
+      _ -> Array.all (go false) (exprChildren e)
+  hasTail e@(NeutralExpr syn) = case extractSelfCallArgsEff target arity e of
+    Just _ -> true
+    Nothing -> case syn of
+      Typed _ inner -> hasTail inner
+      Syn.TypeApp inner _ -> hasTail inner
+      EffectDefer inner -> hasTail inner
+      UncurriedEffectAbs [] inner -> hasTail inner
+      Let mbId lvl _ b -> identOf mbId lvl /= target && hasTail b
+      EffectBind mbId lvl _ b -> identOf mbId lvl /= target && hasTail b
+      Branch bs fb -> hasTail fb || Array.any (\(Pair _ a) -> hasTail a) (NonEmptyArray.toArray bs)
+      _ -> false
+
+-- | Match a singleton self-tail-recursive `LetRec` inside an `ST`/`Effect` block
+-- | whose body only invokes the binding directly (without escaping), allowing
+-- | inline `loop` emission in the enclosing scope with full access to local
+-- | `STArray`/`STRef` stack variables.
+matchInlineEffectLetRec :: String -> ExprType -> Array (Tuple Ident NeutralExpr) -> NeutralExpr -> Maybe InlineEffectLetRecInfo
+matchInlineEffectLetRec currentMod valTy bindsArray body = case bindsArray of
+  [ Tuple (Ident n) val ] ->
+    let
+      nSan = sanitizeIdent n
+      identOf mbId lvl = case mbId of
+        Just (Ident s) -> sanitizeIdent s
+        Nothing -> "lvl_" <> show (unwrap lvl)
+      peelAbs curTy accParams accArgTys e = case e of
+        NeutralExpr (Typed t inner) -> peelAbs t accParams accArgTys inner
+        NeutralExpr (Syn.TypeApp inner _) -> peelAbs curTy accParams accArgTys inner
+        NeutralExpr (Abs ps inner) ->
+          let pNames = map (\(Tuple m l) -> identOf m l) (NonEmptyArray.toArray ps)
+              tArgs = extractAllArgTypes curTy
+              pTys = Array.mapWithIndex (\i _ -> fromMaybe Any (Array.index tArgs i)) pNames
+              remArgs = Array.drop (Array.length pNames) tArgs
+              remRet = extractFinalRetType curTy
+              nextTy = if Array.null remArgs then remRet else Func remArgs remRet
+          in peelAbs nextTy (accParams <> pNames) (accArgTys <> pTys) inner
+        NeutralExpr (UncurriedAbs ps inner) ->
+          let pNames = map (\(Tuple m l) -> identOf m l) ps
+              tArgs = extractAllArgTypes curTy
+              pTys = Array.mapWithIndex (\i _ -> fromMaybe Any (Array.index tArgs i)) pNames
+              remArgs = Array.drop (Array.length pNames) tArgs
+              remRet = extractFinalRetType curTy
+              nextTy = if Array.null remArgs then remRet else Func remArgs remRet
+          in peelAbs nextTy (accParams <> pNames) (accArgTys <> pTys) inner
+        other ->
+          if Array.null accParams then Nothing
+          else Just { params: accParams, argTypes: accArgTys, retType: curTy, rhsBody: other }
+      valFvs = Set.delete nSan (freeVariables val)
+      onlyDirectInBody arity = goB
+        where
+        goB e@(NeutralExpr syn) =
+          if not (Set.member nSan (freeVariables e)) then true
+          else case extractSelfCallArgsEff nSan arity e of
+            Just callArgs -> Array.all (\a -> not (Set.member nSan (freeVariables a))) callArgs
+            Nothing -> case syn of
+              Typed _ inner -> goB inner
+              Syn.TypeApp inner _ -> goB inner
+              EffectDefer inner -> goB inner
+              UncurriedEffectAbs [] inner -> goB inner
+              EffectBind mbId lvl v b ->
+                let bNm = identOf mbId lvl
+                in if not (Set.member nSan (freeVariables v)) then
+                     bNm == nSan || (not (Set.member bNm valFvs) && goB b)
+                   else if not (Set.member nSan (freeVariables b)) then
+                     goB v
+                   else false
+              Let mbId lvl v b ->
+                let bNm = identOf mbId lvl
+                in if not (Set.member nSan (freeVariables v)) then
+                     bNm == nSan || (not (Set.member bNm valFvs) && goB b)
+                   else if not (Set.member nSan (freeVariables b)) then
+                     case stripEffectWrappers b of
+                       NeutralExpr (EffectBind _ _ ebVal ebCont)
+                         | localVarName (stripEffectWrappers ebVal) == Just bNm
+                         , not (Set.member bNm (freeVariables ebCont)) -> goB v
+                       other | localVarName other == Just bNm -> goB v
+                       _ -> false
+                   else false
+              Branch bs def ->
+                Array.all (\(Pair c _) -> not (Set.member nSan (freeVariables c))) (NonEmptyArray.toArray bs)
+                  && Array.all (\(Pair _ a) -> goB a) (NonEmptyArray.toArray bs)
+                  && goB def
+              _ -> false
+    in if nSan == "_" || not (Set.member nSan (freeVariables val)) then Nothing
+       else do
+         absInfo <- peelAbs valTy [] [] val
+         let arity = Array.length absInfo.params
+         guard (arity >= 1 && arity <= 8)
+         guard (onlyTailSelfCallsEff nSan arity absInfo.rhsBody)
+         guard (isGuaranteedEffValBody currentMod (Just { name: nSan, arity }) absInfo.rhsBody)
+         guard (onlyDirectInBody arity body)
+         pure
+           { name: nSan
+           , params: absInfo.params
+           , argTypes: absInfo.argTypes
+           , retType: absInfo.retType
+           , rhsBody: absInfo.rhsBody
+           , val
+           }
+  _ -> Nothing
+
 mergePayload :: PayloadGuess -> PayloadGuess -> PayloadGuess
 mergePayload PayloadEmpty x = x
 mergePayload x PayloadEmpty = x
@@ -204,15 +349,6 @@ mergePayload _ _ = PayloadOpaque
 evalEffectCode :: String -> String
 evalEffectCode raw =
   "(&(" <> raw <> ")).call_effect_ref()"
-
-tailRecEffectCall :: String -> NeutralExpr -> Array NeutralExpr -> Maybe { callback :: NeutralExpr, seed :: NeutralExpr }
-tailRecEffectCall currentMod fn args = case stripCodegenWrappers fn, args of
-  NeutralExpr (Accessor dict (GetProp "tailRecM")), [ callback, seed ]
-    | isKnownMonadRec currentMod dict -> Just { callback, seed }
-  _, [ dict, callback, seed ]
-    | directCallName currentMod fn == Just "Control_Monad_Rec_Class_tailRecM"
-    , isKnownMonadRec currentMod dict -> Just { callback, seed }
-  _, _ -> Nothing
 
 extractTailRecCallback
   :: String

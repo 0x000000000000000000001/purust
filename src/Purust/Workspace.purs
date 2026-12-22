@@ -432,7 +432,7 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
     ensureDir gpuDir
     ensureDir (gpuDir <> "/src")
     writeTextFileIfChanged (gpuDir <> "/Cargo.toml") gpuRuntimeCrateCargo
-    writeTextFileIfChanged (gpuDir <> "/src/lib.rs") gpuRuntimeCrateLib
+    writeTextFileIfChanged (gpuDir <> "/src/lib.rs") (if threaded then threadedRust gpuRuntimeCrateLib else gpuRuntimeCrateLib)
 
   { perceusPlan, perceusChanged } <-
     if not threaded then
@@ -687,15 +687,17 @@ hashCoreInputs exeFp threaded tokens fieldRenameMap typedRecordLayouts allShapes
     kindTag = case _ of
       FieldInt -> "I"
       FieldNumber -> "N"
+      FieldFloat32 -> "F"
       FieldBoolean -> "B"
       FieldChar -> "C"
       FieldValueEnum mn en id_ -> "E:" <> mn <> ":" <> en <> ":" <> show id_
+      FieldRecord sn b a -> "R:" <> sn <> ":" <> show b <> ":" <> show a
     layoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
       sn <> ":" <> String.joinWith "," (map (\(Tuple f fk) -> f <> "=" <> kindTag fk) (Map.toUnfoldable fm :: Array _))
     ) (Map.toUnfoldable typedRecordLayouts :: Array _)
   in
     Bin.sha256Utf8 $ String.joinWith "\x00"
-      [ "core-v5"
+      [ "core-v6"
       , exeFp
       , show threaded
       , String.joinWith "," tokens

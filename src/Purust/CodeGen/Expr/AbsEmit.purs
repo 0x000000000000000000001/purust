@@ -106,6 +106,7 @@ closureMustCloneOutside reuseContext alive =
     [ alive
     , Map.keys reuseContext.intArraySliceVars
     , Map.keys reuseContext.linearLoopMaps
+    , Map.keys reuseContext.directRecPtrVars
     , reuseContext.borrowedRefValVars
     , reuseContext.borrowedRcAdtVars
     , reuseContext.borrowedFuncVars
@@ -115,10 +116,13 @@ closureMustCloneOutside reuseContext alive =
 closureCloneOutsideExpr :: ReuseContext -> String -> String
 closureCloneOutsideExpr reuseContext v =
   let sv = sanitizeIdent v
-  in if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars then "(*" <> sv <> ").clone()"
-     else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
-     else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
-     else sv <> ".clone()"
+  in case Map.lookup v reuseContext.directRecPtrVars of
+       Just dr -> "purust_core::" <> dr.structName <> "::into_value((*(" <> dr.ptrVar <> ")).clone())"
+       Nothing ->
+         if Set.member v reuseContext.borrowedRefValVars || Set.member v reuseContext.borrowedFuncVars then "(*" <> sv <> ").clone()"
+         else if Set.member v reuseContext.borrowedRcAdtVars then "std::rc::Rc::clone(" <> sv <> ")"
+         else if Set.member v reuseContext.borrowedStrVars then "purust_core::PursString::from_str_slice(" <> sv <> ")"
+         else sv <> ".clone()"
 
 genAbs :: EmitExprFn -> Map.Map String String -> ValueEnums -> String -> Set.Set String -> ReuseContext -> Maybe LoopContext -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String ExprType -> Set.Set String -> Array String -> ExprType -> NeutralExpr -> String
 genAbs emitExpr renames valueEnums = genAbsWithEffect emitExpr renames false valueEnums

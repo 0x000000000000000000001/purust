@@ -9,6 +9,7 @@ module Purust.CodeGen.TypeRepr.ExprUtils
   , extractDirectAbsParams
   , exprChildren
   , boundNames
+  , exprBindsName
   , stripCodegenWrappers
   , directCallName
   , isEffectNode
@@ -24,7 +25,7 @@ module Purust.CodeGen.TypeRepr.ExprUtils
 import Prelude
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
-import Data.Foldable (any, foldMap)
+import Data.Foldable (any)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
@@ -287,18 +288,129 @@ exprChildren (NeutralExpr expr) = case expr of
 -- Identifiers bound anywhere inside an expression. A view is rejected when the
 -- loop body could shadow the captured array.
 boundNames :: NeutralExpr -> Set.Set String
-boundNames expr@(NeutralExpr syn) = ownBinders syn <> foldMap boundNames (exprChildren expr)
+boundNames expr0 = go Set.empty expr0
   where
   identName (Ident n) = sanitizeIdentPure n
-  binderSet = Set.fromFoldable <<< Array.mapMaybe (\(Tuple mbId _) -> identName <$> mbId)
-  ownBinders = case _ of
-    Abs params _ -> binderSet (NonEmptyArray.toArray params)
-    UncurriedAbs params _ -> binderSet params
-    UncurriedEffectAbs params _ -> binderSet params
-    Let mbId _ _ _ -> Set.fromFoldable (identName <$> mbId)
-    LetRec _ binds _ -> Set.fromFoldable (map (\(Tuple ident _) -> identName ident) (NonEmptyArray.toArray binds))
-    EffectBind mbId _ _ _ -> Set.fromFoldable (identName <$> mbId)
-    _ -> Set.empty
+  addMbId mbId acc = case mbId of
+    Just ident -> Set.insert (identName ident) acc
+    Nothing -> acc
+  addBinders arr acc = Array.foldl (\s (Tuple mbId _) -> addMbId mbId s) acc arr
+  addRecBinders arr acc = Array.foldl (\s (Tuple ident _) -> Set.insert (identName ident) s) acc arr
+  goArr arr acc = Array.foldl go acc arr
+  goProps arr acc = Array.foldl (\s (Prop _ v) -> go s v) acc arr
+  goTupleVals :: forall a. Array (Tuple a NeutralExpr) -> Set.Set String -> Set.Set String
+  goTupleVals arr acc = Array.foldl (\s (Tuple _ v) -> go s v) acc arr
+  goPairs arr acc = Array.foldl (\s (Pair c b) -> go (go s c) b) acc arr
+  go acc (NeutralExpr syn) = case syn of
+    Syn.TypeApp a _ -> go acc a
+    Typed _ inner -> go acc inner
+    App fn args -> goArr (NonEmptyArray.toArray args) (go acc fn)
+    Abs params body -> go (addBinders (NonEmptyArray.toArray params) acc) body
+    UncurriedApp fn args -> goArr args (go acc fn)
+    UncurriedAbs params body -> go (addBinders params acc) body
+    UncurriedEffectApp fn args -> goArr args (go acc fn)
+    UncurriedEffectAbs params body -> go (addBinders params acc) body
+    Accessor base _ -> go acc base
+    Update base props -> goProps props (go acc base)
+    CtorSaturated _ _ _ _ fields -> goTupleVals fields acc
+    LetRec _ binds body ->
+      let arr = NonEmptyArray.toArray binds
+      in go (goTupleVals arr (addRecBinders arr acc)) body
+    Let mbId _ value body -> go (go (addMbId mbId acc) value) body
+    EffectBind mbId _ value body -> go (go (addMbId mbId acc) value) body
+    EffectPure value -> go acc value
+    EffectDefer inner -> go acc inner
+    Branch branches def -> go (goPairs (NonEmptyArray.toArray branches) acc) def
+    PrimOp (Op1 _ a) -> go acc a
+    PrimOp (Op2 _ a b) -> go (go acc a) b
+    PrimEffect operation -> Array.foldl go acc (Array.fromFoldable operation)
+    Lit (LitArray values) -> goArr values acc
+    Lit (LitRecord props) -> goProps props acc
+    _ -> acc
+
+-- Zero-allocation early-exit check equivalent to `Set.member target (boundNames expr)`.
+exprBindsName :: String -> NeutralExpr -> Boolean
+exprBindsName target expr0 = go expr0
+  where
+  identMatches (Ident n) = sanitizeIdentPure n == target
+  mbMatches mbId = case mbId of
+    Just ident -> identMatches ident
+    Nothing -> false
+  anyBinder arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just (Tuple mbId _) -> if mbMatches mbId then true else loop (i + 1)
+          Nothing -> false
+  anyRecBinder arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just (Tuple ident _) -> if identMatches ident then true else loop (i + 1)
+          Nothing -> false
+  goArr arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just e -> if go e then true else loop (i + 1)
+          Nothing -> false
+  goProps arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just (Prop _ v) -> if go v then true else loop (i + 1)
+          Nothing -> false
+  goTupleVals :: forall a. Array (Tuple a NeutralExpr) -> Boolean
+  goTupleVals arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just (Tuple _ v) -> if go v then true else loop (i + 1)
+          Nothing -> false
+  goPairs arr = loop 0
+    where
+    len = Array.length arr
+    loop i
+      | i >= len = false
+      | otherwise = case Array.index arr i of
+          Just (Pair c b) -> if go c || go b then true else loop (i + 1)
+          Nothing -> false
+  go (NeutralExpr syn) = case syn of
+    Syn.TypeApp a _ -> go a
+    Typed _ inner -> go inner
+    App fn args -> go fn || goArr (NonEmptyArray.toArray args)
+    Abs params body -> anyBinder (NonEmptyArray.toArray params) || go body
+    UncurriedApp fn args -> go fn || goArr args
+    UncurriedAbs params body -> anyBinder params || go body
+    UncurriedEffectApp fn args -> go fn || goArr args
+    UncurriedEffectAbs params body -> anyBinder params || go body
+    Accessor base _ -> go base
+    Update base props -> go base || goProps props
+    CtorSaturated _ _ _ _ fields -> goTupleVals fields
+    LetRec _ binds body ->
+      let arr = NonEmptyArray.toArray binds
+      in anyRecBinder arr || go body || goTupleVals arr
+    Let mbId _ value body -> mbMatches mbId || go value || go body
+    EffectBind mbId _ value body -> mbMatches mbId || go value || go body
+    EffectPure value -> go value
+    EffectDefer inner -> go inner
+    Branch branches def -> goPairs (NonEmptyArray.toArray branches) || go def
+    PrimOp (Op1 _ a) -> go a
+    PrimOp (Op2 _ a b) -> go a || go b
+    PrimEffect operation -> any go operation
+    Lit (LitArray values) -> goArr values
+    Lit (LitRecord props) -> goProps props
+    _ -> false
 
 -- Strip the erasure wrappers used to inspect a callee or producer expression.
 stripCodegenWrappers :: NeutralExpr -> NeutralExpr

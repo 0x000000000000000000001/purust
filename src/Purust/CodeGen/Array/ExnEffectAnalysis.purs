@@ -18,7 +18,7 @@ import Control.Alternative (guard)
 import PureScript.Backend.Optimizer.Syntax (BackendEffect(..), BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.CoreFn (Ident(..), Literal(..), Prop(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import Data.String.CodeUnits as SCU
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
@@ -31,7 +31,7 @@ import Data.Maybe (Maybe(..), isJust)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, directCallName, freeVariables, isEffectNode, localVarName, sanitizeIdent, stripCodegenWrappers)
 import Purust.Opt.STArrayOpt (peelImmediateAbs)
-import Purust.CodeGen.Ir.Analysis (directNowEffectCall, stripEffectWrappers, tailRecEffectCall)
+import Purust.CodeGen.Ir.Analysis (directNowEffectCall, matchInlineEffectLetRec, stripEffectWrappers, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall, inlineRefModifyCall)
 
 maySetFastExnWith :: ReuseContext -> String -> NeutralExpr -> Boolean
@@ -49,7 +49,24 @@ maySetFastExnWith reuseContext currentMod expr = case stripCodegenWrappers expr 
     in case inlineEffectLetWith reuseContext currentMod nm v b of
       Just inlined -> maySetFastExnWith reuseContext currentMod inlined
       Nothing -> maySetFastExnWith reuseContext currentMod b
-  NeutralExpr (LetRec _ _ b) -> maySetFastExnWith reuseContext currentMod b
+  NeutralExpr (LetRec _ binds b) ->
+    case matchInlineEffectLetRec currentMod Any (NonEmptyArray.toArray binds) b of
+      Just info ->
+        let checkNoSelf e = case stripCodegenWrappers e of
+              NeutralExpr (EffectDefer inner) -> checkNoSelf inner
+              NeutralExpr (EffectPure _) -> false
+              NeutralExpr (PrimEffect _) -> false
+              NeutralExpr (Fail _) -> false
+              NeutralExpr (EffectBind _ _ v cont) -> checkNoSelf v || checkNoSelf cont
+              NeutralExpr (Let _ _ _ cont) -> checkNoSelf cont
+              NeutralExpr (Branch bs fb) -> Array.any (\(Pair _ arm) -> checkNoSelf arm) (NonEmptyArray.toArray bs) || checkNoSelf fb
+              NeutralExpr (App fn args)
+                | localVarName fn == Just info.name && NonEmptyArray.length args == Array.length info.params -> false
+              NeutralExpr (UncurriedApp fn args)
+                | localVarName fn == Just info.name && Array.length args == Array.length info.params -> false
+              _ -> maySetFastExnWith reuseContext currentMod e
+        in checkNoSelf info.rhsBody || checkNoSelf b
+      Nothing -> maySetFastExnWith reuseContext currentMod b
   NeutralExpr (Branch branches def) ->
     Array.any (\(Pair _ arm) -> maySetFastExnWith reuseContext currentMod arm) (NonEmptyArray.toArray branches)
       || maySetFastExnWith reuseContext currentMod def
@@ -661,8 +678,9 @@ executesInEffectBlockWith reuseContext currentMod (NeutralExpr e) = case e of
                 (Map.mapMaybe (\info -> if info.isEffect then Just (Array.length info.paramTypes) else Nothing) reuseContext.localDirectFns)
           in (localVarName body == Just bName && executesInEffectBlockWith reuseContext currentMod val)
              || isGuaranteedEffectBody currentMod effArs (NeutralExpr e))
-  LetRec _ _ body ->
+  LetRec _ binds body ->
     executesInEffectBlockWith reuseContext currentMod body
+      || isJust (matchInlineEffectLetRec currentMod Any (NonEmptyArray.toArray binds) body)
       || (let effArs = Map.union
                 (map (Array.length <<< _.argTypes) reuseContext.directEffFns)
                 (Map.mapMaybe (\info -> if info.isEffect then Just (Array.length info.paramTypes) else Nothing) reuseContext.localDirectFns)

@@ -15,7 +15,7 @@ import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, matchesTargetRecordStruct)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
 import Data.String as String
@@ -32,7 +32,8 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), FusedOptCall(..), ReuseContext, UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, classifyExprTypeUnboxed, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, leadingAbsArity, localVarName, normalizeUnboxedFieldTy, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, classifyExprTypeUnboxed, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, leadingAbsArity, localVarName, normalizeUnboxedFieldTy, recordFieldIdent, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (float32ExprType)
 import Purust.CodeGen.Loop.UnboxedRecRet (refineUnboxedRecordFns)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, inferTypeExpr, isStateIdAppExpr, unboxRet)
 import Purust.CodeGen.Ir.Analysis (copyScalarType, matchFusedOptCall, matchUnboxedVarAccess, unboxedAccessFieldTy)
@@ -70,6 +71,16 @@ convertUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod s
                 pat = if Array.length sfs == 1 then "(" <> binds <> ",)" else "(" <> binds <> ")"
                 convs = Array.mapWithIndex (\i (Tuple (Tuple _ st) (Tuple _ dt)) -> conv dt st ("__uc_" <> show i)) (Array.zip sfs dfs)
             in "{ let " <> pat <> " = " <> code <> "; (" <> String.joinWith ", " convs <> (if Array.length convs == 1 then ",)" else ")") <> " }"
+      UnboxedRecord sfs, UnboxedClosedRecord targetSn
+        | matchesTargetRecordStruct (recordStructName renames) typedLayouts targetSn (map (\(Tuple k _) -> k) sfs) ->
+            let binds = String.joinWith ", " (Array.mapWithIndex (\i _ -> "__uc_" <> show i) sfs)
+                pat = if Array.length sfs == 1 then "(" <> binds <> ",)" else "(" <> binds <> ")"
+                inits = Array.mapWithIndex (\i (Tuple k st) ->
+                  case lookupRecordFieldKind typedLayouts targetSn k of
+                    Just fk -> recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk (conv (fieldKindExprType fk) st ("__uc_" <> show i))
+                    Nothing -> recordFieldIdent renames k <> ": Some(" <> conv Any st ("__uc_" <> show i) <> ")"
+                ) sfs
+            in "{ let " <> pat <> " = " <> code <> "; purust_core::" <> targetSn <> " { " <> String.joinWith ", " inits <> ", ..Default::default() } }"
       _, _ -> unboxRet renames valueEnums globalClassFields currentMod dstUk (boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod srcUk code)
 
 computeUnboxedRetFns
@@ -163,7 +174,7 @@ computeUnboxedRetFns renames valueEnums modNameStr aritiesMap globalClassFields 
                    Nothing -> Map.lookup (codegenExprTypeWithValueEnums valueEnums modNameStr true retType) localUnboxedAdts
              in case mbDirect, betaBody, unwrapType retType of
                Nothing, Just body, Record (Row ps Nothing)
-                 | Array.length ps >= 1 && Array.length ps <= 4 ->
+                 | Array.length ps >= 1 && (Array.length ps <= 4 || (Array.length ps <= 8 && Array.all (\(Tuple _ t) -> copyScalarType valueEnums modNameStr t) ps)) ->
                      let sortedPs = Array.sortWith (\(Tuple k _) -> k) ps
                          keys = map (\(Tuple k _) -> k) sortedPs
                          keySet = Set.fromFoldable keys
@@ -332,6 +343,7 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
             Just nm | not (Set.member nm shadowed) ->
               if Map.member nm reuseContext.intArraySliceVars then Just (UnboxedMaybe Int)
               else if Map.member nm reuseContext.numArraySliceVars then Just (UnboxedMaybe Number)
+              else if Map.member nm reuseContext.f32ArraySliceVars then Just (UnboxedMaybe float32ExprType)
               else case Map.lookup nm reuseContext.adtArraySliceVars of
                 Just ai -> Just (UnboxedMaybeAdtRef ai.innerAdt)
                 Nothing ->
@@ -339,6 +351,7 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
                   else if Map.lookup nm reuseContext.unboxedVars == Just UnboxedStrArray then Just UnboxedMaybeStrRef
                   else Just (UnboxedMaybe Any)
             _ -> Just (UnboxedMaybe Any)
+          OptArrayUpdateAt _ _ _ -> Just (UnboxedMaybe Any)
           OptForeignObjectLookup _ _ -> Just (UnboxedMaybe Any)
       _ -> Nothing
     optCallKind = optCallKindWith Set.empty

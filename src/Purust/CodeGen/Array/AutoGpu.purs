@@ -47,8 +47,10 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..), BackendSyntax(..), Level(..), Pair(..))
 import Purust.Cache.Bin as Bin
+import Purust.CodeGen.Array.AutoGpuClosure (buildClosureModulesAndTypes, hasLargeConstIntMulAcross)
 import Purust.CodeGen.Array.AutoPar (FoldAssocOp(..), ParPlan, foldAssocCombineRust, hasSpecialLocalCapture)
 import Purust.CodeGen.TypeRepr (directCallName, freeVariables, localIdentOf, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (float32ExprType, isFloat32Type)
 import Purust.CodeGen.Types (ReuseContext)
 import Purwgsl.Kernel as Kernel
 
@@ -207,10 +209,18 @@ prepareCaptures reuseContext bound localParams body =
       else do
         rawTy <- Map.lookup nm bound
         let uTy = unwrapType rawTy
-        if uTy /= Int && uTy /= Boolean then Nothing
-        else do
-          Tuple mbId lvl <- Map.lookup nm freeLocals
-          Just { name: nm, mbId, lvl, ty: uTy }
+            capTyMb =
+              if uTy == Int then Just Int
+              else if uTy == Boolean then Just Boolean
+              else if isFloat32Type rawTy then Just float32ExprType
+              else Nothing
+        capTy <- capTyMb
+        Tuple mbId lvl <- Map.lookup nm freeLocals
+        Just { name: nm, mbId, lvl, ty: capTy }
+    capWordExpr c =
+      if c.ty == Int then "(" <> c.name <> " as i32).to_le_bytes()"
+      else if isFloat32Type c.ty then "(" <> c.name <> " as f32).to_le_bytes()"
+      else "(if " <> c.name <> " { 1u32 } else { 0u32 }).to_le_bytes()"
   in
     if Array.length outerFvs > 16 then Nothing
     else case Array.foldl (\acc nm -> acc >>= \arr -> map (Array.snoc arr) (resolveCap nm)) (Just []) outerFvs of
@@ -227,9 +237,7 @@ prepareCaptures reuseContext bound localParams body =
         }
       Just [ c0 ] ->
         let
-          wordExpr =
-            if c0.ty == Int then "(" <> c0.name <> " as i32).to_le_bytes()"
-            else "(if " <> c0.name <> " { 1u32 } else { 0u32 }).to_le_bytes()"
+          wordExpr = capWordExpr c0
         in Just
           { hasParams: true
           , capBinders: [ Tuple c0.mbId c0.lvl ]
@@ -255,9 +263,7 @@ prepareCaptures reuseContext bound localParams body =
           ) inner indexed
           packLines = Array.mapWithIndex (\i c ->
             let off = i * 4
-                wExpr =
-                  if c.ty == Int then "(" <> c.name <> " as i32).to_le_bytes()"
-                  else "(if " <> c.name <> " { 1u32 } else { 0u32 }).to_le_bytes()"
+                wExpr = capWordExpr c
             in "__gpu_pb[" <> show off <> ".." <> show (off + 4) <> "].copy_from_slice(&" <> wExpr <> ");\n"
           ) caps
         in Just
@@ -349,7 +355,7 @@ tryPlanGpuMap currentMod aritiesMap reuseContext bound plan withIndex idxParam e
       let elTy = unwrapType elTy0
           outTy = unwrapType outTy0
       if (elTy /= Int && elTy /= Boolean) || (outTy /= Int && outTy /= Boolean) then Nothing
-      else if hasLargeConstIntMul currentMod backendMod body then Nothing
+      else if hasLargeConstIntMulAcross currentMod reuseContext.extGpuMods backendMod body then Nothing
       else do
         let localParams = if withIndex then [ idxParam, elParam ] else [ elParam ]
         cap <- prepareCaptures reuseContext bound localParams body
@@ -362,14 +368,14 @@ tryPlanGpuMap currentMod aritiesMap reuseContext bound plan withIndex idxParam e
         let entryTy = Func argTypes outTy
             entryExpr = NeutralExpr (Typed entryTy (NeutralExpr (Abs bindersNe (cap.wrapBody body))))
             entryIdent = Ident "__purust_gpu_map"
-            ctx = buildModuleAndTypes currentMod aritiesMap backendMod entryIdent entryTy entryExpr
-            spec =
+        ctx <- buildClosureModulesAndTypes currentMod aritiesMap reuseContext.extGpuMods backendMod entryIdent entryTy entryExpr
+        let spec =
               { mainModule: backendMod.name
               , targetFn: ctx.entryQual
               , withIndex
               , hasParams: cap.hasParams
               }
-        case Kernel.tryCompileMapKernel Kernel.defaultKernelOptions spec ctx.rawTypes emptyNewtypeInfo ctx.modules of
+        case Kernel.tryCompileMapKernel Kernel.defaultKernelOptions spec ctx.rawTypes ctx.newtypeInfo ctx.modules of
           Left _ -> Nothing
           Right art ->
             if not (verifyParamsStructLayout cap art) then Nothing
@@ -406,7 +412,7 @@ tryPlanGpuFoldSlice currentMod aritiesMap reuseContext bound plan assocOp withIn
       backendMod <- reuseContext.gpuCtx
       let elTy = unwrapType elTy0
       if elTy /= Int && elTy /= Boolean then Nothing
-      else if hasLargeConstIntMul currentMod backendMod elemBody then Nothing
+      else if hasLargeConstIntMulAcross currentMod reuseContext.extGpuMods backendMod elemBody then Nothing
       else do
         let localParams = if withIndex then [ idxParam, elParam ] else [ elParam ]
         cap <- prepareCaptures reuseContext bound localParams elemBody
@@ -419,15 +425,15 @@ tryPlanGpuFoldSlice currentMod aritiesMap reuseContext bound plan assocOp withIn
         let entryTy = Func argTypes Int
             entryExpr = NeutralExpr (Typed entryTy (NeutralExpr (Abs bindersNe (cap.wrapBody elemBody))))
             entryIdent = Ident "__purust_gpu_fold_el"
-            ctx = buildModuleAndTypes currentMod aritiesMap backendMod entryIdent entryTy entryExpr
-            spec =
+        ctx <- buildClosureModulesAndTypes currentMod aritiesMap reuseContext.extGpuMods backendMod entryIdent entryTy entryExpr
+        let spec =
               { mainModule: backendMod.name
               , assocOp: toWgslFoldOp assocOp
               , mapFn: Just ctx.entryQual
               , withIndex
               , hasParams: cap.hasParams
               }
-        case Kernel.tryCompileFoldKernel Kernel.defaultKernelOptions spec ctx.rawTypes emptyNewtypeInfo ctx.modules of
+        case Kernel.tryCompileFoldKernel Kernel.defaultKernelOptions spec ctx.rawTypes ctx.newtypeInfo ctx.modules of
           Left _ -> Nothing
           Right art ->
             if not (verifyParamsStructLayout cap art) then Nothing
@@ -459,7 +465,7 @@ tryPlanGpuFoldRange currentMod aritiesMap reuseContext bound plan assocOp elPara
   | isJust reuseContext.activeArena || isJust reuseContext.activeScopedEnv = Nothing
   | otherwise = do
       backendMod <- reuseContext.gpuCtx
-      if hasLargeConstIntMul currentMod backendMod elemBody then Nothing
+      if hasLargeConstIntMulAcross currentMod reuseContext.extGpuMods backendMod elemBody then Nothing
       else do
         cap <- prepareCaptures reuseContext bound [ elParam ] elemBody
         let freeLocals = collectFreeLocals elemBody
@@ -470,14 +476,14 @@ tryPlanGpuFoldRange currentMod aritiesMap reuseContext bound plan assocOp elPara
         let entryTy = Func argTypes Int
             entryExpr = NeutralExpr (Typed entryTy (NeutralExpr (Abs bindersNe (cap.wrapBody elemBody))))
             entryIdent = Ident "__purust_gpu_range_el"
-            ctx = buildModuleAndTypes currentMod aritiesMap backendMod entryIdent entryTy entryExpr
-            spec =
+        ctx <- buildClosureModulesAndTypes currentMod aritiesMap reuseContext.extGpuMods backendMod entryIdent entryTy entryExpr
+        let spec =
               { mainModule: backendMod.name
               , assocOp: toWgslFoldOp assocOp
               , mapFn: ctx.entryQual
               , hasParams: cap.hasParams
               }
-        case Kernel.tryCompileRangeFoldKernel Kernel.defaultKernelOptions spec ctx.rawTypes emptyNewtypeInfo ctx.modules of
+        case Kernel.tryCompileRangeFoldKernel Kernel.defaultKernelOptions spec ctx.rawTypes ctx.newtypeInfo ctx.modules of
           Left _ -> Nothing
           Right art ->
             if not (verifyParamsStructLayout cap art) then Nothing
@@ -506,7 +512,7 @@ foldAssocOpTag = case _ of
 wrapGpu3TierMapI32 :: GpuMapPlan -> String -> String -> String
 wrapGpu3TierMapI32 gpu sliceVar cpu2TierArm =
   "{\n"
-    <> "            let __gpu_res: std::option::Option<crate::UnknownType> = if " <> sliceVar <> ".len() >= " <> show gpu.minLen <> "usize {\n"
+    <> "            let __gpu_res: std::option::Option<crate::UnknownType> = if " <> sliceVar <> ".len() >= purust_gpu::effective_gpu_min_len(" <> show gpu.minLen <> "usize, true) {\n"
     <> "                const __GPU_WGSL: &str = " <> rustRawWgsl gpu.wgsl <> ";\n"
     <> "                " <> gpu.paramsSetup
     <> "                purust_gpu::try_map_i32_resident(" <> show gpu.kernelId <> ", __GPU_WGSL, " <> show gpu.wgSize <> "u32, " <> sliceVar <> ", " <> gpu.paramsOpt <> ")\n"
@@ -540,7 +546,7 @@ wrapGpuResidentMapI32Native gpu nativeVar fallbackArm =
 wrapGpu3TierMapI32ToBool :: GpuMapPlan -> String -> String -> String
 wrapGpu3TierMapI32ToBool gpu sliceVar cpu2TierArm =
   "{\n"
-    <> "            let __gpu_res: std::option::Option<crate::UnknownType> = if " <> sliceVar <> ".len() >= " <> show gpu.minLen <> "usize {\n"
+    <> "            let __gpu_res: std::option::Option<crate::UnknownType> = if " <> sliceVar <> ".len() >= purust_gpu::effective_gpu_min_len(" <> show gpu.minLen <> "usize, true) {\n"
     <> "                const __GPU_WGSL: &str = " <> rustRawWgsl gpu.wgsl <> ";\n"
     <> "                " <> gpu.paramsSetup
     <> "                purust_gpu::try_map_i32_to_bool(" <> show gpu.kernelId <> ", __GPU_WGSL, " <> show gpu.wgSize <> "u32, " <> sliceVar <> ", " <> gpu.paramsOpt <> ").map(|__gv| crate::mk_array(__gv.into_iter().map(crate::mk_bool).collect()))\n"
@@ -553,7 +559,7 @@ wrapGpu3TierMapI32ToBool gpu sliceVar cpu2TierArm =
 wrapGpu3TierMapBoolToI32 :: GpuMapPlan -> String -> String -> String
 wrapGpu3TierMapBoolToI32 gpu sliceVar cpu2TierArm =
   "{\n"
-    <> "            let __gpu_res: std::option::Option<crate::UnknownType> = if " <> sliceVar <> ".len() >= " <> show gpu.minLen <> "usize {\n"
+    <> "            let __gpu_res: std::option::Option<crate::UnknownType> = if " <> sliceVar <> ".len() >= purust_gpu::effective_gpu_min_len(" <> show gpu.minLen <> "usize, true) {\n"
     <> "                const __GPU_WGSL: &str = " <> rustRawWgsl gpu.wgsl <> ";\n"
     <> "                " <> gpu.paramsSetup
     <> "                purust_gpu::try_map_bool_to_i32(" <> show gpu.kernelId <> ", __GPU_WGSL, " <> show gpu.wgSize <> "u32, " <> sliceVar <> ", " <> gpu.paramsOpt <> ").map(crate::mk_int32_array)\n"
@@ -566,7 +572,7 @@ wrapGpu3TierMapBoolToI32 gpu sliceVar cpu2TierArm =
 wrapGpu3TierFoldI32Slice :: GpuFoldPlan -> FoldAssocOp -> String -> String -> String
 wrapGpu3TierFoldI32Slice gpu assocOp sliceVar cpu2TierArm =
   "{\n"
-    <> "            let __gpu_res: std::option::Option<i32> = if " <> sliceVar <> ".len() >= " <> show gpu.minLen <> "usize && ((__fl_acc as i32) as i64) == __fl_acc {\n"
+    <> "            let __gpu_res: std::option::Option<i32> = if " <> sliceVar <> ".len() >= purust_gpu::effective_gpu_min_len(" <> show gpu.minLen <> "usize, true) && ((__fl_acc as i32) as i64) == __fl_acc {\n"
     <> "                const __GPU_WGSL: &str = " <> rustRawWgsl gpu.wgsl <> ";\n"
     <> "                " <> gpu.paramsSetup
     <> "                purust_gpu::try_fold_i32(" <> show gpu.kernelId <> ", __GPU_WGSL, " <> show gpu.wgSize <> "u32, __fl_acc as i32, " <> sliceVar <> ", " <> gpu.paramsOpt <> ", " <> foldAssocCombineRust assocOp <> ")\n"
@@ -619,7 +625,7 @@ wrapGpu3TierFoldI32Range gpu assocOp bidir cpu2TierArm =
   in
     "{\n"
       <> "        let __rg_gpu_len: u64 = " <> lenExpr <> ";\n"
-      <> "        let __gpu_res: std::option::Option<i32> = if __rg_gpu_len >= " <> show gpu.minLen <> "u64 && ((__fl_acc as i32) as i64) == __fl_acc {\n"
+      <> "        let __gpu_res: std::option::Option<i32> = if __rg_gpu_len >= (purust_gpu::effective_gpu_min_len(" <> show gpu.minLen <> "usize, false) as u64) && ((__fl_acc as i32) as i64) == __fl_acc {\n"
       <> "            const __GPU_WGSL: &str = " <> rustRawWgsl gpu.wgsl <> ";\n"
       <> "            " <> gpu.paramsSetup
       <> "            purust_gpu::try_fold_range_i32(" <> show gpu.kernelId <> ", __GPU_WGSL, " <> show gpu.wgSize <> "u32, __fl_acc as i32, __rf_lo, __rf_hi, " <> bidirStr <> ", " <> gpu.paramsOpt <> ", " <> foldAssocCombineRust assocOp <> ")\n"

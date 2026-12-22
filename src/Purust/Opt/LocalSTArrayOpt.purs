@@ -21,15 +21,15 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
 import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractTailRecCallback, stripEffectLambda, tailRecEffectCall)
+import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractTailRecCallback, matchInlineEffectLetRec, stripEffectLambda, tailRecEffectCall)
 import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractPopImplCall, inferTypeExpr)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
-import Purust.CodeGen.TypeRepr (directCallName, freeVariables, localIdentOf, localVarName, stArrElemKindFromType, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (directCallName, freeVariables, localIdentOf, localVarName, sanitizeIdent, stArrElemKindFromType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (InlineEffectLoop(..), ReuseContext, STArrElemKind(..))
 import Purust.DataLayout (ValueEnums)
 
@@ -318,19 +318,42 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
       Just stInfo -> Map.insert nm stInfo curStEnv
       Nothing -> Map.delete nm curStEnv
 
-    go :: Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean } -> Set String -> Map String ExprType -> NeutralExpr -> Maybe ScanRes
-    go curStEnv tSet curBound e@(NeutralExpr syn) =
+    go :: Map String Int -> Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean } -> Set String -> Map String ExprType -> NeutralExpr -> Maybe ScanRes
+    go recMap curStEnv tSet curBound e@(NeutralExpr syn) =
       if Set.isEmpty tSet || isPureNoTarget tSet e then Just emptyRes
       else case syn of
-        Typed _ inner -> go curStEnv tSet curBound inner
-        Syn.TypeApp inner _ -> go curStEnv tSet curBound inner
-        EffectDefer inner -> go curStEnv tSet curBound inner
-        UncurriedEffectAbs [] inner -> go curStEnv tSet curBound inner
+        Typed _ inner -> go recMap curStEnv tSet curBound inner
+        Syn.TypeApp inner _ -> go recMap curStEnv tSet curBound inner
+        EffectDefer inner -> go recMap curStEnv tSet curBound inner
+        UncurriedEffectAbs [] inner -> go recMap curStEnv tSet curBound inner
         Local _ _ -> Nothing
         Abs _ _ -> Nothing
         UncurriedAbs _ _ -> Nothing
         UncurriedEffectAbs _ _ -> Nothing
-        LetRec _ _ _ -> Nothing
+        LetRec _ binds lrBody ->
+          let bindsArr = NonEmptyArray.toArray binds
+              bindNames = map (\(Tuple (Ident n) _) -> sanitizeIdent n) bindsArr
+          in if Array.all (\(Tuple _ v) -> isPureNoTarget tSet v) bindsArr then
+               let tSet' = Array.foldl (flip Set.delete) tSet bindNames
+                   stEnv' = Array.foldl (flip Map.delete) curStEnv bindNames
+                   recMap' = Array.foldl (flip Map.delete) recMap bindNames
+               in if Set.isEmpty tSet' then Just emptyRes
+                  else go recMap' stEnv' tSet' curBound lrBody
+             else case bindsArr of
+               [ Tuple (Ident _) val ] ->
+                 let recValTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
+                 in case matchInlineEffectLetRec currentMod recValTy bindsArr lrBody of
+                   Nothing -> Nothing
+                   Just info -> do
+                     let arity = Array.length info.params
+                         recMap' = Map.insert info.name arity recMap
+                         rhsTSet = Array.foldl (flip Set.delete) (Set.delete info.name tSet) info.params
+                         rhsStEnv = Array.foldl (flip Map.delete) (Map.delete info.name curStEnv) info.params
+                         rhsBound = Array.foldl (\b (Tuple p ty) -> if p == "_" then b else Map.insert p ty b) curBound (Array.zip info.params info.argTypes)
+                     rRhs <- go recMap' rhsStEnv rhsTSet rhsBound info.rhsBody
+                     rBody <- go recMap' (Map.delete info.name curStEnv) (Set.delete info.name tSet) curBound lrBody
+                     pure (mergeRes rRhs rBody)
+               _ -> Nothing
         EffectPure p -> if isPureNoTarget tSet p then Just emptyRes else Nothing
         Let mbId lvl v b ->
           let nm = localIdentOf mbId lvl
@@ -340,13 +363,13 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
                   else
                     let vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
                         stEnv' = updateStEnv nm v curStEnv
-                    in go stEnv' tSet' (Map.insert nm vTy curBound) b
+                    in go (Map.delete nm recMap) stEnv' tSet' (Map.insert nm vTy curBound) b
              else if isTarget tSet v then
                let vTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
-               in go (Map.delete nm curStEnv) (Set.insert nm tSet) (Map.insert nm vTy curBound) b
+               in go (Map.delete nm recMap) (Map.delete nm curStEnv) (Set.insert nm tSet) (Map.insert nm vTy curBound) b
              else Nothing
         EffectBind mbId lvl v b -> do
-          r1 <- go curStEnv tSet curBound v
+          r1 <- go recMap curStEnv tSet curBound v
           let nm = localIdentOf mbId lvl
               tSet' = Set.delete nm tSet
           if Set.isEmpty tSet' then Just r1
@@ -358,14 +381,14 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
                 nextStEnv = case extractLocalSTArrayInit currentMod v of
                   Just _ | Map.member nm curStEnv -> curStEnv
                   _ -> Map.delete nm curStEnv
-            r2 <- go nextStEnv tSet' (Map.insert nm bTy curBound) b
+            r2 <- go (Map.delete nm recMap) nextStEnv tSet' (Map.insert nm bTy curBound) b
             pure (mergeRes r1 r2)
         Branch pairs def -> do
           guard (Array.all (\(Pair c _) -> isPureNoTarget tSet c) (NonEmptyArray.toArray pairs))
-          rDef <- go curStEnv tSet curBound def
+          rDef <- go recMap curStEnv tSet curBound def
           Array.foldl (\mbAcc (Pair _ arm) -> do
             acc <- mbAcc
-            rArm <- go curStEnv tSet curBound arm
+            rArm <- go recMap curStEnv tSet curBound arm
             pure (mergeRes acc rArm)
           ) (Just rDef) (NonEmptyArray.toArray pairs)
         UncurriedEffectApp fn args ->
@@ -404,7 +427,7 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
                               tSet' = Set.delete idxNm tSet
                               innerReal = expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda inner)
                               loopBound = if idxNm == "_" then curBound else Map.insert idxNm Int curBound
-                          in go (Map.delete idxNm curStEnv) tSet' loopBound innerReal
+                          in go (Map.delete idxNm recMap) (Map.delete idxNm curStEnv) tSet' loopBound innerReal
                     _ -> Nothing
                 Just (InlineForeachLoop _ arrE loopBody) -> do
                   guard (isPureNoTarget tSet arrE)
@@ -415,14 +438,14 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
                               tSet' = Set.delete elNm tSet
                               innerReal = expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda inner)
                               loopBound = if elNm == "_" then curBound else Map.insert elNm Any curBound
-                          in go (Map.delete elNm curStEnv) tSet' loopBound innerReal
+                          in go (Map.delete elNm recMap) (Map.delete elNm curStEnv) tSet' loopBound innerReal
                     _ -> Nothing
                 Just (InlineWhileLoop _ cond loopBody) -> do
-                  r1 <- go curStEnv tSet curBound (expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda cond))
-                  r2 <- go curStEnv tSet curBound (expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda loopBody))
+                  r1 <- go recMap curStEnv tSet curBound (expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda cond))
+                  r2 <- go recMap curStEnv tSet curBound (expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda loopBody))
                   pure (mergeRes r1 r2)
                 Just (InlineUntilLoop _ cond) ->
-                  go curStEnv tSet curBound (expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda cond))
+                  go recMap curStEnv tSet curBound (expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda cond))
                 Nothing -> case tailRecEffectCall currentMod fn argsArr of
                   Just tr | isPureNoTarget tSet tr.seed -> do
                     cb <- extractTailRecCallback currentMod reuseContext.directEffFns aritiesMap globalClassFields curBound tr.callback
@@ -438,8 +461,11 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
                         stEnvBody = Map.delete cb.trParamName preState.stEnv
                         cbBound = Map.insert cb.trParamName cb.paramTy cb.innerBound
                         cbExp = expandSmallDirectEffCalls currentMod reuseContext.directEffFns cb.stepBody
-                    go stEnvBody tSetBody cbBound cbExp
-                  _ -> Nothing
+                    go Map.empty stEnvBody tSetBody cbBound cbExp
+                  _ -> case localVarName fn >>= flip Map.lookup recMap of
+                    Just arity | Array.length argsArr == arity && Array.all (isPureNoTarget tSet) argsArr ->
+                      Just emptyRes
+                    _ -> Nothing
           in case directCallName currentMod fn, argsArr of
             Just "Data_Array_ST_poke", [ idxE, valE, arrE ]
               | isTarget tSet arrE && isPureNoTarget tSet idxE && isPureNoTarget tSet valE ->
@@ -459,10 +485,15 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
             _, _ -> case checkWorkerCall curStEnv tSet fn argsArr of
               Just r -> Just r
               Nothing -> checkLoopOrTailRec unit
-        UncurriedApp fn args -> checkWorkerCall curStEnv tSet fn args
+        UncurriedApp fn args -> case checkWorkerCall curStEnv tSet fn args of
+          Just r -> Just r
+          Nothing -> case localVarName fn >>= flip Map.lookup recMap of
+            Just arity | Array.length args == arity && Array.all (isPureNoTarget tSet) args ->
+              Just emptyRes
+            _ -> Nothing
         _ -> Nothing
 
-  res <- go stArrEnv (Set.singleton targetVar) bound body
+  res <- go Map.empty stArrEnv (Set.singleton targetVar) bound body
   guard res.hasOp
   let extractArrElemHint arrE =
         let goTy = case _ of

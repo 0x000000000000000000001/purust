@@ -18,9 +18,16 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Purust.CodeGen.Array.FlatRecFns (collectFlatRecSliceReads, exactSmallFlatBindLen, findReusableFlatRecSrc)
+import Purust.CodeGen.Array.FlatRecords (resolveFlatRec)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), EmitExprFn, EqElemKind(..), LoopContext, PayloadGuess(..), ReuseContext, SortOrdKind(..))
 import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, extractAllArgTypes, extractDirectAbsParams, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (float32ExprType, isFloat32Type)
+import Purust.CodeGen.Array.AutoGpuCompact (tryPlanGpuMapMaybe, wrapGpu3TierMapMaybeI32)
+import Purust.CodeGen.Array.AutoGpuFloat (tryPlanGpuZipWithFloat, wrapGpu3TierZipWithFloat)
+import Purust.CodeGen.Array.AutoGpuZip (tryPlanGpuZipWith, wrapGpu3TierZipWithBool, wrapGpu3TierZipWithI32)
 import Purust.CodeGen.Array.AutoPar (ParOpKind(..), analyzeParBody, parOutKind)
+import Purust.CodeGen.Array.ExplainRouting (explainMapMaybeSite, explainZipWithSite)
 import Purust.CodeGen.Ir.Core (enterClosureScope, inferTypeExpr, shadowReuseVars, shouldUseStackStr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, mergePayload)
 import Purust.CodeGen.Expr.PrimEmit (tryEmitStackStrAppend)
@@ -87,13 +94,24 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                   in inferMaybeOut (Map.insert nm vTy curB) b
                 NeutralExpr (Fail _) -> PayloadEmpty
                 _ -> PayloadOpaque
-              outMaybePayload = inferMaybeOut loopBound body
+              outMaybePayload = case inferMaybeOut loopBound body of
+                PayloadType t -> PayloadType t
+                _ -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) of
+                  ADT fqn _ [ inner ] | fqn == "Data.Maybe.Maybe" || fqn == "Maybe" -> PayloadType (unwrapType inner)
+                  _ -> case unwrapType appTy of
+                    Array inner -> case unwrapType inner of
+                      Int -> PayloadType Int
+                      Number -> PayloadType Number
+                      _ -> PayloadOpaque
+                    _ -> PayloadOpaque
               outIsInt = isNothing reuseContext.targetArrayPush && case outMaybePayload of
                 PayloadType Int -> true
                 _ -> false
               outIsNum = isNothing reuseContext.targetArrayPush && case outMaybePayload of
                 PayloadType Number -> true
                 _ -> false
+              mmParMb = if isJust reuseContext.targetArrayPush then Nothing else analyzeParBody valueEnums currentMod baseCtx bound [ elParam ] ParFilter body
+              gpuMmMb = mmParMb >>= \plan -> if outIsInt then tryPlanGpuMapMaybe currentMod aritiesMap baseCtx bound plan elParam elTy body else Nothing
               outElemTy = if outIsInt then Int else if outIsNum then Number else Any
               useRawPtr = isNothing reuseContext.targetArrayPush && (outIsInt || outIsNum)
               outDecl = if outIsInt then "std::vec::Vec<i32>" else if outIsNum then "std::vec::Vec<f64>" else "std::vec::Vec<crate::UnknownType>"
@@ -106,6 +124,8 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                     let raw = emitExpr renames valueEnums currentMod allZeroArity curCtx Nothing aritiesMap globalClassFields curBound curAlive false v
                         act = inferTypeExpr currentMod aritiesMap globalClassFields curBound v
                     in pv <> ".push(" <> boxUnbox renames valueEnums globalClassFields currentMod outElemTy act raw <> ");"
+                Just (PushFlatRec _ _) -> ""
+                Just (PushFlatRecStack _ _ _ _) -> ""
                 Just (YieldStr cb) -> case localVarName v of
                   Just nm | Just pkVar <- Map.lookup nm curCtx.packedStr7Vars ->
                     "{ let __pk_b = " <> pkVar <> ".to_be_bytes(); let __pk_s = unsafe { std::str::from_utf8_unchecked(__pk_b.get_unchecked(..((__pk_b[7] as usize) - 1))) }; " <> cb <> "(" <> pkVar <> ", __pk_s); }"
@@ -129,6 +149,8 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                          "__mm_out.push(" <> storeExpr <> ");"
               emitMmPushVal valExpr = case reuseContext.targetArrayPush of
                 Just (PushVec pv) -> pv <> ".push(" <> valExpr <> ".clone());"
+                Just (PushFlatRec _ _) -> ""
+                Just (PushFlatRecStack _ _ _ _) -> ""
                 Just (YieldStr cb) -> cb <> "(0u64, " <> valExpr <> ".unwrap_string_ref());"
                 Nothing ->
                   let storeExpr = if outIsInt then "(" <> valExpr <> ").unwrap_int() as i32" else if outIsNum then "(" <> valExpr <> ").unwrap_number()" else valExpr <> ".clone()"
@@ -265,11 +287,14 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                   Just _ ->
                     "{\n    let __mm_arr = " <> arrCode <> ";\n" <> loopCore <> "}"
                   Nothing ->
-                    if useRawPtr then
-                      "{\n    let __mm_arr = " <> arrCode <> ";\n    let mut __mm_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__mm_arr.array_len());\n    let __mm_ptr = __mm_out.as_mut_ptr();\n    let mut __mm_len: usize = 0;\n" <> loopCore <> "    unsafe { __mm_out.set_len(__mm_len); }\n    " <> outWrap <> "\n}"
-                    else
-                      "{\n    let __mm_arr = " <> arrCode <> ";\n    let mut __mm_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__mm_arr.array_len());\n" <> loopCore <> "    " <> outWrap <> "\n}"
-          in if isJust reuseContext.targetArrayPush then code else boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
+                    let seqMm =
+                          if useRawPtr then
+                            "    let mut __mm_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__mm_arr.array_len());\n    let __mm_ptr = __mm_out.as_mut_ptr();\n    let mut __mm_len: usize = 0;\n" <> loopCore <> "    unsafe { __mm_out.set_len(__mm_len); }\n    " <> outWrap
+                          else
+                            "    let mut __mm_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__mm_arr.array_len());\n" <> loopCore <> "    " <> outWrap
+                    in "{\n    let __mm_arr = " <> arrCode <> ";\n" <> wrapGpu3TierMapMaybeI32 gpuMmMb "__mm_arr" seqMm <> "\n}"
+          in let mmExpl = explainMapMaybeSite valueEnums currentMod reuseContext bound [ elParam ] elTy outElemTy body mmParMb (map _.minLen gpuMmMb) code
+             in if isJust reuseContext.targetArrayPush then mmExpl else boxUnbox renames valueEnums globalClassFields currentMod appTy Any mmExpl
         Nothing -> "unimplemented!()"
 
     ArrayBindArray { fn: fExpr, arr } ->
@@ -290,47 +315,195 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
               loopBound = if elParam /= "_" then Map.insert elParam elTy bound else bound
               outerFree = Set.delete elParam (freeVariables body)
               loopAlive = Set.delete elParam (Set.union alive outerFree)
-              outTarget = fromMaybe (PushVec "__ab_out") reuseContext.targetArrayPush
-              pushCtx = baseCtx { targetArrayPush = Just outTarget }
-              bodyPushCode = emitExpr renames valueEnums currentMod allZeroArity pushCtx Nothing aritiesMap globalClassFields loopBound loopAlive false body
+              inferArrayBindElem curB e = case stripCodegenWrappers e of
+                NeutralExpr (Lit (LitArray [ single ])) ->
+                  Just (inferTypeExpr currentMod aritiesMap globalClassFields curB single)
+                NeutralExpr (Let lId lLvl lVal lBody) ->
+                  let lNm = case lId of
+                        Just (Ident s) -> sanitizeIdent s
+                        Nothing -> "lvl_" <> show (unwrap lLvl)
+                      lTy = inferTypeExpr currentMod aritiesMap globalClassFields curB lVal
+                  in inferArrayBindElem (Map.insert lNm lTy curB) lBody
+                NeutralExpr (Branch bs fb) -> case inferArrayBindElem curB fb of
+                  Just t -> Just t
+                  Nothing -> Array.findMap (\(Pair _ arm) -> inferArrayBindElem curB arm) (NonEmptyArray.toArray bs)
+                NeutralExpr (App bFn bArgs)
+                  | directCallName currentMod bFn == Just "Control_Bind_arrayBind"
+                  , [ innerArr, innerCb ] <- NonEmptyArray.toArray bArgs
+                  , Just (Tuple [ p ] innerBody) <- extractDirectAbsParams 1 innerCb ->
+                      let pTy = case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB innerArr) of
+                            Array et -> et
+                            _ -> Int
+                      in inferArrayBindElem (if p /= "_" then Map.insert p pTy curB else curB) innerBody
+                NeutralExpr (UncurriedApp bFn [ innerArr, innerCb ])
+                  | directCallName currentMod bFn == Just "Control_Bind_arrayBind"
+                  , Just (Tuple [ p ] innerBody) <- extractDirectAbsParams 1 innerCb ->
+                      let pTy = case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB innerArr) of
+                            Array et -> et
+                            _ -> Int
+                      in inferArrayBindElem (if p /= "_" then Map.insert p pTy curB else curB) innerBody
+                _ -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB e) of
+                  Array et -> Just et
+                  _ -> Nothing
+              mbFlatOut = if isJust reuseContext.targetArrayPush then Nothing else case unwrapType appTy of
+                Array el -> case resolveFlatRec baseCtx renames el of
+                  Just r -> Just r
+                  Nothing -> inferArrayBindElem loopBound body >>= resolveFlatRec baseCtx renames
+                _ -> inferArrayBindElem loopBound body >>= resolveFlatRec baseCtx renames
+              mbStackReuse = case reuseContext.targetArrayPush, mbFlatOut of
+                Nothing, Just outRec -> do
+                  cap <- exactSmallFlatBindLen currentMod arr body
+                  srcVar <- findReusableFlatRecSrc currentMod baseCtx renames valueEnums mbLoop bound alive elParam outRec.structName arr body
+                  pure { srcVar, structName: outRec.structName, cap }
+                _, _ -> Nothing
+              outTarget = case reuseContext.targetArrayPush, mbStackReuse, mbFlatOut of
+                Just t, _, _ -> t
+                Nothing, Just sr, _ -> PushFlatRecStack "__ab_buf" "__ab_idx" sr.structName sr.cap
+                Nothing, Nothing, Just outRec -> PushFlatRec "__ab_out" outRec.structName
+                Nothing, Nothing, Nothing -> PushVec "__ab_out"
+              hoistedFlatReads =
+                if isJust reuseContext.targetArrayPush then []
+                else collectFlatRecSliceReads currentMod baseCtx renames valueEnums bound elParam body
               bindElInt = if elParam /= "_" then if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __ab_el;\n" else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__ab_el)" <> ";\n" else ""
               bindElBoxed = if elParam /= "_" then "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__ab_el" <> ";\n" else ""
+              mbRangeArr = case stripCodegenWrappers arr of
+                NeutralExpr (UncurriedApp rFn [ loE, hiE ]) | directCallName currentMod rFn == Just "Data_Array_rangeImpl" ->
+                  Just { loE, hiE }
+                NeutralExpr (App rFn rArgs)
+                  | directCallName currentMod rFn == Just "Data_Array_range"
+                  , [ loE, hiE ] <- NonEmptyArray.toArray rArgs ->
+                      Just { loE, hiE }
+                _ -> Nothing
+              constRangeCap :: NeutralExpr -> Maybe Int
+              constRangeCap e = case stripCodegenWrappers e of
+                NeutralExpr (UncurriedApp rFn [ loE, hiE ]) | directCallName currentMod rFn == Just "Data_Array_rangeImpl" ->
+                  case stripCodegenWrappers loE, stripCodegenWrappers hiE of
+                    NeutralExpr (Lit (LitInt a)), NeutralExpr (Lit (LitInt b)) ->
+                      let d = if a <= b then b - a + 1 else a - b + 1
+                      in if d > 0 && d <= 4096 then Just d else Nothing
+                    _, _ -> Nothing
+                NeutralExpr (App rFn rArgs)
+                  | directCallName currentMod rFn == Just "Data_Array_range"
+                  , [ loE, hiE ] <- NonEmptyArray.toArray rArgs ->
+                      case stripCodegenWrappers loE, stripCodegenWrappers hiE of
+                        NeutralExpr (Lit (LitInt a)), NeutralExpr (Lit (LitInt b)) ->
+                          let d = if a <= b then b - a + 1 else a - b + 1
+                          in if d > 0 && d <= 4096 then Just d else Nothing
+                        _, _ -> Nothing
+                _ -> Nothing
+              estimateBodyCap :: NeutralExpr -> Int
+              estimateBodyCap e = case stripCodegenWrappers e of
+                NeutralExpr (Lit (LitArray xs)) -> Array.length xs
+                NeutralExpr (App bFn bArgs)
+                  | directCallName currentMod bFn == Just "Control_Bind_arrayBind"
+                  , [ innerArr, innerCb ] <- NonEmptyArray.toArray bArgs ->
+                      case constRangeCap innerArr of
+                        Just n ->
+                          let innerMult = case extractDirectAbsParams 1 innerCb of
+                                Just (Tuple _ innerBody) -> max 1 (estimateBodyCap innerBody)
+                                Nothing -> 1
+                          in min 65536 (n * innerMult)
+                        Nothing -> 1
+                NeutralExpr (UncurriedApp bFn [ innerArr, innerCb ])
+                  | directCallName currentMod bFn == Just "Control_Bind_arrayBind" ->
+                      case constRangeCap innerArr of
+                        Just n ->
+                          let innerMult = case extractDirectAbsParams 1 innerCb of
+                                Just (Tuple _ innerBody) -> max 1 (estimateBodyCap innerBody)
+                                Nothing -> 1
+                          in min 65536 (n * innerMult)
+                        Nothing -> 1
+                _ -> 1
               mbIntLitArr = case stripCodegenWrappers arr of
                 NeutralExpr (Lit (LitArray xs)) | not (Array.null xs) && Array.all (\a -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound a) == Int) xs ->
                   Just xs
                 _ -> Nothing
-              loopBody = case mbIntLitArr of
-                Just xs ->
-                  let effElTy = if unwrapType elTy == Any then Int else elTy
-                      litLoopBound = if elParam /= "_" then Map.insert elParam effElTy bound else bound
-                      litBodyPushCode = if effElTy == elTy then bodyPushCode else emitExpr renames valueEnums currentMod allZeroArity pushCtx Nothing aritiesMap globalClassFields litLoopBound loopAlive false body
-                      litBindEl = if elParam /= "_" then if unwrapType effElTy == Int then "            let mut " <> elParam <> ": i64 = __ab_el;\n" else bindElInt else ""
-                      elemCodes = Array.mapWithIndex (\i a ->
-                        let subsequent = Array.drop (i + 1) xs
-                            aAlive = Set.union (Set.union alive outerFree) (Array.foldl Set.union Set.empty (map freeVariables subsequent))
-                        in boxToWithAlive Int bound aAlive a
-                      ) xs
-                  in "    for __ab_el in [" <> String.joinWith ", " elemCodes <> "] {\n" <> litBindEl <> "        " <> litBodyPushCode <> "\n    }\n"
-                Nothing ->
-                  let arrCode = boxToWithAlive Any bound (Set.union alive outerFree) arr
-                  in "    let __ab_arr = " <> arrCode <> ";\n" <>
-                     (if unwrapType elTy == Int || unwrapType elTy == Any then
-                       "    match purust_core::IntItemsRef::from(&__ab_arr) {\n" <>
-                       "        purust_core::IntItemsRef::Ints32(__ab_ints) => {\n" <>
-                       "            for &__ab_el32 in __ab_ints.iter() {\n                let __ab_el: i64 = __ab_el32 as i64;\n" <> bindElInt <> "                " <> bodyPushCode <> "\n            }\n" <>
-                       "        }\n" <>
-                       "        purust_core::IntItemsRef::Ints(__ab_ints) => {\n" <>
-                       "            for &__ab_el in __ab_ints.iter() {\n" <> bindElInt <> "                " <> bodyPushCode <> "\n            }\n" <>
-                       "        }\n" <>
-                       "        _ => {\n" <>
-                       "            for __ab_el in __ab_arr.array_iter() {\n" <> bindElBoxed <> "                " <> bodyPushCode <> "\n            }\n" <>
-                       "        }\n" <>
-                       "    }\n"
-                     else
-                       "    for __ab_el in __ab_arr.array_iter() {\n" <> bindElBoxed <> "        " <> bodyPushCode <> "\n    }\n")
-              code = case reuseContext.targetArrayPush of
-                Just _ -> "{\n" <> loopBody <> "}"
-                Nothing -> "{\n    let mut __ab_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::new();\n" <> loopBody <> "    crate::mk_array(__ab_out)\n}"
+              outVecInit = case mbRangeArr, constRangeCap arr of
+                Just _, Just n ->
+                  let mult = max 1 (estimateBodyCap body)
+                  in "std::vec::Vec::with_capacity(" <> show (min 65536 (n * mult)) <> ")"
+                _, _ -> "std::vec::Vec::new()"
+              emitLoopWith curBase =
+                let pushCtx = curBase { targetArrayPush = Just outTarget }
+                    bodyPushCode = emitExpr renames valueEnums currentMod allZeroArity pushCtx Nothing aritiesMap globalClassFields loopBound loopAlive false body
+                in case mbRangeArr of
+                  Just { loE, hiE } ->
+                    let effElTy = if unwrapType elTy == Any then Int else elTy
+                        rngLoopBound = if elParam /= "_" then Map.insert elParam effElTy bound else bound
+                        rngBodyPushCode = if effElTy == elTy then bodyPushCode else emitExpr renames valueEnums currentMod allZeroArity pushCtx Nothing aritiesMap globalClassFields rngLoopBound loopAlive false body
+                        rngBindEl = if elParam /= "_" then if unwrapType effElTy == Int then "            let mut " <> elParam <> ": i64 = __ab_el;\n" else bindElInt else ""
+                        loCode = boxToWithAlive Int bound (Set.unions [ alive, outerFree, freeVariables hiE ]) loE
+                        hiCode = boxToWithAlive Int bound (Set.union alive outerFree) hiE
+                    in case stripCodegenWrappers loE, stripCodegenWrappers hiE of
+                      NeutralExpr (Lit (LitInt loI)), NeutralExpr (Lit (LitInt hiI)) ->
+                        if loI <= hiI then
+                          "    for __ab_el in " <> show loI <> "i64..=" <> show hiI <> "i64 {\n" <> rngBindEl <> "        " <> rngBodyPushCode <> "\n    }\n"
+                        else
+                          "    for __ab_el in (" <> show hiI <> "i64..=" <> show loI <> "i64).rev() {\n" <> rngBindEl <> "        " <> rngBodyPushCode <> "\n    }\n"
+                      _, _ ->
+                        "    let __ab_lo: i64 = " <> loCode <> ";\n"
+                        <> "    let __ab_hi: i64 = " <> hiCode <> ";\n"
+                        <> "    if __ab_lo <= __ab_hi {\n"
+                        <> "        for __ab_el in __ab_lo..=__ab_hi {\n" <> rngBindEl <> "            " <> rngBodyPushCode <> "\n        }\n"
+                        <> "    } else {\n"
+                        <> "        for __ab_el in (__ab_hi..=__ab_lo).rev() {\n" <> rngBindEl <> "            " <> rngBodyPushCode <> "\n        }\n"
+                        <> "    }\n"
+                  Nothing -> case mbIntLitArr of
+                    Just xs ->
+                      let effElTy = if unwrapType elTy == Any then Int else elTy
+                          litLoopBound = if elParam /= "_" then Map.insert elParam effElTy bound else bound
+                          litBodyPushCode = if effElTy == elTy then bodyPushCode else emitExpr renames valueEnums currentMod allZeroArity pushCtx Nothing aritiesMap globalClassFields litLoopBound loopAlive false body
+                          litBindEl = if elParam /= "_" then if unwrapType effElTy == Int then "            let mut " <> elParam <> ": i64 = __ab_el;\n" else bindElInt else ""
+                          elemCodes = Array.mapWithIndex (\i a ->
+                            let subsequent = Array.drop (i + 1) xs
+                                aAlive = Set.union (Set.union alive outerFree) (Array.foldl Set.union Set.empty (map freeVariables subsequent))
+                            in boxToWithAlive Int bound aAlive a
+                          ) xs
+                      in "    for __ab_el in [" <> String.joinWith ", " elemCodes <> "] {\n" <> litBindEl <> "        " <> litBodyPushCode <> "\n    }\n"
+                    Nothing ->
+                      let arrCode = boxToWithAlive Any bound (Set.union alive outerFree) arr
+                      in "    let __ab_arr = " <> arrCode <> ";\n" <>
+                         (if unwrapType elTy == Int || unwrapType elTy == Any then
+                           "    match purust_core::IntItemsRef::from(&__ab_arr) {\n" <>
+                           "        purust_core::IntItemsRef::Ints32(__ab_ints) => {\n" <>
+                           "            for &__ab_el32 in __ab_ints.iter() {\n                let __ab_el: i64 = __ab_el32 as i64;\n" <> bindElInt <> "                " <> bodyPushCode <> "\n            }\n" <>
+                           "        }\n" <>
+                           "        purust_core::IntItemsRef::Ints(__ab_ints) => {\n" <>
+                           "            for &__ab_el in __ab_ints.iter() {\n" <> bindElInt <> "                " <> bodyPushCode <> "\n            }\n" <>
+                           "        }\n" <>
+                           "        _ => {\n" <>
+                           "            for __ab_el in __ab_arr.array_iter() {\n" <> bindElBoxed <> "                " <> bodyPushCode <> "\n            }\n" <>
+                           "        }\n" <>
+                           "    }\n"
+                         else
+                           "    for __ab_el in __ab_arr.array_iter() {\n" <> bindElBoxed <> "        " <> bodyPushCode <> "\n    }\n")
+              loopBody = case hoistedFlatReads of
+                [ f0 ] ->
+                  let fastBase = baseCtx { flatRecSliceVars = Map.insert f0.varName { structName: f0.structName, fieldSet: f0.fieldSet, sliceVar: f0.sliceVar } baseCtx.flatRecSliceVars }
+                  in "    if let std::option::Option::Some(" <> f0.sliceVar <> ") = (" <> f0.varName <> ").borrow_flat_records::<purust_core::" <> f0.structName <> ">() {\n" <> emitLoopWith fastBase <> "    } else {\n" <> emitLoopWith baseCtx <> "    }\n"
+                [ f0, f1 ] ->
+                  let fastBase = baseCtx { flatRecSliceVars = Map.insert f1.varName { structName: f1.structName, fieldSet: f1.fieldSet, sliceVar: f1.sliceVar } (Map.insert f0.varName { structName: f0.structName, fieldSet: f0.fieldSet, sliceVar: f0.sliceVar } baseCtx.flatRecSliceVars) }
+                  in "    if let (std::option::Option::Some(" <> f0.sliceVar <> "), std::option::Option::Some(" <> f1.sliceVar <> ")) = ((" <> f0.varName <> ").borrow_flat_records::<purust_core::" <> f0.structName <> ">(), (" <> f1.varName <> ").borrow_flat_records::<purust_core::" <> f1.structName <> ">()) {\n" <> emitLoopWith fastBase <> "    } else {\n" <> emitLoopWith baseCtx <> "    }\n"
+                _ -> emitLoopWith baseCtx
+              code = case reuseContext.targetArrayPush, mbStackReuse, mbFlatOut of
+                Just _, _, _ -> "{\n" <> loopBody <> "}"
+                Nothing, Just sr, _ ->
+                  "{\n    let mut __ab_buf: [purust_core::" <> sr.structName <> "; " <> show sr.cap <> "] = std::array::from_fn(|_| purust_core::" <> sr.structName <> "::default());\n"
+                  <> "    let mut __ab_idx: usize = 0;\n"
+                  <> loopBody
+                  <> "    if __ab_idx == " <> show sr.cap <> " {\n"
+                  <> "        let mut __ab_src = " <> sr.srcVar <> ";\n"
+                  <> "        if let std::option::Option::Some(__ab_dst) = __ab_src.try_mut_flat_records::<purust_core::" <> sr.structName <> ">().filter(|__s| __s.len() == " <> show sr.cap <> ") {\n"
+                  <> "            for (__ab_d, __ab_s) in __ab_dst.iter_mut().zip(__ab_buf) { *__ab_d = __ab_s; }\n"
+                  <> "            __ab_src\n"
+                  <> "        } else {\n"
+                  <> "            purust_core::mk_flat_records(__ab_buf.into_iter().collect())\n"
+                  <> "        }\n"
+                  <> "    } else {\n"
+                  <> "        purust_core::mk_flat_records(__ab_buf.into_iter().take(__ab_idx).collect())\n"
+                  <> "    }\n}"
+                Nothing, Nothing, Just outRec -> "{\n    let mut __ab_out: std::vec::Vec<purust_core::" <> outRec.structName <> "> = " <> outVecInit <> ";\n" <> loopBody <> "    purust_core::mk_flat_records(__ab_out)\n}"
+                Nothing, Nothing, Nothing -> "{\n    let mut __ab_out: std::vec::Vec<crate::UnknownType> = " <> outVecInit <> ";\n" <> loopBody <> "    crate::mk_array(__ab_out)\n}"
           in if isJust reuseContext.targetArrayPush then code else boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
         Nothing -> "unimplemented!()"
 
@@ -417,40 +590,49 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
               outZwTy = unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body)
               outIsInt = outZwTy == Int
               outIsNum = outZwTy == Number
-              outElemTy = if outIsInt then Int else if outIsNum then Number else Any
-              outDecl = if outIsInt then "std::vec::Vec<i32>" else if outIsNum then "std::vec::Vec<f64>" else "std::vec::Vec<crate::UnknownType>"
-              outWrap = if outIsInt then "crate::mk_int32_array(__zw_out)" else if outIsNum then "crate::mk_number_array(__zw_out)" else "crate::mk_array(__zw_out)"
+              outIsF32 = isFloat32Type outZwTy
+              outElemTy = if outIsInt then Int else if outIsNum then Number else if outIsF32 then float32ExprType else Any
+              outDecl = if outIsInt then "std::vec::Vec<i32>" else if outIsNum then "std::vec::Vec<f64>" else if outIsF32 then "std::vec::Vec<f32>" else "std::vec::Vec<crate::UnknownType>"
+              outWrap = if outIsInt then "crate::mk_int32_array(__zw_out)" else if outIsNum then "crate::mk_number_array(__zw_out)" else if outIsF32 then "crate::mk_float32_array(__zw_out)" else "crate::mk_array(__zw_out)"
               bodyCode = boxToWithAlive outElemTy loopBound loopAlive body
               outElemPush = if outIsInt then "(" <> bodyCode <> ") as i32" else bodyCode
               bindP0Int = if p0 /= "_" then if unwrapType t0 == Int then "            let mut " <> p0 <> ": i64 = __zw_x;\n" else "            let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t0 Any "crate::mk_int(__zw_x)" <> ";\n" else ""
               bindP1Int = if p1 /= "_" then if unwrapType t1 == Int then "            let mut " <> p1 <> ": i64 = __zw_y;\n" else "            let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t1 Any "crate::mk_int(__zw_y)" <> ";\n" else ""
               bindP0Num = if p0 /= "_" then if unwrapType t0 == Number then "            let mut " <> p0 <> ": f64 = __zw_x;\n" else "            let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t0 Any "crate::mk_number(__zw_x)" <> ";\n" else ""
               bindP1Num = if p1 /= "_" then if unwrapType t1 == Number then "            let mut " <> p1 <> ": f64 = __zw_y;\n" else "            let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t1 Any "crate::mk_number(__zw_y)" <> ";\n" else ""
+              bindP0F32 = if p0 /= "_" then if isFloat32Type t0 then "            let mut " <> p0 <> ": f32 = __zw_x;\n" else "            let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t0 Any "crate::mk_float32(__zw_x)" <> ";\n" else ""
+              bindP1F32 = if p1 /= "_" then if isFloat32Type t1 then "            let mut " <> p1 <> ": f32 = __zw_y;\n" else "            let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t1 Any "crate::mk_float32(__zw_y)" <> ";\n" else ""
               bindP0Gen = if p0 /= "_" then "            let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t0 Any "__zw_a.array_get(__zw_i)" <> ";\n" else ""
               bindP1Gen = if p1 /= "_" then "            let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t1 Any "__zw_b.array_get(__zw_i)" <> ";\n" else ""
               bothIntFriendly = (unwrapType t0 == Int || unwrapType t0 == Any) && (unwrapType t1 == Int || unwrapType t1 == Any)
               bothNumFriendly = (unwrapType t0 == Number || unwrapType t0 == Any) && (unwrapType t1 == Number || unwrapType t1 == Any)
+              bothF32Friendly = (isFloat32Type t0 || unwrapType t0 == Any) && (isFloat32Type t1 || unwrapType t1 == Any)
               zwParMb = analyzeParBody valueEnums currentMod baseCtx bound [ p0, p1 ] ParZipWith body >>= \plan ->
                 map (\out -> { plan, out }) (parOutKind baseCtx.threadedMode valueEnums currentMod outZwTy)
+              gpuZipMb = zwParMb >>= \{ plan } ->
+                if bothIntFriendly then tryPlanGpuZipWith currentMod aritiesMap baseCtx bound plan p0 p1 t0 t1 outZwTy body else Nothing
+              gpuZipFltMb = zwParMb >>= \{ plan } ->
+                if isNothing gpuZipMb && (bothF32Friendly || bothNumFriendly) then tryPlanGpuZipWithFloat currentMod aritiesMap baseCtx bound plan p0 p1 t0 t1 outZwTy body else Nothing
               zwSeqBody =
                 "    let mut __zw_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__zw_n);\n" <>
-                (if bothIntFriendly || bothNumFriendly then
+                (if bothIntFriendly || bothNumFriendly || bothF32Friendly then
                   "    match (purust_core::IntItemsRef::from(&__zw_a), purust_core::IntItemsRef::from(&__zw_b)) {\n" <>
                   (if bothIntFriendly then
                     "        (purust_core::IntItemsRef::Ints32(__zw_ai), purust_core::IntItemsRef::Ints32(__zw_bi)) => {\n            for (&__zw_x32, &__zw_y32) in __zw_ai[..__zw_n].iter().zip(__zw_bi[..__zw_n].iter()) {\n                let __zw_x: i64 = __zw_x32 as i64;\n                let __zw_y: i64 = __zw_y32 as i64;\n" <> bindP0Int <> bindP1Int <> "                __zw_out.push(" <> outElemPush <> ");\n            }\n        }\n" <>
                     "        (purust_core::IntItemsRef::Ints(__zw_ai), purust_core::IntItemsRef::Ints(__zw_bi)) => {\n            for (&__zw_x, &__zw_y) in __zw_ai[..__zw_n].iter().zip(__zw_bi[..__zw_n].iter()) {\n" <> bindP0Int <> bindP1Int <> "                __zw_out.push(" <> outElemPush <> ");\n            }\n        }\n"
                   else "") <>
                   (if bothNumFriendly then "        (purust_core::IntItemsRef::Numbers(__zw_an), purust_core::IntItemsRef::Numbers(__zw_bn)) => {\n            for (&__zw_x, &__zw_y) in __zw_an[..__zw_n].iter().zip(__zw_bn[..__zw_n].iter()) {\n" <> bindP0Num <> bindP1Num <> "                __zw_out.push(" <> outElemPush <> ");\n            }\n        }\n" else "") <>
+                  (if bothF32Friendly then "        (purust_core::IntItemsRef::Float32s(__zw_af), purust_core::IntItemsRef::Float32s(__zw_bf)) => {\n            for (&__zw_x, &__zw_y) in __zw_af[..__zw_n].iter().zip(__zw_bf[..__zw_n].iter()) {\n" <> bindP0F32 <> bindP1F32 <> "                __zw_out.push(" <> outElemPush <> ");\n            }\n        }\n" else "") <>
                   "        _ => {\n            for __zw_i in 0..__zw_n {\n" <> bindP0Gen <> bindP1Gen <> "                __zw_out.push(" <> outElemPush <> ");\n            }\n        }\n    }\n"
                 else
                   "    for __zw_i in 0..__zw_n {\n" <> bindP0Gen <> bindP1Gen <> "        __zw_out.push(" <> outElemPush <> ");\n    }\n") <>
                 "    " <> outWrap
               code = case zwParMb of
-                Just { plan, out } | bothIntFriendly || bothNumFriendly || baseCtx.threadedMode ->
+                Just { plan, out } | bothIntFriendly || bothNumFriendly || bothF32Friendly || baseCtx.threadedMode ->
                   let parReuse = enterClosureScope [ p0, p1 ] baseCtx
                       parRaw = emitExpr renames valueEnums currentMod allZeroArity parReuse Nothing aritiesMap globalClassFields loopBound (Set.union loopAlive outerFree) false body
                       parBoxed = boxUnbox renames valueEnums globalClassFields currentMod out.elemTy (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) parRaw
-                      pExpr = if out.isInt32 then "(" <> parBoxed <> ") as i32" else parBoxed
+                      pExpr = out.elemWrap (if out.isInt32 then "(" <> parBoxed <> ") as i32" else parBoxed)
                       mkPar aSl bSl pat b = "std::option::Option::Some(" <> out.wrap ("purust_core::purust_par::par_zip_with_slice(&" <> aSl <> "[..__zw_n], &" <> bSl <> "[..__zw_n], " <> show plan.minChunk <> "usize, |" <> pat <> "| {\n" <> b <> "\n                })") <> ")"
                       intArms = if bothIntFriendly then
                         "                (purust_core::IntItemsRef::Ints32(__zw_ai), purust_core::IntItemsRef::Ints32(__zw_bi)) => " <> mkPar "__zw_ai" "__zw_bi" "&__zw_x32, &__zw_y32" ("                    let __zw_x: i64 = __zw_x32 as i64;\n                    let __zw_y: i64 = __zw_y32 as i64;\n" <> bindP0Int <> bindP1Int <> "                    " <> pExpr) <> ",\n"
@@ -459,14 +641,27 @@ emitArrayMapMaybe emitExpr renames valueEnums currentMod allZeroArity reuseConte
                       numArm = if bothNumFriendly then
                         "                (purust_core::IntItemsRef::Numbers(__zw_an), purust_core::IntItemsRef::Numbers(__zw_bn)) => " <> mkPar "__zw_an" "__zw_bn" "&__zw_x, &__zw_y" (bindP0Num <> bindP1Num <> "                    " <> pExpr) <> ",\n"
                         else ""
+                      f32Arm = if bothF32Friendly then
+                        "                (purust_core::IntItemsRef::Float32s(__zw_af), purust_core::IntItemsRef::Float32s(__zw_bf)) => " <> mkPar "__zw_af" "__zw_bf" "&__zw_x, &__zw_y" (bindP0F32 <> bindP1F32 <> "                    " <> pExpr) <> ",\n"
+                        else ""
                       boxP0 = if p0 /= "_" then "                    let mut " <> p0 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t0 Any "__zw_xr.clone()" <> ";\n" else ""
                       boxP1 = if p1 /= "_" then "                    let mut " <> p1 <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod t1 Any "__zw_yr.clone()" <> ";\n" else ""
                       boxArm = if baseCtx.threadedMode then
                         "                (purust_core::IntItemsRef::Boxed(__zw_av), purust_core::IntItemsRef::Boxed(__zw_bv)) => " <> mkPar "__zw_av" "__zw_bv" "__zw_xr, __zw_yr" (boxP0 <> boxP1 <> "                    " <> pExpr) <> ",\n"
                         else ""
-                  in "{\n    let __zw_a = " <> xsCode <> ";\n    let __zw_b = " <> ysCode <> ";\n    let __zw_n = __zw_a.array_len().min(__zw_b.array_len());\n    let __par_res: std::option::Option<crate::UnknownType> = if __zw_n >= " <> show plan.minLen <> "usize {\n        match (purust_core::IntItemsRef::from(&__zw_a), purust_core::IntItemsRef::from(&__zw_b)) {\n" <> intArms <> numArm <> boxArm <> "            _ => std::option::Option::None,\n        }\n    } else { std::option::Option::None };\n    if let std::option::Option::Some(__par_v) = __par_res { __par_v } else {\n" <> zwSeqBody <> "\n    }\n}"
+                      cpuBody = "    let __par_res: std::option::Option<crate::UnknownType> = if __zw_n >= " <> show plan.minLen <> "usize {\n        match (purust_core::IntItemsRef::from(&__zw_a), purust_core::IntItemsRef::from(&__zw_b)) {\n" <> intArms <> numArm <> f32Arm <> boxArm <> "            _ => std::option::Option::None,\n        }\n    } else { std::option::Option::None };\n    if let std::option::Option::Some(__par_v) = __par_res { __par_v } else {\n" <> zwSeqBody <> "\n    }"
+                      dispatched = case gpuZipMb of
+                        Just g | unwrapType outZwTy == Int -> wrapGpu3TierZipWithI32 g "__zw_n" "__zw_a" "__zw_b" cpuBody
+                        Just g | unwrapType outZwTy == Boolean -> wrapGpu3TierZipWithBool g "__zw_n" "__zw_a" "__zw_b" cpuBody
+                        _ -> case gpuZipFltMb of
+                          Just gf -> wrapGpu3TierZipWithFloat gf "__zw_n" "__zw_a" "__zw_b" cpuBody
+                          Nothing -> cpuBody
+                  in "{\n    let __zw_a = " <> xsCode <> ";\n    let __zw_b = " <> ysCode <> ";\n    let __zw_n = __zw_a.array_len().min(__zw_b.array_len());\n" <> dispatched <> "\n}"
                 _ -> "{\n    let __zw_a = " <> xsCode <> ";\n    let __zw_b = " <> ysCode <> ";\n    let __zw_n = __zw_a.array_len().min(__zw_b.array_len());\n" <> zwSeqBody <> "\n}"
-          in boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
+          in let gpuMinMb = case gpuZipMb of
+                   Just g -> Just g.minLen
+                   Nothing -> map _.minLen gpuZipFltMb
+             in boxUnbox renames valueEnums globalClassFields currentMod appTy Any (explainZipWithSite valueEnums currentMod baseCtx bound [ p0, p1 ] t0 outZwTy body (map _.plan zwParMb) gpuMinMb code)
         Nothing -> "unimplemented!()"
 
     NubArray { ordKind, arr } ->

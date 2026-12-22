@@ -52,7 +52,7 @@ normalizeUnboxedFieldTy valueEnums currentMod globalClassFields ty = case unwrap
     let modName = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
         rawName = fromMaybe className (Array.last fqn)
         cleanName = sanitizeIdentPure rawName
-    in if isValueEnum valueEnums modName rawName then t
+    in if (modName == "Data_Float32" && rawName == "Float32") || isValueEnum valueEnums modName rawName then t
        else if isJust (sharedAdtUnboxInner valueEnums currentMod globalClassFields t)
             && not (Map.member (modName <> "_" <> cleanName) globalClassFields) then t
        else Any

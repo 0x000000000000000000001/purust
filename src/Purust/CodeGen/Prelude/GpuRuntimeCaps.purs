@@ -56,17 +56,15 @@ gpuRuntimeCapsLib =
   "    release_storage_buffer_now(ctx, buf);\n" <>
   "}\n\n" <>
   "enum CapBuf<'a> {\n" <>
-  "    Resident(&'a wgpu::Buffer),\n" <>
-  "    Uploaded(wgpu::Buffer),\n" <>
+  "    Resident(&'a wgpu::Buffer, u64, u64),\n" <>
+  "    Uploaded(wgpu::Buffer, u64),\n" <>
   "}\n\n" <>
   "impl<'a> CapBuf<'a> {\n" <>
-  "    #[inline(always)]\n" <>
-  "    fn as_buf(&self) -> &wgpu::Buffer {\n" <>
-  "        match self {\n" <>
-  "            Self::Resident(b) => b,\n" <>
-  "            Self::Uploaded(b) => b,\n" <>
-  "        }\n" <>
-  "    }\n" <>
+  "    #[inline(always)] fn as_buf(&self) -> &wgpu::Buffer { match self { Self::Resident(b, _, _) => b, Self::Uploaded(b, _) => b } }\n" <>
+  "    #[inline(always)] fn byte_offset(&self) -> u64 { match self { Self::Resident(_, off, _) => *off, Self::Uploaded(_, _) => 0 } }\n" <>
+  "    #[inline(always)] fn byte_len(&self) -> u64 { match self { Self::Resident(_, _, sz) => *sz, Self::Uploaded(_, sz) => *sz } }\n" <>
+  "    #[inline(always)] fn binding(&self) -> wgpu::BindingResource<'_> { wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: self.as_buf(), offset: self.byte_offset(), size: std::num::NonZeroU64::new(self.byte_len().max(4)) }) }\n" <>
+  "    #[inline(always)] fn binding_sized(&self, bytes: u64) -> wgpu::BindingResource<'_> { wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: self.as_buf(), offset: self.byte_offset(), size: std::num::NonZeroU64::new(bytes.max(4)) }) }\n" <>
   "}\n\n" <>
   "struct ResolvedCaps<'a> {\n" <>
   "    bufs: Vec<CapBuf<'a>>,\n" <>
@@ -114,13 +112,13 @@ gpuRuntimeCapsLib =
   "                    resident_count += 1;\n" <>
   "                    lens[idx] = gpu.len as i32;\n" <>
   "                    if gpu.len == 0 {\n" <>
-  "                        bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx)));\n" <>
+  "                        bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx), 4));\n" <>
   "                    } else {\n" <>
-  "                        bufs.push(CapBuf::Resident(gpu.buf()));\n" <>
+  "                        bufs.push(CapBuf::Resident(gpu.buf(), gpu.byte_offset(), gpu.byte_len()));\n" <>
   "                    }\n" <>
   "                } else if na.len() == 0 {\n" <>
   "                    lens[idx] = 0;\n" <>
-  "                    bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx)));\n" <>
+  "                    bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx), 4));\n" <>
   "                } else {\n" <>
   "                    return None;\n" <>
   "                }\n" <>
@@ -132,7 +130,7 @@ gpuRuntimeCapsLib =
   "                }\n" <>
   "                lens[idx] = n as i32;\n" <>
   "                if n == 0 {\n" <>
-  "                    bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx)));\n" <>
+  "                    bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx), 4));\n" <>
   "                } else {\n" <>
   "                    let bytes = (n as u64).checked_mul(4)?;\n" <>
   "                    if bytes > ctx.max_storage_bytes {\n" <>
@@ -140,7 +138,7 @@ gpuRuntimeCapsLib =
   "                    }\n" <>
   "                    let buf = acquire_storage_buffer(ctx, bytes);\n" <>
   "                    ctx.queue.write_buffer(&buf, 0, &slice_i32_as_le_bytes(v));\n" <>
-  "                    bufs.push(CapBuf::Uploaded(buf));\n" <>
+  "                    bufs.push(CapBuf::Uploaded(buf, bytes));\n" <>
   "                }\n" <>
   "            }\n" <>
   "            purust_core::IntItemsRef::Ints(v) => {\n" <>
@@ -150,7 +148,7 @@ gpuRuntimeCapsLib =
   "                }\n" <>
   "                lens[idx] = n as i32;\n" <>
   "                if n == 0 {\n" <>
-  "                    bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx)));\n" <>
+  "                    bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx), 4));\n" <>
   "                } else {\n" <>
   "                    let bytes = (n as u64).checked_mul(4)?;\n" <>
   "                    if bytes > ctx.max_storage_bytes {\n" <>
@@ -165,7 +163,7 @@ gpuRuntimeCapsLib =
   "                    }\n" <>
   "                    let buf = acquire_storage_buffer(ctx, bytes);\n" <>
   "                    ctx.queue.write_buffer(&buf, 0, &slice_i32_as_le_bytes(&packed));\n" <>
-  "                    bufs.push(CapBuf::Uploaded(buf));\n" <>
+  "                    bufs.push(CapBuf::Uploaded(buf, bytes));\n" <>
   "                }\n" <>
   "            }\n" <>
   "            purust_core::IntItemsRef::Boxed(v) => {\n" <>
@@ -175,7 +173,7 @@ gpuRuntimeCapsLib =
   "                }\n" <>
   "                lens[idx] = n as i32;\n" <>
   "                if n == 0 {\n" <>
-  "                    bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx)));\n" <>
+  "                    bufs.push(CapBuf::Uploaded(dummy_i32_storage_buf(ctx), 4));\n" <>
   "                } else {\n" <>
   "                    let bytes = (n as u64).checked_mul(4)?;\n" <>
   "                    if bytes > ctx.max_storage_bytes {\n" <>
@@ -190,17 +188,17 @@ gpuRuntimeCapsLib =
   "                    }\n" <>
   "                    let buf = acquire_storage_buffer(ctx, bytes);\n" <>
   "                    ctx.queue.write_buffer(&buf, 0, &slice_i32_as_le_bytes(&packed));\n" <>
-  "                    bufs.push(CapBuf::Uploaded(buf));\n" <>
+  "                    bufs.push(CapBuf::Uploaded(buf, bytes));\n" <>
   "                }\n" <>
   "            }\n" <>
-  "            purust_core::IntItemsRef::Numbers(_) => return None,\n" <>
+  "            purust_core::IntItemsRef::Numbers(_) | purust_core::IntItemsRef::Float32s(_) => return None,\n" <>
   "        }\n" <>
   "    }\n" <>
   "    Some(ResolvedCaps { bufs, lens, resident_count })\n" <>
   "}\n\n" <>
   "fn release_resolved_caps(ctx: &GpuContext, resolved: ResolvedCaps<'_>) {\n" <>
   "    for cb in resolved.bufs {\n" <>
-  "        if let CapBuf::Uploaded(buf) = cb {\n" <>
+  "        if let CapBuf::Uploaded(buf, _) = cb {\n" <>
   "            release_storage_buffer(ctx, buf);\n" <>
   "        }\n" <>
   "    }\n" <>
@@ -225,9 +223,9 @@ gpuRuntimeCapsLib =
   "    range_buf: Option<&wgpu::Buffer>,\n" <>
   "    params_buf: Option<&wgpu::Buffer>,\n" <>
   "    cap_lens_buf: Option<&wgpu::Buffer>,\n" <>
-  "    in_buf: Option<&wgpu::Buffer>,\n" <>
+  "    in_buf: Option<(&wgpu::Buffer, u64, u64)>,\n" <>
   "    cap_bufs: &[CapBuf<'_>],\n" <>
-  "    out_buf: &wgpu::Buffer,\n" <>
+  "    out_buf: (&wgpu::Buffer, u64),\n" <>
   "    readback: Option<(&wgpu::Buffer, u64)>,\n" <>
   "    workgroups: u32,\n" <>
   ") {\n" <>
@@ -245,15 +243,15 @@ gpuRuntimeCapsLib =
   "        entries.push(wgpu::BindGroupEntry { binding: b, resource: lb.as_entire_binding() });\n" <>
   "        b += 1;\n" <>
   "    }\n" <>
-  "    if let Some(ib) = in_buf {\n" <>
-  "        entries.push(wgpu::BindGroupEntry { binding: b, resource: ib.as_entire_binding() });\n" <>
+  "    if let Some((ib, ioff, isz)) = in_buf {\n" <>
+  "        entries.push(wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: ib, offset: ioff, size: std::num::NonZeroU64::new(isz) }) });\n" <>
   "        b += 1;\n" <>
   "    }\n" <>
   "    for cb in cap_bufs {\n" <>
-  "        entries.push(wgpu::BindGroupEntry { binding: b, resource: cb.as_buf().as_entire_binding() });\n" <>
+  "        entries.push(wgpu::BindGroupEntry { binding: b, resource: cb.binding() });\n" <>
   "        b += 1;\n" <>
   "    }\n" <>
-  "    entries.push(wgpu::BindGroupEntry { binding: b, resource: out_buf.as_entire_binding() });\n" <>
+  "    entries.push(wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: out_buf.0, offset: 0, size: std::num::NonZeroU64::new(out_buf.1) }) });\n" <>
   "    let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {\n" <>
   "        label: Some(\"bg_caps\"),\n" <>
   "        layout: &pipeline.get_bind_group_layout(0),\n" <>
@@ -270,7 +268,7 @@ gpuRuntimeCapsLib =
   "            pass.set_bind_group(0, &bind_group, &[]);\n" <>
   "            pass.dispatch_workgroups(workgroups, 1, 1);\n" <>
   "        }\n" <>
-  "        encoder.copy_buffer_to_buffer(out_buf, 0, rb_buf, 0, rb_bytes);\n" <>
+  "        encoder.copy_buffer_to_buffer(out_buf.0, 0, rb_buf, 0, rb_bytes);\n" <>
   "        ctx.queue.submit(Some(encoder.finish()));\n" <>
   "    } else {\n" <>
   "        enqueue_compute_pass(ctx, pipeline, &bind_group, workgroups);\n" <>
@@ -329,7 +327,7 @@ gpuRuntimeCapsLib =
   "    let res_cnt = resolved.resident_count;\n" <>
   "    dispatch_with_caps(\n" <>
   "        ctx, &pipeline, Some(&range_buf), params_buf.as_ref(), cap_lens_buf.as_ref(),\n" <>
-  "        None, &resolved.bufs, &out_buf, None, wg_u64 as u32,\n" <>
+  "        None, &resolved.bufs, (&out_buf, byte_len), None, wg_u64 as u32,\n" <>
   "    );\n" <>
   "    release_resolved_caps(ctx, resolved);\n" <>
   "    if let Some(start) = t0 {\n" <>
@@ -385,7 +383,7 @@ gpuRuntimeCapsLib =
   "    });\n" <>
   "    dispatch_with_caps(\n" <>
   "        ctx, &pipeline, Some(&range_buf), params_buf.as_ref(), cap_lens_buf.as_ref(),\n" <>
-  "        None, &resolved.bufs, &out_buf, Some((&rb_buf, out_byte_len)), wg_u64 as u32,\n" <>
+  "        None, &resolved.bufs, (&out_buf, out_byte_len), Some((&rb_buf, out_byte_len)), wg_u64 as u32,\n" <>
   "    );\n" <>
   "    release_resolved_caps(ctx, resolved);\n" <>
   "    let out = readback_i32_vec(ctx, &rb_buf, total_words)?;\n" <>
@@ -445,7 +443,7 @@ gpuRuntimeCapsLib =
   "    let res_cnt = resolved.resident_count;\n" <>
   "    dispatch_with_caps(\n" <>
   "        ctx, &pipeline, None, params_buf.as_ref(), cap_lens_buf.as_ref(),\n" <>
-  "        Some(&in_buf), &resolved.bufs, &out_buf, None, wg_u64 as u32,\n" <>
+  "        Some((&in_buf, 0, byte_len)), &resolved.bufs, (&out_buf, byte_len), None, wg_u64 as u32,\n" <>
   "    );\n" <>
   "    release_storage_buffer(ctx, in_buf);\n" <>
   "    release_resolved_caps(ctx, resolved);\n" <>
@@ -486,7 +484,7 @@ gpuRuntimeCapsLib =
   "    let res_cnt = resolved.resident_count;\n" <>
   "    dispatch_with_caps(\n" <>
   "        ctx, &pipeline, None, params_buf.as_ref(), cap_lens_buf.as_ref(),\n" <>
-  "        Some(in_gpu.buf()), &resolved.bufs, &out_buf, None, wg_u64 as u32,\n" <>
+  "        Some((in_gpu.buf(), in_gpu.byte_offset(), byte_len)), &resolved.bufs, (&out_buf, byte_len), None, wg_u64 as u32,\n" <>
   "    );\n" <>
   "    release_resolved_caps(ctx, resolved);\n" <>
   "    if let Some(start) = t0 {\n" <>
@@ -538,7 +536,7 @@ gpuRuntimeCapsLib =
   "    let cap_lens_buf = if !caps.is_empty() { Some(make_cap_lens_uniform(ctx, resolved.lens)) } else { None };\n" <>
   "    dispatch_with_caps(\n" <>
   "        ctx, &pipeline, None, params_buf.as_ref(), cap_lens_buf.as_ref(),\n" <>
-  "        Some(&in_buf), &resolved.bufs, &out_buf, Some((&rb_buf, out_byte_len)), wg_u64 as u32,\n" <>
+  "        Some((&in_buf, 0, in_byte_len)), &resolved.bufs, (&out_buf, out_byte_len), Some((&rb_buf, out_byte_len)), wg_u64 as u32,\n" <>
   "    );\n" <>
   "    release_storage_buffer(ctx, in_buf);\n" <>
   "    release_resolved_caps(ctx, resolved);\n" <>
