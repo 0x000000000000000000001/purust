@@ -26,15 +26,19 @@
 
     # Source pins mirrored from bootstrap-sources.json and asserted below.
     pbo = {
-      url = "github:0x000000000000000000001/purescript-backend-optimizer/b3244b25810a4cb96c377eae5949c5d946c5518f";
+      url = "github:0x000000000000000000001/purescript-backend-optimizer/a9956e7987bdddc73ec11586b6e8ceca64e4f273";
       flake = false;
     };
     mu = {
-      url = "github:0x000000000000000000001/mu/aa584465324b0d7268fc8fdc19f56514bc3923c3";
+      url = "github:0x000000000000000000001/mu/478463ad9b3d5702130b385620ed957a28073a28";
+      flake = false;
+    };
+    purwgsl = {
+      url = "github:0x000000000000000000001/purwgsl/89e6444d3868646c2055f9d95e597e2e1314bbe1";
       flake = false;
     };
     purust-st = {
-      url = "github:0x000000000000000000001/purust-st/6407fd5b747c5bddd43ae23c67d80fc29b762c1a";
+      url = "github:0x000000000000000000001/purust-st/07bb49be528bc148aed1cbe962bee6bf09531c8c";
       flake = false;
     };
     purust-unsafe-coerce = {
@@ -60,6 +64,7 @@
     in
     assert inputs.pbo.rev == bootstrap.optimizer.rev;
     assert inputs.mu.rev == bootstrap.frontend.rev;
+    assert inputs.purwgsl.rev == bootstrap.kernel.rev;
     assert inputs.purust-st.rev == bootstrap.libraries.st.rev;
     assert inputs.purust-unsafe-coerce.rev == bootstrap.libraries."unsafe-coerce".rev;
     assert inputs.purust-assert.rev == bootstrap.libraries."assert".rev;

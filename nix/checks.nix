@@ -70,6 +70,42 @@ unsafe impl GlobalAlloc for MiMalloc {
         System.realloc(ptr, layout, new_size)
     }
 }
+
+#[no_mangle]
+pub extern "C" fn mi_option_set_default(_option: std::ffi::c_int, _value: std::ffi::c_long) {}
+
+#[no_mangle]
+pub extern "C" fn mi_heap_new() -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
+
+#[no_mangle]
+pub extern "C" fn mi_heap_malloc_aligned(
+    _heap: *mut std::ffi::c_void,
+    _size: usize,
+    _align: usize,
+) -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
+
+#[no_mangle]
+pub extern "C" fn mi_heap_zalloc_aligned(
+    _heap: *mut std::ffi::c_void,
+    _size: usize,
+    _align: usize,
+) -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
+
+#[no_mangle]
+pub extern "C" fn mi_heap_realloc_aligned(
+    _heap: *mut std::ffi::c_void,
+    _p: *mut std::ffi::c_void,
+    _newsize: usize,
+    _align: usize,
+) -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
 RUST
     cat > offline-alloc.toml <<'TOML'
 [dependencies]

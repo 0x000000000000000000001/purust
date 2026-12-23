@@ -34,6 +34,7 @@ pkgs.mkSpagoDerivation {
     substituteInPlace spago.yaml spago.lock \
       --replace-fail '../../purescript-backend-optimizer-purust' '${inputs.pbo}' \
       --replace-fail '../../mu-purust' '${inputs.mu}' \
+      --replace-fail '../../purwgsl/kernel' '${inputs.purwgsl}/kernel' \
       --replace-fail '../purust-st' '${inputs.purust-st}' \
       --replace-fail '../purust-unsafe-coerce' '${inputs.purust-unsafe-coerce}' \
       --replace-fail '../purust-assert' '${inputs.purust-assert}'

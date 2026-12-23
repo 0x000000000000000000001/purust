@@ -77,17 +77,17 @@
     "mu": {
       "flake": false,
       "locked": {
-        "lastModified": 1797469793,
-        "narHash": "sha256-Yf7NzNTgIoxZj0+gKy1FLqokZs5Bhx3rT+LNDEFYifk=",
+        "lastModified": 1797983517,
+        "narHash": "sha256-jC5OcjUAopA+0XffBqYiKZcRljeNyhYg4+sU2NpJChE=",
         "owner": "0x000000000000000000001",
         "repo": "mu",
-        "rev": "aa584465324b0d7268fc8fdc19f56514bc3923c3",
+        "rev": "478463ad9b3d5702130b385620ed957a28073a28",
         "type": "github"
       },
       "original": {
         "owner": "0x000000000000000000001",
         "repo": "mu",
-        "rev": "aa584465324b0d7268fc8fdc19f56514bc3923c3",
+        "rev": "478463ad9b3d5702130b385620ed957a28073a28",
         "type": "github"
       }
     },
@@ -110,17 +110,17 @@
     "pbo": {
       "flake": false,
       "locked": {
-        "lastModified": 1797465902,
-        "narHash": "sha256-b3f4GNZL8POmf2JAg+0c6piAdOlh1s65+TxQCKLMQ6E=",
+        "lastModified": 1797989879,
+        "narHash": "sha256-l0kVeAbMXnQ92jbr8loJAJN9OCjbGTK0v0udHffoGSE=",
         "owner": "0x000000000000000000001",
         "repo": "purescript-backend-optimizer",
-        "rev": "b3244b25810a4cb96c377eae5949c5d946c5518f",
+        "rev": "a9956e7987bdddc73ec11586b6e8ceca64e4f273",
         "type": "github"
       },
       "original": {
         "owner": "0x000000000000000000001",
         "repo": "purescript-backend-optimizer",
-        "rev": "b3244b25810a4cb96c377eae5949c5d946c5518f",
+        "rev": "a9956e7987bdddc73ec11586b6e8ceca64e4f273",
         "type": "github"
       }
     },
@@ -165,17 +165,17 @@
     "purust-st": {
       "flake": false,
       "locked": {
-        "lastModified": 1797467551,
-        "narHash": "sha256-CzKcc/wpBQhyy5qPsxVC3tN7jpKr7roTAzvHWEIwxBs=",
+        "lastModified": 1798046459,
+        "narHash": "sha256-fvP5kCd+v2zzSB+dfTF4tWFK3H4+zkMbV2S3Z2ufoTw=",
         "owner": "0x000000000000000000001",
         "repo": "purust-st",
-        "rev": "6407fd5b747c5bddd43ae23c67d80fc29b762c1a",
+        "rev": "07bb49be528bc148aed1cbe962bee6bf09531c8c",
         "type": "github"
       },
       "original": {
         "owner": "0x000000000000000000001",
         "repo": "purust-st",
-        "rev": "6407fd5b747c5bddd43ae23c67d80fc29b762c1a",
+        "rev": "07bb49be528bc148aed1cbe962bee6bf09531c8c",
         "type": "github"
       }
     },
@@ -193,6 +193,23 @@
         "owner": "0x000000000000000000001",
         "repo": "purust-unsafe-coerce",
         "rev": "3b4339b9bd47a0418c85e3a7fdb0ec8dbdf7cf1a",
+        "type": "github"
+      }
+    },
+    "purwgsl": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798002208,
+        "narHash": "sha256-XBoU1XQRbd0utv5200POTDOol3Vy3l30XzdgGq99iWc=",
+        "owner": "0x000000000000000000001",
+        "repo": "purwgsl",
+        "rev": "89e6444d3868646c2055f9d95e597e2e1314bbe1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "0x000000000000000000001",
+        "repo": "purwgsl",
+        "rev": "89e6444d3868646c2055f9d95e597e2e1314bbe1",
         "type": "github"
       }
     },
@@ -238,7 +255,8 @@
         "purescript-overlay": "purescript-overlay",
         "purust-assert": "purust-assert",
         "purust-st": "purust-st",
-        "purust-unsafe-coerce": "purust-unsafe-coerce"
+        "purust-unsafe-coerce": "purust-unsafe-coerce",
+        "purwgsl": "purwgsl"
       }
     }
   },

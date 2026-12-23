@@ -192,13 +192,19 @@ async function main() {
   if (opts.deps) {
     const pboDir = path.join(opts.workspaceRoot, "purescript-backend-optimizer");
     const muDir = path.join(opts.workspaceRoot, "mu");
-    await Promise.all([
+    const kernelDir = path.join(opts.workspaceRoot, "purwgsl");
+    const tasks = [
       fetchRepo(pboDir, manifest.optimizer),
       fetchRepo(muDir, manifest.frontend),
-    ]);
+    ];
+    if (manifest.kernel) {
+      tasks.push(fetchRepo(kernelDir, manifest.kernel));
+    }
+    await Promise.all(tasks);
     ensureSymlink("purescript-backend-optimizer", path.join(opts.workspaceRoot, "purescript-backend-optimizer-purust"));
     ensureSymlink("mu", path.join(opts.workspaceRoot, "mu-purust"));
-    console.log(`Fetched pinned mu (${manifest.frontend.rev.slice(0, 12)}) and PBO (${manifest.optimizer.rev.slice(0, 12)}).`);
+    const kernelNote = manifest.kernel ? ` and purwgsl (${manifest.kernel.rev.slice(0, 12)})` : "";
+    console.log(`Fetched pinned mu (${manifest.frontend.rev.slice(0, 12)}), PBO (${manifest.optimizer.rev.slice(0, 12)})${kernelNote}.`);
   }
 
   if (opts.withPurescript) {

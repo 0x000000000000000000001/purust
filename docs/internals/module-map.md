@@ -63,6 +63,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Cache.Wire.Primitives`<br>`src/Purust/Cache/Wire/Primitives.purs` | Host | Primitive binary wire combinators shared across native cache serializers. |
 | `Purust.Cache.Wire.Syntax`<br>`src/Purust/Cache/Wire/Syntax.purs` | Host | Binary wire codec for `NeutralExpr` trees used by the native module cache. |
 | `Purust.Cache.Wire.SyntaxOps`<br>`src/Purust/Cache/Wire/SyntaxOps.purs` | Host | Binary wire codecs for PBO accessors, operators, literals, effects, and binders. |
+| `Purust.Cache.RoutingWire`<br>`src/Purust/Cache/RoutingWire.purs` | Host | Binary wire codecs and deterministic hashing for cross-module `PureFnInfo` summaries and compact `GpuExportMod` slices in `.purust-cache`. |
 | `Purust.Parallel`<br>`src/Purust/Parallel.purs` | Host | Host-backed goroutine worker pools, futures, and parallel Effect map primitives. |
 | `Purust.Analysis.ClassFields`<br>`src/Purust/Analysis/ClassFields.purs` | Prepare | Resolves superclass dictionary field layouts from TAST `classDecls`. |
 | `Purust.DataLayout`<br>`src/Purust/DataLayout.purs` | Prepare | Classifies nullary value enums, boxed ADTs, and opaque foreign handle types. |
@@ -117,6 +118,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Analysis.RecordBorrows`<br>`src/Purust/Analysis/RecordBorrows.purs` | Rewrite | Identifies read-only scalar record projections that can borrow without cloning. |
 | `Purust.Opt.RecordScalarCalls`<br>`src/Purust/Opt/RecordScalarCalls.purs` | Rewrite | Summarizes scalar field dependencies for record-worker specialization. |
 | `Purust.Opt.ProductLoopScalarization`<br>`src/Purust/Opt/ProductLoopScalarization.purs` | Rewrite | Scalarizes nested Tuple and closed Record product trees carried across top-level and local LetRec tail loops. |
+| `Purust.Opt.PrivateArcAdts`<br>`src/Purust/Opt/PrivateArcAdts.purs` | Rewrite | Automatic module-private `Arc` promotion for pure recursive ADTs used in divide-and-conquer `ForkJoinRec` functions in non-threaded builds. |
 | `Purust.Opt.ProductLoopScalarization.Compound`<br>`src/Purust/Opt/ProductLoopScalarization/Compound.purs` | Rewrite | Flattens compound Branch and rank-2 Church record-eliminator product producers inside scalarized tail loops. |
 | `Purust.Opt.ProductLoopScalarization.Shape`<br>`src/Purust/Opt/ProductLoopScalarization/Shape.purs` | Rewrite | Product-tree shape analysis, projection, reconstruction, and IR helpers for product loop scalarization. |
 | `Purust.Opt.ChurchElimOpt`<br>`src/Purust/Opt/ChurchElimOpt.purs` | Rewrite | Fuses Church/Boehm-Berarducci handler-record branches with module-local record eliminators. |
@@ -165,6 +167,8 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Ir.CountedLoop`<br>`src/Purust/CodeGen/Ir/CountedLoop.purs` | Emit | Recognizes counted integer loops, range bounds, and induction-variable updates. |
 | `Purust.CodeGen.Ir.FusedBranches`<br>`src/Purust/CodeGen/Ir/FusedBranches.purs` | Emit | Detects fusible branch expressions, comparison joins, and boolean-result patterns. |
 | `Purust.CodeGen.Ir.EffTailRec`<br>`src/Purust/CodeGen/Ir/EffTailRec.purs` | Emit | Recognizes tail-recursive `Effect`/`ST` loops (`tailRecM`, `untilE`, `whileE`, `forE`). |
+| `Purust.CodeGen.Ir.EffInlineLets`<br>`src/Purust/CodeGen/Ir/EffInlineLets.purs` | Emit | Local non-escaping `ST`/`Effect` helper inlining and alpha-renaming utilities. |
+| `Purust.CodeGen.Ir.TailJoin`<br>`src/Purust/CodeGen/Ir/TailJoin.purs` | Emit | Analysis for tail-only unit join-point thunks (`let $s = \_ -> fb in cont`). |
 | `Purust.CodeGen.Ir.UnboxedVars`<br>`src/Purust/CodeGen/Ir/UnboxedVars.purs` | Emit | Determines unboxed scalar, borrowed string, and unboxed container variable eligibility. |
 | `Purust.CodeGen.Loop.TcoRecordParam`<br>`src/Purust/CodeGen/Loop/TcoRecordParam.purs` | Emit | Detects record parameters threaded through tail-recursive loops for scalarized local mutation. |
 | `Purust.CodeGen.Ir.Simplify`<br>`src/Purust/CodeGen/Ir/Simplify.purs` | Emit | Pre-emission IR simplification helpers and re-export hub for `Ir.Simplify*` passes. |
@@ -180,6 +184,28 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Array.STWorkerAnalysis`<br>`src/Purust/CodeGen/Array/STWorkerAnalysis.purs` | Emit | Recognizes fusible `STArray` mutating loops, peek/poke workers, and local-buffer specializations. |
 | `Purust.CodeGen.Expr.CtorHelperExpand`<br>`src/Purust/CodeGen/Expr/CtorHelperExpand.purs` | Emit | Expands thin constructor-wrapping helper functions inline to expose fusible array and ADT shapes. |
 | `Purust.CodeGen.Array.IntSliceCaps`<br>`src/Purust/CodeGen/Array/IntSliceCaps.purs` | Emit | Detects bounded integer slice and range loop patterns for direct unchecked slice iteration. |
+| `Purust.CodeGen.Array.RoutingTypes`<br>`src/Purust/CodeGen/Array/RoutingTypes.purs` | Emit | Shared cross-module purity, GPU closure, and routing-explanation types. |
+| `Purust.CodeGen.Array.ExplainRouting`<br>`src/Purust/CodeGen/Array/ExplainRouting.purs` | Emit | `--explain-routing` diagnostics for CPU/GPU auto-routing decisions with zero cost when disabled. |
+| `Purust.CodeGen.Array.ConstSliceOpt`<br>`src/Purust/CodeGen/Array/ConstSliceOpt.purs` | Emit | Static-slice constant CAF arrays, inline constant record CAFs, and non-escaping local literal array stack-promotion analysis. |
+| `Purust.CodeGen.Array.FlatRecords`<br>`src/Purust/CodeGen/Array/FlatRecords.purs` | Emit | Flat unboxed `Array Record` codegen producing and consuming contiguous `Vec<Record_R>` buffers with in-place reuse. |
+| `Purust.CodeGen.Array.FlatRecFns`<br>`src/Purust/CodeGen/Array/FlatRecFns.purs` | Emit | Closed-record function companions (`__flatrec`) for top-level non-recursive and TCO functions over stack-eligible closed records and read-only slices. |
+| `Purust.CodeGen.Array.AutoPar`<br>`src/Purust/CodeGen/Array/AutoPar.purs` | Emit | Purity, `Send`/`Sync` capture eligibility, static cost estimation, and associative Int fold matching for 2-tier CPU auto-parallelism. |
+| `Purust.CodeGen.Array.AutoParCaps`<br>`src/Purust/CodeGen/Array/AutoParCaps.purs` | Emit | Tier 2 CPU read-only flat-array capture analysis (`Array Int` -> `&[i32]`, `Array Number` -> `&[f64]`) and `par_map_range` wrappers. |
+| `Purust.CodeGen.Array.AutoParFold`<br>`src/Purust/CodeGen/Array/AutoParFold.purs` | Emit | Associative 32-bit Int fold matching and Rust combine closures for 2-tier CPU auto-parallelism. |
+| `Purust.CodeGen.Array.AutoParWrap`<br>`src/Purust/CodeGen/Array/AutoParWrap.purs` | Emit | Parallel slice/range Rust code wrappers and output array kind selection for 2-tier CPU auto-parallelism. |
+| `Purust.CodeGen.Array.ParParallel`<br>`src/Purust/CodeGen/Array/ParParallel.purs` | Emit | Generic `Control.Parallel` pure fork-join lowering on `purust_par` for binary and N-ary `Applicative` expressions. |
+| `Purust.CodeGen.Array.AutoGpu`<br>`src/Purust/CodeGen/Array/AutoGpu.purs` | Emit | 3-tier adaptive GPU WGSL kernel compilation and routing bridge via `Purwgsl.Kernel`. |
+| `Purust.CodeGen.Array.AutoGpuCaps`<br>`src/Purust/CodeGen/Array/AutoGpuCaps.purs` | Emit | GPU/CPU codegen for zero-upload `map`/`mapWithIndex` over ranges and read-only `Array Int` storage-buffer captures. |
+| `Purust.CodeGen.Array.AutoGpuClosure`<br>`src/Purust/CodeGen/Array/AutoGpuClosure.purs` | Emit | Transitive cross-module closure builder collecting upstream bindings, flat ADTs, and newtypes for `Purwgsl.Kernel` with cycle and size guards. |
+| `Purust.CodeGen.Array.AutoGpuCompact`<br>`src/Purust/CodeGen/Array/AutoGpuCompact.purs` | Emit | 3-tier CPU/GPU routing for `Data.Array.filter` and `Data.Array.mapMaybe` via 2-pass order-preserving WGSL stream compaction. |
+| `Purust.CodeGen.Array.AutoGpuFloat`<br>`src/Purust/CodeGen/Array/AutoGpuFloat.purs` | Emit | Conditional native `SHADER_F64` and explicit `Data.Float32` 3-tier CPU/GPU planning and Rust wrapper emission. |
+| `Purust.CodeGen.Array.AutoGpuFusion`<br>`src/Purust/CodeGen/Array/AutoGpuFusion.purs` | Emit | Adjacent array intrinsic fusion and zero-overhead VRAM structural array operations via `purust_core::try_native_*`. |
+| `Purust.CodeGen.Array.AutoGpuHist`<br>`src/Purust/CodeGen/Array/AutoGpuHist.purs` | Emit | 3-tier shared-memory atomic histograms across sequential `Vec`, parallel CPU thread-local merge, and WGSL workgroup atomics. |
+| `Purust.CodeGen.Array.AutoGpuRecords`<br>`src/Purust/CodeGen/Array/AutoGpuRecords.purs` | Emit | 3-tier CPU/GPU routing for flat closed `Int`-field records in `map`/`mapWithIndex` and associative `foldl` over ranges. |
+| `Purust.CodeGen.Array.AutoGpuTile`<br>`src/Purust/CodeGen/Array/AutoGpuTile.purs` | Emit | 64x64 register-tiled workgroup shared-memory WGSL MatMul detector and emitter for row-major integer matrix multiplication over ranges. |
+| `Purust.CodeGen.Array.AutoGpuWords`<br>`src/Purust/CodeGen/Array/AutoGpuWords.purs` | Emit | Lazy VRAM residency (`GpuResidentWords`) for flat bit-exact `Array Record`, `Array (Tuple Int Int)`, and flat Product/Sum `Array Adt`. |
+| `Purust.CodeGen.Array.AutoGpuZip`<br>`src/Purust/CodeGen/Array/AutoGpuZip.purs` | Emit | 3-tier CPU/GPU routing for `Data.Array.zipWith` and fused `foldl` over `zipWith`. |
+| `Purust.CodeGen.Array.EmitScanl`<br>`src/Purust/CodeGen/Array/EmitScanl.purs` | Emit | 3-tier `Data.Array.scanl` emission across sequential unboxed, 2-pass parallel CPU, and Blelloch GPU scan for associative 32-bit Int monoids. |
 | `Purust.CodeGen.List.Analysis`<br>`src/Purust/CodeGen/List/Analysis.purs` | Emit | Facade re-exporting stack-list and two-list queue fusion analysis modules. |
 | `Purust.CodeGen.List.StackListAnalysis`<br>`src/Purust/CodeGen/List/StackListAnalysis.purs` | Emit | Recognizes stack-allocated `Data.List` builders, cons/nil matchers, and monomorphic list loops. |
 | `Purust.CodeGen.List.TwoListQueueAnalysis`<br>`src/Purust/CodeGen/List/TwoListQueueAnalysis.purs` | Emit | Recognizes persistent two-list FIFO queue patterns eligible for `VecDeque` lowering. |
@@ -199,6 +225,12 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Loop.BorrowFns`<br>`src/Purust/CodeGen/Loop/BorrowFns.purs` | Emit | Detects top-level and local recursive functions eligible for borrowed ADT/string parameters. |
 | `Purust.CodeGen.Loop.ClosedCell`<br>`src/Purust/CodeGen/Loop/ClosedCell.purs` | Emit | Recognizes closed mutable cells, single-owner accumulators, and reusable loop state carriers. |
 | `Purust.CodeGen.Loop.UnboxedRet`<br>`src/Purust/CodeGen/Loop/UnboxedRet.purs` | Emit | Analyzes recursive functions eligible for unboxed `Maybe`, `Either`, `Tuple`, and scalar return companions. |
+| `Purust.CodeGen.Loop.CrossUnboxedRet`<br>`src/Purust/CodeGen/Loop/CrossUnboxedRet.purs` | Emit | Cross-module exported unboxed return (`pub fn <fn>__xunboxed`) analysis. |
+| `Purust.CodeGen.Loop.ForkJoinRec`<br>`src/Purust/CodeGen/Loop/ForkJoinRec.purs` | Emit | Automatic pure divide-and-conquer fork-join recursion detector and dual `__fj_seq`/`__fj_par` emitter. |
+| `Purust.CodeGen.Loop.ForkJoinRecGuard`<br>`src/Purust/CodeGen/Loop/ForkJoinRecGuard.purs` | Emit | Root-level O(1) and spine-depth granularity guards for `ForkJoinRec` divide-and-conquer functions. |
+| `Purust.CodeGen.Loop.RcPborrow`<br>`src/Purust/CodeGen/Loop/RcPborrow.purs` | Emit | Read-only `Rc<T>` opaque-handle and ADT borrow specialization analysis propagated bottom-up from FFI `__pborrow` functions. |
+| `Purust.CodeGen.Loop.UnboxedRecRet`<br>`src/Purust/CodeGen/Loop/UnboxedRecRet.purs` | Emit | Fixed-point analysis for module-local unboxed closed-record return companions. |
+| `Purust.CodeGen.Loop.ValBorrowFns`<br>`src/Purust/CodeGen/Loop/ValBorrowFns.purs` | Emit | Whole-module `&Value` (`__vborrow`) specialization analysis. |
 | `Purust.CodeGen.CompanionAnalysis`<br>`src/Purust/CodeGen/CompanionAnalysis.purs` | Emit | Analyzes recursive functions and call graphs for unboxed companion worker and scalar-accumulator eligibility. |
 | `Purust.CodeGen.Expr.AbsEmit`<br>`src/Purust/CodeGen/Expr/AbsEmit.purs` | Emit | Emits Rust closures (`Func1`..`Func10`), capture lists, and curried function wrappers. |
 | `Purust.CodeGen.Expr.AppEmit`<br>`src/Purust/CodeGen/Expr/AppEmit.purs` | Emit | Application emission orchestrator dispatching direct, borrowed, TCO, and curried calls. |
@@ -242,6 +274,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Map.EmitFoldRec`<br>`src/Purust/CodeGen/Map/EmitFoldRec.purs` | Emit | Emits scalarized record-accumulator folds over arrays with in-place map and collection fields. |
 | `Purust.CodeGen.Map.EmitFlatMap`<br>`src/Purust/CodeGen/Map/EmitFlatMap.purs` | Emit | Emits flat `HashMap`/`HashSet` producer expressions for read-only map let bindings. |
 | `Purust.CodeGen.Map.BatchEmit`<br>`src/Purust/CodeGen/Map/BatchEmit.purs` | Emit | Emits batched `Data.Map` and `Data.Set` bulk insert, union, and fold loops without intermediate allocations. |
+| `Purust.CodeGen.Map.BatchStrInsert`<br>`src/Purust/CodeGen/Map/BatchStrInsert.purs` | Emit | Write-only string-keyed `Map.insert` batch accumulation across simple and nested array folds. |
 | `Purust.CodeGen.Expr.PrimEmit`<br>`src/Purust/CodeGen/Expr/PrimEmit.purs` | Emit | Facade re-exporting primitive `Foreign.Object`, `Record`, `String`, `Ord`, and fused-Option emitters. |
 | `Purust.CodeGen.Expr.ForeignObjEmit`<br>`src/Purust/CodeGen/Expr/ForeignObjEmit.purs` | Emit | `Foreign.Object` intrinsic call emission with borrowed keys and flat-map fast paths. |
 | `Purust.CodeGen.Expr.RecordPrimEmit`<br>`src/Purust/CodeGen/Expr/RecordPrimEmit.purs` | Emit | `Record.Unsafe` and `Show`-Record intrinsic call emission. |
@@ -263,6 +296,8 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Expr.Effects`<br>`src/Purust/CodeGen/Expr/Effects.purs` | Emit | Expression-level `EffectBind`, `EffectPure`, and `EffectDefer` dispatch. |
 | `Purust.CodeGen.Expr.Let`<br>`src/Purust/CodeGen/Expr/Let.purs` | Emit | Flat `Let`-binding dispatcher coordinating fused lookup, branch, chain, and unboxed let lowering. |
 | `Purust.CodeGen.Expr.LetFlatChain`<br>`src/Purust/CodeGen/Expr/LetFlatChain.purs` | Emit | Flat let-chain collapsing and fused flat-map, list-fold, two-list queue pop, and alt-join TCO let emitters. |
+| `Purust.CodeGen.Expr.LetScope`<br>`src/Purust/CodeGen/Expr/LetScope.purs` | Emit | Scope-preserving `Let` floating and narrowing transformations for direct lambda lowering and Perceus reuse. |
+| `Purust.CodeGen.Expr.LetTailJoin`<br>`src/Purust/CodeGen/Expr/LetTailJoin.purs` | Emit | Zero-cost labeled-block lowering for tail-only unit join-point thunks emitted for pattern guards. |
 | `Purust.CodeGen.Expr.LetMapLookup`<br>`src/Purust/CodeGen/Expr/LetMapLookup.purs` | Emit | Fused `Map.lookup` let-branch recognition and emission across borrowed, linear, flat, and alter paths. |
 | `Purust.CodeGen.Expr.LetMapAlter`<br>`src/Purust/CodeGen/Expr/LetMapAlter.purs` | Emit | Single-traversal in-place `Map` update fusion (Pattern A, B-Urec, B, and B2) for fused `Map.lookup` lets. |
 | `Purust.CodeGen.Expr.LetUnboxed`<br>`src/Purust/CodeGen/Expr/LetUnboxed.purs` | Emit | Let-binding reuse shadowing and linear, queue, string-slice, unboxed, borrowed-ADT, and direct-record lowering. |
@@ -299,6 +334,17 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Prelude.PursString`<br>`src/Purust/CodeGen/Prelude/PursString.purs` | Runtime | Generates the 16-byte immutable `PursString` runtime (SSO, static literals, O(1) zero-copy slicing, cached ASCII/unshifted flags, and COW append) inside `purust_core`. |
 | `Purust.CodeGen.Prelude.StackStrings`<br>`src/Purust/CodeGen/Prelude/StackStrings.purs` | Runtime | Generates stack-allocated `StackStr` and `PackedStr7` compact string types inside `purust_core`. |
 | `Purust.CodeGen.Prelude.FfiRuntime`<br>`src/Purust/CodeGen/Prelude/FfiRuntime.purs` | Runtime | Generates Level-B idiomatic FFI primitives in `purust_core` (`PurustExceptionError`, `Value` helpers, `CancelToken`, `purust_core::aff`). |
+| `Purust.CodeGen.Prelude.StringSearch`<br>`src/Purust/CodeGen/Prelude/StringSearch.purs` | Runtime | Static Rust runtime helpers for UTF-16 string search (`indexOf`, `indexOf'`, `lastIndexOf`, `lastIndexOf'`). |
+| `Purust.CodeGen.Prelude.Parallel`<br>`src/Purust/CodeGen/Prelude/Parallel.purs` | Runtime | Lazy persistent CPU thread-pool runtime (`purust_par`) emitted into `purust_core`. |
+| `Purust.CodeGen.Prelude.ParallelForkJoin`<br>`src/Purust/CodeGen/Prelude/ParallelForkJoin.purs` | Runtime | P-core detection and re-entrant work-stealing fork-join runtime (`par_join`, `par_join_rec`, `fj_depth_cutoff`) appended to `purust_par`. |
+| `Purust.CodeGen.Prelude.ParallelRange`<br>`src/Purust/CodeGen/Prelude/ParallelRange.purs` | Runtime | Range parallel map and read-only flat-slice capture extractors appended to `purust_par`. |
+| `Purust.CodeGen.Prelude.GpuRuntime`<br>`src/Purust/CodeGen/Prelude/GpuRuntime.purs` | Runtime | Conditional `purust_gpu` runtime crate source emitted only when a workspace contains GPU kernels. |
+| `Purust.CodeGen.Prelude.GpuRuntimeCaps`<br>`src/Purust/CodeGen/Prelude/GpuRuntimeCaps.purs` | Runtime | GPU runtime helpers for zero-upload `map (range)` and read-only `Array Int` capture bindings with VRAM reuse. |
+| `Purust.CodeGen.Prelude.GpuRuntimeFloat`<br>`src/Purust/CodeGen/Prelude/GpuRuntimeFloat.purs` | Runtime | GPU runtime helpers for staging readback pool, hardware cost calibration, `SHADER_F64`, and `Data.Float32` VRAM-resident and tiled MatMul dispatchers. |
+| `Purust.CodeGen.Prelude.GpuRuntimeOps`<br>`src/Purust/CodeGen/Prelude/GpuRuntimeOps.purs` | Runtime | GPU runtime operations for zero-copy resident `zipWith`, fused `foldl (zipWith)`, compaction, Blelloch scan, and histograms. |
+| `Purust.CodeGen.Prelude.GpuRuntimeRecords`<br>`src/Purust/CodeGen/Prelude/GpuRuntimeRecords.purs` | Runtime | Flat-Int-record GPU runtime helpers appended to `purust_gpu`. |
+| `Purust.CodeGen.Prelude.GpuRuntimeResident`<br>`src/Purust/CodeGen/Prelude/GpuRuntimeResident.purs` | Runtime | Resident GPU `i32` array backing, lazy materialization, and chained dispatch helpers for `purust_gpu`. |
+| `Purust.CodeGen.Prelude.GpuRuntimeStruct`<br>`src/Purust/CodeGen/Prelude/GpuRuntimeStruct.purs` | Runtime | VRAM-resident structural array operations (`slice`/`take`/`drop`, `reverse`, `concat`/`append`) preserving zero-readback residency. |
 | `Purust.CodeGen.Effect.Traversals`<br>`src/Purust/CodeGen/Effect/Traversals.purs` | Runtime | Generates monomorphic typed array/range traversal kernels in `purust_core::typed`. |
 | `Purust.ListIntrinsics`<br>`src/Purust/ListIntrinsics.purs` | Emit | Facade re-exporting `Data.List` intrinsic matching, TCO producer/consumer analysis, and native Rust runtime helpers. |
 | `Purust.ListIntrinsics.Match`<br>`src/Purust/ListIntrinsics/Match.purs` | Emit | `Data.List` intrinsic types, standard-list guards, call matchers, and map/filter transform peeling. |
