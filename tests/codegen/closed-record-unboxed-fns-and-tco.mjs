@@ -38,7 +38,7 @@ import {
 } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import {
   Abs, Accessor, App, Branch, CtorSaturated, GetProp, Let, LetRec, Lit, Local,
-  Op2, OpAdd, OpEq, OpIntBitXor, OpIntNum, OpIntOrd, OpLt, OpLte, OpNumberNum,
+  Op2, OpAdd, OpCharOrd, OpEq, OpIntBitXor, OpIntNum, OpIntOrd, OpLt, OpLte, OpNumberNum,
   OpSubtract, Pair, PrimOp, Typed, Update, Var,
 } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
@@ -71,6 +71,7 @@ const addN = (a, b) => typed(nTy, new PrimOp(new Op2(new OpNumberNum(OpAdd.value
 const lteI = (a, b) => typed(bTy, new PrimOp(new Op2(new OpIntOrd(OpLte.value), a, b)));
 const ltI = (a, b) => typed(bTy, new PrimOp(new Op2(new OpIntOrd(OpLt.value), a, b)));
 const eqI = (a, b) => typed(bTy, new PrimOp(new Op2(new OpIntOrd(OpEq.value), a, b)));
+const eqC = (a, b) => typed(bTy, new PrimOp(new Op2(new OpCharOrd(OpEq.value), a, b)));
 const prop = (t, rec, k) => typed(t, new Accessor(rec, new GetProp(k)));
 const mkRec = (ty, fields) => typed(ty, new Lit(new LitRecord(fields.map(([k, v]) => new Prop(k, v)))));
 const updRec = (ty, base, fields) => typed(ty, new Update(base, fields.map(([k, v]) => new Prop(k, v))));
@@ -145,6 +146,17 @@ const wide64Ty = new Record(new Row(wide64Keys.map(k => new Tuple(k, iTy)), Noth
 const huge65Keys = Array.from({ length: 65 }, (_, i) => `h${String(i).padStart(2, '0')}`);
 const huge65Ty = new Record(new Row(huge65Keys.map(k => new Tuple(k, sTy)), Nothing.value));
 
+// 5-field Nest5 (> 4 fields so localUnboxedRetFns uses UnboxedClosedRecord rather than tuple)
+// combining scalar Int/Number/Boolean, embedded depth-3 D3 (FieldRecord), and boxed >64B BigChild
+const nest5Keys = ['big', 'd3', 'flag', 'idx', 'val'];
+const nest5Ty = new Record(new Row([
+  new Tuple('big', bigChildTy),
+  new Tuple('d3', d3Ty),
+  new Tuple('flag', bTy),
+  new Tuple('idx', iTy),
+  new Tuple('val', nTy),
+], Nothing.value));
+
 const recName = keys => `Record_${[...keys].sort().join('_')}`;
 const mkFieldMap = entries => mapFromFoldable(ordString)(foldableArray)(entries.map(([k, v]) => new Tuple(k, v)));
 
@@ -216,11 +228,17 @@ const typedLayouts = mapFromFoldable(ordString)(foldableArray)([
   new Tuple(recName(st25Keys), mkFieldMap(st25Keys.map(k => [k, new FieldRecord(recName(laneKeys), 8, 4)]))),
   new Tuple(recName(wide64Keys), mkFieldMap(wide64Keys.map(k => [k, FieldInt.value]))),
   new Tuple(recName(huge65Keys), mkFieldMap([])),
+  new Tuple(recName(nest5Keys), mkFieldMap([
+    ['d3', new FieldRecord(recName(d3Keys), 16, 4)],
+    ['flag', FieldBoolean.value],
+    ['idx', FieldInt.value],
+    ['val', FieldNumber.value],
+  ])),
 ]);
 
 const shapesArr = [
   rec1Keys, laneKeys, ptKeys, d2Keys, d3Keys, bigChildKeys, wrapBigKeys,
-  mix3Keys, wide8Keys, mix12Keys, st25Keys, wide64Keys, huge65Keys,
+  mix3Keys, wide8Keys, mix12Keys, st25Keys, wide64Keys, huge65Keys, nest5Keys,
 ].map(ks => [...ks].sort().join(','));
 const shapes = setFromFoldable(foldableArray)(ordString)(shapesArr);
 
@@ -362,6 +380,100 @@ const stepMix3 = typed(stepMix3Ty, new Abs([p('k', 0), p('m', 1)],
     ['tag', addI(prop(iTy, loc(mix3Ty, 'm', 1), 'tag'), loc(iTy, 'k', 0))],
   ])));
 
+// 12. UnboxedClosedRecord local scalar & nested projections (Helpers.purs bb2d608):
+//     Local LetRec helper functions taking & returning closed records populate
+//     reuseContext.localUnboxedFns with UnboxedClosedRecord, so `let u = helper ...`
+//     binds `u` in unboxedVars as UnboxedClosedRecord (NOT directRecPtrVars).
+//     a) Mix12: Int, Number, Boolean, Char, newtype, embedded FieldRecord (Pt),
+//        IEEE-754 (-0.0, NaN, +-Inf), String, ValueEnum, and heap ADT.
+const mkMix12LocalTy = new Func([iTy, mix12Ty], mix12Ty);
+const letUnboxedMix12Ty = new Func([iTy, mix12Ty], mix12Ty);
+const letUnboxedMix12 = typed(letUnboxedMix12Ty, new Abs([p('k', 0), p('m0', 1)],
+  new LetRec(2, [
+    new Tuple('mkLocal', typed(mkMix12LocalTy, new Abs([p('a', 3), p('m', 4)],
+      updRec(mix12Ty, loc(mix12Ty, 'm', 4), [
+        ['a0_int', addI(prop(iTy, loc(mix12Ty, 'm', 4), 'a0_int'), loc(iTy, 'a', 3))],
+        ['a1_num', addN(prop(nTy, loc(mix12Ty, 'm', 4), 'a1_num'), litN(2.5))],
+      ])))),
+    new Tuple('mkBump', typed(mkMix12LocalTy, new Abs([p('a', 5), p('m', 6)],
+      typed(mix12Ty, new App(loc(mkMix12LocalTy, 'mkLocal', 2), [loc(iTy, 'a', 5), loc(mix12Ty, 'm', 6)]))))),
+  ], new Let(new Just('u'), 7,
+    typed(mix12Ty, new App(loc(mkMix12LocalTy, 'mkBump', 2), [loc(iTy, 'k', 0), loc(mix12Ty, 'm0', 1)])),
+    updRec(mix12Ty, loc(mix12Ty, 'u', 7), [
+      ['a0_int', addI(
+        prop(iTy, loc(mix12Ty, 'u', 7), 'a0_int'),
+        typed(iTy, new Branch([
+          new Pair(prop(bTy, loc(mix12Ty, 'u', 7), 'a2_bool'),
+            typed(iTy, new Branch([
+              new Pair(eqC(prop(cTy, loc(mix12Ty, 'u', 7), 'a3_ch'), litC('Z')), litI(10)),
+            ], litI(1)))),
+        ], litI(0))),
+      )],
+      ['a1_num', addN(
+        addN(prop(nTy, loc(mix12Ty, 'u', 7), 'a1_num'), prop(meterTy, loc(mix12Ty, 'u', 7), 'a7_meter')),
+        addN(
+          prop(nTy, prop(ptTy, loc(mix12Ty, 'u', 7), 'a8_pt'), 'px'),
+          prop(nTy, prop(ptTy, loc(mix12Ty, 'u', 7), 'a8_pt'), 'py'),
+        ),
+      )],
+    ])))));
+
+//     b) Nest5 (5 fields -> UnboxedClosedRecord via local LetRec helper) exercising:
+//        - depth-4 embedded FieldRecord chain (n5.d3.mid.inner.hi)
+//        - boxed >64B child record chain (n5.big.bc0 + n5.big.bc8)
+//        - erased Any-typed UnboxedClosedRecord fallback (loc(anyTy, 'n5', 10).idx)
+const mkNest5Ty = new Func([iTy, bigChildTy], nest5Ty);
+const letUnboxedNestedTy = new Func([iTy, bigChildTy], nTy);
+const letUnboxedNested = typed(letUnboxedNestedTy, new Abs([p('k', 0), p('bc', 1)],
+  new LetRec(2, [
+    new Tuple('mkN5', typed(mkNest5Ty, new Abs([p('a', 3), p('b', 4)],
+      mkRec(nest5Ty, [
+        ['big', loc(bigChildTy, 'b', 4)],
+        ['d3', mkRec(d3Ty, [
+          ['mid', mkRec(d2Ty, [
+            ['bias', addI(loc(iTy, 'a', 3), litI(10))],
+            ['inner', mkRec(laneTy, [['hi', addI(loc(iTy, 'a', 3), litI(1))], ['lo', addI(loc(iTy, 'a', 3), litI(2))]])],
+          ])],
+          ['scale', addI(loc(iTy, 'a', 3), litI(3))],
+        ])],
+        ['flag', litB(true)],
+        ['idx', addI(loc(iTy, 'a', 3), litI(7))],
+        ['val', litN(2.5)],
+      ])))),
+    new Tuple('wrapN5', typed(mkNest5Ty, new Abs([p('a', 5), p('b', 6)],
+      typed(nest5Ty, new App(loc(mkNest5Ty, 'mkN5', 2), [loc(iTy, 'a', 5), loc(bigChildTy, 'b', 6)]))))),
+  ], new Let(new Just('n5'), 7,
+    typed(nest5Ty, new App(loc(mkNest5Ty, 'wrapN5', 2), [loc(iTy, 'k', 0), loc(bigChildTy, 'bc', 1)])),
+    typed(nTy, new Branch([
+      new Pair(prop(bTy, loc(nest5Ty, 'n5', 7), 'flag'),
+        typed(nTy, new Branch([
+          new Pair(
+            eqI(
+              prop(iTy, loc(anyTy, 'n5', 7), 'idx'),
+              addI(
+                prop(iTy, loc(nest5Ty, 'n5', 7), 'idx'),
+                subI(
+                  addI(
+                    prop(iTy, prop(laneTy, prop(d2Ty, prop(d3Ty, loc(nest5Ty, 'n5', 7), 'd3'), 'mid'), 'inner'), 'hi'),
+                    prop(iTy, prop(laneTy, prop(d2Ty, prop(d3Ty, loc(nest5Ty, 'n5', 7), 'd3'), 'mid'), 'inner'), 'lo'),
+                  ),
+                  addI(
+                    prop(iTy, prop(laneTy, prop(d2Ty, prop(d3Ty, loc(nest5Ty, 'n5', 7), 'd3'), 'mid'), 'inner'), 'hi'),
+                    prop(iTy, prop(laneTy, prop(d2Ty, prop(d3Ty, loc(nest5Ty, 'n5', 7), 'd3'), 'mid'), 'inner'), 'lo'),
+                  ),
+                ),
+              ),
+            ),
+            addN(
+              prop(nTy, loc(nest5Ty, 'n5', 7), 'val'),
+              addN(
+                prop(nTy, prop(bigChildTy, loc(nest5Ty, 'n5', 7), 'big'), 'bc0'),
+                prop(nTy, prop(bigChildTy, loc(nest5Ty, 'n5', 7), 'big'), 'bc8'),
+              ),
+            )),
+        ], litN(-999.0)))),
+    ], litN(-888.0)))))));
+
 const arities = mapFromFoldable(ordString)(foldableArray)([
   new Tuple(`${M}_Red`, colorTy),
   new Tuple(`${M}_Green`, colorTy),
@@ -379,6 +491,8 @@ const arities = mapFromFoldable(ordString)(foldableArray)([
   new Tuple(`${M}_bumpHuge65`, bumpHuge65Ty),
   new Tuple(`${M}_bumpRec1`, bumpRec1Ty),
   new Tuple(`${M}_stepMix3`, stepMix3Ty),
+  new Tuple(`${M}_letUnboxedMix12`, letUnboxedMix12Ty),
+  new Tuple(`${M}_letUnboxedNested`, letUnboxedNestedTy),
 ]);
 
 const rustCode = codegenModuleWithLayouts(typedLayouts)({
@@ -390,6 +504,7 @@ const rustCode = codegenModuleWithLayouts(typedLayouts)({
     'stepState25', 'runState25', 'runAndDigest',
     'loopMix12', 'aliasUpdateMix12', 'bumpHuge65',
     'bumpRec1', 'stepMix3',
+    'letUnboxedMix12', 'letUnboxedNested',
   ]),
   fieldRenames: emptyMap,
   knownRecordShapes: shapes,
@@ -414,6 +529,8 @@ const rustCode = codegenModuleWithLayouts(typedLayouts)({
     { recursive: false, bindings: [new Tuple('bumpHuge65', bumpHuge65)] },
     { recursive: false, bindings: [new Tuple('bumpRec1', bumpRec1)] },
     { recursive: false, bindings: [new Tuple('stepMix3', stepMix3)] },
+    { recursive: false, bindings: [new Tuple('letUnboxedMix12', letUnboxedMix12)] },
+    { recursive: false, bindings: [new Tuple('letUnboxedNested', letUnboxedNested)] },
   ],
 });
 
@@ -449,6 +566,17 @@ test('structural assertions: physical bounds, nested FieldRecord, FlatRecFns, TC
   assert.match(rustCode, /fn ClosedRecUnified_loopMix12__flatrec\(mut purs_local_0: i64, mut purs_local_1: purust_core::Record_/, 'self-rec TCO loopMix12 must emit owned rec_own __flatrec');
   assert.match(rustCode, /purs_local_1\.a0_int = /, 'dead owned Mix12 Update in TCO loop must mutate in place without cloning');
   assert.doesNotMatch(rustCode, /fn ClosedRecUnified_bumpHuge65__flatrec\(/, 'over-budget >2048B record must NOT emit __flatrec');
+  // UnboxedClosedRecord direct scalar & nested projections (bb2d608)
+  assert.match(rustCode, /let mut purs_local_7: Record_a0_int_/, 'letUnboxedMix12 must bind Mix12 in unboxedVars as UnboxedClosedRecord');
+  assert.match(rustCode, /let mut purs_local_7: Record_big_d3_flag_idx_val/, 'letUnboxedNested must bind Nest5 in unboxedVars as UnboxedClosedRecord');
+  assert.match(rustCode, /\/\* purust record: direct slot scalar \*\/\(\(\(purs_local_7\.a0_int\) as i64\)\)/, 'UnboxedClosedRecord Int scalar must read directly from stack struct');
+  assert.match(rustCode, /\/\* purust record: direct slot scalar \*\/\(purs_local_7\.a2_bool\)/, 'UnboxedClosedRecord Boolean scalar must read directly from stack struct');
+  assert.match(rustCode, /\/\* purust record: direct slot scalar \*\/\(purs_local_7\.a3_ch\)/, 'UnboxedClosedRecord Char scalar must read directly from stack struct');
+  assert.match(rustCode, /\/\* purust record: direct slot scalar \*\/\(purs_local_7\.a7_meter\)/, 'UnboxedClosedRecord newtype/Number scalar must read directly from stack struct');
+  assert.match(rustCode, /\/\* purust record: direct embedded scalar \*\/\(purs_local_7\.a8_pt\.px\)/, 'UnboxedClosedRecord embedded FieldRecord scalar must read directly');
+  assert.match(rustCode, /\/\* purust record: direct embedded scalar \*\/\(\(\(purs_local_7\.d3\.mid\.inner\.hi\) as i64\)\)/, 'UnboxedClosedRecord depth-4 embedded scalar must read directly');
+  assert.match(rustCode, /\/\* purust record: direct slot chain scalar \*\/\(\{ let __rb0 = \(purs_local_7\.big\.as_ref\(\)\.unwrap\(\)\)/, 'UnboxedClosedRecord boxed >64B child scalar chain must borrow Option<Value> cleanly');
+  assert.doesNotMatch(rustCode, /&\(purs_local_7\)\.__purust_borrow_/, 'erased Any-typed UnboxedClosedRecord must never call __purust_borrow_* on stack struct');
 });
 
 function runMode(threaded) {
@@ -624,6 +752,31 @@ fn main() {
     let m3 = ${M}_stepMix3(4, purust_core::Record_active_energy_tag::into_value(Record_active_energy_tag { active: true, energy: -0.0, tag: 2 }));
     assert_eq!(m3.get_tag().unwrap_int(), 6);
     assert_eq!(m3.get_energy().unwrap_number(), 0.5);
+
+    // 11. UnboxedClosedRecord local scalar & nested projections (Int/Number/Boolean/Char/newtype/FieldRecord/boxed child/IEEE-754/String/ValueEnum/ADT/erased Any fallback)
+    let um0 = mk_mix12(5, 1.0, -0.0, f64::NAN, "unboxed-local");
+    let um1 = ${M}_letUnboxedMix12(10, um0.clone());
+    // mkLocal(10, um0): a0_int = 15, a1_num = 3.5, a7_meter = 10.0, a8_pt = (2.0, 3.0)
+    // letUnboxedMix12: a0_int = 15 + 10 = 25, a1_num = 3.5 + 10.0 + 2.0 + 3.0 = 18.5
+    assert_eq!(um0.get_a0_int().unwrap_int(), 5, "original cloned Mix12 must stay unchanged");
+    assert_eq!(um1.get_a0_int().unwrap_int(), 25);
+    assert_eq!(um1.get_a1_num().unwrap_number(), 18.5);
+    assert_eq!(um1.get_a2_bool().unwrap_bool(), true);
+    assert_eq!(um1.get_a3_ch().unwrap_char(), 'Z');
+    assert_eq!(um1.get_a4_str().unwrap_string_ref(), "unboxed-local");
+    let um_negz = um1.get_b0_negz().unwrap_number();
+    assert!(um_negz == 0.0 && (1.0 / um_negz).is_infinite() && (1.0 / um_negz).is_sign_negative());
+    assert!(um1.get_b1_nan().unwrap_number().is_nan());
+    let um_pt2 = um1.get_a9_pt2();
+    assert!(um_pt2.get_px().unwrap_number().is_infinite() && um_pt2.get_px().unwrap_number().is_sign_positive());
+    assert!(um_pt2.get_py().unwrap_number().is_infinite() && um_pt2.get_py().unwrap_number().is_sign_negative());
+    assert!(matches!(um1.get_a5_enum().unwrap_class::<Color>(), Color::Green));
+    assert!(matches!(um1.get_a6_adt().unwrap_class::<BoxTag>(), BoxTag::BoxInt(42)));
+
+    let bc_u = purust_core::${bigChildName}::into_value(${bigChildName} {
+        bc0: 15.5, bc1: 0.0, bc2: 0.0, bc3: 0.0, bc4: 0.0, bc5: 0.0, bc6: 0.0, bc7: 0.0, bc8: -3.25,
+    });
+    assert_eq!(${M}_letUnboxedNested(2, bc_u), 14.75);
 
     ${threadedCheck}
 }
