@@ -99,7 +99,7 @@ Clone the pinned ports next to your project directory:
 ```bash
 cd ..
 git clone https://github.com/0x000000000000000000001/purust-prelude.git
-git -C purust-prelude checkout --detach e2e24f26bcd241c5f72e476d77a069cbc97acfeb
+git -C purust-prelude checkout --detach 7371cbf07ad9df2f70a56df1c0d291185cc95d9e
 git clone https://github.com/0x000000000000000000001/purust-effect.git
 git -C purust-effect checkout --detach 812e11f6d4e28477e6f1b9df220c549a9f5b1600
 git clone https://github.com/0x000000000000000000001/purust-console.git
@@ -177,7 +177,7 @@ workspace:
   extraPackages:
     prelude:
       git: https://github.com/0x000000000000000000001/purust-prelude.git
-      ref: e2e24f26bcd241c5f72e476d77a069cbc97acfeb
+      ref: 7371cbf07ad9df2f70a56df1c0d291185cc95d9e
     effect:
       git: https://github.com/0x000000000000000000001/purust-effect.git
       ref: 812e11f6d4e28477e6f1b9df220c549a9f5b1600

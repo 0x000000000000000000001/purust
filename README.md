@@ -92,20 +92,20 @@ Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-ls
 <summary>Pin a version, download manually, or use npm / source</summary>
 
 <!-- purust:install:start -->
-Pin a specific version (`1.0.0`; `install.sh` verifies SHA-256 automatically):
+Pin a specific version (`1.1.0`; `install.sh` verifies SHA-256 automatically):
 
 ```bash
 # Installer script
-curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/purust/main/install.sh | PURUST_VERSION=1.0.0 sh
+curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/purust/main/install.sh | PURUST_VERSION=1.1.0 sh
 
 # Optional npm package (JS host on Node.js 22+, for Spago/npm workspaces)
-npm install --save-dev --save-exact --ignore-scripts purust@1.0.0
+npm install --save-dev --save-exact --ignore-scripts purust@1.1.0
 
 # Source checkout
-git clone https://github.com/0x000000000000000000001/purust.git && cd purust && git checkout v1.0.0
+git clone https://github.com/0x000000000000000000001/purust.git && cd purust && git checkout v1.1.0
 ```
 
-- **Manual binary:** download `purust-1.0.0-<target>` and `purust-1.0.0-<target>-SHA256SUMS` from [release `v1.0.0`](https://github.com/0x000000000000000000001/purust/releases/tag/v1.0.0) (or [all releases](https://github.com/0x000000000000000000001/purust/releases)), verify, `chmod +x`, and place on `PATH` as `purust`.
+- **Manual binary:** download `purust-1.1.0-<target>` and `purust-1.1.0-<target>-SHA256SUMS` from [release `v1.1.0`](https://github.com/0x000000000000000000001/purust/releases/tag/v1.1.0) (or [all releases](https://github.com/0x000000000000000000001/purust/releases)), verify, `chmod +x`, and place on `PATH` as `purust`.
 <!-- purust:install:end -->
 
 ```bash
@@ -129,7 +129,7 @@ PURUST_JS=1 ./bin/purust --help
 <!-- purust:source-version:start -->
 For installation, start with the [latest published release](https://github.com/0x000000000000000000001/purust/releases/latest)
 and the guides at its tag. This guide targets the version in this checkout:
-`purust@1.0.0`.
+`purust@1.1.0`.
 <!-- purust:source-version:end -->
 
 </details>

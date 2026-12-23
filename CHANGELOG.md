@@ -6,6 +6,64 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-23
+
+### Added
+
+- **3-tier adaptive CPU/GPU auto-routing (`AutoPar`, `AutoGpu`, `Purwgsl.Kernel`)**:
+  - Automatic cost-calibrated dispatch across single-core sequential loops,
+    multi-core `purust_par` work-stealing CPU workers, and optional `purust_gpu`
+    WGSL compute kernels (`map`/`mapWithIndex`, `filter`/`mapMaybe` stream
+    compaction, `zipWith`, `scanl`, `foldl` over associative 32-bit `Int`
+    monoids, flat closed `Int`-record kernels, 64x64 tiled MatMul, shared-memory
+    histograms, `SHADER_F64` / explicit `Data.Float32` residency, and
+    `--explain-routing` diagnostics).
+  - Generic `Control.Parallel` pure fork-join lowering (`ParParallel`) and
+    automatic divide-and-conquer fork-join recursion (`ForkJoinRec`,
+    `ForkJoinRecGuard`, `PrivateArcAdts`) on the zero-dependency `purust_par`
+    work-stealing runtime.
+- **Flat unboxed `Array Record` (`FlatRecords`, `FlatRecFns`) and unified
+  closed-record unboxing (`UnboxedClosedRecord`, `UnboxedRecRet`)**:
+  - Contiguous `Vec<Record_R>` array storage with Perceus in-place reuse,
+    nested `FieldRecord` embedding, closed-record function companions
+    (`__flatrec`), and stack-eligible closed-record TCO/helper unboxing.
+- **Autonomous Nix flake (`flake.nix`, `nix/purust.nix`, `docs/nix.md`,
+  `.github/workflows/nix.yml`)**:
+  - Reproducible offline Nix package, `checks`, and `default` / `application`
+    devShells pinned directly to `bootstrap-sources.json` (`mu`,
+    `purescript-backend-optimizer`, `purwgsl`, `purust-st`,
+    `purust-unsafe-coerce`, `purust-assert`).
+- **Additional codegen and runtime optimizations**:
+  - Zero-cost labeled-block lowering for tail-only unit join-point thunks
+    (`LetTailJoin`), scope-preserving `Let` transformations (`LetScope`),
+    cross-module unboxed returns (`CrossUnboxedRet`), `Rc<T>`/`&Value` borrow
+    specializations (`RcPborrow`, `ValBorrowFns`), write-only batch `Map.insert`
+    accumulation (`BatchStrInsert`), static-slice constant CAF arrays
+    (`ConstSliceOpt`), `Value::EmptyArray` / `Value::FastClass`, and dedicated
+    UTF-16 string search runtime helpers (`StringSearch`).
+- **Sanitized release qualification gate (`tools/ci/private-corpus-gate.mjs`)**:
+  - Optional external qualification dispatch/verify gate integrated into
+    `.github/workflows/ci.yml` and `.github/workflows/publish.yml`.
+
+### Fixed
+
+- **Unboxed constructor string borrows (`StringAppendEmit`, `FusedOptEmit`,
+  `PrimOp2`)**:
+  - Emit native Rust `Option::Some` / `Result::Ok` / `Result::Err` / tuple /
+    unboxed-ADT borrows when projecting string fields of `unboxedVars` locals
+    inside `OpStringAppend` (`showStringImpl` chains), `OpStringOrd`, and
+    `Data.Ord.ordStringImpl`, preventing type mismatches against boxed `Rc`
+    enum patterns in both `Rc` and `Arc` (`--threaded`) modes.
+- **Documentation & module inventory**:
+  - Synchronized `docs/internals/module-map.md` across all 336 `src/` modules.
+
+### Dependencies
+
+- Pinned embedded `mu` (`478463ad9b3d`), `purescript-backend-optimizer`
+  (`a9956e7987bd`), `purwgsl` (`89e6444d3868`), and all 57 `purust-*` FFI
+  library ports in `bootstrap-sources.json` (including updated `EmptyArray` /
+  `FastClass` / `Data.Int.Bits` / `SyncParBatch` / `String` / `Set` support).
+
 ## [1.0.0] - 2026-12-17
 
 First official stable release of `purust`, the self-hosted autonomous PureScript-to-Rust AOT compiler.

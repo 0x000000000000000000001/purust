@@ -20,7 +20,7 @@ libraries (no JavaScript FFI) work directly from the PureScript Registry with no
 override.
 
 <!-- purust:libraries-migration:start -->
-Pinned revisions for `v1.0.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.0.0/bootstrap-sources.json) (see the [Libraries guide](libraries.md) for all 57 ports):
+Pinned revisions for `v1.1.0` from [`bootstrap-sources.json`](https://github.com/0x000000000000000000001/purust/blob/v1.1.0/bootstrap-sources.json) (see the [Libraries guide](libraries.md) for all 57 ports):
 
 ```yaml
 workspace:
@@ -29,7 +29,7 @@ workspace:
   extraPackages:
     prelude:
       git: https://github.com/0x000000000000000000001/purust-prelude.git
-      ref: e2e24f26bcd241c5f72e476d77a069cbc97acfeb
+      ref: 7371cbf07ad9df2f70a56df1c0d291185cc95d9e
     effect:
       git: https://github.com/0x000000000000000000001/purust-effect.git
       ref: 812e11f6d4e28477e6f1b9df220c549a9f5b1600
@@ -38,10 +38,10 @@ workspace:
       ref: ae4f0510649d5ff41372a7ec8ff174338a274309
     arrays:
       git: https://github.com/0x000000000000000000001/purust-arrays.git
-      ref: 1c35709c900a109f1e898677bab64408c88c0121
+      ref: 11373102c5d5fc15be72b2ef5791b7cea83a387f
     strings:
       git: https://github.com/0x000000000000000000001/purust-strings.git
-      ref: 03fc1bc139b260a895c2fff5f258b32fdb1374ff
+      ref: ce6002fbe4effd6754915ee3d1e597f2fea18392
 ```
 <!-- purust:libraries-migration:end -->
 
