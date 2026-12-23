@@ -206,85 +206,87 @@ fn check_payload(payload: Value, verify: impl Fn(&Value)) {
 }
 
 fn main() {
-    let arena = perceus_ptr::PhaseArena::enter();
-
-    // 1. Multi-type payloads (Int, Number incl. NaN/-0.0/±Inf, String, Boolean, Record, ADT)
-    check_payload(mk_int(-42), |v| assert_eq!(v.unwrap_int(), -42));
-    check_payload(mk_number(f64::NAN), |v| assert!(v.unwrap_number().is_nan()));
-    check_payload(mk_number(-0.0), |v| { let n = v.unwrap_number(); assert!(n == 0.0 && n.is_sign_negative()); });
-    check_payload(mk_number(f64::INFINITY), |v| assert!(v.unwrap_number().is_infinite() && v.unwrap_number().is_sign_positive()));
-    check_payload(mk_number(f64::NEG_INFINITY), |v| assert!(v.unwrap_number().is_infinite() && v.unwrap_number().is_sign_negative()));
-    check_payload(mk_shared_string("arena-str".to_string()), |v| assert_eq!(v.unwrap_string_ref(), "arena-str"));
-    check_payload(mk_bool(false), |v| assert!(!v.unwrap_bool()));
-    check_payload(
-        Record_a_b::into_value(Record_a_b { a: Some(mk_int(1)), b: Some(mk_bool(true)) }),
-        |v| assert_eq!(v.get_a().unwrap_int(), 1),
-    );
-    let nested = PhaseArenaTest_mkPair(PhaseArenaTest_mkLeaf(mk_int(10)), PhaseArenaTest_mkLeaf(mk_int(20)));
-    ${isThreaded ? `
-    // In threaded mode, Expr is PerceusPtr with STICKY_COUNT inside the arena; Cursor stays count=1.
-    assert_eq!(perceus_ptr::PerceusPtr::strong_count(&nested), perceus_ptr::PerceusPtr::<Expr>::STICKY_COUNT as usize);
-    let cur = PhaseArenaTest_mkCursor(1, mk_int(2));
-    assert_eq!(perceus_ptr::PerceusPtr::strong_count(&cur), 1);
-    assert!(cur.is_unique());
-
-    // with_immortal_heap pauses the arena so immortal allocations survive arena drop.
-    let immortal_leaf = purust_core::module_values::with_immortal_heap(|| PhaseArenaTest_mkLeaf(mk_int(777)));
-    assert_eq!(perceus_ptr::PerceusPtr::strong_count(&immortal_leaf), 1);
-
-    // Mutated Record_a_b stays unique and updates in-place; immutable Record_flag_label_val COW-clones cleanly.
-    let mut imm = PhaseArenaTest_mkImmRec(true, PursString::from_str_slice("orig"), mk_int(5));
-    let imm_copy = imm.clone();
-    {
-        let m = Record_flag_label_val::make_mut_in_value(&mut imm).expect("Record_flag_label_val");
-        m.val = Some(mk_int(99));
-    }
-    assert_eq!(PhaseArenaTest_readImmVal(imm).unwrap_int(), 99);
-    assert_eq!(PhaseArenaTest_readImmVal(imm_copy).unwrap_int(), 5);
-
-    let mut_rec = Record_a_b::into_value(Record_a_b { a: Some(mk_int(1)), b: Some(mk_int(2)) });
-    let bumped = PhaseArenaTest_bumpMutRec(mut_rec, 3);
-    assert_eq!(bumped.get_a().unwrap_int(), 3);
-
-    // Cross-thread sharing + cloning of arena-allocated ADT & record.
-    let shared_expr = nested.clone();
-    let shared_rec = PhaseArenaTest_mkImmRec(false, PursString::from_str_slice("mt"), mk_int(55));
-    let mut handles = Vec::new();
-    for _ in 0..4 {
-        let e = shared_expr.clone();
-        let r = shared_rec.clone();
-        handles.push(std::thread::spawn(move || {
-            for _ in 0..64 {
-                let _e2 = e.clone();
-                let _r2 = r.clone();
-                assert_eq!(PhaseArenaTest_readImmVal(_r2).unwrap_int(), 55);
-            }
-            let local_leaf = PhaseArenaTest_mkLeaf(mk_int(9));
-            assert_eq!(perceus_ptr::PerceusPtr::strong_count(&local_leaf), perceus_ptr::PerceusPtr::<Expr>::STICKY_COUNT as usize);
-        }));
-    }
-    for h in handles { h.join().unwrap(); }
-    ` : `
-    let mut_rec = Record_a_b::into_value(Record_a_b { a: Some(mk_int(1)), b: Some(mk_int(2)) });
-    let bumped = PhaseArenaTest_bumpMutRec(mut_rec, 3);
-    assert_eq!(bumped.get_a().unwrap_int(), 3);
-    let _ = nested;
-    `}
-
-    // Verify arena payload destructors run on PhaseArena drop!
     let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    {
-        let payload = Value::Class(std::rc::Rc::new(TrackDrop(drops.clone())));
-        let _arena_rec = PhaseArenaTest_mkImmRec(true, PursString::from_str_slice("drop"), payload);
-        let payload2 = Value::Class(std::rc::Rc::new(TrackDrop(drops.clone())));
-        let _arena_leaf = PhaseArenaTest_mkLeaf(payload2);
-        ${isThreaded ? `assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 0);` : ''}
-    }
-    drop(arena);
+    let _escaped = {
+        let _arena = perceus_ptr::PhaseArena::enter();
+
+        // 1. Multi-type payloads (Int, Number incl. NaN/-0.0/±Inf, String, Boolean, Record, ADT)
+        check_payload(mk_int(-42), |v| assert_eq!(v.unwrap_int(), -42));
+        check_payload(mk_number(f64::NAN), |v| assert!(v.unwrap_number().is_nan()));
+        check_payload(mk_number(-0.0), |v| { let n = v.unwrap_number(); assert!(n == 0.0 && n.is_sign_negative()); });
+        check_payload(mk_number(f64::INFINITY), |v| assert!(v.unwrap_number().is_infinite() && v.unwrap_number().is_sign_positive()));
+        check_payload(mk_number(f64::NEG_INFINITY), |v| assert!(v.unwrap_number().is_infinite() && v.unwrap_number().is_sign_negative()));
+        check_payload(mk_shared_string("arena-str".to_string()), |v| assert_eq!(v.unwrap_string_ref(), "arena-str"));
+        check_payload(mk_bool(false), |v| assert!(!v.unwrap_bool()));
+        check_payload(
+            Record_a_b::into_value(Record_a_b { a: Some(mk_int(1)), b: Some(mk_bool(true)) }),
+            |v| assert_eq!(v.get_a().unwrap_int(), 1),
+        );
+        let nested = PhaseArenaTest_mkPair(PhaseArenaTest_mkLeaf(mk_int(10)), PhaseArenaTest_mkLeaf(mk_int(20)));
+        ${isThreaded ? `
+        // In threaded mode, Expr is PerceusPtr with STICKY_COUNT inside the arena; Cursor stays count=1.
+        assert_eq!(perceus_ptr::PerceusPtr::strong_count(&nested), perceus_ptr::PerceusPtr::<Expr>::STICKY_COUNT as usize);
+        let cur = PhaseArenaTest_mkCursor(1, mk_int(2));
+        assert_eq!(perceus_ptr::PerceusPtr::strong_count(&cur), 1);
+        assert!(cur.is_unique());
+
+        // with_immortal_heap pauses the arena so immortal allocations survive arena drop.
+        let immortal_leaf = purust_core::module_values::with_immortal_heap(|| PhaseArenaTest_mkLeaf(mk_int(777)));
+        assert_eq!(perceus_ptr::PerceusPtr::strong_count(&immortal_leaf), 1);
+
+        // Mutated Record_a_b stays unique and updates in-place; immutable Record_flag_label_val COW-clones cleanly.
+        let mut imm = PhaseArenaTest_mkImmRec(true, PursString::from_str_slice("orig"), mk_int(5));
+        let imm_copy = imm.clone();
+        {
+            let m = Record_flag_label_val::make_mut_in_value(&mut imm).expect("Record_flag_label_val");
+            m.val = Some(mk_int(99));
+        }
+        assert_eq!(PhaseArenaTest_readImmVal(imm).unwrap_int(), 99);
+        assert_eq!(PhaseArenaTest_readImmVal(imm_copy).unwrap_int(), 5);
+
+        let mut_rec = Record_a_b::into_value(Record_a_b { a: Some(mk_int(1)), b: Some(mk_int(2)) });
+        let bumped = PhaseArenaTest_bumpMutRec(mut_rec, 3);
+        assert_eq!(bumped.get_a().unwrap_int(), 3);
+
+        // Cross-thread sharing + cloning of arena-allocated ADT & record.
+        let shared_expr = nested.clone();
+        let shared_rec = PhaseArenaTest_mkImmRec(false, PursString::from_str_slice("mt"), mk_int(55));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let e = shared_expr.clone();
+            let r = shared_rec.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..64 {
+                    let _e2 = e.clone();
+                    let _r2 = r.clone();
+                    assert_eq!(PhaseArenaTest_readImmVal(_r2).unwrap_int(), 55);
+                }
+                let local_leaf = PhaseArenaTest_mkLeaf(mk_int(9));
+                assert_eq!(perceus_ptr::PerceusPtr::strong_count(&local_leaf), perceus_ptr::PerceusPtr::<Expr>::STICKY_COUNT as usize);
+            }));
+        }
+        for h in handles { h.join().unwrap(); }
+        ` : `
+        let mut_rec = Record_a_b::into_value(Record_a_b { a: Some(mk_int(1)), b: Some(mk_int(2)) });
+        let bumped = PhaseArenaTest_bumpMutRec(mut_rec, 3);
+        assert_eq!(bumped.get_a().unwrap_int(), 3);
+        let _ = nested;
+        `}
+
+        // Verify arena payload destructors run on PhaseArena drop!
+        {
+            let payload = Value::Class(std::rc::Rc::new(TrackDrop(drops.clone())));
+            let _arena_rec = PhaseArenaTest_mkImmRec(true, PursString::from_str_slice("drop"), payload);
+            let payload2 = Value::Class(std::rc::Rc::new(TrackDrop(drops.clone())));
+            let _arena_leaf = PhaseArenaTest_mkLeaf(payload2);
+            ${isThreaded ? `assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 0);` : ''}
+        }
+        ${isThreaded ? 'immortal_leaf' : '()'}
+    };
     assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 2, "all arena payloads must drop when PhaseArena exits");
     ${isThreaded ? `
     // Immortal leaf allocated while paused must remain valid after arena drop!
-    match immortal_leaf.as_ref() {
+    match _escaped.as_ref() {
         Expr::Leaf(v) => assert_eq!(v.unwrap_int(), 777),
         _ => panic!("immortal leaf corrupted"),
     }

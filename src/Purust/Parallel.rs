@@ -3,7 +3,16 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
+const DEFAULT_WORKER_STACK_BYTES: usize = 256 * 1024 * 1024;
+
+fn worker_stack_size() -> usize {
+    std::env::var("PURUST_WORKER_STACK_SIZE")
+        .ok()
+        .or_else(|| std::env::var("PURUST_STACK_SIZE").ok())
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&size| size >= 64 * 1024)
+        .unwrap_or(DEFAULT_WORKER_STACK_BYTES)
+}
 
 type Task = Box<dyn FnOnce() + Send + 'static>;
 
@@ -32,10 +41,12 @@ fn global_pool() -> &'static Arc<GlobalPool> {
             .map(|p| p.get().clamp(2, 16))
             .unwrap_or(2);
         let pool = Arc::new(GlobalPool::new(n));
-        for _ in 0..n {
+        let stack_size = worker_stack_size();
+        for wid in 0..n {
             let p = pool.clone();
             std::thread::Builder::new()
-                .stack_size(WORKER_STACK_BYTES)
+                .name(format!("purust-worker-{wid}"))
+                .stack_size(stack_size)
                 .spawn(move || loop {
                     let task = {
                         let mut q = p.queue.lock().unwrap();

@@ -175,11 +175,17 @@ impl MuWorkerPool {
                 Mutex::new(PoolState { epoch: 0, job: None }),
                 Condvar::new(),
             ));
+            let stack_size = std::env::var("PURUST_WORKER_STACK_SIZE")
+                .ok()
+                .or_else(|| std::env::var("PURUST_STACK_SIZE").ok())
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|&size| size >= 64 * 1024)
+                .unwrap_or(128 * 1024 * 1024);
             for wid in 0..num_workers {
                 let st = Arc::clone(&state);
                 std::thread::Builder::new()
                     .name(format!("purust-mu-{wid}"))
-                    .stack_size(32 * 1024 * 1024)
+                    .stack_size(stack_size)
                     .spawn(move || {
                         IN_MU_POOL.with(|c| c.set(true));
                         let mut seen_epoch = 0u64;
