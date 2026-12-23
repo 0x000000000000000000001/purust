@@ -49,18 +49,30 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
     ordAdt = ADT "Ordering" [ "Data", "Ordering", "Ordering" ] []
     ordTyStr = ordPrefix <> "Ordering"
     tagCtor tag = ordPrefix <> "Ordering::" <> tag
+    boxCtx = reuseContext { targetUnboxedRet = Nothing, targetArrayPush = Nothing, targetStrOut = Nothing }
     emitBoxed expectedTy argAlive expr =
       let actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
           isScalarExpected = expectedTy == Int || expectedTy == Number || expectedTy == Boolean || expectedTy == Char
           useTyped = isScalarExpected && unwrapType actualTy == Any
           effExpr = if useTyped then NeutralExpr (Typed expectedTy expr) else expr
-          raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false effExpr
+          raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound argAlive false effExpr
           effActualTy = if useTyped then expectedTy else actualTy
       in boxUnbox renames valueEnums globalClassFields currentMod expectedTy effActualTy raw
+    unboxedFieldStrBorrow fTy refVar =
+      let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
+      in if fRepr == "purust_core::PursString" || fRepr == "String" then Just (refVar <> ".as_str()")
+         else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then Just (refVar <> ".unwrap_string_ref()")
+         else Nothing
     -- Borrow a `&str` without cloning `String` for literals, live locals, or ctor field reads!
     emitStrRefBinding tagPrefix argAlive expr =
       let actualTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
           clean = stripCodegenWrappers expr
+          fallbackStr =
+            let tmpVar = "__ord_s_" <> tagPrefix
+            in if unwrapType actualTy == String then
+                 Tuple ("let " <> tmpVar <> " = " <> emitBoxed String argAlive expr <> "; ") (tmpVar <> ".as_str()")
+               else
+                 Tuple ("let " <> tmpVar <> " = " <> emitBoxed Any argAlive expr <> "; ") (tmpVar <> ".unwrap_string_ref()")
       in case clean of
         NeutralExpr (Lit (LitString s)) ->
           Tuple "" (rustStrLiteral s)
@@ -68,6 +80,7 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
           let nSan = sanitizeIdent n
               localTy = fromMaybe actualTy (Map.lookup nSan bound)
           in if Set.member nSan reuseContext.borrowedStrVars then Tuple "" nSan
+             else if Map.member nSan reuseContext.unboxedVars || Map.member nSan reuseContext.borrowedTupleVars || Map.member nSan reuseContext.stackListParams then fallbackStr
              else if unwrapType localTy == String then Tuple "" (nSan <> ".as_str()")
              else Tuple "" (nSan <> ".unwrap_string_ref()")
         NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
@@ -87,6 +100,34 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
               baseVar = "__ord_b_" <> tagPrefix
               fieldBorrow = if unwrapType declaredFieldTy == String then "&**__f" else "__f.unwrap_string_ref()"
           in case localVarName base of
+               Just bNm | Just uk <- Map.lookup bNm reuseContext.unboxedVars -> case uk of
+                 UnboxedMaybe fTy | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
+                   case unboxedFieldStrBorrow fTy "__f" of
+                     Just fb -> Tuple "" ("{ match &" <> bNm <> " { std::option::Option::Some(ref __f) => " <> fb <> ", _ => unreachable!() } }")
+                     Nothing -> fallbackStr
+                 UnboxedMaybeRef | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
+                   Tuple "" ("{ match " <> bNm <> " { std::option::Option::Some(__f) => __f.unwrap_string_ref(), _ => unreachable!() } }")
+                 UnboxedMaybeStrRef | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
+                   Tuple "" ("{ match " <> bNm <> " { std::option::Option::Some(__f) => __f, _ => unreachable!() } }")
+                 UnboxedEither _ rTy | modName == "Data_Either" && cName == "Right" && fieldIdx == 0 ->
+                   case unboxedFieldStrBorrow rTy "__f" of
+                     Just fb -> Tuple "" ("{ match &" <> bNm <> " { std::result::Result::Ok(ref __f) => " <> fb <> ", _ => unreachable!() } }")
+                     Nothing -> fallbackStr
+                 UnboxedEither lTy _ | modName == "Data_Either" && cName == "Left" && fieldIdx == 0 ->
+                   case unboxedFieldStrBorrow lTy "__f" of
+                     Just fb -> Tuple "" ("{ match &" <> bNm <> " { std::result::Result::Err(ref __f) => " <> fb <> ", _ => unreachable!() } }")
+                     Nothing -> fallbackStr
+                 UnboxedEitherTuple lTy _ _ | modName == "Data_Either" && cName == "Left" && fieldIdx == 0 ->
+                   case unboxedFieldStrBorrow lTy "__f" of
+                     Just fb -> Tuple "" ("{ match &" <> bNm <> " { std::result::Result::Err(ref __f) => " <> fb <> ", _ => unreachable!() } }")
+                     Nothing -> fallbackStr
+                 UnboxedTuple t0 t1 | modName == "Data_Tuple" && cName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) ->
+                   let fTy = if fieldIdx == 0 then t0 else t1
+                       fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
+                   in if fRepr == "purust_core::PursString" || fRepr == "String" then Tuple "" ("(" <> bNm <> ")." <> show fieldIdx <> ".as_str()")
+                      else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then Tuple "" ("(" <> bNm <> ")." <> show fieldIdx <> ".unwrap_string_ref()")
+                      else fallbackStr
+                 _ -> fallbackStr
                Just bNm | Set.member bNm reuseContext.borrowedAdtVars || isArenaLocalVar reuseContext.activeArena bNm || isArenaRcInVar reuseContext.activeArena bNm ->
                  let effEnum = arenaEnumForVar reuseContext.activeArena bNm enumName
                  in Tuple "" ("{ match " <> bNm <> " { " <> effEnum <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fieldBorrow <> ", _ => unreachable!() } }")
@@ -94,12 +135,7 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
                  let baseCode = emitBoxed expectedBaseTy argAlive base
                  in Tuple ("let " <> baseVar <> " = " <> baseCode <> "; ")
                           ("{ match (" <> baseVar <> ").as_ref() { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => " <> fieldBorrow <> ", _ => unreachable!() } }")
-        _ ->
-          let tmpVar = "__ord_s_" <> tagPrefix
-          in if unwrapType actualTy == String then
-               Tuple ("let " <> tmpVar <> " = " <> emitBoxed String argAlive expr <> "; ") (tmpVar <> ".as_str()")
-             else
-               Tuple ("let " <> tmpVar <> " = " <> emitBoxed Any argAlive expr <> "; ") (tmpVar <> ".unwrap_string_ref()")
+        _ -> fallbackStr
   in case directCallName currentMod fn, argsArr of
     -- Partial 3-arg comparators: zero-alloc Func2::Static!
     Just "Data_Ord_ordIntImpl", [ lt, eq, gt ]

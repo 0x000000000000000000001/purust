@@ -158,20 +158,43 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     _ ->
                       case Map.lookup nm reuseContext.unboxedVars of
                         Just (UnboxedEither _ rTy) | modName == "Data_Either" && cName == "Right" && fieldIdx == 0 ->
-                          let fb = if unwrapType rTy == String then "(&**__f)" else "__f.unwrap_string_ref()"
-                          in "match " <> nm <> " { std::result::Result::Ok(ref __f) => " <> fb <> ", _ => unreachable!() }"
+                          let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false rTy
+                          in if fRepr == "purust_core::PursString" || fRepr == "String" then
+                               "match &" <> nm <> " { std::result::Result::Ok(ref __f) => __f.as_str(), _ => unreachable!() }"
+                             else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then
+                               "match &" <> nm <> " { std::result::Result::Ok(ref __f) => __f.unwrap_string_ref(), _ => unreachable!() }"
+                             else "(" <> mkFallbackStr unit <> ").as_str()"
                         Just (UnboxedEither lTy _) | modName == "Data_Either" && cName == "Left" && fieldIdx == 0 ->
-                          let fb = if unwrapType lTy == String then "(&**__f)" else "__f.unwrap_string_ref()"
-                          in "match " <> nm <> " { std::result::Result::Err(ref __f) => " <> fb <> ", _ => unreachable!() }"
+                          let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false lTy
+                          in if fRepr == "purust_core::PursString" || fRepr == "String" then
+                               "match &" <> nm <> " { std::result::Result::Err(ref __f) => __f.as_str(), _ => unreachable!() }"
+                             else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then
+                               "match &" <> nm <> " { std::result::Result::Err(ref __f) => __f.unwrap_string_ref(), _ => unreachable!() }"
+                             else "(" <> mkFallbackStr unit <> ").as_str()"
+                        Just (UnboxedEitherTuple lTy _ _) | modName == "Data_Either" && cName == "Left" && fieldIdx == 0 ->
+                          let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false lTy
+                          in if fRepr == "purust_core::PursString" || fRepr == "String" then
+                               "match &" <> nm <> " { std::result::Result::Err(ref __f) => __f.as_str(), _ => unreachable!() }"
+                             else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then
+                               "match &" <> nm <> " { std::result::Result::Err(ref __f) => __f.unwrap_string_ref(), _ => unreachable!() }"
+                             else "(" <> mkFallbackStr unit <> ").as_str()"
                         Just (UnboxedTuple t0 t1) | modName == "Data_Tuple" && cName == "Tuple" && (fieldIdx == 0 || fieldIdx == 1) ->
                           let fTy = if fieldIdx == 0 then t0 else t1
-                          in if unwrapType fTy == String then "&*(" <> nm <> ")." <> show fieldIdx
-                             else "(" <> nm <> ")." <> show fieldIdx <> ".unwrap_string_ref()"
+                              fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
+                          in if fRepr == "purust_core::PursString" || fRepr == "String" then "(" <> nm <> ")." <> show fieldIdx <> ".as_str()"
+                             else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then "(" <> nm <> ")." <> show fieldIdx <> ".unwrap_string_ref()"
+                             else "(" <> mkFallbackStr unit <> ").as_str()"
                         Just (UnboxedMaybe fTy) | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
-                          let fb = if unwrapType fTy == String then "(&**__f)" else "__f.unwrap_string_ref()"
-                          in "match " <> nm <> " { std::option::Option::Some(ref __f) => " <> fb <> ", _ => unreachable!() }"
+                          let fRepr = codegenExprTypeWithValueEnums valueEnums currentMod false fTy
+                          in if fRepr == "purust_core::PursString" || fRepr == "String" then
+                               "match &" <> nm <> " { std::option::Option::Some(ref __f) => __f.as_str(), _ => unreachable!() }"
+                             else if fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" then
+                               "match &" <> nm <> " { std::option::Option::Some(ref __f) => __f.unwrap_string_ref(), _ => unreachable!() }"
+                             else "(" <> mkFallbackStr unit <> ").as_str()"
                         Just UnboxedMaybeRef | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
                           "match " <> nm <> " { std::option::Option::Some(__f) => __f.unwrap_string_ref(), _ => unreachable!() }"
+                        Just UnboxedMaybeStrRef | modName == "Data_Maybe" && cName == "Just" && fieldIdx == 0 ->
+                          "match " <> nm <> " { std::option::Option::Some(__f) => __f, _ => unreachable!() }"
                         Just (UnboxedMaybeAdtRef _) -> "(" <> mkFallbackStr unit <> ").as_str()"
                         Just _ -> "(" <> mkFallbackStr unit <> ").as_str()"
                         Nothing ->
