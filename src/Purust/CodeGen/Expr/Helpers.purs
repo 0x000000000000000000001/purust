@@ -208,7 +208,19 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
             if Array.any (\field -> Array.elem field [ "", "unwrap", "clone", "as_ref", "vals", "call" ]) projection.fields
               then Nothing
               else localName projection.root >>= \name ->
-            case projection.fields of
+            let rootTy0 = inferTypeExpr currentMod aritiesMap globalClassFields bound projection.root
+                directRec = case Map.lookup name reuseContext.directRecPtrVars of
+                  Just dr -> Just { structName: dr.structName, fieldSet: dr.fieldSet, ptrVar: dr.ptrVar }
+                  Nothing -> case Map.lookup name reuseContext.unboxedVars of
+                    Just (UnboxedClosedRecord sn) ->
+                      case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes rootTy0 of
+                        Just rec | rec.structName == sn -> Just { structName: sn, fieldSet: rec.fieldSet, ptrVar: name }
+                        _ -> Nothing
+                    _ -> Nothing
+                isUnboxedClosedRec = case Map.lookup name reuseContext.unboxedVars of
+                  Just (UnboxedClosedRecord _) -> true
+                  _ -> false
+            in case projection.fields of
               [ k ]
                 | Just rs <- Map.lookup name reuseContext.unboxedRecStateVars
                 , Just f <- Array.find (\x -> x.prop == k) rs.fields ->
@@ -219,7 +231,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                 , Just (Tuple _ fTy) <- Array.index fs fIdx ->
                     pure (boxUnbox renames valueEnums globalClassFields currentMod expected fTy ("(" <> name <> "." <> show fIdx <> ")"))
               [ k ]
-                | Just dr <- Map.lookup name reuseContext.directRecPtrVars
+                | Just dr <- directRec
                 , Set.member k dr.fieldSet ->
                     let directVal = case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k of
                           Just fk ->
@@ -259,8 +271,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                           Nothing -> Nothing
                   _ ->
                     let rootRef = if Set.member name reuseContext.borrowedRefValVars then name else "&(" <> name <> ")"
-                        rootTy = inferTypeExpr currentMod aritiesMap globalClassFields bound projection.root
-                    in case Map.lookup name reuseContext.directRecPtrVars, Array.uncons projection.fields of
+                    in case directRec, Array.uncons projection.fields of
                       Just dr, Just { head: f0, tail: rest } | Set.member f0 dr.fieldSet ->
                         case lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName f0 of
                           Just (FieldRecord childSn _ _) ->
@@ -274,7 +285,7 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                             let firstRef = case mbFk0 of
                                   Just fk -> "(&(" <> fieldKindBoxExpr fk (dr.ptrVar <> "." <> recordFieldIdent renames f0) <> "))"
                                   Nothing -> "(" <> dr.ptrVar <> "." <> recordFieldIdent renames f0 <> ".as_ref().unwrap())"
-                                nextTyMb = case unwrapType rootTy of
+                                nextTyMb = case unwrapType rootTy0 of
                                   Record (Row rowFs _) -> map (\(Tuple _ t) -> t) (Array.find (\(Tuple fk _) -> fk == f0) rowFs)
                                   _ -> Nothing
                             in case nextTyMb >>= \nt -> emitChainedDirectScalar firstRef nt rest 0 of
@@ -282,7 +293,8 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                               Nothing ->
                                 let path = firstRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") rest
                                 in pure ("/* purust record: borrowed scalar */(" <> path <> ")." <> method <> "()")
-                      _, _ -> case emitChainedDirectScalar rootRef rootTy projection.fields 0 of
+                      _, _ | isUnboxedClosedRec -> Nothing
+                      _, _ -> case emitChainedDirectScalar rootRef rootTy0 projection.fields 0 of
                         Just directCode -> pure ("/* purust record: direct scalar */" <> directCode)
                         Nothing ->
                           let path = rootRef <> Array.foldMap (\field -> ".__purust_borrow_" <> fieldBase renames field <> "()") projection.fields
