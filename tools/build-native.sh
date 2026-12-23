@@ -109,9 +109,9 @@ cp "$ROOT/Cargo.toml" "$WORK/Cargo.toml"
   echo "      path: \"$PBO_DIR\""
   echo "    mu:"
   echo "      path: \"$MU_DIR\""
-  if [[ -d "$HTDOCS/purwgsl-router/kernel" ]]; then
+  if [[ -d "$HTDOCS/purwgsl/kernel" ]]; then
     echo "    purwgsl-kernel:"
-    echo "      path: \"$HTDOCS/purwgsl-router/kernel\""
+    echo "      path: \"$HTDOCS/purwgsl/kernel\""
   elif [[ -d "$HTDOCS/purwgsl/kernel" ]]; then
     echo "    purwgsl-kernel:"
     echo "      path: \"$HTDOCS/purwgsl/kernel\""

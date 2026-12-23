@@ -15,7 +15,7 @@ export function nativeWorkspaceConfig(root) {
   }
   const optimizer = resolve(root, '../../purescript-backend-optimizer-purust');
   if (!existsSync(join(optimizer, 'spago.yaml'))) throw new Error(`Missing optimizer: ${optimizer}`);
-  const purwgslKernel = resolve(root, '../../purwgsl-router/kernel');
+  const purwgslKernel = resolve(root, '../../purwgsl/kernel');
   if (!existsSync(join(purwgslKernel, 'spago.yaml'))) throw new Error(`Missing purwgsl-kernel: ${purwgslKernel}`);
   const packages = new Map([['backend-optimizer', optimizer], ['purwgsl-kernel', purwgslKernel]]);
   for (const name of readdirSync(dirname(root)).sort()) {

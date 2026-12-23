@@ -691,7 +691,7 @@
         "path": "../../mu-purust"
       },
       "purwgsl-kernel": {
-        "path": "../../purwgsl-router/kernel"
+        "path": "../../purwgsl/kernel"
       },
       "st": {
         "path": "../purust-st"
@@ -1583,7 +1583,7 @@
     },
     "purwgsl-kernel": {
       "type": "local",
-      "path": "../../purwgsl-router/kernel",
+      "path": "../../purwgsl/kernel",
       "dependencies": [
         "arrays",
         "backend-optimizer",
