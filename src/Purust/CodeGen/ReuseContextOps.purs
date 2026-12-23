@@ -559,6 +559,7 @@ emptyReuseContext =
   , activeScopedEnv: Nothing
   , cowStrTupleFns: Map.empty
   , targetCowStr: false
+  , labelDepth: 0
   , devMode: false
   , autoPar: true, threadedMode: false, privateArcAdts: Set.empty, localPureFns: Map.empty, gpuCtx: Nothing, extGpuMods: Map.empty, explainRouting: false
   }

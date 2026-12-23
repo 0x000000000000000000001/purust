@@ -496,6 +496,7 @@ type ReuseContext =
   , activeScopedEnv :: Maybe ActiveScopedEnv
   , cowStrTupleFns :: Map String { strSlot :: Int, strParamIdx :: Int }
   , targetCowStr :: Boolean
+  , labelDepth :: Int
   , devMode :: Boolean, autoPar :: Boolean, threadedMode :: Boolean, privateArcAdts :: Set String, localPureFns :: Map String PureFnInfo, gpuCtx :: Maybe BackendModule, extGpuMods :: Map String GpuExportMod, explainRouting :: Boolean
   }
 

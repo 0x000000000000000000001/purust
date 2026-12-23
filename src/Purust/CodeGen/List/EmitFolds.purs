@@ -81,8 +81,8 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
           ListTransformMap f -> Set.union acc (freeVariables f)
           ListTransformFilter p -> Set.union acc (freeVariables p)) Set.empty transforms
         -- Emit inline filter/map stages operating directly on the streamed element.
-        buildTransformPipelineWith :: String -> ExprType -> Boolean -> Set.Set String -> Maybe { code :: String, curVar :: String, curTy :: ExprType, curIsRef :: Boolean }
-        buildTransformPipelineWith skipStmt initTy initIsRef stepAlive =
+        buildTransformPipelineWith :: ReuseContext -> String -> ExprType -> Boolean -> Set.Set String -> Maybe { code :: String, curVar :: String, curTy :: ExprType, curIsRef :: Boolean }
+        buildTransformPipelineWith pipeCtx skipStmt initTy initIsRef stepAlive =
           Array.foldl (\mbSt (Tuple idx tr) -> do
             st <- mbSt
             case tr of
@@ -96,7 +96,7 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
                                 else boxUnbox renames valueEnums globalClassFields currentMod pTy st.curTy
                                   (if isCopyScalarTy st.curTy then st.curVar else st.curVar <> ".clone()")
                       bindP = if p0 /= "_" then "let mut " <> p0 <> " = " <> valExpr <> "; " else ""
-                      pRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields pBound pAlive false pBody
+                      pRaw = emitExpr renames valueEnums currentMod allZeroArity pipeCtx (argLoopContext mbLoop) aritiesMap globalClassFields pBound pAlive false pBody
                       pCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields pBound pBody) pRaw
                   in Just (st { code = st.code <> "        if !({ " <> bindP <> pCode <> " }) { " <> skipStmt <> " }\n" })
                 _ -> Nothing
@@ -112,13 +112,13 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
                       valExpr = if st.curIsRef then unboxBorrowedVal pTy st.curVar
                                 else boxUnbox renames valueEnums globalClassFields currentMod pTy st.curTy st.curVar
                       bindP = if p0 /= "_" then "let mut " <> p0 <> " = " <> valExpr <> "; " else ""
-                      mRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields mBound mAlive false mBody
+                      mRaw = emitExpr renames valueEnums currentMod allZeroArity pipeCtx (argLoopContext mbLoop) aritiesMap globalClassFields mBound mAlive false mBody
                       mCode = boxUnbox renames valueEnums globalClassFields currentMod mOutTy mOutRawTy mRaw
                       nextVar = "__lf_s" <> show idx
                   in Just { code: st.code <> "        let " <> nextVar <> ": " <> mOutTyStr <> " = { " <> bindP <> mCode <> " };\n", curVar: nextVar, curTy: mOutTy, curIsRef: false }
                 _ -> Nothing
           ) (Just { code: "", curVar: "__lf_h", curTy: initTy, curIsRef: initIsRef }) (Array.mapWithIndex Tuple transforms)
-        buildTransformPipelineFrom = buildTransformPipelineWith "continue;"
+        buildTransformPipelineFrom = buildTransformPipelineWith reuseContext "continue;"
         buildTransformPipeline = buildTransformPipelineFrom Any true
         retList code = Just (boxUnbox renames valueEnums globalClassFields currentMod appTy listTy code)
       in case call of
@@ -622,17 +622,19 @@ emitListCallWithTransforms emitExpr renames valueEnums currentMod allZeroArity r
                       stepAlive = Set.unions [ alive, zOuterFree, fOuterFree, transformFreeVars ]
                       prodAlive = Set.unions [ alive, freeVariables foldFn, freeVariables zipFn, transformFreeVars ]
                   in if canFuseIntoProd then
-                       let prodOut = emitProducerToVecWith emitExpr (\rawProdElTy ->
+                       let stepLabel = "'__lf_step_" <> show reuseContext.labelDepth
+                           pipeCtx = reuseContext { labelDepth = reuseContext.labelDepth + 1 }
+                           prodOut = emitProducerToVecWith emitExpr (\rawProdElTy ->
                              map (\pipe ->
                                let pushExpr = if pipe.curIsRef then "(" <> pipe.curVar <> ").clone()" else pipe.curVar
                                in { outElemTy: pipe.curTy
                                   , emitPush: \elemExpr ->
-                                      "'__lf_step: { let __lf_h = " <> elemExpr <> ";\n" <>
+                                      stepLabel <> ": { let __lf_h = " <> elemExpr <> ";\n" <>
                                       pipe.code <>
                                       "            __defor_vec.push(" <> pushExpr <> "); }\n"
                                   }
-                             ) (buildTransformPipelineWith "break '__lf_step;" rawProdElTy false stepAlive)
-                           ) renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound prodAlive matchedProd
+                             ) (buildTransformPipelineWith pipeCtx ("break " <> stepLabel <> ";") rawProdElTy false stepAlive)
+                           ) renames valueEnums currentMod allZeroArity pipeCtx mbLoop aritiesMap globalClassFields bound prodAlive matchedProd
                            initCode = emitBoxed accTy (Set.unions [ alive, freeVariables foldFn, freeVariables zipFn, transformFreeVars, freeVariables list ]) init
                            readVecElem ty idxExpr =
                              if isCopyScalarTy prodOut.elemTy then

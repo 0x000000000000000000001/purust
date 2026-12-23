@@ -668,18 +668,20 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
           loopStartExpr = if plan.needZeroStart then "0_usize" else if Array.null plan.provenSTRoEntries then "(" <> plan.idxVar <> " as usize)" else "__rng_start"
           narrowI32Decls = foldMap (\v -> "        let mut " <> v <> ": i32 = " <> v <> " as i32;\n") plan.narrowI32Vars
           widenI32Decls = foldMap (\v -> "        let mut " <> v <> ": i64 = " <> v <> " as i64;\n") plan.narrowI32Vars
+          earlyLabel = "'__purust_rng_early_" <> show r.labelDepth
           baseContReuse = r
             { countedLoopBounds = Just plan.clb
             , localInt32Vars = Set.union r.localInt32Vars (Set.fromFoldable plan.narrowI32Vars)
+            , labelDepth = if plan.hasEarlyExit then r.labelDepth + 1 else r.labelDepth
             }
           emitForWith ctx =
             let bodyCode = emitExpr renames valueEnums currentMod allZeroArity ctx stLoop aritiesMap globalClassFields effBound loopBodyAlive true plan.hdr.contArm
             in if plan.hasEarlyExit then
-                 "'__purust_rng_early: {\n"
+                 earlyLabel <> ": {\n"
                  <> "            for __rng_j in " <> loopStartExpr <> "..__rng_end_excl {\n"
                  <> "                let mut " <> plan.idxVar <> ": i64 = __rng_j as i64;\n"
                  <> "                #[allow(unreachable_code)]\n"
-                 <> "                { let __rng_ret = { " <> bodyCode <> " }; break '__purust_rng_early std::option::Option::Some(__rng_ret); }\n"
+                 <> "                { let __rng_ret = { " <> bodyCode <> " }; break " <> earlyLabel <> " std::option::Option::Some(__rng_ret); }\n"
                  <> "            }\n"
                  <> "            std::option::Option::None\n"
                  <> "        }"
