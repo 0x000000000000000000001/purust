@@ -257,10 +257,11 @@ checkIntRefUsage
   -> Boolean
   -> NeutralExpr
   -> Maybe Boolean
-checkIntRefUsage = checkRefUsage true
+checkIntRefUsage = checkRefUsage true false
 
 checkRefUsage
   :: Boolean
+  -> Boolean
   -> String
   -> Map String DirectEffFnInfo
   -> Map String ExprType
@@ -270,7 +271,7 @@ checkRefUsage
   -> Boolean
   -> NeutralExpr
   -> Maybe Boolean
-checkRefUsage intOnly currentMod directEffFns aritiesMap globalClassFields initBound targetVar isST = go Map.empty initBound
+checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFields initBound targetVar isST = go Map.empty initBound
   where
   identOf mbId lvl = case mbId of
     Just (Ident n) -> sanitizeIdent n
@@ -353,6 +354,7 @@ checkRefUsage intOnly currentMod directEffFns aritiesMap globalClassFields initB
         in if Array.all (\(Tuple _ v) -> not (Set.member targetVar (freeVariables v))) bindsArr then
              if Array.elem targetVar bindNames then Just false
              else go (Array.foldl (flip Map.delete) recMap bindNames) curB b
+           else if devMode then Nothing
            else case bindsArr of
              [ Tuple (Ident _) val ] ->
                let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curB val
@@ -454,7 +456,7 @@ canScalarizeLocalIntRef
   -> Boolean
 canScalarizeLocalIntRef currentMod reuseContext aritiesMap globalClassFields bound targetVar isST body =
   targetVar /= "_"
-    && isJust (checkRefUsage true currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
+    && isJust (checkRefUsage true reuseContext.devMode currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
 
 canScalarizeLocalValRef
   :: String
@@ -468,7 +470,7 @@ canScalarizeLocalValRef
   -> Boolean
 canScalarizeLocalValRef currentMod reuseContext aritiesMap globalClassFields bound targetVar isST body =
   targetVar /= "_"
-    && isJust (checkRefUsage false currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
+    && isJust (checkRefUsage false reuseContext.devMode currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
 
 -- Replace a non-escaping static record state in `tailRecM` with stack-local
 -- scalar variables so iterations never allocate/drop a heap record.

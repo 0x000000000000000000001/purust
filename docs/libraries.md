@@ -109,7 +109,7 @@ workspace:
       ref: d25f1dcad8acf3523eca160053d9bdd092e62b09
     js-promise:
       git: https://github.com/0x000000000000000000001/purust-js-promise.git
-      ref: 87f396dcef8715b5d8a89f6010fdf3f0366b10ac
+      ref: 3eeff6a0912af3314354adcfba7d73ea84c7c51f
     js-promise-aff:
       git: https://github.com/0x000000000000000000001/purust-js-promise-aff.git
       ref: 412a74179d64af38dfe1fc8b448605be0e103f1f
@@ -240,7 +240,7 @@ workspace:
 | `integers` | [purust-integers](https://github.com/0x000000000000000000001/purust-integers) | `74642e3d9966` |
 | `js-bigints` | [purust-js-bigints](https://github.com/0x000000000000000000001/purust-js-bigints) | `b645b17aa1bf` |
 | `js-date` | [purust-js-date](https://github.com/0x000000000000000000001/purust-js-date) | `d25f1dcad8ac` |
-| `js-promise` | [purust-js-promise](https://github.com/0x000000000000000000001/purust-js-promise) | `87f396dcef87` |
+| `js-promise` | [purust-js-promise](https://github.com/0x000000000000000000001/purust-js-promise) | `3eeff6a0912a` |
 | `js-promise-aff` | [purust-js-promise-aff](https://github.com/0x000000000000000000001/purust-js-promise-aff) | `412a74179d64` |
 | `lazy` | [purust-lazy](https://github.com/0x000000000000000000001/purust-lazy) | `7aeaa6100877` |
 | `node-buffer` | [purust-node-buffer](https://github.com/0x000000000000000000001/purust-node-buffer) | `4396d3edc87a` |

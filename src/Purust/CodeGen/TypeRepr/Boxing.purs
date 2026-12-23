@@ -91,8 +91,8 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                   && String.contains (Pattern "_a0.as_str().cmp(_a1.as_str())") code
                   && codegenExprTypeWithValueEnumsPure (Set.toMap valueEnums) currentMod true actRet == retStr then
                   String.replaceAll (Pattern "_a0.as_str().cmp(_a1.as_str())") (Replacement "_a0.unwrap_string_ref().cmp(_a1.unwrap_string_ref())")
-                    (String.replaceAll (Pattern "String, String") (Replacement "crate::UnknownType, crate::UnknownType")
-                      (String.replaceAll (Pattern "_a0: String, _a1: String") (Replacement "_a0: crate::UnknownType, _a1: crate::UnknownType") code))
+                    (String.replaceAll (Pattern "purust_core::PursString, purust_core::PursString") (Replacement "crate::UnknownType, crate::UnknownType")
+                      (String.replaceAll (Pattern "_a0: purust_core::PursString, _a1: purust_core::PursString") (Replacement "_a0: crate::UnknownType, _a1: crate::UnknownType") code))
                 else if isClosedStaticFunc actArity code then
                   "purust_core::Func" <> show expArity <> "::Static(|" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet actRet ("(" <> code <> ")(" <> argsCall <> ")") <> " } as fn(" <> String.joinWith ", " expArgTypes <> ") -> " <> retStr <> ")"
                 else

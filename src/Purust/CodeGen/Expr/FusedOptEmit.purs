@@ -144,7 +144,7 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
           in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ Int, Int ] ordAdt) staticFn)
     Just "Data_Ord_ordStringImpl", [ lt, eq, gt ]
       | Just tLt <- classifyOrderingTag lt, Just tEq <- classifyOrderingTag eq, Just tGt <- classifyOrderingTag gt ->
-          let staticFn = "purust_core::Func2::Static(|_a0: String, _a1: String| -> " <> ordTyStr <> " { match _a0.as_str().cmp(_a1.as_str()) { std::cmp::Ordering::Less => " <> tagCtor tLt <> ", std::cmp::Ordering::Equal => " <> tagCtor tEq <> ", std::cmp::Ordering::Greater => " <> tagCtor tGt <> " } } as fn(String, String) -> " <> ordTyStr <> ")"
+          let staticFn = "purust_core::Func2::Static(|_a0: purust_core::PursString, _a1: purust_core::PursString| -> " <> ordTyStr <> " { match _a0.as_str().cmp(_a1.as_str()) { std::cmp::Ordering::Less => " <> tagCtor tLt <> ", std::cmp::Ordering::Equal => " <> tagCtor tEq <> ", std::cmp::Ordering::Greater => " <> tagCtor tGt <> " } } as fn(purust_core::PursString, purust_core::PursString) -> " <> ordTyStr <> ")"
           in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ String, String ] ordAdt) staticFn)
     Just "Data_Ord_ordNumberImpl", [ lt, eq, gt ]
       | Just tLt <- classifyOrderingTag lt, Just tEq <- classifyOrderingTag eq, Just tGt <- classifyOrderingTag gt ->

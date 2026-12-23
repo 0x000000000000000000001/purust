@@ -433,7 +433,8 @@ tryEmitFlatLetChain ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArit
 
 tryEmitFlatMapLet :: ExprCtx -> String -> Map.Map String ExprType -> Maybe LoopContext -> (Unit -> Set.Set String) -> NeutralExpr -> NeutralExpr -> Maybe String
 tryEmitFlatMapLet { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } name newBound newMbLoop aliveForValOf val body =
-  map (\fm ->
+  if reuseContext.devMode then Nothing
+  else map (\fm ->
     let fmProd = emitFlatMapProducer emitExpr renames valueEnums currentMod allZeroArity boxCtx mbLoop aritiesMap globalClassFields bound (aliveForValOf unit) name fm
         fmReuse = reuseContext
           { flatMapVars = Map.insert name fm.kind reuseContext.flatMapVars

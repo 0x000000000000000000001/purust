@@ -500,7 +500,9 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
             else if canScalarizeLocalValRef currentMod reuseContext aritiesMap globalClassFields bound name isST body
             then Just { initE, isST, isInt: false }
             else Nothing
-          mbLocalRef = case stripCodegenWrappers realVal of
+          mbLocalRef =
+            if not inEffectBlock then Nothing
+            else case stripCodegenWrappers realVal of
             NeutralExpr (PrimEffect (EffectRefNew initE)) -> pickLocalRef initE true
             NeutralExpr (App fn args)
               | [ initE ] <- NonEmptyArray.toArray args

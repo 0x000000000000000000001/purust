@@ -339,6 +339,7 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
                    recMap' = Array.foldl (flip Map.delete) recMap bindNames
                in if Set.isEmpty tSet' then Just emptyRes
                   else go recMap' stEnv' tSet' curBound lrBody
+             else if reuseContext.devMode then Nothing
              else case bindsArr of
                [ Tuple (Ident _) val ] ->
                  let recValTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val

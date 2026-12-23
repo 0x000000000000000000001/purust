@@ -348,8 +348,10 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
           lTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound lVal
       in go mbSelf (Map.insert lNm lTy curBound) lBody
     NeutralExpr (LetRec _ binds lBody) ->
-      let bindsArr = NonEmptyArray.toArray binds
-      in case bindsArr of
+      if reuseContext.devMode then Nothing
+      else
+        let bindsArr = NonEmptyArray.toArray binds
+        in case bindsArr of
         [ Tuple (Ident _) val ] ->
           let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
           in case matchInlineEffectLetRec currentMod valTy bindsArr lBody of

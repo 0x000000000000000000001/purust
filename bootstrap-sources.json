@@ -6,7 +6,7 @@
   },
   "frontend": {
     "url": "https://github.com/0x000000000000000000001/mu.git",
-    "rev": "478463ad9b3d5702130b385620ed957a28073a28"
+    "rev": "172bdfc9ae2174a4ac90b89cdbafa00327aa29a8"
   },
   "optimizer": {
     "url": "https://github.com/0x000000000000000000001/purescript-backend-optimizer.git",
@@ -120,7 +120,7 @@
     },
     "js-promise": {
       "url": "https://github.com/0x000000000000000000001/purust-js-promise.git",
-      "rev": "87f396dcef8715b5d8a89f6010fdf3f0366b10ac"
+      "rev": "3eeff6a0912af3314354adcfba7d73ea84c7c51f"
     },
     "js-promise-aff": {
       "url": "https://github.com/0x000000000000000000001/purust-js-promise-aff.git",
