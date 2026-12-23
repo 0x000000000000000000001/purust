@@ -28,6 +28,7 @@ import Purust.Ffi.Types
   , asMaybe
   , asNullable
   , asTuple
+  , isPsChar
   , isPsString
   , matchStructFields
   , opaqueHandleSet
@@ -66,6 +67,9 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
     RIsize -> intWideRet expr
     RU64 -> intWideRet expr
     RU32 -> intWideRet expr
+    RU16 | isPsChar psTy ->
+      let ch = "purust_core::purust_char_from_code_unit(" <> expr <> ")"
+      in if targetIsBoxed then "purust_core::Value::Char(" <> ch <> ")" else ch
     RU16 -> intRet expr
     RU8 -> intRet expr
     RUsize -> intWideRet expr
@@ -118,6 +122,12 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
           let elExpr = adaptReturn cfg parsed handleModes elemPs true "crate::UnknownType" elemRust "__el"
           in "purust_core::mk_array((" <> expr <> ").into_iter().map(|__el| " <> elExpr <> ").collect())"
 
+    RGeneric _ ->
+      if not targetIsBoxed && String.indexOf (Pattern "std::rc::Rc<") targetAbiTy == Just 0 then
+        expr
+      else
+        adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy (RValue false) expr
+
     RValue _ ->
       if targetIsBoxed then expr
       else unboxValueToAbi cfg psTy targetAbiTy expr
@@ -144,6 +154,16 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
             someExpr = adaptReturn cfg parsed handleModes innerPs true "crate::UnknownType" innerRust "__v"
             rcExpr = "match " <> expr <> " { std::option::Option::Some(__v) => purust_core::adt_new(" <> maybePath <> "::Just(" <> someExpr <> ")), std::option::Option::None => purust_core::adt_new(" <> maybePath <> "::Nothing) }"
           in if targetIsBoxed then "purust_core::Value::box_shared(" <> rcExpr <> ")" else rcExpr
+
+    RResult (RTuple (RRef (RAny _)) (RNamed "Range" [RUsize])) (RSlice RU16) | isPsString psTy ->
+      let ownedRet = "match " <> expr <> " { std::result::Result::Ok((__o, __r)) => __o.downcast_ref::<purust_core::PursString>().expect(\"string slice owner\").slice_bytes(__r.start, __r.end), std::result::Result::Err(__u) => purust_core::PursString::from_utf16(__u) }"
+      in if targetIsBoxed then "purust_core::Value::SharedString(" <> ownedRet <> ")" else ownedRet
+
+    RResult RStr (RSlice RU16) | isPsString psTy ->
+      "match " <> expr <> " { std::result::Result::Ok(__s) => " <> strRet "__s" <> ", std::result::Result::Err(__u) => " <> utf16SliceRet "__u" <> " }"
+
+    RResult RStr (RVec RU16) | isPsString psTy ->
+      "match " <> expr <> " { std::result::Result::Ok(__s) => " <> strRet "__s" <> ", std::result::Result::Err(__u) => " <> utf16SliceRet "__u.as_slice()" <> " }"
 
     RResult okRust errRust ->
       let
@@ -250,11 +270,12 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
     let enc = "purust_core::PursString::from_utf8_owned(" <> sOwned <> ")"
     in if targetIsBoxed then "purust_core::Value::SharedString(" <> enc <> ")" else enc
   utf16SliceRet sliceExpr =
-    let raw = "purust_core::purust_string_from_utf16(" <> sliceExpr <> ")"
-    in if targetIsBoxed then
-         "purust_core::Value::SharedString(purust_core::PursString::from_std_string(" <> raw <> "))"
-       else if targetAbiTy == "String" then raw
-       else "purust_core::PursString::from_std_string(" <> raw <> ")"
+    if targetIsBoxed then
+      "purust_core::Value::SharedString(purust_core::PursString::from_utf16(" <> sliceExpr <> "))"
+    else if targetAbiTy == "String" then
+      "purust_core::purust_string_from_utf16(" <> sliceExpr <> ")"
+    else
+      "purust_core::PursString::from_utf16(" <> sliceExpr <> ")"
   intSliceRet e =
     "purust_core::mk_int_array((" <> e <> ").iter().map(|__el| (*__el) as i64).collect())"
 

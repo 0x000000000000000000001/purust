@@ -39,6 +39,7 @@ module Purust.Analysis.RecordLayouts
   , recordStackBytes
   , isStackEligibleRecord
   , isAllCopyRecord
+  , isFlatArrayRecord
   , isInlineCopyRecord
   ) where
 
@@ -253,6 +254,16 @@ isAllCopyRecord layouts structName fields =
   not (Array.null fields) && Array.all (\f -> case lookupRecordFieldKind layouts structName f of
     Just _ -> true
     Nothing -> false) fields
+
+-- | True when a closed record is eligible for flat contiguous `Vec<Record_R>`
+-- | array storage (`NativeArrayOwner::FlatRecords`): all fields must be unboxed
+-- | `Copy` scalars/records within one 64-byte cache line. Non-`Copy` records
+-- | with heap-allocated fields stay in standard `Value::Array` to preserve O(1)
+-- | structural sharing, `PhaseArena` storage, and `boxed_array_slice_now()` fast
+-- | paths without per-element `get_v` re-boxing.
+isFlatArrayRecord :: TypedRecordLayouts -> String -> Array String -> Boolean
+isFlatArrayRecord layouts structName fields =
+  isAllCopyRecord layouts structName fields && recordStackBytes layouts structName fields <= maxEmbeddedRecordFieldBytes
 
 -- | True when every field of `structName` is an unboxed scalar/record (`Copy`) and
 -- | the packed struct fits in `Value`'s existing 16-byte non-niche payload

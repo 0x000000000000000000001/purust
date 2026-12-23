@@ -516,8 +516,8 @@ test('structural assertions: FlatRecords, FlatRecFns, static slices, stack array
   assert.match(preludeSample, /Record_active_energy_tag\(InlineRec<Record_active_energy_tag>\)/, 'Record_active_energy_tag (16B) must be InlineRec');
   assert.doesNotMatch(preludeSample, /Record_w_x_y_z\(InlineRec<Record_w_x_y_z>\)/, 'Record_w_x_y_z (32B >16B) must stay boxed in PurustRecord');
   assert.doesNotMatch(preludeSample, /Record_adt_flag_label_score_step\(InlineRec</, 'Record_adt_flag_label_score_step (>16B non-Copy) must stay boxed');
-  assert.match(preludeSample, /impl FlatRecordElem for Record_w_x_y_z/, 'Vec4 (>16B) must implement FlatRecordElem');
-  assert.match(preludeSample, /impl FlatRecordElem for Record_adt_flag_label_score_step/, 'Rich (>16B non-Copy) must implement FlatRecordElem');
+  assert.match(preludeSample, /impl FlatRecordElem for Record_w_x_y_z/, 'Vec4 (>16B Copy) must implement FlatRecordElem');
+  assert.doesNotMatch(preludeSample, /impl FlatRecordElem for Record_adt_flag_label_score_step/, 'non-Copy Rich must stay in Value::Array (no FlatRecordElem)');
 
   assert.match(rustCode, /fn FlatRecSuite_constInts__static_slice\(/, 'constInts should emit static slice companion');
   assert.match(rustCode, /fn FlatRecSuite_constPairs__static_slice\(/, 'constPairs should emit static slice companion');
@@ -526,13 +526,12 @@ test('structural assertions: FlatRecords, FlatRecFns, static slices, stack array
   assert.match(rustCode, /fn FlatRecSuite_addVec4__flatrec\(/, 'addVec4 (>16B) should emit __flatrec companion');
   assert.match(rustCode, /__sa_arr_purs_local_\d+: \[i64; 3\]/, 'localInts should promote to stack [i64; 3]');
   assert.match(rustCode, /__sa_arr_purs_local_\d+: \[purust_core::Record_hi_lo; 2\]/, 'lut should promote to stack [Record_hi_lo; 2]');
-  assert.match(rustCode, /try_mut_flat_records::<purust_core::Record_w_x_y_z>/, 'scaleVec4 (>16B) should emit Perceus flat map');
-  assert.match(rustCode, /try_mut_flat_records::<purust_core::Record_adt_flag_label_score_step>/, 'bumpRich (>16B non-Copy) should emit Perceus flat map');
+  assert.match(rustCode, /try_mut_flat_records::<purust_core::Record_w_x_y_z>/, 'scaleVec4 (>16B Copy) should emit Perceus flat map');
+  assert.doesNotMatch(rustCode, /try_mut_flat_records::<purust_core::Record_adt_flag_label_score_step>/, 'non-Copy Rich stays in Value::Array to preserve sharing');
   assert.match(rustCode, /borrow_flat_records::<purust_core::Record_active_energy_tag>/, 'sumMixEnergy should use flat foldl fast path');
   assert.match(rustCode, /let mut __ab_buf: \[purust_core::Record_hi_lo; 3\]/, 'stepPairs should emit Option 2 stack buffer reuse');
-  assert.match(rustCode, /let mut __ab_buf: \[purust_core::Record_adt_flag_label_score_step; 3\]/, 'stepRichBind (>16B non-Copy) should emit Option 2 stack buffer reuse');
   assert.match(rustCode, /let mut __ab_buf: \[purust_core::Record_active_energy_tag; 3\]/, 'stepMixBind (16B mixed) should emit Option 2 stack buffer reuse');
-  assert.match(rustCode, /\.try_mut_flat_records::<purust_core::Record_adt_flag_label_score_step>\(\)\.filter\(\|__s\| __s\.len\(\) == 3\)/, 'Option 2 must guard reuse on exact len == K');
+  assert.match(rustCode, /\.try_mut_flat_records::<purust_core::Record_active_energy_tag>\(\)\.filter\(\|__s\| __s\.len\(\) == 3\)/, 'Option 2 must guard reuse on exact len == K');
 });
 
 function runMode(threaded) {
@@ -608,9 +607,9 @@ fn main() {
     assert_eq!(v4_unique.array_get(1).get_w().unwrap_number(), 3.0);
     assert_eq!(v4_unique.array_get(1).get_x().unwrap_number(), 5.0);
 
-    // 3. >16B non-Copy Rich record (String + ADT + Boolean + Number + Int): Update + aliasing + Drop
+    // 3. >16B non-Copy Rich record (String + ADT + Boolean + Number + Int): stays in Value::Array (no FlatRecords re-boxing)
     let rich = ${M}_mkRichArr(PursString::from_std_string("hello".into()), 10.5);
-    assert!(rich.borrow_flat_records::<Record_adt_flag_label_score_step>().is_some());
+    assert!(rich.boxed_array_slice_now().is_some());
     let rich_aliased = ${M}_bumpRich(5, rich.clone());
     assert_eq!(rich_aliased.array_get(0).get_step().unwrap_int(), 6);
     assert_eq!(rich_aliased.array_get(0).get_score().unwrap_number(), 10.75);
@@ -718,16 +717,14 @@ fn main() {
     assert_eq!(long_out.array_len(), 3);
 
     //    (d) >16B non-Copy Rich record (String + ADT + Boolean + Number IEEE-754 + Int):
-    //        unique reuse, aliased CoW, AND len != K fallback!
-    let mk_rich3 = || mk_flat_records(vec![
-        Record_adt_flag_label_score_step { adt: Some(Value::box_shared(${threaded ? 'std::sync::Arc' : 'std::rc::Rc'}::new(Tag::TagA(1)))), flag: true, label: Some(mk_shared_string("r0")), score: f64::NAN, step: 1 },
-        Record_adt_flag_label_score_step { adt: Some(Value::box_shared(${threaded ? 'std::sync::Arc' : 'std::rc::Rc'}::new(Tag::TagB))), flag: false, label: Some(mk_shared_string("r1")), score: -0.0, step: 2 },
-        Record_adt_flag_label_score_step { adt: Some(Value::box_shared(${threaded ? 'std::sync::Arc' : 'std::rc::Rc'}::new(Tag::TagA(3)))), flag: true, label: Some(mk_shared_string("r2")), score: f64::INFINITY, step: 3 },
+    //        stays in Value::Array, verifying aliasing, unique ownership, AND len != K!
+    let mk_rich3 = || mk_array(vec![
+        Record_adt_flag_label_score_step::into_value(Record_adt_flag_label_score_step { adt: Some(Value::box_shared(${threaded ? 'std::sync::Arc' : 'std::rc::Rc'}::new(Tag::TagA(1)))), flag: true, label: Some(mk_shared_string("r0")), score: f64::NAN, step: 1 }),
+        Record_adt_flag_label_score_step::into_value(Record_adt_flag_label_score_step { adt: Some(Value::box_shared(${threaded ? 'std::sync::Arc' : 'std::rc::Rc'}::new(Tag::TagB))), flag: false, label: Some(mk_shared_string("r1")), score: -0.0, step: 2 }),
+        Record_adt_flag_label_score_step::into_value(Record_adt_flag_label_score_step { adt: Some(Value::box_shared(${threaded ? 'std::sync::Arc' : 'std::rc::Rc'}::new(Tag::TagA(3)))), flag: true, label: Some(mk_shared_string("r2")), score: f64::INFINITY, step: 3 }),
     ]);
     let r3_shared = mk_rich3();
-    let r3_shared_ptr = r3_shared.borrow_flat_records::<Record_adt_flag_label_score_step>().unwrap().as_ptr();
     let r3_shared_out = ${M}_stepRichBind(r3_shared.clone());
-    assert_ne!(r3_shared_ptr, r3_shared_out.borrow_flat_records::<Record_adt_flag_label_score_step>().unwrap().as_ptr());
     assert_eq!(r3_shared.array_get(0).get_label().unwrap_string_ref(), "r0");
     assert_eq!(r3_shared.array_get(0).get_step().unwrap_int(), 1);
     assert_eq!(r3_shared_out.array_get(0).get_label().unwrap_string_ref(), "r1");
@@ -736,11 +733,9 @@ fn main() {
     assert_eq!(r3_shared_out.array_get(1).get_label().unwrap_string_ref(), "r2");
     assert!(r3_shared_out.array_get(1).get_score().unwrap_number().is_infinite());
     assert_eq!(r3_shared_out.array_get(2).get_label().unwrap_string_ref(), "def");
-    // Unique owner reuse on non-Copy Rich record
+    // Unique owner execution on non-Copy Rich record
     let r3_uniq = mk_rich3();
-    let r3_uniq_ptr = r3_uniq.borrow_flat_records::<Record_adt_flag_label_score_step>().unwrap().as_ptr();
     let r3_uniq_out = ${M}_stepRichBind(r3_uniq);
-    assert_eq!(r3_uniq_ptr, r3_uniq_out.borrow_flat_records::<Record_adt_flag_label_score_step>().unwrap().as_ptr(), "unique non-Copy Rich K=3 must reuse in place");
     assert_eq!(r3_uniq_out.array_get(0).get_step().unwrap_int(), 102);
     // Size mismatch (len = 2 != 3) on non-Copy Rich record
     let r2_short = ${M}_mkRichArr(PursString::from_std_string("s0".into()), 4.5);

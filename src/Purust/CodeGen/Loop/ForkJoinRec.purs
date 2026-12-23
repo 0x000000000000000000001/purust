@@ -21,7 +21,7 @@ import Data.String as String
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendSyntax(..), Level(..), Pair(..))
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Purust.CodeGen.Array.AutoPar (estimateExprCost, isPureExprWith, isValueSendSync)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
@@ -286,7 +286,7 @@ extractForkJoinSites currentMod identName arity retTy expr =
             in { calls: Array.snoc st.calls { args, tmpName: t.nm, tmpLvl: t.lvl }, expr: t.ref }
           _ | d <= 0 -> { calls: st.calls, expr: sub }
           _ -> case stripCodegenWrappers sub of
-            NeutralExpr (PrimOp (Op2 op a b)) ->
+            NeutralExpr (PrimOp (Op2 op a b)) | op /= OpBooleanAnd && op /= OpBooleanOr ->
               let rA = stepDepth (d - 1) st a
                   rB = stepDepth (d - 1) { calls: rA.calls, expr: b } b
               in { calls: rB.calls, expr: NeutralExpr (PrimOp (Op2 op rA.expr rB.expr)) }
@@ -316,7 +316,7 @@ extractForkJoinSites currentMod identName arity retTy expr =
           Just { calls, rewritten, preLets: [] }
         else Nothing
     in case stripCodegenWrappers e of
-      NeutralExpr (PrimOp (Op2 _ _ _)) ->
+      NeutralExpr (PrimOp (Op2 op _ _)) | op /= OpBooleanAnd && op /= OpBooleanOr ->
         let r = stepDepth 3 { calls: [], expr: e } e
         in finish r.calls r.expr
       NeutralExpr (CtorSaturated _ _ _ _ _) ->

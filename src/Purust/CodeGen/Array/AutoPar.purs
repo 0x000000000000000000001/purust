@@ -311,12 +311,12 @@ computeModulePureFnsWithForeign valueEnums currentMod aritiesMap externalPureFns
              let est0 = if isPureConst && hasKnownTy then { ops: 0, hasLoop: false } else estimateExprCost currentMod knownMap selfNames unwrappedBody
                  est = if g.recursive then
                          let trip = fromMaybe 16 (extractLoopTripHint "" unwrappedBody unwrappedBody)
-                             scaled = min 500000 (max 1 est0.ops * trip)
+                             scaled = min 50000 (max 1 est0.ops * trip)
                          in { ops: max 32 scaled, hasLoop: true }
                        else est0
                  wgslOk = hasKnownTy && not g.recursive && isWgslEligibleBinding currentMod knownMap Set.empty rawTy expr
              in Map.insert fullName
-                  { cost: min 500000 est.ops
+                  { cost: min 50000 est.ops
                   , hasLoop: est.hasLoop
                   , sendSyncRc: rcOk
                   , sendSyncArc: sigOk
@@ -579,7 +579,7 @@ hasSpecialLocalCaptureExceptSlices r v =
 estimateExprCost :: String -> Map String PureFnInfo -> Set String -> NeutralExpr -> CostEst
 estimateExprCost currentMod pureFns allowedRec = go
   where
-  addC a b = { ops: min 500000 (a.ops + b.ops), hasLoop: a.hasLoop || b.hasLoop }
+  addC a b = { ops: min 50000 (a.ops + b.ops), hasLoop: a.hasLoop || b.hasLoop }
   maxC a b = { ops: max a.ops b.ops, hasLoop: a.hasLoop || b.hasLoop }
   go expr = case stripCodegenWrappers expr of
     NeutralExpr (Local _ _) -> { ops: 0, hasLoop: false }
@@ -615,16 +615,16 @@ estimateExprCost currentMod pureFns allowedRec = go
                 NeutralExpr (Lit (LitInt a)), NeutralExpr (Lit (LitInt b)) | b > a -> min 4096 (b - a)
                 _, _ -> 32
               bc = go body
-          in addC (addC (go lo) (go hi)) { ops: min 500000 (max 32 (max 1 bc.ops * trip)), hasLoop: true }
+          in addC (addC (go lo) (go hi)) { ops: min 50000 (max 32 (max 1 bc.ops * trip)), hasLoop: true }
         Just "Control_Monad_ST_Internal_while", [ cond, body ] ->
           let c = addC (go cond) (go body)
-          in { ops: min 500000 (max 64 (max 1 c.ops * 32)), hasLoop: true }
+          in { ops: min 50000 (max 64 (max 1 c.ops * 32)), hasLoop: true }
         Just "Control_Monad_ST_Internal_until", [ cond ] ->
           let c = go cond
-          in { ops: min 500000 (max 64 (max 1 c.ops * 32)), hasLoop: true }
+          in { ops: min 50000 (max 64 (max 1 c.ops * 32)), hasLoop: true }
         Just "Control_Monad_ST_Internal_foreach", [ arrE, body ] ->
           let bc = go body
-          in addC (go arrE) { ops: min 500000 (max 32 (max 1 bc.ops * 32)), hasLoop: true }
+          in addC (go arrE) { ops: min 50000 (max 32 (max 1 bc.ops * 32)), hasLoop: true }
         _, _ -> case matchFusedOptCall currentMod expr of
           Just (OptArrayIndex arrE idxE) -> addC { ops: 3, hasLoop: false } (addC (go arrE) (go idxE))
           Just (OptArrayUpdateAt idxE valE arrE) -> addC { ops: 8, hasLoop: false } (addC (go idxE) (addC (go valE) (go arrE)))
@@ -633,7 +633,7 @@ estimateExprCost currentMod pureFns allowedRec = go
                 ac = foldl (\a e -> addC a (go e)) { ops: 0, hasLoop: false } argsArr
                 isLoopComb = maybe false isPureArrayLoopCombinator (directCallName currentMod fn)
             in if isLoopComb then
-                 addC { ops: min 500000 (max 32 (ac.ops * 8)), hasLoop: true } fc
+                 addC { ops: min 50000 (max 32 (ac.ops * 8)), hasLoop: true } fc
                else addC { ops: 1, hasLoop: false } (addC fc ac)
     NeutralExpr (UncurriedApp fn args) ->
       case directCallName currentMod fn, args of
@@ -646,7 +646,7 @@ estimateExprCost currentMod pureFns allowedRec = go
                 ac = foldl (\a e -> addC a (go e)) { ops: 0, hasLoop: false } args
                 isLoopComb = maybe false isPureArrayLoopCombinator (directCallName currentMod fn)
             in if isLoopComb then
-                 addC { ops: min 500000 (max 32 (ac.ops * 8)), hasLoop: true } fc
+                 addC { ops: min 50000 (max 32 (ac.ops * 8)), hasLoop: true } fc
                else addC { ops: 1, hasLoop: false } (addC fc ac)
     NeutralExpr (EffectDefer inner) -> go inner
     NeutralExpr (EffectPure inner) -> go inner
@@ -670,7 +670,7 @@ estimateExprCost currentMod pureFns allowedRec = go
       let loopsC = foldl (\acc (Tuple (Ident bName) rhs) ->
             let raw = go (stripLeadingLambdas rhs)
                 trip = fromMaybe 16 (extractLoopTripHint (sanitizeIdent bName) rhs body)
-                scaled = min 500000 (max 1 raw.ops * trip)
+                scaled = min 50000 (max 1 raw.ops * trip)
             in addC acc { ops: max 32 scaled, hasLoop: true }
           ) { ops: 0, hasLoop: false } (NonEmptyArray.toArray binds)
       in addC loopsC (go body)
@@ -757,21 +757,20 @@ planFromCost :: ParOpKind -> Int -> Boolean -> ParPlan
 planFromCost opKind rawOps hasLoop =
   let
     effOps = max 1 (if hasLoop then max 32 rawOps else rawOps)
-    veryHeavyLoop = hasLoop && effOps >= 100000
     heavyLoop = hasLoop && effOps >= 10000
     minLen = case opKind of
       ParMap ->
-        let cMin = max (if veryHeavyLoop then 4 else if heavyLoop then 16 else 64) ((1800000 + effOps - 1) / effOps)
+        let cMin = max (if heavyLoop then 16 else 64) ((1800000 + effOps - 1) / effOps)
         in if effOps <= 4 then max 200000 cMin
            else if effOps <= 12 then max 64000 cMin
            else cMin
       ParZipWith ->
-        let cMin = max (if veryHeavyLoop then 4 else if heavyLoop then 16 else 64) ((1800000 + effOps - 1) / effOps)
+        let cMin = max (if heavyLoop then 16 else 64) ((1800000 + effOps - 1) / effOps)
         in if effOps <= 4 then max 200000 cMin
            else if effOps <= 12 then max 64000 cMin
            else cMin
       ParFilter ->
-        let cMin = max (if veryHeavyLoop then 4 else if heavyLoop then 16 else 128) ((2200000 + effOps - 1) / effOps)
+        let cMin = max (if heavyLoop then 16 else 128) ((2200000 + effOps - 1) / effOps)
         in if effOps <= 8 then max 100000 cMin
            else cMin
       ParFold ->

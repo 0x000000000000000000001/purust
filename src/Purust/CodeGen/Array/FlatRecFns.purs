@@ -38,7 +38,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts, isAllCopyRecord, isInlineCopyRecord, isStackEligibleRecord, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts, isAllCopyRecord, isFlatArrayRecord, isInlineCopyRecord, isStackEligibleRecord, lookupRecordFieldKind)
 import Purust.CodeGen.Array.IntSliceCaps (onlyUsedAsIntArraySlice)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, continuesLoop, isEffectOrSTType, matchFusedOptCall, paramIsInvariantInSelfCalls)
 import Purust.CodeGen.Ir.Core (dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr, tcoLoopHead)
@@ -217,7 +217,7 @@ computeFlatRecFns typedLayouts renames valueEnums modNameStr knownShapes arities
             in if pSan == "_" || codegenExprTypeWithValueEnums valueEnums modNameStr false pTy /= "crate::UnknownType" then Nothing
                else case unwrapType pTy of
                  Array elTy -> case closedRecordStruct typedLayouts renames knownShapes elTy of
-                   Just rec | rec.structName /= "Record_a" && isInv && not (hasLetRecUsing pSan body) && onlyUsedAsIntArraySlice modNameStr pSan body ->
+                   Just rec | rec.structName /= "Record_a" && isFlatArrayRecord typedLayouts rec.structName (Array.fromFoldable rec.fieldSet) && isInv && not (hasLetRecUsing pSan body) && onlyUsedAsIntArraySlice modNameStr pSan body ->
                      Just { idx: i, kind: "slice", structName: rec.structName, fieldSet: rec.fieldSet }
                    _ -> Nothing
                  _ -> case closedRecordStruct typedLayouts renames knownShapes pTy of
@@ -494,6 +494,7 @@ collectFlatRecSliceReads currentMod reuseContext renames valueEnums bound elPara
         _ -> Nothing
       rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes elTy
       guard (rec.structName /= "Record_a")
+      guard (isFlatArrayRecord reuseContext.typedRecordLayouts rec.structName (Array.fromFoldable rec.fieldSet))
       guard (onlyUsedAsFlatRecSlice currentMod reuseContext.flatRecFns rec.structName nm body)
       pure { varName: nm, structName: rec.structName, fieldSet: rec.fieldSet, sliceVar: "__ab_fsl_" <> nm }
   ) (Array.fromFoldable (freeVariables body))
@@ -520,6 +521,7 @@ collectTopLevelFlatRecSliceParams valueEnums currentMod reuseContext renames par
       _ -> Nothing
     rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes elTy
     guard (rec.structName /= "Record_a")
+    guard (isFlatArrayRecord reuseContext.typedRecordLayouts rec.structName (Array.fromFoldable rec.fieldSet))
     guard (Set.member pSan (freeVariables body))
     guard (onlyUsedAsFlatRecSlice currentMod reuseContext.flatRecFns rec.structName pSan body)
     pure { varName: pSan, structName: rec.structName, fieldSet: rec.fieldSet, sliceVar: "__purust_fsl_" <> pSan }

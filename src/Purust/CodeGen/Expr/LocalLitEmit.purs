@@ -24,7 +24,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level)
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, isInlineCopyRecord, lookupRecordFieldKind, matchesTargetRecordStruct, resolveSpecializedRecordStruct)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, isFlatArrayRecord, isInlineCopyRecord, lookupRecordFieldKind, matchesTargetRecordStruct, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, copyScalarType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, boxedTyForUnboxed, inferTypeExpr, shadowReuseVars, unboxRet, viewSliceOf)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, rewriteDeadRecordBaseAccessesWith)
@@ -446,7 +446,7 @@ emitLitArray { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCon
                   recs <- traverse (\a ->
                     let aTy = inferTypeExpr currentMod aritiesMap globalClassFields bound a
                     in case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes aTy of
-                      Just r | r.structName /= "Record_a" -> Just r.structName
+                      Just r | r.structName /= "Record_a" && isFlatArrayRecord reuseContext.typedRecordLayouts r.structName (Array.fromFoldable r.fieldSet) -> Just r.structName
                       _ -> Nothing) arr
                   sn0 <- Array.head recs
                   guard (Array.all (_ == sn0) recs)

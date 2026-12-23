@@ -19,7 +19,7 @@ import { ordString } from '../../output/Data.Ord/index.js';
 import { Just } from '../../output/Data.Maybe/index.js';
 import { Tuple } from '../../output/Data.Tuple/index.js';
 import {
-  ADT, Any, Array as ArrTy, Boolean as BoolTy, ForAll, Func, Int, String as Str, TypeVar, Unit as UnitTy,
+  ADT, Any, Array as ArrTy, Boolean as BoolTy, Char as CharTy, ForAll, Func, Int, String as Str, TypeVar, Unit as UnitTy,
 } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
 
@@ -32,6 +32,7 @@ const maybeTy = (inner) => new ADT('Maybe', ['Data', 'Maybe', 'Maybe'], [inner])
 const nodeTy = new ADT('Node', ['Demo', 'Node'], []);
 const boxMapTy = (a) => new ADT('BoxMap', ['Demo', 'BoxMap'], [a]);
 const scopeHandleTy = (a) => new ADT('Scope', ['Demo', 'Scope'], [a]);
+const textBufTy = new ADT('TextBuf', ['Demo', 'TextBuf'], []);
 const tvA = new TypeVar('a');
 const tvB = new TypeVar('b');
 const tvR = new TypeVar('r');
@@ -39,6 +40,7 @@ const tvR = new TypeVar('r');
 const rustSource = `
 use std::any::Any;
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Mutex;
 
@@ -86,6 +88,74 @@ pub fn withScope<A: Clone, R>(seed: A, body: impl Fn(Scope<A>) -> R) -> R {
 pub fn readScope<A: Clone>(s: &Scope<A>) -> A {
     s.0.clone()
 }
+
+pub enum TextBuf {
+    Utf8(Box<dyn Any + 'static>, *const u8, usize),
+    Utf16(Vec<u16>),
+}
+unsafe impl Send for TextBuf {}
+unsafe impl Sync for TextBuf {}
+
+pub fn newTextBuf(src: Result<&str, Vec<u16>>) -> TextBuf {
+    match src {
+        Ok(s) => {
+            let b = Box::new(s.to_owned());
+            let (p, n) = (b.as_ptr(), b.len());
+            TextBuf::Utf8(b, p, n)
+        }
+        Err(u) => TextBuf::Utf16(u),
+    }
+}
+
+pub fn newSharedTextBuf<S: AsRef<str> + 'static>(src: Result<S, Vec<u16>>) -> TextBuf {
+    match src {
+        Ok(s) => {
+            let b = Box::new(s);
+            let sl: &str = (*b).as_ref();
+            let (p, n) = (sl.as_ptr(), sl.len());
+            TextBuf::Utf8(b, p, n)
+        }
+        Err(u) => TextBuf::Utf16(u),
+    }
+}
+
+pub fn readTextBuf(b: &TextBuf) -> Result<&str, &[u16]> {
+    match b {
+        TextBuf::Utf8(_, p, n) => Ok(unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(*p, *n)) }),
+        TextBuf::Utf16(u) => Err(u.as_slice()),
+    }
+}
+
+pub fn sliceSharedBuf(b: &TextBuf, lo: usize, hi: usize) -> Result<(&dyn Any, std::ops::Range<usize>), &[u16]> {
+    match b {
+        TextBuf::Utf8(owner, _, _) => Ok((&**owner, lo..hi)),
+        TextBuf::Utf16(u) => Err(&u[lo..hi]),
+    }
+}
+
+pub fn echoUnit(u: u16) -> u16 {
+    u
+}
+
+pub fn repeatEff<A>(n: i64, eff: impl Fn() -> A) -> Vec<A> {
+    (0..n).map(|_| eff()).collect()
+}
+
+pub fn sameDeref<T: Deref>(a: &T, b: &T) -> bool {
+    std::ptr::eq(&**a as *const _ as *const (), &**b as *const _ as *const ())
+}
+
+pub fn roundtripDeref<T: Deref + Clone + 'static>(
+    x: T,
+    eq: impl Fn(&T, &T) -> bool,
+    f: impl Fn(T) -> T,
+) -> T {
+    let boxed: Rc<dyn Any + 'static> = Rc::new(x.clone());
+    let back: &T = boxed.downcast_ref::<T>().expect("deref downcast");
+    assert!(sameDeref(&x, back));
+    assert!(eq(&x, back));
+    f(back.clone())
+}
 `;
 
 const foreigns = mkForeigns([
@@ -98,6 +168,14 @@ const foreigns = mkForeigns([
   ['mapEff', new ForAll('a', new ForAll('b', new Func([new Func([tvA], effTy(tvB)), new ArrTy(tvA)], effTy(new ArrTy(tvB)))))],
   ['withScope', new ForAll('a', new ForAll('r', new Func([tvA, new Func([scopeHandleTy(tvA)], effTy(tvR))], effTy(tvR))))],
   ['readScope', new ForAll('a', new Func([scopeHandleTy(tvA)], effTy(tvA)))],
+  ['newTextBuf', new Func([Str.value], textBufTy)],
+  ['newSharedTextBuf', new Func([Str.value], textBufTy)],
+  ['readTextBuf', new Func([textBufTy], Str.value)],
+  ['sliceSharedBuf', new Func([textBufTy, Int.value, Int.value], Str.value)],
+  ['echoUnit', new Func([CharTy.value], CharTy.value)],
+  ['repeatEff', new ForAll('a', new Func([Int.value, effTy(tvA)], effTy(new ArrTy(tvA))))],
+  ['sameDeref', new Func([nodeTy, nodeTy], BoolTy.value)],
+  ['roundtripDeref', new Func([nodeTy, new Func([nodeTy, nodeTy], BoolTy.value), new Func([nodeTy], nodeTy)], nodeTy)],
 ]);
 
 function compileAndRun(threaded) {
@@ -108,7 +186,7 @@ function compileAndRun(threaded) {
     valueEnums: emptyMap,
     fieldRenames: emptyMap,
     knownRecordShapes: emptySet,
-    foreignDataNames: ['BoxMap', 'Scope'],
+    foreignDataNames: ['BoxMap', 'Scope', 'TextBuf'],
   };
   const adapted = adaptFfi(cfg)(foreigns)(rustSource);
   assert.equal(adapted.isIdiomatic, true);
@@ -184,7 +262,7 @@ fn main() {
         let Node::Leaf(i, f, s, b) = &*a;
         std::rc::Rc::new(Node::Leaf(i + 1, *f, s.clone(), !b))
     });
-    let n3 = Demo_roundtripAny(n1.clone(), eq_fn, bump_fn);
+    let n3 = Demo_roundtripAny(n1.clone(), eq_fn.clone(), bump_fn.clone());
     assert!(matches!(&*n3, Node::Leaf(8, _, _, false)));
 
     // 3. Unit -> a bridged to impl Fn() -> A
@@ -206,6 +284,41 @@ fn main() {
     });
     let out = Demo_withScope__eff(Value::SharedString(PursString::from_str_slice("scoped")), body_fn);
     assert_eq!(out.unwrap_purs_string().as_str(), "scoped");
+
+    // 6. Lossless UTF-16 String <-> Result<&str, Vec<u16>> / Result<&str, &[u16]> and Char <-> u16
+    let b_ascii = Demo_newTextBuf__pborrow(&PursString::from_str_slice("hello"));
+    assert_eq!(Demo_readTextBuf__pborrow(&b_ascii).as_str(), "hello");
+    let b_bmp = Demo_newTextBuf__pborrow(&PursString::from_utf8_slice("© — café"));
+    assert_eq!(Demo_readTextBuf__pborrow(&b_bmp).as_str(), "© — café");
+    let lone = PursString::from_utf16(&[0x0041, 0xD83E, 0x0042]);
+    let b_lone = Demo_newTextBuf__pborrow(&lone);
+    assert_eq!(purust_core::purust_string_to_utf16(Demo_readTextBuf__pborrow(&b_lone).as_str()), vec![0x0041, 0xD83E, 0x0042]);
+    // 6b. Zero-copy shared String <-> Result<S, Vec<u16>> and sub-slice Result<(&dyn Any, Range<usize>), &[u16]>
+    let long_s = PursString::from_std_string("zero_copy_shared_typescript_source_file_content".into());
+    let b_shared = Demo_newSharedTextBuf(long_s.clone());
+    assert_eq!(Demo_readTextBuf__pborrow(&b_shared).as_str(), long_s.as_str());
+    let sub_s = Demo_sliceSharedBuf__pborrow(&b_shared, 10, 34);
+    assert_eq!(sub_s.as_str(), "shared_typescript_source");
+    let b_shared_lone = Demo_newSharedTextBuf(lone.clone());
+    assert_eq!(purust_core::purust_string_to_utf16(Demo_readTextBuf__pborrow(&b_shared_lone).as_str()), vec![0x0041, 0xD83E, 0x0042]);
+    let sur_ch = purust_core::purust_char_from_code_unit(0xD83E);
+    assert_eq!(Demo_echoUnit(sur_ch), sur_ch);
+
+    // 7. Multi-call Effect a callback (Fn, not just FnOnce)
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(10));
+    let c2 = counter.clone();
+    let eff_tick = Value::Func1(Func1::Shared(std::rc::Rc::new(move |_| {
+        Value::Int(c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+    })));
+    let ticks = Demo_repeatEff__eff(3, eff_tick).unwrap_array();
+    let tick_vals: Vec<i64> = ticks.iter().map(|v| v.unwrap_int()).collect();
+    assert_eq!(tick_vals, vec![10, 11, 12]);
+
+    // 8. Generic Deref + Clone + 'static passthrough (works on Rc, Arc, and PerceusPtr!)
+    assert!(Demo_sameDeref__pborrow(&n1, &adt_back));
+    assert!(!Demo_sameDeref__pborrow(&n1, &n2));
+    let n4 = Demo_roundtripDeref(n1.clone(), eq_fn, bump_fn);
+    assert!(matches!(&*n4, Node::Leaf(8, _, _, false)));
 
     println!("OK");
 }

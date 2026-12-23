@@ -25,7 +25,7 @@ import {
 } from '../../output/PureScript.Backend.Optimizer.CoreFn/index.js';
 import {
   Abs, Accessor, App, Branch, GetCtorField, Let, LetRec, Lit, Local,
-  Op1, Op2, OpAdd, OpIntBitXor, OpIntBitZeroFillShiftRight,
+  Op1, Op2, OpAdd, OpBooleanAnd, OpIntBitXor, OpIntBitZeroFillShiftRight,
   OpIntNum, OpIntOrd, OpIsTag, OpLte, OpMultiply, OpSubtract, Pair, PrimOp, Typed, Var,
 } from '../../output/PureScript.Backend.Optimizer.Syntax/index.js';
 import { threadedPrelude, threadedRust } from '../../src/Purust/Threading.js';
@@ -118,6 +118,18 @@ function buildModule() {
       call(self, [field('Node', 1, treeTy, t)], iTy));
     const body = typed(iTy, new Branch([new Pair(isTag('Leaf', t), leafArm)], nodeArm));
     return typed(new Func([treeTy], iTy), new Abs([p('t', 30)], body));
+  })();
+
+  // 3b. Short-circuiting `&&` predicate on a tree -> must NOT emit par_join_rec
+  const treeAllPos = (() => {
+    const t = loc(treeTy, 't', 35);
+    const self = modVar(M, 'treeAllPos', new Func([treeTy], Bool.value));
+    const leafArm = typed(Bool.value, new PrimOp(new Op2(new OpIntOrd(OpLte.value), litI(0), mkBitMixExpr(litI(16), field('Leaf', 0, iTy, t), 36))));
+    const nodeArm = typed(Bool.value, new PrimOp(new Op2(OpBooleanAnd.value,
+      call(self, [field('Node', 0, treeTy, t)], Bool.value),
+      call(self, [field('Node', 1, treeTy, t)], Bool.value))));
+    const body = typed(Bool.value, new Branch([new Pair(isTag('Leaf', t), leafArm)], nodeArm));
+    return typed(new Func([treeTy], Bool.value), new Abs([p('t', 35)], body));
   })();
 
   // 4. Control.Parallel 4-way Applicative pure fork-join
@@ -221,7 +233,7 @@ function buildModule() {
 
   const emptySpan = { start: { line: 1, column: 1 }, end: { line: 1, column: 1 } };
   const exports = [
-    'divSum', 'treeFold', 'treeTiny', 'parAp4', 'parApImpure',
+    'divSum', 'treeFold', 'treeTiny', 'treeAllPos', 'parAp4', 'parApImpure',
     'parList', 'parMap', 'parNea', 'parArrSeq', 'smallConstRangeRec',
   ];
   const coreFnMod = {
@@ -235,6 +247,7 @@ function buildModule() {
       { recursive: true, bindings: [new Tuple('divSum', divSum)] },
       { recursive: true, bindings: [new Tuple('treeFold', treeFold)] },
       { recursive: true, bindings: [new Tuple('treeTiny', treeTiny)] },
+      { recursive: true, bindings: [new Tuple('treeAllPos', treeAllPos)] },
       { recursive: false, bindings: [new Tuple('parAp4', parAp4)] },
       { recursive: false, bindings: [new Tuple('parApImpure', parApImpure)] },
       { recursive: false, bindings: [new Tuple('parList', parList)] },
@@ -260,6 +273,7 @@ function compileMod({ autoPar = true, autoGpu = true, threaded = false }) {
     new Tuple('P10Mod_divSum', new Func([iTy, iTy], iTy)),
     new Tuple('P10Mod_treeFold', new Func([treeTy], iTy)),
     new Tuple('P10Mod_treeTiny', new Func([treeTy], iTy)),
+    new Tuple('P10Mod_treeAllPos', new Func([treeTy], Bool.value)),
     new Tuple('P10Mod_parAp4', new Func([iTy], anyTy)),
     new Tuple('P10Mod_parApImpure', new Func([anyTy, anyTy], anyTy)),
     new Tuple('P10Mod_parList', new Func([listTy], anyTy)),
@@ -297,11 +311,13 @@ test('Phase 10 emits ForkJoinRec (Rc & Arc), Control.Parallel fork-join & traver
   assert.match(fnSlice(rcCode, 'P10Mod_treeFold'), /par_join_rec/, 'treeFold should emit par_join_rec in Rc');
   assert.match(fnSlice(rcCode, 'P10Mod_treeFold'), /RoSendPtr/, 'treeFold should emit zero-clone RoSendPtr in Rc');
   assert.ok(!fnSlice(rcCode, 'P10Mod_treeTiny').includes('par_join_rec'), 'trivial 3-op treeTiny must stay 1c');
+  assert.ok(!fnSlice(rcCode, 'P10Mod_treeAllPos').includes('par_join_rec'), 'short-circuiting && treeAllPos must not emit par_join_rec');
   assert.ok(!fnSlice(rcCode, 'P10Mod_smallConstRangeRec').includes('purust_gpu::'), 'constant small range 0..31 must not pull in purust_gpu::');
 
   const arcCode = compileMod({ autoPar: true, autoGpu: true, threaded: true });
   assert.match(fnSlice(arcCode, 'P10Mod_divSum'), /par_join_rec/);
   assert.match(fnSlice(arcCode, 'P10Mod_treeFold'), /RoSendPtr/);
+  assert.ok(!fnSlice(arcCode, 'P10Mod_treeAllPos').includes('par_join_rec'), 'short-circuiting && treeAllPos must not emit par_join_rec in Arc');
   assert.match(fnSlice(arcCode, 'P10Mod_parAp4'), /purust_aff_from_blocking/);
   assert.match(fnSlice(arcCode, 'P10Mod_parAp4'), /par_join\(/);
   assert.ok(!fnSlice(arcCode, 'P10Mod_parApImpure').includes('par_join('), 'effectful Aff Applicative must not use pure par_join');

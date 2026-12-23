@@ -373,7 +373,7 @@ pub fn sumU16Array(xs: &[u16]) -> i64 { xs.iter().map(|&n| n as i64).sum() }
   const res = adaptFfi(baseCfg)(foreigns)(rust);
   assert.equal(res.isIdiomatic, true);
   assert.match(res.code, /purust_core::purust_string_to_utf16\(a0\.as_str\(\)\)/);
-  assert.match(res.code, /purust_core::purust_string_from_utf16\(\(__res\)\.as_slice\(\)\)/);
+  assert.match(res.code, /purust_core::PursString::from_utf16\(\(__res\)\.as_slice\(\)\)/);
   assert.match(res.code, /pub fn Demo_utf16Echo__pborrow\(a0: &purust_core::PursString\)/);
   assert.match(res.code, /unwrap_array\(\)\.iter\(\)\.map\(\|__el\| \(\(__el\.clone\(\)\)\.unwrap_int\(\)\) as u16\)/);
   assert.doesNotMatch(res.code, /fn __purust_to_json/);
@@ -417,8 +417,8 @@ pub fn parseJson<R>(left: impl Fn(&str) -> R, right: impl Fn(Value) -> R, input:
   assert.match(res.code, /Purs_Data_Maybe::Maybe::Just\(__v\)/);
   // Option<Value> on Nullable Foreign still uses Data.Nullable
   assert.match(res.code, /Purs_Data_Nullable::Data_Nullable_notNull/);
-  // Generic <R> returning concrete Either unboxes via into_class_shared
-  assert.match(res.code, /\(__res\)\.into_class_shared::<Purs_Data_Either::Either>\(\)/);
+  // Generic <R> returning concrete Either passes Rc<Either> directly without boxing/unboxing
+  assert.match(res.code, /pub fn Demo_parseJson__pborrow\([^)]*\) -> std::rc::Rc<Purs_Data_Either::Either> \{[\s\S]*?__purust_ffi::parseJson[\s\S]*?let __out = __res;/);
   assert.match(res.code, /__cb0: serde_json::Value/);
 });
 

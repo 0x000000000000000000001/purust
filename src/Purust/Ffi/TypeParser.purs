@@ -40,6 +40,7 @@ data RustTy
   | RString
   | RRawString Boolean -- isRef
   | RValue Boolean     -- isRef
+  | RGeneric Boolean   -- isRef (unboxed fn type param T or &T)
   | RJsonValue Boolean -- isRef (`serde_json::Value`)
   | RAny Boolean       -- sendSync (`dyn std::any::Any [+ Send + Sync]`)
   | RCancelToken Boolean -- isRef

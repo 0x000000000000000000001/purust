@@ -16,7 +16,7 @@ import Data.String as String
 import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts, fieldKindCoreBoxExpr, fieldKindRustType, fieldKindStoreExpr, isInlineCopyRecord, lookupRecordFieldKind, specializedShapesFromLayouts, valueEnumFieldsFromLayouts)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts, fieldKindCoreBoxExpr, fieldKindRustType, fieldKindStoreExpr, isFlatArrayRecord, isInlineCopyRecord, lookupRecordFieldKind, specializedShapesFromLayouts, valueEnumFieldsFromLayouts)
 import Purust.Threading (CoreUsageFilter)
 
 -- The caller resolves record labels once for the whole compilation. Keeping
@@ -394,12 +394,14 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
             "        fields.insert(name.to_owned(), value);\n" <>
             "        Some(Value::DynamicRecord(perceus_ptr::PerceusPtr::new(fields)))\n" <>
             "    }\n}\n\n" <>
-            "impl FlatRecordElem for " <> structName <> " {\n" <>
-            "    #[inline(always)]\n" <>
-            "    fn into_val(self) -> Value { Self::into_value(self) }\n" <>
-            "    #[inline(always)]\n" <>
-            "    fn from_val_opt(v: &Value) -> Option<Self> { Self::borrow_from_value(v.resolve()).cloned() }\n" <>
-            "}\n\n"
+            (if isFlatArrayRecord typedLayouts structName structFields then
+              "impl FlatRecordElem for " <> structName <> " {\n" <>
+              "    #[inline(always)]\n" <>
+              "    fn into_val(self) -> Value { Self::into_value(self) }\n" <>
+              "    #[inline(always)]\n" <>
+              "    fn from_val_opt(v: &Value) -> Option<Self> { Self::borrow_from_value(v.resolve()).cloned() }\n" <>
+              "}\n\n"
+             else "")
       in deriveAttr <> "\npub struct " <> structName <> " {\n" <>
          Array.foldMap (\f ->
            let rustTy = case lookupRecordFieldKind typedLayouts structName f of

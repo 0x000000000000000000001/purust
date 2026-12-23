@@ -63,6 +63,10 @@ adaptCallback cfg parsed handleModes adaptInline psTy abiTy cbRustArgs cbRustRet
     renderCbParam i rTy =
       let targetAbi = cbParamTargetAbi i
       in case resolveAliasWith opaqueHandles parsed rTy of
+        RGeneric false | String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
+          "__cb" <> show i <> ": " <> targetAbi
+        RGeneric true | String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
+          "__cb" <> show i <> ": &" <> targetAbi
         RSmartPtr { kind, inner: RValue false } | (kind == "Rc" || kind == "Arc") && String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
           "__cb" <> show i <> ": " <> targetAbi
         RRef (RSmartPtr { kind, inner: RValue false }) | (kind == "Rc" || kind == "Arc") && String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
@@ -84,6 +88,10 @@ adaptCallback cfg parsed handleModes adaptInline psTy abiTy cbRustArgs cbRustRet
             targetAbi = cbParamTargetAbi i
             boxed = info.isUncurried || targetAbi == "crate::UnknownType"
           in case resolveAliasWith opaqueHandles parsed rTy of
+            RGeneric true | String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
+              "(__cb" <> show i <> ").clone()"
+            RGeneric false | String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
+              "__cb" <> show i
             RRef (RSmartPtr { kind, inner: RValue false }) | (kind == "Rc" || kind == "Arc") && String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
               "(__cb" <> show i <> ").clone()"
             RSmartPtr { kind, inner: RValue false } | (kind == "Rc" || kind == "Arc") && String.indexOf (Pattern "std::rc::Rc<") targetAbi == Just 0 ->
@@ -95,12 +103,12 @@ adaptCallback cfg parsed handleModes adaptInline psTy abiTy cbRustArgs cbRustRet
       else codegenExprTypeWithValueEnums cfg.valueEnums cfg.modName true info.psRet
     mkInvoke fnExpr argExprs =
       if info.arity == 0 && info.isEffectRet then
-        "let __cb_raw = (" <> fnExpr <> ").unwrap_func1()(purust_core::Value::Unit);"
+        "let __cb_raw = (" <> fnExpr <> ").clone().unwrap_func1()(purust_core::Value::Unit);"
       else
         let
           invokeExpr =
             if info.isUncurried || abiTy == "crate::UnknownType" then
-              "(" <> fnExpr <> ").unwrap_func" <> show info.arity <> "()(" <> String.joinWith ", " argExprs <> ")"
+              "(" <> fnExpr <> ").clone().unwrap_func" <> show info.arity <> "()(" <> String.joinWith ", " argExprs <> ")"
             else
               "(" <> fnExpr <> ")(" <> String.joinWith ", " argExprs <> ")"
         in if info.isEffectRet then
@@ -169,6 +177,8 @@ renderRustParamType = case _ of
   RRawString false -> "purust_core::RawString"
   RValue true -> "&purust_core::Value"
   RValue false -> "purust_core::Value"
+  RGeneric true -> "&purust_core::Value"
+  RGeneric false -> "purust_core::Value"
   RJsonValue true -> "&serde_json::Value"
   RJsonValue false -> "serde_json::Value"
   RAny true -> "dyn std::any::Any + Send + Sync"

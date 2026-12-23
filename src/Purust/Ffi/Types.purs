@@ -14,13 +14,16 @@ module Purust.Ffi.Types
   , asTuple
   , asArrayElem
   , asClosedRecord
+  , isPsChar
   , isPsString
   , isPsUnit
   , matchStructFields
   , resolveAlias
   , resolveAliasWith
+  , resolveFnTypes
   , resolveRustTy
   , resolveRustTyWith
+  , fnTurbofish
   , opaqueHandleSet
   ) where
 
@@ -39,7 +42,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import Purust.DataLayout (ValueEnums)
-import Purust.Ffi.Parser (ParsedRustFile, RustParam, RustTy(..))
+import Purust.Ffi.Parser (ParsedRustFile, RustFn, RustParam, RustTy(..))
 
 type IdiomaticFfiConfig =
   { modName :: String
@@ -184,6 +187,13 @@ asClosedRecord ty = case peelForAll ty of
         if Array.any (\(Tuple k' _) -> k' == k) acc then acc else Array.snoc acc (Tuple k v)
     in foldl step [] fs
 
+isPsChar :: ExprType -> Boolean
+isPsChar ty = case peelForAll ty of
+  Char -> true
+  other -> case asAdt other of
+    Just adt -> adtModAndName adt == Tuple "Prim" "Char"
+    Nothing -> false
+
 isPsString :: ExprType -> Boolean
 isPsString ty = case peelForAll ty of
   String -> true
@@ -288,4 +298,81 @@ resolveRustTyWith opaqueHandles tpSet parsed = go 6
     RFuncN f -> RFuncN (f { args = map (go (n - 1)) f.args, ret = go (n - 1) f.ret })
     RSmartPtr s -> RSmartPtr (s { inner = go (n - 1) s.inner })
     _ -> ty
+
+resolveFnTypes :: Set String -> ParsedRustFile -> RustFn -> RustFn
+resolveFnTypes opaqueHandles parsed fn =
+  let
+    tpSet = Set.fromFoldable fn.typeParams
+    allTys = Array.snoc (map _.ty fn.params) fn.retTy
+    bareTpSet = Set.fromFoldable $ Array.filter (\tp ->
+      Array.any (\p -> rustTyMentionsName tp p.ty) fn.params
+        && not (Array.any (rustTyMentionsInContainer tp) allTys)
+    ) fn.typeParams
+    res = resolveRustTyWith opaqueHandles tpSet parsed
+    resTop = case _ of
+      RNamed name [] | Set.member name bareTpSet -> RGeneric false
+      RRef (RNamed name []) | Set.member name bareTpSet -> RGeneric true
+      RResult (RNamed name []) (RVec RU16) | Array.elem name fn.typeParams -> RResult (RGeneric false) (RVec RU16)
+      RImplFn f -> RImplFn { args: map resTop f.args, ret: resTop f.ret }
+      other -> res other
+  in fn
+    { params = map (\p -> p { ty = resTop p.ty }) fn.params
+    , retTy = resTop fn.retTy
+    }
+
+rustTyMentionsInContainer :: String -> RustTy -> Boolean
+rustTyMentionsInContainer target = go
+  where
+  go = case _ of
+    RNamed _ args -> not (Array.null args) && Array.any (rustTyMentionsName target) args
+    ROption a -> rustTyMentionsName target a
+    RResult a b -> rustTyMentionsName target a || rustTyMentionsName target b
+    RVec a -> rustTyMentionsName target a
+    RSlice a -> rustTyMentionsName target a
+    RUnsizedSlice a -> rustTyMentionsName target a
+    RCow a -> rustTyMentionsName target a
+    RImplAsRef a -> rustTyMentionsName target a
+    RImplInto a -> rustTyMentionsName target a
+    RImplIntoIter a -> rustTyMentionsName target a
+    RTuple a b -> rustTyMentionsName target a || rustTyMentionsName target b
+    RFuture a -> rustTyMentionsName target a
+    RSmartPtr s -> rustTyMentionsName target s.inner
+    RFuncN f -> Array.any (rustTyMentionsName target) f.args || rustTyMentionsName target f.ret
+    RRef a -> go a
+    RMutRef a -> go a
+    RImplFn f -> Array.any go f.args || go f.ret
+    _ -> false
+
+rustTyMentionsName :: String -> RustTy -> Boolean
+rustTyMentionsName target = go
+  where
+  go = case _ of
+    RNamed name args -> name == target || Array.any go args
+    ROption a -> go a
+    RResult a b -> go a || go b
+    RVec a -> go a
+    RSlice a -> go a
+    RUnsizedSlice a -> go a
+    RCow a -> go a
+    RImplAsRef a -> go a
+    RImplInto a -> go a
+    RImplIntoIter a -> go a
+    RTuple a b -> go a || go b
+    RFuture a -> go a
+    RRef a -> go a
+    RMutRef a -> go a
+    RSmartPtr s -> go s.inner
+    RImplFn f -> Array.any go f.args || go f.ret
+    RFuncN f -> Array.any go f.args || go f.ret
+    _ -> false
+
+fnTurbofish :: ParsedRustFile -> RustFn -> String
+fnTurbofish parsed fn
+  | Array.null fn.typeParams || fn.hasLifetimeParams = ""
+  | otherwise =
+      let
+        origParams = fromMaybe fn.params (map _.params (Array.find (\f -> f.rustName == fn.rustName) parsed.fns))
+        inParams tp = Array.any (\p -> rustTyMentionsName tp p.ty) origParams
+      in if Array.all inParams fn.typeParams then ""
+         else "::<" <> String.joinWith ", " (map (\tp -> if inParams tp then "_" else "purust_core::Value") fn.typeParams) <> ">"
 

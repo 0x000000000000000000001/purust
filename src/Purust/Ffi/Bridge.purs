@@ -47,7 +47,8 @@ import Purust.Ffi.Types
   , isPsUnit
   , opaqueHandleSet
   , resolveAliasWith
-  , resolveRustTyWith
+  , resolveFnTypes
+  , fnTurbofish
   )
 
 type FfiDirectEff =
@@ -273,6 +274,7 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
                     Just "purust_core::PursString", RStr -> Just i
                     Just "purust_core::PursString", RImplAsRef (RNamed "str" []) -> Just i
                     Just "purust_core::PursString", RSlice RU16 | isPsString psArg -> Just i
+                    Just "purust_core::PursString", RResult RStr (RVec RU16) | isPsString psArg -> Just i
                     Just "purust_core::PursString", RRef (RNamed "PursString" []) -> Just i
                     Just abiTy, RRef (RNamed name _)
                       | String.indexOf (Pattern "std::rc::Rc<") abiTy == Just 0
@@ -281,6 +283,8 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
                     Just abiTy, RRef (RSmartPtr { kind, inner: RValue false })
                       | (kind == "Rc" || kind == "Arc")
                       , String.indexOf (Pattern "std::rc::Rc<") abiTy == Just 0 -> Just i
+                    Just abiTy, RGeneric true
+                      | String.indexOf (Pattern "std::rc::Rc<") abiTy == Just 0 -> Just i
                     _, _ -> Nothing
                 ) resolvedFn.params
               body = emitFnBridgeBody cfg parsed handleModes guardFastExn candPborrowIdxs rawName resolvedFn argTypes abiArgTys retType abiRetTy
@@ -299,49 +303,6 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
                 ) abiArgTys
                 pborrowCode = pborrowSig <> " {\n" <> body <> "\n}\n\n" <> sig <> " {\n    " <> bridgeName <> "__pborrow(" <> String.joinWith ", " pborrowCallArgs <> ")\n}"
               in Just { rawName, code: pborrowCode, directEff: Nothing, pborrow: Just (Tuple bridgeName pborrowIdxs), usesJson }
-
-resolveFnTypes :: Set String -> ParsedRustFile -> RustFn -> RustFn
-resolveFnTypes opaqueHandles parsed fn =
-  let
-    tpSet = Set.fromFoldable fn.typeParams
-    res = resolveRustTyWith opaqueHandles tpSet parsed
-  in fn
-    { params = map (\p -> p { ty = res p.ty }) fn.params
-    , retTy = res fn.retTy
-    }
-
-rustTyMentionsName :: String -> RustTy -> Boolean
-rustTyMentionsName target = go
-  where
-  go = case _ of
-    RNamed name args -> name == target || Array.any go args
-    ROption a -> go a
-    RResult a b -> go a || go b
-    RVec a -> go a
-    RSlice a -> go a
-    RUnsizedSlice a -> go a
-    RCow a -> go a
-    RImplAsRef a -> go a
-    RImplInto a -> go a
-    RImplIntoIter a -> go a
-    RTuple a b -> go a || go b
-    RFuture a -> go a
-    RRef a -> go a
-    RMutRef a -> go a
-    RSmartPtr s -> go s.inner
-    RImplFn f -> Array.any go f.args || go f.ret
-    RFuncN f -> Array.any go f.args || go f.ret
-    _ -> false
-
-fnTurbofish :: ParsedRustFile -> RustFn -> String
-fnTurbofish parsed fn
-  | Array.null fn.typeParams || fn.hasLifetimeParams = ""
-  | otherwise =
-      let
-        origParams = fromMaybe fn.params (map _.params (Array.find (\f -> f.rustName == fn.rustName) parsed.fns))
-        inParams tp = Array.any (\p -> rustTyMentionsName tp p.ty) origParams
-      in if Array.all inParams fn.typeParams then ""
-         else "::<" <> String.joinWith ", " (map (\tp -> if inParams tp then "_" else "purust_core::Value") fn.typeParams) <> ">"
 
 arityMismatchBody :: String -> String -> String -> Int -> Int -> String
 arityMismatchBody modName rawName rustName expected actual =

@@ -318,7 +318,8 @@ test('structural assertions: non-tail concatArray/reverse/slice in TCO loop and 
     generated.indexOf(`pub fn ${M}_bumpNestedBoxes`),
     generated.indexOf(`pub fn ${M}_sumWithRecParamInLetRec`),
   );
-  assert.match(bumpSrc, /__fr_slot_/, 'nested flat-record map must use distinct per-element slot variables');
+  // Non-Copy nested record arrays stay in Value::Array (no FlatRecords re-boxing)
+  assert.doesNotMatch(bumpSrc, /mk_flat_records/, 'non-Copy nested record maps must stay in Value::Array');
 });
 
 function buildAndRun(threaded) {
@@ -397,23 +398,24 @@ fn main() {
     assert!(item_score(&collected[1]).is_nan(), "NaN must survive flat-record collection");
     assert!(item_score(&collected[2]).is_sign_negative() && item_score(&collected[2]) == 0.0, "-0.0 sign must survive");
 
-    // 2. Nested flat-record map-in-map
-    let box_arr = mk_flat_records(vec![
-        Record_items_tag {
-            items: Some(mk_flat_records(vec![
-                Record_flag_id_label_score { flag: Some(Value::Bool(true)), id: Some(Value::Int(10)), label: Some(Value::SharedString(PursString::from_utf8_slice("x"))), score: Some(Value::Number(1.0)) },
-                Record_flag_id_label_score { flag: Some(Value::Bool(false)), id: Some(Value::Int(20)), label: Some(Value::SharedString(PursString::from_utf8_slice("y"))), score: Some(Value::Number(2.0)) },
+    // 2. Nested non-Copy record map-in-map (stays in Value::Array, preserving structural sharing)
+    let box_arr = mk_array(vec![
+        Record_items_tag::into_value(Record_items_tag {
+            items: Some(mk_array(vec![
+                mk_item(10, "x", 1.0, true),
+                mk_item(20, "y", 2.0, false),
             ])),
             tag: Some(Value::SharedString(PursString::from_utf8_slice("b0"))),
-        },
+        }),
     ]);
     let bumped = ${M}_bumpNestedBoxes(7, box_arr);
-    let boxes = bumped.borrow_flat_records::<Record_items_tag>().expect("outer flat records");
+    let boxes = bumped.boxed_array_slice_now().expect("outer boxed Value::Array");
     assert_eq!(boxes.len(), 1);
-    let inner = boxes[0].items.as_ref().unwrap().borrow_flat_records::<Record_flag_id_label_score>().expect("inner flat records");
-    assert_eq!(inner[0].id.as_ref().unwrap().unwrap_int(), 17);
-    assert_eq!(inner[1].id.as_ref().unwrap().unwrap_int(), 27);
-    assert_eq!(inner[0].score.as_ref().unwrap().unwrap_number(), 1.5);
+    let inner_val = Record_items_tag::borrow_from_value(&boxes[0]).unwrap().items.as_ref().unwrap();
+    let inner = inner_val.boxed_array_slice_now().expect("inner boxed Value::Array");
+    assert_eq!(item_id(&inner[0]), 17);
+    assert_eq!(item_id(&inner[1]), 27);
+    assert_eq!(item_score(&inner[0]), 1.5);
 
     // 3. FlatRecFn with LetRec capture
     let cfg = Record_head_weight::into_value(Record_head_weight {

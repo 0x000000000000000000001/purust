@@ -17,7 +17,7 @@ import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(.
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inlineEffectLetWith)
 import Purust.CodeGen.Array.ConstSliceOpt (onlyUsedAsStackArray)
 import Purust.CodeGen.Array.FlatRecFns (producesDirectClosedRec, shouldUnboxClosedRecLet, tryEmitFlatRecCall)
-import Purust.CodeGen.Array.FlatRecords (resolveFlatRec)
+import Purust.CodeGen.Array.FlatRecords (resolveClosedRec, resolveFlatRec)
 import Purust.CodeGen.Array.EmitConstTraverse (isPureConstDictRecord)
 import Purust.CodeGen.Expr.AppPreludeEmit (isKnownPreludeDict)
 import Purust.CodeGen.Array.EmitTraverseCow (tryEmitCowTraverseMaybe)
@@ -266,7 +266,7 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                       Just spec -> Array.length as == spec.arity && isJust spec.retStruct
                       Nothing -> false
                     Nothing -> false
-                  directRecMb = case resolveFlatRec bodyReuse renames valTy of
+                  directRecMb = case resolveClosedRec bodyReuse renames valTy of
                     Just rec | producesDirectClosedRec currentMod reuseContext rec.structName val -> Just rec
                     _ -> Nothing
               in if not hasFlatCallCandidate && isNothing directRecMb then Nothing

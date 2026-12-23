@@ -46,6 +46,7 @@ import Purust.Ffi.Types
   , asMaybe
   , asNullable
   , asTuple
+  , isPsChar
   , isPsString
   , matchStructFields
   , opaqueHandleSet
@@ -186,6 +187,9 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam pr
     RIsize -> { pre: [], expr: "(" <> asI64 abiTy varExpr <> ") as isize" }
     RU64 -> { pre: [], expr: "(" <> asI64 abiTy varExpr <> ") as u64" }
     RU32 -> { pre: [], expr: "(" <> asI64 abiTy varExpr <> ") as u32" }
+    RU16 | isPsChar psTy ->
+      let ch = if abiTy == "char" then varExpr else "(" <> varExpr <> ").unwrap_char()"
+      in { pre: [], expr: "purust_core::purust_char_to_code_unit(" <> ch <> ")" }
     RU16 -> { pre: [], expr: "(" <> asI64 abiTy varExpr <> ") as u16" }
     RU8 -> { pre: [], expr: "(" <> asI64 abiTy varExpr <> ") as u8" }
     RUsize -> { pre: [], expr: "(" <> asI64 abiTy varExpr <> ") as usize" }
@@ -203,6 +207,12 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam pr
         }
       else
         { pre: [], expr: "purust_core::RawString(" <> rawS <> ")" }
+
+    RGeneric isRef ->
+      if String.indexOf (Pattern "std::rc::Rc<") abiTy == Just 0 then
+        { pre: [], expr: if isRef then (if isBorrowedParam then varExpr else "&" <> varExpr) else varExpr }
+      else
+        adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam preboundVar psTy abiTy (RValue isRef) varExpr tmp
 
     RValue isRef ->
       let
@@ -250,6 +260,29 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam pr
 
     ROption innerRust ->
       adaptOptionArg cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy innerRust varExpr tmp
+
+    RResult okTy (RVec RU16) | isPsString psTy, Just owned <- (case okTy of
+      RStr -> Just false
+      RGeneric false -> Just true
+      _ -> Nothing) ->
+      let
+        mkOk sExpr ownedExpr = "std::result::Result::Ok(" <> (if owned then ownedExpr else sExpr) <> ")"
+      in if abiTy == "purust_core::PursString" then
+        { pre: []
+        , expr: "if (" <> varExpr <> ").is_unshifted_utf8_fast() { " <> mkOk ("(" <> varExpr <> ").as_str()") varExpr <> " } else { std::result::Result::Err(purust_core::purust_string_to_utf16((" <> varExpr <> ").as_str())) }"
+        }
+      else if abiTy == "String" then
+        { pre: if owned then [] else ["let " <> tmp <> "_s = (" <> varExpr <> ").as_str();"]
+        , expr:
+            let sRef = if owned then "(" <> varExpr <> ").as_str()" else tmp <> "_s"
+            in "if " <> sRef <> ".is_ascii() || " <> sRef <> ".chars().all(|__c| (__c as u32) < 0xd800) { " <> mkOk sRef varExpr <> " } else { std::result::Result::Err(purust_core::purust_string_to_utf16(" <> sRef <> ")) }"
+        }
+      else
+        { pre: ["let " <> tmp <> "_raw = (" <> varExpr <> ").unwrap_string();"] <> if owned then [] else ["let " <> tmp <> "_s = " <> tmp <> "_raw.as_str();"]
+        , expr:
+            let sRef = if owned then tmp <> "_raw.as_str()" else tmp <> "_s"
+            in "if " <> sRef <> ".is_ascii() || " <> sRef <> ".chars().all(|__c| (__c as u32) < 0xd800) { " <> mkOk sRef (tmp <> "_raw") <> " } else { std::result::Result::Err(purust_core::purust_string_to_utf16(" <> sRef <> ")) }"
+        }
 
     RResult okRust errRust ->
       let

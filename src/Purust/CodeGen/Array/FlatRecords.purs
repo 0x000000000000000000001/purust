@@ -2,22 +2,36 @@
 -- | Vec<Record_R> inside NativeArrayOwner::FlatRecords (preserving 24-byte Value),
 -- | with Perceus Rc::get_mut in-place map/mapWithIndex reuse and directRecPtrVars.
 module Purust.CodeGen.Array.FlatRecords
-  ( resolveFlatRec
+  ( resolveClosedRec
+  , resolveFlatRec
   , tryEmitFlatRecMapBody
   ) where
 
 import Prelude
+import Data.Array as Array
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set (Set)
 import Data.Tuple (Tuple)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
+import Purust.Analysis.RecordLayouts (isFlatArrayRecord)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.DataLayout (ValueEnums)
+
+resolveClosedRec
+  :: ReuseContext
+  -> Map.Map String String
+  -> ExprType
+  -> Maybe { structName :: String, fieldSet :: Set String }
+resolveClosedRec reuseContext renames ty =
+  if reuseContext.devMode then Nothing
+  else case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes ty of
+    Just rec | rec.structName /= "Record_a" -> Just rec
+    _ -> Nothing
 
 resolveFlatRec
   :: ReuseContext
@@ -27,7 +41,7 @@ resolveFlatRec
 resolveFlatRec reuseContext renames ty =
   if reuseContext.devMode then Nothing
   else case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes ty of
-    Just rec | rec.structName /= "Record_a" -> Just rec
+    Just rec | rec.structName /= "Record_a" && isFlatArrayRecord reuseContext.typedRecordLayouts rec.structName (Array.fromFoldable rec.fieldSet) -> Just rec
     _ -> Nothing
 
 type FlatRecMapInput =
