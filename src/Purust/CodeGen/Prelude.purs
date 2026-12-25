@@ -71,7 +71,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
         "    Shared(std::rc::Rc<dyn Fn(" <> args <> ") -> R>),\n" <>
         "}\n\n" <>
         "impl<" <> typeParamsWithRet <> "> Func" <> show arity <> "<" <> typeParamsWithRet <> "> {\n" <>
-        "    #[inline(always)]\n" <>
+        "    #[inline]\n" <>
         "    pub fn invoke(&self, " <> callParams <> ") -> R {\n" <>
         "        match self {\n" <>
         "            Func" <> show arity <> "::Static(f) => f(" <> callArgNames <> "),\n" <>
@@ -81,7 +81,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
         "}\n\n" <>
         "impl<" <> typeParamsWithBounds <> "> std::ops::Deref for Func" <> show arity <> "<" <> typeParamsWithRet <> "> {\n" <>
         "    type Target = dyn Fn(" <> args <> ") -> R;\n" <>
-        "    #[inline(always)]\n" <>
+        "    #[inline]\n" <>
         "    fn deref(&self) -> &Self::Target {\n" <>
         "        match self {\n" <>
         "            Func" <> show arity <> "::Static(f) => f,\n" <>
@@ -98,7 +98,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
 
     funcCloneArms = Array.foldMap (\arity ->
       "            Value::Func" <> show arity <> "(v) => Value::Func" <> show arity <> "(v.clone()),\n"
-    ) (Array.range 5 maxNativeFunctionArity)
+    ) (Array.range 1 maxNativeFunctionArity)
 
     funcIgnorePat = String.joinWith " | " (map (\arity -> "Value::Func" <> show arity <> "(_)") (Array.range 1 maxNativeFunctionArity))
 
@@ -197,7 +197,7 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "#[cfg(target_pointer_width = \"64\")]\n" <>
   "const _: () = assert!(std::mem::size_of::<Value>() == 24);\n\n" <>
   "impl Clone for Value {\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    fn clone(&self) -> Self {\n" <>
   "        if self.is_copy_value() { return unsafe { std::ptr::read(self) }; }\n" <>
   "        if let Some(ptr) = self.perceus_raw() {\n" <>
@@ -206,17 +206,10 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "                return std::ptr::read(self);\n" <>
   "            }\n" <>
   "        }\n" <>
-  "        match self {\n" <>
-  "            Value::FastClass(v) => Value::FastClass(v.clone()),\n" <>
-  "            Value::ClassShared(v) => Value::ClassShared(std::rc::Rc::clone(v)),\n" <>
-  "            Value::Class(v) => Value::Class(std::rc::Rc::clone(v)),\n" <>
-  "            Value::SharedString(v) => Value::SharedString(v.clone()),\n" <>
-  "            Value::Func1(v) => Value::Func1(v.clone()),\n" <>
-  "            Value::Func2(v) => Value::Func2(v.clone()),\n" <>
-  "            Value::Func3(v) => Value::Func3(v.clone()),\n" <>
-  "            Value::Func4(v) => Value::Func4(v.clone()),\n" <>
-  "            _ => self.clone_slow(),\n" <>
+  "        if let Value::SharedString(v) = self {\n" <>
+  "            return Value::SharedString(v.clone());\n" <>
   "        }\n" <>
+  "        self.clone_slow()\n" <>
   "    }\n" <>
   "}\n\n" <>
   "impl Value {\n" <>
@@ -336,6 +329,9 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    #[inline(never)]\n" <>
   "    fn clone_slow(&self) -> Self {\n" <>
   "        match self {\n" <>
+  "            Value::FastClass(v) => Value::FastClass(v.clone()),\n" <>
+  "            Value::ClassShared(v) => Value::ClassShared(std::rc::Rc::clone(v)),\n" <>
+  "            Value::Class(v) => Value::Class(std::rc::Rc::clone(v)),\n" <>
   "            Value::String(v) => Value::String(v.clone()),\n" <>
   funcCloneArms <>
   "            Value::NativeRecord(v) => Value::NativeRecord(std::rc::Rc::clone(v)),\n" <>
@@ -420,7 +416,7 @@ emitFuncUnwrapForArity arity =
                 ) (Array.range (arity + 1) maxNativeFunctionArity))
           in "        let value = match self.resolve() { Value::TypedFunc(b) => b.dynamic.resolve(), other => other };\n" <>
              "        if let Value::Func" <> show arity <> "(v) = value { v.invoke(" <> callArgNames <> ") } " <> underCallArms <> (if overCallArms /= "" then " " <> overCallArms else "") <> " else { panic!(\"Expected Func" <> show arity <> " or compatible function - got something else\"); }\n"
-  in "    #[inline(always)]\n" <>
+  in "    #[inline]\n" <>
      "    pub fn call_func" <> show arity <> "(&self, " <> callParams <> ") -> UnknownType {\n" <>
      "        match self {\n" <>
      "            Value::Func" <> show arity <> "(Func" <> show arity <> "::Static(f)) => f(" <> callArgNames <> "),\n" <>
@@ -438,7 +434,7 @@ emitFuncUnwrapForArity arity =
      "    fn call_func" <> show arity <> "_slow(&self, " <> callParams <> ") -> UnknownType {\n" <>
      callSlowBody <>
      "    }\n" <>
-     "    #[inline(always)]\n" <>
+     "    #[inline]\n" <>
      "    pub fn unwrap_func" <> show arity <> "(&self) -> Func" <> show arity <> "<" <> typeParams <> "> {\n" <>
      "        if let Value::Func" <> show arity <> "(v) = self { v.clone() } else { self.unwrap_func" <> show arity <> "_slow() }\n" <>
      "    }\n" <>

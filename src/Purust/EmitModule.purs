@@ -332,6 +332,7 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
             "char" -> "'\\0'"
             "String" -> "String::new()"
             "purust_core::PursString" -> "purust_core::PursString::new()"
+            "std::rc::Rc<Vec<u8>>" -> "purust_core::mk_bytes_shared(Vec::new())"
             _ -> "unimplemented!()"
       in "pub fn " <> modPrefix <> sanitizeIdent (unwrap name) <> "(" <> String.joinWith ", " parameters <> ") -> " <> retTyStr <> " { " <> defaultRet <> " }\n"
   ffiContentRaw <- case ffiPathMb of

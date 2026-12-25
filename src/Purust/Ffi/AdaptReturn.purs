@@ -28,8 +28,11 @@ import Purust.Ffi.Types
   , asMaybe
   , asNullable
   , asTuple
+  , isPsArrayBuffer
+  , isPsBytes
   , isPsChar
   , isPsString
+  , isPsUint8Array
   , matchStructFields
   , opaqueHandleSet
   , peelForAll
@@ -112,6 +115,9 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
       RString -> strOwnedRet ("(" <> expr <> ").into()")
       _ -> expr
 
+    RImplIntoIter RU8 | isPsBytes psTy ->
+      bytesOwnedRet ("(" <> expr <> ").into_iter().collect::<Vec<u8>>()")
+
     RImplIntoIter elemRust ->
       let elemPs = fromMaybe Any (asArrayElem psTy)
       in case elemRust of
@@ -177,6 +183,9 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
     RVec RU16 | isPsString psTy ->
       utf16SliceRet ("(" <> expr <> ").as_slice()")
 
+    RVec RU8 | isPsBytes psTy ->
+      bytesOwnedRet expr
+
     RVec elemRust ->
       let elemPs = fromMaybe Any (asArrayElem psTy)
       in case elemRust of
@@ -189,6 +198,9 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
 
     RSlice RU16 | isPsString psTy ->
       utf16SliceRet expr
+
+    RSlice RU8 | isPsBytes psTy ->
+      bytesOwnedRet ("(" <> expr <> ").to_vec()")
 
     RSlice elemRust ->
       let elemPs = fromMaybe Any (asArrayElem psTy)
@@ -245,6 +257,15 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
         _ ->
           if targetIsBoxed then "purust_core::Value::box_shared(" <> expr <> ")" else expr
 
+    RRef (RVec RU8) | isPsBytes psTy ->
+      bytesOwnedRet ("(" <> expr <> ").clone()")
+
+    RNamed "ArrayBuffer" [] | isPsArrayBuffer psTy && not (Set.member "ArrayBuffer" opaqueHandles) ->
+      bytesOwnedRet ("(" <> expr <> ").0")
+
+    RNamed "ArrayView" [] | isPsUint8Array psTy && not (Set.member "ArrayView" opaqueHandles) ->
+      "{ let _ = " <> expr <> "; " <> bytesOwnedRet "Vec::new()" <> " }"
+
     RNamed name _ ->
       case Tuple (asClosedRecord psTy) (Map.lookup name parsed.structs) of
         Tuple (Just psFields) (Just st) | not (Set.member name opaqueHandles) ->
@@ -278,6 +299,11 @@ adaptReturn cfg parsed handleModes psTy targetIsBoxed targetAbiTy rawRustTy expr
       "purust_core::PursString::from_utf16(" <> sliceExpr <> ")"
   intSliceRet e =
     "purust_core::mk_int_array((" <> e <> ").iter().map(|__el| (*__el) as i64).collect())"
+  bytesOwnedRet e =
+    if targetIsBoxed || targetAbiTy == "crate::UnknownType" then
+      "purust_core::mk_bytes(" <> e <> ")"
+    else
+      "purust_core::mk_bytes_shared(" <> e <> ")"
 
 unboxValueToAbi :: IdiomaticFfiConfig -> ExprType -> String -> String -> String
 unboxValueToAbi cfg psTy targetAbiTy expr = case targetAbiTy of
@@ -289,6 +315,7 @@ unboxValueToAbi cfg psTy targetAbiTy expr = case targetAbiTy of
   "char" -> "(" <> expr <> ").unwrap_char()"
   "String" -> "(" <> expr <> ").unwrap_string()"
   "purust_core::PursString" -> "(" <> expr <> ").unwrap_purs_string()"
+  "std::rc::Rc<Vec<u8>>" -> "(" <> expr <> ").into_bytes()"
   "()" -> "{ let _ = " <> expr <> "; () }"
   _ ->
     case asAdt psTy of

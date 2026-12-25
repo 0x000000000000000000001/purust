@@ -116,7 +116,8 @@ adaptLegacyFfi cfg foreignMap legacyNames rustSource =
                  Just { ret } -> isJust (asEffect cfg ret)
                  Nothing -> false)
     ) (Array.fromFoldable (Map.values psTyByRustName))
-  in if not (String.contains (Pattern "String") rustSource) && not hasAnyEffectForeign then
+    hasLegacyArrayBuffer = String.contains (Pattern "Purs_Data_ArrayBuffer_Types::ArrayBuffer") rustSource
+  in if not (String.contains (Pattern "String") rustSource) && not hasLegacyArrayBuffer && not hasAnyEffectForeign then
     rustSource
   else
     let
@@ -193,9 +194,18 @@ isRString :: RustTy -> Boolean
 isRString RString = true
 isRString _ = false
 
+isLegacyArrayBufferRust :: String -> RustTy -> Boolean
+isLegacyArrayBufferRust rawTy = case _ of
+  RSmartPtr { kind, inner: RNamed "ArrayBuffer" [] }
+    | (kind == "Rc" || kind == "Arc")
+    && String.contains (Pattern "Purs_Data_ArrayBuffer_Types::ArrayBuffer") rawTy -> true
+  _ -> false
+
 needsStringWrap :: LegacyFn -> Boolean
 needsStringWrap fn =
-  isRString fn.retTy || Array.any (_.ty >>> tyHasLegacyString) fn.params
+  isRString fn.retTy
+    || isLegacyArrayBufferRust fn.rawRetTy fn.retTy
+    || Array.any (\p -> tyHasLegacyString p.ty || isLegacyArrayBufferRust p.rawTy p.ty) fn.params
 
 emitLegacyWrapper :: String -> LegacyFastExnGuard -> LegacyFn -> String
 emitLegacyWrapper rustSource exnGuard fn =
@@ -215,6 +225,8 @@ emitLegacyWrapper rustSource exnGuard fn =
     Tuple retDecl retBody = case fn.retTy of
       RString -> Tuple " -> purust_core::PursString" ("purust_core::PursString::from_std_string(" <> callExpr <> ")")
       RUnit -> Tuple "" callExpr
+      _ | isLegacyArrayBufferRust fn.rawRetTy fn.retTy ->
+        Tuple " -> std::rc::Rc<Vec<u8>>" ("purust_core::mk_bytes_shared((" <> callExpr <> ").0.clone())")
       _ ->
         if fn.rawRetTy == "" then Tuple "" guardedCallExpr
         else Tuple (" -> " <> fn.rawRetTy) guardedCallExpr
@@ -251,6 +263,10 @@ adaptLegacyParam rustSource idx p =
             "purust_core::Func" <> show arity <> "::Shared(std::rc::Rc::new(move |"
               <> String.joinWith ", " innerParams <> "| { " <> innerBody <> " }))"
         }
+    _ | isLegacyArrayBufferRust p.rawTy p.ty ->
+      { decl: argName <> ": std::rc::Rc<Vec<u8>>"
+      , callArg: "std::rc::Rc::new(Purs_Data_ArrayBuffer_Types::ArrayBuffer((*" <> argName <> ").clone()))"
+      }
     _ ->
       { decl: argName <> ": " <> p.rawTy
       , callArg: argName

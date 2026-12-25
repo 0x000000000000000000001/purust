@@ -17,6 +17,9 @@ module Purust.Ffi.Types
   , isPsChar
   , isPsString
   , isPsUnit
+  , isPsBytes
+  , isPsArrayBuffer
+  , isPsUint8Array
   , matchStructFields
   , resolveAlias
   , resolveAliasWith
@@ -41,7 +44,7 @@ import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
-import Purust.DataLayout (ValueEnums)
+import Purust.DataLayout (ValueEnums, isArrayBufferType, isNativeBytesType, isUint8ArrayType)
 import Purust.Ffi.Parser (ParsedRustFile, RustFn, RustParam, RustTy(..))
 
 type IdiomaticFfiConfig =
@@ -211,6 +214,15 @@ isPsUnit ty = case peelForAll ty of
       _ -> false
     Nothing -> false
 
+isPsBytes :: ExprType -> Boolean
+isPsBytes = isNativeBytesType
+
+isPsArrayBuffer :: ExprType -> Boolean
+isPsArrayBuffer = isArrayBufferType
+
+isPsUint8Array :: ExprType -> Boolean
+isPsUint8Array = isUint8ArrayType
+
 --------------------------------------------------------------------------------
 -- Field Name Matching (exact camelCase OR unambiguous snake_case)
 --------------------------------------------------------------------------------
@@ -292,6 +304,7 @@ resolveRustTyWith opaqueHandles tpSet parsed = go 6
       RJsonValue _ -> RJsonValue true
       RRawString _ -> RRawString true
       RCancelToken _ -> RCancelToken true
+      RUnsizedSlice elem -> RSlice elem
       other -> RRef other
     RMutRef inner -> RMutRef (go (n - 1) inner)
     RImplFn f -> RImplFn { args: map (go (n - 1)) f.args, ret: go (n - 1) f.ret }

@@ -22,10 +22,12 @@ import Purust.CodeGen.TypeRepr.Boxing (boxUnboxPure)
 import Purust.CodeGen.TypeRepr.Names (recordFieldIdentReference, recordStructNameReference, sanitizeIdentPure)
 import Purust.CodeGen.TypeRepr.Render (codegenExprTypeWithValueEnumsPure, unwrapType)
 import Purust.CodeGen.Types (UnboxedRetKind(..))
-import Purust.DataLayout (ValueEnums, isForeignHandle, isValueEnum)
+import Purust.DataLayout (ValueEnums, isForeignHandle, isNativeBytesType, isValueEnum)
 
 sharedAdtUnboxInner :: ValueEnums -> String -> Map String (Array (Tuple String ExprType)) -> ExprType -> Maybe String
-sharedAdtUnboxInner valueEnums currentMod globalClassFields ty = case unwrapType ty of
+sharedAdtUnboxInner valueEnums currentMod globalClassFields ty =
+  if isNativeBytesType ty then Nothing
+  else case unwrapType ty of
   ADT className fqn _ ->
     let modName = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
         rawName = fromMaybe className (Array.last fqn)
@@ -41,7 +43,9 @@ sharedAdtUnboxInner valueEnums currentMod globalClassFields ty = case unwrapType
   _ -> Nothing
 
 normalizeUnboxedFieldTy :: ValueEnums -> String -> Map String (Array (Tuple String ExprType)) -> ExprType -> ExprType
-normalizeUnboxedFieldTy valueEnums currentMod globalClassFields ty = case unwrapType ty of
+normalizeUnboxedFieldTy valueEnums currentMod globalClassFields ty =
+  if isNativeBytesType ty then ty
+  else case unwrapType ty of
   Int -> Int
   Number -> Number
   Boolean -> Boolean

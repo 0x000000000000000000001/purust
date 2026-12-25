@@ -11,7 +11,7 @@ arrayAndShowRuntimeSource =
   "#[inline(always)]\npub fn empty_array() -> UnknownType {\n" <>
   "    Value::EmptyArray\n" <>
   "}\n\n" <>
-  "#[inline(always)]\npub fn purust_array_snoc(mut arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
+  "#[inline]\npub fn purust_array_snoc(mut arr: UnknownType, item: UnknownType) -> UnknownType {\n" <>
   "    match &mut arr {\n" <>
   "        Value::EmptyArray => match item {\n" <>
   "            Value::Int(n) => if n >= (i32::MIN as i64) && n <= (i32::MAX as i64) { Value::Int32Array(perceus_ptr::PerceusPtr::new(vec![n as i32])) } else { Value::IntArray(perceus_ptr::PerceusPtr::new(vec![n])) },\n" <>

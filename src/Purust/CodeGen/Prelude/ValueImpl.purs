@@ -8,11 +8,11 @@ import Prelude
 
 valueCoreMethodsSource :: String -> String
 valueCoreMethodsSource funcUnwraps =
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn mk_typed_func<F: Clone + 'static>(dynamic: Value, typed: F) -> Value {\n" <>
   "        Value::TypedFunc(perceus_ptr::PerceusPtr::new(TypedFuncBox { dynamic, typed: Box::new(typed) }))\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn try_unwrap_typed_func<F: Clone + 'static>(&self) -> Option<F> {\n" <>
   "        if let Value::TypedFunc(b) = self {\n" <>
   "            if let Some(f) = b.typed.downcast_ref::<F>() {\n" <>
@@ -30,7 +30,7 @@ valueCoreMethodsSource funcUnwraps =
   "            None\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn resolve(&self) -> &Self {\n" <>
   "        let mut value = self;\n" <>
   "        while let Value::Thunk(thunk) = value {\n" <>
@@ -101,7 +101,7 @@ valueCoreMethodsSource funcUnwraps =
   "    fn unwrap_bool_slow(&self) -> bool {\n" <>
   "        if let Value::Bool(v) = self.resolve() { *v } else { panic!(\"Expected Bool\"); }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn as_str(&self) -> Option<&str> {\n" <>
   "        match self {\n" <>
   "            Value::SharedString(v) => Some(v.as_str()),\n" <>
@@ -114,12 +114,12 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn str_cu_length(&self) -> i64 {\n" <>
   "        if let Value::SharedString(v) = self { return v.cu_len(); }\n" <>
   "        self.str_cu_length_slow()\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn into_str_cu_length(self) -> i64 {\n" <>
   "        if let Value::SharedString(ref v) = self { return v.cu_len(); }\n" <>
   "        self.into_str_cu_length_slow()\n" <>
@@ -138,7 +138,7 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected String\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn str_cp_length(&self) -> i64 {\n" <>
   "        if let Value::SharedString(v) = self { return v.cp_len(); }\n" <>
   "        self.str_cp_length_slow()\n" <>
@@ -152,7 +152,7 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected String\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn str_is_ascii_fast(&self) -> bool {\n" <>
   "        match self {\n" <>
   "            Value::SharedString(v) => v.is_ascii_fast(),\n" <>
@@ -160,7 +160,7 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => self.unwrap_string_ref().is_ascii(),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn call_effect_ref(&self) -> UnknownType {\n" <>
   "        match self {\n" <>
   "            Value::Func1(Func1::Static(f)) => f(Value::Unit),\n" <>
@@ -184,7 +184,7 @@ valueCoreMethodsSource funcUnwraps =
   "            other => other.clone(),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn unwrap_string(&self) -> String {\n" <>
   "        match self {\n" <>
   "            Value::SharedString(v) => v.as_str().to_owned(),\n" <>
@@ -201,7 +201,7 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected String\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn unwrap_string_ref(&self) -> &str {\n" <>
   "        match self {\n" <>
   "            Value::SharedString(v) => v.as_str(),\n" <>
@@ -218,16 +218,19 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected String\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn into_string(self) -> String {\n" <>
   "        let mut this = std::mem::ManuallyDrop::new(self);\n" <>
   "        match &mut *this {\n" <>
   "            Value::String(v) => unsafe { std::ptr::read(v) },\n" <>
   "            Value::SharedString(v) => unsafe { std::ptr::read(v) }.into_std_string(),\n" <>
-  "            _ => std::mem::ManuallyDrop::into_inner(this).unwrap_string(),\n" <>
+  "            _ => std::mem::ManuallyDrop::into_inner(this).into_string_slow(),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn into_string_slow(self) -> String { self.unwrap_string_slow() }\n" <>
+  "    #[inline]\n" <>
   "    pub fn unwrap_purs_string(&self) -> PursString {\n" <>
   "        match self {\n" <>
   "            Value::SharedString(v) => v.clone(),\n" <>
@@ -244,15 +247,18 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected String\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn into_purs_string(self) -> PursString {\n" <>
   "        let mut this = std::mem::ManuallyDrop::new(self);\n" <>
   "        match &mut *this {\n" <>
   "            Value::SharedString(v) => unsafe { std::ptr::read(v) },\n" <>
   "            Value::String(v) => PursString::from_std_string(unsafe { std::ptr::read(v) }),\n" <>
-  "            _ => std::mem::ManuallyDrop::into_inner(this).unwrap_purs_string(),\n" <>
+  "            _ => std::mem::ManuallyDrop::into_inner(this).into_purs_string_slow(),\n" <>
   "        }\n" <>
   "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn into_purs_string_slow(self) -> PursString { self.unwrap_purs_string_slow() }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn unwrap_char(&self) -> char {\n" <>
   "        if let Value::Char(v) = self { *v } else { self.unwrap_char_slow() }\n" <>
@@ -284,7 +290,7 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn is_array(&self) -> bool {\n" <>
   "        matches!(self.resolve(), Value::EmptyArray | Value::Array(_) | Value::Int32Array(_) | Value::IntArray(_) | Value::NumberArray(_) | Value::Float32Array(_) | Value::NativeArray(_))\n" <>
   "    }\n" <>
@@ -325,12 +331,32 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   -- Borrowing accessors: a length or element read must not clone the backing
   -- buffer reference, which would touch the refcount on every access.
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn array_len(&self) -> usize {\n" <>
+  "        match self {\n" <>
+  "            Value::EmptyArray => 0,\n" <>
+  "            Value::Array(v) => v.len(),\n" <>
+  "            Value::Int32Array(v) => v.len(),\n" <>
+  "            Value::IntArray(v) => v.len(),\n" <>
+  "            Value::NumberArray(v) => v.len(),\n" <>
+  "            _ => self.array_len_slow(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn array_len_slow(&self) -> usize {\n" <>
   "        match self.resolve() { Value::EmptyArray => 0, Value::Array(v) => v.len(), Value::Int32Array(v) => v.len(), Value::IntArray(v) => v.len(), Value::NumberArray(v) => v.len(), Value::Float32Array(v) => v.len(), Value::NativeArray(v) => v.len(), _ => panic!(\"Expected Array\") }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn array_get(&self, index: usize) -> UnknownType {\n" <>
+  "        if let Value::Array(v) = self {\n" <>
+  "            if let Some(el) = v.get(index) { return el.clone(); }\n" <>
+  "        }\n" <>
+  "        self.array_get_slow(index)\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn array_get_slow(&self, index: usize) -> UnknownType {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => v[index].clone(),\n" <>
@@ -342,10 +368,19 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn array_get_opt(&self, index: i64) -> Option<UnknownType> {\n" <>
   "        if index < 0 { return None; }\n" <>
   "        let idx = index as usize;\n" <>
+  "        match self {\n" <>
+  "            Value::EmptyArray => None,\n" <>
+  "            Value::Array(v) => v.get(idx).cloned(),\n" <>
+  "            _ => self.array_get_opt_slow(idx),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn array_get_opt_slow(&self, idx: usize) -> Option<UnknownType> {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => None,\n" <>
   "            Value::Array(v) => v.get(idx).cloned(),\n" <>
@@ -357,10 +392,19 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn array_get_cow(&self, index: i64) -> Option<std::borrow::Cow<'_, UnknownType>> {\n" <>
   "        if index < 0 { return None; }\n" <>
   "        let idx = index as usize;\n" <>
+  "        match self {\n" <>
+  "            Value::EmptyArray => None,\n" <>
+  "            Value::Array(v) => v.get(idx).map(std::borrow::Cow::Borrowed),\n" <>
+  "            _ => self.array_get_cow_slow(idx),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn array_get_cow_slow(&self, idx: usize) -> Option<std::borrow::Cow<'_, UnknownType>> {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => None,\n" <>
   "            Value::Array(v) => v.get(idx).map(std::borrow::Cow::Borrowed),\n" <>
@@ -372,10 +416,19 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn array_get_str_cow(&self, index: i64) -> Option<std::borrow::Cow<'_, str>> {\n" <>
   "        if index < 0 { return None; }\n" <>
   "        let idx = index as usize;\n" <>
+  "        match self {\n" <>
+  "            Value::EmptyArray => None,\n" <>
+  "            Value::Array(v) => v.get(idx).map(|el| std::borrow::Cow::Borrowed(el.unwrap_string_ref())),\n" <>
+  "            _ => self.array_get_str_cow_slow(idx),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn array_get_str_cow_slow(&self, idx: usize) -> Option<std::borrow::Cow<'_, str>> {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => None,\n" <>
   "            Value::Array(v) => v.get(idx).map(|el| std::borrow::Cow::Borrowed(el.unwrap_string_ref())),\n" <>
@@ -383,8 +436,16 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn array_get_str_eq(&self, index: usize, target: &str) -> bool {\n" <>
+  "        if let Value::Array(v) = self {\n" <>
+  "            if let Some(el) = v.get(index) { return el.unwrap_string_ref() == target; }\n" <>
+  "        }\n" <>
+  "        self.array_get_str_eq_slow(index, target)\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn array_get_str_eq_slow(&self, index: usize, target: &str) -> bool {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => v[index].unwrap_string_ref() == target,\n" <>
@@ -394,8 +455,18 @@ valueCoreMethodsSource funcUnwraps =
   "    }\n" <>
   -- An `Array Int` read that already knows its element representation copies
   -- the integer instead of cloning the boxed element.
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn array_get_int(&self, index: usize) -> i64 {\n" <>
+  "        match self {\n" <>
+  "            Value::IntArray(v) => if let Some(&x) = v.get(index) { return x; },\n" <>
+  "            Value::Int32Array(v) => if let Some(&x) = v.get(index) { return x as i64; },\n" <>
+  "            _ => {}\n" <>
+  "        }\n" <>
+  "        self.array_get_int_slow(index)\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn array_get_int_slow(&self, index: usize) -> i64 {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => if let Value::Int(x) = &v[index] { *x } else { panic!(\"Expected Int element\"); },\n" <>
@@ -407,8 +478,16 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn array_get_number(&self, index: usize) -> f64 {\n" <>
+  "        if let Value::NumberArray(v) = self {\n" <>
+  "            if let Some(&x) = v.get(index) { return x; }\n" <>
+  "        }\n" <>
+  "        self.array_get_number_slow(index)\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn array_get_number_slow(&self, index: usize) -> f64 {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::EmptyArray => panic!(\"Array index out of bounds\"),\n" <>
   "            Value::Array(v) => v[index].unwrap_number(),\n" <>
@@ -420,13 +499,24 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected Array\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n    pub fn array_get_float32(&self, index: usize) -> f32 {\n        match self.resolve() { Value::EmptyArray => panic!(\"Array index out of bounds\"), Value::Float32Array(v) => v[index], Value::Array(v) => v[index].unwrap_float32(), Value::NumberArray(v) => v[index] as f32, Value::NativeArray(v) => native_array_item(v, index).unwrap_float32(), _ => panic!(\"Expected Array\") }\n    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn array_get_float32(&self, index: usize) -> f32 {\n" <>
+  "        if let Value::Float32Array(v) = self {\n" <>
+  "            if let Some(&x) = v.get(index) { return x; }\n" <>
+  "        }\n" <>
+  "        self.array_get_float32_slow(index)\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn array_get_float32_slow(&self, index: usize) -> f32 {\n" <>
+  "        match self.resolve() { Value::EmptyArray => panic!(\"Array index out of bounds\"), Value::Float32Array(v) => v[index], Value::Array(v) => v[index].unwrap_float32(), Value::NumberArray(v) => v[index] as f32, Value::NativeArray(v) => native_array_item(v, index).unwrap_float32(), _ => panic!(\"Expected Array\") }\n" <>
+  "    }\n" <>
   funcUnwraps <>
   "    #[inline(always)]\n" <>
   "    pub fn box_shared<P: PurustBoxable>(rc: P) -> Value {\n" <>
   "        rc.purust_box_value()\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn try_unwrap_class<T: 'static>(&self) -> Option<&T> {\n" <>
   "        if let Value::FastPerceus(ref v) = *self {\n" <>
   "            return v.downcast_ref::<T>();\n" <>
@@ -448,7 +538,7 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn unwrap_class<T: 'static>(&self) -> &T {\n" <>
   "        if let Value::FastPerceus(ref v) = *self {\n" <>
   "            if let Some(r) = v.downcast_ref::<T>() { return r; }\n" <>
@@ -470,24 +560,29 @@ valueCoreMethodsSource funcUnwraps =
   "            _ => panic!(\"Expected Class\"),\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn unwrap_class_perceus<T: std::any::Any + 'static>(&self) -> perceus_ptr::PerceusPtr<T> {\n" <>
   "        if let Value::FastPerceus(ref v) = *self {\n" <>
   "            if let Some(r) = v.clone_perceus::<T>() { return r; }\n" <>
   "        }\n" <>
   "        self.unwrap_class_perceus_slow::<T>()\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn into_class_perceus<T: std::any::Any + 'static>(self) -> perceus_ptr::PerceusPtr<T> {\n" <>
   "        let mut this = std::mem::ManuallyDrop::new(self);\n" <>
   "        if let Value::FastPerceus(v) = &mut *this {\n" <>
-  "            let owned = unsafe { std::ptr::read(v) };\n" <>
-  "            match owned.into_perceus::<T>() {\n" <>
-  "                Ok(r) => return r,\n" <>
-  "                Err(v) => return Value::FastPerceus(v).unwrap_class_perceus_slow::<T>(),\n" <>
+  "            if v.downcast_ref::<T>().is_some() {\n" <>
+  "                let owned = unsafe { std::ptr::read(v) };\n" <>
+  "                if let Ok(r) = owned.into_perceus::<T>() { return r; }\n" <>
+  "                unreachable!()\n" <>
   "            }\n" <>
   "        }\n" <>
-  "        std::mem::ManuallyDrop::into_inner(this).unwrap_class_perceus_slow::<T>()\n" <>
+  "        std::mem::ManuallyDrop::into_inner(this).into_class_perceus_slow::<T>()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn into_class_perceus_slow<T: std::any::Any + 'static>(self) -> perceus_ptr::PerceusPtr<T> {\n" <>
+  "        self.unwrap_class_perceus_slow::<T>()\n" <>
   "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
@@ -502,24 +597,29 @@ valueCoreMethodsSource funcUnwraps =
   -- Return the owner stored by `FastClass`/`ClassShared` without allocating a second Rc.
   -- Both legacy forms preserve their existing owner. T need not implement
   -- Clone: foreign handles can contain locks or other identity-bearing state.
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn unwrap_class_shared<T: std::any::Any + 'static>(&self) -> std::rc::Rc<T> {\n" <>
   "        if let Value::FastClass(ref v) = *self {\n" <>
   "            if let Some(r) = v.clone_rc::<T>() { return r; }\n" <>
   "        }\n" <>
   "        self.unwrap_class_shared_slow::<T>()\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn into_class_shared<T: std::any::Any + 'static>(self) -> std::rc::Rc<T> {\n" <>
   "        let mut this = std::mem::ManuallyDrop::new(self);\n" <>
   "        if let Value::FastClass(v) = &mut *this {\n" <>
-  "            let owned = unsafe { std::ptr::read(v) };\n" <>
-  "            match owned.into_rc::<T>() {\n" <>
-  "                Ok(r) => return r,\n" <>
-  "                Err(v) => return Value::FastClass(v).unwrap_class_shared_slow::<T>(),\n" <>
+  "            if v.downcast_ref::<T>().is_some() {\n" <>
+  "                let owned = unsafe { std::ptr::read(v) };\n" <>
+  "                if let Ok(r) = owned.into_rc::<T>() { return r; }\n" <>
+  "                unreachable!()\n" <>
   "            }\n" <>
   "        }\n" <>
-  "        std::mem::ManuallyDrop::into_inner(this).unwrap_class_shared_slow::<T>()\n" <>
+  "        std::mem::ManuallyDrop::into_inner(this).into_class_shared_slow::<T>()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn into_class_shared_slow<T: std::any::Any + 'static>(self) -> std::rc::Rc<T> {\n" <>
+  "        self.unwrap_class_shared_slow::<T>()\n" <>
   "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
@@ -531,6 +631,18 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::NativeElement(v, index) => v.class(*index).downcast_ref::<std::rc::Rc<T>>().expect(\"Expected shared Class element\").clone(),\n" <>
   "            _ => panic!(\"Expected Class\"),\n" <>
   "        }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn unwrap_bytes(&self) -> std::rc::Rc<Vec<u8>> {\n" <>
+  "        self.unwrap_class_shared::<Vec<u8>>()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn into_bytes(self) -> std::rc::Rc<Vec<u8>> {\n" <>
+  "        self.into_class_shared::<Vec<u8>>()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn bytes_slice(&self) -> &[u8] {\n" <>
+  "        self.unwrap_class::<Vec<u8>>().as_slice()\n" <>
   "    }\n" <>
   "    pub fn drop_explicit(self) {\n" <>
   "    }\n" <>

@@ -211,11 +211,11 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       "    pub unsafe fn downcast_ref<T>(&self, vtable: &'static RecordVTable) -> Option<&T> {\n" <>
       "        if self.is_vtable(vtable) { Some(unsafe { perceus_ptr::PerceusPtr::<T>::ref_from_raw(self.ptr.0) }) } else { None }\n" <>
       "    }\n" <>
-      "    #[inline(always)]\n" <>
+      "    #[inline]\n" <>
       "    pub unsafe fn make_mut<T: Clone>(&mut self, vtable: &'static RecordVTable) -> Option<&mut T> {\n" <>
       "        if self.is_vtable(vtable) { Some(unsafe { perceus_ptr::PerceusPtr::<T>::make_mut_raw(&mut self.ptr.0) }) } else { None }\n" <>
       "    }\n" <>
-      "    #[inline(always)]\n" <>
+      "    #[inline]\n" <>
       "    pub unsafe fn try_unique_mut<T>(&mut self, vtable: &'static RecordVTable) -> Option<Result<&mut T, &T>> {\n" <>
       "        if self.is_vtable(vtable) { Some(unsafe { perceus_ptr::PerceusPtr::<T>::try_unique_mut_raw(&mut self.ptr.0) }) } else { None }\n" <>
       "    }\n" <>
@@ -223,7 +223,7 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       "    pub fn borrow(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
       "        unsafe { (self.vtable.borrow)(self, name) }\n" <>
       "    }\n" <>
-      "    #[inline(always)]\n" <>
+      "    #[inline]\n" <>
       "    pub fn borrow_id(&self, fid: u16) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
       "        unsafe { (self.vtable.borrow_id)(self, fid) }\n" <>
       "    }\n" <>
@@ -241,14 +241,14 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
       "    }\n" <>
       "}\n\n" <>
       "impl Clone for PurustRecord {\n" <>
-      "    #[inline(always)]\n" <>
+      "    #[inline]\n" <>
       "    fn clone(&self) -> Self {\n" <>
       "        unsafe { perceus_ptr::inc_raw_u32(self.ptr.0); }\n" <>
       "        Self { ptr: SyncRecordPtr(self.ptr.0), vtable: self.vtable }\n" <>
       "    }\n" <>
       "}\n\n" <>
       "impl Drop for PurustRecord {\n" <>
-      "    #[inline(always)]\n" <>
+      "    #[inline]\n" <>
       "    fn drop(&mut self) {\n" <>
       "        if !unsafe { perceus_ptr::dec_shared_raw_u32(self.ptr.0) } {\n" <>
       "            unsafe { (self.vtable.drop_unique_rc)(self.ptr.0); }\n" <>
@@ -309,21 +309,21 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
           setOrWidenFnPrefix = if inlineRec then "    fn " else "    unsafe fn "
           accessHelpers =
             if inlineRec then
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn into_value(self) -> Value { Value::" <> structName <> "(InlineRec::new(self)) }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn into_immortal_value(self) -> Value { Value::" <> structName <> "(InlineRec::new(self)) }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn is_value(v: &Value) -> bool { matches!(v, Value::" <> structName <> "(_)) }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn borrow_from_value(v: &Value) -> Option<&Self> { if let Value::" <> structName <> "(ref r) = v { Some(&r.0) } else { None } }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn make_mut_in_value(v: &mut Value) -> Option<&mut Self> { if let Value::" <> structName <> "(ref mut r) = v { Some(&mut r.0) } else { None } }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn try_unique_mut_in_value(v: &mut Value) -> Option<Result<&mut Self, &Self>> { if let Value::" <> structName <> "(ref mut r) = v { Some(Ok(&mut r.0)) } else { None } }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn clone_if_value(v: &Value) -> Option<Value> { if let Value::" <> structName <> "(ref r) = v { Some(Value::" <> structName <> "(*r)) } else { None } }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn ptr_eq_values(_a: &Value, _b: &Value) -> bool { false }\n" <>
               "    #[inline(never)]\n" <>
               "    fn __purust_borrow(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {\n" <>
@@ -338,21 +338,21 @@ emitRecordSectionsFiltered mbUsage recordNames typedLayouts shapes =
               mergeFieldsOf "self" structName structFields <>
               "    }\n"
             else
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn into_value(self) -> Value { Value::Record(PurustRecord::from_perceus(" <> recordAllocFn <> "(self), &" <> vtableName <> ")) }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn into_immortal_value(self) -> Value { Value::Record(PurustRecord::from_perceus(perceus_ptr::PerceusPtr::new_immortal(self), &" <> vtableName <> ")) }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn is_value(v: &Value) -> bool { matches!(v, Value::Record(ref r) if r.is_vtable(&" <> vtableName <> ")) }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn borrow_from_value(v: &Value) -> Option<&Self> { if let Value::Record(ref r) = v { unsafe { r.downcast_ref::<Self>(&" <> vtableName <> ") } } else { None } }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn make_mut_in_value(v: &mut Value) -> Option<&mut Self> { if let Value::Record(ref mut r) = v { unsafe { r.make_mut::<Self>(&" <> vtableName <> ") } } else { None } }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn try_unique_mut_in_value(v: &mut Value) -> Option<Result<&mut Self, &Self>> { if let Value::Record(ref mut r) = v { unsafe { r.try_unique_mut::<Self>(&" <> vtableName <> ") } } else { None } }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn clone_if_value(v: &Value) -> Option<Value> { if let Value::Record(ref r) = v { if r.is_vtable(&" <> vtableName <> ") { return Some(Value::Record(r.clone())); } } None }\n" <>
-              "    #[inline(always)]\n" <>
+              "    #[inline]\n" <>
               "    pub fn ptr_eq_values(a: &Value, b: &Value) -> bool { matches!((a, b), (Value::Record(ra), Value::Record(rb)) if ra.is_vtable(&" <> vtableName <> ") && rb.is_vtable(&" <> vtableName <> ") && ra.ptr_eq(rb)) }\n" <>
               "    #[inline(never)]\n" <>
               "    unsafe fn __purust_v_borrow<'a>(r: &'a PurustRecord, name: &str) -> Option<std::borrow::Cow<'a, Value>> {\n" <>

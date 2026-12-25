@@ -43,6 +43,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Ffi.Callbacks`<br>`src/Purust/Ffi/Callbacks.purs` | Emit | Callback and async microtask closure adaptation from PureScript functions to Rust `Fn` traits. |
 | `Purust.Ffi.LegacyString`<br>`src/Purust/Ffi/LegacyString.purs` | Emit | Automatically bridges legacy `.rs` FFI definitions using `std::string::String` to `purust_core::PursString`. |
 | `Purust.Ffi.Adapt`<br>`src/Purust/Ffi/Adapt.purs` | Emit | Parameter, callback, struct, tuple, zero-copy slice, and handle adaptation from PureScript ABI to Rust. |
+| `Purust.Ffi.AdaptHelpers`<br>`src/Purust/Ffi/AdaptHelpers.purs` | Emit | Leaf parameter-adaptation helpers (strings, native bytes, zero-copy slices, `Cow`, `Vec`, and ABI boxing) for idiomatic FFI. |
 | `Purust.Ffi.AdaptReturn`<br>`src/Purust/Ffi/AdaptReturn.purs` | Emit | Return value adaptation from idiomatic Rust types (`Result`, `Option`, `&[T]`, `Cow`, handles, structs) to PureScript ABI. |
 | `Purust.Ffi.Bridge`<br>`src/Purust/Ffi/Bridge.purs` | Emit | Generates typed crate-root bridges (`Effect`, `EffectFnAff`, uncurried `FnN`, pure values) and arity diagnostics while keeping legacy `.rs` files verbatim. |
 

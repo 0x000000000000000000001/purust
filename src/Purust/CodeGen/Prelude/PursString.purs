@@ -161,7 +161,7 @@ pursStringRuntimeSource =
   "    #[cold] #[inline(never)] fn slice_bytes_fallback(&self, start: usize, end: usize) -> Self {\n" <>
   "        Self::from_str_slice(&self.as_str()[start..end])\n" <>
   "    }\n" <>
-  "    #[inline(always)] pub fn slice_bytes(&self, start: usize, end: usize) -> Self {\n" <>
+  "    #[inline] pub fn slice_bytes(&self, start: usize, end: usize) -> Self {\n" <>
   "        let len = end.saturating_sub(start);\n" <>
   "        if len == 0 { return Self::EMPTY; }\n" <>
   "        if len <= PURS_STR_INLINE_CAP {\n" <>
@@ -330,7 +330,7 @@ pursStringRuntimeSource =
   "    }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn is_empty(&self) -> bool { self.len() == 0 }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn is_ascii_fast(&self) -> bool {\n" <>
   "        if self.is_inline() {\n" <>
   "            (self.raw[15] & 0x40) != 0\n" <>
@@ -348,7 +348,7 @@ pursStringRuntimeSource =
   "            self.as_str().is_ascii()\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn is_unshifted_utf8_fast(&self) -> bool {\n" <>
   "        if self.is_inline() { (self.raw[15] & 0x40) != 0 || str_is_unshifted_utf8(self.as_str()) }\n" <>
   "        else if self.is_shared_slice() || self.is_large() { (unsafe { self.buf_ref().flags() <= 2 }) || str_is_unshifted_utf8(self.as_str()) }\n" <>
@@ -356,7 +356,7 @@ pursStringRuntimeSource =
   "    }\n" <>
   "    #[cold] #[inline(never)]\n" <>
   "    fn to_utf8_cow_slow(&self) -> std::borrow::Cow<'_, str> { purust_string_to_utf8_cow(self.as_str()) }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn to_utf8_cow(&self) -> std::borrow::Cow<'_, str> {\n" <>
   "        let fast = if self.is_inline() { (self.raw[15] & 0x40) != 0 }\n" <>
   "            else if self.is_shared_slice() || self.is_large() { unsafe { self.buf_ref().flags() <= 2 } }\n" <>
@@ -368,7 +368,7 @@ pursStringRuntimeSource =
   "    pub fn to_utf8_lossy(&self) -> String {\n" <>
   "        self.to_utf8_cow().into_owned()\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn cu_len(&self) -> i64 {\n" <>
   "        if self.is_inline() {\n" <>
   "            let len = (self.raw[15] & 0x0F) as usize;\n" <>
@@ -393,7 +393,7 @@ pursStringRuntimeSource =
   "        }\n" <>
   "        str_cu_length(self.as_str())\n" <>
   "    }\n" <>
-  "    #[inline(always)]\n" <>
+  "    #[inline]\n" <>
   "    pub fn cp_len(&self) -> i64 {\n" <>
   "        if self.is_inline() {\n" <>
   "            let len = (self.raw[15] & 0x0F) as usize;\n" <>

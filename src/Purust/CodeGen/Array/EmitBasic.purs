@@ -442,10 +442,17 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                       let
                         slotReuse = shadowReuseVars (if withIndex then [ elParam, idxParam ] else [ elParam ]) baseCtx
                         slotCtx = { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext: slotReuse, boxCtx: slotReuse, mbLoop: argLoop, aritiesMap, globalClassFields, bound: loopBound, alive: loopAlive, inEffectBlock: false, expr: body }
-                        cowBindEl = "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "std::mem::replace(__map_slot, purust_core::Value::Unit)" <> ";\n"
-                        cowBody = case tryEmitInPlaceSlotUpdate slotCtx "__map_slot" elParam body outElemPush of
+                        mbSlotCode = tryEmitInPlaceSlotUpdate slotCtx "__map_slot" elParam body outElemPush
+                        cowBody = case mbSlotCode of
                           Just slotCode -> "            " <> slotCode <> "\n"
-                          Nothing -> cowBindEl <> "                std::mem::forget(std::mem::replace(__map_slot, " <> outElemPush <> "));\n"
+                          Nothing ->
+                            if borrowClosedRecEl then
+                              "            let __map_old = std::mem::replace(__map_slot, purust_core::Value::Unit);\n"
+                                <> "            let __map_res = " <> callFn "&__map_old" <> ";\n"
+                                <> "            std::mem::forget(std::mem::replace(__map_slot, __map_res));\n"
+                            else
+                              "            let __map_old = std::mem::replace(__map_slot, purust_core::Value::Unit);\n"
+                                <> "            std::mem::forget(std::mem::replace(__map_slot, " <> callFn "__map_old" <> "));\n"
                         cowL =
                           if withIndex then "            for (__map_i, __map_slot) in __map_vec.iter_mut().enumerate() {\n" <> fnBindIdx <> cowBody <> "            }\n"
                           else "            for __map_slot in __map_vec.iter_mut() {\n" <> cowBody <> "            }\n"
@@ -453,17 +460,30 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                         sharedL =
                           if withIndex then "            for (__map_i, __map_ref) in __map_rc.iter().enumerate() { __map_out.push(__map_fn(__map_i, " <> sharedArg <> ")); }\n"
                           else "            for __map_ref in __map_rc.iter() { __map_out.push(__map_fn(" <> sharedArg <> ")); }\n"
-                        seqMatch =
-                          "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = perceus_ptr::PerceusPtr::get_mut(__map_rc) {\n"
-                            <> cowL <> "            __map_arr\n"
-                            <> "        } else {\n"
-                            <> "            {\n" <> fnDef
-                            <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n"
-                            <> sharedL <> "                " <> outWrap <> "\n            }\n        },\n"
-                            <> "        _ => {\n"
-                            <> "            purust_core::cold_call(|| {\n" <> fnDef
-                            <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n"
-                            <> iterBoxed <> "                " <> outWrap <> "\n            })\n        }\n    }"
+                        seqMatch = case mbSlotCode of
+                          Nothing ->
+                            fnDef
+                              <> "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = perceus_ptr::PerceusPtr::get_mut(__map_rc) {\n"
+                              <> cowL <> "            __map_arr\n"
+                              <> "        } else {\n"
+                              <> "            {\n"
+                              <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n"
+                              <> sharedL <> "                " <> outWrap <> "\n            }\n        },\n"
+                              <> "        _ => {\n"
+                              <> "            purust_core::cold_call(|| {\n"
+                              <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n"
+                              <> iterBoxed <> "                " <> outWrap <> "\n            })\n        }\n    }"
+                          Just _ ->
+                            "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = perceus_ptr::PerceusPtr::get_mut(__map_rc) {\n"
+                              <> cowL <> "            __map_arr\n"
+                              <> "        } else {\n"
+                              <> "            {\n" <> fnDef
+                              <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n"
+                              <> sharedL <> "                " <> outWrap <> "\n            }\n        },\n"
+                              <> "        _ => {\n"
+                              <> "            purust_core::cold_call(|| {\n" <> fnDef
+                              <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n"
+                              <> iterBoxed <> "                " <> outWrap <> "\n            })\n        }\n    }"
                       in wrapParMapGeneral ("{\n    let mut __map_arr = " <> arrCode <> ";\n" <> seqMatch <> "\n}") seqMatch
                     else
                       let seqBody = fnDef <> "    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <> iterScalarOrBoxed <> "    " <> outWrap

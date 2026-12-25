@@ -17,7 +17,26 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
-import Purust.DataLayout (isForeignHandle, isValueEnum)
+import Purust.Ffi.AdaptHelpers
+  ( ArgAdapt
+  , adaptBytesSlice
+  , adaptBytesVecExpr
+  , adaptCowSlice
+  , adaptStrRef
+  , adaptVecExpr
+  , adaptZeroCopySlice
+  , asF64
+  , asI64
+  , boxAbiToValue
+  , isStrAbi
+  , rawStrRef
+  , smartPtrFromStr
+  , smartPtrFromVec
+  , startsWith
+  , unboxHandleRc
+  , utf8LossyExpr
+  , wrapSmartPtr
+  )
 import Purust.Ffi.AdaptReturn (adaptReturn) as ReturnExport
 import Purust.Ffi.Callbacks (adaptCallback)
 import Purust.Ffi.Handles
@@ -38,16 +57,16 @@ import Purust.Ffi.LegacyString (adaptIdiomaticFuncN)
 import Purust.Ffi.Parser (ParsedRustFile, RustParam, RustStruct, RustTy(..))
 import Purust.Ffi.Types
   ( IdiomaticFfiConfig
-  , adtModAndName
-  , asAdt
-  , asArrayElem
   , asClosedRecord
   , asEither
   , asMaybe
   , asNullable
   , asTuple
+  , isPsArrayBuffer
+  , isPsBytes
   , isPsChar
   , isPsString
+  , isPsUint8Array
   , matchStructFields
   , opaqueHandleSet
   , resolveAliasWith
@@ -58,8 +77,6 @@ import Purust.Ffi.Types
 --------------------------------------------------------------------------------
 
 type ParamListResult = { pre :: Array String, exprs :: Array String }
-
-type ArgAdapt = { pre :: Array String, expr :: String }
 
 adaptParamList
   :: IdiomaticFfiConfig
@@ -241,22 +258,34 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam pr
           }
       RUnsizedSlice RU16 | isPsString psTy ->
         { pre: [], expr: "std::borrow::Cow::Owned(purust_core::purust_string_to_utf16(" <> rawStrRef abiTy varExpr <> "))" }
-      RUnsizedSlice elemRust -> adaptCowSlice cfg parsed handleModes ctx psTy elemRust varExpr tmp
+      RUnsizedSlice RU8 | isPsBytes psTy ->
+        if abiTy == "std::rc::Rc<Vec<u8>>" then
+          { pre: [], expr: "std::borrow::Cow::Borrowed((" <> varExpr <> ").as_slice())" }
+        else
+          { pre: ["let " <> tmp <> "_bytes = (" <> varExpr <> ").unwrap_bytes();"]
+          , expr: "std::borrow::Cow::Borrowed(" <> tmp <> "_bytes.as_slice())"
+          }
+      RUnsizedSlice elemRust -> adaptCowSlice (adaptElemInline cfg parsed handleModes ctx) parsed psTy elemRust varExpr tmp
       _ -> { pre: [], expr: varExpr }
 
     RImplAsRef inner -> case resolveAliasWith opaqueHandles parsed inner of
       RNamed "str" [] -> adaptStrRef abiTy varExpr tmp
       RUnsizedSlice RU16 | isPsString psTy ->
         { pre: [], expr: "purust_core::purust_string_to_utf16(" <> rawStrRef abiTy varExpr <> ")" }
-      RUnsizedSlice elemRust -> adaptZeroCopySlice cfg parsed handleModes ctx psTy elemRust varExpr tmp
+      RUnsizedSlice RU8 | isPsBytes psTy ->
+        adaptBytesSlice abiTy varExpr tmp
+      RUnsizedSlice elemRust -> adaptZeroCopySlice (adaptElemInline cfg parsed handleModes ctx) parsed psTy elemRust varExpr tmp
       _ -> { pre: [], expr: varExpr }
 
     RImplInto inner -> case resolveAliasWith opaqueHandles parsed inner of
       RString -> { pre: [], expr: utf8LossyExpr abiTy varExpr }
       other -> adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam preboundVar psTy abiTy other varExpr tmp
 
+    RImplIntoIter RU8 | isPsBytes psTy ->
+      { pre: [], expr: adaptBytesVecExpr isBorrowedParam abiTy varExpr }
+
     RImplIntoIter elemRust ->
-      { pre: [], expr: adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp }
+      { pre: [], expr: adaptVecExpr (adaptElemInline cfg parsed handleModes ctx) parsed psTy elemRust varExpr tmp }
 
     ROption innerRust ->
       adaptOptionArg cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy innerRust varExpr tmp
@@ -301,16 +330,22 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam pr
     RVec RU16 | isPsString psTy ->
       { pre: [], expr: "purust_core::purust_string_to_utf16(" <> rawStrRef abiTy varExpr <> ")" }
 
+    RVec RU8 | isPsBytes psTy ->
+      { pre: [], expr: adaptBytesVecExpr isBorrowedParam abiTy varExpr }
+
     RVec elemRust ->
-      { pre: [], expr: adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp }
+      { pre: [], expr: adaptVecExpr (adaptElemInline cfg parsed handleModes ctx) parsed psTy elemRust varExpr tmp }
 
     RSlice RU16 | isPsString psTy ->
       { pre: [ "let " <> tmp <> "_u16 = purust_core::purust_string_to_utf16(" <> rawStrRef abiTy varExpr <> ");" ]
       , expr: tmp <> "_u16.as_slice()"
       }
 
+    RSlice RU8 | isPsBytes psTy ->
+      adaptBytesSlice abiTy varExpr tmp
+
     RSlice elemRust ->
-      adaptZeroCopySlice cfg parsed handleModes ctx psTy elemRust varExpr tmp
+      adaptZeroCopySlice (adaptElemInline cfg parsed handleModes ctx) parsed psTy elemRust varExpr tmp
 
     RTuple aRust bRust ->
       let
@@ -354,9 +389,13 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam pr
           in { pre: [], expr: smartPtrFromStr kind utf8 }
         RUnsizedSlice RU16 | isPsString psTy ->
           { pre: [], expr: smartPtrFromVec kind ("purust_core::purust_string_to_utf16(" <> rawStrRef abiTy varExpr <> ")") }
+        RUnsizedSlice RU8 | isPsBytes psTy ->
+          { pre: [], expr: smartPtrFromVec kind (adaptBytesVecExpr isBorrowedParam abiTy varExpr) }
         RUnsizedSlice elemRust ->
-          let vecExpr = adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp
+          let vecExpr = adaptVecExpr (adaptElemInline cfg parsed handleModes ctx) parsed psTy elemRust varExpr tmp
           in { pre: [], expr: smartPtrFromVec kind vecExpr }
+        RNamed "ArrayBuffer" [] | isPsArrayBuffer psTy && not (Set.member "ArrayBuffer" opaqueHandles) ->
+          { pre: [], expr: wrapSmartPtr kind ("Purs_Data_ArrayBuffer_Types::ArrayBuffer(" <> adaptBytesVecExpr isBorrowedParam abiTy varExpr <> ")") }
         RNamed name _ ->
           if maybe false isManagedMode (Map.lookup name handleModes) then
             compileErrorAdapt ("purust FFI: `" <> kind <> "<" <> name <> ">` cannot be mixed with `&mut " <> name <> "` or `// purust:consume` on the same handle; take `&" <> name <> "`, `&mut " <> name <> "`, or `" <> name <> "` by value")
@@ -407,6 +446,21 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam pr
             { pre: ["let " <> tmp <> "_ps = (" <> varExpr <> ").unwrap_purs_string();"]
             , expr: "&" <> tmp <> "_ps"
             }
+        RVec RU8 | isPsBytes psTy ->
+          if abiTy == "std::rc::Rc<Vec<u8>>" then
+            { pre: [], expr: if isBorrowedParam then "&**" <> varExpr else "&*" <> varExpr }
+          else
+            { pre: ["let " <> tmp <> "_bytes = (" <> varExpr <> ").unwrap_bytes();"]
+            , expr: "&*" <> tmp <> "_bytes"
+            }
+        RNamed "ArrayBuffer" [] | isPsArrayBuffer psTy && not (Set.member "ArrayBuffer" opaqueHandles) ->
+          { pre: ["let " <> tmp <> "_ab = Purs_Data_ArrayBuffer_Types::ArrayBuffer(" <> adaptBytesVecExpr isBorrowedParam abiTy varExpr <> ");"]
+          , expr: "&" <> tmp <> "_ab"
+          }
+        RNamed "ArrayView" [] | isPsUint8Array psTy && not (Set.member "ArrayView" opaqueHandles) ->
+          { pre: ["let " <> tmp <> "_av = Purs_Data_ArrayBuffer_Types::ArrayView;"]
+          , expr: "&" <> tmp <> "_av"
+          }
         RNamed name _ ->
           case Map.lookup name parsed.structs of
             Just st | isJust (asClosedRecord psTy) && not (Set.member name opaqueHandles) ->
@@ -431,6 +485,12 @@ adaptArgWithPrebound cfg parsed opaqueHandles handleModes ctx isBorrowedParam pr
             { pre: innerAdapt.pre <> ["let " <> tmp <> "_ref = " <> innerAdapt.expr <> ";"]
             , expr: "&" <> tmp <> "_ref"
             }
+
+    RNamed "ArrayBuffer" [] | isPsArrayBuffer psTy && not (Set.member "ArrayBuffer" opaqueHandles) ->
+      { pre: [], expr: "Purs_Data_ArrayBuffer_Types::ArrayBuffer(" <> adaptBytesVecExpr isBorrowedParam abiTy varExpr <> ")" }
+
+    RNamed "ArrayView" [] | isPsUint8Array psTy && not (Set.member "ArrayView" opaqueHandles) ->
+      { pre: [], expr: "Purs_Data_ArrayBuffer_Types::ArrayView" }
 
     RNamed name _ ->
       case Map.lookup name parsed.structs of
@@ -519,6 +579,15 @@ adaptOptionArg cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy r
       in adaptJsonOptionParam isRef valExpr tmp
     innerRust ->
       let
+        innerPsOpt = case asNullable psTy of
+          Just t -> t
+          Nothing -> fromMaybe Any (asMaybe psTy)
+        optBytesMethod =
+          if isPsBytes innerPsOpt then case innerRust of
+            RSlice RU8 -> Just ".as_ref().map(|__b| __b.as_slice())"
+            RRef (RVec RU8) -> Just ".as_deref()"
+            _ -> Nothing
+          else Nothing
         Tuple ownedInner borrowMethod = case innerRust of
           RStr -> Tuple RString (Just ".as_deref()")
           RSlice elem -> Tuple (RVec elem) (Just ".as_deref()")
@@ -534,7 +603,9 @@ adaptOptionArg cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy r
               rcNullable =
                 if abiTy == "std::rc::Rc<" <> nullablePath <> ">" then "(" <> varExpr <> ")"
                 else "(" <> varExpr <> ").unwrap_class_shared::<" <> nullablePath <> ">()"
-              innerExpr = adaptInlineArg cfg parsed handleModes ctx innerPs "crate::UnknownType" ownedInner "__v" (tmp <> "_some")
+              innerExpr = case optBytesMethod of
+                Just _ -> "(__v).unwrap_bytes()"
+                Nothing -> adaptInlineArg cfg parsed handleModes ctx innerPs "crate::UnknownType" ownedInner "__v" (tmp <> "_some")
             in "match (" <> rcNullable <> ").value() { std::option::Option::Some(__v) => std::option::Option::Some(" <> innerExpr <> "), std::option::Option::None => std::option::Option::None }"
           Nothing ->
             let
@@ -543,11 +614,15 @@ adaptOptionArg cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy r
               rcMaybe =
                 if abiTy == "std::rc::Rc<" <> maybePath <> ">" then "(" <> varExpr <> ").as_ref()"
                 else "(" <> varExpr <> ").unwrap_class_shared::<" <> maybePath <> ">().as_ref()"
-              innerExpr = adaptInlineArg cfg parsed handleModes ctx innerPs "crate::UnknownType" ownedInner "__v.clone()" (tmp <> "_some")
+              innerExpr = case optBytesMethod of
+                Just _ -> "(__v).unwrap_bytes()"
+                Nothing -> adaptInlineArg cfg parsed handleModes ctx innerPs "crate::UnknownType" ownedInner "__v.clone()" (tmp <> "_some")
             in "match " <> rcMaybe <> " { " <> maybePath <> "::Just(__v) => std::option::Option::Some(" <> innerExpr <> "), " <> maybePath <> "::Nothing => std::option::Option::None }"
-      in case borrowMethod of
+      in case optBytesMethod of
         Just m -> { pre: ["let " <> tmp <> "_opt = " <> optExpr <> ";"], expr: tmp <> "_opt" <> m }
-        Nothing -> { pre: [], expr: optExpr }
+        Nothing -> case borrowMethod of
+          Just m -> { pre: ["let " <> tmp <> "_opt = " <> optExpr <> ";"], expr: tmp <> "_opt" <> m }
+          Nothing -> { pre: [], expr: optExpr }
   where
   adaptOptHandle name mode kind =
     let
@@ -559,41 +634,7 @@ adaptOptionArg cfg parsed opaqueHandles handleModes ctx preboundVar psTy abiTy r
       res = adaptManagedOption ctx name mode kind optRcVar tmp
     in { pre: bindPre <> res.pre, expr: res.expr }
 
-isStrAbi :: String -> Boolean
-isStrAbi s = s == "purust_core::PursString" || s == "String"
-
-rawStrRef :: String -> String -> String
-rawStrRef abiTy varExpr = if isStrAbi abiTy then varExpr <> ".as_str()" else "&(" <> varExpr <> ").unwrap_string()"
-
-utf8LossyExpr :: String -> String -> String
-utf8LossyExpr abiTy varExpr =
-  if abiTy == "purust_core::PursString" then varExpr <> ".to_utf8_lossy()"
-  else "purust_core::purust_string_to_utf8_lossy(" <> rawStrRef abiTy varExpr <> ")"
-
-adaptStrRef :: String -> String -> String -> ArgAdapt
-adaptStrRef abiTy varExpr tmp =
-  if abiTy == "purust_core::PursString" then
-    { pre: ["let " <> tmp <> "_cow = " <> varExpr <> ".to_utf8_cow();"], expr: tmp <> "_cow.as_ref()" }
-  else if abiTy == "String" then
-    { pre: ["let " <> tmp <> "_cow = purust_core::purust_string_to_utf8_cow(" <> varExpr <> ".as_str());"], expr: tmp <> "_cow.as_ref()" }
-  else
-    { pre: ["let " <> tmp <> "_raw = (" <> varExpr <> ").unwrap_string();", "let " <> tmp <> "_cow = purust_core::purust_string_to_utf8_cow(&" <> tmp <> "_raw);"], expr: tmp <> "_cow.as_ref()" }
-
-smartPtrFromStr :: String -> String -> String
-smartPtrFromStr kind utf8Expr = case kind of
-  "Box" -> "(" <> utf8Expr <> ").into_boxed_str()"
-  "Rc" -> "std::rc::Rc::<str>::from(" <> utf8Expr <> ")"
-  "Arc" -> "std::sync::Arc::<str>::from(" <> utf8Expr <> ")"
-  _ -> utf8Expr
-
-smartPtrFromVec :: String -> String -> String
-smartPtrFromVec kind vecExpr = case kind of
-  "Box" -> "(" <> vecExpr <> ").into_boxed_slice()"
-  "Rc" -> "std::rc::Rc::<[_]>::from(" <> vecExpr <> ")"
-  "Arc" -> "std::sync::Arc::<[_]>::from(" <> vecExpr <> ")"
-  _ -> vecExpr
-
-adaptZeroCopySlice
+adaptElemInline
   :: IdiomaticFfiConfig
   -> ParsedRustFile
   -> HandleModes
@@ -602,75 +643,9 @@ adaptZeroCopySlice
   -> RustTy
   -> String
   -> String
-  -> ArgAdapt
-adaptZeroCopySlice cfg parsed handleModes ctx psTy elemRust varExpr tmp = case elemRust of
-  RI64 ->
-    { pre:
-        [ "let " <> tmp <> "_src = " <> varExpr <> ";"
-        , "let " <> tmp <> "_vec;"
-        , "let " <> tmp <> "_slice: &[i64] = match " <> tmp <> "_src.resolve() { purust_core::Value::IntArray(__ints) => __ints.as_slice(), _ => { " <> tmp <> "_vec = " <> tmp <> "_src.unwrap_array().iter().map(|__el| __el.unwrap_int()).collect::<Vec<i64>>(); " <> tmp <> "_vec.as_slice() } };"
-        ]
-    , expr: tmp <> "_slice"
-    }
-  RI32 ->
-    { pre:
-        [ "let " <> tmp <> "_src = " <> varExpr <> ";"
-        , "let " <> tmp <> "_vec;"
-        , "let " <> tmp <> "_slice: &[i32] = match " <> tmp <> "_src.resolve() { purust_core::Value::Int32Array(__ints) => __ints.as_slice(), _ => { " <> tmp <> "_vec = " <> tmp <> "_src.unwrap_array().iter().map(|__el| __el.unwrap_int() as i32).collect::<Vec<i32>>(); " <> tmp <> "_vec.as_slice() } };"
-        ]
-    , expr: tmp <> "_slice"
-    }
-  RF64 ->
-    { pre:
-        [ "let " <> tmp <> "_src = " <> varExpr <> ";"
-        , "let " <> tmp <> "_vec;"
-        , "let " <> tmp <> "_slice: &[f64] = match " <> tmp <> "_src.resolve() { purust_core::Value::NumberArray(__nums) => __nums.as_slice(), _ => { " <> tmp <> "_vec = " <> tmp <> "_src.unwrap_array().iter().map(|__el| __el.unwrap_number()).collect::<Vec<f64>>(); " <> tmp <> "_vec.as_slice() } };"
-        ]
-    , expr: tmp <> "_slice"
-    }
-  RValue false ->
-    let
-      basePre =
-        [ "let " <> tmp <> "_src = " <> varExpr <> ";"
-        , "let " <> tmp <> "_rc;"
-        , "let " <> tmp <> "_slice: &[purust_core::Value] = match " <> tmp <> "_src.resolve() { purust_core::Value::Array(__arr) => __arr.as_slice(), purust_core::Value::EmptyArray => &[], _ => { " <> tmp <> "_rc = " <> tmp <> "_src.unwrap_array(); " <> tmp <> "_rc.as_slice() } };"
-        ]
-    in if parsed.normalizeValueStrings then
-      { pre: Array.snoc basePre ("let " <> tmp <> "_norm = purust_core::purust_normalize_ffi_slice(" <> tmp <> "_slice);"), expr: "&*" <> tmp <> "_norm" }
-    else { pre: basePre, expr: tmp <> "_slice" }
-  _ ->
-    let vecExpr = adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp
-    in { pre: ["let " <> tmp <> "_vec = " <> vecExpr <> ";"], expr: tmp <> "_vec.as_slice()" }
-
-adaptCowSlice
-  :: IdiomaticFfiConfig
-  -> ParsedRustFile
-  -> HandleModes
-  -> CallCtx
-  -> ExprType
-  -> RustTy
   -> String
-  -> String
-  -> ArgAdapt
-adaptCowSlice cfg parsed handleModes ctx psTy elemRust varExpr tmp = case elemRust of
-  RI64 ->
-    { pre: ["let " <> tmp <> "_src = " <> varExpr <> ";"]
-    , expr: "match " <> tmp <> "_src.resolve() { purust_core::Value::IntArray(__ints) => std::borrow::Cow::Borrowed(__ints.as_slice()), _ => std::borrow::Cow::Owned(" <> tmp <> "_src.unwrap_array().iter().map(|__el| __el.unwrap_int()).collect::<Vec<i64>>()) }"
-    }
-  RI32 ->
-    { pre: ["let " <> tmp <> "_src = " <> varExpr <> ";"]
-    , expr: "match " <> tmp <> "_src.resolve() { purust_core::Value::Int32Array(__ints) => std::borrow::Cow::Borrowed(__ints.as_slice()), _ => std::borrow::Cow::Owned(" <> tmp <> "_src.unwrap_array().iter().map(|__el| __el.unwrap_int() as i32).collect::<Vec<i32>>()) }"
-    }
-  RF64 ->
-    { pre: ["let " <> tmp <> "_src = " <> varExpr <> ";"]
-    , expr: "match " <> tmp <> "_src.resolve() { purust_core::Value::NumberArray(__nums) => std::borrow::Cow::Borrowed(__nums.as_slice()), _ => std::borrow::Cow::Owned(" <> tmp <> "_src.unwrap_array().iter().map(|__el| __el.unwrap_number()).collect::<Vec<f64>>()) }"
-    }
-  RValue false ->
-    { pre: ["let " <> tmp <> "_src = " <> varExpr <> ";"]
-    , expr: "match " <> tmp <> "_src.resolve() { purust_core::Value::Array(__arr) => std::borrow::Cow::Borrowed(__arr.as_slice()), purust_core::Value::EmptyArray => std::borrow::Cow::Borrowed(&[]), _ => std::borrow::Cow::Owned(" <> tmp <> "_src.unwrap_array().as_ref().clone()) }"
-    }
-  _ ->
-    { pre: [], expr: "std::borrow::Cow::Owned(" <> adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp <> ")" }
+adaptElemInline cfg parsed handleModes ctx elemPs elemRust =
+  adaptInlineArg cfg parsed handleModes ctx elemPs "crate::UnknownType" elemRust
 
 adaptInlineArg
   :: IdiomaticFfiConfig
@@ -687,35 +662,6 @@ adaptInlineArg cfg parsed handleModes ctx psTy abiTy rustTy varExpr tmp =
   let res = adaptArg cfg parsed handleModes ctx psTy abiTy rustTy varExpr tmp
   in if Array.null res.pre then res.expr
      else "{ " <> String.joinWith " " res.pre <> " " <> res.expr <> " }"
-
-adaptVecExpr
-  :: IdiomaticFfiConfig
-  -> ParsedRustFile
-  -> HandleModes
-  -> CallCtx
-  -> ExprType
-  -> RustTy
-  -> String
-  -> String
-  -> String
-adaptVecExpr cfg parsed handleModes ctx psTy elemRust varExpr tmp =
-  let
-    elemPs = fromMaybe Any (asArrayElem psTy)
-  in case elemRust of
-    RI64 ->
-      "match (" <> varExpr <> ").int32_array() { std::option::Option::Some(__ints) => __ints.iter().map(|&__x| __x as i64).collect::<Vec<i64>>(), std::option::Option::None => match (" <> varExpr <> ").int_array() { std::option::Option::Some(__ints) => __ints.as_ref().clone(), std::option::Option::None => (" <> varExpr <> ").unwrap_array().iter().map(|__el| __el.unwrap_int()).collect::<Vec<i64>>() } }"
-    RUsize ->
-      "match (" <> varExpr <> ").int32_array() { std::option::Option::Some(__ints) => __ints.iter().map(|&__x| __x as usize).collect::<Vec<usize>>(), std::option::Option::None => match (" <> varExpr <> ").int_array() { std::option::Option::Some(__ints) => __ints.iter().map(|&__x| __x as usize).collect::<Vec<usize>>(), std::option::Option::None => (" <> varExpr <> ").unwrap_array().iter().map(|__el| __el.unwrap_int() as usize).collect::<Vec<usize>>() } }"
-    RI32 ->
-      "match (" <> varExpr <> ").int32_array() { std::option::Option::Some(__ints) => __ints.as_ref().clone(), std::option::Option::None => match (" <> varExpr <> ").int_array() { std::option::Option::Some(__ints) => __ints.iter().map(|&__x| __x as i32).collect::<Vec<i32>>(), std::option::Option::None => (" <> varExpr <> ").unwrap_array().iter().map(|__el| __el.unwrap_int() as i32).collect::<Vec<i32>>() } }"
-    RF64 ->
-      "match (" <> varExpr <> ").number_array() { std::option::Option::Some(__nums) => __nums.as_ref().clone(), std::option::Option::None => (" <> varExpr <> ").unwrap_array().iter().map(|__el| __el.unwrap_number()).collect::<Vec<f64>>() }"
-    RValue false ->
-      if parsed.normalizeValueStrings then "(" <> varExpr <> ").unwrap_array().iter().map(purust_core::purust_normalize_ffi_value_ref).collect::<Vec<purust_core::Value>>()"
-      else "(" <> varExpr <> ").unwrap_array().as_ref().clone()"
-    _ ->
-      let elemExpr = adaptInlineArg cfg parsed handleModes ctx elemPs "crate::UnknownType" elemRust "__el.clone()" (tmp <> "_el")
-      in "(" <> varExpr <> ").unwrap_array().iter().map(|__el| " <> elemExpr <> ").collect::<Vec<_>>()"
 
 adaptRecordToStruct
   :: IdiomaticFfiConfig
@@ -741,56 +687,3 @@ adaptRecordToStruct cfg parsed handleModes ctx psTy st varExpr tmp =
             in f.rustField <> ": " <> valExpr
           ) matched
         in "__purust_ffi::" <> st.name <> " { " <> String.joinWith ", " fieldInits <> " }"
-
-unboxHandleRc :: IdiomaticFfiConfig -> ParsedRustFile -> String -> String -> String -> String
-unboxHandleRc _ _ handleName abiTy varExpr =
-  if startsWith "std::rc::Rc<" abiTy then varExpr
-  else "(" <> varExpr <> ").unwrap_class_shared::<crate::" <> handleName <> ">()"
-
-wrapSmartPtr :: String -> String -> String
-wrapSmartPtr kind expr = case kind of
-  "Arc" -> "std::sync::Arc::new(" <> expr <> ")"
-  "Rc" -> "std::rc::Rc::new(" <> expr <> ")"
-  "Box" -> "Box::new(" <> expr <> ")"
-  _ -> expr
-
-asI64 :: String -> String -> String
-asI64 abiTy varExpr = if abiTy == "i64" then varExpr else "(" <> varExpr <> ").unwrap_int()"
-
-asF64 :: String -> String -> String
-asF64 abiTy varExpr = if abiTy == "f64" then varExpr else "(" <> varExpr <> ").unwrap_number()"
-
-boxAbiToValue :: IdiomaticFfiConfig -> ExprType -> String -> String -> String
-boxAbiToValue cfg psTy abiTy expr = case abiTy of
-  "crate::UnknownType" -> expr
-  "purust_core::Value" -> expr
-  "i64" -> "purust_core::Value::Int(" <> expr <> ")"
-  "f64" -> "purust_core::Value::Number(" <> expr <> ")"
-  "f32" -> "purust_core::Value::Float32(" <> expr <> ")"
-  "bool" -> "purust_core::Value::Bool(" <> expr <> ")"
-  "char" -> "purust_core::Value::Char(" <> expr <> ")"
-  "String" -> "purust_core::Value::String(" <> expr <> ")"
-  "purust_core::PursString" -> "purust_core::Value::SharedString(" <> expr <> ")"
-  "purust_core::Func1<crate::UnknownType, crate::UnknownType>" -> "purust_core::Value::Func1(" <> expr <> ")"
-  "purust_core::Func2<crate::UnknownType, crate::UnknownType, crate::UnknownType>" -> "purust_core::Value::Func2(" <> expr <> ")"
-  "purust_core::Func3<crate::UnknownType, crate::UnknownType, crate::UnknownType, crate::UnknownType>" -> "purust_core::Value::Func3(" <> expr <> ")"
-  "()" -> "purust_core::Value::Unit"
-  _ ->
-    let
-      isHandle = case asAdt psTy of
-        Just adt ->
-          let Tuple m n = adtModAndName adt
-          in isForeignHandle cfg.valueEnums m n || (m == "Foreign_Object" && n == "Object")
-        Nothing -> false
-      isValEnum = case asAdt psTy of
-        Just adt ->
-          let Tuple m n = adtModAndName adt
-          in isValueEnum cfg.valueEnums m n
-        Nothing -> false
-    in if isValEnum then "(" <> expr <> ").__purust_box()"
-       else if isHandle then "purust_core::Value::Class(std::rc::Rc::new(" <> expr <> "))"
-       else if startsWith "std::rc::Rc<" abiTy then "purust_core::Value::box_shared(" <> expr <> ")"
-       else "purust_core::Value::Class(std::rc::Rc::new(" <> expr <> "))"
-
-startsWith :: String -> String -> Boolean
-startsWith prefix str = String.indexOf (Pattern prefix) str == Just 0

@@ -1,12 +1,12 @@
 -- | Identifies value enums, opaque foreign types, and native handle layouts.
-module Purust.DataLayout (ValueEnums, isNullaryEnum, isSmallCopyEnum, valueEnumsForModule, valueEnumsForModules, opaqueEmptyTypesForModules, opaqueTypeSynonymsForSource, isValueEnum, isOpaqueForeignType, opaqueForeignTypeKey, foreignHandleKey, isForeignHandle) where
+module Purust.DataLayout (ValueEnums, isNullaryEnum, isSmallCopyEnum, valueEnumsForModule, valueEnumsForModules, opaqueEmptyTypesForModules, opaqueTypeSynonymsForSource, isValueEnum, isOpaqueForeignType, opaqueForeignTypeKey, foreignHandleKey, isForeignHandle, isArrayBufferType, isUint8ArrayType, isNativeBytesType) where
 
 import Prelude
 
 import Data.Array as Array
 import Data.Foldable (class Foldable, all, foldl)
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Newtype (unwrap)
 import Data.Set (Set)
 import Data.Set as Set
@@ -123,3 +123,46 @@ isSmallCopyEnum decl =
     Char -> true
     Unit -> true
     _ -> false
+
+peelAdtWithArgs :: ExprType -> Maybe { name :: String, fqn :: Array String, args :: Array ExprType }
+peelAdtWithArgs ty = go ty []
+  where
+  go t acc = case t of
+    ForAll _ inner -> go inner acc
+    TypeApp fn args -> go fn (args <> acc)
+    ADT name fqn args -> Just { name, fqn, args: args <> acc }
+    _ -> Nothing
+
+adtQualifiedKey :: { name :: String, fqn :: Array String, args :: Array ExprType } -> Tuple String String
+adtQualifiedKey adt =
+  let
+    modName = moduleKey (String.joinWith "_" (Array.dropEnd 1 adt.fqn))
+    actualName = fromMaybe adt.name (Array.last adt.fqn)
+  in Tuple modName actualName
+
+-- | Standard PureScript `Data.ArrayBuffer.Types.ArrayBuffer`.
+isArrayBufferType :: ExprType -> Boolean
+isArrayBufferType ty = case peelAdtWithArgs ty of
+  Just adt ->
+    adtQualifiedKey adt == Tuple "Data_ArrayBuffer_Types" "ArrayBuffer"
+      && Array.null adt.args
+  Nothing -> false
+
+-- | Standard PureScript `Data.ArrayBuffer.Types.Uint8Array` (`ArrayView Uint8`).
+isUint8ArrayType :: ExprType -> Boolean
+isUint8ArrayType ty = case peelAdtWithArgs ty of
+  Just adt ->
+    adtQualifiedKey adt == Tuple "Data_ArrayBuffer_Types" "ArrayView"
+      && case adt.args of
+           [ elemTy ] -> case peelAdtWithArgs elemTy of
+             Just elemAdt ->
+               adtQualifiedKey elemAdt == Tuple "Data_ArrayBuffer_Types" "Uint8"
+                 && Array.null elemAdt.args
+             Nothing -> false
+           _ -> false
+  Nothing -> false
+
+-- | Canonical binary types backed natively by `std::rc::Rc<Vec<u8>>`
+-- | (rewritten to `std::sync::Arc<Vec<u8>>` in `--threaded` mode).
+isNativeBytesType :: ExprType -> Boolean
+isNativeBytesType ty = isArrayBufferType ty || isUint8ArrayType ty

@@ -43,6 +43,7 @@ import Purust.Ffi.Types
   , asEffectFnAff
   , asUncurriedEffectFn
   , asUncurriedPureFn
+  , isPsBytes
   , isPsString
   , isPsUnit
   , opaqueHandleSet
@@ -276,6 +277,10 @@ emitForeignBridge cfg parsed handleModes srcMentionsFastExn pubFnMap pubConstMap
                     Just "purust_core::PursString", RSlice RU16 | isPsString psArg -> Just i
                     Just "purust_core::PursString", RResult RStr (RVec RU16) | isPsString psArg -> Just i
                     Just "purust_core::PursString", RRef (RNamed "PursString" []) -> Just i
+                    Just "std::rc::Rc<Vec<u8>>", RSlice RU8 | isPsBytes psArg -> Just i
+                    Just "std::rc::Rc<Vec<u8>>", RRef (RVec RU8) | isPsBytes psArg -> Just i
+                    Just "std::rc::Rc<Vec<u8>>", RImplAsRef (RUnsizedSlice RU8) | isPsBytes psArg -> Just i
+                    Just "std::rc::Rc<Vec<u8>>", RCow (RUnsizedSlice RU8) | isPsBytes psArg -> Just i
                     Just abiTy, RRef (RNamed name _)
                       | String.indexOf (Pattern "std::rc::Rc<") abiTy == Just 0
                       , Set.member name opaqueHandles

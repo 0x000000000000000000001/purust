@@ -27,7 +27,7 @@ import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.TypeRepr.Names (recordStructNameReference, sanitizeIdentPure)
-import Purust.DataLayout (isOpaqueForeignType, isValueEnum)
+import Purust.DataLayout (isNativeBytesType, isOpaqueForeignType, isValueEnum)
 
 unwrapType :: ExprType -> ExprType
 unwrapType (ForAll _ t) = unwrapType t
@@ -52,7 +52,9 @@ float32ExprType :: ExprType
 float32ExprType = ADT "Float32" [ "Data", "Float32", "Float32" ] []
 
 codegenExprTypeWithValueEnumsPure :: Map (Tuple String String) Unit -> String -> Boolean -> ExprType -> String
-codegenExprTypeWithValueEnumsPure enums currentMod _ ty = case unwrapType ty of
+codegenExprTypeWithValueEnumsPure enums currentMod _ ty =
+  if isNativeBytesType ty then "std::rc::Rc<Vec<u8>>"
+  else case unwrapType ty of
   Unit -> "()"
   Int -> "i64"
   Boolean -> "bool"

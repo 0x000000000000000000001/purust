@@ -22,7 +22,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
 import Purust.CodeGen.TypeRepr.Names (recordFieldIdentReference, recordStructNameReference, sanitizeIdentPure)
 import Purust.CodeGen.TypeRepr.Render (codegenExprTypeWithValueEnumsPure, isFloat32Type, unwrapType)
-import Purust.DataLayout (ValueEnums, isForeignHandle, isValueEnum)
+import Purust.DataLayout (ValueEnums, isForeignHandle, isNativeBytesType, isValueEnum)
 
 stripLeadingComment :: String -> String
 stripLeadingComment s =
@@ -225,10 +225,10 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
            else code
 
       _, _ ->
-        let isActADT = not (isFloat32Type actual) && case unwrapType actual of
+        let isActADT = not (isFloat32Type actual) && not (isNativeBytesType actual) && case unwrapType actual of
               ADT _ _ _ -> true
               _ -> false
-            isExpADT = not (isFloat32Type expected) && case unwrapType expected of
+            isExpADT = not (isFloat32Type expected) && not (isNativeBytesType expected) && case unwrapType expected of
               ADT _ _ _ -> true
               _ -> false
             -- A class dictionary is a native struct; box it as the record shape so
@@ -378,12 +378,19 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
         -- Borrowing it as &str first makes Rust infer an unsized `str` for !.
         else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "purust_core::PursString" then
           fromMaybe ("purust_core::Value::SharedString(" <> code <> ")") (stripIntoStringSuffix code)
+        else if expStr == "std::rc::Rc<Vec<u8>>" && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
+          case stripBoxedScalarWrapper "purust_core::mk_bytes(" code of
+            Just inner -> "purust_core::mk_bytes_shared(" <> inner <> ")"
+            Nothing -> "(" <> code <> ").into_bytes()"
+        else if (expStr == "crate::UnknownType" || expStr == "purust_core::Value") && actStr == "std::rc::Rc<Vec<u8>>" then
+          fromMaybe ("purust_core::Value::box_shared(" <> code <> ")") (stripIntoMethodSuffix ").into_bytes()" code)
         -- Function adapters and unsafeCoerce/Variant branches can bridge distinct
         -- concrete scalars or nominal ADTs. Route through Value so runtime tags
         -- are preserved and any incompatible branch compiles and fails cleanly
         -- only if dynamically reached.
-        else if (isActADT && Array.elem expStr [ "()", "i64", "f64", "f32", "bool", "char", "purust_core::PursString" ])
-             || (Array.elem actStr [ "()", "i64", "f64", "f32", "bool", "char", "purust_core::PursString" ] && Array.elem expStr [ "()", "i64", "f64", "f32", "bool", "char", "purust_core::PursString" ])
+        else if (isActADT && Array.elem expStr [ "()", "i64", "f64", "f32", "bool", "char", "purust_core::PursString", "std::rc::Rc<Vec<u8>>" ])
+             || (isExpADT && actStr == "std::rc::Rc<Vec<u8>>")
+             || (Array.elem actStr [ "()", "i64", "f64", "f32", "bool", "char", "purust_core::PursString", "std::rc::Rc<Vec<u8>>" ] && Array.elem expStr [ "()", "i64", "f64", "f32", "bool", "char", "purust_core::PursString", "std::rc::Rc<Vec<u8>>" ])
              || (isActADT && isExpADT) then
           boxUnboxPure renames valueEnums globalClassFields currentMod expected Any
             (boxUnboxPure renames valueEnums globalClassFields currentMod Any actual code)

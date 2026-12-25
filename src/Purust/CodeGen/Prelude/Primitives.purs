@@ -422,6 +422,12 @@ primitivesRuntimeSource =
   "pub fn mk_number_array(val: Vec<f64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::NumberArray(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
   "    #[inline(always)]\n" <>
   "pub fn mk_float32_array(val: Vec<f32>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Float32Array(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn mk_bytes_shared(val: Vec<u8>) -> std::rc::Rc<Vec<u8>> { std::rc::Rc::new(val) }\n\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn mk_bytes(val: Vec<u8>) -> UnknownType { Value::box_shared(std::rc::Rc::new(val)) }\n\n" <>
+  "    #[inline(always)]\n" <>
+  "pub fn bytes_to_vec(val: std::rc::Rc<Vec<u8>>) -> Vec<u8> { std::rc::Rc::unwrap_or_clone(val) }\n\n" <>
   "#[inline]\n" <>
   "pub fn purust_nub_i32_slice(xs: &[i32]) -> UnknownType {\n" <>
   "    if xs.is_empty() { return mk_int32_array(Vec::new()); }\n" <>

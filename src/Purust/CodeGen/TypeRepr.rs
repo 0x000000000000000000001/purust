@@ -169,6 +169,11 @@ fn purust_codegen_render_adt(
     if actual_class == "Void" || (mod_name == "Pipes_Internal" && actual_class == "X") {
         return Some("purust_core::Void".to_string());
     }
+    if mod_name == "Data_ArrayBuffer_Types"
+        && matches!(actual_class, "ArrayBuffer" | "ArrayView")
+    {
+        return None;
+    }
     if mod_name == "Prim" || mod_name.starts_with("Prim_") || mod_name.starts_with("Prim") {
         return Some("crate::UnknownType".to_string());
     }
