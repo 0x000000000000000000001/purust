@@ -74,10 +74,7 @@ fn returned_functions_and_nested_lazy_values_remain_deferred() {
     let returned_inner = force(outer).unwrap_class::<Rc<Lazy>>().clone();
     assert!(Rc::ptr_eq(&inner, &returned_inner));
     let returned = force(returned_inner).unwrap_func1();
-    match (&original, &returned) {
-        (Func1::Shared(a), Func1::Shared(b)) => assert!(Rc::ptr_eq(a, b)),
-        _ => panic!("captured function replaced"),
-    }
+    assert!(original.ptr_eq(&returned), "captured function replaced");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(returned(Value::Unit).unwrap_int(), 42);
     assert_eq!(force(inner).unwrap_func1()(Value::Unit).unwrap_int(), 42);

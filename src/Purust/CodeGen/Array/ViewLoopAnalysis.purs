@@ -24,7 +24,7 @@ import Data.Maybe (Maybe(..))
 import Purust.CodeGen.Types (CyclicViewLoopSpec, FusedOptCall(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (boundNames, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, localVarName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
-import Purust.CodeGen.Ir.Core (inferTypeExpr)
+import Purust.CodeGen.Ir.Core (exprSizeWithin, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (matchFusedOptCall, wrapColdFallback)
 
 -- Array operands of direct index reads, in no particular order.
@@ -241,6 +241,8 @@ collectHoistableLoopArrays
   -> NeutralExpr
   -> Array { varName :: String, kind :: String, isPoly :: Boolean, adtInner :: Maybe { innerAdt :: String, isScalarAdt :: Boolean } }
 collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody =
+  if not (exprSizeWithin 1200 rootBody) then []
+  else
   let
     identOf mbId lvl = case mbId of
       Just (Ident n) -> sanitizeIdent n

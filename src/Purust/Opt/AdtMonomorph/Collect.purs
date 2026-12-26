@@ -17,6 +17,7 @@ module Purust.Opt.AdtMonomorph.Collect
   , collectExternalRefs
   , substituteTypeVars
   , typeModules
+  , rustReferencedTypeModules
   , showTypeKey
   , finalReturnType
   , hasNonGroundPolyAdt
@@ -389,6 +390,27 @@ typeModules = case _ of
           let own = if Array.length fqn >= 2 then Set.singleton (String.joinWith "." (Array.dropEnd 1 fqn)) else Set.empty
           in Set.union own (foldMap typeModules as)) cs
     in Set.union cMods (typeModules body)
+  _ -> Set.empty
+
+-- | Modules whose Rust type names can actually be emitted in a generated
+-- | monomorphic enum field (`ADT` outer type and `Func` signatures). `Record`,
+-- | `Array`, and `ADT` type arguments render as `crate::UnknownType` or erased
+-- | generic carriers, so transitively re-exported types inside them never emit
+-- | direct `Purs_<Mod>::` field type paths.
+rustReferencedTypeModules :: ExprType -> Set String
+rustReferencedTypeModules = case _ of
+  ADT _ fqn _ ->
+    if Array.length fqn >= 2
+      then Set.singleton (String.joinWith "." (Array.dropEnd 1 fqn))
+      else Set.empty
+  Func args ret -> Set.union (foldMap rustReferencedTypeModules args) (rustReferencedTypeModules ret)
+  ForAll _ body -> rustReferencedTypeModules body
+  TypeLam _ body -> rustReferencedTypeModules body
+  ConstrainedType cs body ->
+    let cMods = foldMap (\(Tuple fqn _) ->
+          if Array.length fqn >= 2 then Set.singleton (String.joinWith "." (Array.dropEnd 1 fqn)) else Set.empty
+        ) cs
+    in Set.union cMods (rustReferencedTypeModules body)
   _ -> Set.empty
 
 showTypeKey :: ExprType -> String

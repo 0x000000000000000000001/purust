@@ -16,8 +16,9 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), fieldKindBoxExpr, lookupRecordFieldKind)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractShowRecordFields, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractShowRecordFields, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 
@@ -91,6 +92,26 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                      "__sr_out.push_str(&(" <> dictCode <> ").get_show().call_func1(__sr_v.into_owned()).unwrap_string());"
                    else
                      "__sr_out.push_str(&((" <> dictCode <> ").show).invoke(__sr_v.into_owned()));"
+            fmtFieldFromVar sideVar sideRecMb isDirectPtr f keyLit dictAlive =
+              let fallback = "{ let __sr_v = " <> sideVar <> ".__purust_field_borrow(" <> keyLit <> ").expect(\"Missing record field\"); " <> fmtShowVal f dictAlive <> " }"
+              in case sideRecMb of
+                Just rec | not isDirectPtr, Set.member f.label rec.fieldSet ->
+                  let fIdent = recordFieldIdent renames f.label
+                      fastStmt = case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName f.label, directCallName currentMod f.showDict of
+                        Just FieldInt, Just "Data_Show_showInt" ->
+                          "purust_core::purust_show_int_into(&mut __sr_out, (__rr." <> fIdent <> ") as i64);"
+                        Just FieldBoolean, Just "Data_Show_showBoolean" ->
+                          "purust_core::purust_show_bool_into(&mut __sr_out, __rr." <> fIdent <> ");"
+                        Just FieldNumber, Just "Data_Show_showNumber" ->
+                          "purust_core::purust_show_number_into(&mut __sr_out, __rr." <> fIdent <> ");"
+                        Just FieldChar, Just "Data_Show_showChar" ->
+                          "purust_core::purust_show_char_into(&mut __sr_out, __rr." <> fIdent <> ");"
+                        Just fk, _ ->
+                          "{ let __sr_v = std::borrow::Cow::Owned(" <> fieldKindBoxExpr fk ("__rr." <> fIdent) <> "); " <> fmtShowVal f dictAlive <> " }"
+                        Nothing, _ ->
+                          "{ let __sr_v = std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()); " <> fmtShowVal f dictAlive <> " }"
+                  in "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> sideVar <> ") { " <> fastStmt <> " } else " <> fallback
+                _ -> fallback
             peelUpdateSide e = case stripCodegenWrappers e of
               NeutralExpr (Update b ps) ->
                 let inner = peelUpdateSide b
@@ -100,29 +121,36 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
             virtualShowCode =
               let borrowSideVar varNm e argAlive = case localVarName e of
                     Just v | Just dr <- Map.lookup v reuseContext.directRecPtrVars ->
-                      Tuple "" dr.ptrVar
+                      { bind: "", var: dr.ptrVar, isDirect: true }
                     Just v | codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound e) == "crate::UnknownType"
                            , not (Map.member v reuseContext.unboxedVars)
                            , not (Map.member v reuseContext.unboxedRecStateVars) ->
-                      Tuple "" v
+                      { bind: "", var: v, isDirect: false }
                     _ ->
-                      Tuple ("    let " <> varNm <> " = " <> emitBoxed Any argAlive e <> ";\n") varNm
+                      { bind: "    let " <> varNm <> " = " <> emitBoxed Any argAlive e <> ";\n", var: varNm, isDirect: false }
                   closedRowKeys e = case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound e) of
                     Record (Row ps Nothing) -> Just (Set.fromFoldable (map (\(Tuple k _) -> k) ps))
                     _ -> Nothing
+                  closedRecOf e = closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes (inferTypeExpr currentMod aritiesMap globalClassFields bound e)
               in case stripCodegenWrappers recExpr of
                 NeutralExpr (UncurriedApp uFn [ lExpr, rExpr ])
                   | directCallName currentMod uFn == Just "Record_Unsafe_Union_unsafeUnionFn" ->
                       let lSide = peelUpdateSide lExpr
                           rSide = peelUpdateSide rExpr
                           lKeysMb = closedRowKeys lSide.base
+                          lRecMb = closedRecOf lSide.base
+                          rRecMb = closedRecOf rSide.base
                           lOvArr = Map.toUnfoldable lSide.overrides :: Array (Tuple String NeutralExpr)
                           rOvArr = Map.toUnfoldable rSide.overrides :: Array (Tuple String NeutralExpr)
                           allOvs = map (\(Tuple k v) -> { side: "l", key: k, expr: v, var: "__sr_ov_l_" <> sanitizeIdent k }) lOvArr
                             <> map (\(Tuple k v) -> { side: "r", key: k, expr: v, var: "__sr_ov_r_" <> sanitizeIdent k }) rOvArr
                           allFrees = Set.unions [ alive, dictVars, freeVariables lSide.base, freeVariables rSide.base, Array.foldl (\s o -> Set.union s (freeVariables o.expr)) Set.empty allOvs ]
-                          Tuple lBind lVar = borrowSideVar "__sr_bl" lSide.base allFrees
-                          Tuple rBind rVar = borrowSideVar "__sr_br" rSide.base allFrees
+                          lInfo = borrowSideVar "__sr_bl" lSide.base allFrees
+                          rInfo = borrowSideVar "__sr_br" rSide.base allFrees
+                          lBind = lInfo.bind
+                          lVar = lInfo.var
+                          rBind = rInfo.bind
+                          rVar = rInfo.var
                           ovBinds = String.joinWith "" (Array.mapWithIndex (\_ o ->
                             let oTy = inferTypeExpr currentMod aritiesMap globalClassFields bound o.expr
                                 oRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound allFrees false o.expr
@@ -165,9 +193,9 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                                   Nothing -> case inLeft, Map.lookup f.label ovMapR of
                                     Just false, Just ov -> fmtOv f ov dictAlive
                                     Just true, _ ->
-                                      "{ let __sr_v = " <> lVar <> ".__purust_field_borrow(" <> keyLit <> ").expect(\"Missing record field\"); " <> fmtShowVal f dictAlive <> " }"
+                                      fmtFieldFromVar lVar lRecMb lInfo.isDirect f keyLit dictAlive
                                     Just false, Nothing ->
-                                      "{ let __sr_v = " <> rVar <> ".__purust_field_borrow(" <> keyLit <> ").expect(\"Missing record field\"); " <> fmtShowVal f dictAlive <> " }"
+                                      fmtFieldFromVar rVar rRecMb rInfo.isDirect f keyLit dictAlive
                                     Nothing, Just ov ->
                                       "if let std::option::Option::Some(__sr_v) = " <> lVar <> ".__purust_field_borrow(" <> keyLit <> ") { " <> fmtShowVal f dictAlive <> " } else { " <> fmtOv f ov dictAlive <> " }"
                                     Nothing, Nothing ->
@@ -183,16 +211,16 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                         "    purust_core::PursString::from_std_string(__sr_out)\n}"
                 _ -> Nothing
             recCode = emitBoxed Any (Set.union alive dictVars) recExpr
+            recStructMb = closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes (inferTypeExpr currentMod aritiesMap globalClassFields bound recExpr)
             fieldStmts = Array.mapWithIndex (\i f ->
               let sep = if i == 0 then "" else "    __sr_out.push_str(\", \");\n"
                   keyLit = rustStrLiteral f.label
                   prefixLit = rustStrLiteral (f.label <> ": ")
                   laterDictVars = Array.foldl (\acc g -> Set.union acc (freeVariables g.showDict)) Set.empty (Array.drop (i + 1) fields)
                   dictAlive = Set.union alive laterDictVars
-                  fmtVal = fmtShowVal f dictAlive
               in sep <>
                  "    __sr_out.push_str(" <> prefixLit <> ");\n" <>
-                 "    { let __sr_v = __sr_rec.__purust_field_borrow(" <> keyLit <> ").expect(\"Missing record field\"); " <> fmtVal <> " }\n"
+                 "    " <> fmtFieldFromVar "__sr_rec" recStructMb false f keyLit dictAlive <> "\n"
             ) fields
             code = fromMaybe
               ( "{\n" <>

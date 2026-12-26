@@ -226,9 +226,9 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
           else
             Tuple ("let __mk_ks = " <> emitBoxed Any argAlive expr <> "; ") "__mk_ks.unwrap_string_ref()"
     valueCmpFor :: KeyOrd -> String
-    valueCmpFor OrdInt = "|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_int().cmp(&__b.unwrap_int())"
-    valueCmpFor OrdString = "|__a: &crate::UnknownType, __b: &crate::UnknownType| __a.unwrap_string_ref().cmp(__b.unwrap_string_ref())"
-    valueCmpFor OrdNumber = "|__a: &crate::UnknownType, __b: &crate::UnknownType| { let __x = __a.unwrap_number(); let __y = __b.unwrap_number(); if __x < __y { std::cmp::Ordering::Less } else if __x == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }"
+    valueCmpFor OrdInt = mapPrefix <> "__purust_cmp_val_int"
+    valueCmpFor OrdString = mapPrefix <> "__purust_cmp_val_str"
+    valueCmpFor OrdNumber = mapPrefix <> "__purust_cmp_val_num"
     valueCmpFor (OrdTuple ka kb) = "|__a: &crate::UnknownType, __b: &crate::UnknownType| " <> keyOrdValueCmpBody tupleRust 0 (OrdTuple ka kb) "__a" "__b"
     emitOrdValueCmp :: Maybe KeyOrd -> NeutralExpr -> Set.Set String -> { bind :: String, ref :: String, keepExisting :: String }
     emitOrdValueCmp mbKind ordExpr restAlive = case mbKind of
@@ -246,25 +246,24 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
     emitBorrowedKeyAndCmp mbKind ordExpr keyExpr afterKeyAlive = case mbKind of
       Just OrdInt ->
         let kCode = emitBoxed Int afterKeyAlive keyExpr
-        in { bind: "let __mk_k: i64 = " <> kCode <> "; ", cmpExpr: "|__k: &i64, __mk: &crate::UnknownType| __k.cmp(&__mk.unwrap_int())", keyRef: "&__mk_k" }
+        in { bind: "let __mk_k: i64 = " <> kCode <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_int", keyRef: "&__mk_k" }
       Just OrdString ->
         let Tuple kBind kRef = emitBorrowedStr afterKeyAlive keyExpr
-        in { bind: kBind, cmpExpr: "|__k: &str, __mk: &crate::UnknownType| __k.cmp(__mk.unwrap_string_ref())", keyRef: kRef }
+        in { bind: kBind, cmpExpr: mapPrefix <> "__purust_cmp_key_str", keyRef: kRef }
       Just OrdNumber ->
         let kCode = emitBoxed Number afterKeyAlive keyExpr
-        in { bind: "let __mk_k: f64 = " <> kCode <> "; ", cmpExpr: "|__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }", keyRef: "&__mk_k" }
+        in { bind: "let __mk_k: f64 = " <> kCode <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_num", keyRef: "&__mk_k" }
       Just (OrdTuple ka kb) ->
         case extractTupleCtorArgs currentMod keyExpr of
           Just (Tuple e0 e1) ->
             let part0 = emitStackTupleKeyPart tupleRust emitBoxed ka "__mk_k0" "__k.0" "__b0" (Set.union afterKeyAlive (freeVariables e1)) e0
                 part1 = emitStackTupleKeyPart tupleRust emitBoxed kb "__mk_k1" "__k.1" "__b1" afterKeyAlive e1
-                cmpS = "|__k: &(" <> part0.tyStr <> ", " <> part1.tyStr <> "), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); (" <> part0.cmpExpr <> ").then_with(|| " <> part1.cmpExpr <> ") }"
+                cmpS = if ka == OrdInt && kb == OrdInt then mapPrefix <> "__purust_cmp_key_pair_int" else "|__k: &(" <> part0.tyStr <> ", " <> part1.tyStr <> "), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); (" <> part0.cmpExpr <> ").then_with(|| " <> part1.cmpExpr <> ") }"
             in { bind: part0.bind <> part1.bind <> "let __mk_kt = (__mk_k0, __mk_k1); ", cmpExpr: cmpS, keyRef: "&__mk_kt" }
           Nothing ->
             case ka, kb, localVarName keyExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
               OrdInt, OrdInt, Just (Tuple nm (UnboxedTuple Int Int)) ->
-                let cmpS = "|__k: &(i64, i64), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __k.0.cmp(&__b0.unwrap_int()).then_with(|| __k.1.cmp(&__b1.unwrap_int())) }"
-                in { bind: "", cmpExpr: cmpS, keyRef: "&" <> nm }
+                { bind: "", cmpExpr: mapPrefix <> "__purust_cmp_key_pair_int", keyRef: "&" <> nm }
               _, _, _ ->
                 let cmpS = "|__k: &" <> tupleRust <> ", __mk: &crate::UnknownType| " <> keyOrdTupleRefCmpBody tupleRust ka kb "__k" "__mk"
                 in case localVarName keyExpr of
@@ -288,14 +287,13 @@ mkMapEmitHelpers emitExpr renames valueEnums currentMod allZeroArity reuseContex
         Just (Tuple e0 e1) ->
           let part0 = emitStackTupleKeyPart tupleRust emitBoxed ka "__mk_k0" "__k.0" "__b0" (Set.union afterKeyAlive (freeVariables e1)) e0
               part1 = emitStackTupleKeyPart tupleRust emitBoxed kb "__mk_k1" "__k.1" "__b1" afterKeyAlive e1
-              cmpS = "|__k: &(" <> part0.tyStr <> ", " <> part1.tyStr <> "), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); (" <> part0.cmpExpr <> ").then_with(|| " <> part1.cmpExpr <> ") }"
+              cmpS = if ka == OrdInt && kb == OrdInt then mapPrefix <> "__purust_cmp_key_pair_int" else "|__k: &(" <> part0.tyStr <> ", " <> part1.tyStr <> "), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); (" <> part0.cmpExpr <> ").then_with(|| " <> part1.cmpExpr <> ") }"
               mkKey = "&|| purust_core::Value::box_shared(std::rc::Rc::new(" <> tupleRust <> "::Tuple(" <> boxPart ka "__mk_kt.0" <> ", " <> boxPart kb "__mk_kt.1" <> ")))"
           in Just { bind: part0.bind <> part1.bind <> "let __mk_kt = (__mk_k0, __mk_k1); ", cmpExpr: cmpS, keyRef: "&__mk_kt", mkKeyExpr: mkKey }
         Nothing -> case ka, kb, localVarName keyExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
           OrdInt, OrdInt, Just (Tuple nm (UnboxedTuple Int Int)) ->
-            let cmpS = "|__k: &(i64, i64), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __k.0.cmp(&__b0.unwrap_int()).then_with(|| __k.1.cmp(&__b1.unwrap_int())) }"
-                mkKey = "&|| purust_core::Value::box_shared(std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__mk_kt.0), crate::mk_int(__mk_kt.1))))"
-            in Just { bind: "let __mk_kt: (i64, i64) = " <> nm <> "; ", cmpExpr: cmpS, keyRef: "&__mk_kt", mkKeyExpr: mkKey }
+            let mkKey = "&|| purust_core::Value::box_shared(std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__mk_kt.0), crate::mk_int(__mk_kt.1))))"
+            in Just { bind: "let __mk_kt: (i64, i64) = " <> nm <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_pair_int", keyRef: "&__mk_kt", mkKeyExpr: mkKey }
           _, _, _ -> Nothing
     emitPairIntKey :: Set.Set String -> NeutralExpr -> { bind :: String, pairExpr :: String }
     emitPairIntKey afterKeyAlive keyExpr = case extractTupleCtorArgs currentMod keyExpr of

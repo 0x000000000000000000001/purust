@@ -422,14 +422,14 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                                           in case kKind of
                                             OrdString ->
                                               let Tuple kBind kRef = emitBorrowedStr restAfterKey key
-                                              in Just (retMap ("{ " <> kBind <> "let __mk_k: &str = " <> kRef <> "; let __mk_cmp = |__k: &str, __mk: &crate::UnknownType| __k.cmp(__mk.unwrap_string_ref()); " <> mapPrefix <> "__purust_map_alter_opt_key_by(&__mk_cmp, " <> optFn <> ", true, __mk_k, &|| purust_core::Value::String(__mk_k.to_owned()), " <> mCode' <> ") }"))
+                                              in Just (retMap ("{ " <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&" <> mapPrefix <> "__purust_cmp_key_str, " <> optFn <> ", true, __mk_k, &|| purust_core::Value::String(__mk_k.to_owned()), " <> mCode' <> ") }"))
                                             OrdInt ->
                                               let kInt = emitBoxed Int restAfterKey key
                                                   altFn = "|__ma_opt: std::option::Option<crate::UnknownType>| -> (std::option::Option<crate::UnknownType>, ()) { (match __ma_opt { std::option::Option::Some(mut " <> fVar <> ") => std::option::Option::Some(" <> jBox <> "), std::option::Option::None => std::option::Option::Some(" <> nBox <> ") }, ()) }"
                                               in Just (retMap ("{ let __mk_k: i64 = " <> kInt <> "; " <> mapPrefix <> "__purust_map_alter_in_place_int(__mk_k, " <> altFn <> ", " <> mCode' <> ").0 }"))
                                             OrdNumber ->
                                               let kNum = emitBoxed Number restAfterKey key
-                                              in Just (retMap ("{ let __mk_k: f64 = " <> kNum <> "; let __mk_cmp = |__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&__mk_cmp, " <> optFn <> ", true, &__mk_k, &|| purust_core::Value::Number(__mk_k), " <> mCode' <> ") }"))
+                                              in Just (retMap ("{ let __mk_k: f64 = " <> kNum <> "; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&" <> mapPrefix <> "__purust_cmp_key_num, " <> optFn <> ", true, &__mk_k, &|| purust_core::Value::Number(__mk_k), " <> mCode' <> ") }"))
                                             _ -> Nothing
                                     _ -> Nothing
                             _ -> Nothing
@@ -595,7 +595,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                           in retMap ("{ " <> pk.bind <> "let __mk_p: (i64, i64) = " <> pk.pairExpr <> "; " <> mapPrefix <> "__purust_map_insert_pair(__mk_p, " <> vCode <> ", " <> mCode <> ") }")
                     Just OrdNumber ->
                       let kNum = emitBoxed Number restAfterKey key
-                      in retMap ("{ let __mk_k: f64 = " <> kNum <> "; let __mk_cmp = |__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }; " <> mapPrefix <> "__purust_map_insert_key_by(&__mk_cmp, &__mk_k, &|| purust_core::Value::Number(__mk_k), true, " <> vCode <> ", " <> mCode <> ") }")
+                      in retMap ("{ let __mk_k: f64 = " <> kNum <> "; " <> mapPrefix <> "__purust_map_insert_key_by(&" <> mapPrefix <> "__purust_cmp_key_num, &__mk_k, &|| purust_core::Value::Number(__mk_k), true, " <> vCode <> ", " <> mCode <> ") }")
                     Just (OrdTuple ka kb) | Just tk <- emitStackTupleInsertKey ka kb restAfterKey key ->
                       retMap ("{ " <> tk.bind <> "let __mk_cmp = " <> tk.cmpExpr <> "; " <> mapPrefix <> "__purust_map_insert_key_by(&__mk_cmp, " <> tk.keyRef <> ", " <> tk.mkKeyExpr <> ", true, " <> vCode <> ", " <> mCode <> ") }")
                     _ ->
@@ -612,7 +612,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
               in case keyKind of
                 Just OrdString ->
                   let Tuple kBind kRef = emitBorrowedStr restAfterKey key
-                  in retMap ("{ " <> comb.bind <> kBind <> "let __mk_k: &str = " <> kRef <> "; let __mk_cmp = |__k: &str, __mk: &crate::UnknownType| __k.cmp(__mk.unwrap_string_ref()); " <> mapPrefix <> "__purust_map_insert_with_key_by(&__mk_cmp, " <> comb.ref <> ", __mk_k, &|| purust_core::Value::String(__mk_k.to_owned()), true, " <> vCode <> ", " <> mCode <> ") }")
+                  in retMap ("{ " <> comb.bind <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_insert_with_key_by(&" <> mapPrefix <> "__purust_cmp_key_str, " <> comb.ref <> ", __mk_k, &|| purust_core::Value::String(__mk_k.to_owned()), true, " <> vCode <> ", " <> mCode <> ") }")
                 Just OrdInt ->
                   let kInt = emitBoxed Int restAfterKey key
                   in retMap ("{ " <> comb.bind <> "let __mk_k: i64 = " <> kInt <> "; " <> mapPrefix <> "__purust_map_insert_with_int(" <> comb.ref <> ", __mk_k, " <> vCode <> ", " <> mCode <> ") }")
@@ -621,7 +621,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                   in retMap ("{ " <> comb.bind <> pk.bind <> "let __mk_p: (i64, i64) = " <> pk.pairExpr <> "; " <> mapPrefix <> "__purust_map_insert_with_pair(" <> comb.ref <> ", __mk_p, " <> vCode <> ", " <> mCode <> ") }")
                 Just OrdNumber ->
                   let kNum = emitBoxed Number restAfterKey key
-                  in retMap ("{ " <> comb.bind <> "let __mk_k: f64 = " <> kNum <> "; let __mk_cmp = |__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }; " <> mapPrefix <> "__purust_map_insert_with_key_by(&__mk_cmp, " <> comb.ref <> ", &__mk_k, &|| purust_core::Value::Number(__mk_k), true, " <> vCode <> ", " <> mCode <> ") }")
+                  in retMap ("{ " <> comb.bind <> "let __mk_k: f64 = " <> kNum <> "; " <> mapPrefix <> "__purust_map_insert_with_key_by(&" <> mapPrefix <> "__purust_cmp_key_num, " <> comb.ref <> ", &__mk_k, &|| purust_core::Value::Number(__mk_k), true, " <> vCode <> ", " <> mCode <> ") }")
                 Just (OrdTuple ka kb) | Just tk <- emitStackTupleInsertKey ka kb restAfterKey key ->
                   retMap ("{ " <> comb.bind <> tk.bind <> "let __mk_cmp = " <> tk.cmpExpr <> "; " <> mapPrefix <> "__purust_map_insert_with_key_by(&__mk_cmp, " <> comb.ref <> ", " <> tk.keyRef <> ", " <> tk.mkKeyExpr <> ", true, " <> vCode <> ", " <> mCode <> ") }")
                 _ ->
@@ -650,7 +650,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                   in case keyKind of
                     Just OrdString ->
                       let Tuple kBind kRef = emitBorrowedStr restAfterKey key
-                      in retMap ("{ " <> kBind <> "let __mk_k: &str = " <> kRef <> "; let __mk_cmp = |__k: &str, __mk: &crate::UnknownType| __k.cmp(__mk.unwrap_string_ref()); " <> mapPrefix <> "__purust_map_alter_opt_key_by(&__mk_cmp, " <> optFn <> ", true, __mk_k, &|| purust_core::Value::String(__mk_k.to_owned()), " <> mCode <> ") }")
+                      in retMap ("{ " <> kBind <> "let __mk_k: &str = " <> kRef <> "; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&" <> mapPrefix <> "__purust_cmp_key_str, " <> optFn <> ", true, __mk_k, &|| purust_core::Value::String(__mk_k.to_owned()), " <> mCode <> ") }")
                     Just OrdInt ->
                       let kInt = emitBoxed Int restAfterKey key
                           altFn = "|__ma_opt: std::option::Option<crate::UnknownType>| -> (std::option::Option<crate::UnknownType>, ()) { (match __ma_opt { std::option::Option::Some(mut " <> optInfo.fieldVar <> ") => " <> someCode <> ", std::option::Option::None => " <> noneCode <> " }, ()) }"
@@ -661,7 +661,7 @@ emitMapIntrinsicCallResolved emitExpr flatMode renames valueEnums currentMod all
                       in retMap ("{ " <> pk.bind <> "let __mk_p: (i64, i64) = " <> pk.pairExpr <> "; " <> mapPrefix <> "__purust_map_alter_in_place_pair(__mk_p, " <> altFn <> ", " <> mCode <> ").0 }")
                     Just OrdNumber ->
                       let kNum = emitBoxed Number restAfterKey key
-                      in retMap ("{ let __mk_k: f64 = " <> kNum <> "; let __mk_cmp = |__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&__mk_cmp, " <> optFn <> ", true, &__mk_k, &|| purust_core::Value::Number(__mk_k), " <> mCode <> ") }")
+                      in retMap ("{ let __mk_k: f64 = " <> kNum <> "; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&" <> mapPrefix <> "__purust_cmp_key_num, " <> optFn <> ", true, &__mk_k, &|| purust_core::Value::Number(__mk_k), " <> mCode <> ") }")
                     Just (OrdTuple ka kb) | Just tk <- emitStackTupleInsertKey ka kb restAfterKey key ->
                       retMap ("{ " <> tk.bind <> "let __mk_cmp = " <> tk.cmpExpr <> "; " <> mapPrefix <> "__purust_map_alter_opt_key_by(&__mk_cmp, " <> optFn <> ", true, " <> tk.keyRef <> ", " <> tk.mkKeyExpr <> ", " <> mCode <> ") }")
                     _ ->

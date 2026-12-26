@@ -162,8 +162,7 @@ valueCoreMethodsSource funcUnwraps =
   "    #[inline]\n" <>
   "    pub fn call_effect_ref(&self) -> UnknownType {\n" <>
   "        match self {\n" <>
-  "            Value::Func1(Func1::Static(f)) => f(Value::Unit),\n" <>
-  "            Value::Func1(Func1::Shared(rc)) => rc(Value::Unit),\n" <>
+  "            Value::Func1(f) => f.invoke(Value::Unit),\n" <>
   "            _ => self.call_effect_slow(),\n" <>
   "        }\n" <>
   "    }\n" <>

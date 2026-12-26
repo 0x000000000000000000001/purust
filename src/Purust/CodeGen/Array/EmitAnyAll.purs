@@ -11,6 +11,8 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Newtype (unwrap)
 import Data.Set as Set
+import Data.String as String
+import Data.String.Pattern (Pattern(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
@@ -46,10 +48,8 @@ emitAnyAllArray emitExpr renames valueEnums currentMod allZeroArity reuseContext
     refineArrayElemTy arrExpr elTy0 = case unwrapType elTy0 of
       Any -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields bound arrExpr) of
         Array elemT -> case unwrapType elemT of
-          Record (Row _ Nothing) -> elemT
-          Int -> Int
-          Number -> Number
-          _ -> elTy0
+          Any -> elTy0
+          _ -> elemT
         _ -> elTy0
       _ -> elTy0
     onlyRecordPropUse targetVar = go
@@ -91,17 +91,47 @@ emitAnyAllArray emitExpr renames valueEnums currentMod allZeroArity reuseContext
             else if borrowStrEl then "            let " <> elParam <> ": &str = __aa_el.unwrap_string_ref();\n"
             else if borrowRecEl then "            let " <> elParam <> " = &__aa_el;\n"
             else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__aa_el" <> ";\n"
+          usePredClos = String.length predCode > 100
+            && not (String.contains (Pattern "return ") predCode)
+            && not (String.contains (Pattern "break '") predCode)
+            && not (String.contains (Pattern "continue '") predCode)
+          stopCall c = if isAll then "!(" <> c <> ")" else c
           code =
-            "{\n    let __aa_arr = " <> arrCode <> ";\n" <> setupStmts <> "    let mut __aa_res = " <> initVal <> ";\n    match purust_core::IntItemsRef::from(&__aa_arr) {\n" <>
-            (if unwrapType elTy == Int || unwrapType elTy == Any then
-              "        purust_core::IntItemsRef::Ints32(__aa_ints) => {\n            for &__aa_el32 in __aa_ints.iter() {\n                let __aa_el: i64 = __aa_el32 as i64;\n" <> bindElInt <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n" <>
-              "        purust_core::IntItemsRef::Ints(__aa_ints) => {\n            for &__aa_el in __aa_ints.iter() {\n" <> bindElInt <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n"
-            else "") <>
-            (if unwrapType elTy == Number || unwrapType elTy == Any then
-              "        purust_core::IntItemsRef::Numbers(__aa_nums) => {\n            for &__aa_el in __aa_nums.iter() {\n" <> bindElNum <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n"
-            else "") <>
-            "        purust_core::IntItemsRef::Boxed(__aa_vals) => {\n            for __aa_el in __aa_vals.iter() {\n" <> bindElRef <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n" <>
-            "        _ => {\n            for __aa_el in __aa_arr.array_iter() {\n" <> bindElOwned <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n    }\n    __aa_res\n}"
+            if usePredClos then
+              if unwrapType elTy == Int then
+                let pDecl = if elParam == "_" then "_" else "mut " <> elParam
+                in "{\n    let __aa_arr = " <> arrCode <> ";\n" <> setupStmts <>
+                   "    let mut __aa_fn = |" <> pDecl <> ": i64| -> bool { " <> predCode <> " };\n" <>
+                   "    let mut __aa_res = " <> initVal <> ";\n    match purust_core::IntItemsRef::from(&__aa_arr) {\n" <>
+                   "        purust_core::IntItemsRef::Ints32(__aa_ints) => { for &__aa_el32 in __aa_ints.iter() { if " <> stopCall "__aa_fn(__aa_el32 as i64)" <> " { __aa_res = " <> stopVal <> "; break; } } }\n" <>
+                   "        purust_core::IntItemsRef::Ints(__aa_ints) => { for &__aa_el in __aa_ints.iter() { if " <> stopCall "__aa_fn(__aa_el)" <> " { __aa_res = " <> stopVal <> "; break; } } }\n" <>
+                   "        _ => { for __aa_el in __aa_arr.array_iter() { if " <> stopCall "__aa_fn(__aa_el.into_int())" <> " { __aa_res = " <> stopVal <> "; break; } } }\n    }\n    __aa_res\n}"
+              else if unwrapType elTy == Number then
+                let pDecl = if elParam == "_" then "_" else "mut " <> elParam
+                in "{\n    let __aa_arr = " <> arrCode <> ";\n" <> setupStmts <>
+                   "    let mut __aa_fn = |" <> pDecl <> ": f64| -> bool { " <> predCode <> " };\n" <>
+                   "    let mut __aa_res = " <> initVal <> ";\n    match purust_core::IntItemsRef::from(&__aa_arr) {\n" <>
+                   "        purust_core::IntItemsRef::Numbers(__aa_nums) => { for &__aa_el in __aa_nums.iter() { if " <> stopCall "__aa_fn(__aa_el)" <> " { __aa_res = " <> stopVal <> "; break; } } }\n" <>
+                   "        _ => { for __aa_el in __aa_arr.array_iter() { if " <> stopCall "__aa_fn(__aa_el.into_number())" <> " { __aa_res = " <> stopVal <> "; break; } } }\n    }\n    __aa_res\n}"
+              else
+                let helperFn = if isAll then "purust_core::__purust_all_boxed" else "purust_core::__purust_any_boxed"
+                    fnDef =
+                      if borrowStrEl then "    let mut __aa_fn = |__aa_el: &crate::UnknownType| -> bool { let " <> elParam <> ": &str = __aa_el.unwrap_string_ref(); " <> predCode <> " };\n"
+                      else if borrowRecEl then "    let mut __aa_fn = |__aa_arg: &crate::UnknownType| -> bool { let " <> elParam <> " = __aa_arg; " <> predCode <> " };\n"
+                      else "    let mut __aa_fn = |__aa_el: &crate::UnknownType| -> bool {\n" <> bindElRef <> "        " <> predCode <> "\n    };\n"
+                in "{\n    let __aa_arr = " <> arrCode <> ";\n" <> setupStmts <> fnDef <>
+                   "    " <> helperFn <> "(&__aa_arr, &mut __aa_fn)\n}"
+            else
+              "{\n    let __aa_arr = " <> arrCode <> ";\n" <> setupStmts <> "    let mut __aa_res = " <> initVal <> ";\n    match purust_core::IntItemsRef::from(&__aa_arr) {\n" <>
+              (if unwrapType elTy == Int || unwrapType elTy == Any then
+                "        purust_core::IntItemsRef::Ints32(__aa_ints) => {\n            for &__aa_el32 in __aa_ints.iter() {\n                let __aa_el: i64 = __aa_el32 as i64;\n" <> bindElInt <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n" <>
+                "        purust_core::IntItemsRef::Ints(__aa_ints) => {\n            for &__aa_el in __aa_ints.iter() {\n" <> bindElInt <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n"
+              else "") <>
+              (if unwrapType elTy == Number || unwrapType elTy == Any then
+                "        purust_core::IntItemsRef::Numbers(__aa_nums) => {\n            for &__aa_el in __aa_nums.iter() {\n" <> bindElNum <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n"
+              else "") <>
+              "        purust_core::IntItemsRef::Boxed(__aa_vals) => {\n            for __aa_el in __aa_vals.iter() {\n" <> bindElRef <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n" <>
+              "        _ => {\n            for __aa_el in __aa_arr.array_iter() {\n" <> bindElOwned <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n    }\n    __aa_res\n}"
       in boxUnbox renames valueEnums globalClassFields currentMod appTy Boolean code
     emitInlined setupStmts curBound curReuse elParam elTy body =
       let elTyRepr = codegenExprTypeWithValueEnums valueEnums currentMod false elTy

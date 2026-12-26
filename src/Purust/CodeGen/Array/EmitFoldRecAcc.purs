@@ -276,80 +276,79 @@ tryEmitFoldScalarRecAcc fc =
                          Nothing, Just bsiVec -> bsiVec
                          Nothing, Nothing -> f.varName
                        ) fieldEntries
+                       stateTypes = map (\f -> case Map.lookup f.varName strMapFields, Map.lookup f.varName batchStrMapFields of
+                         Just _, _ -> mapPrefix <> "__PurustLinearStringMap"
+                         Nothing, Just _ -> "std::vec::Vec<(crate::UnknownType, crate::UnknownType)>"
+                         Nothing, Nothing -> codegenExprTypeWithValueEnums valueEnums currentMod true f.ty
+                       ) fieldEntries
+                       stateTyStr = "(" <> String.joinWith ", " stateTypes <> ",)"
                        statePat = "(" <> String.joinWith ", " (map (\v -> "mut " <> v) stateVars) <> ",)"
                        stateTuple = "(" <> String.joinWith ", " stateVars <> ",)"
+                       useStepClos = String.length updateCode > 200
+                         && not (String.contains (Pattern "return ") updateCode)
+                         && not (String.contains (Pattern "break '") updateCode)
+                         && not (String.contains (Pattern "continue '") updateCode)
+                       elParamMut = if elParam == "_" then "_" else "mut " <> elParam
+                       mkBoxedCow bindFromRef =
+                         "    let __fl_cow = purust_core::__purust_boxed_slice_cow(&__fl_arr);\n" <>
+                         "    for __fl_el in __fl_cow.iter() {\n" <>
+                         bindFromRef <>
+                         "        " <> updateCode <> "\n    }\n"
+                       mkClosStep elDecl iterBody =
+                         "    let mut __fl_st: " <> stateTyStr <> " = " <> stateTuple <> ";\n" <>
+                         "    let mut __fl_step = |__fl_st_in: " <> stateTyStr <> ", " <> elDecl <> "| -> " <> stateTyStr <> " {\n" <>
+                         "        let " <> statePat <> " = __fl_st_in;\n" <>
+                         "        " <> updateCode <> "\n        " <> stateTuple <> "\n    };\n" <>
+                         iterBody <>
+                         "    let " <> statePat <> " = __fl_st;\n"
                        loopBodyCode =
                          if unwrapType elTy == Int then
-                           "    let " <> statePat <> " = match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
-                           "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <>
-                           "            for &__fl_el32 in __fl_ints.iter() {\n                let __fl_el: i64 = __fl_el32 as i64;\n" <>
-                           intBindEl <>
-                           "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }\n" <>
-                           "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <>
-                           "            for &__fl_el in __fl_ints.iter() {\n" <>
-                           intBindEl <>
-                           "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }\n" <>
-                           "        _ => purust_core::cold_call(|| {\n" <>
-                           "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                           boxedBindEl <>
-                           "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }),\n    };\n"
+                           if useStepClos then
+                             mkClosStep (elParamMut <> ": i64") $
+                               "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                               "        purust_core::IntItemsRef::Ints32(__fl_ints) => { for &__fl_el32 in __fl_ints.iter() { __fl_st = __fl_step(__fl_st, __fl_el32 as i64); } }\n" <>
+                               "        purust_core::IntItemsRef::Ints(__fl_ints) => { for &__fl_el in __fl_ints.iter() { __fl_st = __fl_step(__fl_st, __fl_el); } }\n" <>
+                               "        _ => { for __fl_el in __fl_arr.array_iter() { __fl_st = __fl_step(__fl_st, __fl_el.into_int()); } }\n    }\n"
+                           else
+                             "    let " <> statePat <> " = match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                             "        purust_core::IntItemsRef::Ints32(__fl_ints) => {\n" <>
+                             "            for &__fl_el32 in __fl_ints.iter() {\n                let __fl_el: i64 = __fl_el32 as i64;\n" <>
+                             intBindEl <>
+                             "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }\n" <>
+                             "        purust_core::IntItemsRef::Ints(__fl_ints) => {\n" <>
+                             "            for &__fl_el in __fl_ints.iter() {\n" <>
+                             intBindEl <>
+                             "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }\n" <>
+                             "        _ => {\n" <>
+                             "            for __fl_el in __fl_arr.array_iter() {\n" <>
+                             boxedBindEl <>
+                             "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        },\n    };\n"
                          else if unwrapType elTy == Number then
-                           "    let " <> statePat <> " = match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
-                           "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <>
-                           "            for &__fl_el in __fl_nums.iter() {\n" <>
-                           numBindEl <>
-                           "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }\n" <>
-                           "        _ => purust_core::cold_call(|| {\n" <>
-                           "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                           boxedBindEl <>
-                           "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }),\n    };\n"
+                           if useStepClos then
+                             mkClosStep (elParamMut <> ": f64") $
+                               "    match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                               "        purust_core::IntItemsRef::Numbers(__fl_nums) => { for &__fl_el in __fl_nums.iter() { __fl_st = __fl_step(__fl_st, __fl_el); } }\n" <>
+                               "        _ => { for __fl_el in __fl_arr.array_iter() { __fl_st = __fl_step(__fl_st, __fl_el.into_number()); } }\n    }\n"
+                           else
+                             "    let " <> statePat <> " = match purust_core::IntItemsRef::from(&__fl_arr) {\n" <>
+                             "        purust_core::IntItemsRef::Numbers(__fl_nums) => {\n" <>
+                             "            for &__fl_el in __fl_nums.iter() {\n" <>
+                             numBindEl <>
+                             "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        }\n" <>
+                             "        _ => {\n" <>
+                             "            for __fl_el in __fl_arr.array_iter() {\n" <>
+                             boxedBindEl <>
+                             "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n        },\n    };\n"
                          else case borrowAdtTy of
                            Just adtTyStr ->
-                             "    let " <> statePat <> " = if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                             "        for __fl_el in __fl_slice.iter() {\n" <>
-                             "            let " <> elParam <> ": &" <> adtTyStr <> " = (__fl_el).unwrap_class::<" <> adtTyStr <> ">();\n" <>
-                             "            " <> updateCode <> "\n        }\n        " <> stateTuple <> "\n" <>
-                             "    } else {\n" <>
-                             "        purust_core::cold_call(|| {\n" <>
-                             "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                             "                let __fl_adt_owned = (__fl_el).unwrap_class_shared::<" <> adtTyStr <> ">();\n" <>
-                             "                let " <> elParam <> ": &" <> adtTyStr <> " = __fl_adt_owned.as_ref();\n" <>
-                             "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n" <>
-                             "        })\n    };\n"
+                             mkBoxedCow ("        let " <> elParam <> ": &" <> adtTyStr <> " = (__fl_el).unwrap_class::<" <> adtTyStr <> ">();\n")
                            Nothing -> case borrowScalarSliceMethod of
                              Just unwrapM ->
-                               "    let " <> statePat <> " = if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                               "        for __fl_el in __fl_slice.iter() {\n" <>
-                               "            let mut " <> elParam <> " = (__fl_el)." <> unwrapM <> "();\n" <>
-                               "            " <> updateCode <> "\n        }\n        " <> stateTuple <> "\n" <>
-                               "    } else {\n" <>
-                               "        purust_core::cold_call(|| {\n" <>
-                               "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                               boxedBindEl <>
-                               "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n" <>
-                               "        })\n    };\n"
+                               mkBoxedCow ("        let mut " <> elParam <> " = (__fl_el)." <> unwrapM <> "();\n")
                              Nothing -> if borrowStrEl then
-                               "    let " <> statePat <> " = if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                               "        for __fl_el in __fl_slice.iter() {\n" <>
-                               strSliceBindEl <>
-                               "            " <> updateCode <> "\n        }\n        " <> stateTuple <> "\n" <>
-                               "    } else {\n" <>
-                               "        purust_core::cold_call(|| {\n" <>
-                               "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                               strOwnedBindEl <>
-                               "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n" <>
-                               "        })\n    };\n"
+                               mkBoxedCow ("        let mut " <> elParam <> ": &str = (__fl_el).unwrap_string_ref();\n")
                              else if borrowRecordEl then
-                               "    let " <> statePat <> " = if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                               "        for __fl_el in __fl_slice.iter() {\n" <>
-                               sliceBindEl <>
-                               "            " <> updateCode <> "\n        }\n        " <> stateTuple <> "\n" <>
-                               "    } else {\n" <>
-                               "        purust_core::cold_call(|| {\n" <>
-                               "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                               refOwnedBindEl <>
-                               "                " <> updateCode <> "\n            }\n            " <> stateTuple <> "\n" <>
-                               "        })\n    };\n"
+                               mkBoxedCow sliceBindEl
                              else
                                "    for __fl_el in __fl_arr.array_iter() {\n" <>
                                boxedBindEl <>

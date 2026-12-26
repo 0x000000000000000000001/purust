@@ -34,7 +34,7 @@ import Purust.CodeGen.Expr.LetFlatChain (matchDeferredDirectEffLet)
 import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr, tryEmitStackStrAppend)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, bindOwnedFields, continuesLoop, copyScalarType, countedUsizeExpr, matchBoundedLocalExpr, matchFusedOptCall, matchUnboxedVarAccess, ownedFieldsPattern, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, resolveInvariantOffsetWith, unboxedAccessFieldTy, varUsesTagOrField)
-import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, countDirectPropReads, exprSizeWithin, hasLitRecordMentioning, hasTailSelfCall, inferTypeExpr, matchLinearLetUpdate, shadowReuseVars, shouldUseStackStr, varUsedOnlyAsOrdTupleIntIntKey)
+import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, alwaysDiverges, countDirectPropReads, hasLitRecordMentioning, hasTailSelfCall, inferTypeExpr, matchLinearLetUpdate, shadowReuseVars, shouldUseStackStr, varUsedOnlyAsOrdTupleIntIntKey)
 import Purust.CodeGen.List.Analysis (matchTwoListQueueLetUpdate)
 import Purust.CodeGen.List.Emit (emitTwoListQueueUpdate)
 import Purust.CodeGen.Loop.Analysis (detectCompoundUnboxedLetKind, detectUnboxedLetKind, emitUnboxedVarAs, onlyBorrowedRefPropUsesInEff, ownedFieldSources, rewriteOwnedFields)
@@ -773,10 +773,7 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
               refExpr = if isBorrowed then rInNm else "&" <> rInNm
               drReuse = deltaReuse0 { directRecPtrVars = Map.insert rInNm { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar, isMut: false, stSlot: Nothing } deltaReuse0.directRecPtrVars }
               bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields deltaBound alive inEffectBlock rwBody
-          in if not isBorrowed && not (Set.member rInNm alive) && exprSizeWithin 140 rwBody then
-               "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n    if let std::option::Option::Some(" <> ptrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> rInNm <> ") {\n        " <> bodyCode <> "\n    } else {\n        let " <> slowVar <> " = " <> rInNm <> ".__purust_materialize_" <> rec.structName <> "();\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n        " <> bodyCode <> "\n    }\n}"
-             else
-               "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refExpr <> ") { __r } else { " <> slowVar <> " = std::option::Option::Some((" <> refExpr <> ").clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() };\n    " <> bodyCode <> "\n}"
+          in "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refExpr <> ") { __r } else { " <> slowVar <> " = std::option::Option::Some((" <> refExpr <> ").clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() };\n    " <> bodyCode <> "\n}"
         Nothing -> "{\n    let " <> pat <> ": " <> retTyStr <> " = " <> valExpr <> ";\n    " <> emitExpr renames valueEnums currentMod allZeroArity deltaReuse0 newMbLoop aritiesMap globalClassFields deltaBound alive inEffectBlock rwBody <> "\n}"
     Nothing -> map (\{ rec, isRv } ->
       let ptrVar = "__purust_dr_" <> name
@@ -789,8 +786,5 @@ tryEmitRecDeltaOrDirectRecLet { emitExpr, renames, valueEnums, currentMod, allZe
       else
         let valExpr = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound (aliveForValOf unit) false val
             bodyCode = emitExpr renames valueEnums currentMod allZeroArity drReuse newMbLoop aritiesMap globalClassFields newBound alive inEffectBlock body
-        in if exprSizeWithin 65 body then
-             "{\n    let " <> valVar <> " = " <> valExpr <> ";\n    if let std::option::Option::Some(" <> ptrVar <> ") = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> valVar <> ") {\n        " <> bodyCode <> "\n    } else {\n        let " <> slowVar <> " = " <> valVar <> ".__purust_materialize_" <> rec.structName <> "();\n        let " <> ptrVar <> ": &" <> rec.structName <> " = &*" <> slowVar <> ";\n        " <> bodyCode <> "\n    }\n}"
-           else
-             "{\n    let " <> valVar <> " = " <> valExpr <> ";\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> valVar <> ") { __r } else { " <> slowVar <> " = std::option::Option::Some(" <> valVar <> ".clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() };\n    " <> bodyCode <> "\n}"
+        in "{\n    let " <> valVar <> " = " <> valExpr <> ";\n    let mut " <> slowVar <> ": std::option::Option<Box<" <> rec.structName <> ">> = std::option::Option::None;\n    let " <> ptrVar <> ": &" <> rec.structName <> " = if let std::option::Option::Some(__r) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> valVar <> ") { __r } else { " <> slowVar <> " = std::option::Option::Some(" <> valVar <> ".clone().__purust_materialize_" <> rec.structName <> "()); " <> slowVar <> ".as_deref().unwrap() };\n    " <> bodyCode <> "\n}"
     ) mbDirectRecLet

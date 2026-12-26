@@ -335,6 +335,14 @@ mod Purs_Data_Array_ST {
         Numbers(perceus_ptr::PerceusPtr<Vec<f64>>),
         Boxed(perceus_ptr::PerceusPtr<Vec<crate::UnknownType>>),
     }
+    impl PurustSTBuf {
+        pub fn as_slice_int32s(&self) -> Option<&[i32]> { match self { Self::Empty => Some(&[][..]), Self::Int32s(v) => Some(v.as_slice()), _ => None } }
+        pub fn as_slice_numbers(&self) -> Option<&[f64]> { match self { Self::Empty => Some(&[][..]), Self::Numbers(v) => Some(v.as_slice()), _ => None } }
+        pub fn as_slice_boxed(&self) -> Option<&[crate::UnknownType]> { match self { Self::Empty => Some(&[][..]), Self::Boxed(v) => Some(v.as_slice()), _ => None } }
+        pub fn ensure_mut_int32s(&mut self) -> Option<&mut Vec<i32>> { if matches!(self, Self::Empty) { *self = Self::Int32s(perceus_ptr::PerceusPtr::new(Vec::new())); } match self { Self::Int32s(v) => Some(perceus_ptr::PerceusPtr::make_mut(v)), _ => None } }
+        pub fn ensure_mut_numbers(&mut self) -> Option<&mut Vec<f64>> { if matches!(self, Self::Empty) { *self = Self::Numbers(perceus_ptr::PerceusPtr::new(Vec::new())); } match self { Self::Numbers(v) => Some(perceus_ptr::PerceusPtr::make_mut(v)), _ => None } }
+        pub fn ensure_mut_boxed(&mut self) -> Option<&mut Vec<crate::UnknownType>> { if matches!(self, Self::Empty) { *self = Self::Boxed(perceus_ptr::PerceusPtr::new(Vec::new())); } match self { Self::Boxed(v) => Some(perceus_ptr::PerceusPtr::make_mut(v)), _ => None } }
+    }
     pub struct StCell(pub Mutex<PurustSTBuf>);
     impl StCell {
         pub fn lock(&self) -> std::sync::MutexGuard<'_, PurustSTBuf> { self.0.lock().unwrap() }

@@ -43,7 +43,7 @@ computeHoSpecFns
   -> Set String
   -> Set String
   -> Array (BackendBindingGroup Ident NeutralExpr)
-  -> Map String { hoParams :: Map Int { argTys :: Array ExprType, retTy :: ExprType }, isCountedIter :: Boolean }
+  -> Map String { hoParams :: Map Int { argTys :: Array ExprType, retTy :: ExprType }, isCountedIter :: Boolean, isBorrowedDyn :: Boolean }
 computeHoSpecFns _valueEnums modNameStr aritiesMap globalClassFields strBorrowFns adtBorrowFns unboxedRetFns privateWorkers functionIterators groups =
   let
     calledFns = Array.foldl (\acc g -> Array.foldl (\s (Tuple _ e) -> Set.union s (collectDirectCalls e)) acc g.bindings) Set.empty groups
@@ -68,7 +68,7 @@ computeHoSpecFns _valueEnums modNameStr aritiesMap globalClassFields strBorrowFn
       LetRec _ _ _ -> true
       _ -> Array.any containsLetRec (exprChildren e)
 
-    isHoLeafTy t = case unwrapType t of
+    isHoLeafTy allowRecArr t = case unwrapType t of
       Int -> true
       Number -> true
       Boolean -> true
@@ -76,15 +76,63 @@ computeHoSpecFns _valueEnums modNameStr aritiesMap globalClassFields strBorrowFn
       Unit -> true
       String -> true
       Any -> true
+      TypeVar _ -> allowRecArr
       ADT _ _ _ -> not (isClassDictType globalClassFields t)
+      Record _ -> allowRecArr && not (isClassDictType globalClassFields t)
+      Array _ -> allowRecArr
       _ -> false
 
-    hoSigOf ty = case unwrapType ty of
+    hoSigOf allowRecArr ty = case unwrapType ty of
       Func fArgs fRet
         | Array.length fArgs >= 1 && Array.length fArgs <= 2
-        , Array.all isHoLeafTy fArgs && isHoLeafTy fRet ->
+        , Array.all (isHoLeafTy allowRecArr) fArgs && isHoLeafTy allowRecArr fRet ->
             Just { argTys: fArgs, retTy: fRet }
       _ -> Nothing
+
+    identOf mbId lvl = case mbId of
+      Just (Ident n) -> sanitizeIdent n
+      Nothing -> "lvl_" <> show (unwrap lvl)
+
+    -- Prove a function parameter `pName` (at index `paramIdx` of `identName`
+    -- with total arity `totalArity`) never escapes `rootBody`: every use is
+    -- either a direct saturated call `pName(a1..ak)` or forwarded unchanged in
+    -- slot `paramIdx` of a self-recursive call `identName(..., pName, ...)`.
+    hoParamNonEscaping identName totalArity pName paramIdx pArity rootBody =
+      let go e@(NeutralExpr syn) =
+            if not (Set.member pName (freeVariables e)) then true
+            else case syn of
+              Typed _ inn -> go inn
+              Syn.TypeApp inn _ -> go inn
+              App fn argsNe ->
+                let args = NonEmptyArray.toArray argsNe
+                in if localVarName fn == Just pName && Array.length args == pArity then
+                     Array.all go args
+                   else if directCallName modNameStr fn == Just identName
+                        && Array.length args == totalArity
+                        && (Array.index args paramIdx >>= localVarName) == Just pName then
+                     Array.all (\(Tuple j a) -> j == paramIdx || go a) (Array.mapWithIndex Tuple args)
+                   else
+                     go fn && Array.all go args
+              UncurriedApp fn args ->
+                if localVarName fn == Just pName && Array.length args == pArity then
+                  Array.all go args
+                else
+                  go fn && Array.all go args
+              Local mbId lvl -> identOf mbId lvl /= pName
+              Let mbId lvl v b -> go v && (identOf mbId lvl == pName || go b)
+              EffectBind mbId lvl v b -> go v && (identOf mbId lvl == pName || go b)
+              Abs ps b ->
+                if Array.any (\(Tuple m l) -> identOf m l == pName) (NonEmptyArray.toArray ps) then true
+                else not (Set.member pName (freeVariables b))
+              UncurriedAbs ps b ->
+                if Array.any (\(Tuple m l) -> identOf m l == pName) ps then true
+                else not (Set.member pName (freeVariables b))
+              UncurriedEffectAbs ps b ->
+                if Array.any (\(Tuple m l) -> identOf m l == pName) ps then true
+                else not (Set.member pName (freeVariables b))
+              LetRec _ _ _ -> not (Set.member pName (freeVariables e))
+              _ -> Array.all go (exprChildren e)
+      in go rootBody
 
     analyzeGroup g = Array.mapMaybe (\(Tuple (Ident rawName) expr) ->
       let rawIdentName = sanitizeIdent rawName
@@ -97,9 +145,13 @@ computeHoSpecFns _valueEnums modNameStr aritiesMap globalClassFields strBorrowFn
             NeutralExpr (Typed _ i) -> i
             _ -> expr
           isCounted = Set.member identName functionIterators
-          hoParams = Map.fromFoldable (Array.mapMaybe (\(Tuple i ty) -> map (Tuple i) (hoSigOf ty)) (Array.mapWithIndex Tuple argTypes))
-          supportedNonRec = case extractAbsParams arity innerExpr of
-            Just (Tuple params _) -> Array.all (_ /= "_") (dedupArgs params)
+          hoParamsGeneric = Map.fromFoldable (Array.mapMaybe (\(Tuple i ty) -> map (Tuple i) (hoSigOf false ty)) (Array.mapWithIndex Tuple argTypes))
+          hoParamsWide = Map.fromFoldable (Array.mapMaybe (\(Tuple i ty) -> map (Tuple i) (hoSigOf true ty)) (Array.mapWithIndex Tuple argTypes))
+          extractedDirect = case extractAbsParams arity innerExpr of
+            Just (Tuple params body) | dedup <- dedupArgs params, Array.all (_ /= "_") dedup -> Just (Tuple dedup body)
+            _ -> Nothing
+          supportedNonRec = case extractedDirect of
+            Just _ -> true
             Nothing ->
               let prefixArity = leadingAbsArity expr
               in if prefixArity > 0 && prefixArity < arity then
@@ -111,21 +163,33 @@ computeHoSpecFns _valueEnums modNameStr aritiesMap globalClassFields strBorrowFn
                        in isJust (betaApplyTopLetRec modNameStr aritiesMap globalClassFields prefixBound retType argNames remTypes body)
                      Nothing -> false
                  else false
+          nonEscapingHoParams = case extractedDirect of
+            Nothing -> Map.empty
+            Just (Tuple dedup body) ->
+              Map.fromFoldable $ Array.mapMaybe (\(Tuple i sig) ->
+                case Array.index dedup i of
+                  Just pNm | hoParamNonEscaping identName arity pNm i (Array.length sig.argTys) body ->
+                    Just (Tuple i sig)
+                  _ -> Nothing
+              ) (Map.toUnfoldable hoParamsWide :: Array (Tuple Int { argTys :: Array ExprType, retTy :: ExprType }))
+          isSelfRecSingle = g.recursive && Array.length g.bindings == 1
       in if rawIdentName /= "main"
             && arity >= 1
             && not (isEffectOrSTType retType)
             && not (isCtorDefExpr expr)
             && not (Set.member identName privateWorkers)
             && not (Map.member identName strBorrowFns)
-            && not (Map.member identName adtBorrowFns)
             && not (Map.member identName unboxedRetFns)
-            && not (Map.isEmpty hoParams)
             && Set.member identName calledFns
          then
-           if isCounted && argTypes == [ Int, Func [ Int ] Int, Int ] && retType == Int then
-             Just (Tuple identName { hoParams: Map.singleton 1 { argTys: [ Int ], retTy: Int }, isCountedIter: true })
-           else if not g.recursive && not (containsLetRec expr) && supportedNonRec && exprSizeWithin 200 expr then
-             Just (Tuple identName { hoParams, isCountedIter: false })
+           if not (Map.member identName adtBorrowFns) && isCounted && argTypes == [ Int, Func [ Int ] Int, Int ] && retType == Int && not (Map.isEmpty hoParamsGeneric) then
+             Just (Tuple identName { hoParams: Map.singleton 1 { argTys: [ Int ], retTy: Int }, isCountedIter: true, isBorrowedDyn: false })
+           else if not (Map.member identName adtBorrowFns) && not g.recursive && not (containsLetRec expr) && supportedNonRec && not (Map.isEmpty hoParamsGeneric) && exprSizeWithin 60 expr then
+             Just (Tuple identName { hoParams: hoParamsGeneric, isCountedIter: false, isBorrowedDyn: false })
+           else if (not g.recursive || isSelfRecSingle) && not (containsLetRec expr) && not (Map.isEmpty nonEscapingHoParams) && exprSizeWithin 260 expr then
+             Just (Tuple identName { hoParams: nonEscapingHoParams, isCountedIter: false, isBorrowedDyn: true })
+           else if not (Map.member identName adtBorrowFns) && not g.recursive && not (containsLetRec expr) && supportedNonRec && not (Map.isEmpty hoParamsGeneric) && exprSizeWithin 200 expr then
+             Just (Tuple identName { hoParams: hoParamsGeneric, isCountedIter: false, isBorrowedDyn: false })
            else Nothing
          else Nothing
     ) g.bindings

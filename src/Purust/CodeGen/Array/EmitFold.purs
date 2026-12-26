@@ -219,40 +219,26 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
               "            __fl_acc = " <> stepBodyExpr <> ";\n        }"
             else case borrowAdtTy of
               Just adtTyStr ->
-                "        if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                "            for __fl_el in __fl_slice.iter() {\n" <>
+                "        let __fl_cow = purust_core::__purust_boxed_slice_cow(&__fl_arr);\n" <>
+                "        for __fl_el in __fl_cow.iter() {\n" <>
                 bindAcc <>
-                "                let " <> elParam <> ": &" <> adtTyStr <> " = (__fl_el).unwrap_class::<" <> adtTyStr <> ">();\n" <>
-                "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n" <>
-                "        } else {\n" <>
-                "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                bindAcc <>
-                "                let __fl_adt_owned = (__fl_el).unwrap_class_shared::<" <> adtTyStr <> ">();\n" <>
-                "                let " <> elParam <> ": &" <> adtTyStr <> " = __fl_adt_owned.as_ref();\n" <>
-                "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n        }"
+                "            let " <> elParam <> ": &" <> adtTyStr <> " = (__fl_el).unwrap_class::<" <> adtTyStr <> ">();\n" <>
+                "            __fl_acc = " <> stepBodyExpr <> ";\n        }"
               Nothing -> case borrowScalarSliceMethod of
                 Just unwrapM ->
-                  "        if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                  "            for __fl_el in __fl_slice.iter() {\n" <>
+                  "        let __fl_cow = purust_core::__purust_boxed_slice_cow(&__fl_arr);\n" <>
+                  "        for __fl_el in __fl_cow.iter() {\n" <>
                   bindAcc <>
-                  "                let mut " <> elParam <> " = (__fl_el)." <> unwrapM <> "();\n" <>
-                  "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n" <>
-                  "        } else {\n" <>
-                  "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                  bindAcc <> boxedBindEl <>
-                  "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n        }"
+                  "            let mut " <> elParam <> " = (__fl_el)." <> unwrapM <> "();\n" <>
+                  "            __fl_acc = " <> stepBodyExpr <> ";\n        }"
                 Nothing -> if borrowStrEl then
-                  "        if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                  "            for __fl_el in __fl_slice.iter() {\n" <>
+                  "        let __fl_cow = purust_core::__purust_boxed_slice_cow(&__fl_arr);\n" <>
+                  "        for __fl_el in __fl_cow.iter() {\n" <>
                   bindAcc <> strSliceBindEl <>
-                  "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n" <>
-                  "        } else {\n" <>
-                  "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                  bindAcc <> strOwnedBindEl <>
-                  "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n        }"
+                  "            __fl_acc = " <> stepBodyExpr <> ";\n        }"
                 else if borrowRecordEl then
                   let flatPrefix = case resolveFlatRec reuseContext renames elTy of
-                        Just rec ->
+                        Just rec | String.length stepBodyExpr <= 450 ->
                           let frElVar = "__fr_fl_" <> elParam
                               frReuse = cleanedReuse { directRecPtrVars = Map.insert elParam { structName: rec.structName, fieldSet: rec.fieldSet, ptrVar: frElVar, isMut: false, stSlot: Nothing } cleanedReuse.directRecPtrVars }
                               frRaw = emitExpr renames valueEnums currentMod allZeroArity frReuse Nothing aritiesMap globalClassFields loopBound loopAlive false body
@@ -261,16 +247,13 @@ emitFoldArray emitExpr renames valueEnums currentMod allZeroArity reuseContext m
                              "            for " <> frElVar <> " in __fl_flat.iter() {\n" <>
                              bindAcc <>
                              "                __fl_acc = " <> frStep <> ";\n            }\n" <>
-                             "        } else "
-                        Nothing -> "        "
-                  in flatPrefix <> "if let std::option::Option::Some(__fl_slice) = __fl_arr.boxed_array_slice_now() {\n" <>
-                  "            for __fl_el in __fl_slice.iter() {\n" <>
-                  bindAcc <> sliceBindEl <>
-                  "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n" <>
-                  "        } else {\n" <>
-                  "            for __fl_el in __fl_arr.array_iter() {\n" <>
-                  bindAcc <> refOwnedBindEl <>
-                  "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n        }"
+                             "        } else {\n"
+                        _ -> "        {\n"
+                  in flatPrefix <>
+                     "            let __fl_cow = purust_core::__purust_boxed_slice_cow(&__fl_arr);\n" <>
+                     "            for __fl_el in __fl_cow.iter() {\n" <>
+                     bindAcc <> sliceBindEl <>
+                     "                __fl_acc = " <> stepBodyExpr <> ";\n            }\n        }"
                 else
                   "        for __fl_el in __fl_arr.array_iter() {\n" <>
                   bindAcc <> boxedBindEl <>

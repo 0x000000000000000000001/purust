@@ -702,3 +702,130 @@ test("interactive TTY tip appears only when PS phase >= 250ms without --daemon/-
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("daemon invalidates nested new dirs, newly imported pruned modules, and wiped output", { skip: !hasNative || !isUnix }, () => {
+  const work = mkdtempSync(join(tmpdir(), "purust-daemon-inval-"));
+  const sock = join(work, "inval.sock");
+  try {
+    mkdirSync(join(work, "src", "App"), { recursive: true });
+    writeSource(
+      join(work, "spago.yaml"),
+      ["package:", "  name: daemon-inval-fixture", "  dependencies: []", ""].join("\n"),
+    );
+    writeSource(
+      join(work, "src", "App", "Io.rs"),
+      [
+        "pub fn printLine(s: &str) { println!(\"{s}\"); }",
+        "pub fn concatStr(a: &str, b: &str) -> String { format!(\"{a}{b}\") }",
+        "",
+      ].join("\n"),
+    );
+    writeSource(
+      join(work, "src", "App", "Io.purs"),
+      [
+        "module App.Io (Effect, Unit(..), printLine, concatStr) where",
+        "foreign import data Effect :: Type -> Type",
+        "data Unit = Unit",
+        "foreign import printLine :: String -> Effect Unit",
+        "foreign import concatStr :: String -> String -> String",
+        "",
+      ].join("\n"),
+    );
+    writeSource(
+      join(work, "src", "App", "Dormant.purs"),
+      ['module App.Dormant (label) where', 'label :: String', 'label = "dormant-v1"', ""].join("\n"),
+    );
+    writeSource(
+      join(work, "src", "App", "Main.purs"),
+      [
+        "module App.Main (main) where",
+        "import App.Io (Effect, Unit, printLine)",
+        "main :: Effect Unit",
+        'main = printLine "base"',
+        "",
+      ].join("\n"),
+    );
+
+    const dOut = join(work, "out-daemon");
+    const cOut = join(work, "out-cold");
+    const dBin = join(work, "app-daemon");
+    const baseFlags = ["--daemon", "--socket", sock, "--dev", "--main", "App.Main", "--output", dOut, "-o", dBin, "-q"];
+    const coldFlags = ["--no-daemon", "--dev", "--force", "--main", "App.Main", "--output", cOut, "-q"];
+
+    const b0 = runBin(baseFlags, work);
+    assert.equal(b0.status, 0, b0.stdout + b0.stderr);
+    assert.equal(execFileSync(dBin, { encoding: "utf8" }), "base\n");
+
+    // 1. Import an already-existing pruned dormant module, then edit it.
+    writeSource(
+      join(work, "src", "App", "Main.purs"),
+      [
+        "module App.Main (main) where",
+        "import App.Io (Effect, Unit, printLine)",
+        "import App.Dormant (label)",
+        "main :: Effect Unit",
+        "main = printLine label",
+        "",
+      ].join("\n"),
+      2,
+    );
+    const b1 = runBin(baseFlags, work);
+    assert.equal(b1.status, 0, b1.stdout + b1.stderr);
+    assert.equal(execFileSync(dBin, { encoding: "utf8" }), "dormant-v1\n");
+
+    writeSource(
+      join(work, "src", "App", "Dormant.purs"),
+      ['module App.Dormant (label) where', 'label :: String', 'label = "dormant-v2"', ""].join("\n"),
+      4,
+    );
+    const b2 = runBin(baseFlags, work);
+    assert.equal(b2.status, 0, b2.stdout + b2.stderr);
+    assert.equal(execFileSync(dBin, { encoding: "utf8" }), "dormant-v2\n");
+
+    // 2. Create a brand-new sibling nested directory under src/ (no direct .purs in src/).
+    mkdirSync(join(work, "src", "Feature", "Deep"), { recursive: true });
+    writeSource(
+      join(work, "src", "Feature", "Deep", "Helper.purs"),
+      ['module Feature.Deep.Helper (msg) where', 'msg :: String', 'msg = "nested-v1"', ""].join("\n"),
+      6,
+    );
+    writeSource(
+      join(work, "src", "App", "Main.purs"),
+      [
+        "module App.Main (main) where",
+        "import App.Io (Effect, Unit, concatStr, printLine)",
+        "import App.Dormant (label)",
+        "import Feature.Deep.Helper (msg)",
+        "main :: Effect Unit",
+        'main = printLine (concatStr label (concatStr ":" msg))',
+        "",
+      ].join("\n"),
+      8,
+    );
+    const b3 = runBin(baseFlags, work);
+    assert.equal(b3.status, 0, b3.stdout + b3.stderr);
+    assert.equal(execFileSync(dBin, { encoding: "utf8" }), "dormant-v2:nested-v1\n");
+
+    writeSource(
+      join(work, "src", "Feature", "Deep", "Helper.purs"),
+      ['module Feature.Deep.Helper (msg) where', 'msg :: String', 'msg = "nested-v2"', ""].join("\n"),
+      10,
+    );
+    const b4 = runBin(baseFlags, work);
+    assert.equal(b4.status, 0, b4.stdout + b4.stderr);
+    assert.equal(execFileSync(dBin, { encoding: "utf8" }), "dormant-v2:nested-v2\n");
+
+    // 3. Wipe output/ while daemon stays warm and verify byte-exact workspace parity.
+    rmSync(dOut, { recursive: true, force: true });
+    const bWiped = runBin(baseFlags, work);
+    assert.equal(bWiped.status, 0, bWiped.stdout + bWiped.stderr);
+    rmSync(cOut, { recursive: true, force: true });
+    const cWiped = runBin(coldFlags, work);
+    assert.equal(cWiped.status, 0, cWiped.stdout + cWiped.stderr);
+    assertWorkspaceParity(dOut, cOut, "wiped output rebuild");
+    assert.equal(execFileSync(dBin, { encoding: "utf8" }), "dormant-v2:nested-v2\n");
+  } finally {
+    runBin(["daemon", "stop", "--socket", sock], work);
+    rmSync(work, { recursive: true, force: true });
+  }
+});

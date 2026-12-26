@@ -6,7 +6,7 @@ module Purust.CodeGen.Array.STWorkerAnalysis
 
 import Prelude
 import Control.Alternative (guard)
-import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
@@ -14,16 +14,18 @@ import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
+import Data.String as String
 import Data.Traversable (traverse)
 import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
-import Purust.CodeGen.Types (DirectEffFnInfo, STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec)
+import Data.Maybe (Maybe(..), fromMaybe)
+import Purust.CodeGen.Types (DirectEffFnInfo, InlineEffectLoop(..), STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemKindFromType, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, extractPeekImplCall, extractPopImplCall, inferTypeExpr)
-import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, tailRecEffectCall)
+import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, stripEffectLambda, tailRecEffectCall)
+import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
 import Purust.CodeGen.Array.ExnEffectAnalysis (inlineEffectLet)
 import Purust.CodeGen.Array.STWorkerHelpers (inferSTWorkerBorrowedAdtParam, inferSTWorkerBorrowedRefParams)
 
@@ -61,52 +63,39 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
 
     hintFromTy = stArrElemKindFromType valueEnums currentMod globalClassFields
 
-    isClosedPureExprSet targetSet = goP
+    isClosedPureExprSet targetSet rootE =
+      Set.isEmpty (Set.intersection targetSet (freeVariables rootE)) && goP rootE
       where
-      goP (NeutralExpr syn) = case syn of
+      isBlockedPureCallee fn =
+        (case localVarName fn >>= \nm -> Map.lookup nm pureLocalFns of
+          Just caps -> not (Set.isEmpty (Set.intersection caps targetSet))
+          Nothing -> false)
+        || case calleeNameOf fn of
+          Just nm ->
+            nm == "Effect_Unsafe_unsafePerformEffect"
+              || String.take 14 nm == "Data_Array_ST_"
+              || Map.member nm directEffFns
+              || Map.member nm existingSpecs
+              || Map.member nm groupMap
+          Nothing -> false
+      goP e@(NeutralExpr syn) = case syn of
         Typed _ inner -> goP inner
         Syn.TypeApp inner _ -> goP inner
-        Local mbId lvl -> not (Set.member (identOf mbId lvl) targetSet)
-        Var _ -> true
-        Fail _ -> true
-        PrimUndefined -> true
-        Lit (LitArray xs) -> Array.all goP xs
-        Lit (LitRecord ps) -> Array.all (\(Prop _ pv) -> goP pv) ps
-        Lit _ -> true
-        CtorSaturated _ _ _ _ fs -> Array.all (\(Tuple _ fv) -> goP fv) fs
-        Accessor base _ -> goP base
-        Update base ps -> goP base && Array.all (\(Prop _ pv) -> goP pv) ps
-        PrimOp (Op1 _ a) -> goP a
-        PrimOp (Op2 _ a b) -> goP a && goP b
-        Branch pairs def -> Array.all (\(Pair c b) -> goP c && goP b) (NonEmptyArray.toArray pairs) && goP def
-        Let mbId lvl v b -> goP v && (Set.member (identOf mbId lvl) targetSet || goP b)
+        EffectDefer _ -> false
+        EffectBind _ _ _ _ -> false
+        EffectPure _ -> false
+        PrimEffect _ -> false
+        UncurriedEffectApp _ _ -> false
+        UncurriedEffectAbs _ _ -> false
         App fn args ->
-          let argsArr = NonEmptyArray.toArray args
-              isPureLocal = case localVarName fn >>= \nm -> Map.lookup nm pureLocalFns of
-                Just caps -> Set.isEmpty (Set.intersection caps targetSet)
-                Nothing -> false
-              pureFn = isPureLocal || isJust (matchFusedOptCall currentMod (NeutralExpr syn)) || case directCallName currentMod fn of
-                Just nm -> nm == "Data_Array_length" || nm == "Data_Int_toNumber"
-                  || nm == "Data_Int_floor" || nm == "Data_Int_ceil" || nm == "Data_Int_round"
-                  || nm == "Data_Number_sqrt" || nm == "Data_Number_abs" || nm == "Data_Number_sin" || nm == "Data_Number_cos"
-                  || nm == "Data_String_CodeUnits_length" || nm == "Data_Char_toCharCode" || nm == "Data_Enum_fromEnum"
-                  || nm == "Data_Ord_ordIntImpl" || nm == "Data_Ord_ordNumberImpl"
-                  || nm == "Data_Ord_ordCharImpl" || nm == "Data_Ord_ordBooleanImpl"
-                  || nm == "Data_Ord_ordStringImpl"
-                Nothing -> false
-          in pureFn && Array.all goP argsArr
+          not (isBlockedPureCallee fn)
+            && goP fn
+            && Array.all goP (NonEmptyArray.toArray args)
         UncurriedApp fn args ->
-          let isPureLocal = case localVarName fn >>= \nm -> Map.lookup nm pureLocalFns of
-                Just caps -> Set.isEmpty (Set.intersection caps targetSet)
-                Nothing -> false
-              pureFn = isPureLocal || isJust (matchFusedOptCall currentMod (NeutralExpr syn)) || case directCallName currentMod fn of
-                Just nm -> nm == "Data_Array_unsafeIndexImpl" || nm == "Data_Array_indexImpl"
-                  || nm == "Data_Ord_ordIntImpl" || nm == "Data_Ord_ordNumberImpl"
-                  || nm == "Data_Ord_ordCharImpl" || nm == "Data_Ord_ordBooleanImpl"
-                  || nm == "Data_Ord_ordStringImpl"
-                Nothing -> false
-          in pureFn && Array.all goP args
-        _ -> false
+          not (isBlockedPureCallee fn)
+            && goP fn
+            && Array.all goP args
+        _ -> Array.all goP (exprChildren e)
 
     collectDirectST e@(NeutralExpr syn) =
       let emptyC = { stArr: Set.empty, shadowed: Set.empty }
@@ -319,6 +308,8 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
             NeutralExpr (EffectDefer inner) -> goA inTail curBound stAliases inner
             NeutralExpr (EffectPure e) ->
               if isClosedPureExprSet actSet e then Just emptyRes else Nothing
+            NeutralExpr (PrimEffect eff) ->
+              if Array.all (isClosedPureExprSet actSet) (exprChildren (NeutralExpr (PrimEffect eff))) then Just emptyRes else Nothing
             NeutralExpr (Fail _) -> Just emptyRes
             NeutralExpr (UncurriedApp fn args) ->
               case checkGroupCall stAliases inTail fn args of
@@ -326,42 +317,85 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                 Nothing -> checkExternalWorker stAliases fn args
             NeutralExpr (App fn args) ->
               let argsArr = NonEmptyArray.toArray args
+                  checkLoopsAndTailRec _ = case inlineEffectLoopCall currentMod fn argsArr of
+                    Just (InlineForLoop _ lo hi loopBody) -> do
+                      guard (isClosedPureExprSet actSet lo && isClosedPureExprSet actSet hi)
+                      case stripCodegenWrappers loopBody of
+                        NeutralExpr (Abs params inner)
+                          | [ Tuple mbId lvl ] <- NonEmptyArray.toArray params ->
+                              let idxNm = identOf mbId lvl
+                              in if Set.member idxNm actSet then Nothing
+                                 else
+                                   let innerReal = expandSmallDirectEffCalls currentMod directEffFns (stripEffectLambda inner)
+                                       loopBound = if idxNm == "_" then curBound else Map.insert idxNm Int curBound
+                                   in goA false loopBound stAliases innerReal
+                        _ -> Nothing
+                    Just (InlineForeachLoop _ arrE loopBody) -> do
+                      guard (isClosedPureExprSet actSet arrE)
+                      case stripCodegenWrappers loopBody of
+                        NeutralExpr (Abs params inner)
+                          | [ Tuple mbId lvl ] <- NonEmptyArray.toArray params ->
+                              let elNm = identOf mbId lvl
+                              in if Set.member elNm actSet then Nothing
+                                 else
+                                   let innerReal = expandSmallDirectEffCalls currentMod directEffFns (stripEffectLambda inner)
+                                       loopBound = if elNm == "_" then curBound else Map.insert elNm Any curBound
+                                   in goA false loopBound stAliases innerReal
+                        _ -> Nothing
+                    Just (InlineWhileLoop _ cond loopBody) -> do
+                      r1 <- goA false curBound stAliases (expandSmallDirectEffCalls currentMod directEffFns (stripEffectLambda cond))
+                      r2 <- goA false curBound stAliases (expandSmallDirectEffCalls currentMod directEffFns (stripEffectLambda loopBody))
+                      pure (mergeRes r1 r2)
+                    Just (InlineUntilLoop _ cond) ->
+                      goA false curBound stAliases (expandSmallDirectEffCalls currentMod directEffFns (stripEffectLambda cond))
+                    Nothing -> case tailRecEffectCall currentMod fn argsArr of
+                      Just tr | isClosedPureExprSet actSet tr.seed ->
+                        case extractTailRecCallback currentMod directEffFns aritiesMap globalClassFields curBound tr.callback of
+                          Just cb
+                            | not (Set.member cb.trParamName actSet)
+                            , Array.all (\pl -> not (Set.member pl.name actSet) && isClosedPureExprSet actSet pl.val) cb.preludeLets ->
+                                let cbBound = Map.insert cb.trParamName cb.paramTy cb.innerBound
+                                    cbExp = expandSmallDirectEffCalls currentMod directEffFns cb.stepBody
+                                in goA false cbBound stAliases cbExp
+                          _ -> Nothing
+                      _ -> case directCallName currentMod fn, argsArr of
+                        Just "Data_Array_ST_poke", [ idxE, valE, arrE ]
+                          | Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm
+                          , isClosedPureExprSet actSet idxE && isClosedPureExprSet actSet valE ->
+                              Just (recOp origNm true (hintFromTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
+                        Just "Data_Array_ST_push", [ valE, arrE ]
+                          | Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm
+                          , isClosedPureExprSet actSet valE ->
+                              Just (recOp origNm true (hintFromTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
+                        Just "Data_Array_ST_length", [ arrE ]
+                          | Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm ->
+                              Just (recOp origNm false Nothing)
+                        Just "Data_Array_ST_peek", [ idxE, arrE ]
+                          | not inTail, Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm
+                          , isClosedPureExprSet actSet idxE ->
+                              Just (recOp origNm false Nothing)
+                        Just "Data_Array_ST_pop", [ arrE ]
+                          | not inTail, Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm ->
+                              Just (recOp origNm true Nothing)
+                        Just fnNm, _
+                          | (fnNm == "Control_Monad_ST_Internal_new" || fnNm == "Control_Monad_ST_Internal_read" || fnNm == "Control_Monad_ST_Internal_write"
+                              || fnNm == "Effect_Ref_new" || fnNm == "Effect_Ref__new" || fnNm == "Effect_Ref_read" || fnNm == "Effect_Ref_write")
+                          , Array.all (isClosedPureExprSet actSet) argsArr ->
+                              Just emptyRes
+                        Just fnNm, [ cbE, refE ]
+                          | (fnNm == "Control_Monad_ST_Internal_modify" || fnNm == "Control_Monad_ST_Internal_modifyImpl" || fnNm == "Control_Monad_ST_Internal_modify'"
+                              || fnNm == "Effect_Ref_modify" || fnNm == "Effect_Ref_modifyImpl" || fnNm == "Effect_Ref_modify'")
+                          , isClosedPureExprSet actSet refE
+                          , Set.isEmpty (Set.intersection actSet (freeVariables cbE)) ->
+                              Just emptyRes
+                        _, _ -> case peelBetaA curBound stAliases fn argsArr of
+                          Just reduced -> goA inTail curBound stAliases reduced
+                          Nothing -> Nothing
               in case checkGroupCall stAliases inTail fn argsArr of
                 Just r -> Just r
                 Nothing -> case checkExternalWorker stAliases fn argsArr of
                   Just r -> Just r
-                  Nothing -> case tailRecEffectCall currentMod fn argsArr of
-                    Just tr | isClosedPureExprSet actSet tr.seed ->
-                      case extractTailRecCallback currentMod directEffFns aritiesMap globalClassFields curBound tr.callback of
-                        Just cb
-                          | not (Set.member cb.trParamName actSet)
-                          , Array.all (\pl -> not (Set.member pl.name actSet) && isClosedPureExprSet actSet pl.val) cb.preludeLets ->
-                              let cbBound = Map.insert cb.trParamName cb.paramTy cb.innerBound
-                                  cbExp = expandSmallDirectEffCalls currentMod directEffFns cb.stepBody
-                              in goA false cbBound stAliases cbExp
-                        _ -> Nothing
-                    _ -> case directCallName currentMod fn, argsArr of
-                      Just "Data_Array_ST_poke", [ idxE, valE, arrE ]
-                        | Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm
-                        , isClosedPureExprSet actSet idxE && isClosedPureExprSet actSet valE ->
-                            Just (recOp origNm true (hintFromTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
-                      Just "Data_Array_ST_push", [ valE, arrE ]
-                        | Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm
-                        , isClosedPureExprSet actSet valE ->
-                            Just (recOp origNm true (hintFromTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
-                      Just "Data_Array_ST_length", [ arrE ]
-                        | Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm ->
-                            Just (recOp origNm false Nothing)
-                      Just "Data_Array_ST_peek", [ idxE, arrE ]
-                        | not inTail, Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm
-                        , isClosedPureExprSet actSet idxE ->
-                            Just (recOp origNm false Nothing)
-                      Just "Data_Array_ST_pop", [ arrE ]
-                        | not inTail, Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm ->
-                            Just (recOp origNm true Nothing)
-                      _, _ -> case peelBetaA curBound stAliases fn argsArr of
-                        Just reduced -> goA inTail curBound stAliases reduced
-                        Nothing -> Nothing
+                  Nothing -> checkLoopsAndTailRec unit
             NeutralExpr (UncurriedEffectApp fn args) ->
               case directCallName currentMod fn, args of
                 Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]
@@ -714,49 +748,37 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                    }
                ) baseChecked
 
-computeModuleSTWorkers
-  :: ValueEnums
-  -> String
-  -> Map.Map String ExprType
-  -> Map.Map String (Array (Tuple String ExprType))
-  -> Map.Map String DirectEffFnInfo
-  -> Array (BackendBindingGroup Ident NeutralExpr)
-  -> Map.Map String STWorkerSpec
+computeModuleSTWorkers :: ValueEnums -> String -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Map.Map String DirectEffFnInfo -> Array (BackendBindingGroup Ident NeutralExpr) -> Map.Map String STWorkerSpec
 computeModuleSTWorkers valueEnums modNameStr globalAritiesMap globalClassFields directEffFns namedGroups =
   let
-    effDecls = Array.concatMap (\g ->
-      Array.mapMaybe (\(Tuple (Ident rawNm) expr) ->
-        let rawIdent = sanitizeIdent rawNm
-            identName = modNameStr <> "_" <> rawIdent
-        in case Map.lookup identName directEffFns of
-          Nothing -> Nothing
-          Just effInfo ->
-            let arity = Array.length effInfo.argTypes
-                innerExpr = case expr of
+    effGroups = Array.mapMaybe (\g ->
+      let ds = Array.mapMaybe (\(Tuple (Ident rawNm) expr) -> do
+            let identName = modNameStr <> "_" <> sanitizeIdent rawNm
+            effInfo <- Map.lookup identName directEffFns
+            let innerExpr = case expr of
                   NeutralExpr (Typed _ inner) -> inner
                   _ -> expr
-            in case extractAbsParams arity innerExpr of
-              Just (Tuple rawParams body) ->
-                let deduped = map sanitizeIdent (dedupArgs rawParams)
-                    expanded = expandSmallDirectEffCalls modNameStr directEffFns body
-                in Just
-                     { name: identName
-                     , workerName: identName <> "__st"
-                     , captures: []
-                     , params: deduped
-                     , argTypes: effInfo.argTypes
-                     , outerBound: Map.empty
-                     , body: expanded
-                     }
-              Nothing -> Nothing
-      ) g.bindings
+            Tuple rawParams body <- extractAbsParams (Array.length effInfo.argTypes) innerExpr
+            let deduped = map sanitizeIdent (dedupArgs rawParams)
+            pure
+              { name: identName, workerName: identName <> "__st", captures: []
+              , params: deduped, argTypes: effInfo.argTypes, outerBound: Map.empty
+              , body: expandSmallDirectEffCalls modNameStr directEffFns body
+              }
+          ) g.bindings
+      in if Array.null ds then Nothing else Just ds
     ) namedGroups
     goPass depth acc =
-      if depth <= 0 || Array.null effDecls then acc
+      if depth <= 0 || Array.null effGroups then acc
       else
-        let next = Array.foldl (\cur d ->
-              if Map.member d.name cur then cur
-              else Map.union (analyzeSTWorkerGroup valueEnums modNameStr globalAritiesMap globalClassFields directEffFns cur Map.empty [ d ]) cur
-            ) acc effDecls
+        let next = Array.foldl (\cur grp ->
+              let missing = Array.filter (\d -> not (Map.member d.name cur)) grp
+              in if Array.null missing then cur
+                 else
+                   let grpRes = analyzeSTWorkerGroup valueEnums modNameStr globalAritiesMap globalClassFields directEffFns cur Map.empty grp
+                   in if not (Map.isEmpty grpRes) then Map.union grpRes cur
+                      else if Array.length missing == 1 then cur
+                      else Array.foldl (\c d -> if Map.member d.name c then c else Map.union (analyzeSTWorkerGroup valueEnums modNameStr globalAritiesMap globalClassFields directEffFns c Map.empty [ d ]) c) cur missing
+            ) acc effGroups
         in if Map.size next == Map.size acc then acc else goPass (depth - 1) next
   in goPass 3 Map.empty

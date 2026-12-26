@@ -6,6 +6,8 @@ module Purust.CodeGen.TypeRepr.STArray
   , stArrStoreVal
   , stArrLoadVal
   , stArrBufVariant
+  , stArrBufSliceMethod
+  , stArrBufEnsureMutMethod
   , stArrBoxElem
   , stArrIsCopy
   , stArrElemKindFromType
@@ -78,6 +80,22 @@ stArrBufVariant = case _ of
   STArrBool -> "Bools"
   STArrAdt _ _ _ -> "Boxed"
   STArrBoxed -> "Boxed"
+
+stArrBufSliceMethod :: STArrElemKind -> String
+stArrBufSliceMethod = case _ of
+  STArrInt -> "as_slice_int32s"
+  STArrNumber -> "as_slice_numbers"
+  STArrBool -> "as_slice_bools"
+  STArrAdt _ _ _ -> "as_slice_boxed"
+  STArrBoxed -> "as_slice_boxed"
+
+stArrBufEnsureMutMethod :: STArrElemKind -> String
+stArrBufEnsureMutMethod = case _ of
+  STArrInt -> "ensure_mut_int32s"
+  STArrNumber -> "ensure_mut_numbers"
+  STArrBool -> "ensure_mut_bools"
+  STArrAdt _ _ _ -> "ensure_mut_boxed"
+  STArrBoxed -> "ensure_mut_boxed"
 
 stArrBoxElem :: STArrElemKind -> String -> String
 stArrBoxElem kind v = case kind of

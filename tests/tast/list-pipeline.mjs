@@ -50,7 +50,7 @@ try {
     'direct self-calls do not capture and clone the recursive closure');
   for (const name of ['sumAll', 'diffEvens']) {
     assert.ok(bodies.has(name), name);
-    assert.match(bodies.get(name), /ListPipeline_foldl\(/,
+    assert.match(bodies.get(name), /ListPipeline_foldl(?:__ho)?\(/,
       `${name} keeps the generic fold (near miss)`);
   }
   const libraries = new Map();

@@ -30,7 +30,7 @@ import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (FusedOptCall(..), ReuseContext, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec)
-import Purust.CodeGen.TypeRepr (boundNames, boxSTWorkerRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrBufVariant, stArrElemType, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, boxSTWorkerRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrBufEnsureMutMethod, stArrBufSliceMethod, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, extractPeekImplCall, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, extractSelfCallArgsEff, matchFusedOptCall, matchInlineEffectLetRec)
 
@@ -72,18 +72,13 @@ wrapSTWorkerLockBlock typedLayouts renames valueEnums globalClassFields currentM
         ) (Array.range 0 (n - 2))
       guardDecls = String.joinWith "" (Array.mapWithIndex (\i a ->
         let mutKw = if a.readOnly then "" else "mut "
-            initEmpty = if a.readOnly then "" else
-              "        if matches!(*__st_g_" <> show i <> ", " <> arrStPrefix <> "PurustSTBuf::Empty) {\n" <>
-              "            *__st_g_" <> show i <> " = " <> arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind <> "(perceus_ptr::PerceusPtr::new(std::vec::Vec::new()));\n" <>
-              "        }\n"
-        in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n" <> initEmpty
+        in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n"
       ) arrSpecs)
       optExprs = Array.mapWithIndex (\i a ->
-        let variant = arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind
-        in if a.readOnly then
-             "match &*__st_g_" <> show i <> " { " <> arrStPrefix <> "PurustSTBuf::Empty => std::option::Option::Some(&[][..]), " <> variant <> "(ref __rc) => std::option::Option::Some(__rc.as_slice()), _ => std::option::Option::None }"
-           else
-             "match *__st_g_" <> show i <> " { " <> variant <> "(ref mut __rc) => std::option::Option::Some(perceus_ptr::PerceusPtr::make_mut(__rc)), _ => std::option::Option::None }"
+        if a.readOnly then
+          "__st_g_" <> show i <> "." <> stArrBufSliceMethod a.elemKind <> "()"
+        else
+          "__st_g_" <> show i <> "." <> stArrBufEnsureMutMethod a.elemKind <> "()"
       ) arrSpecs
       patBinds = map (\a -> "std::option::Option::Some(__purust_starr_vec_" <> a.varName <> ")") arrSpecs
       patStr = if n == 1 then fromMaybe "_" (Array.head patBinds) else "(" <> String.joinWith ", " patBinds <> ")"

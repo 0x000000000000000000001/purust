@@ -248,7 +248,6 @@ pursStringRuntimeSource =
   "        if bytes.len() <= PURS_STR_INLINE_CAP { return Self::from_inline_bytes(bytes, s.is_ascii()); }\n" <>
   "        Self::from_std_string(s.to_owned())\n" <>
   "    }\n" <>
-  "    #[inline]\n" <>
   "    pub fn from_std_string(s: String) -> Self {\n" <>
   "        let len = s.len();\n" <>
   "        if len <= PURS_STR_INLINE_CAP {\n" <>
@@ -261,7 +260,6 @@ pursStringRuntimeSource =
   "            Self::from_rc_large(buf)\n" <>
   "        }\n" <>
   "    }\n" <>
-  "    #[inline]\n" <>
   "    pub fn from_utf8_owned(s: String) -> Self {\n" <>
   "        let len = s.len();\n" <>
   "        if len <= PURS_STR_INLINE_CAP {\n" <>
@@ -276,7 +274,7 @@ pursStringRuntimeSource =
   "        }\n" <>
   "        Self::from_std_string(purust_string_from_utf8(&s))\n" <>
   "    }\n" <>
-  "    #[inline] pub fn from_utf8_slice(s: &str) -> Self {\n" <>
+  "    pub fn from_utf8_slice(s: &str) -> Self {\n" <>
   "        if s.len() <= PURS_STR_INLINE_CAP {\n" <>
   "            if s.is_ascii() { return Self::from_inline_bytes(s.as_bytes(), true); }\n" <>
   "            if str_is_unshifted_utf8(s) { return Self::from_inline_bytes(s.as_bytes(), false); }\n" <>
@@ -285,7 +283,7 @@ pursStringRuntimeSource =
   "        Self::from_utf8_owned(s.to_owned())\n" <>
   "    }\n" <>
   "    #[inline] pub fn from_utf8_cow(c: std::borrow::Cow<'_, str>) -> Self { match c { std::borrow::Cow::Borrowed(s) => Self::from_utf8_slice(s), std::borrow::Cow::Owned(s) => Self::from_utf8_owned(s) } }\n" <>
-  "    #[inline] pub fn from_utf16(units: &[u16]) -> Self {\n" <>
+  "    pub fn from_utf16(units: &[u16]) -> Self {\n" <>
   "        let len = units.len(); if len == 0 { return Self::EMPTY; }\n" <>
   "        if len <= PURS_STR_INLINE_CAP { let mut raw = [0u8; 16];\n" <>
   "            for (i, &u) in units.iter().enumerate() { if u >= 0x80 { return Self::from_std_string(purust_string_from_utf16(units)); } raw[i] = u as u8; }\n" <>
@@ -642,7 +640,6 @@ pursStringRuntimeSource =
   "        f(&mut out);\n" <>
   "        Self::from_std_string(out)\n" <>
   "    }\n" <>
-  "    #[inline]\n" <>
   "    pub fn into_std_string(self) -> String {\n" <>
   "        if self.is_shared_slice() || self.is_large() {\n" <>
   "            let start = if self.is_shared_slice() { self.start_raw() as usize } else { 0 };\n" <>

@@ -53,7 +53,7 @@ perceusAdtRuntimeSource =
   "}\n" <>
   "impl PurustFreeze for PurustShared {}\n" <>
   "impl PurustFreeze for PurustRecord {\n" <>
-  "    #[inline(always)] fn freeze_immortal(&self) { unsafe { (self.vtable.freeze_raw)(self.ptr.0); } }\n" <>
+  "    #[inline(always)] fn freeze_immortal(&self) { self.freeze_record_immortal(); }\n" <>
   "}\n" <>
   "impl PurustFreeze for Record_a {\n" <>
   "    #[inline] fn freeze_immortal(&self) {\n" <>

@@ -380,7 +380,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
               numLoop = if withIndex then "        for (__map_i, &__map_el) in __map_nums.iter().enumerate() {\n" <> bindIdx <> bindElNum <> "            " <> emitMapEmitStmt <> "\n        }" else "        for &__map_el in __map_nums.iter() {\n" <> bindElNum <> "            " <> emitMapEmitStmt <> "\n        }"
               f32Loop = if withIndex then "        for (__map_i, &__map_el) in __map_f32s.iter().enumerate() {\n" <> bindIdx <> bindElF32 <> "            " <> emitMapEmitStmt <> "\n        }" else "        for &__map_el in __map_f32s.iter() {\n" <> bindElF32 <> "            " <> emitMapEmitStmt <> "\n        }"
               boxedLoop = if withIndex then "        for (__map_i, __map_el) in __map_arr.array_iter().enumerate() {\n" <> bindIdx <> bindElBoxed <> "            " <> emitMapEmitStmt <> "\n        }" else "        for __map_el in __map_arr.array_iter() {\n" <> bindElBoxed <> "            " <> emitMapEmitStmt <> "\n        }"
-              useClosedFn = String.length bodyCode > 240
+              useClosedFn = String.length bodyCode > 120
               closedCode =
                 let
                   elIsInt = unwrapType elTy == Int
@@ -462,17 +462,12 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                           else "            for __map_ref in __map_rc.iter() { __map_out.push(__map_fn(" <> sharedArg <> ")); }\n"
                         seqMatch = case mbSlotCode of
                           Nothing ->
-                            fnDef
-                              <> "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = perceus_ptr::PerceusPtr::get_mut(__map_rc) {\n"
-                              <> cowL <> "            __map_arr\n"
-                              <> "        } else {\n"
-                              <> "            {\n"
-                              <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n"
-                              <> sharedL <> "                " <> outWrap <> "\n            }\n        },\n"
-                              <> "        _ => {\n"
-                              <> "            purust_core::cold_call(|| {\n"
-                              <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n"
-                              <> iterBoxed <> "                " <> outWrap <> "\n            })\n        }\n    }"
+                            let helperName =
+                                  if borrowClosedRecEl then
+                                    if withIndex then "purust_core::__purust_map_boxed_borrow_idx" else "purust_core::__purust_map_boxed_borrow"
+                                  else
+                                    if withIndex then "purust_core::__purust_map_boxed_cow_idx" else "purust_core::__purust_map_boxed_cow"
+                            in fnDef <> "    " <> helperName <> "(__map_arr, &mut __map_fn)"
                           Just _ ->
                             "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = perceus_ptr::PerceusPtr::get_mut(__map_rc) {\n"
                               <> cowL <> "            __map_arr\n"
@@ -481,9 +476,10 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                               <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n"
                               <> sharedL <> "                " <> outWrap <> "\n            }\n        },\n"
                               <> "        _ => {\n"
-                              <> "            purust_core::cold_call(|| {\n" <> fnDef
+                              <> "            {\n" <> fnDef
                               <> "                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n"
-                              <> iterBoxed <> "                " <> outWrap <> "\n            })\n        }\n    }"
+                              <> iterBoxed <> "                " <> outWrap <> "\n            }\n"
+                              <> "        }\n    }"
                       in wrapParMapGeneral ("{\n    let mut __map_arr = " <> arrCode <> ";\n" <> seqMatch <> "\n}") seqMatch
                     else
                       let seqBody = fnDef <> "    let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <> iterScalarOrBoxed <> "    " <> outWrap
@@ -546,15 +542,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                           else
                             "            for __map_ref in __map_rc.iter() {\n" <> sharedBindEl <> "                __map_out.push(" <> sharedOutPush <> ");\n            }\n"
                         cowSeqMatch =
-                          "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = perceus_ptr::PerceusPtr::get_mut(__map_rc) {\n" <> cowLoop <> "            __map_arr\n        } else {\n            {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n" <> sharedLoop <> "                " <> outWrap <> "\n            }\n        },\n        _ => {\n            purust_core::cold_call(|| {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <>
-                            (if unwrapType elTy == Any then
-                              "            match purust_core::IntItemsRef::from(&__map_arr) {\n" <>
-                              "                purust_core::IntItemsRef::Ints32(__map_ints) => {\n" <> int32Loop <> "\n                }\n" <>
-                              "                purust_core::IntItemsRef::Ints(__map_ints) => {\n" <> intLoop <> "\n                }\n" <>
-                              "                purust_core::IntItemsRef::Numbers(__map_nums) => {\n" <> numLoop <> "\n                }\n" <>
-                              "                _ => {\n" <> boxedLoop <> "\n                }\n            }\n"
-                            else boxedLoop <> "\n") <>
-                            "                " <> outWrap <> "\n            })\n        }\n    }"
+                          "    match &mut __map_arr {\n        purust_core::Value::EmptyArray => purust_core::Value::EmptyArray,\n        purust_core::Value::Array(__map_rc) => if let std::option::Option::Some(__map_vec) = perceus_ptr::PerceusPtr::get_mut(__map_rc) {\n" <> cowLoop <> "            __map_arr\n        } else {\n            {\n                let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_rc.len());\n" <> sharedLoop <> "                " <> outWrap <> "\n            }\n        },\n        _ => {\n            let mut __map_out: " <> outDecl <> " = std::vec::Vec::with_capacity(__map_arr.array_len());\n" <> boxedLoop <> "\n            " <> outWrap <> "\n        }\n    }"
                     in wrapParMapGeneral ("{\n    let mut __map_arr = " <> arrCode <> ";\n" <> cowSeqMatch <> "\n}") cowSeqMatch
                   else
                     let seqPlain =
@@ -606,7 +594,7 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                 if elParam == "_" then ""
                 else if borrowRecEl then "            let " <> elParam <> " = &__flt_el;\n"
                 else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__flt_el.clone()" <> ";\n"
-              useClosedPred = String.length predCode > 240
+              useClosedPred = String.length predCode > 120
               fltParCapMb = if isJust reuseContext.targetArrayPush then Nothing else analyzeParBodyWithCaps valueEnums currentMod baseCtx bound [ elParam ] ParFilter body
               gpuFltMb = fltParCapMb >>= \cp -> if Array.null cp.sliceCaps then tryPlanGpuFilter currentMod aritiesMap baseCtx bound cp.plan elParam elTy body else Nothing
               fltParPredCode capPlan =
@@ -648,21 +636,26 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                         <> "    for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxedOwned <> ") { let __flt_s = __flt_el.into_string(); " <> cb <> "(0u64, __flt_s.as_str()); } }\n}"
                     Just _ -> ""
                     Nothing ->
-                      let cSeqI32 = "let mut __o: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__s.len()); for &__x in __s.iter() { let __flt_el: i64 = __x as i64; if __flt_pred(" <> callArgInt <> ") { __o.push(__x); } } crate::mk_int32_array(__o)"
-                          cSeqI64 = "let mut __o: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" <> callArgInt <> ") { __o.push(__flt_el); } } crate::mk_int_array(__o)"
-                          cSeqNum = "let mut __o: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" <> callArgNum <> ") { __o.push(__flt_el); } } crate::mk_number_array(__o)"
-                          cSeqBox = "let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__s.len()); for __flt_el in __s.iter() { if __flt_pred(" <> callArgBoxedRef <> ") { __o.push(__flt_el.clone()); } } crate::mk_array(__o)"
-                      in "{\n    let __flt_arr = " <> arrCode <> ";\n" <> wrapGpu3TierFilterI32 gpuFltMb "__flt_arr" (predDef
-                           <> "    match purust_core::IntItemsRef::from(&__flt_arr) {\n"
-                           <> (if elIsInt || unwrapType elTy == Any then
-                                "        purust_core::IntItemsRef::Ints32(__s) => { " <> wrapFltArm true "__s" "&__flt_el32" ("                let __flt_el: i64 = __flt_el32 as i64;\n" <> fltParBindInt) "crate::mk_int32_array" cSeqI32 <> " }\n"
-                                <> "        purust_core::IntItemsRef::Ints(__s) => { " <> wrapFltArm true "__s" "&__flt_el" fltParBindInt "crate::mk_int_array" cSeqI64 <> " }\n"
-                              else "")
-                           <> (if elIsNum || unwrapType elTy == Any then
-                                "        purust_core::IntItemsRef::Numbers(__s) => { " <> wrapFltArm true "__s" "&__flt_el" fltParBindNum "crate::mk_number_array" cSeqNum <> " }\n"
-                              else "")
-                           <> "        purust_core::IntItemsRef::Boxed(__s) => { " <> wrapFltBoxArm "__s" cSeqBox <> " }\n"
-                           <> "        _ => { let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len()); for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxedOwned <> ") { __o.push(__flt_el); } } crate::mk_array(__o) }\n    }") <> "\n}"
+                      case elIsInt || elIsNum, fltParCapMb, gpuFltMb of
+                        false, Nothing, Nothing ->
+                          let helperFn = if borrowRecEl then "purust_core::__purust_filter_any_ref" else "purust_core::__purust_filter_any_owned"
+                          in "{\n    let __flt_arr = " <> arrCode <> ";\n" <> predDef <> "    " <> helperFn <> "(&__flt_arr, &mut __flt_pred)\n}"
+                        _, _, _ ->
+                          let cSeqI32 = "let mut __o: std::vec::Vec<i32> = std::vec::Vec::with_capacity(__s.len()); for &__x in __s.iter() { let __flt_el: i64 = __x as i64; if __flt_pred(" <> callArgInt <> ") { __o.push(__x); } } crate::mk_int32_array(__o)"
+                              cSeqI64 = "let mut __o: std::vec::Vec<i64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" <> callArgInt <> ") { __o.push(__flt_el); } } crate::mk_int_array(__o)"
+                              cSeqNum = "let mut __o: std::vec::Vec<f64> = std::vec::Vec::with_capacity(__s.len()); for &__flt_el in __s.iter() { if __flt_pred(" <> callArgNum <> ") { __o.push(__flt_el); } } crate::mk_number_array(__o)"
+                              cSeqBox = "let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__s.len()); for __flt_el in __s.iter() { if __flt_pred(" <> callArgBoxedRef <> ") { __o.push(__flt_el.clone()); } } crate::mk_array(__o)"
+                          in "{\n    let __flt_arr = " <> arrCode <> ";\n" <> wrapGpu3TierFilterI32 gpuFltMb "__flt_arr" (predDef
+                               <> "    match purust_core::IntItemsRef::from(&__flt_arr) {\n"
+                               <> (if elIsInt || unwrapType elTy == Any then
+                                    "        purust_core::IntItemsRef::Ints32(__s) => { " <> wrapFltArm true "__s" "&__flt_el32" ("                let __flt_el: i64 = __flt_el32 as i64;\n" <> fltParBindInt) "crate::mk_int32_array" cSeqI32 <> " }\n"
+                                    <> "        purust_core::IntItemsRef::Ints(__s) => { " <> wrapFltArm true "__s" "&__flt_el" fltParBindInt "crate::mk_int_array" cSeqI64 <> " }\n"
+                                  else "")
+                               <> (if elIsNum || unwrapType elTy == Any then
+                                    "        purust_core::IntItemsRef::Numbers(__s) => { " <> wrapFltArm true "__s" "&__flt_el" fltParBindNum "crate::mk_number_array" cSeqNum <> " }\n"
+                                  else "")
+                               <> "        purust_core::IntItemsRef::Boxed(__s) => { " <> wrapFltBoxArm "__s" cSeqBox <> " }\n"
+                               <> "        _ => { let mut __o: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len()); for __flt_el in __flt_arr.array_iter() { if __flt_pred(" <> callArgBoxedOwned <> ") { __o.push(__flt_el); } } crate::mk_array(__o) }\n    }") <> "\n}"
                 else case reuseContext.targetArrayPush of
                 Just (PushVec pushVec) ->
                   "{\n    let __flt_arr = " <> arrCode <> ";\n    match purust_core::IntItemsRef::from(&__flt_arr) {\n" <>

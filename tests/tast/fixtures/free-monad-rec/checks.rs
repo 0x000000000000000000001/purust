@@ -65,10 +65,7 @@ fn function_payload_is_returned_without_execution() {
     let computation = FreeMonadRecProbe_payload(Value::Func1(action.clone()));
     let returned = FreeMonadRecProbe_run(computation).unwrap_func1();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    match (&action, &returned) {
-        (Func1::Shared(a), Func1::Shared(b)) => assert!(Rc::ptr_eq(a, b)),
-        _ => panic!("Done replaced the function payload"),
-    }
+    assert!(action.ptr_eq(&returned), "Done replaced the function payload");
     assert_eq!(returned(Value::Unit).unwrap_int(), 42);
     assert_eq!(returned(Value::Unit).unwrap_int(), 42);
     assert_eq!(calls.load(Ordering::SeqCst), 2);

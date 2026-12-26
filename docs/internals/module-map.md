@@ -143,6 +143,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | Module | Phase | Responsibility |
 | --- | --- | --- |
 | `Purust.CodeGen`<br>`src/Purust/CodeGen.purs` | Emit | Thin top-level orchestrator emitting module headers, ADT/class definitions, bindings, and worker exports. |
+| `Purust.CodeGen.CompanionPruning`<br>`src/Purust/CodeGen/CompanionPruning.purs` | Emit | ASCII string-op relevance fixpoint and transitive dead private companion pruning for module emission. |
 | `Purust.CodeGen.Types`<br>`src/Purust/CodeGen/Types.purs` | Emit | Shared codegen options, module/expression contexts (`ExprCtx`), and the `EmitExprFn` callback type. |
 | `Purust.CodeGen.TypeRepr`<br>`src/Purust/CodeGen/TypeRepr.purs` | Emit | Public facade and host-accelerated naming FFI re-exporting `TypeRepr.*` modules. |
 | `Purust.CodeGen.TypeRepr.Names`<br>`src/Purust/CodeGen/TypeRepr/Names.purs` | Emit | Identifier sanitization, Rust keyword escaping, crate/module path resolution, and record struct naming. |
@@ -330,12 +331,14 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | --- | --- | --- |
 | `Purust.CodeGen.Prelude`<br>`src/Purust/CodeGen/Prelude.purs` | Runtime | Top-level `purust_core` crate assembler combining `Prelude.*` runtime template sections. |
 | `Purust.CodeGen.Prelude.Arena`<br>`src/Purust/CodeGen/Prelude/Arena.purs` | Runtime | Emits the chunked scoped `TypedArena<T>` bump allocator into `purust_core`. |
-| `Purust.CodeGen.Prelude.Records`<br>`src/Purust/CodeGen/Prelude/Records.purs` | Runtime | Generates typed `Record_*` structs, `Func1`..`Func10` closures, and `RecordA` dynamic-record helpers in `purust_core`. |
+| `Purust.CodeGen.Prelude.Records`<br>`src/Purust/CodeGen/Prelude/Records.purs` | Runtime | Generates typed `Record_*` structs, `Func1`..`Func12` closures, and `RecordA` dynamic-record helpers in `purust_core`. |
+| `Purust.CodeGen.Prelude.RecordDescRuntime`<br>`src/Purust/CodeGen/Prelude/RecordDescRuntime.purs` | Runtime | Generates data-driven `RecordFieldDesc` vtable and materialization runtime helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ValueImpl`<br>`src/Purust/CodeGen/Prelude/ValueImpl.purs` | Runtime | Generates the core `Value` enum, unwrapper methods, `Debug`/`PartialEq`/`Display`, and `Thunk` helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.FastExn`<br>`src/Purust/CodeGen/Prelude/FastExn.purs` | Runtime | Generates fast exception (`fast_exn`) and Church-dispatch (`church_dispatch`) runtime helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ArrayShow`<br>`src/Purust/CodeGen/Prelude/ArrayShow.purs` | Runtime | Generates typed `Int32Array`/`NumberArray` runtime helpers and `Show` formatting kernels in `purust_core`. |
 | `Purust.CodeGen.Prelude.PerceusAdt`<br>`src/Purust/CodeGen/Prelude/PerceusAdt.purs` | Runtime | Generates `PurustPerceus`, `PurustFreeze`, `PurustBoxedType`, and `PurustBoxable` runtime glue inside `purust_core`. |
 | `Purust.CodeGen.Prelude.Primitives`<br>`src/Purust/CodeGen/Prelude/Primitives.purs` | Runtime | Generates low-level numeric, string, formatting, and slice primitives inside `purust_core`. |
+| `Purust.CodeGen.Prelude.BoxedArrayOps`<br>`src/Purust/CodeGen/Prelude/BoxedArrayOps.purs` | Runtime | Generates shared non-generic boxed array map, filter, foreach, any, and all helpers inside `purust_core`. |
 | `Purust.CodeGen.Prelude.PursString`<br>`src/Purust/CodeGen/Prelude/PursString.purs` | Runtime | Generates the 16-byte immutable `PursString` runtime (SSO, static literals, O(1) zero-copy slicing, cached ASCII/unshifted flags, and COW append) inside `purust_core`. |
 | `Purust.CodeGen.Prelude.StackStrings`<br>`src/Purust/CodeGen/Prelude/StackStrings.purs` | Runtime | Generates stack-allocated `StackStr` and `PackedStr7` compact string types inside `purust_core`. |
 | `Purust.CodeGen.Prelude.FfiRuntime`<br>`src/Purust/CodeGen/Prelude/FfiRuntime.purs` | Runtime | Generates Level-B idiomatic FFI primitives in `purust_core` (`PurustExceptionError`, `Value` helpers, `CancelToken`, `purust_core::aff`). |

@@ -283,7 +283,7 @@ emitLocalArm { renames, valueEnums, currentMod, reuseContext, mbLoop, aritiesMap
                 _, _ -> case Map.lookup name reuseContext.hoParamVars of
                   Just sig ->
                     let rawHo = if Set.member name alive then name <> ".clone()" else name
-                        isI32Ho = Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
+                        isI32Ho = not sig.isBorrowedDyn && Array.all (\t -> unwrapType t == Int) sig.argTys && unwrapType sig.retTy == Int
                     in if isI32Ho then
                       let ar = Array.length sig.argTys
                           pNames = Array.mapWithIndex (\i _ -> "__ho_w_" <> show i) sig.argTys

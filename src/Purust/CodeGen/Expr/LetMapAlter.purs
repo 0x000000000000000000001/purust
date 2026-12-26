@@ -85,26 +85,24 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
     emitKeySetup argAlive = case info.keyKind of
       Just OrdInt ->
         let kCode = emitBoxed Int argAlive info.key
-        in { bind: "let __mk_k: i64 = " <> kCode <> "; ", cmpExpr: "|__k: &i64, __mk: &crate::UnknownType| __k.cmp(&__mk.unwrap_int())", keyRef: "&__mk_k", mkKey: "&|| crate::mk_int(__mk_k)", keepExisting: "true" }
+        in { bind: "let __mk_k: i64 = " <> kCode <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_int", keyRef: "&__mk_k", mkKey: "&|| crate::mk_int(__mk_k)", keepExisting: "true" }
       Just OrdString ->
         let Tuple kBind kRef = emitBorrowedStr argAlive info.key
-        in { bind: kBind <> "let __mk_k: &str = " <> kRef <> "; ", cmpExpr: "|__k: &str, __mk: &crate::UnknownType| __k.cmp(__mk.unwrap_string_ref())", keyRef: "__mk_k", mkKey: "&|| purust_core::Value::String(__mk_k.to_owned())", keepExisting: "true" }
+        in { bind: kBind <> "let __mk_k: &str = " <> kRef <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_str", keyRef: "__mk_k", mkKey: "&|| purust_core::Value::String(__mk_k.to_owned())", keepExisting: "true" }
       Just OrdNumber ->
         let kCode = emitBoxed Number argAlive info.key
-        in { bind: "let __mk_k: f64 = " <> kCode <> "; ", cmpExpr: "|__k: &f64, __mk: &crate::UnknownType| { let __y = __mk.unwrap_number(); if *__k < __y { std::cmp::Ordering::Less } else if *__k == __y { std::cmp::Ordering::Equal } else { std::cmp::Ordering::Greater } }", keyRef: "&__mk_k", mkKey: "&|| purust_core::Value::Number(__mk_k)", keepExisting: "true" }
+        in { bind: "let __mk_k: f64 = " <> kCode <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_num", keyRef: "&__mk_k", mkKey: "&|| purust_core::Value::Number(__mk_k)", keepExisting: "true" }
       Just (OrdTuple ka kb) ->
         case ka, kb, localVarName info.key >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
           OrdInt, OrdInt, Just (Tuple nm (UnboxedTuple Int Int)) ->
-            let cmpS = "|__k: &(i64, i64), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __k.0.cmp(&__b0.unwrap_int()).then_with(|| __k.1.cmp(&__b1.unwrap_int())) }"
-                mkKey = "&|| purust_core::Value::box_shared(std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__mk_kt.0), crate::mk_int(__mk_kt.1))))"
-            in { bind: "let __mk_kt: (i64, i64) = " <> nm <> "; ", cmpExpr: cmpS, keyRef: "&__mk_kt", mkKey, keepExisting: "true" }
+            let mkKey = "&|| purust_core::Value::box_shared(std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__mk_kt.0), crate::mk_int(__mk_kt.1))))"
+            in { bind: "let __mk_kt: (i64, i64) = " <> nm <> "; ", cmpExpr: mapPrefix <> "__purust_cmp_key_pair_int", keyRef: "&__mk_kt", mkKey, keepExisting: "true" }
           _, _, _ -> case ka, kb, extractTupleCtorArgs currentMod info.key of
             OrdInt, OrdInt, Just (Tuple e0 e1) ->
               let k0Code = emitBoxed Int (Set.union argAlive (freeVariables e1)) e0
                   k1Code = emitBoxed Int argAlive e1
-                  cmpS = "|__k: &(i64, i64), __mk: &crate::UnknownType| { let " <> tupleRust <> "::Tuple(ref __b0, ref __b1) = *__mk.unwrap_class::<" <> tupleRust <> ">(); __k.0.cmp(&__b0.unwrap_int()).then_with(|| __k.1.cmp(&__b1.unwrap_int())) }"
                   mkKey = "&|| purust_core::Value::box_shared(std::rc::Rc::new(" <> tupleRust <> "::Tuple(crate::mk_int(__mk_kt.0), crate::mk_int(__mk_kt.1))))"
-              in { bind: "let __mk_kt: (i64, i64) = (" <> k0Code <> ", " <> k1Code <> "); ", cmpExpr: cmpS, keyRef: "&__mk_kt", mkKey, keepExisting: "true" }
+              in { bind: "let __mk_kt: (i64, i64) = (" <> k0Code <> ", " <> k1Code <> "); ", cmpExpr: mapPrefix <> "__purust_cmp_key_pair_int", keyRef: "&__mk_kt", mkKey, keepExisting: "true" }
             _, _, _ ->
               let cmpS = "|__k: &" <> tupleRust <> ", __mk: &crate::UnknownType| " <> keyOrdTupleRefCmpBody tupleRust ka kb "__k" "__mk"
                   kCode = emitBoxed tupleTy argAlive info.key

@@ -66,10 +66,7 @@ fn main() {
         mk_int(42)
     }));
     let returned = through_callback(convert, Value::Func1(function.clone())).unwrap_func1();
-    match (&function, &returned) {
-        (Func1::Shared(original), Func1::Shared(returned)) => assert!(Rc::ptr_eq(original, returned)),
-        _ => panic!("coercion replaced a captured closure"),
-    }
+    assert!(function.ptr_eq(&returned), "coercion replaced a captured closure");
     assert_eq!(executions.get(), 0, "coercing an effect must not run it");
     assert_eq!(returned(Value::Unit).unwrap_int(), 42);
     assert_eq!(executions.get(), 1);

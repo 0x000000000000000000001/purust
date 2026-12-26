@@ -90,6 +90,19 @@ impl<T> CellLock<T> {
     }
 }
 
+/// Interior-mutable cell dedicated to `ST` state (`STArray`, `STRef`).
+///
+/// In single-threaded mode (`local.rs`), `STCell<T>` uses a zero-overhead `UnsafeCell<T>`.
+/// In `--threaded` mode, PureScript's `Control.Monad.ST.Global.toEffect` allows an
+/// `STArray Global` or `STRef Global` to be created on one `Aff` worker thread and mutated
+/// from another (e.g. stream event callbacks), so `STCell<T>` aliases the lightweight
+/// lock-free-fast-path `CellLock<T>` for 100% sound `Send + Sync` thread safety.
+/// Pure rank-2 `ST.run` arrays are unboxed directly into stack `Vec<T>` / `&mut Vec<T>`
+/// by `LocalSTArrayOpt` and `STWorkerAnalysis`, bypassing `STCell` altogether.
+pub type STCell<T> = CellLock<T>;
+
+pub type STCellGuard<'a, T> = CellLockGuard<'a, T>;
+
 enum ThreadedLazyState<F, T> {
     Pending(F),
     Evaluating(ThreadId),
@@ -155,7 +168,10 @@ impl<F, T> LazyCell<F, T> {
                         }
                     }
                     let mut guard = Restore(self, Some(callback));
-                    let value = eval(guard.1.as_ref().unwrap());
+                    let value = {
+                        let _pause = PauseArenaGuard::new();
+                        eval(guard.1.as_ref().unwrap())
+                    };
                     *self
                         .state
                         .lock()
@@ -260,7 +276,22 @@ struct ArenaDropChunk {
 }
 unsafe impl Send for ArenaDropChunk {}
 
+#[inline]
+fn arena_disabled() -> bool {
+    static DISABLED: OnceLock<bool> = OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        std::env::var_os("PURUST_PHASE_ARENA")
+            .as_deref()
+            .and_then(|v| v.to_str())
+            == Some("0")
+    })
+}
+
 const ARENA_FREE_POOL_MAX_SLABS: usize = 256; // 64 MiB hot recycled slab pool for scoped/daemon phases
+const TASK_ARENA_RETAIN_SLABS: usize = 16; // 4 MiB hot L2/L3-warm slab retention per worker thread
+const TASK_ARENA_MAX_SLABS: usize = 256; // 64 MiB per-task safety cap
+const GLOBAL_EPOCH_SHIFT: u32 = 32;
+const TASK_COUNT_MASK: u64 = 0xFFFF_FFFF;
 
 struct ArenaRegistry {
     epoch: u64,
@@ -283,10 +314,9 @@ impl ArenaRegistry {
 }
 
 static NEXT_ARENA_EPOCH: AtomicU64 = AtomicU64::new(1);
-/// Encoded arena state:
-/// - `0`: inactive or cap reached (fast-path skips TLS and slow refill completely).
-/// - `epoch << 1`: active scoped arena with full payload drop tracking.
-/// - `(epoch << 1) | 1`: active process-lifetime arena (zero drop-chunk overhead; OS reclaims at exit).
+/// Encoded arena state (single 64-bit relaxed load in `PerceusPtr::new_arena`):
+/// - High 32 bits (`state >> 32`): global `PhaseArena` `(epoch << 1) | no_drop`, or `0` when inactive.
+/// - Low 32 bits (`state & TASK_COUNT_MASK`): count of threads currently inside `PhaseArena::task_scope()`.
 static ACTIVE_ARENA_STATE: AtomicU64 = AtomicU64::new(0);
 static ARENA_TOTAL_BYTES: AtomicUsize = AtomicUsize::new(0);
 static ARENA_REGISTRY: Mutex<ArenaRegistry> = Mutex::new(ArenaRegistry::new());
@@ -301,6 +331,12 @@ struct TlsArena {
     drop_idx: usize,
     drop_cap: usize,
     drop_len: *const AtomicUsize,
+    task_depth: u32,
+    task_slabs: Vec<ArenaSlab>,
+    task_slab_idx: usize,
+    task_cur: *mut u8,
+    task_end: *mut u8,
+    task_drops: Vec<ArenaDropEntry>,
 }
 
 impl TlsArena {
@@ -315,8 +351,65 @@ impl TlsArena {
             drop_idx: 0,
             drop_cap: 0,
             drop_len: std::ptr::null(),
+            task_depth: 0,
+            task_slabs: Vec::new(),
+            task_slab_idx: 0,
+            task_cur: std::ptr::null_mut(),
+            task_end: std::ptr::null_mut(),
+            task_drops: Vec::new(),
         }
     }
+}
+
+impl Drop for TlsArena {
+    fn drop(&mut self) {
+        for slab in self.task_slabs.drain(..) {
+            unsafe {
+                dealloc(slab.ptr, slab.layout);
+            }
+        }
+    }
+}
+
+struct PauseArenaGuard;
+
+impl PauseArenaGuard {
+    #[inline(always)]
+    fn new() -> Self {
+        pause_phase_arena();
+        Self
+    }
+}
+
+impl Drop for PauseArenaGuard {
+    #[inline(always)]
+    fn drop(&mut self) {
+        resume_phase_arena();
+    }
+}
+
+#[inline(always)]
+fn set_global_arena_state(global_bits: u64) {
+    let hi = global_bits << GLOBAL_EPOCH_SHIFT;
+    let _ = ACTIVE_ARENA_STATE.fetch_update(Ordering::Release, Ordering::Relaxed, |cur| {
+        Some((cur & TASK_COUNT_MASK) | hi)
+    });
+}
+
+#[inline(always)]
+fn clear_global_arena_state() {
+    ACTIVE_ARENA_STATE.fetch_and(TASK_COUNT_MASK, Ordering::Release);
+}
+
+#[inline(always)]
+fn clear_global_arena_state_if_epoch(expected_epoch: u64) {
+    let _ = ACTIVE_ARENA_STATE.fetch_update(Ordering::Release, Ordering::Relaxed, |cur| {
+        if ((cur >> GLOBAL_EPOCH_SHIFT) >> 1) == expected_epoch {
+            Some(cur & TASK_COUNT_MASK)
+        } else {
+            None
+        }
+    });
 }
 
 thread_local! {
@@ -365,15 +458,22 @@ pub struct PhaseArenaGuard {
     no_drop: bool,
 }
 
+/// Thread-local lock-free recycled slab arena guard for independent worker tasks.
+///
+/// While active on the current thread (and unpaused), `PerceusPtr::new_arena` bump-allocates
+/// from thread-private 256 KiB slabs with zero mutexes, zero global cap contention, and zero
+/// atomic RC RMWs. Dropping the guard runs all recorded payload destructors while slabs stay
+/// mapped, then rewinds the slab cursor in O(1) so subsequent tasks reuse hot L2/L3 slabs
+/// with zero OS page faults.
+pub struct TaskArenaGuard {
+    owns: bool,
+}
+
 pub struct PhaseArena;
 
 impl PhaseArena {
     fn enter_inner(no_drop: bool) -> PhaseArenaGuard {
-        if std::env::var_os("PURUST_PHASE_ARENA")
-            .as_deref()
-            .and_then(|v| v.to_str())
-            == Some("0")
-        {
+        if arena_disabled() {
             return PhaseArenaGuard {
                 epoch: 0,
                 owns: false,
@@ -392,7 +492,7 @@ impl PhaseArena {
         reg.epoch = epoch;
         ARENA_TOTAL_BYTES.store(0, Ordering::Relaxed);
         let state = (epoch << 1) | u64::from(no_drop);
-        ACTIVE_ARENA_STATE.store(state, Ordering::Release);
+        set_global_arena_state(state);
         PhaseArenaGuard {
             epoch,
             owns: true,
@@ -413,12 +513,57 @@ impl PhaseArena {
         Self::enter_inner(true)
     }
 
+    /// Enter a thread-local lock-free recycled slab arena for a bounded task whose
+    /// result contains no escaping `PerceusPtr` arena pointers. Re-entrant calls on
+    /// the same thread are an O(1) no-op guard with zero global atomic writes.
+    #[inline]
+    pub fn task_scope() -> TaskArenaGuard {
+        if arena_disabled() {
+            return TaskArenaGuard { owns: false };
+        }
+        let owns = TLS_ARENA
+            .try_with(|cell| {
+                let tls = unsafe { &mut *cell.get() };
+                if tls.task_depth > 0 || tls.paused > 0 {
+                    false
+                } else {
+                    tls.task_depth = 1;
+                    tls.task_slab_idx = 0;
+                    if let Some(first) = tls.task_slabs.first() {
+                        tls.task_cur = first.ptr;
+                        tls.task_end = unsafe { first.ptr.add(ARENA_SLAB_SIZE) };
+                    } else {
+                        tls.task_cur = std::ptr::null_mut();
+                        tls.task_end = std::ptr::null_mut();
+                    }
+                    true
+                }
+            })
+            .unwrap_or(false);
+        if owns {
+            ACTIVE_ARENA_STATE.fetch_add(1, Ordering::Relaxed);
+        }
+        TaskArenaGuard { owns }
+    }
+
+    /// Enter a thread-local recycled task arena only when a process-lifetime `no_drop`
+    /// arena is not currently active (e.g., daemon mode, standalone calls, or once the
+    /// global 256 MiB process-arena cap has been reached).
+    #[inline]
+    pub fn task_scope_if_reclaimable() -> TaskArenaGuard {
+        let global_state = ACTIVE_ARENA_STATE.load(Ordering::Relaxed) >> GLOBAL_EPOCH_SHIFT;
+        if global_state != 0 && (global_state & 1) != 0 {
+            return TaskArenaGuard { owns: false };
+        }
+        Self::task_scope()
+    }
+
     /// Deactivate an active process-lifetime arena (used by long-lived daemon mode
     /// right after CLI dispatch) so subsequent allocations use reclaimable `PerceusPtr`
     /// or scoped `PhaseArena::enter()` without pinning memory across requests.
     /// Any slabs already allocated during startup remain safely pinned for process lifetime.
     pub fn exit_process() {
-        let state = ACTIVE_ARENA_STATE.load(Ordering::Acquire);
+        let state = ACTIVE_ARENA_STATE.load(Ordering::Acquire) >> GLOBAL_EPOCH_SHIFT;
         if state == 0 || (state & 1) == 0 {
             return;
         }
@@ -427,11 +572,70 @@ impl PhaseArena {
         if reg.epoch != epoch {
             return;
         }
-        ACTIVE_ARENA_STATE.store(0, Ordering::Release);
+        clear_global_arena_state();
         reg.epoch = 0;
         let startup_slabs = std::mem::take(&mut reg.slabs);
         reg.pinned_slabs.extend(startup_slabs);
         ARENA_TOTAL_BYTES.store(0, Ordering::Relaxed);
+    }
+}
+
+impl Drop for TaskArenaGuard {
+    fn drop(&mut self) {
+        if !self.owns {
+            return;
+        }
+        ACTIVE_ARENA_STATE.fetch_sub(1, Ordering::Release);
+        let mut drops = TLS_ARENA
+            .try_with(|cell| {
+                let tls = unsafe { &mut *cell.get() };
+                tls.task_depth = 0;
+                if tls.task_drops.is_empty() {
+                    Vec::new()
+                } else {
+                    std::mem::take(&mut tls.task_drops)
+                }
+            })
+            .unwrap_or_default();
+        if !drops.is_empty() {
+            // Run payload destructors in reverse order while every task slab remains mapped
+            // and without holding a TLS borrow across arbitrary Drop impls.
+            let _pause = PauseArenaGuard::new();
+            for entry in drops.iter().rev() {
+                unsafe { (entry.drop_fn)(entry.ptr) };
+            }
+            drops.clear();
+            if drops.capacity() > 65536 {
+                drops.shrink_to(16384);
+            }
+        }
+        let excess_slabs: Vec<ArenaSlab> = TLS_ARENA
+            .try_with(|cell| {
+                let tls = unsafe { &mut *cell.get() };
+                if drops.capacity() > tls.task_drops.capacity() {
+                    tls.task_drops = drops;
+                }
+                tls.task_slab_idx = 0;
+                let excess = if tls.task_slabs.len() > TASK_ARENA_RETAIN_SLABS {
+                    tls.task_slabs.split_off(TASK_ARENA_RETAIN_SLABS)
+                } else {
+                    Vec::new()
+                };
+                if let Some(first) = tls.task_slabs.first() {
+                    tls.task_cur = first.ptr;
+                    tls.task_end = unsafe { first.ptr.add(ARENA_SLAB_SIZE) };
+                } else {
+                    tls.task_cur = std::ptr::null_mut();
+                    tls.task_end = std::ptr::null_mut();
+                }
+                excess
+            })
+            .unwrap_or_default();
+        for slab in excess_slabs {
+            unsafe {
+                dealloc(slab.ptr, slab.layout);
+            }
+        }
     }
 }
 
@@ -444,7 +648,7 @@ impl Drop for PhaseArenaGuard {
         if self.no_drop {
             let mut reg = ARENA_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
             if reg.epoch == epoch {
-                ACTIVE_ARENA_STATE.store(0, Ordering::Release);
+                clear_global_arena_state();
                 reg.epoch = 0;
                 let slabs = std::mem::take(&mut reg.slabs);
                 reg.pinned_slabs.extend(slabs);
@@ -457,7 +661,7 @@ impl Drop for PhaseArenaGuard {
             if reg.epoch != epoch {
                 return;
             }
-            ACTIVE_ARENA_STATE.store(0, Ordering::Release);
+            clear_global_arena_state();
             reg.epoch = 0;
             std::sync::atomic::fence(Ordering::Acquire);
             (
@@ -520,13 +724,13 @@ unsafe fn drop_arena_payload<T>(ptr: *mut u8) {
 fn arena_refill_slab(active: u64) -> Option<(*mut u8, *mut u8)> {
     let max_bytes = arena_max_total_bytes();
     if ARENA_TOTAL_BYTES.load(Ordering::Relaxed) >= max_bytes {
-        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
+        clear_global_arena_state_if_epoch(active);
         return None;
     }
     let prev = ARENA_TOTAL_BYTES.fetch_add(ARENA_SLAB_SIZE, Ordering::Relaxed);
     if prev >= max_bytes {
         ARENA_TOTAL_BYTES.fetch_sub(ARENA_SLAB_SIZE, Ordering::Relaxed);
-        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
+        clear_global_arena_state_if_epoch(active);
         return None;
     }
     {
@@ -565,13 +769,13 @@ fn arena_refill_drop_chunk(active: u64) -> Option<(*mut ArenaDropEntry, usize, *
     let bytes = layout.size();
     let max_bytes = arena_max_total_bytes();
     if ARENA_TOTAL_BYTES.load(Ordering::Relaxed) >= max_bytes {
-        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
+        clear_global_arena_state_if_epoch(active);
         return None;
     }
     let prev = ARENA_TOTAL_BYTES.fetch_add(bytes, Ordering::Relaxed);
     if prev >= max_bytes {
         ARENA_TOTAL_BYTES.fetch_sub(bytes, Ordering::Relaxed);
-        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
+        clear_global_arena_state_if_epoch(active);
         return None;
     }
     let ptr = unsafe { alloc(layout) as *mut ArenaDropEntry };
@@ -775,6 +979,86 @@ unsafe fn is_unique_atomic(count: &AtomicU32) -> bool {
     false
 }
 
+/// Check if a raw `PerceusPtr` header pointer is uniquely owned (Acquire-ordered).
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
+pub unsafe fn is_unique_raw_u32(ptr: *mut u8) -> bool {
+    unsafe { is_unique_atomic(&*(ptr as *const AtomicU32)) }
+}
+
+enum TaskAllocRes {
+    Hit(*mut u8),
+    Inactive,
+    FallbackHeap,
+}
+
+#[inline]
+unsafe fn task_arena_alloc_box(
+    size: usize,
+    align: usize,
+    data_offset: usize,
+    drop_fn: Option<unsafe fn(*mut u8)>,
+) -> TaskAllocRes {
+    TLS_ARENA
+        .try_with(|cell| {
+            let tls = unsafe { &mut *cell.get() };
+            if tls.paused > 0 {
+                return TaskAllocRes::FallbackHeap;
+            }
+            if tls.task_depth == 0 {
+                return TaskAllocRes::Inactive;
+            }
+            let mut aligned = align_up_usize(tls.task_cur as usize, align);
+            let mut avail = (tls.task_end as usize).saturating_sub(aligned);
+            if size > avail {
+                // Advance to next already-retained hot slab if available, else allocate one.
+                if !tls.task_cur.is_null() {
+                    tls.task_slab_idx += 1;
+                }
+                if tls.task_slab_idx >= TASK_ARENA_MAX_SLABS {
+                    return TaskAllocRes::FallbackHeap;
+                }
+                if tls.task_slab_idx < tls.task_slabs.len() {
+                    let ptr = tls.task_slabs[tls.task_slab_idx].ptr;
+                    tls.task_cur = ptr;
+                    tls.task_end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
+                } else {
+                    let Ok(layout) = Layout::from_size_align(ARENA_SLAB_SIZE, ARENA_SLAB_ALIGN) else {
+                        return TaskAllocRes::FallbackHeap;
+                    };
+                    let ptr = unsafe { alloc(layout) };
+                    if ptr.is_null() {
+                        return TaskAllocRes::FallbackHeap;
+                    }
+                    tls.task_slabs.push(ArenaSlab { ptr, layout });
+                    tls.task_slab_idx = tls.task_slabs.len() - 1;
+                    tls.task_cur = ptr;
+                    tls.task_end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
+                }
+                aligned = align_up_usize(tls.task_cur as usize, align);
+                avail = (tls.task_end as usize).saturating_sub(aligned);
+                if size > avail {
+                    return TaskAllocRes::FallbackHeap;
+                }
+            }
+            tls.task_cur = (aligned + size) as *mut u8;
+            let raw = aligned as *mut u8;
+            unsafe {
+                std::ptr::write(raw as *mut AtomicU32, AtomicU32::new(STICKY_SENTINEL));
+                if let Some(dfn) = drop_fn {
+                    tls.task_drops.push(ArenaDropEntry {
+                        ptr: raw.add(data_offset),
+                        drop_fn: dfn,
+                    });
+                }
+            }
+            TaskAllocRes::Hit(raw)
+        })
+        .unwrap_or(TaskAllocRes::Inactive)
+}
+
 /// Shared immutable data with copy-on-write updates in concurrent programs.
 #[inline(never)]
 unsafe fn arena_alloc_box(
@@ -784,52 +1068,72 @@ unsafe fn arena_alloc_box(
     data_offset: usize,
     drop_fn: Option<unsafe fn(*mut u8)>,
 ) -> *mut u8 {
-    let active = state >> 1;
-    let no_drop = (state & 1) != 0;
-    if active != 0 && align <= ARENA_SLAB_ALIGN && size <= ARENA_MAX_ALLOC_SIZE {
-        let needs_drop = !no_drop && drop_fn.is_some();
-        let fast = TLS_ARENA.try_with(|cell| {
-            let tls = unsafe { &mut *cell.get() };
-            if tls.paused > 0 {
-                return Err(());
-            }
-            if tls.epoch == active {
-                let aligned = align_up_usize(tls.cur as usize, align);
-                let avail = (tls.end as usize).saturating_sub(aligned);
-                if size <= avail && (!needs_drop || tls.drop_idx < tls.drop_cap) {
-                    tls.cur = (aligned + size) as *mut u8;
-                    let drop_slot = if needs_drop {
-                        let idx = tls.drop_idx;
-                        tls.drop_idx = idx + 1;
-                        Some((tls.drop_ptr, idx, tls.drop_len))
-                    } else {
-                        None
-                    };
-                    return Ok(Some((aligned as *mut u8, drop_slot)));
+    if align <= ARENA_SLAB_ALIGN && size <= ARENA_MAX_ALLOC_SIZE {
+        if (state & TASK_COUNT_MASK) != 0 {
+            match unsafe { task_arena_alloc_box(size, align, data_offset, drop_fn) } {
+                TaskAllocRes::Hit(raw) => return raw,
+                TaskAllocRes::FallbackHeap => {
+                    let layout = unsafe { Layout::from_size_align_unchecked(size, align) };
+                    let raw = unsafe { alloc(layout) };
+                    if raw.is_null() {
+                        std::alloc::handle_alloc_error(layout);
+                    }
+                    unsafe {
+                        std::ptr::write(raw as *mut AtomicU32, AtomicU32::new(1));
+                    }
+                    return raw;
                 }
+                TaskAllocRes::Inactive => {}
             }
-            Ok(None)
-        });
-        let alloc_res = match fast {
-            Ok(Ok(Some(hit))) => Some(hit),
-            Ok(Ok(None)) => arena_alloc_slow(active, size, align, needs_drop),
-            _ => None,
-        };
-        if let Some((raw, drop_slot)) = alloc_res {
-            unsafe {
-                std::ptr::write(raw as *mut AtomicU32, AtomicU32::new(STICKY_SENTINEL));
-                if let (Some((dp, idx, dlen)), Some(dfn)) = (drop_slot, drop_fn) {
-                    std::ptr::write(
-                        dp.add(idx),
-                        ArenaDropEntry {
-                            ptr: raw.add(data_offset),
-                            drop_fn: dfn,
-                        },
-                    );
-                    (*dlen).store(idx + 1, Ordering::Relaxed);
+        }
+        let global_state = state >> GLOBAL_EPOCH_SHIFT;
+        let active = global_state >> 1;
+        let no_drop = (global_state & 1) != 0;
+        if active != 0 {
+            let needs_drop = !no_drop && drop_fn.is_some();
+            let fast = TLS_ARENA.try_with(|cell| {
+                let tls = unsafe { &mut *cell.get() };
+                if tls.paused > 0 {
+                    return Err(());
                 }
+                if tls.epoch == active {
+                    let aligned = align_up_usize(tls.cur as usize, align);
+                    let avail = (tls.end as usize).saturating_sub(aligned);
+                    if size <= avail && (!needs_drop || tls.drop_idx < tls.drop_cap) {
+                        tls.cur = (aligned + size) as *mut u8;
+                        let drop_slot = if needs_drop {
+                            let idx = tls.drop_idx;
+                            tls.drop_idx = idx + 1;
+                            Some((tls.drop_ptr, idx, tls.drop_len))
+                        } else {
+                            None
+                        };
+                        return Ok(Some((aligned as *mut u8, drop_slot)));
+                    }
+                }
+                Ok(None)
+            });
+            let alloc_res = match fast {
+                Ok(Ok(Some(hit))) => Some(hit),
+                Ok(Ok(None)) => arena_alloc_slow(active, size, align, needs_drop),
+                _ => None,
+            };
+            if let Some((raw, drop_slot)) = alloc_res {
+                unsafe {
+                    std::ptr::write(raw as *mut AtomicU32, AtomicU32::new(STICKY_SENTINEL));
+                    if let (Some((dp, idx, dlen)), Some(dfn)) = (drop_slot, drop_fn) {
+                        std::ptr::write(
+                            dp.add(idx),
+                            ArenaDropEntry {
+                                ptr: raw.add(data_offset),
+                                drop_fn: dfn,
+                            },
+                        );
+                        (*dlen).store(idx + 1, Ordering::Relaxed);
+                    }
+                }
+                return raw;
             }
-            return raw;
         }
     }
     let layout = unsafe { Layout::from_size_align_unchecked(size, align) };
@@ -906,7 +1210,9 @@ impl<T> PerceusPtr<T> {
         if state == 0 {
             return Self::new(data);
         }
-        let drop_fn: Option<unsafe fn(*mut u8)> = if (state & 1) == 0 && std::mem::needs_drop::<T>() {
+        let need_drop_fn = std::mem::needs_drop::<T>()
+            && ((state & TASK_COUNT_MASK) != 0 || ((state >> GLOBAL_EPOCH_SHIFT) & 1) == 0);
+        let drop_fn: Option<unsafe fn(*mut u8)> = if need_drop_fn {
             Some(drop_arena_payload::<T>)
         } else {
             None
@@ -994,6 +1300,12 @@ impl<T> PerceusPtr<T> {
     #[inline(never)]
     pub unsafe fn drop_unique_raw(raw: *mut u8) {
         unsafe { drop_perceus_slow(raw as *mut PerceusBox<T>); }
+    }
+
+    /// Byte offset of `data: T` inside `PerceusBox<T>`.
+    #[inline(always)]
+    pub const fn data_offset() -> u16 {
+        std::mem::offset_of!(PerceusBox<T>, data) as u16
     }
 
     #[inline(always)]
@@ -1106,6 +1418,13 @@ impl<T: Clone> PerceusPtr<T> {
             unsafe { Self::make_mut_raw_slow(slot); }
         }
         unsafe { &mut (*(*slot as *mut PerceusBox<T>)).data }
+    }
+
+    /// Ensure the raw pointer slot is uniquely owned (cloning if shared), discarding the reference.
+    #[cold]
+    #[inline(never)]
+    pub unsafe fn ensure_unique_raw(slot: &mut *mut u8) {
+        let _ = unsafe { Self::make_mut_raw(slot) };
     }
 }
 
@@ -1698,5 +2017,111 @@ mod tests {
             h.join().unwrap();
         }
         assert_eq!(cell.lock().len(), 16000);
+    }
+
+    #[test]
+    fn test_st_cell_basic_and_panic_recovery() {
+        let cell = STCell::new(vec![1_i64, 2]);
+        {
+            let mut g = cell.lock();
+            g.push(3);
+        }
+        assert_eq!(*cell.lock(), vec![1, 2, 3]);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut g = cell.lock();
+            g.push(4);
+            panic!("intentional unwind");
+        }));
+        assert!(res.is_err());
+        assert_eq!(*cell.lock(), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn test_st_cell_cross_thread_st_global_safety() {
+        // ST Global (`Control.Monad.ST.Global.toEffect`) can legally create an STArray/STRef
+        // on one Aff worker thread and mutate it on another. Verify lock safety across threads.
+        let cell = Arc::new(STCell::new(Vec::<i64>::new()));
+        let mut handles = Vec::new();
+        for t in 0..4_i64 {
+            let c = cell.clone();
+            handles.push(thread::spawn(move || {
+                for i in 0..2000_i64 {
+                    c.lock().push(t * 10000 + i);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(cell.lock().len(), 8000);
+    }
+
+    #[test]
+    fn test_task_scope_parallel_recycle_lazy_and_unwind() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let lazy_drops = Arc::new(AtomicUsize::new(0));
+        let lazy = Arc::new(LazyCell::new({
+            let ld = lazy_drops.clone();
+            move || PerceusPtr::new_arena((String::from("from-lazy"), DropTracker(ld.clone())))
+        }));
+
+        // Run 8 worker threads x 20 tasks each in parallel, verifying:
+        // 1. Slabs recycle in O(1) (identical base address across consecutive tasks)
+        // 2. 100% of arena payloads drop cleanly at each task boundary
+        // 3. Re-entrant task_scope() is a safe no-op
+        // 4. LazyCell::force inside task_scope() pauses the arena so memoized values survive
+        // 5. Panic unwind still runs all drops and resets task_depth cleanly
+        let mut handles = Vec::new();
+        for tid in 0..8_usize {
+            let d = drops.clone();
+            let lz = lazy.clone();
+            handles.push(thread::spawn(move || {
+                let mut first_base = 0usize;
+                for round in 0..20_usize {
+                    let _task = PhaseArena::task_scope();
+                    let _nested = PhaseArena::task_scope();
+                    let p0 = PerceusPtr::new_arena((format!("t{tid}-r{round}"), DropTracker(d.clone())));
+                    assert!(p0.is_immortal());
+                    let addr = p0.as_raw_u8() as usize;
+                    if round == 0 {
+                        first_base = addr;
+                    } else {
+                        assert_eq!(addr, first_base, "task_scope must recycle slab 0 in O(1)");
+                    }
+                    for i in 0..32_usize {
+                        let _n = PerceusPtr::new_arena((vec![i; 4], DropTracker(d.clone())));
+                    }
+                    let lv = lz.force(|f| f());
+                    assert!(!lv.is_immortal(), "LazyCell::force must pause task_scope");
+                    assert_eq!(lv.0, "from-lazy");
+                }
+                let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _task = PhaseArena::task_scope();
+                    let _p = PerceusPtr::new_arena((String::from("unwind"), DropTracker(d.clone())));
+                    panic!("expected task unwind");
+                }));
+                assert!(unwind_res.is_err());
+                // After unwind, task_scope must still work cleanly on the same thread.
+                {
+                    let _task = PhaseArena::task_scope();
+                    let p = PerceusPtr::new_arena((String::from("after-unwind"), DropTracker(d.clone())));
+                    assert!(p.is_immortal());
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        // 8 threads * (20 rounds * 33 nodes + 1 unwind node + 1 after-unwind node) = 8 * 662 = 5296
+        assert_eq!(drops.load(Ordering::SeqCst), 8 * (20 * 33 + 2));
+        // LazyCell memoized value survived all task scopes and drops cleanly once lazy drops.
+        assert_eq!(lazy_drops.load(Ordering::SeqCst), 0);
+        let check = lazy.force(|f| f());
+        assert_eq!(check.0, "from-lazy");
+        drop(check);
+        drop(lazy);
+        assert_eq!(lazy_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(ACTIVE_ARENA_STATE.load(Ordering::SeqCst) & TASK_COUNT_MASK, 0);
     }
 }

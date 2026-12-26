@@ -22,7 +22,7 @@ import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
-import Data.Tuple (Tuple(..))
+import Data.Tuple (Tuple(..), snd)
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.CoreFn (DataDecl, ExprType(..), Ident(..), ModuleName)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
@@ -79,6 +79,8 @@ optimizeClosureDefunc sanitize reservedGlobals modName moduleExports hasForeign 
         Unit -> true
         String -> true
         ADT _ _ _ -> true
+        Array inner -> isConcreteScalarOrAdt inner
+        Record (Row fs Nothing) -> Array.all (isConcreteScalarOrAdt <<< snd) fs
         _ -> false
 
       -- Group `(ctorName, fieldIdx)` slots across all private ADTs by `(argTy, retTy)`.

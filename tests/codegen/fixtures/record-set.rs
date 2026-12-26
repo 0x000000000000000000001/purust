@@ -108,10 +108,7 @@ fn shallow_copy_preserves_array_and_function_identity_and_releases_captures() {
     let returned_function =
         Record_Unsafe_unsafeGet("callback".into(), changed.clone()).unwrap_func1();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    match (&function, &returned_function) {
-        (Func1::Shared(a), Func1::Shared(b)) => assert!(Rc::ptr_eq(a, b)),
-        _ => panic!("copied function changed identity"),
-    }
+    assert!(function.ptr_eq(&returned_function), "copied function changed identity");
     assert_eq!(returned_function(Value::Unit).unwrap_int(), 42);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     drop(calls);

@@ -348,12 +348,13 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 let
                   inArr = Array.filter (_ /= "_") (Array.fromFoldable (freeVariables body))
                   allCapturable = Array.all (\v -> Map.member v armBound && not (isSpecialLocalVar cleanReuse v)) inArr
+                  clones = Array.filter (\v -> Set.member v prunedAlive) inArr
+                  skipForHotClones = not (Array.null clones) && exprSizeWithin 240 body
                 in
-                  if not allCapturable then
+                  if not allCapturable || skipForHotClones then
                     emitBranchBodyRaw prunedReuse armBound prunedAlive body
                   else
                     let
-                      clones = Array.filter (\v -> Set.member v prunedAlive) inArr
                       innerCode = emitBranchBodyRaw cleanReuse armBound Set.empty body
                     in
                       if Array.null clones then
