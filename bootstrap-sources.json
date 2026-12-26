@@ -6,11 +6,11 @@
   },
   "frontend": {
     "url": "https://github.com/0x000000000000000000001/mu.git",
-    "rev": "172bdfc9ae2174a4ac90b89cdbafa00327aa29a8"
+    "rev": "a7e0bc55a7644191fd6434ded6fbe1f43acf4736"
   },
   "optimizer": {
     "url": "https://github.com/0x000000000000000000001/purescript-backend-optimizer.git",
-    "rev": "a9956e7987bdddc73ec11586b6e8ceca64e4f273"
+    "rev": "faaa1e9280af479b57d0136ceee701d14494d18b"
   },
   "kernel": {
     "url": "https://github.com/0x000000000000000000001/purwgsl.git",
@@ -148,11 +148,11 @@
     },
     "node-http": {
       "url": "https://github.com/0x000000000000000000001/purust-node-http.git",
-      "rev": "cf4bc9b04358663e34620c687a035e56a1a71f08"
+      "rev": "56250572dd37e2a4b57589db5418dec5918725d3"
     },
     "node-net": {
       "url": "https://github.com/0x000000000000000000001/purust-node-net.git",
-      "rev": "287b225404bd292426c03c56446183160fa06a35"
+      "rev": "f090b25c358f1a619bca1af0a1cc1b42bd5fed6b"
     },
     "node-os": {
       "url": "https://github.com/0x000000000000000000001/purust-node-os.git",
@@ -164,7 +164,7 @@
     },
     "node-process": {
       "url": "https://github.com/0x000000000000000000001/purust-node-process.git",
-      "rev": "6308d61ee61a4622f0ccd2ee12f0bc9e3c657ecc"
+      "rev": "0e13b15d604adf60d86d37c225fbf21cb06e7be1"
     },
     "node-streams": {
       "url": "https://github.com/0x000000000000000000001/purust-node-streams.git",

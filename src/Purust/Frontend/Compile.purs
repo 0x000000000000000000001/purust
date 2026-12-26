@@ -51,12 +51,18 @@ type FrontendConfig =
   , mainModule :: Maybe String
   , pruneToMain :: Boolean
   , quiet :: Boolean
+  , warmCache :: Maybe Mu.WarmMuCache
+  , cachedProject :: Maybe SpagoProject
+  , cachedProjectPruned :: Boolean
   }
 
 type FrontendResult =
   { modules :: List (Module Ann)
   , packageDirs :: Array String
   , moduleEntries :: Array Mu.ModuleManifestEntry
+  , warmCache :: Maybe Mu.WarmMuCache
+  , spagoProject :: SpagoProject
+  , usedFast :: Boolean
   }
 
 type LazyFrontendResult =
@@ -66,6 +72,9 @@ type LazyFrontendResult =
   , compiledMap :: Map String (Module Ann)
   , materializeKeys :: Array String -> Aff (Map String (Module Ann))
   , materializeOne :: String -> Effect (Either String (Module Ann))
+  , warmCache :: Maybe Mu.WarmMuCache
+  , spagoProject :: SpagoProject
+  , usedFast :: Boolean
   }
 
 type ScopePaths =
@@ -91,6 +100,9 @@ defaultFrontendConfig =
   , mainModule: Nothing
   , pruneToMain: false
   , quiet: false
+  , warmCache: Nothing
+  , cachedProject: Nothing
+  , cachedProjectPruned: false
   }
 
 -- | Run the embedded `mu` typed frontend directly in memory and return topologically
@@ -107,6 +119,9 @@ runMuFrontend config = do
     { modules: sortModules (List.fromFoldable orderedMods)
     , packageDirs: lazy.packageDirs
     , moduleEntries: lazy.moduleEntries
+    , warmCache: lazy.warmCache
+    , spagoProject: lazy.spagoProject
+    , usedFast: lazy.usedFast
     }
 
 -- | Run `mu` with fast-scope discovery and return freshly compiled modules plus
@@ -162,6 +177,9 @@ runMuFrontendLazy config = do
     , compiledMap
     , materializeKeys: mat.materializeKeys
     , materializeOne: mat.materializeOne
+    , warmCache: res.warmCache
+    , spagoProject: runCtx.proj
+    , usedFast: runCtx.usedFast
     }
 
 buildScopePaths :: FrontendConfig -> ScopePaths
@@ -196,6 +214,7 @@ compileOptions config paths =
       , expandGlobs = false
       , forceAll = config.forceBuild
       , pruneFilter = prePruneFilter
+      , warmCache = config.warmCache
       }
 
 compileWithFastScope
@@ -207,29 +226,37 @@ compileWithFastScope
        , muRes :: Either (Array Mu.Diagnostic) Mu.CompileResult
        , usedFast :: Boolean
        }
-compileWithFastScope config paths muOpts = do
-  fastHit <-
-    if config.spagoMode && Array.null config.sources && not config.forceBuild && paths.scopeKey /= "" then
-      liftEffect $ Host.tryFastSpagoScope paths.fastScopePath paths.scopePath paths.scopeKey
-        "spago.yaml"
-        "spago.lock"
-        config.spagoTest
-        paths.pkgNameStr
-    else pure { ok: false, files: [], packageDirs: [], censorWarnings: [] }
-  if fastHit.ok then do
-    resFast <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts fastHit.files)
-    case resFast of
-      Right res -> pure
-        { proj:
-            { files: fastHit.files
-            , packageDirs: fastHit.packageDirs
-            , censorWarnings: fastHit.censorWarnings
+compileWithFastScope config paths muOpts =
+  case config.cachedProject of
+    Just proj | not config.forceBuild && not (Array.null proj.files) -> do
+      resCached <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts proj.files)
+      case resCached of
+        Right res -> pure { proj, muRes: Right res, usedFast: config.cachedProjectPruned }
+        Left _ | config.cachedProjectPruned -> compileFull
+        Left errs -> pure { proj, muRes: Left errs, usedFast: false }
+    _ -> do
+      fastHit <-
+        if config.spagoMode && Array.null config.sources && not config.forceBuild && paths.scopeKey /= "" then
+          liftEffect $ Host.tryFastSpagoScope paths.fastScopePath paths.scopePath paths.scopeKey
+            "spago.yaml"
+            "spago.lock"
+            config.spagoTest
+            paths.pkgNameStr
+        else pure { ok: false, files: [], packageDirs: [], censorWarnings: [] }
+      if fastHit.ok then do
+        resFast <- liftEffect (Mu.compileFilesWithHost Host.muHost muOpts fastHit.files)
+        case resFast of
+          Right res -> pure
+            { proj:
+                { files: fastHit.files
+                , packageDirs: fastHit.packageDirs
+                , censorWarnings: fastHit.censorWarnings
+                }
+            , muRes: Right res
+            , usedFast: true
             }
-        , muRes: Right res
-        , usedFast: true
-        }
-      Left _ -> compileFull
-  else compileFull
+          Left _ -> compileFull
+      else compileFull
   where
   compileFull = do
     proj <- discoverSources config

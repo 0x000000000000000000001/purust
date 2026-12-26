@@ -21,7 +21,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
-import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn, UnboxedRetKind(..))
+import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn, STArrElemKind(..), UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, classifyOrderingTag, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
@@ -358,12 +358,21 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
             Nothing -> cuPrefix <> "Data_String_CodeUnits__charAt_fast(__purust_cu_i, " <> sRef <> ")"
       in Tuple ("let __purust_cu_i: i64 = " <> idxCode <> "; " <> sBind) callExpr
     OptArrayIndex arrExpr idxExpr ->
-      case localVarName arrExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
-        Just (Tuple nm sliceVar) ->
+      case Tuple (localVarName arrExpr >>= flip Map.lookup reuseContext.borrowedFrozenSTArrs) (localVarName arrExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars)) of
+        Tuple (Just fz) _ ->
+          let idxCode = emitBoxed Int alive idxExpr
+              optVal = case fz.elemKind of
+                STArrInt -> "usize::try_from(__fz_i).ok().and_then(|__u| " <> fz.vecVar <> ".get(__u).copied()).map(|__x| crate::mk_int(__x as i64))"
+                STArrNumber -> "usize::try_from(__fz_i).ok().and_then(|__u| " <> fz.vecVar <> ".get(__u).copied()).map(crate::mk_number)"
+                STArrBool -> "usize::try_from(__fz_i).ok().and_then(|__u| " <> fz.vecVar <> ".get(__u).copied()).map(crate::mk_bool)"
+                STArrAdt _ _ _ -> "usize::try_from(__fz_i).ok().and_then(|__u| " <> fz.vecVar <> ".get(__u).cloned()).map(purust_core::Value::box_shared)"
+                STArrBoxed -> "usize::try_from(__fz_i).ok().and_then(|__u| " <> fz.vecVar <> ".get(__u).cloned())"
+          in Tuple "" ("{ let __fz_i: i64 = " <> idxCode <> "; " <> optVal <> " }")
+        Tuple Nothing (Just (Tuple nm sliceVar)) ->
           let idxCode = emitBoxed Int alive idxExpr
               elExpr = if Set.member nm reuseContext.int32SliceVars then sliceVar <> "[__ia_i as usize] as i64" else sliceVar <> "[__ia_i as usize]"
           in Tuple "" ("{ let __ia_i: i64 = " <> idxCode <> "; if __ia_i >= 0 && (__ia_i as usize) < " <> sliceVar <> ".len() { std::option::Option::Some(crate::mk_int(" <> elExpr <> ")) } else { std::option::Option::None } }")
-        Nothing -> case localVarName arrExpr >>= \nm -> Map.lookup nm reuseContext.numArraySliceVars of
+        Tuple Nothing Nothing -> case localVarName arrExpr >>= \nm -> Map.lookup nm reuseContext.numArraySliceVars of
           Just sliceVar ->
             let idxCode = emitBoxed Int alive idxExpr
             in Tuple "" ("{ let __na_i: i64 = " <> idxCode <> "; if __na_i >= 0 && (__na_i as usize) < " <> sliceVar <> ".len() { std::option::Option::Some(crate::mk_number(" <> sliceVar <> "[__na_i as usize])) } else { std::option::Option::None } }")

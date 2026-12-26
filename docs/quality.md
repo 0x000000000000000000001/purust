@@ -1,10 +1,31 @@
 # Quality record
 
-Dated qualification snapshot for `purust` (`1.0.0`).
+Dated qualification snapshot for `purust` (`1.2.0`).
 
 > [!NOTE]
 > Every number in this record reflects real commands executed on the host noted
 > below, with no extrapolated or estimated figures.
+
+## 2026-12-25: v1.2.0 Release Qualification (O(n^2) Fixes, `mu` Typechecker Parity, `rustls`, HTTP/1.1, IPC, POSIX Signals)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc` stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+
+### Key empirical fixes and regression suites verified for `v1.2.0`
+
+| Area | Measurement / Suite | Result |
+| --- | --- | --- |
+| Recursive closure adapter chaining (`bindList`) | `tests/codegen/recursive-closure-adapter-no-chaining.mjs` + 16k microbench | **Pass** (Rc + Arc); 16k recursive bind `1983 ms -> 0.96 ms` (**2066x**), `2034 ms -> 1.93 ms` (**1054x**) |
+| `STArray.unsafeFreeze` / `freeze` borrowed reads (`nubBy`) | `tests/codegen/starray-freeze-borrowed-reads.mjs` + 8k record `nubBy` | **Pass** (Rc + Arc, 5 aliasing fallbacks); 8k record `nubBy` `161.86 ms -> 0.49 ms` (**330x**) |
+| `UnboxedRecord` / `UnboxedClosedRecord` Perceus disassembly | `tests/codegen/unboxed-rec-ret-perceus-disassembly.mjs` + `Salmon.Op.Dag` | **Pass** (Rc + Arc, `Rc::strong_count == 1`); `tree2 500k` `7416 ms -> 3530 ms` (**2.10x**), `chain 100k` `788 ms -> 535 ms` (**1.47x**) |
+| Embedded `mu` `EscapedSkolem` & `TransitiveExportError` | `mu/scripts/test.sh` (Section 21: 20 parity tests vs `purs 0.15`) | **63 / 63 Pass** (0 failures) |
+| PBO `unsafePartial` wrapper unwrapping | `spago test -p backend-optimizer` | **Pass** |
+| `--locked` reproducible Cargo builds | `npm run test:cli` (`tests/cli.mjs`) | **Pass** (JS + native hosts) |
+| `rustls` HTTPS + HTTP/1.1 streaming & keep-alive | `purust-node-http/bin/test` (256 KB `Content-Length`, chunked, keep-alive, zero OpenSSL) | **Pass** (0 `native-tls` / OpenSSL links) |
+| Unix domain (IPC) sockets | `purust-node-net/bin/test` (`listenIpc`/`connectIpc`/`addressIpc`) | **Pass** |
+| POSIX OS signals (`sigaction` + self-pipe) | `purust-node-process/bin/test` (live `SIGUSR1` + `SIGTERM` interception) | **Pass** |
+| Conventions, docs, sync & charts | `npm run check` | **Pass** (339/339 modules <= 800 lines, CodeGen hub=744 lines, 46 docs, 7 SVGs) |
 
 ## 2026-12-17: v1.0.0 Major Release Qualification (151/151 Stable + Self-Hosted Fixed Point + 3-Platform CI)
 

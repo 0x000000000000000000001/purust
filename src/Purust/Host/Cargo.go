@@ -25,11 +25,14 @@ func detectRustcHostTriple() string {
 	return ""
 }
 
-func BuildCargoBinary(outDir string, binName string, release bool, outputPath string, quiet bool) string {
+func BuildCargoBinary(outDir string, binName string, release bool, outputPath string, quiet bool, locked bool) string {
 	manifestPath := filepath.Join(outDir, "Cargo.toml")
 	args := []string{"build", "--manifest-path", manifestPath, "--bin", binName}
 	if release {
 		args = append(args, "--release")
+	}
+	if locked {
+		args = append(args, "--locked")
 	}
 	if quiet {
 		args = append(args, "--quiet")

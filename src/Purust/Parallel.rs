@@ -35,6 +35,11 @@ impl GlobalPool {
 
 static GLOBAL_POOL: OnceLock<Arc<GlobalPool>> = OnceLock::new();
 
+unsafe extern "C" {
+    fn mi_option_get(option: std::ffi::c_int) -> std::ffi::c_long;
+    fn mi_collect(force: bool);
+}
+
 fn global_pool() -> &'static Arc<GlobalPool> {
     GLOBAL_POOL.get_or_init(|| {
         let n = std::thread::available_parallelism()
@@ -47,16 +52,28 @@ fn global_pool() -> &'static Arc<GlobalPool> {
             std::thread::Builder::new()
                 .name(format!("purust-worker-{wid}"))
                 .stack_size(stack_size)
-                .spawn(move || loop {
-                    let task = {
-                        let mut q = p.queue.lock().unwrap();
-                        while q.is_empty() {
-                            q = p.cond.wait(q).unwrap();
+                .spawn(move || {
+                    let mut did_work = false;
+                    loop {
+                        let task = {
+                            let mut q = p.queue.lock().unwrap();
+                            if q.is_empty() && did_work {
+                                drop(q);
+                                if unsafe { mi_option_get(15) } >= 0 {
+                                    unsafe { mi_collect(true) };
+                                }
+                                did_work = false;
+                                q = p.queue.lock().unwrap();
+                            }
+                            while q.is_empty() {
+                                q = p.cond.wait(q).unwrap();
+                            }
+                            q.pop_front()
+                        };
+                        if let Some(t) = task {
+                            did_work = true;
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(t));
                         }
-                        q.pop_front()
-                    };
-                    if let Some(t) = task {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(t));
                     }
                 })
                 .expect("spawn persistent purust worker");

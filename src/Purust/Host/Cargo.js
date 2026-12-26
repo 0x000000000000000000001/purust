@@ -12,10 +12,11 @@ const detectRustcHostTriple = () => {
   return "";
 };
 
-export const buildCargoBinary = outDir => binName => release => outputPath => quiet => () => {
+export const buildCargoBinary = outDir => binName => release => outputPath => quiet => locked => () => {
   const manifestPath = join(outDir, "Cargo.toml");
   const args = ["build", "--manifest-path", manifestPath, "--bin", binName];
   if (release) args.push("--release");
+  if (locked) args.push("--locked");
   if (quiet) args.push("--quiet");
 
   const env = { ...process.env, RUST_MIN_STACK: process.env.RUST_MIN_STACK || "33554432" };

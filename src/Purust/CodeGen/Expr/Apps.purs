@@ -480,7 +480,8 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         | (fnNm == "Data_Array_ST_unsafeFreeze" || fnNm == "Data_Array_ST_freeze")
                         , Just nm <- localVarName arrE
                         , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars ->
-                            let canMove = not stInfo.readOnly && not (Set.member nm alive)
+                            let hasLiveBorrow = Array.any (\(Tuple fzNm fzInfo) -> fzInfo.vecVar == stInfo.vecVar && Set.member fzNm alive) (Map.toUnfoldable reuseContext.borrowedFrozenSTArrs :: Array _)
+                                canMove = not stInfo.readOnly && not (Set.member nm alive) && not hasLiveBorrow
                                 vecExpr = if canMove then "std::mem::take(&mut *" <> stInfo.vecVar <> ")" else stInfo.vecVar <> ".clone()"
                             in Just $ case stInfo.elemKind of
                               STArrInt -> "crate::mk_int32_array(" <> vecExpr <> ")"
@@ -680,7 +681,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                   capturedVars = expandLocalFnCaptures reuseContext.localDirectFns (Set.delete p0 bodyFvs)
                                   newBound = if p0 == "_" then bound else Map.insert (sanitizeIdent p0) Unit bound
                                   absReuse = (shadowReuseVars [ p0 ] reuseContext)
-                                    { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, numArraySliceVars = Map.empty, f32ArraySliceVars = Map.empty, boxedArraySliceVars = Map.empty, flatRecSliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing
+                                    { hoistedCtorFields = Map.empty, intArraySliceVars = Map.empty, int32SliceVars = Set.empty, numArraySliceVars = Map.empty, f32ArraySliceVars = Map.empty, boxedArraySliceVars = Map.empty, borrowedFrozenSTArrs = Map.empty, flatRecSliceVars = Map.empty, sliceOnlyIntVars = Set.empty, adtArraySliceVars = Map.empty, countedLoopBounds = Nothing, provenIntCtorVars = Map.empty, altFailJoin = Nothing, activeArena = Nothing
                                     , localArenaRecLoops = Map.empty, localInt32Vars = Set.empty, smallMulIntVars = Set.empty, smallMulMaybeIntVars = Set.empty, activeScopedEnv = Nothing, linearLoopMaps = Map.empty, borrowedRefValVars = Set.empty, borrowedRcAdtVars = Set.empty, borrowedFuncVars = Set.empty, borrowedStrVars = Set.empty, lazySelfVars = Map.empty }
                                   bodyRaw = emitExpr renames valueEnums currentMod allZeroArity absReuse Nothing aritiesMap globalClassFields newBound capturedVars false body
                                   bodyTy = inferTypeExpr currentMod aritiesMap globalClassFields newBound body
@@ -701,7 +702,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                               in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy lazyAdt rawDefer)
                         Just "Data_Array_length", [ a0 ]
                           | Just aNm <- localVarName a0
-                          , Just sv <- Array.head (Array.catMaybes [ Map.lookup aNm reuseContext.intArraySliceVars, Map.lookup aNm reuseContext.f32ArraySliceVars, Map.lookup aNm reuseContext.boxedArraySliceVars, map _.sliceVar (Map.lookup aNm reuseContext.flatRecSliceVars), Map.lookup aNm reuseContext.numArraySliceVars ]) ->
+                          , Just sv <- Array.head (Array.catMaybes [ Map.lookup aNm reuseContext.intArraySliceVars, Map.lookup aNm reuseContext.f32ArraySliceVars, Map.lookup aNm reuseContext.boxedArraySliceVars, map _.vecVar (Map.lookup aNm reuseContext.borrowedFrozenSTArrs), map _.sliceVar (Map.lookup aNm reuseContext.flatRecSliceVars), Map.lookup aNm reuseContext.numArraySliceVars ]) ->
                               Just (boxUnbox renames valueEnums globalClassFields currentMod appTy Int ("(" <> sv <> ".len() as i64)"))
                         Just "Data_Lazy_force", [ lArg ]
                           | Just lNm <- localVarName lArg, Just lTy <- Map.lookup lNm bound

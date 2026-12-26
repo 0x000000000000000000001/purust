@@ -96,7 +96,7 @@ convert at the Rust boundary using the `purust_core` helpers documented in
 
 ## Adding Cargo crate dependencies
 
-Pure PureScript projects using official `purust-*` libraries need **zero `Cargo.toml`**: `purust` ships built-in defaults for the crates used by the official `purust-*` stdlib (`libc`, `native-tls`, `ryu-js`, `num-bigint-dig`, `num-traits`, `rand`, `uuid`, `fancy-regex`, `regex-automata`, and `tokio`).
+Pure PureScript projects using official `purust-*` libraries need **zero `Cargo.toml`**: `purust` ships built-in defaults for the crates used by the official `purust-*` stdlib (`libc`, `rustls`, `rustls-pki-types`, `webpki-roots`, `ryu-js`, `num-bigint-dig`, `num-traits`, `rand`, `uuid`, `fancy-regex`, `regex-automata`, and `tokio`).
 
 To use third-party crates from crates.io, git, or local paths in your own `.rs` FFI modules, declare them in a single standard `Cargo.toml` at your project root (or pass `--cargo-toml <path>`):
 
@@ -113,7 +113,7 @@ How `purust` resolves dependencies (implemented in `Purust.Cargo.Toml` and `Puru
 - `purust` scans each `.rs` FFI file for external crate references (`use foo::...`, `extern crate foo`, `foo::...`), places every referenced crate into `[workspace.dependencies]` of `output/purust_output/Cargo.toml`, and attaches `foo = { workspace = true }` only to the generated crates that reference it.
 - Your root `Cargo.toml` always takes precedence over the built-in stdlib defaults. If you declare `tokio` with custom version or features, `purust` preserves your entry and merges the features required by `Effect.Aff` (`rt-multi-thread`, `time`, `sync`, `macros`).
 - Relative `path = "..."` dependencies and `[patch.*]` entries are rebased automatically so the generated workspace compiles cleanly.
-- If a sibling `Cargo.lock` sits next to your root `Cargo.toml`, `purust` syncs it into `output/purust_output/Cargo.lock` whenever missing or updated.
+- If a `Cargo.lock` sits at your project root (next to `Cargo.toml`, or at `./Cargo.lock` for zero-`Cargo.toml` projects), `purust` syncs it into `output/purust_output/Cargo.lock` whenever missing or updated. Pass `--locked` to enforce `cargo build --locked` against that lockfile.
 - If an `.rs` file references a crate absent from both `Cargo.toml` and the built-in stdlib catalog, `purust` fails at compile time with an actionable error telling you which crate and `.rs` file are missing.
 - Reserved internal workspace crate names (`purust-core`, `perceus-ptr`, and `purs-*`) cannot be overridden. Legacy `<Module>.rs.cargo.json` sidecars are no longer supported; move their entries into root `Cargo.toml` and delete the sidecars.
 

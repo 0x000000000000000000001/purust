@@ -282,12 +282,14 @@ struct ArenaDropEntry {
 
 struct LocalArenaState {
     active: bool,
+    no_drop: bool,
     paused: u32,
     total_bytes: usize,
     cur: *mut u8,
     end: *mut u8,
     saved_end: *mut u8,
     slabs: Vec<(*mut u8, Layout)>,
+    pinned_slabs: Vec<(*mut u8, Layout)>,
     drop_chunks: Vec<(*mut ArenaDropEntry, usize, usize)>,
     drop_ptr: *mut ArenaDropEntry,
     drop_idx: usize,
@@ -298,12 +300,14 @@ impl LocalArenaState {
     const fn new() -> Self {
         Self {
             active: false,
+            no_drop: false,
             paused: 0,
             total_bytes: 0,
             cur: std::ptr::null_mut(),
             end: std::ptr::null_mut(),
             saved_end: std::ptr::null_mut(),
             slabs: Vec::new(),
+            pinned_slabs: Vec::new(),
             drop_chunks: Vec::new(),
             drop_ptr: std::ptr::null_mut(),
             drop_idx: 0,
@@ -343,18 +347,22 @@ pub fn resume_phase_arena() {
 
 pub struct PhaseArenaGuard {
     owns: bool,
+    no_drop: bool,
 }
 
 pub struct PhaseArena;
 
 impl PhaseArena {
-    pub fn enter() -> PhaseArenaGuard {
+    fn enter_inner(no_drop: bool) -> PhaseArenaGuard {
         if std::env::var_os("PURUST_PHASE_ARENA")
             .as_deref()
             .and_then(|v| v.to_str())
             == Some("0")
         {
-            return PhaseArenaGuard { owns: false };
+            return PhaseArenaGuard {
+                owns: false,
+                no_drop: false,
+            };
         }
         let owns = LOCAL_ARENA
             .try_with(|cell| {
@@ -363,6 +371,7 @@ impl PhaseArena {
                     false
                 } else {
                     st.active = true;
+                    st.no_drop = no_drop;
                     st.total_bytes = 0;
                     st.cur = std::ptr::null_mut();
                     st.end = std::ptr::null_mut();
@@ -374,7 +383,31 @@ impl PhaseArena {
                 }
             })
             .unwrap_or(false);
-        PhaseArenaGuard { owns }
+        PhaseArenaGuard { owns, no_drop }
+    }
+
+    pub fn enter() -> PhaseArenaGuard {
+        Self::enter_inner(false)
+    }
+
+    pub fn enter_process() -> PhaseArenaGuard {
+        Self::enter_inner(true)
+    }
+
+    pub fn exit_process() {
+        let _ = LOCAL_ARENA.try_with(|cell| {
+            let st = unsafe { &mut *cell.get() };
+            if st.active && st.no_drop {
+                st.active = false;
+                st.no_drop = false;
+                st.total_bytes = 0;
+                st.cur = std::ptr::null_mut();
+                st.end = std::ptr::null_mut();
+                st.saved_end = std::ptr::null_mut();
+                let startup = std::mem::take(&mut st.slabs);
+                st.pinned_slabs.extend(startup);
+            }
+        });
     }
 }
 
@@ -383,9 +416,16 @@ impl Drop for PhaseArenaGuard {
         if !self.owns {
             return;
         }
+        if self.no_drop {
+            PhaseArena::exit_process();
+            return;
+        }
         let (slabs, drop_chunks, last_drop) = LOCAL_ARENA
             .try_with(|cell| {
                 let st = unsafe { &mut *cell.get() };
+                if !st.active || st.no_drop {
+                    return (Vec::new(), Vec::new(), None);
+                }
                 st.active = false;
                 st.total_bytes = 0;
                 st.cur = std::ptr::null_mut();
@@ -619,11 +659,12 @@ impl<T> PerceusPtr<T> {
             if !st.active || st.paused > 0 {
                 return Err(());
             }
+            let track_drop = needs_drop && !st.no_drop;
             let aligned = align_up_usize(st.cur as usize, align);
             let avail = (st.end as usize).saturating_sub(aligned);
-            if size <= avail && (!needs_drop || st.drop_idx < st.drop_cap) {
+            if size <= avail && (!track_drop || st.drop_idx < st.drop_cap) {
                 st.cur = (aligned + size) as *mut u8;
-                let drop_slot = if needs_drop {
+                let drop_slot = if track_drop {
                     let idx = st.drop_idx;
                     st.drop_idx = idx + 1;
                     Some((st.drop_ptr, idx))
@@ -636,7 +677,13 @@ impl<T> PerceusPtr<T> {
         });
         let alloc_res = match fast {
             Ok(Ok(Some(hit))) => Some(hit),
-            Ok(Ok(None)) => local_arena_alloc_slow(size, align, needs_drop),
+            Ok(Ok(None)) => {
+                let track_drop = needs_drop
+                    && LOCAL_ARENA
+                        .try_with(|cell| unsafe { !(*cell.get()).no_drop })
+                        .unwrap_or(true);
+                local_arena_alloc_slow(size, align, track_drop)
+            }
             _ => None,
         };
         if let Some((raw, drop_slot)) = alloc_res {

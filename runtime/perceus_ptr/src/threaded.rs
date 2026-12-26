@@ -260,10 +260,14 @@ struct ArenaDropChunk {
 }
 unsafe impl Send for ArenaDropChunk {}
 
+const ARENA_FREE_POOL_MAX_SLABS: usize = 256; // 64 MiB hot recycled slab pool for scoped/daemon phases
+
 struct ArenaRegistry {
     epoch: u64,
     slabs: Vec<ArenaSlab>,
     drop_chunks: Vec<ArenaDropChunk>,
+    free_slabs: Vec<ArenaSlab>,
+    pinned_slabs: Vec<ArenaSlab>,
 }
 
 impl ArenaRegistry {
@@ -272,12 +276,18 @@ impl ArenaRegistry {
             epoch: 0,
             slabs: Vec::new(),
             drop_chunks: Vec::new(),
+            free_slabs: Vec::new(),
+            pinned_slabs: Vec::new(),
         }
     }
 }
 
 static NEXT_ARENA_EPOCH: AtomicU64 = AtomicU64::new(1);
-static ACTIVE_ARENA_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// Encoded arena state:
+/// - `0`: inactive or cap reached (fast-path skips TLS and slow refill completely).
+/// - `epoch << 1`: active scoped arena with full payload drop tracking.
+/// - `(epoch << 1) | 1`: active process-lifetime arena (zero drop-chunk overhead; OS reclaims at exit).
+static ACTIVE_ARENA_STATE: AtomicU64 = AtomicU64::new(0);
 static ARENA_TOTAL_BYTES: AtomicUsize = AtomicUsize::new(0);
 static ARENA_REGISTRY: Mutex<ArenaRegistry> = Mutex::new(ArenaRegistry::new());
 
@@ -352,30 +362,76 @@ pub fn resume_phase_arena() {
 pub struct PhaseArenaGuard {
     epoch: u64,
     owns: bool,
+    no_drop: bool,
 }
 
 pub struct PhaseArena;
 
 impl PhaseArena {
-    /// Enter a reclaimable phase arena scope unless disabled via `PURUST_PHASE_ARENA=0`
-    /// or already nested inside an outer active phase arena.
-    pub fn enter() -> PhaseArenaGuard {
+    fn enter_inner(no_drop: bool) -> PhaseArenaGuard {
         if std::env::var_os("PURUST_PHASE_ARENA")
             .as_deref()
             .and_then(|v| v.to_str())
             == Some("0")
         {
-            return PhaseArenaGuard { epoch: 0, owns: false };
+            return PhaseArenaGuard {
+                epoch: 0,
+                owns: false,
+                no_drop: false,
+            };
         }
         let mut reg = ARENA_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
         if reg.epoch != 0 {
-            return PhaseArenaGuard { epoch: 0, owns: false };
+            return PhaseArenaGuard {
+                epoch: 0,
+                owns: false,
+                no_drop: false,
+            };
         }
         let epoch = NEXT_ARENA_EPOCH.fetch_add(1, Ordering::Relaxed);
         reg.epoch = epoch;
         ARENA_TOTAL_BYTES.store(0, Ordering::Relaxed);
-        ACTIVE_ARENA_EPOCH.store(epoch, Ordering::Release);
-        PhaseArenaGuard { epoch, owns: true }
+        let state = (epoch << 1) | u64::from(no_drop);
+        ACTIVE_ARENA_STATE.store(state, Ordering::Release);
+        PhaseArenaGuard {
+            epoch,
+            owns: true,
+            no_drop,
+        }
+    }
+
+    /// Enter a reclaimable phase arena scope unless disabled via `PURUST_PHASE_ARENA=0`
+    /// or already nested inside an outer active phase arena.
+    pub fn enter() -> PhaseArenaGuard {
+        Self::enter_inner(false)
+    }
+
+    /// Enter a process-lifetime phase arena (batch CLI `main()`): skips recording
+    /// per-node `ArenaDropEntry` descriptors and skips user-space teardown right
+    /// before `exit(0)` so the OS reclaims all pages in <1 ms.
+    pub fn enter_process() -> PhaseArenaGuard {
+        Self::enter_inner(true)
+    }
+
+    /// Deactivate an active process-lifetime arena (used by long-lived daemon mode
+    /// right after CLI dispatch) so subsequent allocations use reclaimable `PerceusPtr`
+    /// or scoped `PhaseArena::enter()` without pinning memory across requests.
+    /// Any slabs already allocated during startup remain safely pinned for process lifetime.
+    pub fn exit_process() {
+        let state = ACTIVE_ARENA_STATE.load(Ordering::Acquire);
+        if state == 0 || (state & 1) == 0 {
+            return;
+        }
+        let epoch = state >> 1;
+        let mut reg = ARENA_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        if reg.epoch != epoch {
+            return;
+        }
+        ACTIVE_ARENA_STATE.store(0, Ordering::Release);
+        reg.epoch = 0;
+        let startup_slabs = std::mem::take(&mut reg.slabs);
+        reg.pinned_slabs.extend(startup_slabs);
+        ARENA_TOTAL_BYTES.store(0, Ordering::Relaxed);
     }
 }
 
@@ -385,19 +441,29 @@ impl Drop for PhaseArenaGuard {
             return;
         }
         let epoch = self.epoch;
-        ACTIVE_ARENA_EPOCH.store(0, Ordering::Release);
-        std::sync::atomic::fence(Ordering::Acquire);
-        let (slabs, drop_chunks) = {
+        if self.no_drop {
             let mut reg = ARENA_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
             if reg.epoch == epoch {
+                ACTIVE_ARENA_STATE.store(0, Ordering::Release);
                 reg.epoch = 0;
-                (
-                    std::mem::take(&mut reg.slabs),
-                    std::mem::take(&mut reg.drop_chunks),
-                )
-            } else {
-                (Vec::new(), Vec::new())
+                let slabs = std::mem::take(&mut reg.slabs);
+                reg.pinned_slabs.extend(slabs);
+                ARENA_TOTAL_BYTES.store(0, Ordering::Relaxed);
             }
+            return;
+        }
+        let (slabs, drop_chunks) = {
+            let mut reg = ARENA_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+            if reg.epoch != epoch {
+                return;
+            }
+            ACTIVE_ARENA_STATE.store(0, Ordering::Release);
+            reg.epoch = 0;
+            std::sync::atomic::fence(Ordering::Acquire);
+            (
+                std::mem::take(&mut reg.slabs),
+                std::mem::take(&mut reg.drop_chunks),
+            )
         };
         ARENA_TOTAL_BYTES.store(0, Ordering::Relaxed);
         std::sync::atomic::fence(Ordering::Acquire);
@@ -417,7 +483,20 @@ impl Drop for PhaseArenaGuard {
                 dealloc(chunk.ptr as *mut u8, layout);
             }
         }
-        for slab in slabs {
+        // Recycle up to ARENA_FREE_POOL_MAX_SLABS hot slabs for subsequent scoped phases
+        // (e.g. persistent daemon builds), freeing any excess back to the allocator.
+        let mut to_free = Vec::new();
+        {
+            let mut reg = ARENA_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+            for slab in slabs {
+                if reg.free_slabs.len() < ARENA_FREE_POOL_MAX_SLABS {
+                    reg.free_slabs.push(slab);
+                } else {
+                    to_free.push(slab);
+                }
+            }
+        }
+        for slab in to_free {
             unsafe {
                 dealloc(slab.ptr, slab.layout);
             }
@@ -441,12 +520,26 @@ unsafe fn drop_arena_payload<T>(ptr: *mut u8) {
 fn arena_refill_slab(active: u64) -> Option<(*mut u8, *mut u8)> {
     let max_bytes = arena_max_total_bytes();
     if ARENA_TOTAL_BYTES.load(Ordering::Relaxed) >= max_bytes {
+        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
         return None;
     }
     let prev = ARENA_TOTAL_BYTES.fetch_add(ARENA_SLAB_SIZE, Ordering::Relaxed);
     if prev >= max_bytes {
         ARENA_TOTAL_BYTES.fetch_sub(ARENA_SLAB_SIZE, Ordering::Relaxed);
+        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
         return None;
+    }
+    {
+        let mut reg = ARENA_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        if reg.epoch != active {
+            return None;
+        }
+        if let Some(slab) = reg.free_slabs.pop() {
+            let ptr = slab.ptr;
+            reg.slabs.push(slab);
+            let end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
+            return Some((ptr, end));
+        }
     }
     let layout = Layout::from_size_align(ARENA_SLAB_SIZE, ARENA_SLAB_ALIGN).ok()?;
     let ptr = unsafe { alloc(layout) };
@@ -472,11 +565,13 @@ fn arena_refill_drop_chunk(active: u64) -> Option<(*mut ArenaDropEntry, usize, *
     let bytes = layout.size();
     let max_bytes = arena_max_total_bytes();
     if ARENA_TOTAL_BYTES.load(Ordering::Relaxed) >= max_bytes {
+        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
         return None;
     }
     let prev = ARENA_TOTAL_BYTES.fetch_add(bytes, Ordering::Relaxed);
     if prev >= max_bytes {
         ARENA_TOTAL_BYTES.fetch_sub(bytes, Ordering::Relaxed);
+        ACTIVE_ARENA_STATE.store(0, Ordering::Relaxed);
         return None;
     }
     let ptr = unsafe { alloc(layout) as *mut ArenaDropEntry };
@@ -683,14 +778,16 @@ unsafe fn is_unique_atomic(count: &AtomicU32) -> bool {
 /// Shared immutable data with copy-on-write updates in concurrent programs.
 #[inline(never)]
 unsafe fn arena_alloc_box(
+    state: u64,
     size: usize,
     align: usize,
     data_offset: usize,
     drop_fn: Option<unsafe fn(*mut u8)>,
 ) -> *mut u8 {
-    let active = ACTIVE_ARENA_EPOCH.load(Ordering::Relaxed);
+    let active = state >> 1;
+    let no_drop = (state & 1) != 0;
     if active != 0 && align <= ARENA_SLAB_ALIGN && size <= ARENA_MAX_ALLOC_SIZE {
-        let needs_drop = drop_fn.is_some();
+        let needs_drop = !no_drop && drop_fn.is_some();
         let fast = TLS_ARENA.try_with(|cell| {
             let tls = unsafe { &mut *cell.get() };
             if tls.paused > 0 {
@@ -805,13 +902,18 @@ impl<T> PerceusPtr<T> {
     /// Uses a single non-generic `arena_alloc_box` helper to avoid per-type code bloat.
     #[inline]
     pub fn new_arena(data: T) -> Self {
-        let drop_fn: Option<unsafe fn(*mut u8)> = if std::mem::needs_drop::<T>() {
+        let state = ACTIVE_ARENA_STATE.load(Ordering::Relaxed);
+        if state == 0 {
+            return Self::new(data);
+        }
+        let drop_fn: Option<unsafe fn(*mut u8)> = if (state & 1) == 0 && std::mem::needs_drop::<T>() {
             Some(drop_arena_payload::<T>)
         } else {
             None
         };
         unsafe {
             let raw = arena_alloc_box(
+                state,
                 std::mem::size_of::<PerceusBox<T>>(),
                 std::mem::align_of::<PerceusBox<T>>(),
                 std::mem::offset_of!(PerceusBox<T>, data),
@@ -1529,6 +1631,54 @@ mod tests {
             assert_eq!(drops.load(Ordering::SeqCst), 1);
         }
         assert_eq!(ARENA_TOTAL_BYTES.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn test_phase_arena_process_exit_and_scoped_recycle() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
+        let startup_drops = Arc::new(AtomicUsize::new(0));
+        let heap_drops = Arc::new(AtomicUsize::new(0));
+        let scoped_drops = Arc::new(AtomicUsize::new(0));
+
+        let startup_val: PerceusPtr<(String, DropTracker)>;
+        {
+            let _proc_arena = PhaseArena::enter_process();
+            startup_val = PerceusPtr::new_arena((
+                String::from("startup-pinned"),
+                DropTracker(startup_drops.clone()),
+            ));
+            assert!(startup_val.is_immortal());
+
+            // Exit process arena (daemon transition): startup slabs stay safely pinned,
+            // while subsequent allocations use reclaimable heap PerceusPtr.
+            PhaseArena::exit_process();
+            {
+                let heap_val = PerceusPtr::new_arena((
+                    vec![1_i64, 2, 3],
+                    DropTracker(heap_drops.clone()),
+                ));
+                assert!(heap_val.is_unique());
+                assert!(!heap_val.is_immortal());
+            }
+            assert_eq!(heap_drops.load(Ordering::SeqCst), 1);
+
+            // Subsequent scoped arenas allocate, drop 100% of payloads, and recycle slabs
+            // without touching the startup-pinned slab.
+            for round in 0..2_usize {
+                let _scoped = PhaseArena::enter();
+                let p = PerceusPtr::new_arena((
+                    format!("scoped-{round}"),
+                    DropTracker(scoped_drops.clone()),
+                ));
+                assert!(p.is_immortal());
+                assert_eq!(p.0, format!("scoped-{round}"));
+                assert_eq!(startup_val.0, "startup-pinned");
+            }
+            assert_eq!(scoped_drops.load(Ordering::SeqCst), 2);
+            // Dropping `_proc_arena` after `exit_process()` must be a clean no-op.
+        }
+        assert_eq!(startup_val.0, "startup-pinned");
+        assert_eq!(startup_drops.load(Ordering::SeqCst), 0);
     }
 
     #[test]

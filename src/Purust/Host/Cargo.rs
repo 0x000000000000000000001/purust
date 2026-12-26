@@ -22,6 +22,7 @@ pub fn buildCargoBinary(
     release: bool,
     output_path: &str,
     quiet: bool,
+    locked: bool,
 ) -> String {
     let manifest_path = std::path::Path::new(out_dir).join("Cargo.toml");
     let mut cmd = std::process::Command::new("cargo");
@@ -32,6 +33,9 @@ pub fn buildCargoBinary(
         .arg(bin_name);
     if release {
         cmd.arg("--release");
+    }
+    if locked {
+        cmd.arg("--locked");
     }
     if quiet {
         cmd.arg("--quiet");

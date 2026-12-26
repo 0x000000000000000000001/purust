@@ -124,7 +124,8 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                   , not (Map.member arrNm reuseContext.stackListParams)
                   , not (Map.member arrNm reuseContext.twoListQueues)
                   , not (Map.member arrNm reuseContext.worklistTupleParams)
-                  , not (Map.member arrNm reuseContext.intSTArrVars) ->
+                  , not (Map.member arrNm reuseContext.intSTArrVars)
+                  , not (Map.member arrNm reuseContext.borrowedFrozenSTArrs) ->
                     Just { kind: "arr_cow", sv: arrNm, idxExpr, adtElTy: Nothing, flatRec: Nothing }
                 _ -> Nothing
               OptForeignObjectLookup keyExpr objExpr -> case localVarName objExpr of

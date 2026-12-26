@@ -3,6 +3,7 @@
 -- | PBO early-cutoff validation, and incremental Cargo workspace emission.
 module Purust.Cache.Driver
   ( runCachedBuild
+  , runCachedBuildWithWarm
   ) where
 
 import Prelude
@@ -27,10 +28,12 @@ import Effect.Aff (Aff, attempt, runAff_, throwError)
 import Effect.Class (liftEffect)
 import Effect.Console (error)
 import Effect.Exception as Exception
+import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Main.Options (CliOptions)
 import Mu.Api as Mu
 import PureScript.Backend.Optimizer.Builder (buildModulesParallelWithBindingLookupAndProfile, untypedPrivateGlobals)
+import PureScript.Backend.Optimizer.Cache as PboCache
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType, Ident, Module(..), Qualified)
 import PureScript.Backend.Optimizer.FfiSupport (findFfiFile)
@@ -44,9 +47,9 @@ import Purust.Cache.Bin as Bin
 import Purust.Cargo.Deps (checkLegacyCargoSidecar, loadCargoCatalog)
 import Purust.Cache.ModuleSummary (ModuleSummary, computeModuleSummary, emptyStubModule, hashGlobalLayout)
 import Purust.Cache.RoutingWire (insertMaybeGpuExport, transitiveDepOwners)
-import Purust.Cache.Store (LoadedEntry, ModuleCacheInput, NativeSession)
+import Purust.Cache.Store (DaemonWarmState, LoadedEntry, ModuleCacheInput, NativeSession, emptyDaemonWarmState)
 import Purust.Cache.Store as Store
-import Purust.Cache.Wire (CachedFfiDirectEff, CachedMeta, hashImplementations, hashInterface)
+import Purust.Cache.Wire (CachedFfiDirectEff, CachedMeta, GlobalCacheState, hashImplementations, hashInterface)
 import Purust.CodeGen (fieldRenames, recordStructName)
 import Purust.Emission (withEffectEmitter)
 import Purust.EmitModule (CrossModState, EmittedModuleResult, ModuleInput, cachedToDirectEffMap, computeModuleCross, directEffMapToCached, emptyCrossModState, generateModuleRust, hashDirectives, loadStandardDirectives, mergeCrossModState, readModuleInput)
@@ -82,14 +85,14 @@ type PreparedData =
   , globalLayoutHash :: String
   }
 
-runCachedBuild
-  :: CliOptions
-  -> Boolean
-  -> (String -> Effect Unit)
-  -> Number
-  -> Aff Unit
-runCachedBuild opts pruneToMain logProgress tRunStart = do
+runCachedBuild :: CliOptions -> Boolean -> (String -> Effect Unit) -> Number -> Aff Unit
+runCachedBuild = runCachedBuildWithWarm Nothing
+
+runCachedBuildWithWarm
+  :: Maybe (Ref DaemonWarmState) -> CliOptions -> Boolean -> (String -> Effect Unit) -> Number -> Aff Unit
+runCachedBuildWithWarm mbWarmRef opts pruneToMain logProgress tRunStart = do
   tFeStart <- liftEffect Metrics.now
+  warm0 <- liftEffect $ maybe (pure emptyDaemonWarmState) Ref.read mbWarmRef
   lazy <- Metrics.measureVerbose "mu frontend" \_ ->
     runMuFrontendLazy
       { workspaceDir: "."
@@ -106,12 +109,17 @@ runCachedBuild opts pruneToMain logProgress tRunStart = do
       , mainModule: if opts.explicitMain then Just opts.mainModule else Nothing
       , pruneToMain
       , quiet: opts.quiet || opts.jsonErrors
+      , warmCache: warm0.muCache
+      , cachedProject: warm0.project
+      , cachedProjectPruned: warm0.projectPruned
       }
+  liftEffect $ for_ mbWarmRef \r ->
+    Ref.modify_ (\st -> st { muCache = lazy.warmCache, project = Just lazy.spagoProject, projectPruned = lazy.usedFast, moduleNames = lazy.orderedKeys }) r
   tFeEnd <- liftEffect Metrics.now
   go (Array.length lazy.orderedKeys + 1) lazy tFeStart tFeEnd
   where
   go retriesLeft lazy tFeStart tFeEnd = do
-    res <- attempt (runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd)
+    res <- attempt (runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd)
     case res of
       Right _ -> pure unit
       Left err
@@ -120,14 +128,8 @@ runCachedBuild opts pruneToMain logProgress tRunStart = do
         | otherwise -> throwError err
 
 runCachedAttempt
-  :: CliOptions
-  -> LazyFrontendResult
-  -> (String -> Effect Unit)
-  -> Number
-  -> Number
-  -> Number
-  -> Aff Unit
-runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
+  :: Maybe (Ref DaemonWarmState) -> CliOptions -> LazyFrontendResult -> (String -> Effect Unit) -> Number -> Number -> Number -> Aff Unit
+runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
   cargoCatalog <- liftEffect (loadCargoCatalog opts.cargoToml) >>= case _ of
     Left err -> throwError (Exception.error err)
     Right c -> pure c
@@ -162,8 +164,9 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
       Left err -> throwError (Exception.error err)
       Right s -> pure s
 
-  rawLoaded <- liftEffect $ Store.preloadMeta jobs session
-  prep <- prepareBuildData opts jobs lazy session rawLoaded
+  warmState <- liftEffect $ maybe (pure emptyDaemonWarmState) Ref.read mbWarmRef
+  { loaded: rawLoaded, warmMeta: preloadedWarmMeta } <- liftEffect $ Store.preloadMetaWithWarm jobs session warmState.metaCache
+  prep <- prepareBuildData opts jobs lazy session rawLoaded warmState.globalState
   case prep.autoThreadedReason of
     Just reason -> liftEffect $ logProgress ("[purust] auto-enabled --threaded (" <> reason <> " detected)")
     Nothing -> pure unit
@@ -493,16 +496,23 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
         , depOwners
         }
     ) freshEntries
-    stores <- Store.storeFreshModules jobs session' preloaded.live hasCandidates saveInputs
-    when (not opts.devMode && not prep.usedFastPath) $ void $
-      Store.saveGlobalState session'
-        { contextKey: session.contextKey
-        , monoSigByMod: prep.monoSigByMod
-        , recordTypesByMod: prep.recordTypesByMod
-        , typedRecordLayouts: prep.typedRecordLayouts
-        }
-    pure { cacheHits: Map.size restoredMap, cacheMisses: Map.size freshMap, cacheStores: stores }
+    storeRes <- Store.storeFreshModulesWithMeta jobs session' preloaded.live hasCandidates saveInputs
+    let newGlobalState =
+          if not opts.devMode && not prep.usedFastPath then
+            Just { contextKey: session.contextKey, monoSigByMod: prep.monoSigByMod, recordTypesByMod: prep.recordTypesByMod, typedRecordLayouts: prep.typedRecordLayouts }
+          else Nothing
+    for_ newGlobalState \gst -> void $ Store.saveGlobalState session' gst
+    for_ mbWarmRef \r -> do
+      let reemitted = Array.filter (\e -> not e.diskOk) (Array.fromFoldable (Map.values restoredMap))
+      updatedWarmMeta <- Store.refreshWarmMeta session' preloadedWarmMeta storeRes.savedMetas reemitted
+      Ref.modify_ (\st -> st
+        { metaCache = updatedWarmMeta
+        , globalState = maybe st.globalState Just newGlobalState
+        , resolvedFfiPaths = Array.fromFoldable (Map.values ffiPaths)
+        }) r
+    pure { cacheHits: Map.size restoredMap, cacheMisses: Map.size freshMap, cacheStores: storeRes.stored }
 
+  liftEffect PboCache.beginPurmetaBuild
   tWsEnd <- liftEffect Metrics.now
 
   when opts.profileBuild $ liftEffect do
@@ -533,13 +543,8 @@ runCachedAttempt opts lazy logProgress tRunStart tFeStart tFeEnd = do
     error ("[purust] build-profile: " <> profJson)
 
 prepareBuildData
-  :: CliOptions
-  -> Int
-  -> LazyFrontendResult
-  -> NativeSession
-  -> Map String LoadedEntry
-  -> Aff PreparedData
-prepareBuildData opts jobs lazy session rawLoaded = do
+  :: CliOptions -> Int -> LazyFrontendResult -> NativeSession -> Map String LoadedEntry -> Maybe GlobalCacheState -> Aff PreparedData
+prepareBuildData opts jobs lazy session rawLoaded warmGlobalState = do
   let missingFromCache = Array.filter (\k -> not (Map.member k lazy.compiledMap) && not (Map.member k rawLoaded)) lazy.orderedKeys
   if Array.null missingFromCache then do
     let dirtyMods = Array.mapMaybe (\k -> Map.lookup k lazy.compiledMap) lazy.orderedKeys
@@ -554,7 +559,7 @@ prepareBuildData opts jobs lazy session rawLoaded = do
     let dirtySummaries = Map.fromFoldable dirtySumsArr
     fastLayouts <-
       if opts.devMode then pure (Just Map.empty)
-      else liftEffect $ Store.loadGlobalState session >>= case _ of
+      else liftEffect $ Store.loadGlobalStateWithWarm session warmGlobalState >>= case _ of
         Nothing -> pure Nothing
         Just gst ->
           let ok = Array.all (\(Tuple nm sum) ->

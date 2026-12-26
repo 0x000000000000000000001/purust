@@ -81,9 +81,10 @@ purust --main Main -o hello && ./hello
 Or in an existing [Spago](https://github.com/purescript/spago) project:
 
 ```bash
-spago fetch                              # Once, to populate .spago/ and spago.lock
-purust --main Main -o app && ./app       # Release build (default)
-purust --dev --watch --main Main -o app  # Fast incremental dev loop
+spago fetch                               # Once, to populate .spago/ and spago.lock
+purust --main Main -o app && ./app        # Release build (default)
+purust --dev --daemon --main Main -o app  # Opt-in warm daemon for fast incremental rebuilds
+purust --dev --watch --main Main -o app   # Fast incremental dev loop
 ```
 
 Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-lsp)).
@@ -92,20 +93,20 @@ Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-ls
 <summary>Pin a version, download manually, or use npm / source</summary>
 
 <!-- purust:install:start -->
-Pin a specific version (`1.1.0`; `install.sh` verifies SHA-256 automatically):
+Pin a specific version (`1.2.0`; `install.sh` verifies SHA-256 automatically):
 
 ```bash
 # Installer script
-curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/purust/main/install.sh | PURUST_VERSION=1.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/0x000000000000000000001/purust/main/install.sh | PURUST_VERSION=1.2.0 sh
 
 # Optional npm package (JS host on Node.js 22+, for Spago/npm workspaces)
-npm install --save-dev --save-exact --ignore-scripts purust@1.1.0
+npm install --save-dev --save-exact --ignore-scripts purust@1.2.0
 
 # Source checkout
-git clone https://github.com/0x000000000000000000001/purust.git && cd purust && git checkout v1.1.0
+git clone https://github.com/0x000000000000000000001/purust.git && cd purust && git checkout v1.2.0
 ```
 
-- **Manual binary:** download `purust-1.1.0-<target>` and `purust-1.1.0-<target>-SHA256SUMS` from [release `v1.1.0`](https://github.com/0x000000000000000000001/purust/releases/tag/v1.1.0) (or [all releases](https://github.com/0x000000000000000000001/purust/releases)), verify, `chmod +x`, and place on `PATH` as `purust`.
+- **Manual binary:** download `purust-1.2.0-<target>` and `purust-1.2.0-<target>-SHA256SUMS` from [release `v1.2.0`](https://github.com/0x000000000000000000001/purust/releases/tag/v1.2.0) (or [all releases](https://github.com/0x000000000000000000001/purust/releases)), verify, `chmod +x`, and place on `PATH` as `purust`.
 <!-- purust:install:end -->
 
 ```bash
@@ -129,7 +130,7 @@ PURUST_JS=1 ./bin/purust --help
 <!-- purust:source-version:start -->
 For installation, start with the [latest published release](https://github.com/0x000000000000000000001/purust/releases/latest)
 and the guides at its tag. This guide targets the version in this checkout:
-`purust@1.1.0`.
+`purust@1.2.0`.
 <!-- purust:source-version:end -->
 
 </details>
@@ -167,6 +168,29 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 <sub>Source table: [`b8x` JS vs Go vs PHP vs Rust](https://github.com/0x000000000000000000001/polypurs#focus-on-b8x-js-vs-go-vs-php-vs-rust-end-to-end-compilation-2711-modules-testmain)<br>Related table: [58 projects cold (vs JS host)](https://github.com/0x000000000000000000001/polypurs#-to-rust)</sub>
 
 > We are watching [Blaze](https://github.com/indexable-inc/blaze) for faster incremental rebuilds, since `cargo` accounts for ~90% of compile time (outside `purust`'s control).
+
+#### Persistent build daemon (`--daemon`, opt-in)
+
+By default, `purust` starts zero background processes. For rapid edit/check loops on multi-module projects, pass `--daemon` (or export `PURUST_DAEMON=1`, automatically ignored when `CI=true` or `--no-daemon` is passed) to keep resolved Spago projects, `mu` interfaces, PBO metadata, and workspace file snapshots warm in RAM over a private (`0600`) Unix socket:
+
+```bash
+purust --dev --daemon --main Main -o app   # Auto-starts the daemon on first call
+purust daemon status                       # Inspect PID, uptime, requests, cached workspaces
+purust daemon stop                         # Stop the daemon and remove its socket
+```
+
+The daemon auto-shuts down after 30 minutes of inactivity (`PURUST_DAEMON_IDLE_SECS`, `0` to disable), caps cached workspaces at 4 (LRU), preserves unchanged `.rs` and `Cargo.toml` timestamps for Cargo's incremental cache, and falls back transparently to a local build when Unix sockets are unavailable (Windows or JS host).
+
+Measured on `purust` itself (654 PureScript modules, `--dev`, Apple M4 Pro, median wall time):
+
+| Scenario (654 modules, `--dev`) | CLI (`--no-daemon`) | Daemon (`--daemon`) | Speedup |
+| --- | ---: | ---: | ---: |
+| PureScript + Rust emission, no-op | 190 ms | 7.7 ms | 25x |
+| PureScript + Rust emission, 1-file edit (`Main.purs`) | 358 ms | 314 ms | 1.14x |
+| Full build with Cargo (`-o`), no-op | 784 ms | 14.5 ms | 54x |
+| Full build with Cargo (`-o`), 1-file edit (`Main.purs`) | 4.02 s | 4.09 s | ~1.0x *(Cargo-bound: ~3.7 s)* |
+
+On no-op checks (including `-o`), `--daemon` eliminates startup, Spago/glob scanning, cache reloads, and redundant `cargo build` invocations. On single-file edits, it trims PureScript/emission overhead while full `-o` rebuilds remain bound by `cargo build` (~3.7 s to recompile and relink the entry crate).
 
 ## Using PureScript libraries (`purust-*`)
 
@@ -269,7 +293,7 @@ Your `.rs` and `.js` files can live side by side next to the exact same `.purs` 
 
 ## Ownership, mutability, and linearity
 
-PureScript values can be aliased and effects replayed, so `purust` handles Rust ownership in **100% safe Rust (zero `unsafe`)** and **standard PureScript**, progressively:
+PureScript values can be aliased and effects replayed, so `purust` handles FFI ownership in **100% safe user Rust (zero `unsafe` in user/FFI code; the internal Perceus runtime encapsulates `unsafe` for `Value`/pointer layout and `Send`/`Sync`)** and **standard PureScript**, progressively:
 
 | Case | Pattern | Guarantee |
 | --- | --- | --- |

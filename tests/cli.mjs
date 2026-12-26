@@ -192,3 +192,49 @@ test("CLI --sources, --strict, --censor-codes, and --json-errors work cleanly", 
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("CLI --locked enforces Cargo.lock and syncs root Cargo.lock without Cargo.toml", () => {
+  const work = mkdtempSync(join(tmpdir(), "purust-cli-locked-"));
+  try {
+    const proj = join(work, "locked-app");
+    // Exercise the freshly built JS host (and native host if it advertises --locked).
+    const jsEnv = hosts[0].env;
+    const initRes = run(launcher, ["init", "locked-app"], work, jsEnv);
+    assert.equal(initRes.status, 0, initRes.stdout + initRes.stderr);
+
+    // 1. Without a Cargo.lock, --locked must fail cleanly in Cargo.
+    const failLocked = run(
+      launcher,
+      ["--dev", "--locked", "--main", "Main", "--out", join(proj, "out-missing"), "-o", join(proj, "app-fail")],
+      proj,
+      jsEnv,
+    );
+    assert.notEqual(failLocked.status, 0, "expected --locked without Cargo.lock to fail");
+    assert.match(failLocked.stderr, /Cargo\.lock|--locked/);
+
+    // 2. Normal build creates out-seed/Cargo.lock; copy it to project root (with NO Cargo.toml).
+    const seedRes = run(
+      launcher,
+      ["--dev", "--main", "Main", "--out", join(proj, "out-seed"), "-o", join(proj, "app-seed")],
+      proj,
+      jsEnv,
+    );
+    assert.equal(seedRes.status, 0, seedRes.stdout + seedRes.stderr);
+    const seedLock = readFileSync(join(proj, "out-seed/Cargo.lock"), "utf8");
+    writeFileSync(join(proj, "Cargo.lock"), seedLock);
+
+    // 3. Fresh --out with --locked syncs root Cargo.lock and succeeds!
+    const okLocked = run(
+      launcher,
+      ["--dev", "--locked", "--main", "Main", "--out", join(proj, "out-locked"), "-o", join(proj, "app-locked")],
+      proj,
+      jsEnv,
+    );
+    assert.equal(okLocked.status, 0, okLocked.stdout + okLocked.stderr);
+    const execRes = run(join(proj, "app-locked"), [], proj);
+    assert.equal(execRes.status, 0, execRes.stderr);
+    assert.equal(execRes.stdout.trim(), "Hello from purust, PureScript! fib(10) = 55");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

@@ -4,7 +4,7 @@ module Purust.CodeGen.Array.EmitBasic
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.DataLayout (ValueEnums)
 import Purust.Utf16 (rustStrLiteral)
@@ -18,7 +18,7 @@ import Data.String as String
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayPushTarget(..), EmitExprFn, LoopContext, ReuseContext, UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, extractDirectAbsParams, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (float32ExprType, isFloat32Type)
 import Purust.CodeGen.Array.AutoPar (ParOpKind(..), parOutKind, wrapParFilterSlice, wrapParMapSlice)
 import Purust.CodeGen.Array.AutoParCaps (analyzeParBodyWithCaps, applyParSliceCaps, wrapParSliceCaptures, wrapParSliceOpt)
@@ -695,122 +695,5 @@ emitArrayBasic emitExpr renames valueEnums currentMod allZeroArity reuseContext 
                      "        _ => {\n            let mut __flt_out: std::vec::Vec<crate::UnknownType> = std::vec::Vec::with_capacity(__flt_arr.array_len());\n            for __flt_el in __flt_arr.array_iter() {\n" <> bindElBoxedOwned <> "                if " <> predCode <> " { __flt_out.push(__flt_el); }\n            }\n            crate::mk_array(__flt_out)\n        }\n    }") <> "\n}"
           in let fltExpl = explainFilterSite valueEnums currentMod reuseContext bound [ elParam ] elTy body (map _.plan fltParCapMb) (map _.minLen gpuFltMb) code in if isJust reuseContext.targetArrayPush then fltExpl else boxUnbox renames valueEnums globalClassFields currentMod appTy Any fltExpl
         Nothing -> "unimplemented!()"
-
-    AnyAllArray { isAll, pred, arr } ->
-      let
-        arrCode = boxToWithAlive Any bound (Set.union alive (freeVariables pred)) arr
-        initVal = if isAll then "true" else "false"
-        stopVal = if isAll then "false" else "true"
-        emitLoop setupStmts elParam elTy borrowStrEl borrowRecEl predCode =
-          let stopCond = if isAll then "!(" <> predCode <> ")" else predCode
-              bindElInt =
-                if elParam == "_" then ""
-                else if borrowRecEl then "            let __aa_v = crate::mk_int(__aa_el);\n            let " <> elParam <> " = &__aa_v;\n"
-                else if unwrapType elTy == Int then "            let mut " <> elParam <> ": i64 = __aa_el;\n"
-                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_int(__aa_el)" <> ";\n"
-              bindElNum =
-                if elParam == "_" then ""
-                else if borrowRecEl then "            let __aa_v = crate::mk_number(__aa_el);\n            let " <> elParam <> " = &__aa_v;\n"
-                else if unwrapType elTy == Number then "            let mut " <> elParam <> ": f64 = __aa_el;\n"
-                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "crate::mk_number(__aa_el)" <> ";\n"
-              bindElRef =
-                if elParam == "_" then ""
-                else if borrowStrEl then "            let " <> elParam <> ": &str = __aa_el.unwrap_string_ref();\n"
-                else if borrowRecEl then "            let " <> elParam <> " = __aa_el;\n"
-                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__aa_el.clone()" <> ";\n"
-              bindElOwned =
-                if elParam == "_" then ""
-                else if borrowStrEl then "            let " <> elParam <> ": &str = __aa_el.unwrap_string_ref();\n"
-                else if borrowRecEl then "            let " <> elParam <> " = &__aa_el;\n"
-                else "            let mut " <> elParam <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod elTy Any "__aa_el" <> ";\n"
-              code =
-                "{\n    let __aa_arr = " <> arrCode <> ";\n" <> setupStmts <> "    let mut __aa_res = " <> initVal <> ";\n    match purust_core::IntItemsRef::from(&__aa_arr) {\n" <>
-                (if unwrapType elTy == Int || unwrapType elTy == Any then
-                  "        purust_core::IntItemsRef::Ints32(__aa_ints) => {\n            for &__aa_el32 in __aa_ints.iter() {\n                let __aa_el: i64 = __aa_el32 as i64;\n" <> bindElInt <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n" <>
-                  "        purust_core::IntItemsRef::Ints(__aa_ints) => {\n            for &__aa_el in __aa_ints.iter() {\n" <> bindElInt <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n"
-                else "") <>
-                (if unwrapType elTy == Number || unwrapType elTy == Any then
-                  "        purust_core::IntItemsRef::Numbers(__aa_nums) => {\n            for &__aa_el in __aa_nums.iter() {\n" <> bindElNum <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n"
-                else "") <>
-                "        purust_core::IntItemsRef::Boxed(__aa_vals) => {\n            for __aa_el in __aa_vals.iter() {\n" <> bindElRef <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n" <>
-                "        _ => {\n            for __aa_el in __aa_arr.array_iter() {\n" <> bindElOwned <> "                if " <> stopCond <> " { __aa_res = " <> stopVal <> "; break; }\n            }\n        }\n    }\n    __aa_res\n}"
-          in boxUnbox renames valueEnums globalClassFields currentMod appTy Boolean code
-        emitInlined setupStmts curBound curReuse elParam elTy body =
-          let elTyRepr = codegenExprTypeWithValueEnums valueEnums currentMod false elTy
-              borrowStrEl = elParam /= "_" && unwrapType elTy == String && not (Set.member elParam (boundNames body))
-                && strVarIsBorrowSafe currentMod aritiesMap curReuse.strBorrowFns Nothing elParam body
-              borrowRecEl = not borrowStrEl && elParam /= "_" && elTyRepr == "crate::UnknownType" && onlyRecordPropUse elParam body
-              loopBound = if elParam /= "_" then Map.insert elParam elTy curBound else curBound
-              outerFree = Set.delete elParam (freeVariables body)
-              loopAlive = Set.delete elParam (Set.union alive outerFree)
-              predReuse0 = shadowReuseVars [ elParam ] curReuse
-              predReuse =
-                if borrowStrEl then predReuse0 { borrowedStrVars = Set.insert elParam predReuse0.borrowedStrVars }
-                else if borrowRecEl then predReuse0 { borrowedRefValVars = Set.insert elParam predReuse0.borrowedRefValVars }
-                else predReuse0
-              predRaw = emitExpr renames valueEnums currentMod allZeroArity predReuse argLoop aritiesMap globalClassFields loopBound loopAlive false body
-              predCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields loopBound body) predRaw
-          in emitLoop setupStmts elParam elTy borrowStrEl borrowRecEl predCode
-        peelLetsToAbs outerElTy curBound curReuse stmts e =
-          let curElTy = case unwrapType outerElTy of
-                Any -> fromMaybe Any (Array.head (extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields curBound e)))
-                _ -> outerElTy
-          in case extractDirectAbsParams 1 e of
-            Just (Tuple params body) ->
-              let argTys = extractAllArgTypes (inferTypeExpr currentMod aritiesMap globalClassFields curBound e)
-                  elParam = fromMaybe "_" (Array.index params 0)
-                  inferredArgTy = fromMaybe Any (Array.index argTys 0)
-                  elTy = refineArrayElemTy arr (if unwrapType inferredArgTy == Any then curElTy else inferredArgTy)
-              in Just { setupStmts: stmts, curBound, curReuse, elParam, elTy, body }
-            Nothing -> case stripCodegenWrappers e of
-              NeutralExpr (Let mbId lvl val inner) ->
-                let nm = localIdentOf mbId lvl
-                    valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-                    valAlive = Set.union alive (freeVariables inner)
-                    valCode = emitExpr renames valueEnums currentMod allZeroArity curReuse argLoop aritiesMap globalClassFields curBound valAlive false val
-                    stmt = if nm == "_" then "    let _ = " <> valCode <> ";\n" else "    let mut " <> nm <> " = " <> valCode <> ";\n"
-                    nextBound = if nm == "_" then curBound else Map.insert nm valTy curBound
-                    nextReuse = if nm == "_" then curReuse else shadowReuseVars [ nm ] curReuse
-                in peelLetsToAbs curElTy nextBound nextReuse (stmts <> stmt) inner
-              _ -> Nothing
-        tryDirectCallEta = case stripCodegenWrappers pred of
-          _ | Just fullName <- directCallName currentMod pred
-            , not (Set.member fullName allZeroArity)
-            , Just fnTy <- Map.lookup fullName aritiesMap
-            , [ elArgTy ] <- extractAllArgTypes fnTy ->
-                let elIdent = Just (Ident "__purust_aa_el")
-                    elLvl = Level (-1)
-                    body = NeutralExpr (App pred (NonEmptyArray.singleton (NeutralExpr (Local elIdent elLvl))))
-                in Just { elParam: "__purust_aa_el", elTy: refineArrayElemTy arr elArgTy, body }
-          NeutralExpr (App g partialArgs)
-            | pArr <- NonEmptyArray.toArray partialArgs
-            , Just fullName <- directCallName currentMod g
-            , not (Set.member fullName allZeroArity)
-            , Just fnTy <- Map.lookup fullName aritiesMap
-            , argTys <- extractAllArgTypes fnTy
-            , Array.length argTys == Array.length pArr + 1
-            , Array.all (\a -> isJust (localVarName a) || isTrivialPureArg a) pArr
-            , not (Set.member "__purust_aa_el" (freeVariables pred)) ->
-                let elIdent = Just (Ident "__purust_aa_el")
-                    elLvl = Level (-1)
-                    elArgTy = fromMaybe Any (Array.last argTys)
-                    body = NeutralExpr (App g (NonEmptyArray.snoc partialArgs (NeutralExpr (Local elIdent elLvl))))
-                in Just { elParam: "__purust_aa_el", elTy: refineArrayElemTy arr elArgTy, body }
-          _ -> Nothing
-      in case peelLetsToAbs Any bound baseCtx "" pred of
-        Just r -> emitInlined r.setupStmts r.curBound r.curReuse r.elParam r.elTy r.body
-        Nothing -> case tryDirectCallEta of
-          Just r -> emitInlined "" bound baseCtx r.elParam r.elTy r.body
-          Nothing ->
-            let predTy = inferTypeExpr currentMod aritiesMap globalClassFields bound pred
-                pArgTy = refineArrayElemTy arr (fromMaybe Any (Array.head (extractAllArgTypes predTy)))
-                pRetTy = extractFinalRetType predTy
-                retIsBool = unwrapType pRetTy == Boolean
-                targetPredTy = Func [ pArgTy ] (if retIsBool then Boolean else Any)
-                predFnCode = boxToWithAlive targetPredTy bound alive pred
-                setupStmts = "    let __aa_pred = " <> predFnCode <> ";\n"
-                invokeRaw = "(__aa_pred).invoke(__aa_v_el)"
-                predCode = if retIsBool then invokeRaw else boxUnbox renames valueEnums globalClassFields currentMod Boolean Any invokeRaw
-            in emitLoop setupStmts "__aa_v_el" pArgTy false false predCode
 
     _ -> "unimplemented!()"

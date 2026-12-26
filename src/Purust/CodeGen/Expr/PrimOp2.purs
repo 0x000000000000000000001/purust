@@ -17,8 +17,8 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
-import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Types (UnboxedRetKind(..), STArrElemKind(..), ExprCtx)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32MulWith, isLargeIntMulLiteral, isNativeInt32ExprWith, literalPositiveInt32, literalPowerOfTwoMask, viewSliceOf)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, emitFastRemEuclidI32)
@@ -577,6 +577,8 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
               else if not view.boxed then "*" <> ev.elVar
               else case unwrapType aTy of
                 Array Int -> "match " <> ev.elVar <> " { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
+                Array Number -> "match " <> ev.elVar <> " { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() }"
+                Array elT | isFloat32Type elT -> "match " <> ev.elVar <> " { purust_core::Value::Float32(__n) => *__n, __v => __v.unwrap_float32() }"
                 _ -> ev.elVar <> ".clone()"
             _ ->
               let idxUsize = "(" <> idxCode <> ") as usize"
@@ -584,6 +586,8 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
               else if not view.boxed then view.arg <> "[" <> idxUsize <> "]"
               else case unwrapType aTy of
                 Array Int -> "match &" <> view.arg <> "[" <> idxUsize <> "] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
+                Array Number -> "match &" <> view.arg <> "[" <> idxUsize <> "] { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() }"
+                Array elT | isFloat32Type elT -> "match &" <> view.arg <> "[" <> idxUsize <> "] { purust_core::Value::Float32(__n) => *__n, __v => __v.unwrap_float32() }"
                 _ -> view.arg <> "[" <> idxUsize <> "].clone()"
           Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
             Just (Tuple nm sliceVar) ->
@@ -600,15 +604,36 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     Array Number -> "match &" <> sliceVar <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() }"
                     Array elT | isFloat32Type elT -> "match &" <> sliceVar <> "[(" <> idxCode <> ") as usize] { purust_core::Value::Float32(__n) => *__n, __v => __v.unwrap_float32() }"
                     _ -> sliceVar <> "[(" <> idxCode <> ") as usize].clone()"
-                  Tuple Nothing Nothing ->
-                    let aStrRawBorrowed = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
-                        aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
-                        indexed = "(" <> aStr <> ").array_get((" <> idxCode <> ") as usize)"
-                    in case unwrapType aTy of
-                      Array Int -> "(" <> aStr <> ").array_get_int((" <> idxCode <> ") as usize)"
-                      Array Number -> "(" <> aStr <> ").array_get_number((" <> idxCode <> ") as usize)"
-                      Array elT | isFloat32Type elT -> "(" <> aStr <> ").array_get_float32((" <> idxCode <> ") as usize)"
-                      _ -> indexed
+                  Tuple Nothing Nothing -> case localVarName a >>= flip Map.lookup reuseContext.borrowedFrozenSTArrs of
+                    Just fz ->
+                      let idxUsize = "(" <> idxCode <> ") as usize"
+                          expectedOutTy = case unwrapType aTy of
+                            Array Int -> Int
+                            Array Number -> Number
+                            Array elT | isFloat32Type elT -> elT
+                            _ -> Any
+                          rawElem = case fz.elemKind of
+                            STArrInt -> "(" <> fz.vecVar <> "[" <> idxUsize <> "] as i64)"
+                            STArrNumber -> fz.vecVar <> "[" <> idxUsize <> "]"
+                            STArrBool -> fz.vecVar <> "[" <> idxUsize <> "]"
+                            STArrAdt _ _ _ -> fz.vecVar <> "[" <> idxUsize <> "].clone()"
+                            STArrBoxed -> case unwrapType aTy of
+                              Array Int -> "match &" <> fz.vecVar <> "[" <> idxUsize <> "] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
+                              Array Number -> "match &" <> fz.vecVar <> "[" <> idxUsize <> "] { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() }"
+                              Array elT | isFloat32Type elT -> "match &" <> fz.vecVar <> "[" <> idxUsize <> "] { purust_core::Value::Float32(__n) => *__n, __v => __v.unwrap_float32() }"
+                              _ -> fz.vecVar <> "[" <> idxUsize <> "].clone()"
+                      in case fz.elemKind of
+                        STArrBoxed -> rawElem
+                        _ -> boxUnbox renames valueEnums globalClassFields currentMod expectedOutTy (stArrElemType fz.elemKind) rawElem
+                    Nothing ->
+                      let aStrRawBorrowed = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
+                          aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
+                          indexed = "(" <> aStr <> ").array_get((" <> idxCode <> ") as usize)"
+                      in case unwrapType aTy of
+                        Array Int -> "(" <> aStr <> ").array_get_int((" <> idxCode <> ") as usize)"
+                        Array Number -> "(" <> aStr <> ").array_get_number((" <> idxCode <> ") as usize)"
+                        Array elT | isFloat32Type elT -> "(" <> aStr <> ").array_get_float32((" <> idxCode <> ") as usize)"
+                        _ -> indexed
       OpNumberNum OpAdd -> "(" <> aStrNum unit <> " + " <> bStrNum unit <> ")"
       OpNumberNum OpSubtract -> "(" <> aStrNum unit <> " - " <> bStrNum unit <> ")"
       OpNumberNum OpMultiply -> "(" <> aStrNum unit <> " * " <> bStrNum unit <> ")"

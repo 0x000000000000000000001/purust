@@ -30,7 +30,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level(..), Pair(..))
 import Purust.CodeGen.Ir.Analysis (matchFusedOptCall, stripEffectWrappers, tailRecEffectCall)
-import Purust.CodeGen.Ir.SimplifyBranches (detectBoxedAdtSwitch, hoistBranchCtorFields, rewriteDeadRecordBaseAccesses, rewriteDeadRecordBaseAccessesWith) as SimplifyBranchesReExport
+import Purust.CodeGen.Ir.SimplifyBranches (DeadRecPlan, DeadRecSetup, collectPropBases, detectBoxedAdtSwitch, hoistBranchCtorFields, mkDeadRecPlan, rewriteDeadRecordBaseAccesses, rewriteDeadRecordBaseAccessesWith, setupDeadRec) as SimplifyBranchesReExport
 import Purust.CodeGen.Ir.SimplifyLazy (extractInlineLazyDeferBody, inlineLocalCtorHelperLet, inlineSingleUseLazyLet, rewriteLazyDictApp, rewriteLazyForceApp, simplifyEffectBindCtorProj) as SimplifyLazyReExport
 import Purust.CodeGen.Ir.SimplifyRecords (inlineSingleStateTraverseLet, inlineVirtualRecordLet, simplifyCtorLets, simplifySingleTagSelfLet) as SimplifyRecordsReExport
 import Purust.CodeGen.Ir.SimplifyWorkers (tryBranchEtaLift, tryCurriedEffectWorker) as SimplifyWorkersReExport

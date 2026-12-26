@@ -240,7 +240,8 @@ emitUncurriedEffectAppArm { emitExpr, renames, valueEnums, currentMod, allZeroAr
                 | (fnNm == "Data_Array_ST_unsafeFreezeImpl" || fnNm == "Data_Array_ST_freezeImpl")
                 , Just nm <- localVarName arrE
                 , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars ->
-                    let canMove = not stInfo.readOnly && not (Set.member nm alive)
+                    let hasLiveBorrow = Array.any (\(Tuple fzNm fzInfo) -> fzInfo.vecVar == stInfo.vecVar && Set.member fzNm alive) (Map.toUnfoldable reuseContext.borrowedFrozenSTArrs :: Array _)
+                        canMove = not stInfo.readOnly && not (Set.member nm alive) && not hasLiveBorrow
                         vecExpr = if canMove then "std::mem::take(&mut *" <> stInfo.vecVar <> ")" else stInfo.vecVar <> ".clone()"
                     in Just $ case stInfo.elemKind of
                       STArrInt -> "crate::mk_int32_array(" <> vecExpr <> ")"

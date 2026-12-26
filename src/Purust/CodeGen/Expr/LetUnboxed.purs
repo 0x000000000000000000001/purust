@@ -75,6 +75,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
     || Map.member name reuseContext.numArraySliceVars
     || Map.member name reuseContext.f32ArraySliceVars
     || Map.member name reuseContext.boxedArraySliceVars
+    || Map.member name reuseContext.borrowedFrozenSTArrs
     || Map.member name reuseContext.flatRecSliceVars
     || Map.member name reuseContext.adtArraySliceVars
     || isJust reuseContext.countedLoopBounds
@@ -123,6 +124,7 @@ shadowLetReuseContext currentMod name val newMbLoop reuseContext =
       , numArraySliceVars = Map.delete name reuseContext.numArraySliceVars
       , f32ArraySliceVars = Map.delete name reuseContext.f32ArraySliceVars
       , boxedArraySliceVars = Map.delete name reuseContext.boxedArraySliceVars
+      , borrowedFrozenSTArrs = Map.delete name reuseContext.borrowedFrozenSTArrs
       , flatRecSliceVars = Map.delete name reuseContext.flatRecSliceVars
       , adtArraySliceVars = Map.delete name reuseContext.adtArraySliceVars
       , countedLoopBounds = reuseContext.countedLoopBounds >>= \clb ->

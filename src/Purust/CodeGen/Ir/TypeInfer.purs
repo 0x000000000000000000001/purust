@@ -23,7 +23,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.AltJoin (annotateScopedResult)
-import Purust.CodeGen.TypeRepr (extractAllArgTypes, extractFinalRetType, getArity, getTyPrefix, sanitizeIdent, stageNeutralFuncType, stripCodegenWrappers, uncurriedFnArity, unwrapType)
+import Purust.CodeGen.TypeRepr (extractAllArgTypes, extractFinalRetType, getTyPrefix, sanitizeIdent, stageNeutralFuncType, stripCodegenWrappers, uncurriedFnArity, unwrapType)
 
 -- A single App can supply parameters of both a function and its result.
 applicationResultType :: Int -> ExprType -> ExprType
@@ -261,8 +261,10 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
             -- A global alias can instantiate a polymorphic result as another
             -- function. Keep its TAST signature so boxUnbox adapts the arity.
             NeutralExpr (Var _) -> ty
-            _ | getArity ty /= getArity innerTy -> innerTy
-            _ -> ty
+            -- Keep the inner Rust function representation for locals, calls,
+            -- projections, etc. so Typed annotations do not allocate an eager
+            -- adapter closure that a caller immediately adapts back.
+            _ -> innerTy
           _, Func _ _ -> innerTy
           Func _ _, Boolean -> innerTy
           Func _ _, Int -> innerTy

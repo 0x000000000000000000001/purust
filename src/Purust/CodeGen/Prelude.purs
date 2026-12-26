@@ -22,7 +22,8 @@ import Purust.CodeGen.Prelude.Primitives (primitivesRuntimeSource)
 import Purust.CodeGen.Prelude.PursString (pursStringRuntimeSource)
 import Purust.CodeGen.Prelude.Records (RecordNames, emitRecordSectionsFiltered)
 import Purust.CodeGen.Prelude.Records (RecordNames) as RecordsReExport
-import Purust.CodeGen.Prelude.ValueImpl (fastExnAndTailSource, valueCoreMethodsSource)
+import Purust.CodeGen.Prelude.FastExn (fastExnAndTailSource)
+import Purust.CodeGen.Prelude.ValueImpl (valueCoreMethodsSource)
 import Purust.ModuleValues as ModuleValues
 import Purust.NativeArrays as NativeArrays
 import Purust.RecordFields as RecordFields
@@ -77,6 +78,26 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
         "            Func" <> show arity <> "::Static(f) => f(" <> callArgNames <> "),\n" <>
         "            Func" <> show arity <> "::Shared(rc) => rc(" <> callArgNames <> "),\n" <>
         "        }\n" <>
+        "    }\n" <>
+        "    #[inline]\n" <>
+        "    pub fn try_unwrap_orig<F: Clone + 'static>(&self) -> Option<F> {\n" <>
+        "        match self {\n" <>
+        "            Func" <> show arity <> "::Shared(rc) => __purust_func_adapters::get_cloned::<F>(std::rc::Rc::as_ptr(rc) as *const () as usize),\n" <>
+        "            Func" <> show arity <> "::Static(_) => None,\n" <>
+        "        }\n" <>
+        "    }\n" <>
+        "    #[inline]\n" <>
+        "    pub fn adapted<Orig: Clone + 'static, C: Fn(" <> args <> ") -> R + 'static>(orig: Orig, call: C) -> Self where " <> typeParamsWithBounds <> " {\n" <>
+        "        let mut ptr_slot: usize = 0;\n" <>
+        "        let rc_concrete = std::rc::Rc::new_cyclic(|w| {\n" <>
+        "            let ptr = w.as_ptr() as *const () as usize;\n" <>
+        "            ptr_slot = ptr;\n" <>
+        "            let _guard = __purust_func_adapters::Guard(ptr);\n" <>
+        "            move |" <> callParams <> "| -> R { let _ = &_guard; call(" <> callArgNames <> ") }\n" <>
+        "        });\n" <>
+        "        __purust_func_adapters::insert(ptr_slot, std::boxed::Box::new(orig));\n" <>
+        "        let rc_dyn: std::rc::Rc<dyn Fn(" <> args <> ") -> R + 'static> = rc_concrete;\n" <>
+        "        Func" <> show arity <> "::Shared(rc_dyn)\n" <>
         "    }\n" <>
         "}\n\n" <>
         "impl<" <> typeParamsWithBounds <> "> std::ops::Deref for Func" <> show arity <> "<" <> typeParamsWithRet <> "> {\n" <>
@@ -160,6 +181,35 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "pub struct TypedFuncBox {\n" <>
   "    pub dynamic: Value,\n" <>
   "    pub typed: Box<dyn std::any::Any>,\n" <>
+  "}\n\n" <>
+  "mod __purust_func_adapters {\n" <>
+  "    use std::collections::HashMap;\n" <>
+  "    // __PURUST_FUNC_ADAPTERS_STORAGE_BEGIN__\n" <>
+  "    std::thread_local! {\n" <>
+  "        static TABLE: std::cell::RefCell<HashMap<usize, std::boxed::Box<dyn std::any::Any>>> = std::cell::RefCell::new(HashMap::new());\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn insert(ptr: usize, orig: std::boxed::Box<dyn std::any::Any>) {\n" <>
+  "        TABLE.with(|t| { t.borrow_mut().insert(ptr, orig); });\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn get_cloned<F: Clone + 'static>(ptr: usize) -> Option<F> {\n" <>
+  "        TABLE.with(|t| {\n" <>
+  "            let map = t.borrow();\n" <>
+  "            if map.is_empty() { return None; }\n" <>
+  "            map.get(&ptr).and_then(|b| b.downcast_ref::<F>()).cloned()\n" <>
+  "        })\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn remove(ptr: usize) {\n" <>
+  "        TABLE.with(|t| { let _ = t.borrow_mut().remove(&ptr); });\n" <>
+  "    }\n" <>
+  "    // __PURUST_FUNC_ADAPTERS_STORAGE_END__\n" <>
+  "    pub struct Guard(pub usize);\n" <>
+  "    impl Drop for Guard {\n" <>
+  "        #[inline]\n" <>
+  "        fn drop(&mut self) { remove(self.0); }\n" <>
+  "    }\n" <>
   "}\n\n" <>
   "pub enum Value {\n" <>
   "    Unit,\n" <>

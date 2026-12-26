@@ -79,6 +79,7 @@ runInit exitFailure initArgs = do
                     , "  ./" <> pkgName
                     , ""
                     , "Fast dev loop:"
+                    , "  purust --dev --daemon --main Main -o " <> pkgName
                     , "  purust --dev --watch --main Main -o " <> pkgName
                     ]
 

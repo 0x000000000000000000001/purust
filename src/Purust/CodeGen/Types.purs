@@ -383,6 +383,7 @@ type ReuseContext =
   , intRefVars :: Map String { valVar :: String, isST :: Boolean, trackWritten :: Maybe String }
   , valRefVars :: Map String { valVar :: String, isST :: Boolean }
   , intSTArrVars :: Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
+  , borrowedFrozenSTArrs :: Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
   , intArraySliceVars :: Map String String
   , int32SliceVars :: Set String
   , sliceOnlyIntVars :: Set String
@@ -753,9 +754,7 @@ derive instance eqScopedEnvValKind :: Eq ScopedEnvValKind
 type ScopedEnvFnSpec = { fullName :: String, arity :: Int, envIdx :: Int, keyKind :: ScopedEnvKeyKind, valKind :: ScopedEnvValKind }
 
 data WorklistSlotKind = WlInt | WlNumber | WlBoolean | WlChar | WlString
-
 derive instance eqWorklistSlotKind :: Eq WorklistSlotKind
-
 type WorklistTupleParam =
   { paramIdx :: Int, curVar :: String, nextVar :: String, snocFieldKey :: String, fstKind :: WorklistSlotKind, sndKind :: WorklistSlotKind }
 

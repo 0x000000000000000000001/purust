@@ -88,6 +88,7 @@ clearNestedFnLocals ctx = (clearBranchTargets ctx)
   , numArraySliceVars = Map.empty
   , f32ArraySliceVars = Map.empty
   , boxedArraySliceVars = Map.empty
+  , borrowedFrozenSTArrs = Map.empty
   , flatRecSliceVars = Map.empty
   , adtArraySliceVars = Map.empty
   , countedLoopBounds = Nothing
@@ -168,6 +169,7 @@ shadowReuseVars names ctx =
           || Map.member s r.numArraySliceVars
           || Map.member s r.f32ArraySliceVars
           || Map.member s r.boxedArraySliceVars
+          || Map.member s r.borrowedFrozenSTArrs
           || Map.member s r.flatRecSliceVars
           || Map.member s r.adtArraySliceVars
           || isJust r.countedLoopBounds
@@ -240,6 +242,7 @@ shadowReuseVars names ctx =
             , numArraySliceVars = Map.delete s r.numArraySliceVars
             , f32ArraySliceVars = Map.delete s r.f32ArraySliceVars
             , boxedArraySliceVars = Map.delete s r.boxedArraySliceVars
+            , borrowedFrozenSTArrs = Map.delete s r.borrowedFrozenSTArrs
             , flatRecSliceVars = Map.delete s r.flatRecSliceVars
             , adtArraySliceVars = Map.delete s r.adtArraySliceVars
             , countedLoopBounds = r.countedLoopBounds >>= \clb ->
@@ -324,6 +327,7 @@ isSpecialLocalVar r v =
     || Map.member v r.numArraySliceVars
     || Map.member v r.f32ArraySliceVars
     || Map.member v r.boxedArraySliceVars
+    || Map.member v r.borrowedFrozenSTArrs
     || Map.member v r.flatRecSliceVars
     || Map.member v r.adtArraySliceVars
     || Map.member v r.downcastAdtVars
@@ -447,6 +451,7 @@ emptyReuseContext =
   , numArraySliceVars: Map.empty
   , f32ArraySliceVars: Map.empty
   , boxedArraySliceVars: Map.empty
+  , borrowedFrozenSTArrs: Map.empty
   , flatRecSliceVars: Map.empty
   , adtArraySliceVars: Map.empty
   , plainScalarAdts: Set.empty

@@ -6,6 +6,77 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
+### Added
+
+- **Reproducible Cargo lockfile enforcement (`--locked`)**:
+  - Added the `--locked` CLI flag across all compiler hosts (JS, Rust, Go) to
+    pass `--locked` directly to `cargo build`, and synchronized root
+    `./Cargo.lock` into the generated workspace even for pure-PureScript or
+    stdlib-only projects without a root `Cargo.toml`.
+- **Native system and server library capabilities (`purust-node-*`)**:
+  - Migrated `purust-node-http` and `purust-node-net` TLS support from
+    `native-tls` (system OpenSSL) to pure-Rust `rustls` (`ring`,
+    `rustls-pki-types`, `webpki-roots`), enabling fully static Linux musl
+    builds without external OpenSSL libraries.
+  - Added streaming HTTP/1.1 request/response framing to `purust-node-http`
+    (`Content-Length` bodies of arbitrary size, `Transfer-Encoding: chunked`
+    decoding and encoding, and multi-request HTTP/1.1 `keep-alive` connection
+    reuse).
+  - Implemented real Unix domain (IPC) sockets (`listenIpc`, `connectIpc`,
+    `createConnectionIpc`, `addressIpc`, and socket file cleanup on close) in
+    `purust-node-net`.
+  - Implemented real POSIX signal interception (`libc::sigaction` with an
+    async-signal-safe self-pipe dispatcher and automatic `SIG_DFL` restore) in
+    `purust-node-process`.
+- **Runtime, memory, and operational documentation**:
+  - Documented non-collecting reference counting and cycle avoidance, default
+    main/worker stack sizes (`PURUST_STACK_SIZE`, `PURUST_AFF_WORKERS`),
+    `unsafe` runtime internals vs zero-`unsafe` FFI handle contracts,
+    cross-compilation/static musl usage, third-party binary license notices,
+    and `PURUST_NATIVE_OPT_LEVEL` / native compiler binary size breakdown
+    across `README.md`, `docs/cli.md`, `docs/ffi.md`, `docs/ffi-ownership.md`,
+    and `docs/limitations.md`.
+
+### Fixed
+
+- **Eliminated quadratic closure adapter chaining in recursive dictionary calls
+  (`AbsEmit`, `TypeInfer`, `Prelude`, `Boxing`, `Threading`)**:
+  - Fixed `FuncN` adapter wrapping when recursive polymorphic calls pass a
+    function value through type-changing boundaries (such as `Data.List.Types.bindList`
+    in list comprehensions), cutting 16k-element recursive chains from ~2.0 s
+    to ~1-2 ms (>1000x faster, linear `O(n)`).
+- **Eliminated quadratic `STArray.unsafeFreeze` / `freeze` array cloning
+  (`LocalSTArrayOpt`, `Effects`, `PrimOp1`, `PrimOp2`, `PBO`)**:
+  - Added read-only borrowed slice tracking for frozen local `STArray` values
+    (eliminating `O(n^2)` copies inside loops such as `Data.Array.nubBy`,
+    cutting 8k record deduplication from 161.9 ms to 0.49 ms / 330x faster),
+    fixed `Array Number`/`Array Float32` slice unboxing in `viewSliceOf`, and
+    unwrapped `SemTyped`/`SemTypeApp` in PBO `partial_unsafe_unsafePartial`.
+- **Perceus in-place reuse through unboxed closed-record returns
+  (`SimplifyBranches`, `LocalLitEmit`)**:
+  - Extended Perceus dead-record disassembly (`deadRecPlan`) to
+    `UnboxedRecord` and `UnboxedClosedRecord` return sites and preserved nested
+    closed-record types across `stagedBound`, keeping returned collections
+    uniquely owned (`Rc::strong_count == 1`) instead of triggering CoW clones
+    (up to 2.1x faster on real DAG folds with compact `Ref` representations).
+- **Embedded `mu` frontend typechecker parity (`mu`)**:
+  - Added `EscapedSkolem` (matching `purs 0.15` including existential `mutate`
+    and `MonoLocalBinds` rules) and `TransitiveExportError` checks to `mu`
+    with 20 parity regression tests.
+- **Maintainability module ceilings**:
+  - Split `Purust.CodeGen.Array.EmitAnyAll` out of `EmitBasic.purs` and
+    `Purust.CodeGen.Prelude.FastExn` out of `ValueImpl.purs`, bringing all 339
+    compiler modules under the 800-line ceiling (`npm run check` green).
+
+### Dependencies
+
+- Pinned embedded `mu` (`a7e0bc55a764`), `purescript-backend-optimizer`
+  (`faaa1e9280af`), `purust-node-http` (`56250572dd37`), `purust-node-net`
+  (`f090b25c358f`), and `purust-node-process` (`0e13b15d604a`) in
+  `bootstrap-sources.json` and `flake.nix`.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added

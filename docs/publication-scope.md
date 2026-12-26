@@ -9,7 +9,7 @@ dated verification evidence, see the [Quality record](quality.md).
 | Item | Value |
 | --- | --- |
 | Package | `purust` |
-| Source version | [`package.json`](../package.json) (`1.1.0`) |
+| Source version | [`package.json`](../package.json) (`1.2.0`) |
 | Compatibility | SemVer `1.x` (CLI flags, idiomatic & legacy `.rs` FFI contracts, root `Cargo.toml` dependency integration) |
 | License | MIT ([`LICENSE`](../LICENSE)) |
 | Pinned inputs | [`bootstrap-sources.json`](../bootstrap-sources.json) |

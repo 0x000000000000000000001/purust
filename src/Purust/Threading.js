@@ -326,13 +326,83 @@ export const threadedModuleRust = modKey => perceusTypes => upgradeFfiRc => sour
   return preOut + ffiOut + postOut;
 };
 
-export const threadedPrelude = source => mapCode(source, code => ownershipWithPrefix(code, "crate::")
+const THREADED_FUNC_ADAPTERS_STORAGE = `    const SHARDS: usize = 64;
+    #[repr(align(64))]
+    struct AdapterShard {
+        count: std::sync::atomic::AtomicUsize,
+        map: std::sync::RwLock<HashMap<usize, std::boxed::Box<dyn std::any::Any + Send + Sync>>>,
+    }
+    static GLOBAL_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static TABLE: std::sync::OnceLock<std::boxed::Box<[AdapterShard; SHARDS]>> = std::sync::OnceLock::new();
+    #[inline(always)]
+    fn shard_idx(ptr: usize) -> usize {
+        ((ptr >> 5).wrapping_mul(0x9e37_79b9_7f4a_7c15usize)) & (SHARDS - 1)
+    }
+    #[inline]
+    fn table() -> &'static [AdapterShard; SHARDS] {
+        TABLE.get_or_init(|| {
+            std::boxed::Box::new(std::array::from_fn(|_| AdapterShard {
+                count: std::sync::atomic::AtomicUsize::new(0),
+                map: std::sync::RwLock::new(HashMap::new()),
+            }))
+        })
+    }
+    #[inline]
+    pub fn insert(ptr: usize, orig: std::boxed::Box<dyn std::any::Any + Send + Sync>) {
+        let shard = &table()[shard_idx(ptr)];
+        if let Ok(mut map) = shard.map.write() {
+            if map.insert(ptr, orig).is_none() {
+                shard.count.fetch_add(1, std::sync::atomic::Ordering::Release);
+                GLOBAL_COUNT.fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
+        }
+    }
+    #[inline]
+    pub fn get_cloned<F: Clone + Send + Sync + 'static>(ptr: usize) -> Option<F> {
+        if GLOBAL_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return None;
+        }
+        let shard = &table()[shard_idx(ptr)];
+        if shard.count.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return None;
+        }
+        let map = shard.map.read().ok()?;
+        map.get(&ptr).and_then(|b| b.downcast_ref::<F>()).cloned()
+    }
+    #[inline]
+    pub fn remove(ptr: usize) {
+        if GLOBAL_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return;
+        }
+        let shard = &table()[shard_idx(ptr)];
+        if shard.count.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return;
+        }
+        if let Ok(mut map) = shard.map.write() {
+            if map.remove(&ptr).is_some() {
+                GLOBAL_COUNT.fetch_sub(1, std::sync::atomic::Ordering::Release);
+                shard.count.fetch_sub(1, std::sync::atomic::Ordering::Release);
+            }
+        }
+    }`;
+
+function rewriteThreadedFuncAdapters(source) {
+  const startMarker = "    // __PURUST_FUNC_ADAPTERS_STORAGE_BEGIN__\n";
+  const endMarker = "    // __PURUST_FUNC_ADAPTERS_STORAGE_END__";
+  const startIdx = source.indexOf(startMarker);
+  if (startIdx < 0) return source;
+  const endIdx = source.indexOf(endMarker, startIdx + startMarker.length);
+  if (endIdx < 0) return source;
+  return source.slice(0, startIdx) + THREADED_FUNC_ADAPTERS_STORAGE + "\n" + source.slice(endIdx + endMarker.length);
+}
+
+export const threadedPrelude = source => rewriteThreadedFuncAdapters(mapCode(source, code => ownershipWithPrefix(code, "crate::")
   .replaceAll(") -> R>),", ") -> R + Send + Sync>),")
   .replaceAll("dyn std::any::Any>", "dyn std::any::Any + Send + Sync>")
   .replaceAll(
     "std::thread_local! { static EMPTY: UnknownType = Value::Array(std::sync::Arc::new(Vec::new())); }",
     "std::thread_local! { static EMPTY: UnknownType = crate::module_values::with_immortal_heap(|| Value::Array(std::sync::Arc::new(Vec::new()))); }"
-  ));
+  )));
 
 export const rustModules = source => {
   const modules = new Set();

@@ -6,11 +6,16 @@ module Purust.Cache.Store
   , ModuleCacheInput
   , NativeSession
   , LoadedEntry
+  , WarmMetaEntry
+  , DaemonWarmState
+  , emptyDaemonWarmState
   , PreloadedBuild
   , FreshSaveInput
+  , SavedMetaRecord
   , cacheCorruptMarker
   , prepareSession
   , preloadMeta
+  , preloadMetaWithWarm
   , promotePrefix
   , firstPromoteMissReason
   , publishOwnerImplHashes
@@ -19,14 +24,17 @@ module Purust.Cache.Store
   , loadCachedImpls
   , loadCachedRustOrFail
   , storeFreshModules
+  , storeFreshModulesWithMeta
+  , refreshWarmMeta
   , loadGlobalState
+  , loadGlobalStateWithWarm
   , saveGlobalState
   ) where
 
 import Prelude
 
 import Data.Array as Array
-import Data.Either (Either(..))
+import Data.Either (Either(..), either)
 import Data.Foldable (all, foldM, foldl)
 import Data.List (List(..))
 import Data.Map (Map)
@@ -42,6 +50,7 @@ import Data.Tuple (Tuple(..))
 import Effect (Effect, foreachE)
 import Effect.Exception (error, throwException)
 import Effect.Ref as Ref
+import Mu.Api (WarmMuCache)
 import PureScript.Backend.Optimizer.Convert (BackendImplementations, BackendModule)
 import PureScript.Backend.Optimizer.CoreFn (Ident(..), ModuleName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Observation as Observation
@@ -64,6 +73,8 @@ import Purust.Cache.Wire
   , encodeRust
   , hashImplementations
   )
+import Purust.Frontend.MuHost as Host
+import Purust.Frontend.SpagoSources (SpagoProject)
 import Purust.Parallel as Parallel
 import Purust.Workspace.Grouping as Grouping
 
@@ -113,6 +124,41 @@ type LoadedEntry =
   , selfKey :: String
   , meta :: CachedMeta
   , diskOk :: Boolean
+  }
+
+type WarmMetaEntry =
+  { meta :: CachedMeta
+  , rsPath :: String
+  , rsStamp :: String
+  , tomlPath :: String
+  , tomlStamp :: String
+  }
+
+type DaemonWarmState =
+  { muCache :: Maybe WarmMuCache
+  , project :: Maybe SpagoProject
+  , projectPruned :: Boolean
+  , metaCache :: Map String WarmMetaEntry
+  , globalState :: Maybe GlobalCacheState
+  , moduleNames :: Array String
+  , resolvedFfiPaths :: Array String
+  }
+
+emptyDaemonWarmState :: DaemonWarmState
+emptyDaemonWarmState =
+  { muCache: Nothing
+  , project: Nothing
+  , projectPruned: false
+  , metaCache: Map.empty
+  , globalState: Nothing
+  , moduleNames: []
+  , resolvedFfiPaths: []
+  }
+
+type SavedMetaRecord =
+  { selfKey :: String
+  , name :: String
+  , meta :: CachedMeta
   }
 
 type PreloadedBuild =
@@ -195,35 +241,125 @@ prepareSession ctx modules = do
       Just bad -> Left ("Cache dependency " <> bad <> " must precede " <> m.name)
       Nothing -> Right (Array.snoc acc ds)
 
+diskPathsFor
+  :: Map String String
+  -> String
+  -> String
+  -> String
+  -> { rsPath :: String, tomlPath :: String, pruned :: Boolean }
+diskPathsFor savedGroups outDir name libRsSha =
+  let
+    san = String.replaceAll (Pattern ".") (Replacement "_") name
+    soloName = "Purs_" <> san
+  in
+    case Map.lookup san savedGroups of
+      Just g | g /= soloName ->
+        { rsPath: outDir <> "/" <> g <> "/src/mods/Purs_" <> san <> ".rs"
+        , tomlPath: ""
+        , pruned: false
+        }
+      Nothing | not (Map.isEmpty savedGroups) && libRsSha == "" ->
+        { rsPath: "", tomlPath: "", pruned: true }
+      _ ->
+        let modDir = outDir <> "/" <> soloName
+        in { rsPath: modDir <> "/src/lib.rs", tomlPath: modDir <> "/Cargo.toml", pruned: false }
+
 preloadMeta :: Int -> NativeSession -> Effect (Map String LoadedEntry)
-preloadMeta jobs session = do
+preloadMeta jobs session = _.loaded <$> preloadMetaWithWarm jobs session Map.empty
+
+preloadMetaWithWarm
+  :: Int
+  -> NativeSession
+  -> Map String WarmMetaEntry
+  -> Effect { loaded :: Map String LoadedEntry, warmMeta :: Map String WarmMetaEntry }
+preloadMetaWithWarm jobs session warmIn = do
   threshold <- Grouping.readGroupThreshold
   savedGroups <-
     if Array.length session.orderedNames > threshold then Grouping.loadSavedGroupMap session.outDir
     else pure Map.empty
-  entries <- Parallel.parMapEffect jobs (loadOne savedGroups) session.orderedNames
-  pure $ Map.fromFoldable (Array.mapMaybe (\mb -> map (\e -> Tuple e.name e) mb) entries)
+  let
+    -- Partition modules into warm RAM candidates vs cold disk loads.
+    classify name = case Map.lookup name session.selfKeys of
+      Nothing -> Nothing
+      Just selfKey -> case Map.lookup selfKey warmIn of
+        Just w | w.meta.moduleName == name ->
+          let paths = diskPathsFor savedGroups session.outDir name w.meta.libRsSha
+          in
+            if paths.pruned || (w.rsPath == paths.rsPath && w.tomlPath == paths.tomlPath && w.rsStamp /= "") then
+              Just (Left { name, selfKey, warm: w, paths })
+            else
+              Just (Right { name, selfKey })
+        _ -> Just (Right { name, selfKey })
+    classified = Array.mapMaybe classify session.orderedNames
+    warmHits = Array.mapMaybe (either Just (const Nothing)) classified
+    coldNames = Array.mapMaybe (either (const Nothing) Just) classified
+    pathsToStat = Array.concatMap (\h ->
+      if h.paths.pruned then []
+      else (if h.paths.rsPath /= "" then [ h.paths.rsPath ] else [])
+        <> (if h.paths.tomlPath /= "" then [ h.paths.tomlPath ] else [])
+    ) warmHits
+  statItems <- if Array.null pathsToStat then pure [] else Host.statFilesPar pathsToStat
+  let
+    statMap = Map.fromFoldable $ map (\s ->
+      Tuple s.path (if s.exists then show s.size <> ":" <> s.mtimeNs else "")
+    ) statItems
+  warmResolved <- Parallel.parMapEffect jobs (\h -> do
+    if h.paths.pruned then
+      pure { entry: { name: h.name, selfKey: h.selfKey, meta: h.warm.meta, diskOk: true }, warm: Just (Tuple h.selfKey h.warm) }
+    else
+      let
+        rsCur = fromMaybe "" (Map.lookup h.paths.rsPath statMap)
+        tomlCur = if h.paths.tomlPath == "" then "" else fromMaybe "" (Map.lookup h.paths.tomlPath statMap)
+        stampsOk = rsCur /= "" && rsCur == h.warm.rsStamp && (h.paths.tomlPath == "" || tomlCur == h.warm.tomlStamp)
+      in
+        if stampsOk then
+          pure { entry: { name: h.name, selfKey: h.selfKey, meta: h.warm.meta, diskOk: true }, warm: Just (Tuple h.selfKey h.warm) }
+        else do
+          ok <- verifyDiskHashes h.paths h.warm.meta
+          if ok then do
+            rsSt <- if h.paths.rsPath == "" then pure "" else Bin.fileStamp h.paths.rsPath
+            tomlSt <- if h.paths.tomlPath == "" then pure "" else Bin.fileStamp h.paths.tomlPath
+            let w' = h.warm { rsStamp = rsSt, tomlStamp = tomlSt }
+            pure { entry: { name: h.name, selfKey: h.selfKey, meta: h.warm.meta, diskOk: true }, warm: Just (Tuple h.selfKey w') }
+          else
+            pure { entry: { name: h.name, selfKey: h.selfKey, meta: h.warm.meta, diskOk: false }, warm: Just (Tuple h.selfKey (h.warm { rsStamp = "", tomlStamp = "" })) }
+  ) warmHits
+  coldResolved <- Parallel.parMapEffect jobs (loadOne savedGroups) coldNames
+  let
+    coldPairs = Array.catMaybes coldResolved
+    loaded = Map.fromFoldable $
+      map (\r -> Tuple r.entry.name r.entry) warmResolved
+        <> map (\r -> Tuple r.entry.name r.entry) coldPairs
+    warmMeta = Map.fromFoldable $
+      Array.mapMaybe _.warm warmResolved
+        <> Array.mapMaybe _.warm coldPairs
+  pure { loaded, warmMeta }
   where
-  loadOne savedGroups name = case Map.lookup name session.selfKeys of
-    Nothing -> pure Nothing
-    Just selfKey -> do
-      bytes <- Bin.loadCacheMeta session.directory selfKey name
-      mbMeta <- decodeMeta bytes
-      case mbMeta of
-        Just meta | meta.moduleName == name -> do
-          let san = String.replaceAll (Pattern ".") (Replacement "_") name
-              soloName = "Purs_" <> san
-          diskOk <- case Map.lookup san savedGroups of
-            Just g | g /= soloName ->
-              Bin.fileMatchesSha256 (session.outDir <> "/" <> g <> "/src/mods/Purs_" <> san <> ".rs") meta.libRsSha
-            Nothing | not (Map.isEmpty savedGroups) && meta.libRsSha == "" ->
-              pure true
-            _ -> do
-              let modDir = session.outDir <> "/" <> soloName
-              rsOk <- Bin.fileMatchesSha256 (modDir <> "/src/lib.rs") meta.libRsSha
-              if rsOk then Bin.fileMatchesSha256 (modDir <> "/Cargo.toml") meta.cargoTomlSha else pure false
-          pure (Just { name, selfKey, meta, diskOk })
-        _ -> pure Nothing
+  verifyDiskHashes paths meta
+    | paths.pruned = pure true
+    | paths.tomlPath == "" = Bin.fileMatchesSha256 paths.rsPath meta.libRsSha
+    | otherwise = do
+        rsOk <- Bin.fileMatchesSha256 paths.rsPath meta.libRsSha
+        if rsOk then Bin.fileMatchesSha256 paths.tomlPath meta.cargoTomlSha else pure false
+
+  loadOne savedGroups { name, selfKey } = do
+    bytes <- Bin.loadCacheMeta session.directory selfKey name
+    mbMeta <- decodeMeta bytes
+    case mbMeta of
+      Just meta | meta.moduleName == name -> do
+        let paths = diskPathsFor savedGroups session.outDir name meta.libRsSha
+        diskOk <- verifyDiskHashes paths meta
+        wEntry <-
+          if diskOk && not paths.pruned then do
+            rsSt <- if paths.rsPath == "" then pure "" else Bin.fileStamp paths.rsPath
+            tomlSt <- if paths.tomlPath == "" then pure "" else Bin.fileStamp paths.tomlPath
+            pure $ Just (Tuple selfKey { meta, rsPath: paths.rsPath, rsStamp: rsSt, tomlPath: paths.tomlPath, tomlStamp: tomlSt })
+          else if paths.pruned then
+            pure $ Just (Tuple selfKey { meta, rsPath: "", rsStamp: "", tomlPath: "", tomlStamp: "" })
+          else
+            pure $ Just (Tuple selfKey { meta, rsPath: paths.rsPath, rsStamp: "", tomlPath: paths.tomlPath, tomlStamp: "" })
+        pure (Just { entry: { name, selfKey, meta, diskOk }, warm: wEntry })
+      _ -> pure Nothing
 
 promotePrefix
   :: NativeSession
@@ -447,7 +583,17 @@ storeFreshModules
   -> Boolean
   -> Array FreshSaveInput
   -> Effect Int
-storeFreshModules jobs session live alreadyHashed fresh = do
+storeFreshModules jobs session live alreadyHashed fresh =
+  _.stored <$> storeFreshModulesWithMeta jobs session live alreadyHashed fresh
+
+storeFreshModulesWithMeta
+  :: Int
+  -> NativeSession
+  -> Bin.LiveState
+  -> Boolean
+  -> Array FreshSaveInput
+  -> Effect { stored :: Int, savedMetas :: Array SavedMetaRecord }
+storeFreshModulesWithMeta jobs session live alreadyHashed fresh = do
   implHashMap <-
     if alreadyHashed then pure Map.empty
     else do
@@ -459,10 +605,11 @@ storeFreshModules jobs session live alreadyHashed fresh = do
     Bin.setOwnerIfaceHash live item.name item.meta.interfaceHash
   Bin.freezeLiveState live
   results <- Parallel.parMapEffect jobs (saveOne implHashMap) fresh
-  pure (Array.length (Array.filter identity results))
+  let savedMetas = Array.catMaybes results
+  pure { stored: Array.length savedMetas, savedMetas }
   where
   saveOne implHashMap item = case Map.lookup item.name session.selfKeys of
-    Nothing -> pure false
+    Nothing -> pure Nothing
     Just selfKey -> do
       hashes <- case Map.lookup item.name implHashMap of
         Just hs -> pure hs
@@ -472,7 +619,7 @@ storeFreshModules jobs session live alreadyHashed fresh = do
         Just reads -> collectReadImpls live reads.implementations
       depIfaces <- collectDepIfaces live item.depOwners
       case mbReadImpls of
-        Nothing -> pure false
+        Nothing -> pure Nothing
         Just readImpls -> do
           let
             readDirectives = case item.reads of
@@ -489,7 +636,47 @@ storeFreshModules jobs session live alreadyHashed fresh = do
           metaBytes <- encodeMeta finalMeta
           codeBytes <- encodeRust item.rust
           implBytes <- encodeImpls item.backend.implementations
-          Bin.saveCacheFile session.directory selfKey item.name metaBytes codeBytes implBytes
+          ok <- Bin.saveCacheFile session.directory selfKey item.name metaBytes codeBytes implBytes
+          pure (if ok then Just { selfKey, name: item.name, meta: finalMeta } else Nothing)
+
+refreshWarmMeta
+  :: NativeSession
+  -> Map String WarmMetaEntry
+  -> Array SavedMetaRecord
+  -> Array LoadedEntry
+  -> Effect (Map String WarmMetaEntry)
+refreshWarmMeta session prevWarm savedMetas reemitted = do
+  threshold <- Grouping.readGroupThreshold
+  savedGroups <-
+    if Array.length session.orderedNames > threshold then Grouping.loadSavedGroupMap session.outDir
+    else pure Map.empty
+  let
+    toStatRecs =
+      map (\r -> { selfKey: r.selfKey, name: r.name, meta: r.meta }) savedMetas
+        <> map (\e -> { selfKey: e.selfKey, name: e.name, meta: e.meta }) reemitted
+    withPaths = map (\r -> { rec: r, paths: diskPathsFor savedGroups session.outDir r.name r.meta.libRsSha }) toStatRecs
+    pathsToStat = Array.concatMap (\x ->
+      if x.paths.pruned then []
+      else (if x.paths.rsPath /= "" then [ x.paths.rsPath ] else [])
+        <> (if x.paths.tomlPath /= "" then [ x.paths.tomlPath ] else [])
+    ) withPaths
+  statItems <- if Array.null pathsToStat then pure [] else Host.statFilesPar pathsToStat
+  let
+    statMap = Map.fromFoldable $ map (\s ->
+      Tuple s.path (if s.exists then show s.size <> ":" <> s.mtimeNs else "")
+    ) statItems
+    freshEntries = Map.fromFoldable $ map (\x ->
+      Tuple x.rec.selfKey
+        { meta: x.rec.meta
+        , rsPath: x.paths.rsPath
+        , rsStamp: if x.paths.rsPath == "" then "" else fromMaybe "" (Map.lookup x.paths.rsPath statMap)
+        , tomlPath: x.paths.tomlPath
+        , tomlStamp: if x.paths.tomlPath == "" then "" else fromMaybe "" (Map.lookup x.paths.tomlPath statMap)
+        }
+    ) withPaths
+    liveKeys = Set.fromFoldable (Array.fromFoldable (Map.values session.selfKeys))
+    keptPrev = Map.filterKeys (\k -> Set.member k liveKeys) prevWarm
+  pure (Map.union freshEntries keptPrev)
 
 collectReadImpls
   :: Bin.LiveState
@@ -529,6 +716,11 @@ loadGlobalState session = do
   decodeGlobalState bytes >>= case _ of
     Just st | st.contextKey == session.contextKey -> pure (Just st)
     _ -> pure Nothing
+
+loadGlobalStateWithWarm :: NativeSession -> Maybe GlobalCacheState -> Effect (Maybe GlobalCacheState)
+loadGlobalStateWithWarm session = case _ of
+  Just st | st.contextKey == session.contextKey -> pure (Just st)
+  _ -> loadGlobalState session
 
 saveGlobalState :: NativeSession -> GlobalCacheState -> Effect Boolean
 saveGlobalState session st = do

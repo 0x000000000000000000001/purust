@@ -572,14 +572,33 @@ fn random_tmp_suffix() -> String {
     format!("{pid}.{seq:x}")
 }
 
+fn abs_dir_key(dir: &Path) -> String {
+    if dir.is_absolute() {
+        dir.to_string_lossy().into_owned()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(dir).to_string_lossy().into_owned()
+    } else {
+        dir.to_string_lossy().into_owned()
+    }
+}
+
 fn ensure_cache_dir(dir: &Path) -> std::io::Result<()> {
-    let key = dir.to_string_lossy().into_owned();
+    let key = abs_dir_key(dir);
     let set = CREATED_DIRS.get_or_init(|| Mutex::new(FxHashSet::default()));
     {
         if set.lock().unwrap().contains(&key) {
             return Ok(());
         }
     }
+    std::fs::create_dir_all(dir)?;
+    set.lock().unwrap().insert(key);
+    Ok(())
+}
+
+fn recreate_cache_dir(dir: &Path) -> std::io::Result<()> {
+    let key = abs_dir_key(dir);
+    let set = CREATED_DIRS.get_or_init(|| Mutex::new(FxHashSet::default()));
+    set.lock().unwrap().remove(&key);
     std::fs::create_dir_all(dir)?;
     set.lock().unwrap().insert(key);
     Ok(())
@@ -634,6 +653,17 @@ pub fn saveCacheFile(
     let tmp = file.with_extension(format!("bin.{}.tmp", random_tmp_suffix()));
     let mut f = match OpenOptions::new().write(true).create_new(true).open(&tmp) {
         Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = file.parent() {
+                if recreate_cache_dir(parent).is_err() {
+                    return false;
+                }
+            }
+            match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+                Ok(f) => f,
+                Err(_) => return false,
+            }
+        }
         Err(_) => return false,
     };
     if f.write_all(&buf).is_err() {

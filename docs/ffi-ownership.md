@@ -2,7 +2,7 @@
 
 PureScript values can be aliased freely (`let h2 = h1`) and `Effect` / `Aff` actions can be replayed. To keep that semantics sound without `unsafe`, `purust` stores every `foreign import data H` handle behind `Rc<H>` (or `Arc<H>` when `Aff` / async FFI is reachable).
 
-As a result, read-only `&H` handles stay completely unwrapped (`Rc<H>` / `Arc<H>` with zero overhead), while `&mut H` and non-`Clone` by-value moves (`H`) in `Effect` / `EffectFnAff` are wrapped automatically by `purust` with safe runtime guards (`RefCell` / `Mutex` / `Option`). In practice, real Cargo crates map cleanly onto four progressive patterns, all using **100% safe Rust (zero `unsafe`)** and **100% standard PureScript**.
+As a result, read-only `&H` handles stay completely unwrapped (`Rc<H>` / `Arc<H>` with zero overhead), while `&mut H` and non-`Clone` by-value moves (`H`) in `Effect` / `EffectFnAff` are wrapped automatically by `purust` with safe runtime guards (`RefCell` / `Mutex` / `Option`). In practice, real Cargo crates map cleanly onto four progressive patterns, all using **100% safe user Rust (zero `unsafe` at the FFI boundary; internal runtime `unsafe` stays isolated inside `purust_core` / `perceus_ptr`)** and **100% standard PureScript**.
 
 | Need | Pattern | Guarantees | Ergonomics |
 | --- | --- | --- | --- |
@@ -266,7 +266,7 @@ Our executable experiments in [Linearity lab](../examples/linearity-lab/README.m
 1. **Ergonomics**: point-free routing (`>>>`, `tensor`, `swap`, associators) gets heavy quickly beyond small pipelines, and recovering ordinary `let`/lambda syntax requires a separate lowering stage (effectively maintaining a parallel mini-language).
 2. **`Aff`, exceptions, and cancellation**: linear encodings only prove consumption along *normal return paths*. Real async applications still need `generalBracket` + Rust `Drop` to guarantee cleanup under exceptions, timeouts, and `killFiber`.
 3. **Not zero-cost**: an extensible substructural interpreter relies on instruction descriptions and `Box<dyn Any>` slots, so it does not eliminate runtime overhead compared to `Mutex<Option<T>>`.
-4. **The four patterns above already cover practical Cargo crates**: direct idiomatic FFI, automatic `&mut H` / `H` + `generalBracket`, `ST`-style rank-2 regions, and ad-hoc `QualifiedDo` cover shared handles, `&mut`, consuming methods, compile-time scope confinement, and strict state machines in standard PureScript with zero `unsafe`.
+4. **The four patterns above already cover practical Cargo crates**: direct idiomatic FFI, automatic `&mut H` / `H` + `generalBracket`, `ST`-style rank-2 regions, and ad-hoc `QualifiedDo` cover shared handles, `&mut`, consuming methods, compile-time scope confinement, and strict state machines in standard PureScript with zero `unsafe` in user/FFI code.
 
 Substructural combinators remain a valid niche for closed synchronous EDSLs or custom protocol libraries, and [examples/linearity-lab](../examples/linearity-lab/README.md) (along with its [FFI library follow-up](../examples/linearity-lab/FFI-LIBRARY.md)) stays in this repository as a reproducible reference.
 

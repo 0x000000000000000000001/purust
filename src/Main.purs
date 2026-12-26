@@ -20,12 +20,14 @@ import Effect.Aff (Aff, runAff_, throwError)
 import Effect.Class (liftEffect)
 import Effect.Console (error)
 import Effect.Exception as Exception
+import Effect.Ref (Ref)
 import Effect.Ref as Ref
 import Main.Init (runInit)
-import Main.Options (CliOptions, parseCliOptions)
+import Main.Options (CliOptions, parseCliOptionsEffect)
 import Node.FS.Sync as FS
 import Node.Process as Process
 import PureScript.Backend.Optimizer.App (coreFnModulesFromOutput)
+import PureScript.Backend.Optimizer.Cache as PboCache
 import PureScript.Backend.Optimizer.CoreFn (Ann, Module(..), importName)
 import PureScript.Backend.Optimizer.Semantics (OptimizationProfile(..))
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
@@ -35,9 +37,11 @@ import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassField
 import Purust.Analysis.RecordLayouts (computeTypedRecordLayouts)
 import Purust.Build (buildModulesInScopeWithProfile)
 import Purust.CLI (usageText)
-import Purust.Cache.Driver (runCachedBuild)
+import Purust.Cache.Driver (runCachedBuildWithWarm)
+import Purust.Cache.Store (DaemonWarmState)
 import Purust.Cargo.Deps (loadCargoCatalog)
 import Purust.CodeGen (fieldRenames, recordStructName)
+import Purust.Daemon as Daemon
 import Purust.DataLayout (opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, foreignHandleKey, valueEnumsForModules)
 import Purust.Emission (withEffectEmitter)
 import Purust.EmitModule (computeModuleCross, emptyCrossModState, generateModuleRust, loadStandardDirectives, mergeCrossModState, readModuleInput)
@@ -64,17 +68,52 @@ foreign import exitSuccess :: Effect Unit
 main :: Effect Unit
 main = do
   args <- cliArgs
-  if Array.elem "--help" args || Array.elem "-h" args then
-    MuHost.printLine (usageText purustVersion)
-  else if Array.elem "--version" args || Array.elem "-V" args || Array.elem "-v" args then
-    MuHost.printLine ("purust " <> purustVersion)
-  else case Array.uncons args of
-    Just { head: "init", tail } ->
-      runInit exitFailure tail
-    _ -> do
-      startCpuProfile
-      runAff_ onComplete $ runCli args
+  case Array.uncons args of
+    Just { head: "daemon", tail } ->
+      Daemon.runDaemonCommand exitFailure runBuildForDaemon tail
+    _ ->
+      if Array.elem "--help" args || Array.elem "-h" args then
+        MuHost.printLine (usageText purustVersion)
+      else if Array.elem "--version" args || Array.elem "-V" args || Array.elem "-v" args then
+        MuHost.printLine ("purust " <> purustVersion)
+      else case Array.uncons args of
+        Just { head: "init", tail } ->
+          runInit exitFailure tail
+        _ ->
+          parseCliOptionsEffect args >>= case _ of
+            Left err -> do
+              error ("[purust] error: " <> err)
+              exitFailure
+            Right opts -> do
+              envDaemon <- Daemon.daemonEnvEnabled
+              noCacheEnv <- Process.lookupEnv "PURUST_NO_CACHE"
+              let
+                useDaemon =
+                  not opts.watchMode
+                    && not opts.noDaemon
+                    && (opts.daemon || (envDaemon && not opts.fromCorefn && noCacheEnv /= Just "1"))
+              if useDaemon then do
+                dRes <- Daemon.runViaDaemonClient opts.daemonSocket args
+                if not dRes.fallback then
+                  Daemon.exitWithCode dRes.exitCode
+                else
+                  runLocal false opts
+              else
+                runLocal true opts
   where
+  runLocal allowDaemonTip opts = do
+    startCpuProfile
+    runAff_ onComplete $ runCli allowDaemonTip opts
+
+  runBuildForDaemon :: Maybe (Ref DaemonWarmState) -> CliOptions -> Effect Int
+  runBuildForDaemon mbWarmRef opts = do
+    Metrics.setVerbosity opts.quiet opts.verbose
+    Daemon.runAffSync (Metrics.measure "backend total" \_ -> void (runMainWithWarm mbWarmRef opts)) >>= case _ of
+      Right _ -> pure 0
+      Left err -> do
+        error ("[purust] error: " <> err)
+        pure 1
+
   onComplete = case _ of
     Right _ -> do
       stopCpuProfile
@@ -84,9 +123,8 @@ main = do
       error ("[purust] error: " <> Exception.message err)
       exitFailure
 
-runCli :: Array String -> Aff Unit
-runCli args = do
-  opts <- parseCliOptions args
+runCli :: Boolean -> CliOptions -> Aff Unit
+runCli allowDaemonTip opts = do
   liftEffect $ Metrics.setVerbosity opts.quiet opts.verbose
 
   if opts.watchMode then
@@ -98,13 +136,26 @@ runCli args = do
       , ffiDirectory: opts.ffiDir
       , cargoToml: opts.cargoToml
       }
-      (Metrics.measure "backend total" \_ -> runMain opts)
+      (Metrics.measure "backend total" \_ -> void (runMainWithWarm Nothing opts))
   else do
     liftEffect MuHost.enableBatchMode
-    Metrics.measure "backend total" \_ -> runMain opts
+    psPhaseMs <- Metrics.measure "backend total" \_ -> runMainWithWarm Nothing opts
+    when
+      ( allowDaemonTip
+          && Daemon.isDaemonSupported
+          && not opts.quiet
+          && not opts.jsonErrors
+          && not opts.profileBuild
+          && not opts.noDaemon
+          && psPhaseMs >= 250.0
+      )
+      $ liftEffect do
+          tty <- Daemon.isInteractiveStderr
+          when tty $
+            error "[purust] tip: pass --daemon (or set PURUST_DAEMON=1) for faster incremental rebuilds"
 
-runMain :: CliOptions -> Aff Unit
-runMain opts = do
+runMainWithWarm :: Maybe (Ref DaemonWarmState) -> CliOptions -> Aff Number
+runMainWithWarm mbWarmRef opts = do
   tRunStart <- liftEffect Metrics.now
   let logProgress msg = unless (opts.quiet || opts.jsonErrors) $ Metrics.logSummary msg
   liftEffect $ logProgress ("[purust] compiling " <> opts.mainModule <> (if opts.devMode then " [dev]" else ""))
@@ -132,22 +183,25 @@ runMain opts = do
           && noCacheEnv /= Just "1"
 
   if useNativeCache then
-    runCachedBuild opts pruneToMain logProgress tRunStart
+    runCachedBuildWithWarm mbWarmRef opts pruneToMain logProgress tRunStart
   else
-    runUncachedBuild opts useMu pruneToMain logProgress tRunStart
+    runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart
+
+  tPsEnd <- liftEffect Metrics.now
 
   case opts.buildBinary of
     Just binPath -> do
       Metrics.measure "cargo build" \_ -> do
-        errMsg <- liftEffect $ Cargo.buildCargoBinary opts.outDir "purust_output" (not opts.devMode) binPath (opts.quiet || opts.jsonErrors)
+        errMsg <- liftEffect $ Cargo.buildCargoBinary opts.outDir "purust_output" (not opts.devMode) binPath (opts.quiet || opts.jsonErrors) opts.locked
         when (errMsg /= "") $
           throwError (Exception.error errMsg)
       liftEffect $ logProgress ("[purust] built executable: " <> binPath)
     Nothing ->
       liftEffect $ logProgress ("[purust] generated Rust workspace: " <> opts.outDir)
+  pure (tPsEnd - tRunStart)
 
-runUncachedBuild :: CliOptions -> Boolean -> Boolean -> (String -> Effect Unit) -> Number -> Aff Unit
-runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
+runUncachedBuild :: Maybe (Ref DaemonWarmState) -> CliOptions -> Boolean -> Boolean -> (String -> Effect Unit) -> Number -> Aff Unit
+runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
   let
     { devMode
     , threadedFlag
@@ -188,6 +242,9 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
   loadedModules <-
     if useMu then Metrics.measureVerbose "mu frontend" \_ -> do
       let spagoMode = explicitSpago || Array.null sources
+      warm0 <- liftEffect case mbWarmRef of
+        Nothing -> pure Nothing
+        Just r -> Just <$> Ref.read r
       res <- runMuFrontend
         { workspaceDir: "."
         , spagoMode
@@ -203,7 +260,14 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
         , mainModule: if explicitMain then Just mainModule else Nothing
         , pruneToMain
         , quiet: quiet || jsonErrors
+        , warmCache: warm0 >>= _.muCache
+        , cachedProject: warm0 >>= _.project
+        , cachedProjectPruned: fromMaybe false (map _.projectPruned warm0)
         }
+      liftEffect case mbWarmRef of
+        Nothing -> pure unit
+        Just r ->
+          Ref.modify_ (\st -> st { muCache = res.warmCache, project = Just res.spagoProject, projectPruned = res.usedFast, moduleNames = map _.name res.moduleEntries }) r
       pure res.modules
     else do
       dirExists <- liftEffect $ FS.exists sourceDir
@@ -378,10 +442,14 @@ runUncachedBuild opts useMu pruneToMain logProgress tRunStart = do
     let ffiPaths = Map.fromFoldable $ Array.mapMaybe (\(Tuple dotted inp) ->
           map (\p -> Tuple (String.replaceAll (Pattern ".") (Replacement "_") dotted) p) inp.ffiPath
         ) (Map.toUnfoldable moduleInputs :: Array _)
+    case mbWarmRef of
+      Nothing -> pure unit
+      Just r -> Ref.modify_ (\st -> st { resolvedFfiPaths = Array.fromFoldable (Map.values ffiPaths) }) r
     emitWorkspace
       { outDir, devMode, threaded, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts
       , allShapes: finalShapes, globalArities, finalModules, allModules
       }
+    PboCache.beginPurmetaBuild
   tWsEnd <- liftEffect Metrics.now
 
   when profileBuild $ liftEffect do

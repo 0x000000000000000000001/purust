@@ -11,6 +11,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Main.Init`<br>`src/Main/Init.purs` | Driver | `purust init` starter project scaffolding (Spago manifest, PureScript entrypoint, and idiomatic Rust FFI starter). |
 | `Main.Options`<br>`src/Main/Options.purs` | Driver | Command-line flag parsing, validation, and environment resolution for the compiler driver. |
 | `Purust.CLI`<br>`src/Purust/CLI.purs` | Driver | Command-line flag parsing helpers and formatted usage text. |
+| `Purust.Daemon`<br>`src/Purust/Daemon.purs` | Driver | Opt-in persistent Unix-socket build daemon, warm in-memory workspace cache, and idle lifecycle management. |
 | `Purust.Metrics`<br>`src/Purust/Metrics.purs` | Host | Phase timing, quiet/verbose output gating, `--profile-build` reporting, and formatted summary logging. |
 | `Purust.Version`<br>`src/Purust/Version.purs` | Driver | Generated module exposing the `package.json` compiler version string. |
 
@@ -243,6 +244,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Effect.TraversalCallEmit`<br>`src/Purust/CodeGen/Effect/TraversalCallEmit.purs` | Emit | Emits direct calls into `purust_core::typed` monomorphic traversal kernels for arrays and ranges. |
 | `Purust.CodeGen.Array.Emit`<br>`src/Purust/CodeGen/Array/Emit.purs` | Emit | Array intrinsic dispatcher delegating to basic, `mapMaybe`, unfold, traverse, fold, and sort emitters. |
 | `Purust.CodeGen.Array.EmitBasic`<br>`src/Purust/CodeGen/Array/EmitBasic.purs` | Emit | Emits basic array intrinsics: `snoc`, `enumFromTo`, `unzip`, `map`/`mapWithIndex`, and `filter`. |
+| `Purust.CodeGen.Array.EmitAnyAll`<br>`src/Purust/CodeGen/Array/EmitAnyAll.purs` | Emit | Emits short-circuiting `Data.Array.any` and `Data.Array.all` array intrinsics. |
 | `Purust.CodeGen.Array.EmitConstTraverse`<br>`src/Purust/CodeGen/Array/EmitConstTraverse.purs` | Emit | Specializes `Const`-like `Applicative` array traversals into associative flat loops or exact balanced-tree folds. |
 | `Purust.CodeGen.Array.EmitMapMaybe`<br>`src/Purust/CodeGen/Array/EmitMapMaybe.purs` | Emit | Emits `mapMaybe`, `bind`, `partition`, `span`, `zipWith`, `nub`, and structural array equality intrinsics. |
 | `Purust.CodeGen.Array.EmitUnfold`<br>`src/Purust/CodeGen/Array/EmitUnfold.purs` | Emit | Emits `fromFoldable`, `unfoldr`, and partial `foldWithIndex` array intrinsics. |
@@ -329,6 +331,7 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.CodeGen.Prelude.Arena`<br>`src/Purust/CodeGen/Prelude/Arena.purs` | Runtime | Emits the chunked scoped `TypedArena<T>` bump allocator into `purust_core`. |
 | `Purust.CodeGen.Prelude.Records`<br>`src/Purust/CodeGen/Prelude/Records.purs` | Runtime | Generates typed `Record_*` structs, `Func1`..`Func10` closures, and `RecordA` dynamic-record helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ValueImpl`<br>`src/Purust/CodeGen/Prelude/ValueImpl.purs` | Runtime | Generates the core `Value` enum, unwrapper methods, `Debug`/`PartialEq`/`Display`, and `Thunk` helpers in `purust_core`. |
+| `Purust.CodeGen.Prelude.FastExn`<br>`src/Purust/CodeGen/Prelude/FastExn.purs` | Runtime | Generates fast exception (`fast_exn`) and Church-dispatch (`church_dispatch`) runtime helpers in `purust_core`. |
 | `Purust.CodeGen.Prelude.ArrayShow`<br>`src/Purust/CodeGen/Prelude/ArrayShow.purs` | Runtime | Generates typed `Int32Array`/`NumberArray` runtime helpers and `Show` formatting kernels in `purust_core`. |
 | `Purust.CodeGen.Prelude.PerceusAdt`<br>`src/Purust/CodeGen/Prelude/PerceusAdt.purs` | Runtime | Generates `PurustPerceus`, `PurustFreeze`, `PurustBoxedType`, and `PurustBoxable` runtime glue inside `purust_core`. |
 | `Purust.CodeGen.Prelude.Primitives`<br>`src/Purust/CodeGen/Prelude/Primitives.purs` | Runtime | Generates low-level numeric, string, formatting, and slice primitives inside `purust_core`. |

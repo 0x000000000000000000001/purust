@@ -784,8 +784,43 @@ func ThreadedModuleRust(modKey string, perceusTypes []string, upgradeFfiRc bool,
 	return out.String()
 }
 
+const threadedFuncAdaptersStorage = "    static TABLE: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, std::boxed::Box<dyn std::any::Any + Send + Sync>>>> = std::sync::OnceLock::new();\n" +
+	"    #[inline]\n" +
+	"    fn table() -> &'static std::sync::Mutex<HashMap<usize, std::boxed::Box<dyn std::any::Any + Send + Sync>>> {\n" +
+	"        TABLE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))\n" +
+	"    }\n" +
+	"    #[inline]\n" +
+	"    pub fn insert(ptr: usize, orig: std::boxed::Box<dyn std::any::Any + Send + Sync>) {\n" +
+	"        if let Ok(mut map) = table().lock() { map.insert(ptr, orig); }\n" +
+	"    }\n" +
+	"    #[inline]\n" +
+	"    pub fn get_cloned<F: Clone + Send + Sync + 'static>(ptr: usize) -> Option<F> {\n" +
+	"        let map = table().lock().ok()?;\n" +
+	"        if map.is_empty() { return None; }\n" +
+	"        map.get(&ptr).and_then(|b| b.downcast_ref::<F>()).cloned()\n" +
+	"    }\n" +
+	"    #[inline]\n" +
+	"    pub fn remove(ptr: usize) {\n" +
+	"        if let Ok(mut map) = table().lock() { let _ = map.remove(&ptr); }\n" +
+	"    }"
+
+func rewriteThreadedFuncAdapters(source string) string {
+	const startMarker = "    // __PURUST_FUNC_ADAPTERS_STORAGE_BEGIN__\n"
+	const endMarker = "    // __PURUST_FUNC_ADAPTERS_STORAGE_END__"
+	startIdx := strings.Index(source, startMarker)
+	if startIdx < 0 {
+		return source
+	}
+	relEnd := strings.Index(source[startIdx+len(startMarker):], endMarker)
+	if relEnd < 0 {
+		return source
+	}
+	endIdx := startIdx + len(startMarker) + relEnd + len(endMarker)
+	return source[:startIdx] + threadedFuncAdaptersStorage + "\n" + source[endIdx:]
+}
+
 func ThreadedPrelude(source string) string {
-	return mapCode(source, func(code string) string {
+	return rewriteThreadedFuncAdapters(mapCode(source, func(code string) string {
 		s := ownershipWithPrefix(code, "crate::")
 		s = strings.ReplaceAll(s, ") -> R>),", ") -> R + Send + Sync>),")
 		s = strings.ReplaceAll(s, "dyn std::any::Any>", "dyn std::any::Any + Send + Sync>")
@@ -795,7 +830,7 @@ func ThreadedPrelude(source string) string {
 			"std::thread_local! { static EMPTY: UnknownType = crate::module_values::with_immortal_heap(|| Value::Array(std::sync::Arc::new(Vec::new()))); }",
 		)
 		return s
-	})
+	}))
 }
 
 func RustModules(source string) []string {

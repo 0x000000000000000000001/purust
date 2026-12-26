@@ -158,6 +158,11 @@ std::thread_local! {
 static MU_POOL: std::sync::OnceLock<MuWorkerPool> = std::sync::OnceLock::new();
 static BATCH_IMMORTAL: AtomicBool = AtomicBool::new(false);
 
+unsafe extern "C" {
+    fn mi_option_get(option: std::ffi::c_int) -> std::ffi::c_long;
+    fn mi_collect(force: bool);
+}
+
 pub fn enableBatchMode() {
     let enabled = std::env::var("MU_NO_IMMORTAL").ok().as_deref() != Some("1");
     BATCH_IMMORTAL.store(enabled, Ordering::Relaxed);
@@ -222,6 +227,13 @@ impl MuWorkerPool {
                                 *rem -= 1;
                                 if *rem == 0 {
                                     unsafe { (&*j.done_cv).notify_one() };
+                                }
+                                drop(rem);
+                                // In long-lived daemon mode (`mi_option_purge_delay >= 0`),
+                                // release temporary worker-thread heap segments back to the OS
+                                // asynchronously after waking the caller.
+                                if unsafe { mi_option_get(15) } >= 0 {
+                                    unsafe { mi_collect(true) };
                                 }
                             }
                         }
@@ -622,29 +634,68 @@ pub fn printCompiledSummary(output_dir: &str, quiet: bool, mod_names: &[String])
 // -----------------------------------------------------------------------------
 
 struct PackCache {
-    path: String,
+    abs_path: PathBuf,
+    mtime_ns: u128,
+    file_len: u64,
     bytes: Vec<u8>,
     index: Option<FxHashMap<String, (usize, usize)>>,
 }
 
 static PACK_CACHE: Mutex<PackCache> = Mutex::new(PackCache {
-    path: String::new(),
+    abs_path: PathBuf::new(),
+    mtime_ns: 0,
+    file_len: 0,
     bytes: Vec::new(),
     index: None,
 });
 
+fn resolve_abs_pack_path(p: &str) -> PathBuf {
+    let path = Path::new(p);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn pack_stat_token(p: &Path) -> Option<(u128, u64)> {
+    let meta = std::fs::metadata(p).ok()?;
+    let mt = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((mt, meta.len()))
+}
+
 fn invalidate_pack(c: &mut PackCache) {
-    c.path.clear();
+    c.abs_path.clear();
+    c.mtime_ns = 0;
+    c.file_len = 0;
     c.bytes.clear();
     c.index = None;
 }
 
 fn load_pack_locked(c: &mut PackCache, pack_path: &str) {
-    if c.path == pack_path && c.index.is_some() {
+    let abs = resolve_abs_pack_path(pack_path);
+    let Some((mt, len)) = pack_stat_token(&abs) else {
+        c.abs_path = abs;
+        c.mtime_ns = 0;
+        c.file_len = 0;
+        c.bytes.clear();
+        c.index = Some(FxHashMap::default());
+        return;
+    };
+    if c.abs_path == abs && c.mtime_ns == mt && c.file_len == len && c.index.is_some() {
         return;
     }
-    let Ok(data) = std::fs::read(pack_path) else {
-        c.path = pack_path.to_owned();
+    let Ok(data) = std::fs::read(&abs) else {
+        c.abs_path = abs;
+        c.mtime_ns = 0;
+        c.file_len = 0;
         c.bytes.clear();
         c.index = Some(FxHashMap::default());
         return;
@@ -666,7 +717,9 @@ fn load_pack_locked(c: &mut PackCache, pack_path: &str) {
         idx.insert(key, (k_end, v_end));
         pos = v_end;
     }
-    c.path = pack_path.to_owned();
+    c.abs_path = abs;
+    c.mtime_ns = mt;
+    c.file_len = len;
     c.bytes = data;
     c.index = Some(idx);
 }
@@ -797,7 +850,7 @@ pub fn writeColdCache(
         });
         s.spawn(move || {
             let mut sb = String::with_capacity(32 + manifest_entries.len() * 256);
-            sb.push_str("mu-externs-v2\n");
+            sb.push_str("mu-externs-v3\n");
             let _ = write!(sb, "{}", manifest_entries.len());
             for e in manifest_entries {
                 sb.push('\n');

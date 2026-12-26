@@ -276,8 +276,30 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
     absReuse = enterClosureScope paramsArr reuseContext
     capturedVars = expandLocalFnCaptures absReuse.localDirectFns (Set.difference rawBodyFvs (Set.fromFoldable paramsArr))
     arity = Array.length paramsArr
+    -- Keep function-typed parameters at their outer representation (or zero-alloc
+    -- Value-level FuncN when outer is Any) instead of eagerly wrapping them in an
+    -- Rc adapter closure at lambda entry. This prevents O(n^2) closure wrapper
+    -- chaining when recursive dictionary methods (such as List's Bind.bind)
+    -- forward a callback back to the polymorphic outer ABI.
+    effectiveParamTy :: Int -> ExprType
+    effectiveParamTy i =
+      let innerTy = fromMaybe Any (Array.index innerArgTys i)
+          outerTy = fromMaybe Any (Array.index outerArgTys i)
+          innerRepr = codegenExprTypeWithValueEnums valueEnums currentMod false innerTy
+          outerRepr = codegenExprTypeWithValueEnums valueEnums currentMod false outerTy
+      in if innerRepr == outerRepr then innerTy
+         else case unwrapType innerTy of
+           Func innerArgs _
+             | fnArity <- Array.length innerArgs
+             , fnArity > 0 && fnArity <= maxNativeFunctionArity ->
+                 case unwrapType outerTy of
+                   Func outerArgs _ | Array.length outerArgs == fnArity -> outerTy
+                   _ | outerRepr == "crate::UnknownType" || outerRepr == "purust_core::Value" ->
+                       Func (Array.replicate fnArity Any) Any
+                   _ -> innerTy
+           _ -> innerTy
     newBound = Array.foldr (\(Tuple i p) b ->
-      let pTy = fromMaybe Any (Array.index innerArgTys i)
+      let pTy = effectiveParamTy i
       in if p == "_" then b else Map.insert (sanitizeIdent p) pTy b
     ) bound (Array.mapWithIndex Tuple paramsArr)
     mustCloneOutside = closureMustCloneOutside reuseContext alive
@@ -299,7 +321,7 @@ genAdaptedAbs emitExpr renames executeEffect valueEnums currentMod allZeroArity 
       else
         let boundParams = Set.insert p st.bound
         in if Set.member p rawBodyFvs then
-             let innerTy = fromMaybe Any (Array.index innerArgTys i)
+             let innerTy = effectiveParamTy i
                  outerTy = fromMaybe Any (Array.index outerArgTys i)
                  converted = boxUnbox renames valueEnums globalClassFields currentMod innerTy outerTy ("_a" <> show i)
              in { code: "    let mut " <> sanitizeIdent p <> " = " <> converted <> ";\n" <> st.code, bound: boundParams }

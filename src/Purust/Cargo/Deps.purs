@@ -68,7 +68,6 @@ stdlibCargoDeps :: Map String CargoDepSpec
 stdlibCargoDeps = Map.fromFoldable $ map (\s -> Tuple (normalizeRustIdent s.cargoKey) s)
   [ (emptyDepSpec "fancy-regex") { version = Just "0.13" }
   , (emptyDepSpec "libc") { version = Just "0.2.189" }
-  , (emptyDepSpec "native-tls") { version = Just "0.2.18" }
   , (emptyDepSpec "num-bigint-dig") { version = Just "0.8.6", defaultFeatures = Just false }
   , (emptyDepSpec "num-traits") { version = Just "0.2.19" }
   , (emptyDepSpec "rand") { version = Just "0.10.2" }
@@ -76,6 +75,15 @@ stdlibCargoDeps = Map.fromFoldable $ map (\s -> Tuple (normalizeRustIdent s.carg
       { version = Just "0.4"
       , defaultFeatures = Just false
       , features = [ "alloc", "syntax", "meta", "nfa", "dfa", "hybrid" ]
+      }
+  , (emptyDepSpec "rustls")
+      { version = Just "0.23"
+      , defaultFeatures = Just false
+      , features = [ "ring", "std", "tls12" ]
+      }
+  , (emptyDepSpec "rustls-pki-types")
+      { version = Just "1"
+      , features = [ "std" ]
       }
   , (emptyDepSpec "ryu-js") { version = Just "1.0.3" }
   , (emptyDepSpec "tokio")
@@ -86,6 +94,7 @@ stdlibCargoDeps = Map.fromFoldable $ map (\s -> Tuple (normalizeRustIdent s.carg
       { version = Just "1.26.1"
       , features = [ "v3", "v4", "v5" ]
       }
+  , (emptyDepSpec "webpki-roots") { version = Just "1" }
   ]
 
 emptyCargoCatalog :: CargoCatalog
@@ -111,8 +120,10 @@ loadCargoCatalog explicitPath = do
       hasDefault <- FS.exists "Cargo.toml"
       if hasDefault then
         readAndParse cwd "Cargo.toml"
-      else
-        pure (Right emptyCargoCatalog)
+      else do
+        hasRootLock <- FS.exists "Cargo.lock"
+        let lockPath = if hasRootLock then Just (resolveRelativePath cwd "Cargo.lock") else Nothing
+        pure (Right (emptyCargoCatalog { lockPath = lockPath }))
   where
   readAndParse cwd path = do
     content <- FS.readTextFile UTF8 path

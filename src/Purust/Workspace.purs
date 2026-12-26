@@ -11,7 +11,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Either (Either(..))
-import Data.Foldable (foldl)
+import Data.Foldable (foldl, for_)
 import Data.FunctorWithIndex (mapWithIndex)
 import Data.List as List
 import Data.Map (Map)
@@ -20,6 +20,7 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Newtype (unwrap)
 import Data.Set as Set
 import Data.String as String
+import Data.String.CodeUnits as SCU
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
@@ -406,7 +407,7 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
         <> "        .and_then(|value| value.parse::<usize>().ok())\n"
         <> "        .filter(|size| *size > 0)\n"
         <> "        .unwrap_or(1024 * 1024 * 1024);\n"
-        <> (if threaded then "    let _phase_arena = perceus_ptr::PhaseArena::enter();\n" else "")
+        <> (if threaded then "    let _phase_arena = perceus_ptr::PhaseArena::enter_process();\n" else "")
         <> "    let failed = std::thread::Builder::new()\n"
         <> "        .name(\"purust-main\".to_owned())\n"
         <> "        .stack_size(stack_size)\n"
@@ -459,11 +460,26 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
       when changed (PerceusLowering.savePerceusCache outDir planP.planKey infoMap)
       pure { perceusPlan: planP, perceusChanged: changed }
 
+  pruneStaleCrateDirs outDir (Set.fromFoldable workspaceMemberNames)
+
   case mbGroupPlan of
     Nothing ->
       emitUngroupedCrates jobs outDir threaded perceusPlan perceusChanged resolvedCargo.cargoKeyByIdent resolvedAll freshResolvedArr loadCachedRust
     Just plan ->
       emitGroupedCrates jobs outDir threaded perceusPlan perceusChanged resolvedCargo.cargoKeyByIdent mainModuleSanitized plan resolvedAll loadCachedRust
+
+pruneStaleCrateDirs :: String -> Set.Set String -> Effect Unit
+pruneStaleCrateDirs outDir activeMembers = do
+  entries <- FS.readdir outDir
+  for_ entries \name ->
+    when (isGeneratedCrateDir name && not (Set.member name activeMembers)) do
+      FS.rm' (outDir <> "/" <> name) { force: true, maxRetries: 1, recursive: true, retryDelay: 50 }
+  where
+  isGeneratedCrateDir name =
+    String.indexOf (Pattern "Purs_") name == Just 0
+      || (case String.stripPrefix (Pattern "purs_g") name of
+            Just rest -> not (String.null rest) && Array.all (\c -> c >= '0' && c <= '9') (SCU.toCharArray rest)
+            Nothing -> false)
 
 emitCoreCrate
   :: String
@@ -476,10 +492,8 @@ emitCoreCrate
   -> Effect Unit
 emitCoreCrate outDir threaded allCoreTokens mbCoreUsage fieldRenameMap typedRecordLayouts allShapes = do
   let coreDir = outDir <> "/purust_core"
-  coreExists <- FS.exists coreDir
-  when (not coreExists) do
-    FS.mkdir coreDir
-    FS.mkdir (coreDir <> "/src")
+  ensureDir coreDir
+  ensureDir (coreDir <> "/src")
   writeTextFileIfChanged (coreDir <> "/Cargo.toml") ("[package]\nname = \"purust_core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> runtimeDependency threaded "../perceus_ptr")
   exeFp <- Bin.exeFingerprint
   let coreLibPath = coreDir <> "/src/lib.rs"
@@ -616,8 +630,14 @@ emitGroupedCrates jobs outDir threaded perceusPlan perceusChanged cargoKeyByIden
         groupCargoToml =
           "[package]\nname = \"" <> gname <> "\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n" <> groupDeps
     writeTextFileIfChanged (gdir <> "/Cargo.toml") groupCargoToml
-    when (not isSoloMain) $
+    when (not isSoloMain) do
       writeTextFileIfChanged (gdir <> "/src/lib.rs") (Grouping.emitGroupLibRs members)
+      when reemitAll do
+        let keepFiles = Set.fromFoldable (map (\m -> "Purs_" <> m <> ".rs") members)
+        modFiles <- FS.readdir (gdir <> "/src/mods")
+        for_ modFiles \fname ->
+          when (String.indexOf (Pattern "Purs_") fname == Just 0 && not (Set.member fname keepFiles)) do
+            FS.unlink (gdir <> "/src/mods/" <> fname)
     pure (Tuple gname (Bin.sha256Utf8 groupCargoToml))
   ) groupsToUpdate
   let groupTomlShaMap = Map.fromFoldable groupTomlShasArr

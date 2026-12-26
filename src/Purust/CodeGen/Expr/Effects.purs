@@ -25,7 +25,7 @@ import Purust.CodeGen.Ir.Simplify (simplifyEffectBindCtorProj)
 import Purust.CodeGen.Array.Analysis (maySetFastExnWith, mayThrowInTryWith, pureExprMayThrowWith, executesInEffectBlockWith, hoistUntouchedPropsForBoxedPoke, matchActiveSTWorkerCall, inferEffectScalarLeafTyWith)
 import Purust.CodeGen.Loop.Analysis (canDirectSlotMutate, onlyBorrowedRefPropUsesInEff, canScalarizeLocalIntRef, canScalarizeLocalValRef)
 import Purust.CodeGen.Effect.Emit (emitDiscardedIntCellEffect)
-import Purust.Opt.LocalSTArrayOpt (LocalSTArrayInit(..), extractLocalSTArrayInit, analyzeLocalSTArrayGroup)
+import Purust.Opt.LocalSTArrayOpt (LocalSTArrayInit(..), extractLocalSTArrayInit, analyzeLocalSTArrayGroup, matchBorrowedFrozenSTArr)
 import Purust.Opt.STArrayOpt (matchSTArrSwapBind, matchSameIdxScalarPokeGroup, resolveUnboxedMaybeEff)
 
 emitPrimEffectArm :: ExprCtx -> BackendEffect NeutralExpr -> String
@@ -517,8 +517,11 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
               let newValTy = inferTypeExpr currentMod aritiesMap globalClassFields bound val
               elemKind <- analyzeLocalSTArrayGroup valueEnums currentMod reuseContext aritiesMap globalClassFields bound name newValTy initKind body
               pure { elemKind, initKind }
-        in case mbLocalRef, mbLocalSTArr of
-          Just lref, _ ->
+          mbBorrowedFrozenSTArr =
+            if isJust mbLocalRef || isJust mbLocalSTArr || not inEffectBlock then Nothing
+            else matchBorrowedFrozenSTArr currentMod stripEffectDefer reuseContext name realVal body
+        in case mbLocalRef, mbLocalSTArr, mbBorrowedFrozenSTArr of
+          Just lref, _, _ ->
             let lrefVar = "__purust_lref_" <> name
                 initRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables body)) false lref.initE
                 initTy = inferTypeExpr currentMod aritiesMap globalClassFields bound lref.initE
@@ -537,7 +540,7 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 rawBody = emitExpr renames valueEnums currentMod allZeroArity lrefReuse newMbLoop aritiesMap globalClassFields (Map.insert name Any bound) alive inEffectBlock body
                 bodyCode = if bodyExecutesInline || isEffectNode body || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then rawBody else evalEffectCode rawBody
             in "{\n    let mut " <> lrefVar <> ": " <> rustTy <> " = " <> initCode <> ";\n    " <> bodyCode <> "\n}"
-          Nothing, Just { elemKind, initKind } ->
+          Nothing, Just { elemKind, initKind }, _ ->
             let ownVar = "__purust_starr_own_" <> name
                 vecVar = "__purust_starr_vec_" <> name
                 elemRustTy = stArrElemRustType elemKind
@@ -592,23 +595,21 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                   LocalSTThaw _ -> "&mut " <> ownVar
                   _ -> if isTlsScratchScalar then "&mut *" <> ownVar else "&mut " <> ownVar
             in "{\n" <> initDecl <> "    let " <> vecVar <> ": &mut std::vec::Vec<" <> elemRustTy <> "> = " <> vecBorrowExpr <> ";\n    " <> bodyCode <> "\n}"
-          Nothing, Nothing ->
+          Nothing, Nothing, Just stInfo ->
+            let newMbLoop = mbLoop >>= \l -> if l.name == name then Nothing else Just l
+                baseSh = shadowReuseVars [ name ] reuseContext
+                fzReuse = baseSh { borrowedFrozenSTArrs = Map.insert name stInfo baseSh.borrowedFrozenSTArrs }
+                rawBody = emitExpr renames valueEnums currentMod allZeroArity fzReuse newMbLoop aritiesMap globalClassFields (Map.insert name Any bound) alive inEffectBlock body
+            in if continuesLoop currentMod newMbLoop body || (inEffectBlock && executesInEffectBlockWith fzReuse currentMod body) || isEffectNode body || isJust reuseContext.targetUnboxedEffScalar || isJust reuseContext.targetUnboxedRet then rawBody else evalEffectCode rawBody
+          Nothing, Nothing, Nothing ->
             let
-              hoistedPoke =
-                if Map.isEmpty reuseContext.directRecPtrVars then
-                  hoistUntouchedPropsForBoxedPoke reuseContext.typedRecordLayouts renames valueEnums currentMod reuseContext.knownRecordShapes reuseContext.intSTArrVars bound alive name realVal body
-                else { decls: "", body, bound }
+              hoistedPoke = if Map.isEmpty reuseContext.directRecPtrVars then hoistUntouchedPropsForBoxedPoke reuseContext.typedRecordLayouts renames valueEnums currentMod reuseContext.knownRecordShapes reuseContext.intSTArrVars bound alive name realVal body else { decls: "", body, bound }
               effBody = hoistedPoke.body
               effBound = hoistedPoke.bound
               wrapHoist code = if hoistedPoke.decls == "" then code else "{\n" <> hoistedPoke.decls <> code <> "\n}"
               valExecutesInline = executesInEffectBlockWith boxCtx currentMod realVal
               aliveForVal = Set.union alive (freeVariables effBody)
-              rawValCode =
-                if valExecutesInline then
-                  emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields effBound aliveForVal true realVal
-                else
-                  boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields effBound realVal)
-                    (emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields effBound aliveForVal true realVal)
+              rawValCode = if valExecutesInline then emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields effBound aliveForVal true realVal else boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields effBound realVal) (emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields effBound aliveForVal true realVal)
               valCode = if valExecutesInline then rawValCode else evalEffectCode rawValCode
               bodyVars = freeVariables effBody
               mbIntReadVar = matchIntRefRead currentMod reuseContext realVal

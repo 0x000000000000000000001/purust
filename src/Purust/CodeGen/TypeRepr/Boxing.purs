@@ -96,7 +96,7 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                 else if isClosedStaticFunc actArity code then
                   "purust_core::Func" <> show expArity <> "::Static(|" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet actRet ("(" <> code <> ")(" <> argsCall <> ")") <> " } as fn(" <> String.joinWith ", " expArgTypes <> ") -> " <> retStr <> ")"
                 else
-                  "purust_core::Func" <> show expArity <> "::Shared(std::rc::Rc::new({ let _f = (" <> code <> "); move |" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet actRet ("_f(" <> argsCall <> ")") <> " } }))"
+                  "{ let __af = (" <> code <> "); if let std::option::Option::Some(__orig) = __af.try_unwrap_orig::<" <> expStr <> ">() { __orig } else { let _f = __af.clone(); purust_core::Func" <> show expArity <> "::adapted(__af, move |" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet actRet ("_f(" <> argsCall <> ")") <> " }) } }"
            else if actArity > expArity && expArity > 0 && actArity <= maxNativeFunctionArity then
              let
                expArgTypes = map (codegenExprTypeWithValueEnumsPure (Set.toMap valueEnums) currentMod false) expArgs
@@ -199,7 +199,7 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                  argsDecl = String.joinWith ", " (Array.mapWithIndex (\i ty -> "mut _a" <> show i <> ": " <> ty) expArgTypes)
                  argsCall = String.joinWith ", " (Array.mapWithIndex (\i expTy -> boxUnboxPure renames valueEnums globalClassFields currentMod Any expTy ("_a" <> show i)) expArgs)
                  retStr = codegenExprTypeWithValueEnumsPure (Set.toMap valueEnums) currentMod true expRet
-                 fallbackFn = "purust_core::Func" <> show arity <> "::Shared(std::rc::Rc::new({ let _f = __tf_v.unwrap_func" <> show arity <> "(); move |" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet Any ("_f.invoke(" <> argsCall <> ")") <> " } }))"
+                 fallbackFn = "{ let __f_dyn = __tf_v.unwrap_func" <> show arity <> "(); if let std::option::Option::Some(__orig) = __f_dyn.try_unwrap_orig::<" <> expStr <> ">() { __orig } else { let _f = __f_dyn.clone(); purust_core::Func" <> show arity <> "::adapted(__f_dyn, move |" <> argsDecl <> "| -> " <> retStr <> " { " <> boxUnboxPure renames valueEnums globalClassFields currentMod expRet Any ("_f.invoke(" <> argsCall <> ")") <> " }) } }"
                in "{ let __tf_v = (" <> code <> "); if let std::option::Option::Some(__tf_f) = __tf_v.try_unwrap_typed_func::<" <> expStr <> ">() { __tf_f } else { " <> fallbackFn <> " } }"
            else code
 
@@ -221,7 +221,8 @@ boxUnboxPure renames valueEnums globalClassFields currentMod expected actual cod
                in if isClosedStaticFunc arity code && SCU.length code <= 240 then
                     "purust_core::Value::mk_typed_func::<" <> actStr <> ">(purust_core::Value::Func" <> show arity <> "(purust_core::Func" <> show arity <> "::Static(|" <> argsDecl <> "| -> crate::UnknownType { " <> boxUnboxPure renames valueEnums globalClassFields currentMod Any actRet ("(" <> code <> ")(" <> argsCall <> ")") <> " } as fn(" <> argTysDecl <> ") -> crate::UnknownType)), (" <> code <> "))"
                   else
-                    "{ let _f: " <> actStr <> " = (" <> code <> "); let _f_dyn = _f.clone(); purust_core::Value::mk_typed_func::<" <> actStr <> ">(purust_core::Value::Func" <> show arity <> "(purust_core::Func" <> show arity <> "::Shared(std::rc::Rc::new(move |" <> argsDecl <> "| -> crate::UnknownType { " <> boxUnboxPure renames valueEnums globalClassFields currentMod Any actRet ("_f_dyn(" <> argsCall <> ")") <> " }))), _f) }"
+                    let dynFuncTy = "purust_core::Func" <> show arity <> "<" <> String.joinWith ", " (Array.replicate (arity + 1) "crate::UnknownType") <> ">"
+                    in "{ let _f: " <> actStr <> " = (" <> code <> "); let __dyn_fn = if let std::option::Option::Some(__orig) = _f.try_unwrap_orig::<" <> dynFuncTy <> ">() { __orig } else { let _f_dyn = _f.clone(); purust_core::Func" <> show arity <> "::adapted(_f.clone(), move |" <> argsDecl <> "| -> crate::UnknownType { " <> boxUnboxPure renames valueEnums globalClassFields currentMod Any actRet ("_f_dyn(" <> argsCall <> ")") <> " }) }; purust_core::Value::mk_typed_func::<" <> actStr <> ">(purust_core::Value::Func" <> show arity <> "(__dyn_fn), _f) }"
            else code
 
       _, _ ->

@@ -23,6 +23,7 @@ SPAGO_CACHE="${PURUST_SPAGO_CACHE:-$ROOT/.spago}"
 WORK="${PURUST_NATIVE_WORK:-/tmp/purust-native-build}"
 OUT_BIN="${PURUST_NATIVE_OUTPUT:-$ROOT/bin/purust-native}"
 LTO_MODE="${PURUST_NATIVE_LTO:-thin}"
+OPT_LEVEL="${PURUST_NATIVE_OPT_LEVEL:-3}"
 TARGET=""
 PROFILE_FLAG=""
 KEEP_WORKSPACE=0
@@ -162,7 +163,7 @@ else
   BUILT_BIN="$WORK/output/purust_output/target/$BUILT_SUBDIR/purust_output"
 fi
 
-CARGO_PROFILE_RELEASE_LTO="$LTO_MODE" cargo "${CARGO_ARGS[@]}"
+CARGO_PROFILE_RELEASE_LTO="$LTO_MODE" CARGO_PROFILE_RELEASE_OPT_LEVEL="$OPT_LEVEL" cargo "${CARGO_ARGS[@]}"
 
 if [[ "$SELF_HOST" == "1" ]]; then
   echo "=== Verifying self-hosted fixed point (Stage 1 purust-native -> Stage 2 Rust) ==="

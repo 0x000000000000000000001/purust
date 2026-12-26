@@ -653,8 +653,87 @@ pub fn Purust_Threading_threadedModuleRust(
     out
 }
 
+const THREADED_FUNC_ADAPTERS_STORAGE: &str = concat!(
+    "    const SHARDS: usize = 64;\n",
+    "    #[repr(align(64))]\n",
+    "    struct AdapterShard {\n",
+    "        count: std::sync::atomic::AtomicUsize,\n",
+    "        map: std::sync::RwLock<HashMap<usize, std::boxed::Box<dyn std::any::Any + Send + Sync>>>,\n",
+    "    }\n",
+    "    static GLOBAL_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n",
+    "    static TABLE: std::sync::OnceLock<std::boxed::Box<[AdapterShard; SHARDS]>> = std::sync::OnceLock::new();\n",
+    "    #[inline(always)]\n",
+    "    fn shard_idx(ptr: usize) -> usize {\n",
+    "        ((ptr >> 5).wrapping_mul(0x9e37_79b9_7f4a_7c15usize)) & (SHARDS - 1)\n",
+    "    }\n",
+    "    #[inline]\n",
+    "    fn table() -> &'static [AdapterShard; SHARDS] {\n",
+    "        TABLE.get_or_init(|| {\n",
+    "            std::boxed::Box::new(std::array::from_fn(|_| AdapterShard {\n",
+    "                count: std::sync::atomic::AtomicUsize::new(0),\n",
+    "                map: std::sync::RwLock::new(HashMap::new()),\n",
+    "            }))\n",
+    "        })\n",
+    "    }\n",
+    "    #[inline]\n",
+    "    pub fn insert(ptr: usize, orig: std::boxed::Box<dyn std::any::Any + Send + Sync>) {\n",
+    "        let shard = &table()[shard_idx(ptr)];\n",
+    "        if let Ok(mut map) = shard.map.write() {\n",
+    "            if map.insert(ptr, orig).is_none() {\n",
+    "                shard.count.fetch_add(1, std::sync::atomic::Ordering::Release);\n",
+    "                GLOBAL_COUNT.fetch_add(1, std::sync::atomic::Ordering::Release);\n",
+    "            }\n",
+    "        }\n",
+    "    }\n",
+    "    #[inline]\n",
+    "    pub fn get_cloned<F: Clone + Send + Sync + 'static>(ptr: usize) -> Option<F> {\n",
+    "        if GLOBAL_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {\n",
+    "            return None;\n",
+    "        }\n",
+    "        let shard = &table()[shard_idx(ptr)];\n",
+    "        if shard.count.load(std::sync::atomic::Ordering::Acquire) == 0 {\n",
+    "            return None;\n",
+    "        }\n",
+    "        let map = shard.map.read().ok()?;\n",
+    "        map.get(&ptr).and_then(|b| b.downcast_ref::<F>()).cloned()\n",
+    "    }\n",
+    "    #[inline]\n",
+    "    pub fn remove(ptr: usize) {\n",
+    "        if GLOBAL_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {\n",
+    "            return;\n",
+    "        }\n",
+    "        let shard = &table()[shard_idx(ptr)];\n",
+    "        if shard.count.load(std::sync::atomic::Ordering::Acquire) == 0 {\n",
+    "            return;\n",
+    "        }\n",
+    "        if let Ok(mut map) = shard.map.write() {\n",
+    "            if map.remove(&ptr).is_some() {\n",
+    "                GLOBAL_COUNT.fetch_sub(1, std::sync::atomic::Ordering::Release);\n",
+    "                shard.count.fetch_sub(1, std::sync::atomic::Ordering::Release);\n",
+    "            }\n",
+    "        }\n",
+    "    }",
+);
+
+fn purust_rewrite_threaded_func_adapters(source: String) -> String {
+    let start_marker = "    // __PURUST_FUNC_ADAPTERS_STORAGE_BEGIN__\n";
+    let end_marker = "    // __PURUST_FUNC_ADAPTERS_STORAGE_END__";
+    if let Some(start_idx) = source.find(start_marker) {
+        if let Some(rel_end) = source[start_idx + start_marker.len()..].find(end_marker) {
+            let end_idx = start_idx + start_marker.len() + rel_end + end_marker.len();
+            let mut out = String::with_capacity(source.len() + 256);
+            out.push_str(&source[..start_idx]);
+            out.push_str(THREADED_FUNC_ADAPTERS_STORAGE);
+            out.push('\n');
+            out.push_str(&source[end_idx..]);
+            return out;
+        }
+    }
+    source
+}
+
 pub fn Purust_Threading_threadedPrelude(source: String) -> String {
-    purust_map_rust_code(&source, |code, result| {
+    let rewritten = purust_map_rust_code(&source, |code, result| {
         let mut owned = String::with_capacity(code.len());
         purust_thread_ownership(code, "crate::", &mut owned);
         result.push_str(&owned.replace(") -> R>),", ") -> R + Send + Sync>),")
@@ -663,7 +742,8 @@ pub fn Purust_Threading_threadedPrelude(source: String) -> String {
                 "std::thread_local! { static EMPTY: UnknownType = Value::Array(std::sync::Arc::new(Vec::new())); }",
                 "std::thread_local! { static EMPTY: UnknownType = crate::module_values::with_immortal_heap(|| Value::Array(std::sync::Arc::new(Vec::new()))); }",
             ));
-    })
+    });
+    purust_rewrite_threaded_func_adapters(rewritten)
 }
 
 pub fn Purust_Threading_rustModules(source: String) -> Value {

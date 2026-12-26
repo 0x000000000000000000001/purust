@@ -8,6 +8,7 @@ module Purust.Frontend.MuHost
   , mkdirAll
   , readTextFile
   , readTextFilesPar
+  , statFilesPar
   , writeTextFile
   , readPackEntries
   , writePackEntries
