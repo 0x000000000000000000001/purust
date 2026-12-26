@@ -26,12 +26,12 @@ import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isSTType, substLocalVar)
 import Purust.CodeGen.Ir.EffInlineLets (inlineLocalNonEscapingEffectLets, stripEffectWrappers, tailRecEffectCall) as ExportEffInlineLets
 import Purust.CodeGen.Ir.EffInlineLets (isGuaranteedEffValBody, stripEffectWrappers)
-import Purust.CodeGen.TypeRepr (directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, directCallName, exprChildren, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (DirectEffFnInfo, PayloadGuess(..))
 
 stripEffectLambda :: NeutralExpr -> NeutralExpr
@@ -99,6 +99,13 @@ expandSmallDirectEffCalls currentMod effFns =
         let freshParams = Array.mapWithIndex (\i p -> Tuple p ("__eff_p_" <> tag <> "_" <> show i)) spec.params
             initRename = Map.fromFoldable freshParams
             freshBody = freshenBinders tag initRename spec.body
+            countLocalUses target = goCnt
+              where
+              goCnt e@(NeutralExpr syn) = case syn of
+                Local mbId lvl -> if identOf mbId lvl == target then 1 else 0
+                Let mbId lvl v b -> goCnt v + (if identOf mbId lvl == target then 0 else goCnt b)
+                EffectBind mbId lvl v b -> goCnt v + (if identOf mbId lvl == target then 0 else goCnt b)
+                _ -> Array.foldl (\s ch -> s + goCnt ch) 0 (exprChildren e)
             applyParam (Tuple i (Tuple (Tuple _ fp) argE)) acc =
               case stripCodegenWrappers argE of
                 NeutralExpr (Local _ _) -> substLocalVar fp argE acc
@@ -106,6 +113,11 @@ expandSmallDirectEffCalls currentMod effFns =
                 NeutralExpr (Lit (LitNumber _)) -> substLocalVar fp argE acc
                 NeutralExpr (Lit (LitBoolean _)) -> substLocalVar fp argE acc
                 NeutralExpr (Lit (LitChar _)) -> substLocalVar fp argE acc
+                NeutralExpr (Accessor base (GetProp _))
+                  | Just bNm <- localVarName base
+                  , countLocalUses fp acc <= 1
+                  , not (Set.member bNm (boundNames acc)) ->
+                      substLocalVar fp argE acc
                 _ ->
                   let argNm = "__eff_arg_" <> tag <> "_" <> show i
                       argLocal = NeutralExpr (Local (Just (Ident argNm)) (Level (-975)))

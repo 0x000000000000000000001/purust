@@ -466,12 +466,12 @@ tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
                            Just nm | Set.member nm reuseContext.borrowedStrVars ->
                              { bind: "", arg: nm, ascii: Just (fromMaybe (nm <> ".is_ascii()") (Map.lookup nm reuseContext.knownAsciiStrVars)) }
                            Just nm | Set.member nm reuseContext.stackStrVars ->
-                             { bind: "", arg: nm <> ".as_str()", ascii: Just (nm <> ".as_str().is_ascii()") }
-                           Just nm | not (Map.member nm reuseContext.unboxedVars) && map unwrapType (Map.lookup nm bound) == Just String ->
-                             { bind: "", arg: nm <> ".as_str()", ascii: Just (fromMaybe (nm <> ".is_ascii()") (Map.lookup nm reuseContext.knownAsciiStrVars)) }
+                             { bind: "", arg: nm <> ".as_str()", ascii: Just (nm <> ".is_ascii()") }
+                           Just nm | not (Map.member nm reuseContext.unboxedVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) && map unwrapType (Map.lookup nm bound) == Just String ->
+                             { bind: "", arg: nm <> ".as_str()", ascii: Just (fromMaybe (nm <> ".is_ascii_fast()") (Map.lookup nm reuseContext.knownAsciiStrVars)) }
                            Just nm | not (Map.member nm reuseContext.unboxedVars) && (operandTypeOf env argExpr == "crate::UnknownType" || map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType") ->
                              let bVar = "__si_s_" <> show i
-                             in { bind: "let " <> bVar <> ": &str = (" <> nm <> ").unwrap_string_ref(); ", arg: bVar, ascii: Just (bVar <> ".is_ascii()") }
+                             in { bind: "let " <> bVar <> ": &str = (" <> nm <> ").unwrap_string_ref(); ", arg: bVar, ascii: Just ("(" <> nm <> ").str_is_ascii_fast()") }
                            _ ->
                              let isCtorLive = case stripCodegenWrappers argExpr of
                                    NeutralExpr (Accessor base (GetCtorField _ _ _ _ _ _)) -> case localVarName base of

@@ -344,8 +344,6 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
         guard (not (Map.member v reuseContext.stackListParams))
         guard (not (Map.member v reuseContext.twoListQueues))
         guard (not (Map.member v reuseContext.intSTArrVars))
-        guard (not (Map.member v reuseContext.intArraySliceVars))
-        guard (not (Map.member v reuseContext.boxedArraySliceVars))
         guard (not (Set.member v reuseContext.sliceOnlyIntVars))
         pure ("&" <> v)
     argIdxs = Array.range 0 (Array.length argsArray - 1)
@@ -567,6 +565,8 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
             pure ("{ let __ro_arr = " <> arrCode <> "; if let std::option::Option::Some(__ro_sl) = __ro_arr.boxed_array_slice_now() { let __ro_hm = " <> mapPfx <> "__PurustRoStrHashMap::from_str_slice(__ro_sl); " <> callWithHm <> " } else { let __ro_fb = " <> mapPfx <> "__purust_set_from_array_str(&__ro_arr); let __ro_hm = " <> mapPfx <> "__PurustRoStrHashMap::from_map(__ro_fb.as_ref()); " <> callWithHm <> " } }")
           knownAsciiForIdx i = Array.index argsArray i >>= \argE -> case localVarName argE of
             Just nm | Just av <- Map.lookup nm reuseContext.knownAsciiStrVars -> Just av
+            Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.packedStr7Vars) && not (Set.member nm reuseContext.stackStrAccParams) && not (Map.member nm reuseContext.unboxedVars) && map unwrapType (Map.lookup nm bound) == Just String ->
+              Just ("(" <> nm <> ").is_ascii_fast()")
             Just nm | not (Set.member nm reuseContext.borrowedStrVars) && not (Set.member nm reuseContext.stackStrVars) && not (Map.member nm reuseContext.unboxedVars) && map (codegenExprTypeWithValueEnums valueEnums modNameStr false) (Map.lookup nm bound) == Just "crate::UnknownType" ->
               Just ("(" <> nm <> ").str_is_ascii_fast()")
             _ -> case stripCodegenWrappers argE of

@@ -336,6 +336,12 @@ emitStringIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                 Nothing -> emitBoxed cbTy cbAlive cbArg
               call = "{ " <> rBind <> "let __re_cb = " <> cbCode <> "; " <> sBind <> "purust_core::PursString::from_std_string(" <> rePrefix <> "Data_String_Regex__replaceBy_ref(purust_core::Func1::Static(" <> maybePrefix <> "Data_Maybe_Just), " <> maybePrefix <> "Maybe::__purust_ctor_Nothing(), " <> rRef <> ", purust_core::Func2::Shared(std::rc::Rc::new(move |__m: String, __g: crate::UnknownType| -> String { (__re_cb).invoke(purust_core::PursString::from_std_string(__m), __g).into_std_string() })), " <> sRef <> ")) }"
           in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String call)
+    Just "Data_Show_showNumberImpl", [ numArg ] ->
+      let nCode = emitBoxed Number alive numArg
+      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("purust_core::purust_show_number_purs_string(" <> nCode <> ")"))
+    Just "Data_Show_showIntImpl", [ intArg ] ->
+      let iCode = emitBoxed Int alive intArg
+      in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy String ("purust_core::purust_show_int_purs_string(" <> iCode <> ")"))
     Just "Data_String_CodeUnits_length", [ sArg ] ->
       case stripCodegenWrappers sArg of
         NeutralExpr (App innerFn innerArgs)

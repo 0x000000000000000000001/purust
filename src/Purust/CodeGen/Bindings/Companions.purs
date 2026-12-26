@@ -97,6 +97,15 @@ buildBorrowCompanion
                   paramsS = if Array.null asciiParamDecls then borrowedPCode else borrowedPCode <> ", " <> String.joinWith ", " asciiParamDecls
                   uCallArgs = map sanitizeIdent deduped <> asciiInitArgs
               in Tuple lt (Tuple paramsS (identName <> "__unboxed(" <> String.joinWith ", " uCallArgs <> ")"))
+          wrapCall = case asciiIdxs of
+            [ i0 ] ->
+              let p0 = sanitizeIdent (fromMaybe "" (Array.index deduped i0))
+                  inner = "(if " <> p0 <> ".is_ascii_fast() { " <> identName <> "__unboxed::<true>(" <> String.joinWith ", " sCallArgs <> ") } else { " <> identName <> "__unboxed::<false>(" <> String.joinWith ", " sCallArgs <> ") })"
+              in boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk inner
+            _ | not (Array.null asciiIdxs) ->
+              let wrapAscArgs = map (\i -> sanitizeIdent (fromMaybe "" (Array.index deduped i)) <> ".is_ascii_fast()") asciiIdxs
+              in boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk (identName <> "__unboxed(" <> String.joinWith ", " (sCallArgs <> wrapAscArgs) <> ")")
+            _ -> identName <> "__sborrow(" <> String.joinWith ", " sCallArgs <> ")"
       in Just
         { suffix: "__unboxed"
         , lifetime: workerLt
@@ -104,7 +113,7 @@ buildBorrowCompanion
         , workerRetCode: Just uRetCode
         , sborrowMiddle: Just { suffix: "__sborrow", isPub: true, lifetime: lt, params: borrowedPCode, body: boxUnboxedRet fnReuseContext.typedRecordLayouts renames valueEnums globalClassFields modNameStr urk middleCall }
         , xunboxedPub: if isExportedUnboxed then Just { params: borrowedPCode, ret: uRetCode, body: middleCall } else Nothing
-        , wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " sCallArgs <> ")"
+        , wrapperCall: wrapCall
         , wrapperInline: true
         }
     Just urk, Nothing, Just ab | not ab.rcBorrow || codegenExprTypeWithValueEnums valueEnums modNameStr true retType /= ab.adtRepr ->
@@ -183,12 +192,13 @@ buildBorrowCompanion
             , workerRetCode: Nothing
             , sborrowMiddle: Just { suffix: "__sborrow", isPub: true, lifetime: lt, params: borrowedPCode, body: "if " <> p0 <> ".is_ascii() { " <> identName <> "__sborrow_ascii::<true>(" <> aList <> ") } else { " <> identName <> "__sborrow_ascii::<false>(" <> aList <> ") }" }
             , xunboxedPub: Nothing
-            , wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " callArgs <> ")"
+            , wrapperCall: "if " <> p0 <> ".is_ascii_fast() { " <> identName <> "__sborrow_ascii::<true>(" <> String.joinWith ", " callArgs <> ") } else { " <> identName <> "__sborrow_ascii::<false>(" <> String.joinWith ", " callArgs <> ") }"
             , wrapperInline: true
             }
         Just aIdxs | not (Array.null aIdxs) ->
           let asciiParamDecls = map (\i -> "__purust_ascii_" <> show i <> ": bool") aIdxs
               asciiInitArgs = map (\i -> sanitizeIdent (fromMaybe "" (Array.index deduped i)) <> ".is_ascii()") aIdxs
+              wrapAsciiArgs = map (\i -> sanitizeIdent (fromMaybe "" (Array.index deduped i)) <> ".is_ascii_fast()") aIdxs
               uParams = borrowedPCode <> ", " <> String.joinWith ", " asciiParamDecls
               uCallArgs = map sanitizeIdent deduped <> asciiInitArgs
           in Just
@@ -198,7 +208,7 @@ buildBorrowCompanion
             , workerRetCode: Nothing
             , sborrowMiddle: Just { suffix: "__sborrow", isPub: true, lifetime: lt, params: borrowedPCode, body: identName <> "__sborrow_ascii(" <> String.joinWith ", " uCallArgs <> ")" }
             , xunboxedPub: Nothing
-            , wrapperCall: identName <> "__sborrow(" <> String.joinWith ", " callArgs <> ")"
+            , wrapperCall: identName <> "__sborrow_ascii(" <> String.joinWith ", " (callArgs <> wrapAsciiArgs) <> ")"
             , wrapperInline: true
             }
         _ ->

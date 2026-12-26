@@ -45,7 +45,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (DirectEffFnInfo, FusedOptCall(..), LoopContext, ReuseContext)
-import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, dedupArgs, effectResultType, eqPureKeyExpr, exprSizeWithin, extractPartialPeekCall, extractStateValueBody, inferTypeExpr, isUnconvertedLocal, nullaryValue)
 import Purust.CodeGen.Ir.Analysis (isEffectOrSTType, matchFusedOptCall, matchInlineEffectLetRec, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (bodyMayThrowWith, inlineRefModifyCall)
@@ -258,11 +258,13 @@ checkIntRefUsage
   -> Boolean
   -> NeutralExpr
   -> Maybe Boolean
-checkIntRefUsage = checkRefUsage (Just Int) false
+checkIntRefUsage = checkRefUsage (Just Int) false Map.empty Map.empty
 
 checkRefUsage
   :: Maybe ExprType
   -> Boolean
+  -> Map String ExprType
+  -> Map String ExprType
   -> String
   -> Map String DirectEffFnInfo
   -> Map String ExprType
@@ -272,7 +274,7 @@ checkRefUsage
   -> Boolean
   -> NeutralExpr
   -> Maybe Boolean
-checkRefUsage mbScalarTy devMode currentMod directEffFns aritiesMap globalClassFields initBound targetVar isST = go Map.empty Map.empty initBound
+checkRefUsage mbScalarTy devMode initRefTys initArrElemTys currentMod directEffFns aritiesMap globalClassFields initBound targetVar isST = go Map.empty initRefTys initBound
   where
   isIntOnly = mbScalarTy == Just Int
   identOf mbId lvl = case mbId of
@@ -307,9 +309,11 @@ checkRefUsage mbScalarTy devMode currentMod directEffFns aritiesMap globalClassF
   stripEffCb e = case stripEffNode e of
     NeutralExpr (Abs ps inner) | NonEmptyArray.length ps == 1 -> inner
     other -> other
-  extractContainerElemTy curB expr = case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB expr) of
-    ADT _ _ ts -> fromMaybe Any (Array.last ts)
-    _ -> Any
+  extractContainerElemTy curB expr = case localVarName expr >>= flip Map.lookup initArrElemTys of
+    Just et -> et
+    Nothing -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB expr) of
+      ADT _ _ ts -> fromMaybe Any (Array.last ts)
+      _ -> Any
   extractNewRefInit v = case stripEffNode v of
     NeutralExpr (PrimEffect (EffectRefNew initE)) -> Just initE
     NeutralExpr (App fn args)
@@ -328,6 +332,9 @@ checkRefUsage mbScalarTy devMode currentMod directEffFns aritiesMap globalClassF
                  NeutralExpr (App fn args)
                    | [ r ] <- NonEmptyArray.toArray args
                    , Just fnNm <- directCallName currentMod fn
+                   , fnNm == "Control_Monad_ST_Internal_read" || fnNm == "Effect_Ref_read" -> Just r
+                 NeutralExpr (UncurriedEffectApp fn [ r ])
+                   | Just fnNm <- directCallName currentMod fn
                    , fnNm == "Control_Monad_ST_Internal_read" || fnNm == "Effect_Ref_read" -> Just r
                  _ -> Nothing
            in case mbRef >>= localVarName of
@@ -481,18 +488,24 @@ checkRefUsage mbScalarTy devMode currentMod directEffFns aritiesMap globalClassF
           _ -> Nothing
       _ -> Nothing
 
+seedRefTys :: ReuseContext -> Map String ExprType
+seedRefTys rc = Map.union (map (const Int) rc.intRefVars) (Map.mapMaybe _.scalarTy rc.valRefVars)
+
+seedArrElemTys :: ReuseContext -> Map String ExprType
+seedArrElemTys rc = map (\st -> stArrElemType st.elemKind) rc.intSTArrVars
+
 canScalarizeLocalIntRef :: String -> ReuseContext -> Map String ExprType -> Map String (Array (Tuple String ExprType)) -> Map String ExprType -> String -> Boolean -> NeutralExpr -> Boolean
 canScalarizeLocalIntRef currentMod reuseContext aritiesMap globalClassFields bound targetVar isST body =
-  targetVar /= "_" && isJust (checkRefUsage (Just Int) reuseContext.devMode currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
+  targetVar /= "_" && isJust (checkRefUsage (Just Int) reuseContext.devMode (seedRefTys reuseContext) (seedArrElemTys reuseContext) currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
 
 canScalarizeLocalScalarRef :: String -> ReuseContext -> Map String ExprType -> Map String (Array (Tuple String ExprType)) -> Map String ExprType -> String -> Boolean -> ExprType -> NeutralExpr -> Boolean
 canScalarizeLocalScalarRef currentMod reuseContext aritiesMap globalClassFields bound targetVar isST scalarTy body =
   targetVar /= "_" && (scalarTy == Boolean || scalarTy == Number || scalarTy == Char)
-    && isJust (checkRefUsage (Just scalarTy) reuseContext.devMode currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
+    && isJust (checkRefUsage (Just scalarTy) reuseContext.devMode (seedRefTys reuseContext) (seedArrElemTys reuseContext) currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
 
 canScalarizeLocalValRef :: String -> ReuseContext -> Map String ExprType -> Map String (Array (Tuple String ExprType)) -> Map String ExprType -> String -> Boolean -> NeutralExpr -> Boolean
 canScalarizeLocalValRef currentMod reuseContext aritiesMap globalClassFields bound targetVar isST body =
-  targetVar /= "_" && isJust (checkRefUsage Nothing reuseContext.devMode currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
+  targetVar /= "_" && isJust (checkRefUsage Nothing reuseContext.devMode (seedRefTys reuseContext) (seedArrElemTys reuseContext) currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
 
 -- Replace a non-escaping static record state in `tailRecM` with stack-local
 -- scalar variables so iterations never allocate/drop a heap record.

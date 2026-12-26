@@ -16,9 +16,8 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.String as String
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (UnboxedRetKind(..), STArrElemKind(..), STWorkerRetKind(..), ExprCtx)
-import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boundNames, exprChildren, stArrElemType, stArrElemRustType, stArrLogicalRustType, stArrLoadVal, stArrStoreVal, stArrGetOpt, stArrGetOptTyped, stArrIsCopy, closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, stripCodegenWrappers, directCallName, isEffectNode, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, countDirectPropReads, effectResultType, hasLitRecordMentioning, extractPeekImplCall, extractTryImplCall, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, stripEffectLambda, resolveCountedOffset, resolveAffineOffset, resolveBoundedRoIdx, countedUsizeExpr, extractFusedPeekBranch, extractFusedTryBranch, extractFusedPeekLet, evalEffectCode, varUsesTagOrField)
@@ -26,7 +25,7 @@ import Purust.CodeGen.Ir.Simplify (simplifyEffectBindCtorProj)
 import Purust.CodeGen.Array.Analysis (maySetFastExnWith, mayThrowInTryWith, pureExprMayThrowWith, executesInEffectBlockWith, hoistUntouchedPropsForBoxedPoke, matchActiveSTWorkerCall, inferEffectScalarLeafTyWith)
 import Purust.CodeGen.Loop.Analysis (canDirectSlotMutate, onlyBorrowedRefPropUsesInEff, canScalarizeLocalIntRef, canScalarizeLocalScalarRef, canScalarizeLocalValRef)
 import Purust.CodeGen.Effect.Emit (emitDiscardedIntCellEffect, emitLocalValRefRead, emitLocalValRefWrite)
-import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowedFieldCall, emitScalarRefReadExpr)
+import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowedFieldCall, emitSTArrayPeekCall, emitScalarRefReadExpr, stArrayElemType, stArrayPeekTypedSuffix)
 import Purust.Opt.LocalSTArrayOpt (LocalSTArrayInit(..), extractLocalSTArrayInit, analyzeLocalSTArrayGroup, matchBorrowedFrozenSTArr)
 import Purust.Opt.STArrayOpt (matchSTArrSwapBind, matchSameIdxScalarPokeGroup, resolveUnboxedMaybeEff)
 
@@ -220,12 +219,11 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           aliveForIdx = Set.union alive (Set.union (freeVariables peekCall.arr) branchVars)
           idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForIdx false peekCall.idx
           idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.idx) idxRaw
-          arrRefCode = case localVarName peekCall.arr of
-            Just arrVar | isDirectValueLocal reuseContext arrVar -> borrowValueLocalExpr reuseContext arrVar
-            _ ->
-              let arrRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive branchVars) false peekCall.arr
-              in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.arr) arrRaw <> ")"
-          justBound = Map.insert fieldVar Any bound
+          mkFallbackArrRef _ =
+            let arrRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive branchVars) false peekCall.arr
+            in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.arr) arrRaw <> ")"
+          mbTypedPeek = stArrayElemType currentMod aritiesMap globalClassFields bound peekCall.arr >>= stArrayPeekTypedSuffix
+          justBound = Map.insert fieldVar (maybe Any _.elemTy mbTypedPeek) bound
           genArm armBound armExpr =
             let armExecutesInline = inEffectBlock && executesInEffectBlockWith reuseContext currentMod armExpr
                 rawArm = emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields armBound alive inEffectBlock armExpr
@@ -282,9 +280,10 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 genArm (Map.insert fieldVar (stArrElemType stInfo.elemKind) bound) branches.justArm <> "\n} else {\n    " <>
                 genArm bound branches.nothingArm <> "\n}"
           Nothing ->
-            "if let std::option::Option::Some(mut " <> fieldVar <> ") = " <> arrPrefix <> "Data_Array_ST_peek_now(" <> idxCode <> ", " <> arrRefCode <> ") {\n    " <>
-            genArm justBound branches.justArm <> "\n} else {\n    " <>
-            genArm bound branches.nothingArm <> "\n}"
+            let peekCallCode = emitSTArrayPeekCall renames valueEnums currentMod reuseContext aritiesMap globalClassFields bound (map _.suffix mbTypedPeek) arrPrefix idxCode peekCall.arr mkFallbackArrRef
+            in "if let std::option::Option::Some(mut " <> fieldVar <> ") = " <> peekCallCode <> " {\n    " <>
+               genArm justBound branches.justArm <> "\n} else {\n    " <>
+               genArm bound branches.nothingArm <> "\n}"
       Nothing, Nothing, Nothing, Just { peekCall, fieldVar, pl }, _ ->
         let
           arrPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
@@ -293,18 +292,22 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           aliveForIdx = Set.union alive (Set.union (freeVariables peekCall.arr) branchVars)
           idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForIdx false peekCall.idx
           idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.idx) idxRaw
-          arrRefCode = case localVarName peekCall.arr of
-            Just arrVar | isDirectValueLocal reuseContext arrVar -> borrowValueLocalExpr reuseContext arrVar
-            _ ->
-              let arrRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive branchVars) false peekCall.arr
-              in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.arr) arrRaw <> ")"
+          mkFallbackArrRef _ =
+            let arrRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive branchVars) false peekCall.arr
+            in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.arr) arrRaw <> ")"
           mbStInfo = localVarName peekCall.arr >>= \nm -> Map.lookup nm reuseContext.intSTArrVars
-          fieldTy = case mbStInfo of
-            Just stInfo -> stArrElemType stInfo.elemKind
-            Nothing -> Any
+          nTy = inferTypeExpr currentMod aritiesMap globalClassFields bound pl.nothingVal
+          mbTypedPeek = case mbStInfo of
+            Just _ -> Nothing
+            Nothing -> case stArrayElemType currentMod aritiesMap globalClassFields bound peekCall.arr >>= stArrayPeekTypedSuffix of
+              Just tp -> Just tp
+              Nothing -> if localVarName pl.justVal == Just fieldVar then stArrayPeekTypedSuffix nTy else Nothing
+          fieldTy = case mbStInfo, mbTypedPeek of
+            Just stInfo, _ -> stArrElemType stInfo.elemKind
+            Nothing, Just tp -> tp.elemTy
+            Nothing, Nothing -> Any
           justBound = Map.insert fieldVar fieldTy bound
           jTy = inferTypeExpr currentMod aritiesMap globalClassFields justBound pl.justVal
-          nTy = inferTypeExpr currentMod aritiesMap globalClassFields bound pl.nothingVal
           isSimpleValTy t = case unwrapType t of
             Int -> true
             Number -> true
@@ -328,7 +331,7 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
             else Nothing
           peekOptExpr = case mbStInfo of
             Just stInfo -> stArrGetOptTyped mbPeekRecStruct stInfo idxCode
-            Nothing -> arrPrefix <> "Data_Array_ST_peek_now(" <> idxCode <> ", " <> arrRefCode <> ")"
+            Nothing -> emitSTArrayPeekCall renames valueEnums currentMod reuseContext aritiesMap globalClassFields bound (map _.suffix mbTypedPeek) arrPrefix idxCode peekCall.arr mkFallbackArrRef
           restBound = Map.insert pl.letName letTy bound
           restMbLoop = case mbLoop of
             Just l | l.name == pl.letName -> Nothing

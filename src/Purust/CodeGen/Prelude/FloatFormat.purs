@@ -1,0 +1,363 @@
+-- | Zero-dependency Ryu d2s IEEE-754 f64 shortest-decimal formatter for `purust_show_number_into`.
+module Purust.CodeGen.Prelude.FloatFormat
+  ( floatFormatRuntimeSource
+  ) where
+
+import Prelude
+
+floatFormatRuntimeSource :: String
+floatFormatRuntimeSource =
+  "const RYU_POW5_INV_BITCOUNT: i32 = 125;\n" <>
+  "const RYU_POW5_BITCOUNT: i32 = 125;\n\n" <>
+  "#[inline(always)]\nconst fn ryu_pow5bits(e: i32) -> i32 {\n" <>
+  "    if e == 0 { 1 } else { (((e as u32) * 1217359) >> 19) as i32 + 1 }\n" <>
+  "}\n\n" <>
+  "#[inline(always)]\nconst fn ryu_log10_pow2(e: i32) -> u32 {\n" <>
+  "    ((e as u32) * 78913) >> 18\n" <>
+  "}\n\n" <>
+  "#[inline(always)]\nconst fn ryu_log10_pow5(e: i32) -> u32 {\n" <>
+  "    ((e as u32) * 732923) >> 20\n" <>
+  "}\n\n" <>
+  "const fn ryu_extract_bits(words: &[u64], shift: usize) -> (u64, u64) {\n" <>
+  "    let w = shift >> 6;\n" <>
+  "    let b = shift & 63;\n" <>
+  "    let lo = if b == 0 {\n" <>
+  "        words[w]\n" <>
+  "    } else {\n" <>
+  "        let low = words[w] >> b;\n" <>
+  "        let high = if w + 1 < words.len() { words[w + 1] << (64 - b) } else { 0 };\n" <>
+  "        low | high\n" <>
+  "    };\n" <>
+  "    let hi = if b == 0 {\n" <>
+  "        if w + 1 < words.len() { words[w + 1] } else { 0 }\n" <>
+  "    } else {\n" <>
+  "        let low = if w + 1 < words.len() { words[w + 1] >> b } else { 0 };\n" <>
+  "        let high = if w + 2 < words.len() { words[w + 2] << (64 - b) } else { 0 };\n" <>
+  "        low | high\n" <>
+  "    };\n" <>
+  "    (lo, hi)\n" <>
+  "}\n\n" <>
+  "const RYU_POW5_SPLIT: [(u64, u64); 326] = {\n" <>
+  "    let mut table = [(0u64, 0u64); 326];\n" <>
+  "    let mut big = [0u64; 13];\n" <>
+  "    big[0] = 1;\n" <>
+  "    let mut i = 0usize;\n" <>
+  "    while i < 326 {\n" <>
+  "        let bits = ryu_pow5bits(i as i32);\n" <>
+  "        let k = bits - RYU_POW5_BITCOUNT;\n" <>
+  "        if k <= 0 {\n" <>
+  "            let v = ((big[0] as u128) | ((big[1] as u128) << 64)) << ((-k) as u32);\n" <>
+  "            table[i] = (v as u64, (v >> 64) as u64);\n" <>
+  "        } else {\n" <>
+  "            table[i] = ryu_extract_bits(&big, k as usize);\n" <>
+  "        }\n" <>
+  "        let mut carry = 0u128;\n" <>
+  "        let mut w = 0usize;\n" <>
+  "        while w < 13 {\n" <>
+  "            let prod = (big[w] as u128) * 5 + carry;\n" <>
+  "            big[w] = prod as u64;\n" <>
+  "            carry = prod >> 64;\n" <>
+  "            w += 1;\n" <>
+  "        }\n" <>
+  "        i += 1;\n" <>
+  "    }\n" <>
+  "    table\n" <>
+  "};\n\n" <>
+  "const RYU_POW5_INV_SPLIT: [(u64, u64); 342] = {\n" <>
+  "    let mut table = [(0u64, 0u64); 342];\n" <>
+  "    let mut inv = [0u64; 17];\n" <>
+  "    inv[16] = 1;\n" <>
+  "    let mut q = 0usize;\n" <>
+  "    while q < 342 {\n" <>
+  "        let k = RYU_POW5_INV_BITCOUNT + ryu_pow5bits(q as i32) - 1;\n" <>
+  "        let (lo, hi) = ryu_extract_bits(&inv, (1024 - k) as usize);\n" <>
+  "        let v = ((lo as u128) | ((hi as u128) << 64)) + 1;\n" <>
+  "        table[q] = (v as u64, (v >> 64) as u64);\n" <>
+  "        let mut rem = 0u128;\n" <>
+  "        let mut w = 17usize;\n" <>
+  "        while w > 0 {\n" <>
+  "            w -= 1;\n" <>
+  "            let cur = (rem << 64) | (inv[w] as u128);\n" <>
+  "            inv[w] = (cur / 5) as u64;\n" <>
+  "            rem = cur % 5;\n" <>
+  "        }\n" <>
+  "        q += 1;\n" <>
+  "    }\n" <>
+  "    table\n" <>
+  "};\n\n" <>
+  "const RYU_DIGIT_PAIRS: &[u8; 200] = b\"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899\";\n\n" <>
+  "#[inline(always)]\nfn ryu_mul_shift_64(m: u64, mul: (u64, u64), j: u32) -> u64 {\n" <>
+  "    let b0 = (m as u128) * (mul.0 as u128);\n" <>
+  "    let b2 = (m as u128) * (mul.1 as u128);\n" <>
+  "    (((b0 >> 64) + b2) >> (j - 64)) as u64\n" <>
+  "}\n\n" <>
+  "#[inline(always)]\nfn ryu_pow5_factor(mut value: u64) -> u32 {\n" <>
+  "    let mut count = 0u32;\n" <>
+  "    loop {\n" <>
+  "        let q = value / 5;\n" <>
+  "        if value - q * 5 != 0 { return count; }\n" <>
+  "        value = q;\n" <>
+  "        count += 1;\n" <>
+  "    }\n" <>
+  "}\n\n" <>
+  "#[inline(always)]\nfn ryu_multiple_of_pow5(value: u64, p: u32) -> bool {\n" <>
+  "    ryu_pow5_factor(value) >= p\n" <>
+  "}\n\n" <>
+  "#[inline(always)]\nfn ryu_multiple_of_pow2(value: u64, p: u32) -> bool {\n" <>
+  "    (value & ((1u64 << p) - 1)) == 0\n" <>
+  "}\n\n" <>
+  "#[inline]\nfn ryu_d2s_core(abs_n: f64) -> (u64, i32) {\n" <>
+  "    let bits = abs_n.to_bits();\n" <>
+  "    let ieee_mantissa = bits & ((1u64 << 52) - 1);\n" <>
+  "    let ieee_exponent = ((bits >> 52) & ((1u64 << 11) - 1)) as u32;\n" <>
+  "    let (e2, m2): (i32, u64) = if ieee_exponent == 0 {\n" <>
+  "        (1 - 1023 - 52 - 2, ieee_mantissa)\n" <>
+  "    } else {\n" <>
+  "        (ieee_exponent as i32 - 1023 - 52 - 2, (1u64 << 52) | ieee_mantissa)\n" <>
+  "    };\n" <>
+  "    let even = (m2 & 1) == 0;\n" <>
+  "    let accept_bounds = even;\n" <>
+  "    let mv = 4 * m2;\n" <>
+  "    let mm_shift: u64 = if ieee_mantissa != 0 || ieee_exponent <= 1 { 1 } else { 0 };\n" <>
+  "    let mut vr: u64;\n" <>
+  "    let mut vp: u64;\n" <>
+  "    let mut vm: u64;\n" <>
+  "    let e10: i32;\n" <>
+  "    let mut vm_is_trailing_zeros = false;\n" <>
+  "    let mut vr_is_trailing_zeros = false;\n" <>
+  "    if e2 >= 0 {\n" <>
+  "        let q = ryu_log10_pow2(e2) - if e2 > 3 { 1 } else { 0 };\n" <>
+  "        e10 = q as i32;\n" <>
+  "        let k = RYU_POW5_INV_BITCOUNT + ryu_pow5bits(q as i32) - 1;\n" <>
+  "        let i = (-e2 + q as i32 + k) as u32;\n" <>
+  "        let mul = RYU_POW5_INV_SPLIT[q as usize];\n" <>
+  "        vr = ryu_mul_shift_64(mv, mul, i);\n" <>
+  "        vp = ryu_mul_shift_64(mv + 2, mul, i);\n" <>
+  "        vm = ryu_mul_shift_64(mv - 1 - mm_shift, mul, i);\n" <>
+  "        if q <= 21 {\n" <>
+  "            let mv_mod5 = mv - 5 * (mv / 5);\n" <>
+  "            if mv_mod5 == 0 {\n" <>
+  "                vr_is_trailing_zeros = ryu_multiple_of_pow5(mv, q);\n" <>
+  "            } else if accept_bounds {\n" <>
+  "                vm_is_trailing_zeros = ryu_multiple_of_pow5(mv - 1 - mm_shift, q);\n" <>
+  "            } else {\n" <>
+  "                vp -= ryu_multiple_of_pow5(mv + 2, q) as u64;\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "    } else {\n" <>
+  "        let q = ryu_log10_pow5(-e2) - if -e2 > 1 { 1 } else { 0 };\n" <>
+  "        e10 = q as i32 + e2;\n" <>
+  "        let i = -e2 - q as i32;\n" <>
+  "        let k = ryu_pow5bits(i) - RYU_POW5_BITCOUNT;\n" <>
+  "        let j = (q as i32 - k) as u32;\n" <>
+  "        let mul = RYU_POW5_SPLIT[i as usize];\n" <>
+  "        vr = ryu_mul_shift_64(mv, mul, j);\n" <>
+  "        vp = ryu_mul_shift_64(mv + 2, mul, j);\n" <>
+  "        vm = ryu_mul_shift_64(mv - 1 - mm_shift, mul, j);\n" <>
+  "        if q <= 1 {\n" <>
+  "            vr_is_trailing_zeros = true;\n" <>
+  "            if accept_bounds { vm_is_trailing_zeros = mm_shift == 1; } else { vp -= 1; }\n" <>
+  "        } else if q < 63 {\n" <>
+  "            vr_is_trailing_zeros = ryu_multiple_of_pow2(mv, q - 1);\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    let mut removed = 0i32;\n" <>
+  "    let mut last_removed_digit = 0u8;\n" <>
+  "    let output: u64;\n" <>
+  "    if vm_is_trailing_zeros || vr_is_trailing_zeros {\n" <>
+  "        loop {\n" <>
+  "            let vp_div10 = vp / 10;\n" <>
+  "            let vm_div10 = vm / 10;\n" <>
+  "            if vp_div10 <= vm_div10 { break; }\n" <>
+  "            let vm_mod10 = (vm - 10 * vm_div10) as u8;\n" <>
+  "            let vr_div10 = vr / 10;\n" <>
+  "            let vr_mod10 = (vr - 10 * vr_div10) as u8;\n" <>
+  "            vm_is_trailing_zeros &= vm_mod10 == 0;\n" <>
+  "            vr_is_trailing_zeros &= last_removed_digit == 0;\n" <>
+  "            last_removed_digit = vr_mod10;\n" <>
+  "            vr = vr_div10; vp = vp_div10; vm = vm_div10;\n" <>
+  "            removed += 1;\n" <>
+  "        }\n" <>
+  "        if vm_is_trailing_zeros {\n" <>
+  "            loop {\n" <>
+  "                let vm_div10 = vm / 10;\n" <>
+  "                let vm_mod10 = (vm - 10 * vm_div10) as u8;\n" <>
+  "                if vm_mod10 != 0 { break; }\n" <>
+  "                let vp_div10 = vp / 10;\n" <>
+  "                let vr_div10 = vr / 10;\n" <>
+  "                let vr_mod10 = (vr - 10 * vr_div10) as u8;\n" <>
+  "                vr_is_trailing_zeros &= last_removed_digit == 0;\n" <>
+  "                last_removed_digit = vr_mod10;\n" <>
+  "                vr = vr_div10; vp = vp_div10; vm = vm_div10;\n" <>
+  "                removed += 1;\n" <>
+  "            }\n" <>
+  "        }\n" <>
+  "        if vr_is_trailing_zeros && last_removed_digit == 5 && vr % 2 == 0 {\n" <>
+  "            last_removed_digit = 4;\n" <>
+  "        }\n" <>
+  "        output = vr + ((vr == vm && (!accept_bounds || !vm_is_trailing_zeros)) || last_removed_digit >= 5) as u64;\n" <>
+  "    } else {\n" <>
+  "        let mut round_up = false;\n" <>
+  "        let vp_div100 = vp / 100;\n" <>
+  "        let vm_div100 = vm / 100;\n" <>
+  "        if vp_div100 > vm_div100 {\n" <>
+  "            let vr_div100 = vr / 100;\n" <>
+  "            let vr_mod100 = (vr - 100 * vr_div100) as u8;\n" <>
+  "            round_up = vr_mod100 >= 50;\n" <>
+  "            vr = vr_div100; vp = vp_div100; vm = vm_div100;\n" <>
+  "            removed += 2;\n" <>
+  "        }\n" <>
+  "        loop {\n" <>
+  "            let vp_div10 = vp / 10;\n" <>
+  "            let vm_div10 = vm / 10;\n" <>
+  "            if vp_div10 <= vm_div10 { break; }\n" <>
+  "            let vr_div10 = vr / 10;\n" <>
+  "            let vr_mod10 = (vr - 10 * vr_div10) as u8;\n" <>
+  "            round_up = vr_mod10 >= 5;\n" <>
+  "            vr = vr_div10; vp = vp_div10; vm = vm_div10;\n" <>
+  "            removed += 1;\n" <>
+  "        }\n" <>
+  "        output = vr + (vr == vm || round_up) as u64;\n" <>
+  "    }\n" <>
+  "    (output, e10 + removed)\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_show_number_buf(res: &mut [u8; 32], n: f64) -> usize {\n" <>
+  "    if n.is_nan() { res[..3].copy_from_slice(b\"NaN\"); return 3; }\n" <>
+  "    if n == 0.0 { res[..3].copy_from_slice(b\"0.0\"); return 3; }\n" <>
+  "    let neg = n < 0.0;\n" <>
+  "    let abs_n = if neg { -n } else { n };\n" <>
+  "    if abs_n.is_infinite() {\n" <>
+  "        return if neg { res[..9].copy_from_slice(b\"-Infinity\"); 9 } else { res[..8].copy_from_slice(b\"Infinity\"); 8 };\n" <>
+  "    }\n" <>
+  "    if abs_n < 9_007_199_254_740_992.0 && abs_n.fract() == 0.0 {\n" <>
+  "        let mut d_buf = [0u8; 24];\n" <>
+  "        let mut start = 24usize;\n" <>
+  "        let mut u = abs_n as u64;\n" <>
+  "        while u >= 100 {\n" <>
+  "            let q = u / 100;\n" <>
+  "            let r = ((u - q * 100) as usize) * 2;\n" <>
+  "            u = q;\n" <>
+  "            start -= 2;\n" <>
+  "            d_buf[start] = RYU_DIGIT_PAIRS[r];\n" <>
+  "            d_buf[start + 1] = RYU_DIGIT_PAIRS[r + 1];\n" <>
+  "        }\n" <>
+  "        if u >= 10 {\n" <>
+  "            let r = (u as usize) * 2;\n" <>
+  "            start -= 2;\n" <>
+  "            d_buf[start] = RYU_DIGIT_PAIRS[r];\n" <>
+  "            d_buf[start + 1] = RYU_DIGIT_PAIRS[r + 1];\n" <>
+  "        } else {\n" <>
+  "            start -= 1;\n" <>
+  "            d_buf[start] = b'0' + u as u8;\n" <>
+  "        }\n" <>
+  "        let mut pos = 0usize;\n" <>
+  "        if neg { res[0] = b'-'; pos = 1; }\n" <>
+  "        let k = 24 - start;\n" <>
+  "        res[pos..pos + k].copy_from_slice(&d_buf[start..24]);\n" <>
+  "        pos += k;\n" <>
+  "        res[pos] = b'.';\n" <>
+  "        res[pos + 1] = b'0';\n" <>
+  "        return pos + 2;\n" <>
+  "    }\n" <>
+  "    let (mut mant, mut exp10) = ryu_d2s_core(abs_n);\n" <>
+  "    while mant >= 10 && mant % 10 == 0 {\n" <>
+  "        mant /= 10;\n" <>
+  "        exp10 += 1;\n" <>
+  "    }\n" <>
+  "    let mut d_buf = [0u8; 24];\n" <>
+  "    let mut start = 24usize;\n" <>
+  "    while mant >= 100 {\n" <>
+  "        let q = mant / 100;\n" <>
+  "        let r = ((mant - q * 100) as usize) * 2;\n" <>
+  "        mant = q;\n" <>
+  "        start -= 2;\n" <>
+  "        d_buf[start] = RYU_DIGIT_PAIRS[r];\n" <>
+  "        d_buf[start + 1] = RYU_DIGIT_PAIRS[r + 1];\n" <>
+  "    }\n" <>
+  "    if mant >= 10 {\n" <>
+  "        let r = (mant as usize) * 2;\n" <>
+  "        start -= 2;\n" <>
+  "        d_buf[start] = RYU_DIGIT_PAIRS[r];\n" <>
+  "        d_buf[start + 1] = RYU_DIGIT_PAIRS[r + 1];\n" <>
+  "    } else {\n" <>
+  "        start -= 1;\n" <>
+  "        d_buf[start] = b'0' + mant as u8;\n" <>
+  "    }\n" <>
+  "    let digits = &d_buf[start..24];\n" <>
+  "    let k = digits.len();\n" <>
+  "    let ki = k as i32;\n" <>
+  "    let point = exp10 + ki;\n" <>
+  "    let mut pos = 0usize;\n" <>
+  "    if neg { res[0] = b'-'; pos = 1; }\n" <>
+  "    if ki <= point && point <= 21 {\n" <>
+  "        res[pos..pos + k].copy_from_slice(digits);\n" <>
+  "        pos += k;\n" <>
+  "        let zeros = (point - ki) as usize;\n" <>
+  "        res[pos..pos + zeros].fill(b'0');\n" <>
+  "        pos += zeros;\n" <>
+  "        res[pos] = b'.';\n" <>
+  "        res[pos + 1] = b'0';\n" <>
+  "        pos += 2;\n" <>
+  "    } else if 0 < point && point <= 21 {\n" <>
+  "        let split = point as usize;\n" <>
+  "        res[pos..pos + split].copy_from_slice(&digits[..split]);\n" <>
+  "        pos += split;\n" <>
+  "        res[pos] = b'.';\n" <>
+  "        pos += 1;\n" <>
+  "        let rem = k - split;\n" <>
+  "        res[pos..pos + rem].copy_from_slice(&digits[split..]);\n" <>
+  "        pos += rem;\n" <>
+  "    } else if -6 < point && point <= 0 {\n" <>
+  "        res[pos] = b'0';\n" <>
+  "        res[pos + 1] = b'.';\n" <>
+  "        pos += 2;\n" <>
+  "        let zeros = (-point) as usize;\n" <>
+  "        res[pos..pos + zeros].fill(b'0');\n" <>
+  "        pos += zeros;\n" <>
+  "        res[pos..pos + k].copy_from_slice(digits);\n" <>
+  "        pos += k;\n" <>
+  "    } else {\n" <>
+  "        let exp = point - 1;\n" <>
+  "        res[pos] = digits[0];\n" <>
+  "        pos += 1;\n" <>
+  "        if k > 1 {\n" <>
+  "            res[pos] = b'.';\n" <>
+  "            pos += 1;\n" <>
+  "            res[pos..pos + k - 1].copy_from_slice(&digits[1..]);\n" <>
+  "            pos += k - 1;\n" <>
+  "        }\n" <>
+  "        res[pos] = b'e';\n" <>
+  "        res[pos + 1] = if exp >= 0 { b'+' } else { b'-' };\n" <>
+  "        pos += 2;\n" <>
+  "        let mut e = exp.unsigned_abs();\n" <>
+  "        if e >= 100 {\n" <>
+  "            res[pos] = b'0' + (e / 100) as u8;\n" <>
+  "            e %= 100;\n" <>
+  "            let r = (e as usize) * 2;\n" <>
+  "            res[pos + 1] = RYU_DIGIT_PAIRS[r];\n" <>
+  "            res[pos + 2] = RYU_DIGIT_PAIRS[r + 1];\n" <>
+  "            pos += 3;\n" <>
+  "        } else if e >= 10 {\n" <>
+  "            let r = (e as usize) * 2;\n" <>
+  "            res[pos] = RYU_DIGIT_PAIRS[r];\n" <>
+  "            res[pos + 1] = RYU_DIGIT_PAIRS[r + 1];\n" <>
+  "            pos += 2;\n" <>
+  "        } else {\n" <>
+  "            res[pos] = b'0' + e as u8;\n" <>
+  "            pos += 1;\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    pos\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_show_number_into(out: &mut String, n: f64) {\n" <>
+  "    let mut res = [0u8; 32];\n" <>
+  "    let len = purust_show_number_buf(&mut res, n);\n" <>
+  "    out.push_str(unsafe { std::str::from_utf8_unchecked(&res[..len]) });\n" <>
+  "}\n\n" <>
+  "#[inline]\npub fn purust_show_number_purs_string(n: f64) -> PursString {\n" <>
+  "    if n.is_nan() { return const { PursString::from_static_inline_ascii(\"NaN\") }; }\n" <>
+  "    if n == 0.0 { return const { PursString::from_static_inline_ascii(\"0.0\") }; }\n" <>
+  "    let mut res = [0u8; 32];\n" <>
+  "    let len = purust_show_number_buf(&mut res, n);\n" <>
+  "    PursString::from_ascii_bytes(&res[..len])\n" <>
+  "}\n\n"

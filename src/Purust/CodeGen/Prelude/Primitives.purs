@@ -604,9 +604,8 @@ primitivesRuntimeSource =
   "}\n\n" <>
   perceusAdtRuntimeSource <>
   "#[cold]\n#[inline(never)]\nfn purust_show_number_len_slow(abs_n: f64, sign_len: i64) -> i64 {\n" <>
-  "    let mut out = String::with_capacity(24);\n" <>
-  "    purust_show_number_into(&mut out, abs_n);\n" <>
-  "    sign_len + out.len() as i64\n" <>
+  "    let mut buf = [0u8; 32];\n" <>
+  "    sign_len + purust_show_number_buf(&mut buf, abs_n) as i64\n" <>
   "}\n\n" <>
   "#[inline]\npub fn purust_show_number_len(n: f64) -> i64 {\n" <>
   "    if !n.is_finite() {\n" <>

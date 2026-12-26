@@ -253,6 +253,50 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
             let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
             in Tuple ("let " <> tag <> "_cow: std::borrow::Cow<'_, crate::UnknownType> = { let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ") } }; ") ("(&*" <> tag <> "_cow)")
       _ -> Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") ("(&" <> tag <> ")")
+    isDirectPursStringLocal nm =
+      not (Set.member nm reuseContext.borrowedStrVars)
+        && not (Set.member nm reuseContext.stackStrVars)
+        && not (Map.member nm reuseContext.packedStr7Vars)
+        && not (Set.member nm reuseContext.stackStrAccParams)
+        && not (Map.member nm reuseContext.unboxedVars)
+        && not (Map.member nm reuseContext.borrowedTupleVars)
+        && not (Map.member nm reuseContext.hoParamVars)
+        && not (Map.member nm reuseContext.deferredDirectEffVars)
+        && map unwrapType (Map.lookup nm bound) == Just String
+    exprIsValStr sExpr = case localVarName sExpr of
+      Just nm ->
+        not (Set.member nm reuseContext.borrowedStrVars)
+          && not (Set.member nm reuseContext.stackStrVars)
+          && not (Map.member nm reuseContext.packedStr7Vars)
+          && let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound))
+             in repr == "crate::UnknownType" || repr == "purust_core::Value"
+      Nothing ->
+        let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr)
+        in repr == "crate::UnknownType" || repr == "purust_core::Value"
+    emitStrSearchOpt tagPrefix fnRoot preBind preArgs sAlive sExpr =
+      case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+        Just av ->
+          let Tuple sBind sRef = emitBorrowedStr (tagPrefix <> "_s") sAlive sExpr
+          in Tuple (preBind <> sBind) ("purust_core::" <> fnRoot <> "_ascii_opt(" <> preArgs <> sRef <> ", " <> av <> ")")
+        Nothing ->
+          if exprIsValStr sExpr then
+            let Tuple sBind sRef = emitBorrowedAny (tagPrefix <> "_sv") sAlive sExpr
+            in Tuple (preBind <> sBind) ("purust_core::" <> fnRoot <> "_val_opt(" <> preArgs <> sRef <> ")")
+          else case stripCodegenWrappers sExpr of
+            NeutralExpr (Lit (LitString lit)) ->
+              let litStr = rustStrLiteral lit
+              in Tuple preBind ("purust_core::" <> fnRoot <> "_ascii_opt(" <> preArgs <> litStr <> ", (" <> litStr <> ").is_ascii())")
+            _ -> case localVarName sExpr of
+              Just nm | isDirectPursStringLocal nm ->
+                Tuple preBind ("purust_core::" <> fnRoot <> "_ascii_opt(" <> preArgs <> nm <> ".as_str(), " <> nm <> ".is_ascii_fast())")
+              Just nm | Set.member nm reuseContext.stackStrVars ->
+                Tuple preBind ("purust_core::" <> fnRoot <> "_ascii_opt(" <> preArgs <> nm <> ".as_str(), " <> nm <> ".is_ascii())")
+              Just nm | Set.member nm reuseContext.borrowedStrVars ->
+                Tuple preBind ("purust_core::" <> fnRoot <> "_opt(" <> preArgs <> nm <> ")")
+              _ ->
+                let sTag = tagPrefix <> "_s"
+                    sBind = "let " <> sTag <> ": purust_core::PursString = " <> emitBoxed String sAlive sExpr <> "; "
+                in Tuple (preBind <> sBind) ("purust_core::" <> fnRoot <> "_ascii_opt(" <> preArgs <> sTag <> ".as_str(), " <> sTag <> ".is_ascii_fast())")
   in case optCall of
     OptFromString sExpr ->
       let numPrefix = if currentMod == "Data_Number" then "crate::" else "Purs_Data_Number::"
@@ -265,104 +309,49 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
     OptStrIndexOf patExpr sExpr ->
       let Tuple pBind pRef = emitBorrowedStr "__purust_idx_p" (Set.union alive (freeVariables sExpr)) patExpr
           sAlive = if String.null pBind then Set.union alive (freeVariables patExpr) else alive
-          sIsVal = case localVarName sExpr of
-            Just nm ->
-              not (Set.member nm reuseContext.borrowedStrVars)
-                && let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound))
-                   in repr == "crate::UnknownType" || repr == "purust_core::Value"
-            Nothing ->
-              let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr)
-              in repr == "crate::UnknownType" || repr == "purust_core::Value"
-      in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
-           Just av ->
-             let Tuple sBind sRef = emitBorrowedStr "__purust_idx_s" sAlive sExpr
-             in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_ascii_opt(" <> pRef <> ", " <> sRef <> ", " <> av <> ")")
-           Nothing ->
-             if sIsVal then
-               let Tuple sBind sRef = emitBorrowedAny "__purust_idx_sv" sAlive sExpr
-               in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_val_opt(" <> pRef <> ", " <> sRef <> ")")
-             else
-               let Tuple sBind sRef = emitBorrowedStr "__purust_idx_s" sAlive sExpr
-               in Tuple (pBind <> sBind) ("purust_core::purust_str_index_of_opt(" <> pRef <> ", " <> sRef <> ")")
+      in emitStrSearchOpt "__purust_idx" "purust_str_index_of" pBind (pRef <> ", ") sAlive sExpr
     OptStrIndexOfStartingAt patExpr startExpr sExpr ->
       let Tuple pBind pRef = emitBorrowedStr "__purust_idxa_p" (Set.union alive (Set.union (freeVariables startExpr) (freeVariables sExpr))) patExpr
           sAlive = if String.null pBind then Set.union alive (freeVariables patExpr) else alive
           startCode = emitBoxed Int (Set.union sAlive (freeVariables sExpr)) startExpr
-          sIsVal = case localVarName sExpr of
-            Just nm ->
-              not (Set.member nm reuseContext.borrowedStrVars)
-                && let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound))
-                   in repr == "crate::UnknownType" || repr == "purust_core::Value"
-            Nothing ->
-              let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr)
-              in repr == "crate::UnknownType" || repr == "purust_core::Value"
-      in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
-           Just av ->
-             let Tuple sBind sRef = emitBorrowedStr "__purust_idxa_s" sAlive sExpr
-             in Tuple (pBind <> "let __purust_idxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_index_of_at_ascii_opt(" <> pRef <> ", __purust_idxa_i, " <> sRef <> ", " <> av <> ")")
-           Nothing ->
-             if sIsVal then
-               let Tuple sBind sRef = emitBorrowedAny "__purust_idxa_sv" sAlive sExpr
-               in Tuple (pBind <> "let __purust_idxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_index_of_at_val_opt(" <> pRef <> ", __purust_idxa_i, " <> sRef <> ")")
-             else
-               let Tuple sBind sRef = emitBorrowedStr "__purust_idxa_s" sAlive sExpr
-               in Tuple (pBind <> "let __purust_idxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_index_of_at_opt(" <> pRef <> ", __purust_idxa_i, " <> sRef <> ")")
+      in emitStrSearchOpt "__purust_idxa" "purust_str_index_of_at" (pBind <> "let __purust_idxa_i: i64 = " <> startCode <> "; ") (pRef <> ", __purust_idxa_i, ") sAlive sExpr
     OptStrLastIndexOf patExpr sExpr ->
       let Tuple pBind pRef = emitBorrowedStr "__purust_lidx_p" (Set.union alive (freeVariables sExpr)) patExpr
           sAlive = if String.null pBind then Set.union alive (freeVariables patExpr) else alive
-          sIsVal = case localVarName sExpr of
-            Just nm ->
-              not (Set.member nm reuseContext.borrowedStrVars)
-                && let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound))
-                   in repr == "crate::UnknownType" || repr == "purust_core::Value"
-            Nothing ->
-              let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr)
-              in repr == "crate::UnknownType" || repr == "purust_core::Value"
-      in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
-           Just av ->
-             let Tuple sBind sRef = emitBorrowedStr "__purust_lidx_s" sAlive sExpr
-             in Tuple (pBind <> sBind) ("purust_core::purust_str_last_index_of_ascii_opt(" <> pRef <> ", " <> sRef <> ", " <> av <> ")")
-           Nothing ->
-             if sIsVal then
-               let Tuple sBind sRef = emitBorrowedAny "__purust_lidx_sv" sAlive sExpr
-               in Tuple (pBind <> sBind) ("purust_core::purust_str_last_index_of_val_opt(" <> pRef <> ", " <> sRef <> ")")
-             else
-               let Tuple sBind sRef = emitBorrowedStr "__purust_lidx_s" sAlive sExpr
-               in Tuple (pBind <> sBind) ("purust_core::purust_str_last_index_of_opt(" <> pRef <> ", " <> sRef <> ")")
+      in emitStrSearchOpt "__purust_lidx" "purust_str_last_index_of" pBind (pRef <> ", ") sAlive sExpr
     OptStrLastIndexOfStartingAt patExpr startExpr sExpr ->
       let Tuple pBind pRef = emitBorrowedStr "__purust_lidxa_p" (Set.union alive (Set.union (freeVariables startExpr) (freeVariables sExpr))) patExpr
           sAlive = if String.null pBind then Set.union alive (freeVariables patExpr) else alive
           startCode = emitBoxed Int (Set.union sAlive (freeVariables sExpr)) startExpr
-          sIsVal = case localVarName sExpr of
-            Just nm ->
-              not (Set.member nm reuseContext.borrowedStrVars)
-                && let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound))
-                   in repr == "crate::UnknownType" || repr == "purust_core::Value"
-            Nothing ->
-              let repr = codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound sExpr)
-              in repr == "crate::UnknownType" || repr == "purust_core::Value"
-      in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
-           Just av ->
-             let Tuple sBind sRef = emitBorrowedStr "__purust_lidxa_s" sAlive sExpr
-             in Tuple (pBind <> "let __purust_lidxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_last_index_of_at_ascii_opt(" <> pRef <> ", __purust_lidxa_i, " <> sRef <> ", " <> av <> ")")
-           Nothing ->
-             if sIsVal then
-               let Tuple sBind sRef = emitBorrowedAny "__purust_lidxa_sv" sAlive sExpr
-               in Tuple (pBind <> "let __purust_lidxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_last_index_of_at_val_opt(" <> pRef <> ", __purust_lidxa_i, " <> sRef <> ")")
-             else
-               let Tuple sBind sRef = emitBorrowedStr "__purust_lidxa_s" sAlive sExpr
-               in Tuple (pBind <> "let __purust_lidxa_i: i64 = " <> startCode <> "; " <> sBind) ("purust_core::purust_str_last_index_of_at_opt(" <> pRef <> ", __purust_lidxa_i, " <> sRef <> ")")
+      in emitStrSearchOpt "__purust_lidxa" "purust_str_last_index_of_at" (pBind <> "let __purust_lidxa_i: i64 = " <> startCode <> "; ") (pRef <> ", __purust_lidxa_i, ") sAlive sExpr
     OptCharToEnum nExpr ->
       let nCode = emitBoxed Int alive nExpr
       in Tuple "" ("purust_core::purust_char_to_enum_opt(" <> nCode <> ")")
     OptCharAt idxExpr sExpr ->
       let cuPrefix = if currentMod == "Data_String_CodeUnits" then "crate::" else "Purs_Data_String_CodeUnits::"
           idxCode = emitBoxed Int (Set.union alive (freeVariables sExpr)) idxExpr
-          Tuple sBind sRef = emitBorrowedStr "__purust_cu_s" alive sExpr
-          callExpr = case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
-            Just av -> cuPrefix <> "Data_String_CodeUnits__charAt_fast_ascii(__purust_cu_i, " <> sRef <> ", " <> av <> ")"
-            Nothing -> cuPrefix <> "Data_String_CodeUnits__charAt_fast(__purust_cu_i, " <> sRef <> ")"
-      in Tuple ("let __purust_cu_i: i64 = " <> idxCode <> "; " <> sBind) callExpr
+          idxBind = "let __purust_cu_i: i64 = " <> idxCode <> "; "
+      in case localVarName sExpr >>= \nm -> Map.lookup nm reuseContext.knownAsciiStrVars of
+        Just av ->
+          let Tuple sBind sRef = emitBorrowedStr "__purust_cu_s" alive sExpr
+          in Tuple (idxBind <> sBind) (cuPrefix <> "Data_String_CodeUnits__charAt_fast_ascii(__purust_cu_i, " <> sRef <> ", " <> av <> ")")
+        Nothing -> case stripCodegenWrappers sExpr of
+          NeutralExpr (Lit (LitString lit)) ->
+            let litStr = rustStrLiteral lit
+            in Tuple idxBind (cuPrefix <> "Data_String_CodeUnits__charAt_fast_ascii(__purust_cu_i, " <> litStr <> ", (" <> litStr <> ").is_ascii())")
+          _ -> case localVarName sExpr of
+            Just nm | isDirectPursStringLocal nm ->
+              Tuple idxBind ("(&" <> nm <> ").char_at_cu(__purust_cu_i)")
+            Just nm | Set.member nm reuseContext.borrowedStrVars ->
+              Tuple idxBind (cuPrefix <> "Data_String_CodeUnits__charAt_fast(__purust_cu_i, " <> nm <> ")")
+            Just nm | Set.member nm reuseContext.stackStrVars ->
+              Tuple idxBind (cuPrefix <> "Data_String_CodeUnits__charAt_fast_ascii(__purust_cu_i, " <> nm <> ".as_str(), " <> nm <> ".is_ascii())")
+            _ ->
+              if exprIsValStr sExpr then
+                let Tuple sBind sRef = emitBorrowedAny "__purust_cu_sv" alive sExpr
+                in Tuple (idxBind <> sBind) ("(" <> sRef <> ").str_char_at_cu(__purust_cu_i)")
+              else
+                Tuple (idxBind <> "let __purust_cu_s: purust_core::PursString = " <> emitBoxed String alive sExpr <> "; ") "(&__purust_cu_s).char_at_cu(__purust_cu_i)"
     OptArrayIndex arrExpr idxExpr ->
       case Tuple (localVarName arrExpr >>= flip Map.lookup reuseContext.borrowedFrozenSTArrs) (localVarName arrExpr >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars)) of
         Tuple (Just fz) _ ->

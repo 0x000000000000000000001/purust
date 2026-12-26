@@ -528,14 +528,21 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
         in case optChar of
           Just oc ->
             let idxCode = boxTo Int curR curB (Set.union (freeVariables oc.strE) (freeVariables b)) oc.idxE
-                strRef = case localVarName oc.strE of
-                  Just nm | Set.member nm curR.borrowedStrVars -> nm
-                  Just nm | map unwrapType (Map.lookup nm curB) == Just String -> nm <> ".as_str()"
-                  _ -> "(" <> boxTo String curR curB (freeVariables b) oc.strE <> ").as_str()"
                 cuPrefix = if currentMod == "Data_String_CodeUnits" then "crate::" else "Purs_Data_String_CodeUnits::"
                 cuCall = case localVarName oc.strE >>= \nm -> Map.lookup nm curR.knownAsciiStrVars of
-                  Just av -> cuPrefix <> "Data_String_CodeUnits__charAt_fast_ascii(" <> idxCode <> ", " <> strRef <> ", " <> av <> ")"
-                  Nothing -> cuPrefix <> "Data_String_CodeUnits__charAt_fast(" <> idxCode <> ", " <> strRef <> ")"
+                  Just av ->
+                    let strRef = case localVarName oc.strE of
+                          Just nm | Set.member nm curR.borrowedStrVars -> nm
+                          Just nm | map unwrapType (Map.lookup nm curB) == Just String -> nm <> ".as_str()"
+                          _ -> "(" <> boxTo String curR curB (freeVariables b) oc.strE <> ").as_str()"
+                    in cuPrefix <> "Data_String_CodeUnits__charAt_fast_ascii(" <> idxCode <> ", " <> strRef <> ", " <> av <> ")"
+                  Nothing -> case localVarName oc.strE of
+                    Just nm | Set.member nm curR.borrowedStrVars ->
+                      cuPrefix <> "Data_String_CodeUnits__charAt_fast(" <> idxCode <> ", " <> nm <> ")"
+                    Just nm | not (Set.member nm curR.stackStrVars) && not (Map.member nm curR.packedStr7Vars) && not (Set.member nm curR.stackStrAccParams) && map unwrapType (Map.lookup nm curB) == Just String ->
+                      "(&" <> nm <> ").char_at_cu(" <> idxCode <> ")"
+                    _ ->
+                      "{ let __purust_cu_i: i64 = " <> idxCode <> "; let __purust_cu_s: purust_core::PursString = " <> boxTo String curR curB (freeVariables b) oc.strE <> "; (&__purust_cu_s).char_at_cu(__purust_cu_i) }"
                 jVar = "__purust_opt_" <> lNm
                 jBound = Map.insert jVar Char curB
                 jReuse = shadowReuseVars [ jVar ] curR

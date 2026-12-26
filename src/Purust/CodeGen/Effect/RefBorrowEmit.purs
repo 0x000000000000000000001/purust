@@ -2,6 +2,9 @@
 module Purust.CodeGen.Effect.RefBorrowEmit
   ( scalarRefSuffix
   , refElemType
+  , stArrayPeekTypedSuffix
+  , stArrayElemType
+  , emitSTArrayPeekCall
   , emitBorrowedFieldCall
   , emitScalarRefReadExpr
   , emitDiscardedScalarRefWriteExpr
@@ -82,6 +85,92 @@ refElemType currentMod aritiesMap globalClassFields curBound = go
       _ -> case localVarName e >>= flip Map.lookup curBound of
         Just ty -> extractRefPayload ty
         Nothing -> Nothing
+
+-- | Map a known STArray scalar/String element type to its typed peek helper suffix.
+stArrayPeekTypedSuffix :: ExprType -> Maybe { suffix :: String, elemTy :: ExprType }
+stArrayPeekTypedSuffix ty = case unwrapType ty of
+  Int -> Just { suffix: "int", elemTy: Int }
+  Number -> Just { suffix: "number", elemTy: Number }
+  Boolean -> Just { suffix: "bool", elemTy: Boolean }
+  String -> Just { suffix: "str", elemTy: String }
+  _ -> Nothing
+
+extractSTArrayPayload :: ExprType -> Maybe ExprType
+extractSTArrayPayload = go []
+  where
+  go acc = case _ of
+    ForAll _ t -> go acc t
+    ConstrainedType _ t -> go acc t
+    CoreFn.TypeApp fn argList -> go (argList <> acc) fn
+    ADT nm fqn args
+      | nm == "STArray"
+        || nm == "Data.Array.ST.Internal.STArray"
+        || nm == "Data.Array.ST.STArray"
+        || fqn == [ "Data", "Array", "ST", "Internal", "STArray" ]
+        || fqn == [ "Data", "Array", "ST", "STArray" ] ->
+        case Array.last (args <> acc) of
+          Just et ->
+            let u = unwrapType et
+            in if u == Int || u == Number || u == Boolean || u == String then Just u else Nothing
+          Nothing -> Nothing
+    _ -> Nothing
+
+-- | Recover the concrete element type of an `STArray h a` expression from its
+-- | `Typed` wrapper, local binding, or closed-record field.
+stArrayElemType
+  :: String
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Map String ExprType
+  -> NeutralExpr
+  -> Maybe ExprType
+stArrayElemType currentMod aritiesMap globalClassFields curBound = go
+  where
+  go e@(NeutralExpr syn) = case syn of
+    Typed ty inner -> case extractSTArrayPayload ty of
+      Just et -> Just et
+      Nothing -> go inner
+    _ -> case stripCodegenWrappers e of
+      NeutralExpr (Accessor recBase (GetProp k)) ->
+        case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curBound recBase) of
+          Record (Row fields _) ->
+            Array.find (\(Tuple fn _) -> fn == k) fields >>= \(Tuple _ ft) -> extractSTArrayPayload ft
+          _ -> Nothing
+      _ -> case localVarName e >>= flip Map.lookup curBound of
+        Just ty -> extractSTArrayPayload ty
+        Nothing -> Nothing
+
+-- | Emit a non-lock-hoisted `STArray.peek` call, borrowing direct locals or
+-- | closed-record fields without cloning and dispatching to typed peek helpers
+-- | (`Data_Array_ST_peek_{int,number,bool,str}_now`) when element type is known.
+emitSTArrayPeekCall
+  :: Map String String
+  -> ValueEnums
+  -> String
+  -> ReuseContext
+  -> Map String ExprType
+  -> Map String (Array (Tuple String ExprType))
+  -> Map String ExprType
+  -> Maybe String
+  -> String
+  -> String
+  -> NeutralExpr
+  -> (Unit -> String)
+  -> String
+emitSTArrayPeekCall renames valueEnums currentMod reuseContext aritiesMap globalClassFields bound mbSuffix arrPrefix idxCode arrExpr mkFallbackArrRef =
+  let fnName = case mbSuffix of
+        Just sfx -> arrPrefix <> "Data_Array_ST_peek_" <> sfx <> "_now"
+        Nothing -> arrPrefix <> "Data_Array_ST_peek_now"
+      directLocal = case localVarName arrExpr of
+        Just nm | isDirectValueLocal reuseContext nm
+          && codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound arrExpr) == "crate::UnknownType" ->
+            Just (fnName <> "(" <> idxCode <> ", " <> borrowValueLocalExpr reuseContext nm <> ")")
+        _ -> Nothing
+  in case directLocal of
+    Just code -> code
+    Nothing -> case emitBorrowedFieldCall renames valueEnums currentMod reuseContext aritiesMap globalClassFields bound arrExpr (\rArg -> fnName <> "(__pk_i, " <> rArg <> ")") of
+      Just blk -> "{ let __pk_i: i64 = " <> idxCode <> "; " <> blk <> " }"
+      Nothing -> fnName <> "(" <> idxCode <> ", " <> mkFallbackArrRef unit <> ")"
 
 -- | Emit a Rust expression calling `mkCall` with a borrowed `&crate::UnknownType`
 -- | for a direct Value local or a closed-record field without cloning.

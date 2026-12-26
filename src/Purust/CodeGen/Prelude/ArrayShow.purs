@@ -5,6 +5,7 @@ module Purust.CodeGen.Prelude.ArrayShow
   ) where
 
 import Prelude
+import Purust.CodeGen.Prelude.FloatFormat (floatFormatRuntimeSource)
 
 arrayAndShowRuntimeSource :: String
 arrayAndShowRuntimeSource =
@@ -180,6 +181,16 @@ arrayAndShowRuntimeSource =
   "    if neg { i -= 1; buf[i] = b'-'; }\n" <>
   "    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });\n" <>
   "}\n\n" <>
+  "#[inline]\npub fn purust_show_int_purs_string(n: i64) -> PursString {\n" <>
+  "    if n == 0 { return const { PursString::from_static_inline_ascii(\"0\") }; }\n" <>
+  "    let mut buf = [0u8; 24];\n" <>
+  "    let mut i = buf.len();\n" <>
+  "    let neg = n < 0;\n" <>
+  "    let mut u = if neg { n.wrapping_neg() as u64 } else { n as u64 };\n" <>
+  "    while u > 0 { i -= 1; buf[i] = b'0' + (u % 10) as u8; u /= 10; }\n" <>
+  "    if neg { i -= 1; buf[i] = b'-'; }\n" <>
+  "    PursString::from_ascii_bytes(&buf[i..])\n" <>
+  "}\n\n" <>
   "#[inline]\npub fn purust_show_bool_into(out: &mut String, b: bool) {\n" <>
   "    out.push_str(if b { \"true\" } else { \"false\" });\n" <>
   "}\n\n" <>
@@ -302,86 +313,7 @@ arrayAndShowRuntimeSource =
   "    }\n" <>
   "    len\n" <>
   "}\n\n" <>
-  "#[inline]\npub fn purust_show_number_into(out: &mut String, n: f64) {\n" <>
-  "    if n.is_nan() { out.push_str(\"NaN\"); return; }\n" <>
-  "    if n == 0.0 { out.push_str(\"0.0\"); return; }\n" <>
-  "    let abs_n = if n < 0.0 { out.push('-'); -n } else { n };\n" <>
-  "    if abs_n.is_infinite() { out.push_str(\"Infinity\"); return; }\n" <>
-  "    if abs_n < 9_007_199_254_740_992.0 && abs_n.fract() == 0.0 {\n" <>
-  "        purust_show_int_into(out, abs_n as i64);\n" <>
-  "        out.push_str(\".0\");\n" <>
-  "        return;\n" <>
-  "    }\n" <>
-  "    if abs_n >= 1e-6 && abs_n < 1e8 {\n" <>
-  "        let d = (abs_n * 1_000_000.0).round() as u64;\n" <>
-  "        if d > 0 && (d as f64) / 1_000_000.0 == abs_n {\n" <>
-  "            let int_part = d / 1_000_000;\n" <>
-  "            let mut frac = d % 1_000_000;\n" <>
-  "            if frac == 0 {\n" <>
-  "                purust_show_int_into(out, int_part as i64);\n" <>
-  "                out.push_str(\".0\");\n" <>
-  "                return;\n" <>
-  "            }\n" <>
-  "            let mut frac_digits = 6usize;\n" <>
-  "            while frac % 10 == 0 { frac /= 10; frac_digits -= 1; }\n" <>
-  "            purust_show_int_into(out, int_part as i64);\n" <>
-  "            out.push('.');\n" <>
-  "            let mut buf = [b'0'; 6];\n" <>
-  "            let mut idx = frac_digits;\n" <>
-  "            while idx > 0 { idx -= 1; buf[idx] = b'0' + (frac % 10) as u8; frac /= 10; }\n" <>
-  "            out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[..frac_digits]) });\n" <>
-  "            return;\n" <>
-  "        }\n" <>
-  "    }\n" <>
-  "    struct StackBuf { buf: [u8; 64], len: usize }\n" <>
-  "    impl std::fmt::Write for StackBuf {\n" <>
-  "        #[inline]\n" <>
-  "        fn write_str(&mut self, s: &str) -> std::fmt::Result {\n" <>
-  "            let b = s.as_bytes();\n" <>
-  "            self.buf[self.len..self.len + b.len()].copy_from_slice(b);\n" <>
-  "            self.len += b.len();\n" <>
-  "            Ok(())\n" <>
-  "        }\n" <>
-  "    }\n" <>
-  "    let mut sb = StackBuf { buf: [0u8; 64], len: 0 };\n" <>
-  "    let _ = std::fmt::Write::write_fmt(&mut sb, format_args!(\"{:e}\", abs_n));\n" <>
-  "    let formatted = &sb.buf[..sb.len];\n" <>
-  "    let e_pos = formatted.iter().position(|&b| b == b'e').expect(\"exponent\");\n" <>
-  "    let exp_bytes = &formatted[e_pos + 1..];\n" <>
-  "    let mut exp_neg = false;\n" <>
-  "    let mut exp_idx = 0usize;\n" <>
-  "    if exp_bytes[0] == b'-' { exp_neg = true; exp_idx = 1; } else if exp_bytes[0] == b'+' { exp_idx = 1; }\n" <>
-  "    let mut exp_val: i32 = 0;\n" <>
-  "    while exp_idx < exp_bytes.len() { exp_val = exp_val * 10 + (exp_bytes[exp_idx] - b'0') as i32; exp_idx += 1; }\n" <>
-  "    let exponent = if exp_neg { -exp_val } else { exp_val };\n" <>
-  "    let mut digits = [0u8; 32];\n" <>
-  "    let mut k = 0usize;\n" <>
-  "    for &b in &formatted[..e_pos] { if b != b'.' { digits[k] = b; k += 1; } }\n" <>
-  "    let d_str = unsafe { std::str::from_utf8_unchecked(&digits[..k]) };\n" <>
-  "    let ki = k as i32;\n" <>
-  "    let point = exponent + 1;\n" <>
-  "    if ki <= point && point <= 21 {\n" <>
-  "        out.push_str(d_str);\n" <>
-  "        for _ in 0..(point - ki) { out.push('0'); }\n" <>
-  "        out.push_str(\".0\");\n" <>
-  "    } else if 0 < point && point <= 21 {\n" <>
-  "        let split = point as usize;\n" <>
-  "        out.push_str(&d_str[..split]);\n" <>
-  "        out.push('.');\n" <>
-  "        out.push_str(&d_str[split..]);\n" <>
-  "    } else if -6 < point && point <= 0 {\n" <>
-  "        out.push_str(\"0.\");\n" <>
-  "        for _ in 0..(-point) { out.push('0'); }\n" <>
-  "        out.push_str(d_str);\n" <>
-  "    } else {\n" <>
-  "        let exp = point - 1;\n" <>
-  "        out.push(digits[0] as char);\n" <>
-  "        if k > 1 { out.push('.'); out.push_str(&d_str[1..]); }\n" <>
-  "        out.push('e');\n" <>
-  "        out.push(if exp >= 0 { '+' } else { '-' });\n" <>
-  "        purust_show_int_into(out, exp.unsigned_abs() as i64);\n" <>
-  "    }\n" <>
-  "}\n\n" <>
+  floatFormatRuntimeSource <>
   "#[inline]\n" <>
   "pub fn sort_with_int_keys(arr: &[Value], keys: &[i64], desc: bool) -> Value {\n" <>
   "    let n = arr.len();\n" <>

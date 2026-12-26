@@ -26,7 +26,7 @@ import Purust.CodeGen.Map.Emit (emitMapIntrinsicCall)
 import Purust.CodeGen.Array.AutoGpuFusion (emitNativeStructArrayCall)
 import Purust.CodeGen.Array.Emit (emitArrayIntrinsic)
 import Purust.CodeGen.Effect.Emit (emitSTArrPartialPeekExpr, emitSTArrPartialPokeExpr, emitSTArrPokeExpr, tryEmitSTWorkerCall)
-import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowLastDirectCall)
+import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowLastDirectCall, emitSTArrayPeekCall, stArrayPeekTypedSuffix)
 import Purust.CodeGen.Expr.AppEmit (genApp)
 
 emitUncurriedAppArm :: ExprCtx -> NeutralExpr -> Array NeutralExpr -> String
@@ -300,8 +300,13 @@ emitUncurriedEffectAppArm { emitExpr, renames, valueEnums, currentMod, allZeroAr
                          Just ("usize::try_from(" <> idxInt <> ").ok().and_then(|__i| " <> stInfo.vecVar <> ".get(__i).map(|__r| __r.as_ref()))")
                        Just stInfo ->
                          Just (wrapOptResult (stArrGetOpt stInfo idxInt) stInfo.elemKind)
-                       Nothing ->
-                         Just (wrapOptResult (arrStPrefix <> "Data_Array_ST_peek_now(" <> idxInt <> ", " <> emitArrRef pc.arr alive <> ")") STArrBoxed)
+                       Nothing -> case reuseContext.targetUnboxedRet of
+                         Just uk@(UnboxedMaybe targetT) | Just tp <- stArrayPeekTypedSuffix targetT ->
+                           let peekCode = emitSTArrayPeekCall renames valueEnums currentMod reuseContext aritiesMap globalClassFields bound (Just tp.suffix) arrStPrefix idxInt pc.arr (\_ -> emitArrRef pc.arr alive)
+                           in Just (convertUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod (UnboxedMaybe tp.elemTy) uk peekCode)
+                         _ ->
+                           let peekCode = emitSTArrayPeekCall renames valueEnums currentMod reuseContext aritiesMap globalClassFields bound Nothing arrStPrefix idxInt pc.arr (\_ -> emitArrRef pc.arr alive)
+                           in Just (wrapOptResult peekCode STArrBoxed)
                    Nothing -> case extractPopImplCall currentMod (NeutralExpr (UncurriedEffectApp fn args)) of
                      Just popc ->
                        case localVarName popc.arr >>= \nm -> Map.lookup nm reuseContext.intSTArrVars of

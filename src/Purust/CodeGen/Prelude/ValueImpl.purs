@@ -100,10 +100,15 @@ valueCoreMethodsSource funcUnwraps =
   "    fn unwrap_bool_slow(&self) -> bool {\n" <>
   "        if let Value::Bool(v) = self.resolve() { *v } else { panic!(\"Expected Bool\"); }\n" <>
   "    }\n" <>
-  "    #[inline]\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn as_str(&self) -> Option<&str> {\n" <>
+  "        if let Value::SharedString(v) = self { return Some(v.as_str()); }\n" <>
+  "        self.as_str_slow()\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn as_str_slow(&self) -> Option<&str> {\n" <>
   "        match self {\n" <>
-  "            Value::SharedString(v) => Some(v.as_str()),\n" <>
   "            Value::String(v) => Some(v.as_str()),\n" <>
   "            Value::Thunk(_) => match self.resolve() {\n" <>
   "                Value::SharedString(v) => Some(v.as_str()),\n" <>
@@ -157,6 +162,27 @@ valueCoreMethodsSource funcUnwraps =
   "            Value::SharedString(v) => v.is_ascii_fast(),\n" <>
   "            Value::String(v) => v.is_ascii(),\n" <>
   "            _ => self.unwrap_string_ref().is_ascii(),\n" <>
+  "        }\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn str_char_at_cu(&self, index: i64) -> Option<char> {\n" <>
+  "        if let Value::SharedString(v) = self { return v.char_at_cu(index); }\n" <>
+  "        self.str_char_at_cu_slow(index)\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn str_char_at_cu_slow(&self, index: i64) -> Option<char> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::SharedString(v) => v.char_at_cu(index),\n" <>
+  "            Value::String(v) => {\n" <>
+  "                if index < 0 { return None; }\n" <>
+  "                let idx = index as usize;\n" <>
+  "                let b = v.as_bytes();\n" <>
+  "                if idx >= b.len() { return None; }\n" <>
+  "                if b[..=idx].is_ascii() { return Some(unsafe { *b.get_unchecked(idx) } as char); }\n" <>
+  "                v.chars().nth(idx)\n" <>
+  "            }\n" <>
+  "            _ => panic!(\"Expected String\"),\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
