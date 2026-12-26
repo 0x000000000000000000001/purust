@@ -1,10 +1,29 @@
 use std::alloc::{alloc, dealloc, Layout};
-use std::cell::UnsafeCell;
+#[cfg(loom)]
+use std::mem::ManuallyDrop;
+use std::mem::MaybeUninit;
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
-use std::thread::{self, ThreadId};
+
+#[cfg(not(loom))]
+mod sync {
+    pub(crate) use std::cell::UnsafeCell;
+    pub(crate) use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+    pub(crate) use std::sync::{Condvar, Mutex, OnceLock};
+    pub(crate) use std::thread::{self, ThreadId};
+}
+
+#[cfg(loom)]
+mod sync {
+    pub(crate) use loom::cell::UnsafeCell;
+    pub(crate) use loom::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
+    pub(crate) use loom::sync::{Condvar, Mutex};
+    pub(crate) use loom::thread::{self, ThreadId};
+}
+
+use sync::{fence, AtomicBool, AtomicU32, Condvar, Mutex, Ordering, ThreadId, UnsafeCell, thread};
+#[cfg(not(loom))]
+use sync::{AtomicU64, AtomicUsize, OnceLock};
 
 /// Lightweight thread-safe interior-mutable lock matching the single-threaded
 /// `RefCell` API without `pthread_mutex_t` allocation or syscall overhead.
@@ -21,33 +40,63 @@ unsafe impl<T: Send> Sync for CellLock<T> {}
 
 pub struct CellLockGuard<'a, T> {
     lock: &'a CellLock<T>,
+    #[cfg(loom)]
+    ptr: ManuallyDrop<loom::cell::MutPtr<T>>,
 }
 
 impl<T> Deref for CellLockGuard<'_, T> {
     type Target = T;
     #[inline(always)]
     fn deref(&self) -> &T {
-        unsafe { &*self.lock.value.get() }
+        #[cfg(not(loom))]
+        {
+            unsafe { &*self.lock.value.get() }
+        }
+        #[cfg(loom)]
+        {
+            unsafe { (&*self.ptr).deref() }
+        }
     }
 }
 
 impl<T> DerefMut for CellLockGuard<'_, T> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut T {
-        unsafe { &mut *self.lock.value.get() }
+        #[cfg(not(loom))]
+        {
+            unsafe { &mut *self.lock.value.get() }
+        }
+        #[cfg(loom)]
+        {
+            unsafe { (&*self.ptr).deref() }
+        }
     }
 }
 
 impl<T> Drop for CellLockGuard<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
+        #[cfg(loom)]
+        unsafe {
+            ManuallyDrop::drop(&mut self.ptr);
+        }
         self.lock.locked.store(false, Ordering::Release);
     }
 }
 
 impl<T> CellLock<T> {
+    #[cfg(not(loom))]
     #[inline(always)]
     pub const fn new(value: T) -> Self {
+        Self {
+            locked: AtomicBool::new(false),
+            value: UnsafeCell::new(value),
+        }
+    }
+
+    #[cfg(loom)]
+    #[inline(always)]
+    pub fn new(value: T) -> Self {
         Self {
             locked: AtomicBool::new(false),
             value: UnsafeCell::new(value),
@@ -57,13 +106,21 @@ impl<T> CellLock<T> {
     #[cold]
     #[inline(never)]
     fn lock_contended(&self) {
+        #[cfg(not(loom))]
         let mut spins = 0u32;
         loop {
             while self.locked.load(Ordering::Relaxed) {
-                if spins < 32 {
-                    std::hint::spin_loop();
-                    spins += 1;
-                } else {
+                #[cfg(not(loom))]
+                {
+                    if spins < 32 {
+                        std::hint::spin_loop();
+                        spins += 1;
+                    } else {
+                        thread::yield_now();
+                    }
+                }
+                #[cfg(loom)]
+                {
                     thread::yield_now();
                 }
             }
@@ -86,28 +143,76 @@ impl<T> CellLock<T> {
         {
             self.lock_contended();
         }
-        CellLockGuard { lock: self }
+        #[cfg(not(loom))]
+        {
+            CellLockGuard { lock: self }
+        }
+        #[cfg(loom)]
+        {
+            let ptr = ManuallyDrop::new(self.value.get_mut());
+            CellLockGuard { lock: self, ptr }
+        }
     }
 }
 
-enum ThreadedLazyState<F, T> {
+enum ThreadedLazyState<F> {
     Pending(F),
     Evaluating(ThreadId),
-    Ready(T),
+    Ready,
 }
 
 /// Thread-safe lazy memoization cell matching the single-threaded `LazyCell` API.
+/// Once initialized, reads take a lock-free `Acquire` fast path without holding
+/// the internal mutex across `T::clone()`, preventing deadlocks on reentrant `force()`.
 pub struct LazyCell<F, T> {
-    state: Mutex<ThreadedLazyState<F, T>>,
+    ready: AtomicBool,
+    value: UnsafeCell<MaybeUninit<T>>,
+    state: Mutex<ThreadedLazyState<F>>,
     changed: Condvar,
 }
+
+unsafe impl<F: Send, T: Send> Send for LazyCell<F, T> {}
+unsafe impl<F: Send, T: Send + Sync> Sync for LazyCell<F, T> {}
 
 impl<F, T> LazyCell<F, T> {
     #[inline]
     pub fn new(init: F) -> Self {
         Self {
+            ready: AtomicBool::new(false),
+            value: UnsafeCell::new(MaybeUninit::uninit()),
             state: Mutex::new(ThreadedLazyState::Pending(init)),
             changed: Condvar::new(),
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn write_ready(&self, memo: T) {
+        #[cfg(not(loom))]
+        unsafe {
+            (*self.value.get()).write(memo);
+        }
+        #[cfg(loom)]
+        {
+            self.value.with_mut(|ptr| unsafe {
+                (*ptr).write(memo);
+            });
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn clone_ready(&self) -> T
+    where
+        T: Clone,
+    {
+        #[cfg(not(loom))]
+        unsafe {
+            (*self.value.get()).assume_init_ref().clone()
+        }
+        #[cfg(loom)]
+        {
+            self.value.with(|ptr| unsafe {
+                (*ptr).assume_init_ref().clone()
+            })
         }
     }
 
@@ -115,6 +220,9 @@ impl<F, T> LazyCell<F, T> {
     where
         T: Clone,
     {
+        if self.ready.load(Ordering::Acquire) {
+            return unsafe { self.clone_ready() };
+        }
         let owner = thread::current().id();
         let mut state = self
             .state
@@ -122,7 +230,10 @@ impl<F, T> LazyCell<F, T> {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             match &*state {
-                ThreadedLazyState::Ready(value) => return value.clone(),
+                ThreadedLazyState::Ready => {
+                    drop(state);
+                    return unsafe { self.clone_ready() };
+                }
                 ThreadedLazyState::Evaluating(evaluator) if *evaluator == owner => {
                     drop(state);
                     panic!("Data.Lazy.force: reentrant evaluation");
@@ -156,16 +267,89 @@ impl<F, T> LazyCell<F, T> {
                     }
                     let mut guard = Restore(self, Some(callback));
                     let value = eval(guard.1.as_ref().unwrap());
-                    *self
-                        .state
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                        ThreadedLazyState::Ready(value.clone());
-                    let cb = guard.1.take();
+                    let memo = value.clone();
+                    let cb = {
+                        let mut st = self
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        unsafe {
+                            self.write_ready(memo);
+                        }
+                        self.ready.store(true, Ordering::Release);
+                        *st = ThreadedLazyState::Ready;
+                        guard.1.take()
+                    };
                     self.changed.notify_all();
                     drop(cb);
                     return value;
                 }
+            }
+        }
+    }
+
+    #[inline]
+    #[allow(unused_mut)]
+    fn into_value_with(mut self, eval: impl FnOnce(F) -> T) -> T {
+        #[cfg(not(loom))]
+        let is_ready = *self.ready.get_mut();
+        #[cfg(loom)]
+        let is_ready = self.ready.load(Ordering::Acquire);
+
+        if is_ready {
+            #[cfg(not(loom))]
+            {
+                *self.ready.get_mut() = false;
+                return unsafe { self.value.get_mut().assume_init_read() };
+            }
+            #[cfg(loom)]
+            {
+                self.ready.store(false, Ordering::Relaxed);
+                return self.value.with_mut(|ptr| unsafe { (*ptr).assume_init_read() });
+            }
+        }
+
+        #[cfg(not(loom))]
+        let state = std::mem::replace(
+            self.state.get_mut().unwrap_or_else(|p| p.into_inner()),
+            ThreadedLazyState::Ready,
+        );
+        #[cfg(loom)]
+        let state = {
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            std::mem::replace(&mut *st, ThreadedLazyState::Ready)
+        };
+        match state {
+            ThreadedLazyState::Pending(f) => eval(f),
+            ThreadedLazyState::Ready => unreachable!(),
+            ThreadedLazyState::Evaluating(_) => {
+                panic!("Data.Lazy.force: reentrant evaluation");
+            }
+        }
+    }
+}
+
+impl<F, T> Drop for LazyCell<F, T> {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(not(loom))]
+        let is_ready = *self.ready.get_mut();
+        #[cfg(loom)]
+        let is_ready = self.ready.load(Ordering::Acquire);
+
+        if is_ready {
+            #[cfg(not(loom))]
+            unsafe {
+                self.value.get_mut().assume_init_drop();
+            }
+            #[cfg(loom)]
+            {
+                self.value.with_mut(|ptr| unsafe {
+                    (*ptr).assume_init_drop();
+                });
             }
         }
     }
@@ -189,17 +373,8 @@ impl<T> LazyThunk<T> {
     }
 
     #[inline]
-    pub fn into_value(self) -> T
-    where
-        T: Clone,
-    {
-        match self.0.state.into_inner().unwrap_or_else(|p| p.into_inner()) {
-            ThreadedLazyState::Ready(v) => v,
-            ThreadedLazyState::Pending(f) => f(),
-            ThreadedLazyState::Evaluating(_) => {
-                panic!("Data.Lazy.force: reentrant evaluation");
-            }
-        }
+    pub fn into_value(self) -> T {
+        self.0.into_value_with(|f| f())
     }
 }
 
@@ -213,6 +388,12 @@ struct PerceusBox<T> {
 /// across threads). Fresh `PerceusPtr::new` allocations start with `count == 1`
 /// (bit 30 clear), proving single-owner exclusivity until first clone.
 const SHARED_BIT: u32 = 0x4000_0000;
+/// Maximum non-sticky raw refcount before promoting to `STICKY_SENTINEL`.
+/// Keeping normal shared refcounts strictly below `0x8000_0000` preserves exact
+/// `raw & !SHARED_BIT` decoding and guarantees that jumping directly to
+/// `STICKY_SENTINEL` (`0xE000_0000`) leaves >536M margin above `STICKY_THRESHOLD`,
+/// so concurrent decrements can never pull a sticky count back below `STICKY_THRESHOLD`.
+const SHARED_SATURATE_THRESHOLD: u32 = 0x7FFF_0000;
 /// Counts at or above this threshold are permanently immortal (never decremented or freed).
 const STICKY_THRESHOLD: u32 = 0xC000_0000;
 /// Midpoint inside `[STICKY_THRESHOLD, u32::MAX]` giving >536M margin against racing inc/dec.
@@ -220,13 +401,20 @@ const STICKY_SENTINEL: u32 = 0xE000_0000;
 
 // --- Reclaimable scoped phase arena (lock-free thread-local bump slabs) ---
 
+#[cfg(not(loom))]
 const ARENA_SLAB_SIZE: usize = 256 * 1024;
+#[cfg(not(loom))]
 const ARENA_SLAB_ALIGN: usize = 16;
+#[cfg(not(loom))]
 const ARENA_MAX_ALLOC_SIZE: usize = 16 * 1024;
+#[cfg(not(loom))]
 const ARENA_DROP_CHUNK_CAP: usize = 2048;
+#[cfg(not(loom))]
 const ARENA_DEFAULT_MAX_MB: usize = 256;
+#[cfg(not(loom))]
 const ARENA_HARD_CEILING_MB: usize = 1024;
 
+#[cfg(not(loom))]
 #[inline]
 fn arena_max_total_bytes() -> usize {
     static MAX_BYTES: OnceLock<usize> = OnceLock::new();
@@ -240,28 +428,36 @@ fn arena_max_total_bytes() -> usize {
     })
 }
 
+#[cfg(not(loom))]
 #[derive(Copy, Clone)]
 struct ArenaDropEntry {
     ptr: *mut u8,
     drop_fn: unsafe fn(*mut u8),
 }
+#[cfg(not(loom))]
 unsafe impl Send for ArenaDropEntry {}
 
+#[cfg(not(loom))]
 struct ArenaSlab {
     ptr: *mut u8,
     layout: Layout,
 }
+#[cfg(not(loom))]
 unsafe impl Send for ArenaSlab {}
 
+#[cfg(not(loom))]
 struct ArenaDropChunk {
     ptr: *mut ArenaDropEntry,
     cap: usize,
     len: *mut AtomicUsize,
 }
+#[cfg(not(loom))]
 unsafe impl Send for ArenaDropChunk {}
 
+#[cfg(not(loom))]
 const ARENA_FREE_POOL_MAX_SLABS: usize = 256; // 64 MiB hot recycled slab pool for scoped/daemon phases
 
+#[cfg(not(loom))]
 struct ArenaRegistry {
     epoch: u64,
     slabs: Vec<ArenaSlab>,
@@ -270,6 +466,7 @@ struct ArenaRegistry {
     pinned_slabs: Vec<ArenaSlab>,
 }
 
+#[cfg(not(loom))]
 impl ArenaRegistry {
     const fn new() -> Self {
         Self {
@@ -282,15 +479,20 @@ impl ArenaRegistry {
     }
 }
 
+#[cfg(not(loom))]
 static NEXT_ARENA_EPOCH: AtomicU64 = AtomicU64::new(1);
 /// Encoded arena state:
 /// - `0`: inactive or cap reached (fast-path skips TLS and slow refill completely).
 /// - `epoch << 1`: active scoped arena with full payload drop tracking.
 /// - `(epoch << 1) | 1`: active process-lifetime arena (zero drop-chunk overhead; OS reclaims at exit).
+#[cfg(not(loom))]
 static ACTIVE_ARENA_STATE: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(loom))]
 static ARENA_TOTAL_BYTES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(loom))]
 static ARENA_REGISTRY: Mutex<ArenaRegistry> = Mutex::new(ArenaRegistry::new());
 
+#[cfg(not(loom))]
 struct TlsArena {
     epoch: u64,
     paused: u32,
@@ -303,6 +505,7 @@ struct TlsArena {
     drop_len: *const AtomicUsize,
 }
 
+#[cfg(not(loom))]
 impl TlsArena {
     const fn new() -> Self {
         Self {
@@ -319,6 +522,7 @@ impl TlsArena {
     }
 }
 
+#[cfg(not(loom))]
 thread_local! {
     static TLS_ARENA: UnsafeCell<TlsArena> = const { UnsafeCell::new(TlsArena::new()) };
 }
@@ -326,6 +530,7 @@ thread_local! {
 /// Temporarily pause phase-arena allocation on the current thread (nestable).
 /// Used around permanent CAF / `OnceLock` initialization so static singletons
 /// never reference reclaimable phase-arena slabs.
+#[cfg(not(loom))]
 #[inline]
 pub fn pause_phase_arena() {
     let _ = TLS_ARENA.try_with(|cell| {
@@ -338,7 +543,12 @@ pub fn pause_phase_arena() {
     });
 }
 
+#[cfg(loom)]
+#[inline]
+pub fn pause_phase_arena() {}
+
 /// Resume phase-arena allocation on the current thread after `pause_phase_arena`.
+#[cfg(not(loom))]
 #[inline]
 pub fn resume_phase_arena() {
     let _ = TLS_ARENA.try_with(|cell| {
@@ -352,6 +562,10 @@ pub fn resume_phase_arena() {
     });
 }
 
+#[cfg(loom)]
+#[inline]
+pub fn resume_phase_arena() {}
+
 /// Scoped guard owning a reclaimable multi-threaded bump-slab phase arena.
 ///
 /// While active, `PerceusPtr::new_arena` allocates immutable nodes from thread-local
@@ -359,14 +573,17 @@ pub fn resume_phase_arena() {
 /// RMWs, zero recursive drops during execution). Dropping the guard after all worker
 /// tasks have synchronized runs all registered payload destructors while slabs remain
 /// mapped, then releases all slabs back to the global allocator.
+#[cfg(not(loom))]
 pub struct PhaseArenaGuard {
     epoch: u64,
     owns: bool,
     no_drop: bool,
 }
 
+#[cfg(not(loom))]
 pub struct PhaseArena;
 
+#[cfg(not(loom))]
 impl PhaseArena {
     fn enter_inner(no_drop: bool) -> PhaseArenaGuard {
         if std::env::var_os("PURUST_PHASE_ARENA")
@@ -435,6 +652,7 @@ impl PhaseArena {
     }
 }
 
+#[cfg(not(loom))]
 impl Drop for PhaseArenaGuard {
     fn drop(&mut self) {
         if !self.owns {
@@ -459,62 +677,115 @@ impl Drop for PhaseArenaGuard {
             }
             ACTIVE_ARENA_STATE.store(0, Ordering::Release);
             reg.epoch = 0;
-            std::sync::atomic::fence(Ordering::Acquire);
+            fence(Ordering::Acquire);
             (
                 std::mem::take(&mut reg.slabs),
                 std::mem::take(&mut reg.drop_chunks),
             )
         };
         ARENA_TOTAL_BYTES.store(0, Ordering::Relaxed);
-        std::sync::atomic::fence(Ordering::Acquire);
-        // Drop all non-POD payloads while every data slab remains mapped so nested
-        // arena PerceusPtrs safely observe STICKY_SENTINEL and no-op.
-        for chunk in drop_chunks.iter().rev() {
-            let count = unsafe { (*chunk.len).load(Ordering::Acquire) };
-            for i in (0..count).rev() {
-                let entry = unsafe { *chunk.ptr.add(i) };
-                unsafe { (entry.drop_fn)(entry.ptr) };
-            }
+        fence(Ordering::Acquire);
+        struct ArenaDeallocGuard {
+            slabs: Vec<ArenaSlab>,
+            drop_chunks: Vec<ArenaDropChunk>,
         }
-        for chunk in drop_chunks {
-            unsafe {
-                drop(Box::from_raw(chunk.len));
-                let layout = Layout::array::<ArenaDropEntry>(chunk.cap).unwrap();
-                dealloc(chunk.ptr as *mut u8, layout);
-            }
-        }
-        // Recycle up to ARENA_FREE_POOL_MAX_SLABS hot slabs for subsequent scoped phases
-        // (e.g. persistent daemon builds), freeing any excess back to the allocator.
-        let mut to_free = Vec::new();
-        {
-            let mut reg = ARENA_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-            for slab in slabs {
-                if reg.free_slabs.len() < ARENA_FREE_POOL_MAX_SLABS {
-                    reg.free_slabs.push(slab);
-                } else {
-                    to_free.push(slab);
+        impl Drop for ArenaDeallocGuard {
+            fn drop(&mut self) {
+                for chunk in self.drop_chunks.drain(..) {
+                    unsafe {
+                        drop(Box::from_raw(chunk.len));
+                        let layout = Layout::array::<ArenaDropEntry>(chunk.cap).unwrap();
+                        dealloc(chunk.ptr as *mut u8, layout);
+                    }
+                }
+                // Recycle up to ARENA_FREE_POOL_MAX_SLABS hot slabs for subsequent scoped phases
+                // (e.g. persistent daemon builds), freeing any excess back to the allocator.
+                let mut to_free = Vec::new();
+                {
+                    let mut reg = ARENA_REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+                    for slab in self.slabs.drain(..) {
+                        if reg.free_slabs.len() < ARENA_FREE_POOL_MAX_SLABS {
+                            reg.free_slabs.push(slab);
+                        } else {
+                            to_free.push(slab);
+                        }
+                    }
+                }
+                for slab in to_free {
+                    unsafe {
+                        dealloc(slab.ptr, slab.layout);
+                    }
                 }
             }
         }
-        for slab in to_free {
-            unsafe {
-                dealloc(slab.ptr, slab.layout);
+        let guard = ArenaDeallocGuard { slabs, drop_chunks };
+        let mut first_panic: Option<Box<dyn std::any::Any + Send>> = None;
+        // Drop all non-POD payloads while every data slab remains mapped so nested
+        // arena PerceusPtrs safely observe STICKY_SENTINEL and no-op.
+        for chunk in guard.drop_chunks.iter().rev() {
+            let mut rem = unsafe { (*chunk.len).load(Ordering::Acquire) };
+            run_drop_chunk_slice(chunk.ptr, &mut rem, &mut first_panic);
+        }
+        drop(guard);
+        if let Some(payload) = first_panic {
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
+
+#[cfg(not(loom))]
+#[inline]
+fn run_drop_chunk_slice(
+    ptr: *mut ArenaDropEntry,
+    remaining: &mut usize,
+    first_panic: &mut Option<Box<dyn std::any::Any + Send>>,
+) {
+    while *remaining > 0 {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            while *remaining > 0 {
+                *remaining -= 1;
+                let entry = unsafe { *ptr.add(*remaining) };
+                unsafe { (entry.drop_fn)(entry.ptr) };
+            }
+        }));
+        if let Err(payload) = res {
+            if first_panic.is_none() {
+                *first_panic = Some(payload);
             }
         }
     }
 }
 
+#[cfg(not(loom))]
 #[inline(always)]
-fn align_up_usize(addr: usize, align: usize) -> usize {
-    (addr + (align - 1)) & !(align - 1)
+unsafe fn bump_align_ptr(
+    cur: *mut u8,
+    end: *mut u8,
+    align: usize,
+    size: usize,
+) -> Option<(*mut u8, *mut u8)> {
+    if cur.is_null() || end.is_null() {
+        return None;
+    }
+    let cur_addr = cur.addr();
+    let end_addr = end.addr();
+    let aligned_addr = cur_addr.checked_add(align - 1)? & !(align - 1);
+    let pad = aligned_addr.checked_sub(cur_addr)?;
+    let total = pad.checked_add(size)?;
+    if total > end_addr.checked_sub(cur_addr)? {
+        return None;
+    }
+    unsafe { Some((cur.add(pad), cur.add(total))) }
 }
 
+#[cfg(not(loom))]
 unsafe fn drop_arena_payload<T>(ptr: *mut u8) {
     unsafe {
         std::ptr::drop_in_place(ptr as *mut T);
     }
 }
 
+#[cfg(not(loom))]
 #[cold]
 #[inline(never)]
 fn arena_refill_slab(active: u64) -> Option<(*mut u8, *mut u8)> {
@@ -558,6 +829,7 @@ fn arena_refill_slab(active: u64) -> Option<(*mut u8, *mut u8)> {
     Some((ptr, end))
 }
 
+#[cfg(not(loom))]
 #[cold]
 #[inline(never)]
 fn arena_refill_drop_chunk(active: u64) -> Option<(*mut ArenaDropEntry, usize, *const AtomicUsize)> {
@@ -597,6 +869,7 @@ fn arena_refill_drop_chunk(active: u64) -> Option<(*mut ArenaDropEntry, usize, *
     Some((ptr, ARENA_DROP_CHUNK_CAP, len_box as *const AtomicUsize))
 }
 
+#[cfg(not(loom))]
 #[cold]
 #[inline(never)]
 fn arena_alloc_slow(active: u64, size: usize, align: usize, needs_drop: bool) -> Option<(*mut u8, Option<(*mut ArenaDropEntry, usize, *const AtomicUsize)>)> {
@@ -612,9 +885,8 @@ fn arena_alloc_slow(active: u64, size: usize, align: usize, needs_drop: bool) ->
             if tls.epoch != active {
                 (false, true, needs_drop)
             } else {
-                let aligned = align_up_usize(tls.cur as usize, align);
-                let avail = (tls.end as usize).saturating_sub(aligned);
-                (true, size > avail, needs_drop && tls.drop_idx >= tls.drop_cap)
+                let need_slab = unsafe { bump_align_ptr(tls.cur, tls.end, align, size) }.is_none();
+                (true, need_slab, needs_drop && tls.drop_idx >= tls.drop_cap)
             }
         })
         .ok()?;
@@ -656,12 +928,11 @@ fn arena_alloc_slow(active: u64, size: usize, align: usize, needs_drop: bool) ->
             if tls.paused > 0 {
                 return None;
             }
-            let aligned = align_up_usize(tls.cur as usize, align);
-            let avail = (tls.end as usize).saturating_sub(aligned);
-            if size > avail || (needs_drop && tls.drop_idx >= tls.drop_cap) {
+            if needs_drop && tls.drop_idx >= tls.drop_cap {
                 return None;
             }
-            tls.cur = (aligned + size) as *mut u8;
+            let (aligned_ptr, next_cur) = unsafe { bump_align_ptr(tls.cur, tls.end, align, size) }?;
+            tls.cur = next_cur;
             let drop_slot = if needs_drop {
                 let idx = tls.drop_idx;
                 tls.drop_idx = idx + 1;
@@ -669,7 +940,7 @@ fn arena_alloc_slow(active: u64, size: usize, align: usize, needs_drop: bool) ->
             } else {
                 None
             };
-            Some((aligned as *mut u8, drop_slot))
+            Some((aligned_ptr, drop_slot))
         })
         .ok()
         .flatten()
@@ -699,6 +970,8 @@ pub unsafe fn mark_immortal_raw_u32(ptr: *mut u8) -> bool {
 ///
 /// Immortal allocations (`count >= STICKY_THRESHOLD`) perform only a relaxed read,
 /// avoiding cache-line writes on shared global CAFs across threads.
+/// Shared refcounts reaching `SHARED_SATURATE_THRESHOLD` are atomically promoted
+/// directly to `STICKY_SENTINEL`, preserving >536M margin above `STICKY_THRESHOLD`.
 ///
 /// # Safety
 /// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
@@ -711,19 +984,35 @@ pub unsafe fn inc_raw_u32(ptr: *mut u8) {
             return;
         }
         if cur >= SHARED_BIT {
-            count.fetch_add(1, Ordering::Relaxed);
+            if cur >= SHARED_SATURATE_THRESHOLD {
+                count.swap(STICKY_SENTINEL, Ordering::AcqRel);
+                return;
+            }
+            let prev = count.fetch_add(1, Ordering::Relaxed);
+            if prev >= SHARED_SATURATE_THRESHOLD && prev < STICKY_THRESHOLD {
+                count.swap(STICKY_SENTINEL, Ordering::AcqRel);
+            }
             return;
         }
         // First clone of a never-shared allocation (`cur == 1`): atomically set
         // `SHARED_BIT` and bump count to 2. Because `PerceusPtr` is `Sync`, two
         // threads may race through `&PerceusPtr`; if CAS fails, `SHARED_BIT` (or
         // `STICKY_SENTINEL`) is already set and cannot revert.
-        if count
-            .compare_exchange(1, SHARED_BIT | 2, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
-        {
-            if count.load(Ordering::Relaxed) < STICKY_THRESHOLD {
-                count.fetch_add(1, Ordering::Relaxed);
+        if let Err(cur2) = count.compare_exchange(
+            1,
+            SHARED_BIT | 2,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            if cur2 < STICKY_THRESHOLD {
+                if cur2 >= SHARED_SATURATE_THRESHOLD {
+                    count.swap(STICKY_SENTINEL, Ordering::AcqRel);
+                } else {
+                    let prev = count.fetch_add(1, Ordering::Relaxed);
+                    if prev >= SHARED_SATURATE_THRESHOLD && prev < STICKY_THRESHOLD {
+                        count.swap(STICKY_SENTINEL, Ordering::AcqRel);
+                    }
+                }
             }
         }
     }
@@ -751,11 +1040,11 @@ pub unsafe fn dec_shared_raw_u32(ptr: *mut u8) -> bool {
         if cur == (SHARED_BIT | 1) {
             // Last reference to a previously shared allocation: synchronize with
             // prior Release decrements from other threads without an RMW.
-            std::sync::atomic::fence(Ordering::Acquire);
+            fence(Ordering::Acquire);
             return false;
         }
         if count.fetch_sub(1, Ordering::Release) == (SHARED_BIT | 1) {
-            std::sync::atomic::fence(Ordering::Acquire);
+            fence(Ordering::Acquire);
             return false;
         }
         true
@@ -769,13 +1058,14 @@ unsafe fn is_unique_atomic(count: &AtomicU32) -> bool {
         return true;
     }
     if cur == (SHARED_BIT | 1) {
-        std::sync::atomic::fence(Ordering::Acquire);
+        fence(Ordering::Acquire);
         return true;
     }
     false
 }
 
 /// Shared immutable data with copy-on-write updates in concurrent programs.
+#[cfg(not(loom))]
 #[inline(never)]
 unsafe fn arena_alloc_box(
     state: u64,
@@ -793,11 +1083,11 @@ unsafe fn arena_alloc_box(
             if tls.paused > 0 {
                 return Err(());
             }
-            if tls.epoch == active {
-                let aligned = align_up_usize(tls.cur as usize, align);
-                let avail = (tls.end as usize).saturating_sub(aligned);
-                if size <= avail && (!needs_drop || tls.drop_idx < tls.drop_cap) {
-                    tls.cur = (aligned + size) as *mut u8;
+            if tls.epoch == active && (!needs_drop || tls.drop_idx < tls.drop_cap) {
+                if let Some((aligned_ptr, next_cur)) =
+                    unsafe { bump_align_ptr(tls.cur, tls.end, align, size) }
+                {
+                    tls.cur = next_cur;
                     let drop_slot = if needs_drop {
                         let idx = tls.drop_idx;
                         tls.drop_idx = idx + 1;
@@ -805,7 +1095,7 @@ unsafe fn arena_alloc_box(
                     } else {
                         None
                     };
-                    return Ok(Some((aligned as *mut u8, drop_slot)));
+                    return Ok(Some((aligned_ptr, drop_slot)));
                 }
             }
             Ok(None)
@@ -826,7 +1116,7 @@ unsafe fn arena_alloc_box(
                             drop_fn: dfn,
                         },
                     );
-                    (*dlen).store(idx + 1, Ordering::Relaxed);
+                    (*dlen).store(idx + 1, Ordering::Release);
                 }
             }
             return raw;
@@ -900,9 +1190,10 @@ impl<T> PerceusPtr<T> {
     /// is entered and unpaused, avoiding `mi_malloc`, atomic RC RMWs, and per-node drops.
     /// Falls back cleanly to `PerceusPtr::new` outside an arena, when paused, or at cap.
     /// Uses a single non-generic `arena_alloc_box` helper to avoid per-type code bloat.
+    #[cfg(not(loom))]
     #[inline]
     pub fn new_arena(data: T) -> Self {
-        let state = ACTIVE_ARENA_STATE.load(Ordering::Relaxed);
+        let state = ACTIVE_ARENA_STATE.load(Ordering::Acquire);
         if state == 0 {
             return Self::new(data);
         }
@@ -925,6 +1216,25 @@ impl<T> PerceusPtr<T> {
                 ptr: NonNull::new_unchecked(ptr),
             }
         }
+    }
+
+    #[cfg(loom)]
+    #[inline]
+    pub fn new_arena(data: T) -> Self {
+        Self::new(data)
+    }
+
+    /// Override the raw atomic reference count directly in unit and Loom tests.
+    #[cfg(any(test, loom))]
+    pub unsafe fn set_raw_count(&self, count: u32) {
+        let b = self.ptr.as_ptr();
+        unsafe { (*b).count.store(count, Ordering::SeqCst); }
+    }
+
+    /// Read the raw atomic reference count word (including `SHARED_BIT` / sticky range) in tests.
+    #[cfg(any(test, loom))]
+    pub fn raw_count(&self) -> u32 {
+        unsafe { (*self.ptr.as_ptr()).count.load(Ordering::SeqCst) }
     }
 
     #[inline(always)]
@@ -967,6 +1277,7 @@ impl<T> PerceusPtr<T> {
             std::mem::forget(this);
             unsafe {
                 let val = std::ptr::read(&(*ptr).data);
+                std::ptr::drop_in_place(&mut (*ptr).count);
                 dealloc(ptr as *mut u8, Layout::new::<PerceusBox<T>>());
                 Ok(val)
             }
@@ -1026,7 +1337,7 @@ impl<T> PerceusPtr<T> {
     /// Borrow the contained value (matching `Arc::as_ref`).
     #[inline(always)]
     pub fn as_ref(&self) -> &T {
-        unsafe { &self.ptr.as_ref().data }
+        unsafe { &(*self.ptr.as_ptr()).data }
     }
 
     /// Pointer-identity equality (matching `Arc::ptr_eq`).
@@ -1043,12 +1354,12 @@ impl<T> PerceusPtr<T> {
 
     #[inline(always)]
     pub fn is_unique(&self) -> bool {
-        unsafe { is_unique_atomic(&self.ptr.as_ref().count) }
+        unsafe { is_unique_atomic(&(*self.ptr.as_ptr()).count) }
     }
 
     #[inline(always)]
     pub fn count(&self) -> u32 {
-        let raw = unsafe { self.ptr.as_ref().count.load(Ordering::Relaxed) };
+        let raw = unsafe { (*self.ptr.as_ptr()).count.load(Ordering::Relaxed) };
         if raw >= STICKY_THRESHOLD { raw } else { raw & !SHARED_BIT }
     }
 
@@ -1133,7 +1444,10 @@ unsafe fn drop_perceus_slow<T>(b: *mut PerceusBox<T>) {
     struct DeallocGuard<T>(*mut PerceusBox<T>);
     impl<T> Drop for DeallocGuard<T> {
         fn drop(&mut self) {
-            unsafe { dealloc(self.0 as *mut u8, Layout::new::<PerceusBox<T>>()); }
+            unsafe {
+                std::ptr::drop_in_place(&mut (*self.0).count);
+                dealloc(self.0 as *mut u8, Layout::new::<PerceusBox<T>>());
+            }
         }
     }
     let _guard = DeallocGuard(b);
@@ -1143,14 +1457,14 @@ unsafe fn drop_perceus_slow<T>(b: *mut PerceusBox<T>) {
 impl<T> AsRef<T> for PerceusPtr<T> {
     #[inline(always)]
     fn as_ref(&self) -> &T {
-        unsafe { &self.ptr.as_ref().data }
+        unsafe { &(*self.ptr.as_ptr()).data }
     }
 }
 
 impl<T: PartialEq> PartialEq for PerceusPtr<T> {
     #[inline(always)]
     fn eq(&self, other: &Self) -> bool {
-        self.ptr == other.ptr || **self == **other
+        **self == **other
     }
 }
 
@@ -1186,11 +1500,11 @@ impl<T> Deref for PerceusPtr<T> {
     type Target = T;
     #[inline(always)]
     fn deref(&self) -> &T {
-        unsafe { &self.ptr.as_ref().data }
+        unsafe { &(*self.ptr.as_ptr()).data }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1362,14 +1676,20 @@ mod tests {
 
     #[test]
     fn test_immortal_and_concurrent_drop_unique_raw() {
+        struct SendRaw(*mut u8);
+        unsafe impl Send for SendRaw {}
+
+        let threads = if cfg!(miri) { 3 } else { 8 };
+        let iters = if cfg!(miri) { 12 } else { 2000 };
         let immortal_drops = Arc::new(AtomicUsize::new(0));
         let immortal = PerceusPtr::new_immortal((42_i64, DropTracker(immortal_drops.clone())));
+        let immortal_raw = immortal.as_raw_u8();
         assert_eq!(immortal.count(), PerceusPtr::<(i64, DropTracker)>::STICKY_COUNT);
         let mut handles = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..threads {
             let p = immortal.clone();
             handles.push(thread::spawn(move || {
-                for _ in 0..2000 {
+                for _ in 0..iters {
                     let c = p.clone();
                     assert_eq!(c.0, 42);
                     drop(c);
@@ -1382,18 +1702,24 @@ mod tests {
         assert_eq!(immortal.count(), PerceusPtr::<(i64, DropTracker)>::STICKY_COUNT);
         drop(immortal);
         assert_eq!(immortal_drops.load(Ordering::SeqCst), 0);
+        unsafe {
+            PerceusPtr::<(i64, DropTracker)>::drop_unique_raw(immortal_raw);
+        }
+        assert_eq!(immortal_drops.load(Ordering::SeqCst), 1);
 
         // Concurrent raw clone / dec_shared_raw_u32 / drop_unique_raw race test.
         let drops = Arc::new(AtomicUsize::new(0));
-        let rounds = 2000_usize;
+        let rounds = if cfg!(miri) { 12_usize } else { 2000_usize };
+        let workers = if cfg!(miri) { 3 } else { 4 };
         for i in 0..rounds {
             let raw = PerceusPtr::new((i as i64, DropTracker(drops.clone()))).into_raw();
-            let raw_addr = raw as usize;
             let mut hs = Vec::new();
-            for _ in 0..4 {
+            for _ in 0..workers {
                 unsafe { inc_raw_u32(raw); }
+                let send_raw = SendRaw(raw);
                 hs.push(thread::spawn(move || {
-                    let p = raw_addr as *mut u8;
+                    let send_raw = send_raw;
+                    let p = send_raw.0;
                     unsafe {
                         assert_eq!(PerceusPtr::<(i64, DropTracker)>::ref_from_raw(p).0, i as i64);
                         if !dec_shared_raw_u32(p) {
@@ -1434,14 +1760,18 @@ mod tests {
 
     #[test]
     fn test_mark_immortal_concurrent_race() {
+        let threads = if cfg!(miri) { 3 } else { 8 };
+        let iters = if cfg!(miri) { 20 } else { 4000 };
+        let trigger = if cfg!(miri) { 5 } else { 100 };
         let dropped = Arc::new(AtomicUsize::new(0));
         let p = PerceusPtr::new((99_i64, DropTracker(dropped.clone())));
+        let raw = p.as_raw_u8();
         let mut hs = Vec::new();
-        for tid in 0..8 {
+        for tid in 0..threads {
             let c = p.clone();
             hs.push(thread::spawn(move || {
-                for i in 0..4000 {
-                    if tid == 0 && i == 100 {
+                for i in 0..iters {
+                    if tid == 0 && i == trigger {
                         c.mark_immortal();
                     }
                     let x = c.clone();
@@ -1457,21 +1787,28 @@ mod tests {
         assert!(!p.is_unique());
         drop(p);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        unsafe {
+            PerceusPtr::<(i64, DropTracker)>::drop_unique_raw(raw);
+        }
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn test_concurrent_clone_from_shared_ref_at_count_one() {
         // PerceusPtr is Sync: multiple threads can borrow &PerceusPtr when count == 1
         // and call clone() concurrently. Refcount must never lose an increment.
-        for _ in 0..200 {
+        let rounds = if cfg!(miri) { 4 } else { 200 };
+        let threads = if cfg!(miri) { 3 } else { 8 };
+        let iters = if cfg!(miri) { 10 } else { 500 };
+        for _ in 0..rounds {
             let dropped = Arc::new(AtomicUsize::new(0));
             let p = PerceusPtr::new((77_i64, DropTracker(dropped.clone())));
             assert_eq!(p.count(), 1);
             let p_ref = &p;
             thread::scope(|s| {
-                for _ in 0..8 {
+                for _ in 0..threads {
                     s.spawn(move || {
-                        for _ in 0..500 {
+                        for _ in 0..iters {
                             let c = p_ref.clone();
                             assert_eq!(c.0, 77);
                             drop(c);
@@ -1488,13 +1825,15 @@ mod tests {
 
     #[test]
     fn test_shared_bit_unique_after_concurrent_release_and_reuse() {
-        for round in 0..500_usize {
+        let rounds = if cfg!(miri) { 10_usize } else { 500_usize };
+        let threads = if cfg!(miri) { 3 } else { 4 };
+        for round in 0..rounds {
             let dropped = Arc::new(AtomicUsize::new(0));
             let mut p = PerceusPtr::new((vec![round as i64], DropTracker(dropped.clone())));
             assert!(p.is_unique());
             PerceusPtr::get_mut(&mut p).expect("unshared unique").0.push(1);
             let mut hs = Vec::new();
-            for _ in 0..4 {
+            for _ in 0..threads {
                 let c = p.clone();
                 hs.push(thread::spawn(move || {
                     assert_eq!(c.0[0], round as i64);
@@ -1522,6 +1861,8 @@ mod tests {
     #[test]
     fn test_phase_arena_multithreaded_reclaim_pause_cow_and_epochs() {
         let _guard = ARENA_TEST_LOCK.lock().unwrap();
+        let workers = if cfg!(miri) { 2_usize } else { 4_usize };
+        let per_worker = if cfg!(miri) { 10_usize } else { 500_usize };
         // 1. Outside an active arena, new_arena behaves identically to new().
         let outside_drops = Arc::new(AtomicUsize::new(0));
         {
@@ -1568,11 +1909,11 @@ mod tests {
                 ));
                 assert!(shared_root.is_immortal());
                 let mut hs = Vec::new();
-                for tid in 0..4_usize {
+                for tid in 0..workers {
                     let root_c = shared_root.clone();
                     let drops_c = arena_drops.clone();
                     hs.push(thread::spawn(move || {
-                        for i in 0..500_usize {
+                        for i in 0..per_worker {
                             let child = PerceusPtr::new_arena((
                                 root_c.clone(),
                                 vec![tid as i64, i as i64],
@@ -1599,14 +1940,14 @@ mod tests {
                 for h in hs {
                     h.join().unwrap();
                 }
-                // Before arena drop: only the 4 COW-cloned heap boxes dropped; the 1 root +
-                // 2000 arena children wait for arena teardown.
-                assert_eq!(arena_drops.load(Ordering::SeqCst), 4);
+                // Before arena drop: only the COW-cloned heap boxes dropped; the root +
+                // arena children wait for arena teardown.
+                assert_eq!(arena_drops.load(Ordering::SeqCst), workers);
                 drop(shared_root);
-                assert_eq!(arena_drops.load(Ordering::SeqCst), 4);
+                assert_eq!(arena_drops.load(Ordering::SeqCst), workers);
             }
-            // After arena drop: 100% of arena payloads (1 root + 2000 children + 4 COW) dropped!
-            assert_eq!(arena_drops.load(Ordering::SeqCst), 2005);
+            // After arena drop: 100% of arena payloads dropped.
+            assert_eq!(arena_drops.load(Ordering::SeqCst), 1 + workers * per_worker + workers);
             // Escaped paused CAF is still alive and valid!
             assert_eq!(paused_drops.load(Ordering::SeqCst), 0);
             assert_eq!(escaped_caf.as_ref().unwrap().0, format!("caf-{epoch_round}"));
@@ -1683,12 +2024,14 @@ mod tests {
 
     #[test]
     fn test_cell_lock_multithreaded_contention() {
+        let threads = if cfg!(miri) { 3_usize } else { 8_usize };
+        let iters = if cfg!(miri) { 25_usize } else { 2000_usize };
         let cell = Arc::new(CellLock::new(Vec::<usize>::new()));
         let mut hs = Vec::new();
-        for tid in 0..8_usize {
+        for tid in 0..threads {
             let c = cell.clone();
             hs.push(thread::spawn(move || {
-                for i in 0..2000_usize {
+                for i in 0..iters {
                     let mut g = c.lock();
                     g.push(tid * 10000 + i);
                 }
@@ -1697,6 +2040,423 @@ mod tests {
         for h in hs {
             h.join().unwrap();
         }
-        assert_eq!(cell.lock().len(), 16000);
+        assert_eq!(cell.lock().len(), threads * iters);
+    }
+
+    #[test]
+    fn test_sticky_saturation_promotes_to_sentinel_monotonically() {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let p = PerceusPtr::new(DropTracker(dropped.clone()));
+        let raw = p.as_raw_u8();
+        unsafe {
+            // Set count just below SHARED_SATURATE_THRESHOLD and verify promotion to STICKY_SENTINEL.
+            p.set_raw_count(SHARED_SATURATE_THRESHOLD - 1);
+            assert!(!p.is_immortal());
+            let c1 = p.clone();
+            assert_eq!(p.raw_count(), SHARED_SATURATE_THRESHOLD);
+            assert!(!p.is_immortal());
+
+            // Next clone reaches SHARED_SATURATE_THRESHOLD and promotes to STICKY_SENTINEL.
+            let c2 = p.clone();
+            assert_eq!(p.raw_count(), STICKY_SENTINEL);
+            assert!(p.is_immortal());
+            assert!(!p.is_unique());
+            assert!(!p.mark_immortal());
+
+            // Concurrent inc/dec around STICKY_SENTINEL stay well above STICKY_THRESHOLD.
+            inc_raw_u32(raw);
+            assert!(dec_shared_raw_u32(raw));
+            assert!(p.raw_count() >= STICKY_THRESHOLD);
+
+            drop(c2);
+            drop(c1);
+            drop(p);
+            assert_eq!(dropped.load(Ordering::SeqCst), 0);
+            PerceusPtr::<DropTracker>::drop_unique_raw(raw);
+        }
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_threaded_aliasing_deep_drop_and_drop_panic_no_leak() {
+        // Hold &T across clone/drop/mark_immortal.
+        let p1 = PerceusPtr::new(42_i64);
+        let raw = p1.as_raw_u8();
+        let r: &i64 = &*p1;
+        let p2 = p1.clone();
+        assert_eq!(*r, 42);
+        drop(p2);
+        assert!(p1.is_unique());
+        assert_eq!(*r, 42);
+        assert!(p1.mark_immortal());
+        assert_eq!(*r, 42);
+        drop(p1);
+        unsafe {
+            PerceusPtr::<i64>::drop_unique_raw(raw);
+        }
+
+        // Deep drop chain with shared tail.
+        #[allow(dead_code)]
+        #[derive(Clone)]
+        enum List {
+            Nil,
+            Cons(i64, DropTracker, PerceusPtr<List>),
+        }
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let depth = if cfg!(miri) { 64 } else { 256 };
+        let mut tail = PerceusPtr::new(List::Nil);
+        for i in 0..depth {
+            tail = PerceusPtr::new(List::Cons(i, DropTracker(dropped.clone()), tail));
+        }
+        let shared = tail.clone();
+        let mut head = tail;
+        for i in 0..16 {
+            head = PerceusPtr::new(List::Cons(1000 + i, DropTracker(dropped.clone()), head));
+        }
+        drop(head);
+        assert_eq!(dropped.load(Ordering::SeqCst), 16);
+        drop(shared);
+        assert_eq!(dropped.load(Ordering::SeqCst), (depth as usize) + 16);
+
+        // Drop panic must deallocate box without leaking.
+        struct PanicDrop(String);
+        impl Drop for PanicDrop {
+            fn drop(&mut self) {
+                panic!("threaded drop boom: {}", self.0);
+            }
+        }
+        let pd = PerceusPtr::new(PanicDrop(String::from("box")));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(pd))).is_err());
+    }
+
+    #[test]
+    fn test_threaded_lazy_thunk_clone_panic_and_waiter_recovery() {
+        #[derive(Debug)]
+        struct FlakyClone {
+            val: i64,
+            fail: Arc<AtomicUsize>,
+        }
+        impl Clone for FlakyClone {
+            fn clone(&self) -> Self {
+                if self.fail.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("threaded clone failed once");
+                }
+                Self {
+                    val: self.val,
+                    fail: self.fail.clone(),
+                }
+            }
+        }
+        let fail = Arc::new(AtomicUsize::new(0));
+        let fail_c = fail.clone();
+        let lazy = Arc::new(LazyThunk::new(move || FlakyClone {
+            val: 88,
+            fail: fail_c.clone(),
+        }));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lazy.force())).is_err());
+        let mut hs = Vec::new();
+        for _ in 0..3 {
+            let l = lazy.clone();
+            hs.push(thread::spawn(move || assert_eq!(l.force().val, 88)));
+        }
+        for h in hs {
+            h.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn test_threaded_phase_arena_drop_panic_no_leak() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
+        struct PanicPayload(String);
+        impl Drop for PanicPayload {
+            fn drop(&mut self) {
+                panic!("threaded arena drop boom: {}", self.0);
+            }
+        }
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _arena = PhaseArena::enter();
+            let _p = PerceusPtr::new_arena(PanicPayload(String::from("slab")));
+        }));
+        assert!(res.is_err());
+        assert_eq!(ARENA_TOTAL_BYTES.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn test_threaded_phase_arena_drop_panic_runs_all_remaining_destructors() {
+        let _guard = ARENA_TEST_LOCK.lock().unwrap();
+
+        struct PanicPayload {
+            tag: &'static str,
+            _buf: String,
+            _track: DropTracker,
+        }
+        impl Drop for PanicPayload {
+            fn drop(&mut self) {
+                panic!("threaded arena panic: {}", self.tag);
+            }
+        }
+
+        // 1. Single-chunk multi-allocation with two panics interleaved with Strings/Vecs.
+        let drops = Arc::new(AtomicUsize::new(0));
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _arena = PhaseArena::enter();
+            let _early_str = PerceusPtr::new_arena((String::from("early-0"), DropTracker(drops.clone())));
+            let _early_vec = PerceusPtr::new_arena((vec![1_i64, 2, 3, 4], DropTracker(drops.clone())));
+            let _panic_1 = PerceusPtr::new_arena(PanicPayload {
+                tag: "older-panic",
+                _buf: String::from("buf-1"),
+                _track: DropTracker(drops.clone()),
+            });
+            let _mid_str = PerceusPtr::new_arena((String::from("mid"), DropTracker(drops.clone())));
+            let _panic_2 = PerceusPtr::new_arena(PanicPayload {
+                tag: "newer-panic",
+                _buf: String::from("buf-2"),
+                _track: DropTracker(drops.clone()),
+            });
+            let _late_str = PerceusPtr::new_arena((String::from("late"), DropTracker(drops.clone())));
+        }));
+        let err = res.expect_err("threaded arena drop must propagate first panic");
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .unwrap_or("");
+        assert_eq!(msg, "threaded arena panic: newer-panic");
+        assert_eq!(drops.load(Ordering::SeqCst), 6);
+        assert_eq!(ARENA_TOTAL_BYTES.load(Ordering::SeqCst), 0);
+
+        // 2. Multi-thread multi-chunk panic cleanup: two worker threads create separate drop chunks.
+        let mt_drops = Arc::new(AtomicUsize::new(0));
+        let res_mt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _arena = PhaseArena::enter();
+            let mut hs = Vec::new();
+            for tid in 0..2_usize {
+                let d = mt_drops.clone();
+                hs.push(thread::spawn(move || {
+                    let _early = PerceusPtr::new_arena((format!("t{tid}-early"), DropTracker(d.clone())));
+                    let _panic = PerceusPtr::new_arena(PanicPayload {
+                        tag: if tid == 0 { "t0-panic" } else { "t1-panic" },
+                        _buf: format!("t{tid}-buf"),
+                        _track: DropTracker(d.clone()),
+                    });
+                    let _late = PerceusPtr::new_arena((format!("t{tid}-late"), DropTracker(d.clone())));
+                }));
+            }
+            for h in hs {
+                h.join().unwrap();
+            }
+        }));
+        assert!(res_mt.is_err());
+        assert_eq!(mt_drops.load(Ordering::SeqCst), 6);
+        assert_eq!(ARENA_TOTAL_BYTES.load(Ordering::SeqCst), 0);
+
+        // 3. Single-thread chunk-overflow (> ARENA_DROP_CHUNK_CAP) multi-chunk panic cleanup.
+        let overflow_drops = Arc::new(AtomicUsize::new(0));
+        let fillers = ARENA_DROP_CHUNK_CAP + 4;
+        let res_ov = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _arena = PhaseArena::enter();
+            let _c0_early = PerceusPtr::new_arena((String::from("c0-early"), DropTracker(overflow_drops.clone())));
+            let _c0_panic = PerceusPtr::new_arena(PanicPayload {
+                tag: "c0-panic",
+                _buf: String::from("c0-buf"),
+                _track: DropTracker(overflow_drops.clone()),
+            });
+            for _ in 0..fillers {
+                let _fill = PerceusPtr::new_arena(DropTracker(overflow_drops.clone()));
+            }
+            let _c1_early = PerceusPtr::new_arena((String::from("c1-early"), DropTracker(overflow_drops.clone())));
+            let _c1_panic = PerceusPtr::new_arena(PanicPayload {
+                tag: "c1-panic",
+                _buf: String::from("c1-buf"),
+                _track: DropTracker(overflow_drops.clone()),
+            });
+            let _c1_late = PerceusPtr::new_arena((String::from("c1-late"), DropTracker(overflow_drops.clone())));
+        }));
+        let err_ov = res_ov.expect_err("multi-chunk overflow panic must propagate");
+        let msg_ov = err_ov
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .unwrap_or("");
+        assert_eq!(msg_ov, "threaded arena panic: c1-panic");
+        assert_eq!(overflow_drops.load(Ordering::SeqCst), fillers + 5);
+        assert_eq!(ARENA_TOTAL_BYTES.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn test_threaded_perceus_ptr_ieee754_partial_eq_and_partial_ord() {
+        let p_nan = PerceusPtr::new(f64::NAN);
+        let p_nan_clone = p_nan.clone();
+        assert!(PerceusPtr::ptr_eq(&p_nan, &p_nan_clone));
+        assert_ne!(p_nan, p_nan);
+        assert_ne!(p_nan, p_nan_clone);
+        assert_eq!(p_nan.partial_cmp(&p_nan), None);
+        assert_eq!(p_nan.partial_cmp(&p_nan_clone), None);
+
+        let v_nan = PerceusPtr::new(vec![1.0_f64, f64::NAN]);
+        let v_nan_clone = v_nan.clone();
+        assert!(PerceusPtr::ptr_eq(&v_nan, &v_nan_clone));
+        assert_ne!(v_nan, v_nan);
+        assert_ne!(v_nan, v_nan_clone);
+
+        let p_neg_zero = PerceusPtr::new(-0.0_f64);
+        let p_pos_zero = PerceusPtr::new(0.0_f64);
+        assert_eq!(p_neg_zero, p_pos_zero);
+        assert_eq!(p_neg_zero.partial_cmp(&p_pos_zero), Some(std::cmp::Ordering::Equal));
+
+        let p_inf = PerceusPtr::new(f64::INFINITY);
+        let p_ninf = PerceusPtr::new(f64::NEG_INFINITY);
+        assert_eq!(p_inf, p_inf.clone());
+        assert_eq!(p_ninf, p_ninf.clone());
+        assert!(p_ninf < p_inf);
+        assert_ne!(p_inf, p_nan);
+        assert_eq!(p_inf.partial_cmp(&p_nan), None);
+
+        // ZST and over-aligned sanity.
+        #[repr(align(64))]
+        #[derive(Clone, Debug, PartialEq)]
+        struct Align64(i64);
+        let z = PerceusPtr::new(());
+        assert_eq!(z, z.clone());
+        let a = PerceusPtr::new(Align64(7));
+        assert_eq!(a, a.clone());
+    }
+
+    #[test]
+    fn test_threaded_lazy_cell_and_thunk_reentrant_force_and_non_clone_into_value() {
+        use std::sync::Weak;
+
+        type ReentrantCell = LazyCell<Box<dyn Fn() -> ReentrantVal + Send + Sync>, ReentrantVal>;
+
+        struct ReentrantVal {
+            n: i64,
+            cell: Weak<ReentrantCell>,
+            reenter: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Clone for ReentrantVal {
+            fn clone(&self) -> Self {
+                if self.reenter.swap(false, Ordering::AcqRel) {
+                    let nested = self.cell.upgrade().unwrap().force(|f| f());
+                    assert_eq!(nested.n, self.n);
+                }
+                Self {
+                    n: self.n,
+                    cell: self.cell.clone(),
+                    reenter: self.reenter.clone(),
+                }
+            }
+        }
+
+        // 1. LazyCell reentrant force() inside Ready T::clone() must never deadlock.
+        let evals = Arc::new(AtomicUsize::new(0));
+        let reenter = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let evals_c = evals.clone();
+        let reenter_c = reenter.clone();
+        let cell: Arc<ReentrantCell> = Arc::new_cyclic(|weak| {
+            let weak_c = weak.clone();
+            LazyCell::new(Box::new(move || {
+                evals_c.fetch_add(1, Ordering::SeqCst);
+                ReentrantVal {
+                    n: 55,
+                    cell: weak_c.clone(),
+                    reenter: reenter_c.clone(),
+                }
+            }) as Box<dyn Fn() -> ReentrantVal + Send + Sync>)
+        });
+        assert_eq!(cell.force(|f| f()).n, 55);
+        reenter.store(true, Ordering::Release);
+        let mut hs = Vec::new();
+        for _ in 0..3 {
+            let c = cell.clone();
+            hs.push(thread::spawn(move || assert_eq!(c.force(|f| f()).n, 55)));
+        }
+        assert_eq!(cell.force(|f| f()).n, 55);
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert_eq!(evals.load(Ordering::SeqCst), 1);
+
+        // 2. LazyThunk reentrant force() inside Ready T::clone() must never deadlock.
+        struct ReentrantThunkVal {
+            n: i64,
+            thunk: Weak<LazyThunk<ReentrantThunkVal>>,
+            reenter: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Clone for ReentrantThunkVal {
+            fn clone(&self) -> Self {
+                if self.reenter.swap(false, Ordering::AcqRel) {
+                    let nested = self.thunk.upgrade().unwrap().force();
+                    assert_eq!(nested.n, self.n);
+                }
+                Self {
+                    n: self.n,
+                    thunk: self.thunk.clone(),
+                    reenter: self.reenter.clone(),
+                }
+            }
+        }
+        let t_evals = Arc::new(AtomicUsize::new(0));
+        let t_reenter = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let te = t_evals.clone();
+        let tr = t_reenter.clone();
+        let thunk: Arc<LazyThunk<ReentrantThunkVal>> = Arc::new_cyclic(|weak| {
+            let weak_c = weak.clone();
+            LazyThunk::new(move || {
+                te.fetch_add(1, Ordering::SeqCst);
+                ReentrantThunkVal {
+                    n: 88,
+                    thunk: weak_c.clone(),
+                    reenter: tr.clone(),
+                }
+            })
+        });
+        assert_eq!(thunk.force().n, 88);
+        t_reenter.store(true, Ordering::Release);
+        assert_eq!(thunk.force().n, 88);
+        assert_eq!(t_evals.load(Ordering::SeqCst), 1);
+
+        // 3. Reentrant force() inside LazyThunk F::drop cleanly observes Ready without deadlock.
+        struct ObserveThunkOnDrop(Weak<LazyThunk<i64>>, Arc<AtomicUsize>);
+        impl Drop for ObserveThunkOnDrop {
+            fn drop(&mut self) {
+                assert_eq!(self.0.upgrade().unwrap().force(), 42);
+                self.1.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let obs = Arc::new(AtomicUsize::new(0));
+        let obs_c = obs.clone();
+        let thunk_drop: Arc<LazyThunk<i64>> = Arc::new_cyclic(|weak| {
+            let guard = ObserveThunkOnDrop(weak.clone(), obs_c);
+            LazyThunk::new(move || {
+                let _keep = &guard;
+                42_i64
+            })
+        });
+        assert_eq!(thunk_drop.force(), 42);
+        assert_eq!(obs.load(Ordering::SeqCst), 1);
+
+        // 4. LazyThunk::into_value works on non-Clone types (no spurious T: Clone bound) and Ready thunks.
+        #[allow(dead_code)]
+        struct NonClone(String, DropTracker);
+        let nc_drops = Arc::new(AtomicUsize::new(0));
+        let nc_d = nc_drops.clone();
+        let nc_thunk = LazyThunk::new(move || NonClone(String::from("unique"), DropTracker(nc_d.clone())));
+        let nc_val = nc_thunk.into_value();
+        assert_eq!(nc_val.0, "unique");
+        assert_eq!(nc_drops.load(Ordering::SeqCst), 0);
+        drop(nc_val);
+        assert_eq!(nc_drops.load(Ordering::SeqCst), 1);
+
+        // Already-Ready LazyThunk::into_value moves out without double-drop or leak.
+        let ready_drops = Arc::new(AtomicUsize::new(0));
+        let rd = ready_drops.clone();
+        let ready_thunk = LazyThunk::new(move || (String::from("memo"), DropTracker(rd.clone())));
+        let first_clone = ready_thunk.force();
+        assert_eq!(first_clone.0, "memo");
+        drop(first_clone);
+        assert_eq!(ready_drops.load(Ordering::SeqCst), 1);
+        let moved = ready_thunk.into_value();
+        assert_eq!(moved.0, "memo");
+        assert_eq!(ready_drops.load(Ordering::SeqCst), 1);
+        drop(moved);
+        assert_eq!(ready_drops.load(Ordering::SeqCst), 2);
     }
 }

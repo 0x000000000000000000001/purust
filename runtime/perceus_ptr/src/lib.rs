@@ -1,3 +1,5 @@
+#![allow(unexpected_cfgs)]
+
 #[cfg(not(feature = "threaded"))]
 mod local;
 #[cfg(not(feature = "threaded"))]
