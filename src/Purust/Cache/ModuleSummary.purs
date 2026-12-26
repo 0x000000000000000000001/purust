@@ -50,11 +50,13 @@ import Purust.Cache.Wire.Primitives (writeArray, writeMap, writeSet)
 import Purust.DataLayout (ValueEnums, foreignHandleKey, opaqueEmptyTypesForModules, opaqueForeignTypeKey, opaqueTypeSynonymsForSource, valueEnumsForModules)
 import Purust.ForeignTypes (foreignUnboundTypes)
 import Purust.Threading (ffiRequiresThreaded, scanPurustCoreUsageRaw)
+import Purust.Threading.Reachability (ModuleReachabilitySummary, extractModuleReachabilitySummary)
 
 type ModuleSummary =
   { exports :: Array String
   , imports :: Array String
   , ffiThreadingReason :: Maybe String
+  , reachability :: ModuleReachabilitySummary
   , ffiRecordStructs :: Array String
   , arities :: Map String ExprType
   , classFields :: Map String (Array (Tuple String ExprType))
@@ -94,6 +96,7 @@ computeModuleSummary devMode mod@(Module m) source ffiContent = do
     ) m.classDecls
     ffiThreadingReason =
       if ffiRequiresThreaded ffiContent then Just (dotted <> ".rs async FFI") else Nothing
+    reachability = extractModuleReachabilitySummary mod ffiContent
     ffiRecordStructs =
       if ffiContent == "" then []
       else Array.mapMaybe (\tok ->
@@ -105,6 +108,7 @@ computeModuleSummary devMode mod@(Module m) source ffiContent = do
     { exports: map unwrap m.exports
     , imports: map (unwrap <<< importName) m.imports
     , ffiThreadingReason
+    , reachability
     , ffiRecordStructs
     , arities
     , classFields

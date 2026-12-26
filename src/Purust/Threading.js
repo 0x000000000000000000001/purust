@@ -456,3 +456,500 @@ export const scanPurustCoreUsageRaw = sources => {
   for (const k of mutated) out.push('U:' + k);
   return out;
 };
+
+// --- Item-level Rust FFI reachability & single-threaded dead-item pruning ---
+
+function stripCodeCommentsAndStrings(src) {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    if (src.startsWith("//", i)) {
+      const end = src.indexOf("\n", i + 2);
+      const stop = end < 0 ? src.length : end;
+      out += " ".repeat(stop - i);
+      i = stop;
+    } else if (src.startsWith("/*", i)) {
+      let end = i + 2, depth = 1;
+      while (end < src.length && depth > 0) {
+        if (src.startsWith("/*", end)) { depth++; end += 2; }
+        else if (src.startsWith("*/", end)) { depth--; end += 2; }
+        else end++;
+      }
+      out += " ".repeat(end - i);
+      i = end;
+    } else {
+      const raw = /^(?:br|cr|r)(#*)"/.exec(src.slice(i));
+      if (raw && (i === 0 || !/[\w]/.test(src[i - 1]))) {
+        const close = '"' + raw[1];
+        const end = src.indexOf(close, i + raw[0].length);
+        const stop = end < 0 ? src.length : end + close.length;
+        out += " ".repeat(stop - i);
+        i = stop;
+      } else if (src[i] === '"') {
+        let end = i + 1;
+        while (end < src.length) {
+          if (src[end] === "\\") end += 2;
+          else if (src[end++] === '"') break;
+        }
+        out += " ".repeat(end - i);
+        i = end;
+      } else if (src[i] === "'") {
+        const ch = /^'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|[^\r\n])|[^'\\\r\n])'/u.exec(src.slice(i));
+        if (ch) {
+          out += " ".repeat(ch[0].length);
+          i += ch[0].length;
+        } else {
+          out += src[i++];
+        }
+      } else {
+        out += src[i++];
+      }
+    }
+  }
+  return out;
+}
+
+function splitRustTopItems(src) {
+  if (!src || !src.trim()) return [];
+  const code = stripCodeCommentsAndStrings(src);
+  const items = [];
+  let i = 0;
+  const n = src.length;
+
+  const skipWs = pos => {
+    while (pos < n && /\s/.test(code[pos])) pos++;
+    return pos;
+  };
+
+  while (true) {
+    const start = skipWs(i);
+    if (start >= n) break;
+    let cur = start;
+    // Consume leading outer attributes #[...] or inner attributes #![...]
+    let isInnerAttr = false;
+    while (cur < n && code[cur] === '#') {
+      if (code[cur + 1] === '!') {
+        isInnerAttr = true;
+      }
+      const br = code.indexOf('[', cur);
+      if (br < 0) return null;
+      let d = 1, k = br + 1;
+      while (k < n && d > 0) {
+        if (code[k] === '[') d++;
+        else if (code[k] === ']') d--;
+        k++;
+      }
+      if (d !== 0) return null;
+      cur = skipWs(k);
+      if (isInnerAttr) {
+        items.push({ text: src.slice(start, k), code: code.slice(start, k), innerAttr: true });
+        i = k;
+        break;
+      }
+    }
+    if (isInnerAttr) continue;
+    const headerStart = cur;
+    const endsWithSemiOnly = /^(?:pub(?:\([^)]*\))?\s+)?(?:use|static|const|type)\b/.test(code.slice(headerStart, headerStart + 40));
+    let braceDepth = 0, parenDepth = 0, bracketDepth = 0;
+    let sawBrace = false;
+    let openBracePos = -1;
+    while (cur < n) {
+      const ch = code[cur];
+      if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth--;
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']') bracketDepth--;
+      else if (ch === '{') {
+        if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && openBracePos < 0) {
+          openBracePos = cur;
+        }
+        braceDepth++;
+        sawBrace = true;
+      } else if (ch === '}') {
+        braceDepth--;
+        if (braceDepth < 0) return null;
+        if (!endsWithSemiOnly && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && sawBrace) {
+          cur++;
+          break;
+        }
+      } else if (ch === ';' && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        cur++;
+        break;
+      }
+      cur++;
+    }
+    if (braceDepth !== 0 || parenDepth !== 0 || bracketDepth !== 0) return null;
+    items.push({
+      text: src.slice(start, cur),
+      code: code.slice(start, cur),
+      headerCode: code.slice(headerStart, openBracePos >= 0 ? openBracePos : cur),
+      sigText: openBracePos >= 0 ? src.slice(start, openBracePos) : null,
+      innerAttr: false,
+    });
+    i = cur;
+  }
+  return items;
+}
+
+const THREADED_MARKERS = [
+  "pub async fn ",
+  "purust_core::aff",
+  "CancelToken",
+  "tokio::",
+  "thread::spawn",
+  "thread::Builder",
+  "rayon::",
+];
+
+function codeHasThreadedMarker(code) {
+  return THREADED_MARKERS.some(m => code.includes(m));
+}
+
+function codeHasNonSyncStatic(code) {
+  return /\bstatic\s+(?:mut\s+)?[A-Za-z_][A-Za-z0-9_]*\s*:\s*(?:(?:std::sync::)?OnceLock\s*<[^;]*\bRc\s*<|(?:std::sync::)?Mutex\s*<[^;]*\b(?:crate::UnknownType|purust_core::Value)\b)/.test(code);
+}
+
+function extractUseNames(useCode) {
+  const names = [];
+  let isWildcard = false;
+  const body = useCode.replace(/^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+/, "").replace(/;\s*$/, "").trim();
+  const walk = s => {
+    const brace = s.indexOf("{");
+    if (brace >= 0) {
+      const close = s.lastIndexOf("}");
+      if (close > brace) {
+        let depth = 0, segStart = brace + 1;
+        for (let k = brace + 1; k <= close; k++) {
+          const ch = s[k];
+          if (ch === "{") depth++;
+          else if (ch === "}") depth--;
+          if ((ch === "," && depth === 0) || k === close) {
+            const seg = s.slice(segStart, k).trim();
+            if (seg) walk(seg);
+            segStart = k + 1;
+          }
+        }
+        return;
+      }
+    }
+    const asM = /\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/.exec(s);
+    if (asM) { names.push(asM[1]); return; }
+    if (s.endsWith("*")) { isWildcard = true; return; }
+    const last = s.split("::").pop().trim();
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(last) && last !== "self") names.push(last);
+  };
+  walk(body);
+  return { names, isWildcard };
+}
+
+function parseFfiItems(src) {
+  const raw = splitRustTopItems(src);
+  if (raw === null) return null;
+  const parsed = [];
+  for (const it of raw) {
+    if (it.innerAttr) {
+      parsed.push({
+        kind: "innerAttr",
+        definedNames: [],
+        isPub: true,
+        isAsync: false,
+        fnName: null,
+        implIdents: [],
+        refs: new Set(),
+        pursRefs: [],
+        requiresThreaded: false,
+        nonSyncStatic: false,
+        text: it.text,
+        sigText: null,
+      });
+      continue;
+    }
+    const hdr = it.headerCode.trim();
+    if (/^(?:macro_rules!|include!)\b/.test(hdr)) return null;
+    if (/^(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_]/.test(hdr)) return null;
+
+    let kind = "other";
+    let definedNames = [];
+    let isPub = /^pub\b/.test(hdr);
+    let isAsync = false;
+    let fnName = null;
+    let implIdents = [];
+    let isWildcardUse = false;
+
+    if (/^(?:pub(?:\([^)]*\))?\s+)?use\b/.test(hdr)) {
+      kind = "use";
+      const u = extractUseNames(it.code);
+      definedNames = u.names;
+      isWildcardUse = u.isWildcard;
+    } else {
+      const fnM = /^(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(async\s+)?(?:unsafe\s+)?(?:extern\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(hdr);
+      if (fnM) {
+        kind = "fn";
+        isAsync = Boolean(fnM[1]);
+        fnName = fnM[2];
+        definedNames = [fnName];
+      } else {
+        const stM = /^(?:pub(?:\([^)]*\))?\s+)?(static|const)\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)/.exec(hdr);
+        if (stM) {
+          kind = stM[1];
+          definedNames = [stM[2]];
+        } else {
+          const tyM = /^(?:pub(?:\([^)]*\))?\s+)?(type|struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(hdr);
+          if (tyM) {
+            kind = tyM[1];
+            definedNames = [tyM[2]];
+          } else if (/^(?:unsafe\s+)?impl\b/.test(hdr)) {
+            kind = "impl";
+            for (const m of hdr.matchAll(/\b([A-Z][A-Za-z0-9_]*)\b/g)) implIdents.push(m[1]);
+          } else if (/^extern\b/.test(hdr)) {
+            kind = "extern";
+            for (const m of it.code.matchAll(/\b(?:fn|static)\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)/g)) {
+              definedNames.push(m[1]);
+            }
+          } else {
+            return null;
+          }
+        }
+      }
+    }
+
+    const refs = new Set();
+    for (const m of it.code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) refs.add(m[1]);
+    for (const d of definedNames) refs.delete(d);
+
+    const pursRefs = [];
+    for (const m of it.code.matchAll(/\bPurs_([A-Za-z_][A-Za-z0-9_]*)(?:::([A-Za-z_][A-Za-z0-9_]*))?/g)) {
+      pursRefs.push({ modKey: m[1], sym: m[2] || "" });
+    }
+
+    parsed.push({
+      kind,
+      definedNames,
+      isPub,
+      isAsync,
+      fnName,
+      implIdents,
+      isWildcardUse,
+      refs,
+      pursRefs,
+      requiresThreaded: codeHasThreadedMarker(it.code),
+      nonSyncStatic: kind === "static" && codeHasNonSyncStatic(it.code),
+      text: it.text,
+      code: it.code,
+      sigText: it.sigText,
+    });
+  }
+  return parsed;
+}
+
+const DEAD_PROCESS_EXIT_EMIT = 'purust_emitter_emit(&process_emitter(), "exit", vec![crate::mk_int(code)]);';
+
+function stripDeadProcessExit(modPrefix, item, allowDeadExitElide) {
+  if (!allowDeadExitElide || modPrefix !== "Node_Process_") return item;
+  if (item.kind !== "fn") return item;
+  if (item.fnName !== "Node_Process_exit" && item.fnName !== "Node_Process_exitImpl") return item;
+  if (!item.text.includes(DEAD_PROCESS_EXIT_EMIT)) return item;
+  const nextText = item.text.replace(DEAD_PROCESS_EXIT_EMIT, "");
+  const nextCode = stripCodeCommentsAndStrings(nextText);
+  const refs = new Set();
+  for (const m of nextCode.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) refs.add(m[1]);
+  for (const d of item.definedNames) refs.delete(d);
+  const pursRefs = [];
+  for (const m of nextCode.matchAll(/\bPurs_([A-Za-z_][A-Za-z0-9_]*)(?:::([A-Za-z_][A-Za-z0-9_]*))?/g)) {
+    pursRefs.push({ modKey: m[1], sym: m[2] || "" });
+  }
+  return {
+    ...item,
+    text: nextText,
+    code: nextCode,
+    refs,
+    pursRefs,
+    requiresThreaded: codeHasThreadedMarker(nextCode),
+  };
+}
+
+function computeClosure(items, seedIdxs) {
+  const byDef = new Map();
+  for (let idx = 0; idx < items.length; idx++) {
+    for (const d of items[idx].definedNames) {
+      if (!byDef.has(d)) byDef.set(d, []);
+      byDef.get(d).push(idx);
+    }
+  }
+  const kept = new Set(seedIdxs);
+  const queue = [...seedIdxs];
+  const addIdx = idx => {
+    if (!kept.has(idx)) {
+      kept.add(idx);
+      queue.push(idx);
+    }
+  };
+  while (queue.length > 0) {
+    const idx = queue.pop();
+    const it = items[idx];
+    for (const r of it.refs) {
+      const defs = byDef.get(r);
+      if (defs) {
+        for (const dIdx of defs) addIdx(dIdx);
+      }
+    }
+    // Keep any `impl` block targeting a type defined by this item
+    if (it.kind === "struct" || it.kind === "enum" || it.kind === "type" || it.kind === "trait") {
+      for (let j = 0; j < items.length; j++) {
+        if (items[j].kind === "impl" && items[j].implIdents.some(nm => it.definedNames.includes(nm))) {
+          addIdx(j);
+        }
+      }
+    }
+  }
+  return kept;
+}
+
+function modKeyToDotted(modKey) {
+  return modKey.replaceAll("_", ".");
+}
+
+export const analyzeFfiSummary = modPrefix => ffiContent => {
+  if (!ffiContent || !ffiContent.trim()) {
+    return { canSplit: true, wholeThreaded: false, wholeCrates: [], exports: [] };
+  }
+  const wholeCode = stripCodeCommentsAndStrings(ffiContent);
+  const wholeThreaded = codeHasThreadedMarker(wholeCode) || codeHasNonSyncStatic(wholeCode);
+  const wholeCratesSet = new Set();
+  for (const m of wholeCode.matchAll(/\bPurs_([A-Za-z_][A-Za-z0-9_]*)::/g)) {
+    wholeCratesSet.add(m[1]);
+  }
+  const wholeCrates = [...wholeCratesSet];
+
+  const baseItems = parseFfiItems(ffiContent);
+  if (baseItems === null) {
+    return { canSplit: false, wholeThreaded, wholeCrates, exports: [] };
+  }
+
+  // Note: for `Node_Process_exit` / `Node_Process_exitImpl`, `process_emitter()`
+  // can only ever have listeners if `Node_Process_process` itself is reachable
+  // (which already marks `process` as threaded=true).
+  const items = baseItems.map(it => stripDeadProcessExit(modPrefix, it, true));
+  const exportsList = [];
+
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx];
+    if (it.kind !== "fn" || !it.isPub || !it.fnName) continue;
+    const closure = computeClosure(items, [idx]);
+    let threaded = false;
+    const crates = new Set();
+    const helperRefs = [];
+    for (const j of closure) {
+      const cur = items[j];
+      if (cur.requiresThreaded || cur.nonSyncStatic) threaded = true;
+      for (const pr of cur.pursRefs) {
+        crates.add(pr.modKey);
+        if (pr.sym) helperRefs.push({ modKey: pr.modKey, sym: pr.sym });
+      }
+    }
+    const shortName = it.fnName.startsWith(modPrefix) ? it.fnName.slice(modPrefix.length) : it.fnName;
+    exportsList.push({
+      name: shortName,
+      fullName: it.fnName,
+      threaded,
+      crates: [...crates],
+      helperRefs,
+    });
+  }
+
+  return { canSplit: true, wholeThreaded, wholeCrates, exports: exportsList };
+};
+
+export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModKeys => {
+  if (!ffiContent || !ffiContent.trim()) return { pruned: false, code: ffiContent, omittedExports: [] };
+  const baseItems = parseFfiItems(ffiContent);
+  if (baseItems === null) return { pruned: false, code: ffiContent, omittedExports: [] };
+
+  const threadedKeySet = new Set(threadedModKeys);
+  const itemTouchesThreadedCrate = it => it.pursRefs.some(pr => threadedKeySet.has(pr.modKey));
+  const needsPruning = baseItems.some(it =>
+    it.requiresThreaded || it.nonSyncStatic || itemTouchesThreadedCrate(it)
+  );
+  if (!needsPruning) return { pruned: false, code: ffiContent, omittedExports: [] };
+
+  // In single-threaded mode, `Node.Process.process` itself is threaded so it is
+  // guaranteed unreachable; the exit-emitter hook inside exit/exitImpl is a no-op.
+  const items = baseItems.map(it => stripDeadProcessExit(modPrefix, it, true));
+
+  // Keep every item whose transitive closure is purely single-threaded-safe
+  // (making the pruned crate 100% invariant for incremental build caching).
+  const seeds = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx];
+    if (it.kind === "innerAttr") {
+      seeds.push(idx);
+    } else if (it.kind === "fn" && it.isPub && it.fnName && !it.isAsync) {
+      const cl = computeClosure(items, [idx]);
+      let ok = true;
+      for (const j of cl) {
+        const cur = items[j];
+        if (cur.requiresThreaded || cur.nonSyncStatic || itemTouchesThreadedCrate(cur)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) seeds.push(idx);
+    } else if ((it.kind === "type" || it.kind === "struct" || it.kind === "enum" || it.kind === "trait") && it.isPub) {
+      const cl = computeClosure(items, [idx]);
+      let ok = true;
+      for (const j of cl) {
+        const cur = items[j];
+        if (cur.requiresThreaded || cur.nonSyncStatic || itemTouchesThreadedCrate(cur)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) seeds.push(idx);
+    }
+  }
+
+  const kept = computeClosure(items, seeds);
+  const stubbedIdxs = new Set();
+  const omittedExports = [];
+  const sigRefIdents = new Set();
+  for (let idx = 0; idx < items.length; idx++) {
+    if (kept.has(idx)) continue;
+    const it = items[idx];
+    if (it.kind === "fn" && it.isPub && it.fnName) {
+      const shortName = it.fnName.startsWith(modPrefix) ? it.fnName.slice(modPrefix.length) : it.fnName;
+      let canStub = !it.isAsync && Boolean(it.sigText);
+      if (canStub) {
+        const sigCode = stripCodeCommentsAndStrings(it.sigText);
+        for (const m of sigCode.matchAll(/\bPurs_([A-Za-z_][A-Za-z0-9_]*)/g)) {
+          if (threadedKeySet.has(m[1])) canStub = false;
+        }
+        if (canStub) {
+          stubbedIdxs.add(idx);
+          for (const m of sigCode.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) sigRefIdents.add(m[1]);
+        }
+      }
+      if (!canStub) {
+        omittedExports.push(shortName);
+        omittedExports.push(it.fnName);
+      }
+    }
+  }
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx];
+    if (it.kind === "use" && !itemTouchesThreadedCrate(it)) {
+      if (it.isWildcardUse || it.definedNames.some(d => sigRefIdents.has(d))) {
+        kept.add(idx);
+      }
+    }
+  }
+
+  const outParts = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    if (kept.has(idx)) {
+      outParts.push(items[idx].text);
+    } else if (stubbedIdxs.has(idx)) {
+      outParts.push(items[idx].sigText.trimEnd() + " { unimplemented!() }");
+    }
+  }
+  return { pruned: true, code: outParts.join("\n\n") + "\n", omittedExports };
+};

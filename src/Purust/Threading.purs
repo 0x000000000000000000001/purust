@@ -9,6 +9,14 @@ module Purust.Threading
   , scanPurustCoreUsageRaw
   , parseCoreUsageTokens
   , CoreUsageFilter
+  , FfiHelperRef
+  , FfiExportSummary
+  , FfiThreadingSummary
+  , PrunedFfiResult
+  , threadedRuntimeModules
+  , threadedRuntimeModKeys
+  , analyzeFfiSummary
+  , pruneFfiForSingleThreaded
   , detectThreadedReason
   , detectThreadedReasonFromPrecomputed
   , ffiRequiresThreaded
@@ -22,7 +30,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set as Set
 import Data.String as String
-import Data.String.Pattern (Pattern(..))
+import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 
 -- The Rust scanner preserves literals and comments, including user strings.
@@ -32,6 +40,35 @@ foreign import threadedPrelude :: String -> String
 foreign import rustModules :: String -> Array String
 foreign import directRustDeps :: Array String -> String -> Array String
 foreign import scanPurustCoreUsageRaw :: Array String -> Array String
+
+type FfiHelperRef =
+  { modKey :: String
+  , sym :: String
+  }
+
+type FfiExportSummary =
+  { name :: String
+  , fullName :: String
+  , threaded :: Boolean
+  , crates :: Array String
+  , helperRefs :: Array FfiHelperRef
+  }
+
+type FfiThreadingSummary =
+  { canSplit :: Boolean
+  , wholeThreaded :: Boolean
+  , wholeCrates :: Array String
+  , exports :: Array FfiExportSummary
+  }
+
+type PrunedFfiResult =
+  { pruned :: Boolean
+  , code :: String
+  , omittedExports :: Array String
+  }
+
+foreign import analyzeFfiSummary :: String -> String -> FfiThreadingSummary
+foreign import pruneFfiForSingleThreaded :: String -> String -> Array String -> PrunedFfiResult
 
 type CoreUsageFilter =
   { structs :: Set.Set String
@@ -99,6 +136,10 @@ threadedRuntimeModules = Set.fromFoldable
   , "Node.UnsafeChildProcess.Unsafe"
   , "Test.Spec.Discovery"
   ]
+
+threadedRuntimeModKeys :: Array String
+threadedRuntimeModKeys =
+  map (String.replaceAll (Pattern ".") (Replacement "_")) (Set.toUnfoldable threadedRuntimeModules)
 
 -- | Inspect modules reachable from `mainModule` and return the first trigger
 -- | that requires `--threaded` (`Arc` + Tokio), or `Nothing` for pure sync code.

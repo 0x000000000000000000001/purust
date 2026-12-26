@@ -66,6 +66,8 @@ import Purust.Cache.Wire.Analysis (readAnalysis, readExternImpl, writeAnalysis, 
 import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
 import Purust.Cache.Wire.ExprType (WireReader, openWireReader, readExprType, wireReaderAtEnd, writeExprType)
 import Purust.CodeGen.Types (UnboxedRetKind(..))
+import Purust.Threading (FfiExportSummary, FfiThreadingSummary)
+import Purust.Threading.Reachability (ModuleReachabilitySummary, ValueRef)
 import Purust.Cache.Wire.Primitives
   ( readArray
   , readBool
@@ -103,6 +105,7 @@ type CachedMeta =
   , exports :: Array String
   , imports :: Array String
   , ffiThreadingReason :: Maybe String
+  , reachability :: ModuleReachabilitySummary
   , ffiRecordStructs :: Array String
   , arities :: Map String ExprType
   , classFields :: Map String (Array (Tuple String ExprType))
@@ -365,6 +368,61 @@ hashInterface arities classFields valueEnums uncurriedFns strBorrowFns phantomFu
   writeGpuExportMod w gpuExport
   sha256BinBytes <$> finishWriter w
 
+writeValueRef :: BinWriter -> ValueRef -> Effect Unit
+writeValueRef w r = writeStr w r.mod *> writeStr w r.ident
+
+readValueRef :: BinReader -> Effect ValueRef
+readValueRef r = { mod: _, ident: _ } <$> readStr r <*> readStr r
+
+writeFfiExportSummary :: BinWriter -> FfiExportSummary -> Effect Unit
+writeFfiExportSummary w e = do
+  writeStr w e.name
+  writeStr w e.fullName
+  writeBool w e.threaded
+  writeArray w writeStr e.crates
+  writeArray w (\w' hr -> writeStr w' hr.modKey *> writeStr w' hr.sym) e.helperRefs
+
+readFfiExportSummary :: BinReader -> Effect FfiExportSummary
+readFfiExportSummary r = do
+  name <- readStr r
+  fullName <- readStr r
+  threaded <- readBool r
+  crates <- readArray r readStr
+  helperRefs <- readArray r \r' -> { modKey: _, sym: _ } <$> readStr r' <*> readStr r'
+  pure { name, fullName, threaded, crates, helperRefs }
+
+writeFfiThreadingSummary :: BinWriter -> FfiThreadingSummary -> Effect Unit
+writeFfiThreadingSummary w s = do
+  writeBool w s.canSplit
+  writeBool w s.wholeThreaded
+  writeArray w writeStr s.wholeCrates
+  writeArray w writeFfiExportSummary s.exports
+
+readFfiThreadingSummary :: BinReader -> Effect FfiThreadingSummary
+readFfiThreadingSummary r = do
+  canSplit <- readBool r
+  wholeThreaded <- readBool r
+  wholeCrates <- readArray r readStr
+  exports <- readArray r readFfiExportSummary
+  pure { canSplit, wholeThreaded, wholeCrates, exports }
+
+writeReachability :: BinWriter -> ModuleReachabilitySummary -> Effect Unit
+writeReachability w s = do
+  writeStr w s.name
+  writeArray w writeStr s.exports
+  writeArray w writeStr s.foreignNames
+  writeMap w writeStr (\w' vs -> writeArray w' writeValueRef vs) s.declRefs
+  writeFfiThreadingSummary w s.ffiSummary
+
+readReachability :: BinReader -> Effect ModuleReachabilitySummary
+readReachability r = do
+  name <- readStr r
+  exports <- readArray r readStr
+  foreignNames <- readArray r readStr
+  declRefs <- readMap r readStr (\r' -> readArray r' readValueRef)
+  ffiSummary <- readFfiThreadingSummary r
+  pure { name, exports, foreignNames, declRefs, ffiSummary }
+
 encodeMeta :: CachedMeta -> Effect BinBytes
 encodeMeta m = do
   w <- newWriter
@@ -372,6 +430,7 @@ encodeMeta m = do
   writeArray w writeStr m.exports
   writeArray w writeStr m.imports
   writeMaybe w writeStr m.ffiThreadingReason
+  writeReachability w m.reachability
   writeArray w writeStr m.ffiRecordStructs
   writeMap w writeStr writeExprType m.arities
   writeClassFields w m.classFields
@@ -419,6 +478,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
     exports <- readArray r readStr
     imports <- readArray r readStr
     ffiThreadingReason <- readMaybe r readStr
+    reachability <- readReachability r
     ffiRecordStructs <- readArray r readStr
     arities <- readMap r readStr (\_ -> readExprType wr)
     classFields <- readClassFields wr
@@ -471,7 +531,7 @@ decodeMeta bytes = openWireReader bytes >>= case _ of
       pure { owner, expectedHash }
     done <- wireReaderAtEnd wr
     pure $ if not done then Nothing else Just
-      { moduleName, exports, imports, ffiThreadingReason, ffiRecordStructs
+      { moduleName, exports, imports, ffiThreadingReason, reachability, ffiRecordStructs
       , arities, classFields, valueEnums, uncurriedFns, shapes, postPboShapes, classShapes
       , classLabels, strBorrowFns, phantomFunctors, ffiDirectEffs, pureDirectEffs, ffiPborrowFns, rcPborrowFns, unboxedRetFns
       , pureFns, gpuExport

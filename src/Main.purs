@@ -28,7 +28,7 @@ import Node.FS.Sync as FS
 import Node.Process as Process
 import PureScript.Backend.Optimizer.App (coreFnModulesFromOutput)
 import PureScript.Backend.Optimizer.Cache as PboCache
-import PureScript.Backend.Optimizer.CoreFn (Ann, Module(..), importName)
+import PureScript.Backend.Optimizer.CoreFn (Ann, Module(..))
 import PureScript.Backend.Optimizer.Semantics (OptimizationProfile(..))
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ASTCollector as Purust.ASTCollector
@@ -55,7 +55,7 @@ import Purust.Metrics as Metrics
 import Purust.Opt.AdtMonomorph (monomorphizeAdts)
 import Purust.Opt.Monomorphization (buildGlobalTypes, monomorphizeLocalConstrained, monomorphizeModules)
 import Purust.Parallel as Parallel
-import Purust.Threading (detectThreadedReason)
+import Purust.Threading.Reachability (computeValueReachability, extractModuleReachabilitySummary)
 import Purust.Version (purustVersion)
 import Purust.Workspace (GeneratedModule, emitWorkspace)
 
@@ -358,11 +358,11 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
   let
     autoThreadedReason =
       if threadedFlag || singleThreadedFlag then Nothing
-      else detectThreadedReason mainModule $ map (\(Module m) ->
+      else (computeValueReachability mainModule $ map (\mod@(Module m) ->
         let dotted = unwrap m.name
             ffiContent = fromMaybe "" (map _.ffiContent (Map.lookup dotted moduleInputs))
-        in { name: dotted, imports: map (unwrap <<< importName) m.imports, ffiContent }
-      ) finalModulesArr
+        in extractModuleReachabilitySummary mod ffiContent
+      ) finalModulesArr).threadedReason
     threaded = threadedFlag || (not singleThreadedFlag && isJust autoThreadedReason)
     ffiDirectInfos = if devMode then [] else Array.catMaybes (MuHost.parMap (\(Module m) ->
       let dotted = unwrap m.name

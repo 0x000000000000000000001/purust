@@ -59,7 +59,7 @@ import Purust.IdiomaticFfi (adaptFfi)
 import Purust.Metrics as Metrics
 import Purust.ModuleValues (eligibleValues)
 import Purust.Opt.DecoderSchemas (decoderSchemaDirectives)
-import Purust.Threading (rustModules)
+import Purust.Threading (pruneFfiForSingleThreaded, rustModules, threadedRuntimeModKeys)
 import Purust.Workspace (GeneratedModule)
 
 type ModuleInput =
@@ -337,7 +337,15 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
       in "pub fn " <> modPrefix <> sanitizeIdent (unwrap name) <> "(" <> String.joinWith ", " parameters <> ") -> " <> retTyStr <> " { " <> defaultRet <> " }\n"
   ffiContentRaw <- case ffiPathMb of
     Just _ -> do
-      let adapted = adaptFfi
+      let prunedRes =
+            if env.threaded then { pruned: false, code: input.ffiContent, omittedExports: [] }
+            else pruneFfiForSingleThreaded modPrefix input.ffiContent threadedRuntimeModKeys
+          omittedSet = Set.fromFoldable prunedRes.omittedExports
+          effectiveForeignArr =
+            if prunedRes.pruned && not (Set.isEmpty omittedSet) then
+              Map.filterKeys (\(Ident k) -> not (Set.member k omittedSet) && not (Set.member (sanitizeIdent k) omittedSet)) foreignArr
+            else foreignArr
+          adapted = adaptFfi
             { modName
             , modPrefix
             , threaded: env.threaded
@@ -346,8 +354,8 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
             , knownRecordShapes: env.activeKnownRecordShapes
             , foreignDataNames: foreignUnboundTypes source ""
             }
-            foreignArr
-            input.ffiContent
+            effectiveForeignArr
+            prunedRes.code
           content =
             if String.contains (Pattern "\nmod __purust_ffi {\n") ("\n" <> adapted.code) then adapted.code
             else "// __PURUST_FFI_BEGIN__\n" <> adapted.code <> "\n// __PURUST_FFI_END__"
@@ -357,7 +365,7 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
                 || String.contains (Pattern ("fn " <> modPrefix <> sanitizeIdent (unwrap name))) content then ""
               else genFallback name ty
             Tuple _ Nothing -> ""
-          ) (Map.toUnfoldable foreignArr)
+          ) (Map.toUnfoldable effectiveForeignArr)
       pure $ content <> "\n\n" <> missingStubs
     Nothing -> pure $ Array.foldMap (\tup -> case tup of
         Tuple name (Just ty) -> genFallback name ty

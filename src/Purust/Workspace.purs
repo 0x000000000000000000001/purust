@@ -222,10 +222,8 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
           <> Array.filter (\m -> Map.member m allModules) (map _.modName usedValueEnums)
       allGroupNodes = map (\r -> { deps: r.directDeps, codeSize: r.codeSize }) resolvedAll
       activeModKeys =
-        if useGrouped then
-          Set.toUnfoldable (Grouping.reachableModules (Array.cons mainModuleSanitized extraRootModKeys) allGroupNodes) :: Array String
-        else
-          Array.fromFoldable (Map.keys resolvedAll)
+        Set.toUnfoldable (Grouping.reachableModules (Array.cons mainModuleSanitized extraRootModKeys) allGroupNodes) :: Array String
+      activeModSet = Set.fromFoldable activeModKeys
   releaseLtoEnv <- Process.lookupEnv "PURUST_RELEASE_LTO"
   let releaseProfileExtra = case releaseLtoEnv of
         Just "thin" -> "lto = \"thin\"\nincremental = false\ncodegen-units = 16\n"
@@ -268,7 +266,7 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
     modRefFor k = Grouping.crateRefFor modToGroup k
     workspaceMemberNames = case mbGroupPlan of
       Just plan -> plan.groupOrder
-      Nothing -> map (\(Tuple k _) -> "Purs_" <> k) allModuleEntries
+      Nothing -> map (\k -> "Purs_" <> k) activeModKeys
     gpuMember = if usesGpu then "\"purust_gpu\", " else ""
     workspaceMembers = "\"perceus_ptr\", \"purust_core\", " <> gpuMember <> String.joinWith ", " (map (\m -> "\"" <> m <> "\"") workspaceMemberNames)
     mainCrateName = crateNameFor mainModuleSanitized
@@ -464,7 +462,7 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
 
   case mbGroupPlan of
     Nothing ->
-      emitUngroupedCrates jobs outDir threaded perceusPlan perceusChanged resolvedCargo.cargoKeyByIdent resolvedAll freshResolvedArr loadCachedRust
+      emitUngroupedCrates jobs outDir threaded perceusPlan perceusChanged resolvedCargo.cargoKeyByIdent activeModSet resolvedAll freshResolvedArr loadCachedRust
     Just plan ->
       emitGroupedCrates jobs outDir threaded perceusPlan perceusChanged resolvedCargo.cargoKeyByIdent mainModuleSanitized plan resolvedAll loadCachedRust
 
@@ -530,14 +528,20 @@ emitUngroupedCrates
   -> PerceusLowering.PerceusPlan
   -> Boolean
   -> Map String String
+  -> Set.Set String
   -> Map String ResolvedMeta
   -> Array (Tuple String ResolvedMeta)
   -> (String -> Effect (Maybe GeneratedModule))
   -> Effect (Map String WrittenCrateShas)
-emitUngroupedCrates jobs outDir threaded perceusPlan perceusChanged cargoKeyByIdent resolvedAll freshResolvedArr loadCachedRust = do
-  let targets =
+emitUngroupedCrates jobs outDir threaded perceusPlan perceusChanged cargoKeyByIdent activeModSet resolvedAll freshResolvedArr loadCachedRust = do
+  let rawTargets =
         if perceusChanged then (Map.toUnfoldable resolvedAll :: Array (Tuple String ResolvedMeta))
         else freshResolvedArr
+      targets = Array.filter (\(Tuple k _) -> Set.member k activeModSet) rawTargets
+      prunedFreshShas = Array.mapMaybe (\(Tuple k r) ->
+        if Set.member k activeModSet then Nothing
+        else Just $ Tuple k { libRsSha: "", cargoTomlSha: "", directDeps: r.directDeps, codeSize: r.codeSize }
+      ) freshResolvedArr
   written <- Parallel.parMapEffect jobs (\(Tuple k r) -> do
     mbGen <- case r.fresh of
       Just g -> pure (Just g)
@@ -573,7 +577,7 @@ emitUngroupedCrates jobs outDir threaded perceusPlan perceusChanged cargoKeyById
           , codeSize: r.codeSize
           }
   ) targets
-  pure (Map.fromFoldable (Array.catMaybes written))
+  pure (Map.fromFoldable (Array.catMaybes written <> prunedFreshShas))
 
 emitGroupedCrates
   :: Int

@@ -61,7 +61,8 @@ import Purust.Opt.AdtMonomorph (monomorphizeAdts)
 import Purust.Opt.DecoderSchemas (decoderSchemaDirectives)
 import Purust.Opt.Monomorphization (addModuleTypes, buildGlobalTypes, monomorphizeLocalConstrained)
 import Purust.Parallel as Parallel
-import Purust.Threading (detectThreadedReasonFromPrecomputed, scanPurustCoreUsageRaw)
+import Purust.Threading (scanPurustCoreUsageRaw)
+import Purust.Threading.Reachability (computeValueReachability)
 import Purust.Workspace (WorkspaceModule(..), emitWorkspaceIncremental)
 
 type PreparedData =
@@ -250,6 +251,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
             { exports: e.meta.exports
             , imports: e.meta.imports
             , ffiThreadingReason: e.meta.ffiThreadingReason
+            , reachability: e.meta.reachability
             , ffiRecordStructs: e.meta.ffiRecordStructs
             , arities: e.meta.arities
             , classFields: e.meta.classFields
@@ -451,6 +453,7 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
             , exports: sum.exports
             , imports: sum.imports
             , ffiThreadingReason: sum.ffiThreadingReason
+            , reachability: sum.reachability
             , ffiRecordStructs: sum.ffiRecordStructs
             , arities: sum.arities
             , classFields: sum.classFields
@@ -661,6 +664,7 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
       Just s -> Just
         { imports: s.imports
         , ffiThreadingReason: s.ffiThreadingReason
+        , reachability: s.reachability
         , ffiRecordStructs: s.ffiRecordStructs
         , arities: s.arities
         , classFields: s.classFields
@@ -673,6 +677,7 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
       Nothing -> map (\e ->
         { imports: e.meta.imports
         , ffiThreadingReason: e.meta.ffiThreadingReason
+        , reachability: e.meta.reachability
         , ffiRecordStructs: e.meta.ffiRecordStructs
         , arities: e.meta.arities
         , classFields: e.meta.classFields
@@ -700,8 +705,7 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     globalUncurriedFns = foldl (\acc (Tuple _ m) -> Set.union m.uncurriedFns acc) Set.empty allMetas
     autoThreadedReason =
       if opts.threadedFlag || opts.singleThreadedFlag then Nothing
-      else detectThreadedReasonFromPrecomputed opts.mainModule $
-        map (\(Tuple name m) -> { name, imports: m.imports, ffiReason: m.ffiThreadingReason }) allMetas
+      else (computeValueReachability opts.mainModule (map (\(Tuple _ m) -> m.reachability) allMetas)).threadedReason
     threaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust autoThreadedReason)
     ffiDirectByMod =
       if opts.devMode then Map.empty
