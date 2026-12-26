@@ -1,10 +1,30 @@
 # Quality record
 
-Dated qualification snapshot for `purust` (`1.2.0`).
+Dated qualification snapshot for `purust` (`1.3.0`).
 
 > [!NOTE]
 > Every number in this record reflects real commands executed on the host noted
 > below, with no extrapolated or estimated figures.
+
+## 2026-12-26: v1.3.0 Release Qualification (`--lib` Mode, Lock-Free `FuncN`, `__TEXT` Compaction, `STCell`, `TaskArena`, Parametric `AdtMonomorph`)
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchain**: `rustc` stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`)
+- **Node.js**: `v24.8.0` (V8)
+
+### Key empirical measurements and regression suites verified for `v1.3.0`
+
+| Area | Measurement / Suite | Result |
+| --- | --- | --- |
+| Self-hosted Rust fixed point | `tools/build-native.sh --self-host` (658 modules) | **Pass** (**829 / 829** byte-identical `.rs` and `Cargo.toml` files; `210 MB` binary, `25.1 s` Stage 2 emit) |
+| `perceus_ptr` runtime (`STCell`, `PhaseArena::task_scope`, `is_unique_raw_u32`) | `npm run test:runtime` (local + `--features threaded`) | **Pass** (13/13 local + 20/20 threaded) |
+| Codegen, FFI & multi-type optimization suites | `npm run test:codegen` (incl. `starray-stcell-and-private-workers`, `text-compaction-and-record-descriptors`, `lockfree-func-and-borrowed-closures`, `vague4-task-arena-and-adt-monomorph`) | **Pass** (**322 / 322** in Rc + Arc) |
+| CLI, `--lib`, `--locked`, daemon & host identity | `npm run test:cli && npm run test:daemon && npm run test:native && npm run check:identity` | **Pass** (6/6 CLI, 7/7 daemon, 312/312 native smoke files, 7/7 JS vs native identity) |
+| Upstream passing fixtures (embedded `mu`) | `npm run test:passing` | **Pass** (**309 / 309** passed, 0 failed) |
+| Sibling `purust-*` library ecosystem | `npm run test:libraries` + `fetch-bootstrap.mjs --verify-libs ..` | **Pass** (**57 / 57** library suites passed, 57/57 pinned SHAs matched) |
+| `polypurs` 148 Stable in-process runtime parity | 3-pass calm-host A/B vs `v1.2.0` + `ArrayIndexing` | **Pass** (`5.232 ms` vs `5.282 ms` baseline = **`0.9905x`**, 0 regressions; `ArrayIndexing` `0.0435 ns/access`) |
+| Native compiler binary compaction & throughput (`mu`) | `mu-purust/bin/mu` (2,705-module cold compile, 3 runs) | `__TEXT` `29.84 MB -> 19.73 MB` (**-33.9%**), real `2.14 s -> 1.33 s` (**1.61x**), user `16.62 s -> 8.97 s` (**1.85x**), cycles **-48.4%**, RSS **-6.9%** |
+| Conventions, docs, sync & charts | `npm run check` | **Pass** (344/344 modules <= 800 lines, CodeGen hub=724 lines, 46 docs, 7 SVGs) |
 
 ## 2026-12-26: v1.2.0 Release Qualification (O(n^2) Fixes, `mu` Typechecker Parity, Persistent Daemon, `rustls`, HTTP/1.1, IPC, POSIX Signals)
 

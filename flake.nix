@@ -38,7 +38,7 @@
       flake = false;
     };
     purust-st = {
-      url = "github:0x000000000000000000001/purust-st/07bb49be528bc148aed1cbe962bee6bf09531c8c";
+      url = "github:0x000000000000000000001/purust-st/6bc08f84b76c6a1b4cd2fd4dc8adda20a76a7a8f";
       flake = false;
     };
     purust-unsafe-coerce = {

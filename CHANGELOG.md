@@ -6,6 +6,74 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-26
+
+### Added
+
+- **Embeddable Rust library output mode (`--lib`, `--lib-name`, `Purust.Workspace.Library`)**:
+  - Added `--lib` and `--lib-name <name>` to emit a thread-safe, embeddable
+    Rust library crate (`lib.rs` with typed re-exports, zero `main()`, and
+    zero global `mimalloc` allocator override) consumable directly from
+    external Rust applications and Cargo workspaces.
+- **Scoped task-local phase arena (`perceus_ptr::PhaseArena::task_scope`)**:
+  - Added lock-free `PhaseArena::task_scope()` with O(1) slab recycling across
+    bounded task scopes, plus automatic `PauseArenaGuard` protection around
+    `LazyCell`, `LazyThunk`, and `Effect.Unsafe.unsafePerformEffect`.
+- **Dedicated `STCell<T>` and owned `PurustSTBuf` storage (`perceus_ptr`, `purust-arrays`, `purust-st`)**:
+  - Added `STCell<T>` (zero-atomic `UnsafeCell` in local mode with debug
+    re-entrancy checks; thread-safe `CellLock` in `--threaded` mode to preserve
+    soundness for `Control.Monad.ST.Global.toEffect` across worker threads).
+  - Updated `PurustSTBuf` to own its `Vec<T>` directly without
+    `PerceusPtr::make_mut` overhead on every `push`/`poke`, and extended
+    `STWorkerAnalysis` and `LocalSTArrayOpt` to unbox `&mut Vec<T>` across
+    private helper functions and `ST.for`/`ST.while` loops.
+
+### Changed
+
+- **Lock-free 16-byte `struct FuncN` representation and non-escaping `&dyn Fn` companions (`Prelude`, `Companions`, `ClosureDefunc`)**:
+  - Replaced `enum Func1..12` and the global 64-shard `RwLock<HashMap>`
+    `__purust_func_adapters` registry with a compact 16-byte `#[repr(C)]`
+    `FuncN` representation backed by lock-free `AdaptedNodeN` /
+    `AdaptedVTableN` nodes (`ptr_eq`, `identity_addr`), eliminating adapter
+    lock contention on large multi-threaded native binaries (1.6x to 2.1x less
+    user CPU on large self-hosted/compiler workloads).
+  - Added escape-analyzed `&dyn Fn` `__ho` companions with full TCO loop
+    lowering for self-recursive higher-order combinators, non-tail
+    `__purust_outline` guards, and `ClosureDefunc` support for `Record`/`Array`
+    captures.
+- **Native binary `__TEXT` compaction (-30% to -39%) with zero runtime regression**:
+  - Added private companion dead-code pruning (`CompanionPruning`), eliminated
+    exponential `2^k` duplication in `LetUnboxed`, introduced data-driven
+    `RecordFieldDesc` record vtables (`RecordDescRuntime`) with fast
+    `is_unique_raw_u32` CoW writes and direct closed-record `ShowRecord`
+    access (`RecordPrimEmit`), unified boxed array fold/map helpers
+    (`BoxedArrayOps`, `__purust_boxed_slice_cow`), and kept `Value::clone_heap`
+    / `drop_heap` outlined while retaining inline scalar `is_copy_value` fast
+    paths.
+- **Parametric ADT monomorphization (`AdtMonomorph`)**:
+  - Extended `AdtMonomorph` to propagate monomorphic private ADTs across
+    standard polymorphic containers (`Either`, `Maybe`) while preserving
+    conservative escape barriers (such as `unsafeCoerce`).
+
+### Fixed
+
+- **Parallel `Aff` runtime initialization (`purust-aff`)**:
+  - Isolated `LazyAffInitScope` with a thread-local override (`LOCAL_LAZY_AFF_INIT`)
+    and `Arc::ptr_eq`-guarded global cleanup so parallel `cargo test` threads
+    no longer race on shared `Aff` runtime initialization.
+- **Windows MSVC time FFI compatibility (`purust-js-date`, `purust-now`)**:
+  - Pinned updated `purust-js-date` and `purust-now` revisions using MSVC
+    `_localtime64_s` / `_mktime64` / `_mkgmtime64`.
+
+### Dependencies
+
+- Pinned updated revisions in `bootstrap-sources.json` and `flake.nix`:
+  `purust-aff` (`0d7b098989af`), `purust-arrays` (`35b28e197a37`), `purust-st`
+  (`6bc08f84b76c`), `purust-effect` (`b81bad29d4ed`),
+  `purust-node-event-emitter` (`578e7c0d204f`), `purust-js-date`
+  (`f35a873e43aa`), `purust-now` (`f70fbebf87e3`), and `polypurs`
+  (`8427cba7464d`).
+
 ## [1.2.0] - 2026-12-26
 
 ### Added

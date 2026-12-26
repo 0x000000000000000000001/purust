@@ -165,17 +165,17 @@
     "purust-st": {
       "flake": false,
       "locked": {
-        "lastModified": 1798046459,
-        "narHash": "sha256-fvP5kCd+v2zzSB+dfTF4tWFK3H4+zkMbV2S3Z2ufoTw=",
+        "lastModified": 1798315624,
+        "narHash": "sha256-7BJ+b7vv5vG8DbmNZPk3Nc5zxFJSqdBG+vsydqqTais=",
         "owner": "0x000000000000000000001",
         "repo": "purust-st",
-        "rev": "07bb49be528bc148aed1cbe962bee6bf09531c8c",
+        "rev": "6bc08f84b76c6a1b4cd2fd4dc8adda20a76a7a8f",
         "type": "github"
       },
       "original": {
         "owner": "0x000000000000000000001",
         "repo": "purust-st",
-        "rev": "07bb49be528bc148aed1cbe962bee6bf09531c8c",
+        "rev": "6bc08f84b76c6a1b4cd2fd4dc8adda20a76a7a8f",
         "type": "github"
       }
     },
