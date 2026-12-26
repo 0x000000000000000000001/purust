@@ -359,7 +359,7 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
               if not isEff
                 && executesInEffectBlockWith reuseContext currentMod condReal
                 && inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap globalClassFields bound condReal == Just Boolean
-              then Just (emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedEffScalar = Just Boolean }) Nothing aritiesMap globalClassFields bound loopAlive true condReal)
+              then Just (emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedEffScalar = Just Boolean, targetUnboxedRet = Nothing }) Nothing aritiesMap globalClassFields bound loopAlive true condReal)
               else Nothing
           bodyStmt = case if not isEff then emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound loopAlive bodyReal else Nothing of
             Just s -> s <> ";"
@@ -385,7 +385,7 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
               if not isEff
                 && executesInEffectBlockWith reuseContext currentMod condReal
                 && inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap globalClassFields bound condReal == Just Boolean
-              then Just (emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedEffScalar = Just Boolean }) Nothing aritiesMap globalClassFields bound loopAlive true condReal)
+              then Just (emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedEffScalar = Just Boolean, targetUnboxedRet = Nothing }) Nothing aritiesMap globalClassFields bound loopAlive true condReal)
               else Nothing
       in if isEff then
         let condCode = execEff reuseContext bound loopAlive condReal

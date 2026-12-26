@@ -434,12 +434,12 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                         | Just nm <- localVarName refE
                         , Just h <- Map.lookup nm reuseContext.intRefVars
                         , h.isST ->
-                            Just ("crate::mk_int(" <> h.valVar <> ")")
+                            Just (if reuseContext.targetUnboxedEffScalar == Just Int then h.valVar else "crate::mk_int(" <> h.valVar <> ")")
                       Just "Effect_Ref_read", [ refE ]
                         | Just nm <- localVarName refE
                         , Just h <- Map.lookup nm reuseContext.intRefVars
                         , not h.isST ->
-                            Just ("crate::mk_int(" <> h.valVar <> ")")
+                            Just (if reuseContext.targetUnboxedEffScalar == Just Int then h.valVar else "crate::mk_int(" <> h.valVar <> ")")
                       Just "Control_Monad_ST_Internal_write", [ valE, refE ]
                         | Just nm <- localVarName refE
                         , Just h <- Map.lookup nm reuseContext.intRefVars

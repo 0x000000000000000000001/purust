@@ -62,8 +62,15 @@ const recTy = new RecordTy(new Row([new Tuple('k', Int.value), new Tuple('v', Nu
 
 const stRun = (e) => app(v('Control.Monad.ST.Internal', 'run'), [effDefer(e)]);
 const stWhile = (cond, body) => app(v('Control.Monad.ST.Internal', 'while'), [effDefer(cond), effDefer(body)]);
+const effUntil = (cond) => app(v('Effect', 'untilE'), [effDefer(cond)]);
 const stFor = (lo, hi, idxN, idxL, body) =>
   app(v('Control.Monad.ST.Internal', 'for'), [lo, hi, new Abs([p(idxN, idxL)], effDefer(body))]);
+const stRefReadApp = (r) => app(v('Control.Monad.ST.Internal', 'read'), [r]);
+const effRefNew = (e) => app(v('Effect.Ref', '_new'), [e]);
+const effRefReadApp = (r) => app(v('Effect.Ref', 'read'), [r]);
+const effRefWriteApp = (val, r) => app(v('Effect.Ref', 'write'), [val, r]);
+const effTy = (a) => new ADT('Effect', ['Effect', 'Effect'], [a]);
+const refTy = (a) => new ADT('Ref', ['Effect', 'Ref', 'Ref'], [a]);
 const stThaw = (a) => ueapp(v('Data.Array.ST', 'thawImpl'), [a]);
 const stFreeze = (a) => ueapp(v('Data.Array.ST', 'unsafeFreezeImpl'), [a]);
 const stReplicate = (n, val) => stThaw(uapp(v('Data.Array', 'replicateImpl'), [n, val]));
@@ -209,6 +216,148 @@ const peekFallback = typed(peekFallbackTy, new Abs([p('arr', 0), p('idx', 1)], e
   typed(stTy(Int.value), pPeekImpl(loc('idx', 1), loc('arr', 0)))
 )));
 
+// 9. Regression for E0308: ST.while condition branching to scalar STRef.read leaf
+//    in both PrimEffect (EffectRefRead) and App (Control.Monad.ST.Internal.read) forms.
+const whileBranchPrimLeafTy = new Func([Int.value], Int.value);
+const whileBranchPrimLeaf = typed(whileBranchPrimLeafTy, new Abs([p('lim', 0)], stRun(
+  effBind('nRef', 1, typed(stTy(stRefTy(Int.value)), refNew(litI(0))),
+  effBind('flagRef', 2, typed(stTy(stRefTy(BoolTy.value)), refNew(litB(true))),
+  effBind('_', 3, stWhile(
+    effBind('n', 4, typed(stTy(Int.value), refRead(loc('nRef', 1))),
+      new Branch([new Pair(new PrimOp(new Op2(new OpIntOrd(OpGte.value), loc('n', 4), loc('lim', 0))), effPure(litB(false)))],
+        typed(stTy(BoolTy.value), refRead(loc('flagRef', 2))))),
+    effBind('n', 5, typed(stTy(Int.value), refRead(loc('nRef', 1))),
+    effBind('_', 6, refWrite(loc('nRef', 1), new PrimOp(new Op2(new OpIntNum(OpAdd.value), loc('n', 5), litI(1)))),
+      new Branch([new Pair(new PrimOp(new Op2(new OpIntOrd(OpGte.value), new PrimOp(new Op2(new OpIntNum(OpAdd.value), loc('n', 5), litI(1))), litI(3))),
+        refWrite(loc('flagRef', 2), litB(false)))],
+        effPure(PrimUndefined.value))))),
+    typed(stTy(Int.value), refRead(loc('nRef', 1)))))))
+));
+
+const whileBranchAppLeafTy = new Func([Int.value], Int.value);
+const whileBranchAppLeaf = typed(whileBranchAppLeafTy, new Abs([p('lim', 0)], stRun(
+  effBind('nRef', 1, typed(stTy(stRefTy(Int.value)), refNew(litI(0))),
+  effBind('flagRef', 2, typed(stTy(stRefTy(BoolTy.value)), refNew(litB(true))),
+  effBind('_', 3, stWhile(
+    effBind('n', 4, typed(stTy(Int.value), stRefReadApp(loc('nRef', 1))),
+      new Branch([new Pair(new PrimOp(new Op2(new OpIntOrd(OpGte.value), loc('n', 4), loc('lim', 0))), effPure(litB(false)))],
+        typed(stTy(BoolTy.value), stRefReadApp(loc('flagRef', 2))))),
+    effBind('n', 5, typed(stTy(Int.value), stRefReadApp(loc('nRef', 1))),
+    effBind('_', 6, refWrite(loc('nRef', 1), new PrimOp(new Op2(new OpIntNum(OpAdd.value), loc('n', 5), litI(1)))),
+      new Branch([new Pair(new PrimOp(new Op2(new OpIntOrd(OpGte.value), new PrimOp(new Op2(new OpIntNum(OpAdd.value), loc('n', 5), litI(1))), litI(4))),
+        refWrite(loc('flagRef', 2), litB(false)))],
+        effPure(PrimUndefined.value))))),
+    typed(stTy(Int.value), stRefReadApp(loc('nRef', 1)))))))
+));
+
+// 10. Regression for E0308: EffectBind leaves ending in scalar STRef.read across
+//     Int, Boolean, Number, Char (PrimEffect and App forms) + Effect.Ref.read + untilE.
+const bindScalarLeavesPrimTy = new Func([BoolTy.value, Int.value, NumTy.value, CharTy.value], NumTy.value);
+const bindScalarLeavesPrim = typed(bindScalarLeavesPrimTy, new Abs([p('pick', 0), p('i0', 1), p('f0', 2), p('c0', 3)], stRun(
+  effBind('iRef', 4, typed(stTy(stRefTy(Int.value)), refNew(loc('i0', 1))),
+  effBind('fRef', 5, typed(stTy(stRefTy(NumTy.value)), refNew(loc('f0', 2))),
+  effBind('cRef', 6, typed(stTy(stRefTy(CharTy.value)), refNew(loc('c0', 3))),
+  effBind('bRef', 7, typed(stTy(stRefTy(BoolTy.value)), refNew(loc('pick', 0))),
+  effBind('iv', 8,
+    effBind('b', 9, typed(stTy(BoolTy.value), refRead(loc('bRef', 7))),
+      new Branch([new Pair(loc('b', 9), effPure(litI(100)))], typed(stTy(Int.value), refRead(loc('iRef', 4))))),
+  effBind('fv', 10,
+    effBind('b', 11, typed(stTy(BoolTy.value), refRead(loc('bRef', 7))),
+      new Branch([new Pair(loc('b', 11), effPure(litN(2.5)))], typed(stTy(NumTy.value), refRead(loc('fRef', 5))))),
+  effBind('cv', 12,
+    effBind('b', 13, typed(stTy(BoolTy.value), refRead(loc('bRef', 7))),
+      new Branch([new Pair(loc('b', 13), effPure(litC('Z')))], typed(stTy(CharTy.value), refRead(loc('cRef', 6))))),
+  effBind('bv', 14,
+    effBind('n', 15, typed(stTy(Int.value), refRead(loc('iRef', 4))),
+      new Branch([new Pair(new PrimOp(new Op2(new OpIntOrd(OpLt.value), loc('n', 15), litI(0))), effPure(litB(false)))],
+        typed(stTy(BoolTy.value), refRead(loc('bRef', 7))))),
+    effPure(new Branch(
+      [new Pair(loc('bv', 14), loc('fv', 10))],
+      new Branch(
+        [new Pair(new PrimOp(new Op2(new OpIntOrd(OpGt.value), loc('iv', 8), litI(0))), loc('fv', 10))],
+        new Branch(
+          [new Pair(new PrimOp(new Op1(OpBooleanNot.value, loc('bv', 14))), loc('fv', 10))],
+          litN(0.0))))))))))))))
+));
+
+const bindScalarLeavesAppTy = new Func([BoolTy.value, Int.value, NumTy.value, CharTy.value], CharTy.value);
+const bindScalarLeavesApp = typed(bindScalarLeavesAppTy, new Abs([p('pick', 0), p('i0', 1), p('f0', 2), p('c0', 3)], stRun(
+  effBind('iRef', 4, typed(stTy(stRefTy(Int.value)), refNew(loc('i0', 1))),
+  effBind('fRef', 5, typed(stTy(stRefTy(NumTy.value)), refNew(loc('f0', 2))),
+  effBind('cRef', 6, typed(stTy(stRefTy(CharTy.value)), refNew(loc('c0', 3))),
+  effBind('bRef', 7, typed(stTy(stRefTy(BoolTy.value)), refNew(loc('pick', 0))),
+  effBind('iv', 8,
+    effBind('b', 9, typed(stTy(BoolTy.value), stRefReadApp(loc('bRef', 7))),
+      new Branch([new Pair(loc('b', 9), effPure(litI(100)))], typed(stTy(Int.value), stRefReadApp(loc('iRef', 4))))),
+  effBind('fv', 10,
+    effBind('b', 11, typed(stTy(BoolTy.value), stRefReadApp(loc('bRef', 7))),
+      new Branch([new Pair(loc('b', 11), effPure(litN(2.5)))], typed(stTy(NumTy.value), stRefReadApp(loc('fRef', 5))))),
+  effBind('cv', 12,
+    effBind('b', 13, typed(stTy(BoolTy.value), stRefReadApp(loc('bRef', 7))),
+      new Branch([new Pair(loc('b', 13), effPure(litC('Z')))], typed(stTy(CharTy.value), stRefReadApp(loc('cRef', 6))))),
+  effBind('bv', 14,
+    effBind('n', 15, typed(stTy(Int.value), stRefReadApp(loc('iRef', 4))),
+      new Branch([new Pair(new PrimOp(new Op2(new OpIntOrd(OpLt.value), loc('n', 15), litI(0))), effPure(litB(false)))],
+        typed(stTy(BoolTy.value), stRefReadApp(loc('bRef', 7))))),
+    effPure(new Branch(
+      [new Pair(new PrimOp(new Op2(new OpIntOrd(OpGt.value), loc('iv', 8), litI(0))), loc('cv', 12))],
+      loc('cv', 12))))))))))))
+));
+
+// 11. Effect.Ref.read leaves (App form) for Int/Boolean/Number/Char + Effect.untilE
+const effRefScalarLeavesTy = new Func([BoolTy.value, Int.value, NumTy.value, CharTy.value], effTy(Int.value));
+const effRefScalarLeaves = typed(effRefScalarLeavesTy, new Abs([p('pick', 0), p('i0', 1), p('f0', 2), p('c0', 3)], effDefer(
+  effBind('iRef', 4, typed(effTy(refTy(Int.value)), effRefNew(loc('i0', 1))),
+  effBind('fRef', 5, typed(effTy(refTy(NumTy.value)), effRefNew(loc('f0', 2))),
+  effBind('cRef', 6, typed(effTy(refTy(CharTy.value)), effRefNew(loc('c0', 3))),
+  effBind('bRef', 7, typed(effTy(refTy(BoolTy.value)), effRefNew(loc('pick', 0))),
+  effBind('_', 8, effUntil(
+    effBind('n', 9, typed(effTy(Int.value), effRefReadApp(loc('iRef', 4))),
+      new Branch([new Pair(new PrimOp(new Op2(new OpIntOrd(OpGte.value), loc('n', 9), litI(5))), effPure(litB(true)))],
+        effBind('_', 10, effRefWriteApp(new PrimOp(new Op2(new OpIntNum(OpAdd.value), loc('n', 9), litI(1))), loc('iRef', 4)),
+          typed(effTy(BoolTy.value), effRefReadApp(loc('bRef', 7))))))),
+  effBind('iv', 11,
+    effBind('b', 12, typed(effTy(BoolTy.value), effRefReadApp(loc('bRef', 7))),
+      new Branch([new Pair(loc('b', 12), effPure(litI(77)))], typed(effTy(Int.value), effRefReadApp(loc('iRef', 4))))),
+  effBind('fv', 13,
+    effBind('b', 14, typed(effTy(BoolTy.value), effRefReadApp(loc('bRef', 7))),
+      new Branch([new Pair(loc('b', 14), effPure(litN(1.5)))], typed(effTy(NumTy.value), effRefReadApp(loc('fRef', 5))))),
+  effBind('cv', 15,
+    effBind('b', 16, typed(effTy(BoolTy.value), effRefReadApp(loc('bRef', 7))),
+      new Branch([new Pair(loc('b', 16), effPure(litC('K')))], typed(effTy(CharTy.value), effRefReadApp(loc('cRef', 6))))),
+    effPure(loc('iv', 11)))))))))))
+));
+
+// 12. STWorker ending in scalar ST.while + EffectBind scalar STRef.read leaf
+const workerWithRefLeafTy = new Func([stArrTy(Int.value), Int.value], stTy(Int.value));
+const workerWithRefLeaf = typed(workerWithRefLeafTy, new Abs([p('arr', 0), p('lim', 1)], effDefer(
+  effBind('iRef', 2, typed(stTy(stRefTy(Int.value)), refNew(litI(0))),
+  effBind('okRef', 3, typed(stTy(stRefTy(BoolTy.value)), refNew(litB(true))),
+  effBind('accRef', 4, typed(stTy(stRefTy(Int.value)), refNew(litI(0))),
+  effBind('_', 5, stWhile(
+    effBind('i', 6, typed(stTy(Int.value), refRead(loc('iRef', 2))),
+      new Branch([new Pair(new PrimOp(new Op2(new OpIntOrd(OpGte.value), loc('i', 6), loc('lim', 1))), effPure(litB(false)))],
+        typed(stTy(BoolTy.value), refRead(loc('okRef', 3))))),
+    effBind('i', 7, typed(stTy(Int.value), refRead(loc('iRef', 2))),
+    effBind('x', 8, typed(stTy(Int.value), pPeekImpl(loc('i', 7), loc('arr', 0))),
+    effBind('cur', 9, typed(stTy(Int.value), refRead(loc('accRef', 4))),
+    effBind('_', 10, refWrite(loc('accRef', 4), new PrimOp(new Op2(new OpIntNum(OpAdd.value), loc('cur', 9), loc('x', 8)))),
+    effBind('_', 11, refWrite(loc('iRef', 2), new PrimOp(new Op2(new OpIntNum(OpAdd.value), loc('i', 7), litI(1)))),
+      new Branch([new Pair(new PrimOp(new Op2(new OpIntOrd(OpGte.value), loc('x', 8), litI(10))),
+        refWrite(loc('okRef', 3), litB(false)))],
+        effPure(PrimUndefined.value)))))))),
+  effBind('res', 12,
+    effBind('ok', 13, typed(stTy(BoolTy.value), refRead(loc('okRef', 3))),
+      new Branch([new Pair(loc('ok', 13), effPure(litI(-1)))], typed(stTy(Int.value), refRead(loc('accRef', 4))))),
+    effPure(loc('res', 12))))))))
+));
+
+const runWorkerWithRefLeafTy = new Func([Int.value], Int.value);
+const runWorkerWithRefLeaf = typed(runWorkerWithRefLeafTy, new Abs([p('lim', 0)], stRun(
+  effBind('arr', 1, typed(stTy(stArrTy(Int.value)), stThaw(typed(new ArrayTy(Int.value), new Lit(new LitArray([litI(2), litI(3), litI(10), litI(99)]))))),
+    typed(stTy(Int.value), app(v(M, 'workerWithRefLeaf'), [loc('arr', 1), loc('lim', 0)])))
+)));
+
 const arities = mapFromFoldable(ordString)(foldableArray)([
   new Tuple(`${M}_walkChain`, walkChainTy),
   new Tuple(`${M}_runIntChain`, runIntChainTy),
@@ -221,6 +370,13 @@ const arities = mapFromFoldable(ordString)(foldableArray)([
   new Tuple(`${M}_peekOobLocal`, peekOobLocalTy),
   new Tuple(`${M}_pokeOobLocal`, pokeOobLocalTy),
   new Tuple(`${M}_peekFallback`, peekFallbackTy),
+  new Tuple(`${M}_whileBranchPrimLeaf`, whileBranchPrimLeafTy),
+  new Tuple(`${M}_whileBranchAppLeaf`, whileBranchAppLeafTy),
+  new Tuple(`${M}_bindScalarLeavesPrim`, bindScalarLeavesPrimTy),
+  new Tuple(`${M}_bindScalarLeavesApp`, bindScalarLeavesAppTy),
+  new Tuple(`${M}_effRefScalarLeaves`, effRefScalarLeavesTy),
+  new Tuple(`${M}_workerWithRefLeaf`, workerWithRefLeafTy),
+  new Tuple(`${M}_runWorkerWithRefLeaf`, runWorkerWithRefLeafTy),
   new Tuple(`${M}_Item`, new Func([Int.value, StrTy.value], itemTy)),
 ]);
 
@@ -260,6 +416,13 @@ const modCode = codegenModuleWithLayouts(emptyMap)({
       new Tuple('peekOobLocal', peekOobLocal),
       new Tuple('pokeOobLocal', pokeOobLocal),
       new Tuple('peekFallback', peekFallback),
+      new Tuple('whileBranchPrimLeaf', whileBranchPrimLeaf),
+      new Tuple('whileBranchAppLeaf', whileBranchAppLeaf),
+      new Tuple('bindScalarLeavesPrim', bindScalarLeavesPrim),
+      new Tuple('bindScalarLeavesApp', bindScalarLeavesApp),
+      new Tuple('effRefScalarLeaves', effRefScalarLeaves),
+      new Tuple('workerWithRefLeaf', workerWithRefLeaf),
+      new Tuple('runWorkerWithRefLeaf', runWorkerWithRefLeaf),
     ],
   }],
 });
@@ -297,6 +460,32 @@ test('structural codegen assertions for ST.Partial direct indexing, BCE, STWorke
 
   const esc = sliceFn('escapingBoolRef__eff', 'escapingBoolRef(');
   assert.match(esc, /Control_Monad_ST_Internal_new_now/, 'escaping STRef Boolean must NOT scalarize');
+
+  const whilePrim = sliceFn('whileBranchPrimLeaf', 'whileBranchAppLeaf');
+  assert.doesNotMatch(whilePrim, /\.unwrap_bool\(\)/, 'ST.while branching to PrimEffect STRef.read must emit raw bool without unwrap_bool');
+  assert.match(whilePrim, /while \{[\s\S]*?else \{\s*__purust_lref_purs_local_2\s*\}/, 'ST.while PrimEffect STRef.read leaf must emit raw bool local');
+
+  const whileApp = sliceFn('whileBranchAppLeaf', 'bindScalarLeavesPrim');
+  assert.doesNotMatch(whileApp, /\.unwrap_bool\(\)/, 'ST.while branching to App STRef.read must emit raw bool without unwrap_bool');
+  assert.match(whileApp, /while \{[\s\S]*?else \{\s*__purust_lref_purs_local_2\s*\}/, 'ST.while App STRef.read leaf must emit raw bool local');
+
+  const bindPrim = sliceFn('bindScalarLeavesPrim', 'bindScalarLeavesApp');
+  assert.match(bindPrim, /let mut purs_local_8: i64 = \{[\s\S]*?else \{\s*__purust_lref_purs_local_4\s*\}/, 'EffectBind Int STRef.read leaf (PrimEffect) must emit raw i64');
+  assert.match(bindPrim, /let mut purs_local_10: f64 = \{[\s\S]*?else \{\s*__purust_lref_purs_local_5\s*\}/, 'EffectBind Number STRef.read leaf (PrimEffect) must emit raw f64');
+  assert.match(bindPrim, /let _ = \{[\s\S]*?'Z'[\s\S]*?else \{\s*__purust_lref_purs_local_6\s*\}/, 'EffectBind Char STRef.read leaf (PrimEffect) must emit raw char');
+  assert.match(bindPrim, /let mut purs_local_14: bool = \{[\s\S]*?else \{\s*__purust_lref_purs_local_7\s*\}/, 'EffectBind Bool STRef.read leaf (PrimEffect) must emit raw bool');
+
+  const bindApp = sliceFn('bindScalarLeavesApp', 'effRefScalarLeaves');
+  assert.match(bindApp, /let mut purs_local_8: i64 = \{[\s\S]*?else \{\s*__purust_lref_purs_local_4\s*\}/, 'EffectBind Int STRef.read leaf (App) must emit raw i64');
+  assert.match(bindApp, /let _ = \{[\s\S]*?2\.5[\s\S]*?else \{\s*__purust_lref_purs_local_5\s*\}/, 'EffectBind Number STRef.read leaf (App) must emit raw f64');
+  assert.match(bindApp, /let mut purs_local_12: char = \{[\s\S]*?else \{\s*__purust_lref_purs_local_6\s*\}/, 'EffectBind Char STRef.read leaf (App) must emit raw char');
+  assert.match(bindApp, /let _ = \{[\s\S]*?false[\s\S]*?else \{\s*__purust_lref_purs_local_7\s*\}/, 'EffectBind Bool STRef.read leaf (App) must emit raw bool');
+
+  const workerSt = sliceFn('workerWithRefLeaf__st', 'workerWithRefLeaf__eff');
+  assert.match(workerSt, /&'__st \[i32\]/, 'workerWithRefLeaf__st must specialize &[i32]');
+  assert.doesNotMatch(workerSt, /\.unwrap_bool\(\)/, 'STWorker with ST.while must not box/unbox bool');
+  assert.match(workerSt, /while \{[\s\S]*?else \{\s*__purust_lref_purs_local_3\s*\}/, 'STWorker while condition STRef.read leaf must emit raw bool');
+  assert.match(workerSt, /let mut purs_local_12: i64 = \{[\s\S]*?else \{\s*__purust_lref_purs_local_4\s*\}/, 'STWorker EffectBind Int STRef.read leaf must emit raw i64');
 });
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -477,6 +666,30 @@ fn main() {
     assert!(p5.is_err());
     let p6 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ${M}_peekFallback__eff(arr_val, -2)));
     assert!(p6.is_err());
+
+    // 9. E0308 regression: ST.while branching to scalar STRef.read (PrimEffect & App)
+    assert_eq!(${M}_whileBranchPrimLeaf(10), 3);
+    assert_eq!(${M}_whileBranchPrimLeaf(2), 2);
+    assert_eq!(${M}_whileBranchAppLeaf(10), 4);
+    assert_eq!(${M}_whileBranchAppLeaf(1), 1);
+
+    // 10. E0308 regression: EffectBind leaves ending in scalar STRef.read (Int/Bool/Number/Char)
+    assert_eq!(${M}_bindScalarLeavesPrim(false, 7, 1.25, 'a'), 1.25);
+    assert_eq!(${M}_bindScalarLeavesPrim(true, 7, 1.25, 'a'), 2.5);
+    let nz = ${M}_bindScalarLeavesPrim(false, 7, -0.0, 'a');
+    assert_eq!(nz.to_bits(), (-0.0_f64).to_bits(), "-0.0 preserved through scalar STRef leaf");
+    assert!(${M}_bindScalarLeavesPrim(false, 7, f64::NAN, 'a').is_nan(), "NaN preserved through scalar STRef leaf");
+    assert_eq!(${M}_bindScalarLeavesPrim(false, 7, f64::NEG_INFINITY, 'a'), f64::NEG_INFINITY);
+    assert_eq!(${M}_bindScalarLeavesApp(false, 7, 1.25, '🦀'), '🦀');
+    assert_eq!(${M}_bindScalarLeavesApp(true, 7, 1.25, '🦀'), 'Z');
+
+    // 11. Effect.Ref.read leaves + Effect.untilE
+    assert_eq!(${M}_effRefScalarLeaves__eff(false, 0, 3.5, 'q').into_int(), 5);
+    assert_eq!(${M}_effRefScalarLeaves__eff(true, 0, 3.5, 'q').into_int(), 77);
+
+    // 12. STWorker with ST.while + EffectBind STRef.read leaves
+    assert_eq!(${M}_runWorkerWithRefLeaf(4), 15);
+    assert_eq!(${M}_runWorkerWithRefLeaf(2), -1);
 }
 `;
 

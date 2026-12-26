@@ -31,7 +31,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (FusedOptCall(..), ReuseContext, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec)
 import Purust.CodeGen.TypeRepr (boundNames, boxSTWorkerRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrBufVariant, stArrElemType, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, effectResultType, extractPartialPeekCall, extractPeekImplCall, inferTypeExpr, matchScalarRefRead)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, effectResultType, extractPartialPeekCall, extractPeekImplCall, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, extractSelfCallArgsEff, matchFusedOptCall, matchInlineEffectLetRec)
 
 wrapSTWorkerLockBlock
@@ -312,7 +312,7 @@ inferEffectScalarLeafTyWith
   -> Map.Map String ExprType
   -> NeutralExpr
   -> Maybe ExprType
-inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap globalClassFields = go Nothing
+inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap globalClassFields = go reuseContext Nothing
   where
   stripEff e = case stripCodegenWrappers e of
     NeutralExpr (EffectDefer inner) -> stripEff inner
@@ -331,14 +331,14 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
       _ -> case extractSelfCallArgsEff s.name s.arity e of
         Just _ -> true
         Nothing -> false
-  go mbSelf curBound e = case stripCodegenWrappers e of
-    NeutralExpr (EffectDefer inner) -> go mbSelf curBound inner
+  go curReuse mbSelf curBound e = case stripCodegenWrappers e of
+    NeutralExpr (EffectDefer inner) -> go curReuse mbSelf curBound inner
     NeutralExpr (EffectPure p) ->
       let pt = unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curBound p)
       in if pt == Boolean || pt == Int || pt == Number || pt == Char || pt == Unit then Just pt else Nothing
     NeutralExpr (Branch bs def) ->
       let arms = Array.filter (\a -> not (alwaysDiverges a) && not (isSelfTailRec mbSelf a)) (Array.snoc (map (\(Pair _ b) -> b) (NonEmptyArray.toArray bs)) def)
-      in case traverse (go mbSelf curBound) arms of
+      in case traverse (go curReuse mbSelf curBound) arms of
         Just tys | Just firstT <- Array.head tys, Array.all (_ == firstT) tys -> Just firstT
         _ -> Nothing
     NeutralExpr (Let lId lLvl lVal lBody) ->
@@ -346,9 +346,9 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
             Just (Ident ln) -> sanitizeIdent ln
             Nothing -> "lvl_" <> show (unwrap lLvl)
           lTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound lVal
-      in go mbSelf (Map.insert lNm lTy curBound) lBody
+      in go (shadowReuseVars [ lNm ] curReuse) mbSelf (Map.insert lNm lTy curBound) lBody
     NeutralExpr (LetRec _ binds lBody) ->
-      if reuseContext.devMode then Nothing
+      if curReuse.devMode then Nothing
       else
         let bindsArr = NonEmptyArray.toArray binds
         in case bindsArr of
@@ -357,7 +357,7 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
           in case matchInlineEffectLetRec currentMod valTy bindsArr lBody of
             Just info ->
               let rhsBound = Array.foldl (\b (Tuple p ty) -> if p == "_" then b else Map.insert p ty b) curBound (Array.zip info.params info.argTypes)
-              in go (Just { name: info.name, arity: Array.length info.params }) rhsBound info.rhsBody
+              in go (shadowReuseVars info.params curReuse) (Just { name: info.name, arity: Array.length info.params }) rhsBound info.rhsBody
             Nothing -> Nothing
         _ -> Nothing
     NeutralExpr (EffectBind eId eLvl eVal eBody) ->
@@ -365,16 +365,17 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
             Just (Ident en) -> sanitizeIdent en
             Nothing -> "lvl_" <> show (unwrap eLvl)
           eReal = stripEff eVal
+          nextReuse = shadowReuseVars [ eNm ] curReuse
       in case extractPeekImplCall currentMod eReal of
         Just pk ->
           let fVar = "__purust_peek_" <> eNm
-              fTy = case localVarName pk.arr >>= \nm -> Map.lookup nm reuseContext.intSTArrVars of
+              fTy = case localVarName pk.arr >>= \nm -> Map.lookup nm curReuse.intSTArrVars of
                 Just stI -> stArrElemType stI.elemKind
                 Nothing -> Any
           in case extractFusedPeekBranch eNm fVar eBody of
             Just br ->
-              let jT = go mbSelf (Map.insert fVar fTy curBound) br.justArm
-                  nT = go mbSelf curBound br.nothingArm
+              let jT = go nextReuse mbSelf (Map.insert fVar fTy curBound) br.justArm
+                  nT = go nextReuse mbSelf curBound br.nothingArm
               in case jT, nT of
                 Just t1, Just t2 | t1 == t2 -> Just t1
                 _, _ -> Nothing
@@ -383,24 +384,24 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
                 let jTy = inferTypeExpr currentMod aritiesMap globalClassFields (Map.insert fVar fTy curBound) pl.justVal
                     nTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound pl.nothingVal
                     lTy = if codegenExprTypeWithValueEnums valueEnums currentMod true jTy == codegenExprTypeWithValueEnums valueEnums currentMod true nTy then jTy else Any
-                in go mbSelf (Map.insert pl.letName lTy curBound) pl.rest
+                in go (shadowReuseVars [ pl.letName ] nextReuse) mbSelf (Map.insert pl.letName lTy curBound) pl.rest
               _ -> Nothing
         Nothing ->
-          let ebTy = case matchScalarRefRead currentMod reuseContext eReal of
+          let ebTy = case matchScalarRefRead currentMod curReuse eReal of
                 Just sr -> sr.scalarTy
-                Nothing -> case extractPartialPeekCall currentMod eReal >>= \pk -> localVarName pk.arr >>= \nm -> Map.lookup nm reuseContext.intSTArrVars of
+                Nothing -> case extractPartialPeekCall currentMod eReal >>= \pk -> localVarName pk.arr >>= \nm -> Map.lookup nm curReuse.intSTArrVars of
                   Just stI -> stArrElemType stI.elemKind
-                  Nothing -> case matchActiveSTWorkerCall currentMod reuseContext eReal of
+                  Nothing -> case matchActiveSTWorkerCall currentMod curReuse eReal of
                     Just (STRetScalar stTy) -> stTy
                     _ -> effectResultType (inferTypeExpr currentMod aritiesMap globalClassFields curBound eVal)
-          in go mbSelf (Map.insert eNm ebTy curBound) eBody
-    _ -> case matchScalarRefRead currentMod reuseContext e of
+          in go nextReuse mbSelf (Map.insert eNm ebTy curBound) eBody
+    _ -> case matchScalarRefRead currentMod curReuse e of
       Just sr -> Just sr.scalarTy
-      Nothing -> case extractPartialPeekCall currentMod e >>= \pk -> localVarName pk.arr >>= \nm -> Map.lookup nm reuseContext.intSTArrVars of
+      Nothing -> case extractPartialPeekCall currentMod e >>= \pk -> localVarName pk.arr >>= \nm -> Map.lookup nm curReuse.intSTArrVars of
         Just stI ->
           let pt = stArrElemType stI.elemKind
           in if pt == Boolean || pt == Int || pt == Number || pt == Char || pt == Unit then Just pt else Nothing
-        Nothing -> case matchActiveSTWorkerCall currentMod reuseContext e of
+        Nothing -> case matchActiveSTWorkerCall currentMod curReuse e of
           Just (STRetScalar stTy) -> Just stTy
           _ -> Nothing
 

@@ -226,12 +226,13 @@ emitSTArrPartialPokeExpr emitExpr renames valueEnums currentMod allZeroArity box
           valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType stInfo.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
       in "{ let __st_i: i64 = " <> idxInt <> "; let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; let __st_u = usize::try_from(__st_i).expect(\"Partial STArray.poke: negative index\"); *" <> stInfo.vecVar <> ".get_mut(__st_u).expect(\"Partial STArray.poke: index out of bounds\") = __st_v; " <> retUnit <> " }"
 
-emitLocalValRefRead :: { valVar :: String, isST :: Boolean, scalarTy :: Maybe ExprType } -> String
-emitLocalValRefRead h = case h.scalarTy of
-  Just Boolean -> "crate::mk_bool(" <> h.valVar <> ")"
-  Just Number -> "crate::mk_number(" <> h.valVar <> ")"
-  Just Char -> "crate::mk_char(" <> h.valVar <> ")"
-  _ -> h.valVar <> ".clone()"
+emitLocalValRefRead :: Maybe ExprType -> { valVar :: String, isST :: Boolean, scalarTy :: Maybe ExprType } -> String
+emitLocalValRefRead targetScalar h = case targetScalar, h.scalarTy of
+  Just sTy, Just hTy | sTy == hTy -> h.valVar
+  _, Just Boolean -> "crate::mk_bool(" <> h.valVar <> ")"
+  _, Just Number -> "crate::mk_number(" <> h.valVar <> ")"
+  _, Just Char -> "crate::mk_char(" <> h.valVar <> ")"
+  _, _ -> h.valVar <> ".clone()"
 
 emitLocalValRefWrite
   :: EmitExprFn -> Map.Map String String
@@ -567,10 +568,10 @@ emitValRefApp emitExpr renames valueEnums currentMod allZeroArity reuseCtx ariti
   in case mbDirectFn, argsArr of
     Just "Control_Monad_ST_Internal_read", [ refE ]
       | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, h.isST ->
-          Just (emitLocalValRefRead h)
+          Just (emitLocalValRefRead reuseCtx.targetUnboxedEffScalar h)
     Just "Effect_Ref_read", [ refE ]
       | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, not h.isST ->
-          Just (emitLocalValRefRead h)
+          Just (emitLocalValRefRead reuseCtx.targetUnboxedEffScalar h)
     Just "Control_Monad_ST_Internal_write", [ valE, refE ]
       | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, h.isST ->
           Just (emitLocalValRefWrite emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive h valE)

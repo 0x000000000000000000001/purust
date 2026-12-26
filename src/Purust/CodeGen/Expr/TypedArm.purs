@@ -33,11 +33,13 @@ emitTypedArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reus
       NeutralExpr (EffectPure _) -> true
       NeutralExpr (EffectBind _ _ _ _) -> true
       NeutralExpr (EffectDefer _) -> true
+      NeutralExpr (PrimEffect _) -> true
       NeutralExpr (Branch _ _) -> true
       NeutralExpr (Let _ _ _ _) -> true
       NeutralExpr (LetRec _ _ _) -> true
       NeutralExpr (App _ _) -> true
       NeutralExpr (UncurriedApp _ _) -> true
+      NeutralExpr (UncurriedEffectApp _ _) -> true
       NeutralExpr (Fail _) -> true
       _ -> false
     passThrough =

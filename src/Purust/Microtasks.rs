@@ -121,12 +121,30 @@ pub fn exit_code() -> Option<i32> {
     if code == EXIT_CODE_UNSET { None } else { Some(code) }
 }
 
+static EXIT_HOOK: Mutex<Option<Box<dyn Fn(i64) + Send + Sync + 'static>>> = Mutex::new(None);
+
+/// Registers a callback invoked once before process exit (e.g. `process.on('exit')`).
+pub fn set_exit_hook(handler: Option<Box<dyn Fn(i64) + Send + Sync + 'static>>) {
+    *EXIT_HOOK.lock().unwrap() = handler;
+}
+
+/// Runs the registered exit hook once, if any, without initializing lazy emitters.
+pub fn run_exit_hook(code: i64) {
+    let handler = EXIT_HOOK.lock().unwrap().take();
+    if let Some(handler) = handler {
+        handler(code);
+    }
+}
+
 /// Flushes the stdio buffers and terminates with the stored exit code.
 pub fn finish_process() -> ! {
+    let code = exit_code().unwrap_or(0);
+    run_exit_hook(code as i64);
+    let final_code = exit_code().unwrap_or(code);
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    std::process::exit(exit_code().unwrap_or(0));
+    std::process::exit(final_code);
 }
 
 thread_local! {

@@ -549,7 +549,7 @@ function splitRustTopItems(src) {
     }
     if (isInnerAttr) continue;
     const headerStart = cur;
-    const endsWithSemiOnly = /^(?:pub(?:\([^)]*\))?\s+)?(?:use|static|const|type)\b/.test(code.slice(headerStart, headerStart + 40));
+    const endsWithSemiOnly = /^(?:pub(?:\([^)]*\))?\s+)?(?:use|static|type|const(?!\s+(?:unsafe\s+)?(?:extern\s+)?fn\b))\b/.test(code.slice(headerStart, headerStart + 128));
     let braceDepth = 0, parenDepth = 0, bracketDepth = 0;
     let sawBrace = false;
     let openBracePos = -1;
@@ -613,11 +613,13 @@ function extractUseNames(useCode) {
   const names = [];
   let isWildcard = false;
   const body = useCode.replace(/^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+/, "").replace(/;\s*$/, "").trim();
-  const walk = s => {
+  const walk = (s, parentSeg) => {
     const brace = s.indexOf("{");
     if (brace >= 0) {
       const close = s.lastIndexOf("}");
       if (close > brace) {
+        const prefix = s.slice(0, brace).replace(/::\s*$/, "").trim();
+        const segParent = prefix ? prefix.split("::").pop().trim() : parentSeg;
         let depth = 0, segStart = brace + 1;
         for (let k = brace + 1; k <= close; k++) {
           const ch = s[k];
@@ -625,7 +627,7 @@ function extractUseNames(useCode) {
           else if (ch === "}") depth--;
           if ((ch === "," && depth === 0) || k === close) {
             const seg = s.slice(segStart, k).trim();
-            if (seg) walk(seg);
+            if (seg) walk(seg, segParent);
             segStart = k + 1;
           }
         }
@@ -636,9 +638,15 @@ function extractUseNames(useCode) {
     if (asM) { names.push(asM[1]); return; }
     if (s.endsWith("*")) { isWildcard = true; return; }
     const last = s.split("::").pop().trim();
-    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(last) && last !== "self") names.push(last);
+    if (last === "self") {
+      if (parentSeg && /^[A-Za-z_][A-Za-z0-9_]*$/.test(parentSeg) && parentSeg !== "self" && parentSeg !== "crate" && parentSeg !== "super") {
+        names.push(parentSeg);
+      }
+      return;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(last)) names.push(last);
   };
-  walk(body);
+  walk(body, "");
   return { names, isWildcard };
 }
 
@@ -736,20 +744,104 @@ function parseFfiItems(src) {
       nonSyncStatic: kind === "static" && codeHasNonSyncStatic(it.code),
       text: it.text,
       code: it.code,
+      headerCode: it.headerCode,
       sigText: it.sigText,
     });
   }
   return parsed;
 }
 
-const DEAD_PROCESS_EXIT_EMIT = 'purust_emitter_emit(&process_emitter(), "exit", vec![crate::mk_int(code)]);';
+const PURE_EMITTER_INIT_CALLS = new Set([
+  "get_or_init",
+  "new",
+  "new_native",
+  "purust_emitter_set_listen_hook",
+  "set_listen_hook",
+  "clone",
+]);
 
-function stripDeadProcessExit(modPrefix, item, allowDeadExitElide) {
-  if (!allowDeadExitElide || modPrefix !== "Node_Process_") return item;
-  if (item.kind !== "fn") return item;
-  if (item.fnName !== "Node_Process_exit" && item.fnName !== "Node_Process_exitImpl") return item;
-  if (!item.text.includes(DEAD_PROCESS_EXIT_EMIT)) return item;
-  const nextText = item.text.replace(DEAD_PROCESS_EXIT_EMIT, "");
+const PURE_EMIT_ARG_CALLS = new Set([
+  "new",
+  "mk_int",
+  "mk_number",
+  "mk_bool",
+  "mk_char",
+  "mk_string",
+  "mk_array",
+  "to_owned",
+  "into",
+  "clone",
+]);
+
+function stripListenHookClosures(bodyCode) {
+  let out = "";
+  let i = 0;
+  const re = /\b(?:purust_emitter_set_listen_hook|set_listen_hook)\s*\(/g;
+  let m;
+  while ((m = re.exec(bodyCode)) !== null) {
+    out += bodyCode.slice(i, m.index + m[0].length);
+    let depth = 1, k = m.index + m[0].length;
+    while (k < bodyCode.length && depth > 0) {
+      if (bodyCode[k] === "(") depth++;
+      else if (bodyCode[k] === ")") depth--;
+      k++;
+    }
+    out += ")";
+    i = k;
+    re.lastIndex = k;
+  }
+  out += bodyCode.slice(i);
+  return out;
+}
+
+function isPureLazyEmitterGetter(it, slotName) {
+  if (it.kind !== "fn" || it.isPub || it.isAsync || !it.fnName || !it.sigText) return false;
+  const sigCode = stripCodeCommentsAndStrings(it.sigText);
+  const sigRe = new RegExp(
+    `\\bfn\\s+${it.fnName}\\s*\\(\\s*\\)\\s*->\\s*(?:std::rc::)?Rc\\s*<\\s*(?:Purs_Node_EventEmitter::)?EventEmitter\\s*>`
+  );
+  if (!sigRe.test(sigCode)) return false;
+  const bodyStart = it.code.indexOf("{");
+  if (bodyStart < 0) return false;
+  const bodyCode = it.code.slice(bodyStart);
+  if (!new RegExp(`\\b${slotName}\\s*\\.\\s*get_or_init\\s*\\(`).test(bodyCode)) return false;
+  if (!/\bEventEmitter\s*::\s*new_native\s*\(\s*\)/.test(bodyCode)) return false;
+  const stripped = stripListenHookClosures(bodyCode);
+  for (const cm of stripped.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
+    if (!PURE_EMITTER_INIT_CALLS.has(cm[1])) return false;
+  }
+  if (/\b[A-Za-z_][A-Za-z0-9_]*\s*!/.test(stripped)) return false;
+  return true;
+}
+
+function isPureEmitArgs(argsCode) {
+  if (/[{}=]/.test(argsCode)) return false;
+  for (const cm of argsCode.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
+    if (!PURE_EMIT_ARG_CALLS.has(cm[1])) return false;
+  }
+  for (const mm of argsCode.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*!/g)) {
+    if (mm[1] !== "vec") return false;
+  }
+  return true;
+}
+
+function isStmtBoundary(code, pos) {
+  let k = pos - 1;
+  while (k >= 0 && /\s/.test(code[k])) k--;
+  return k < 0 || code[k] === "{" || code[k] === ";" || code[k] === "}";
+}
+
+function findMatchingDelim(code, openPos, openCh, closeCh) {
+  let depth = 1, k = openPos + 1;
+  while (k < code.length && depth > 0) {
+    if (code[k] === openCh) depth++;
+    else if (code[k] === closeCh) depth--;
+    k++;
+  }
+  return depth === 0 ? k - 1 : -1;
+}
+
+function rebuildFfiItem(item, nextText) {
   const nextCode = stripCodeCommentsAndStrings(nextText);
   const refs = new Set();
   for (const m of nextCode.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) refs.add(m[1]);
@@ -768,9 +860,138 @@ function stripDeadProcessExit(modPrefix, item, allowDeadExitElide) {
   };
 }
 
+// General dead-singleton emitter-emit elision for single-threaded analysis/pruning:
+// A private `static S: OnceLock<Rc<EventEmitter>> = OnceLock::new()` (and any private
+// pure lazy getter `fn g() -> Rc<EventEmitter>` initializing `S` with an empty
+// `EventEmitter::new_native()`) cannot have listeners unless some threaded `pub` export
+// exposing `S`/`g` is reachable. Therefore, standalone discarded `purust_emitter_emit`
+// statements targeting `&g()` or `if let Some(e) = S.get()` with pure arguments are
+// guaranteed no-ops whenever no threaded export is reachable.
+function elideDeadSingletonEmitterEmits(items) {
+  const slotNames = new Set();
+  for (const it of items) {
+    if (it.kind !== "static" || it.isPub || !it.nonSyncStatic) continue;
+    const m = /^\s*static\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:std::sync::)?OnceLock\s*<\s*(?:std::rc::)?Rc\s*<\s*(?:Purs_Node_EventEmitter::)?EventEmitter\s*>\s*>\s*=\s*(?:std::sync::)?OnceLock::new\(\s*\)\s*;/.exec(it.code);
+    if (m) slotNames.add(m[1]);
+  }
+  if (slotNames.size === 0) return items;
+
+  const getterNames = new Set();
+  for (const slot of slotNames) {
+    for (const it of items) {
+      if (isPureLazyEmitterGetter(it, slot)) getterNames.add(it.fnName);
+    }
+  }
+
+  return items.map(it => {
+    if (it.kind !== "fn" || it.isAsync) return it;
+    const code = it.code;
+    const ranges = [];
+
+    // Pattern A: standalone `purust_emitter_emit(&getter(), <pure args>);`
+    if (getterNames.size > 0) {
+      const reA = /\b(?:Purs_Node_EventEmitter::)?purust_emitter_emit\s*\(/g;
+      let m;
+      while ((m = reA.exec(code)) !== null) {
+        if (!isStmtBoundary(code, m.index)) continue;
+        const openParen = m.index + m[0].length - 1;
+        const closeParen = findMatchingDelim(code, openParen, "(", ")");
+        if (closeParen < 0) continue;
+        let end = closeParen + 1;
+        while (end < code.length && /\s/.test(code[end])) end++;
+        if (code[end] !== ";") continue;
+        const inner = code.slice(openParen + 1, closeParen);
+        const firstComma = inner.indexOf(",");
+        if (firstComma < 0) continue;
+        const recv = inner.slice(0, firstComma).trim();
+        const restArgs = inner.slice(firstComma + 1);
+        const recvM = /^&\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)$/.exec(recv);
+        if (!recvM || !getterNames.has(recvM[1])) continue;
+        if (!isPureEmitArgs(restArgs)) continue;
+        ranges.push([m.index, end + 1]);
+        reA.lastIndex = end + 1;
+      }
+    }
+
+    // Pattern B: standalone `if let Some(e) = SLOT.get() { purust_emitter_emit(e, <pure args>); }`
+    const reB = /\bif\s+let\s+(?:(?:std::option::)?Option::)?Some\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*get\s*\(\s*\)\s*\{/g;
+    let mb;
+    while ((mb = reB.exec(code)) !== null) {
+      const bindVar = mb[1];
+      const slot = mb[2];
+      if (!slotNames.has(slot)) continue;
+      if (!isStmtBoundary(code, mb.index)) continue;
+      const openBrace = mb.index + mb[0].length - 1;
+      const closeBrace = findMatchingDelim(code, openBrace, "{", "}");
+      if (closeBrace < 0) continue;
+      if (/^\s*else\b/.test(code.slice(closeBrace + 1))) continue;
+      const body = code.slice(openBrace + 1, closeBrace).trim();
+      const emitM = /^(?:Purs_Node_EventEmitter::)?purust_emitter_emit\s*\(/.exec(body);
+      if (!emitM) continue;
+      const openP = emitM[0].length - 1;
+      const closeP = findMatchingDelim(body, openP, "(", ")");
+      if (closeP < 0) continue;
+      const trailing = body.slice(closeP + 1).trim();
+      if (trailing !== ";" && trailing !== "") continue;
+      const inner = body.slice(openP + 1, closeP);
+      const firstComma = inner.indexOf(",");
+      if (firstComma < 0) continue;
+      const recv = inner.slice(0, firstComma).trim();
+      const restArgs = inner.slice(firstComma + 1);
+      if (recv !== bindVar && recv !== `&${bindVar}` && recv !== `& ${bindVar}`) continue;
+      if (!isPureEmitArgs(restArgs)) continue;
+      ranges.push([mb.index, closeBrace + 1]);
+      reB.lastIndex = closeBrace + 1;
+    }
+
+    if (ranges.length === 0) return it;
+    ranges.sort((a, b) => a[0] - b[0]);
+    let nextText = "";
+    let prev = 0;
+    for (const [s, e] of ranges) {
+      if (s < prev) continue;
+      nextText += it.text.slice(prev, s);
+      prev = e;
+    }
+    nextText += it.text.slice(prev);
+    return rebuildFfiItem(it, nextText);
+  });
+}
+
+const STD_RUST_TYPES = new Set([
+  "Option", "Some", "None", "Result", "Ok", "Err", "Vec", "String", "Box",
+  "Rc", "Arc", "Weak", "Send", "Sync", "Copy", "Clone", "Sized", "Drop",
+  "Default", "Debug", "Display", "PartialEq", "Eq", "PartialOrd", "Ord",
+  "Hash", "Fn", "FnMut", "FnOnce", "Iterator", "IntoIterator", "From", "Into",
+  "TryFrom", "TryInto", "AsRef", "AsMut", "Deref", "DerefMut", "PhantomData",
+  "UnknownType", "Value", "PursString", "RecordFields", "PerceusPtr",
+  "CellLock", "Self",
+]);
+
+function itemHasUnresolvedWildcardRef(it, byDef) {
+  const code = it.code || "";
+  for (const m of code.matchAll(/(?<![.:])\b([a-z_][A-Za-z0-9_]*)\s*\(/g)) {
+    const nm = m[1];
+    if (nm === it.fnName || byDef.has(nm)) continue;
+    if (/^(?:if|while|for|match|return|drop|sizeof|alignof)$/.test(nm)) continue;
+    if (new RegExp(`\\blet\\s+(?:mut\\s+)?${nm}\\b`).test(code)) continue;
+    if (it.sigText && new RegExp(`\\b${nm}\\s*:`).test(stripCodeCommentsAndStrings(it.sigText))) continue;
+    return true;
+  }
+  for (const m of code.matchAll(/(?<!::)\b([A-Z][A-Za-z0-9_]*)\b/g)) {
+    const nm = m[1];
+    if (byDef.has(nm) || STD_RUST_TYPES.has(nm) || nm.startsWith("Purs_") || /^Func\d+$/.test(nm)) continue;
+    if (nm.length === 1) continue;
+    return true;
+  }
+  return false;
+}
+
 function computeClosure(items, seedIdxs) {
   const byDef = new Map();
+  const wildcardUseIdxs = [];
   for (let idx = 0; idx < items.length; idx++) {
+    if (items[idx].kind === "use" && items[idx].isWildcardUse) wildcardUseIdxs.push(idx);
     for (const d of items[idx].definedNames) {
       if (!byDef.has(d)) byDef.set(d, []);
       byDef.get(d).push(idx);
@@ -792,6 +1013,9 @@ function computeClosure(items, seedIdxs) {
       if (defs) {
         for (const dIdx of defs) addIdx(dIdx);
       }
+    }
+    if (wildcardUseIdxs.length > 0 && it.kind !== "use" && it.kind !== "innerAttr" && itemHasUnresolvedWildcardRef(it, byDef)) {
+      for (const wIdx of wildcardUseIdxs) addIdx(wIdx);
     }
     // Keep any `impl` block targeting a type defined by this item
     if (it.kind === "struct" || it.kind === "enum" || it.kind === "type" || it.kind === "trait") {
@@ -826,10 +1050,7 @@ export const analyzeFfiSummary = modPrefix => ffiContent => {
     return { canSplit: false, wholeThreaded, wholeCrates, exports: [] };
   }
 
-  // Note: for `Node_Process_exit` / `Node_Process_exitImpl`, `process_emitter()`
-  // can only ever have listeners if `Node_Process_process` itself is reachable
-  // (which already marks `process` as threaded=true).
-  const items = baseItems.map(it => stripDeadProcessExit(modPrefix, it, true));
+  const items = elideDeadSingletonEmitterEmits(baseItems);
   const exportsList = [];
 
   for (let idx = 0; idx < items.length; idx++) {
@@ -872,9 +1093,7 @@ export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModK
   );
   if (!needsPruning) return { pruned: false, code: ffiContent, omittedExports: [] };
 
-  // In single-threaded mode, `Node.Process.process` itself is threaded so it is
-  // guaranteed unreachable; the exit-emitter hook inside exit/exitImpl is a no-op.
-  const items = baseItems.map(it => stripDeadProcessExit(modPrefix, it, true));
+  const items = elideDeadSingletonEmitterEmits(baseItems);
 
   // Keep every item whose transitive closure is purely single-threaded-safe
   // (making the pruned crate 100% invariant for incremental build caching).
@@ -909,6 +1128,78 @@ export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModK
   }
 
   const kept = computeClosure(items, seeds);
+
+  // Identify single-threaded-safe `use` items that can still be retained if a
+  // stubbed function signature references their imported identifiers.
+  const localDefIdxs = new Map();
+  for (let idx = 0; idx < items.length; idx++) {
+    if (items[idx].kind === "use") continue;
+    for (const d of items[idx].definedNames) {
+      if (!localDefIdxs.has(d)) localDefIdxs.set(d, []);
+      localDefIdxs.get(d).push(idx);
+    }
+  }
+  const retainableUseIdxs = new Set();
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx];
+    if (it.kind !== "use") continue;
+    if (kept.has(idx)) {
+      retainableUseIdxs.add(idx);
+      continue;
+    }
+    if (it.requiresThreaded || itemTouchesThreadedCrate(it)) continue;
+    let refsPrunedLocal = false;
+    if (/\b(?:self|crate)::[A-Za-z_]/.test(it.code)) {
+      for (const r of it.refs) {
+        const defs = localDefIdxs.get(r);
+        if (defs && defs.some(dIdx => !kept.has(dIdx))) {
+          refsPrunedLocal = true;
+          break;
+        }
+      }
+    }
+    if (!refsPrunedLocal) retainableUseIdxs.add(idx);
+  }
+
+  const isSigRelevantItem = it =>
+    it.kind === "use" ||
+    it.kind === "type" ||
+    it.kind === "struct" ||
+    it.kind === "enum" ||
+    it.kind === "trait" ||
+    it.kind === "const" ||
+    (it.kind === "fn" && /\bconst\b/.test(it.headerCode || ""));
+
+  const availSigDefs = new Set();
+  for (const idx of kept) {
+    if (isSigRelevantItem(items[idx])) {
+      for (const d of items[idx].definedNames) availSigDefs.add(d);
+    }
+  }
+  for (const idx of retainableUseIdxs) {
+    for (const d of items[idx].definedNames) availSigDefs.add(d);
+  }
+
+  const prunedSigDefs = new Set();
+  let hasPrunedWildcardUse = false;
+  for (let idx = 0; idx < items.length; idx++) {
+    if (kept.has(idx) || retainableUseIdxs.has(idx)) continue;
+    const it = items[idx];
+    if (it.kind === "use" && it.isWildcardUse) hasPrunedWildcardUse = true;
+    if (isSigRelevantItem(it)) {
+      for (const d of it.definedNames) {
+        if (!availSigDefs.has(d)) prunedSigDefs.add(d);
+      }
+    }
+  }
+
+  const STD_SIG_TYPES = new Set([
+    "Option", "Result", "Vec", "String", "Box", "Rc", "Arc", "Weak",
+    "Send", "Sync", "Copy", "Clone", "Sized", "Fn", "FnMut", "FnOnce",
+    "UnknownType", "Value", "PursString", "RecordFields", "PerceusPtr",
+    "CellLock", "Self",
+  ]);
+
   const stubbedIdxs = new Set();
   const omittedExports = [];
   const sigRefIdents = new Set();
@@ -923,6 +1214,25 @@ export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModK
         for (const m of sigCode.matchAll(/\bPurs_([A-Za-z_][A-Za-z0-9_]*)/g)) {
           if (threadedKeySet.has(m[1])) canStub = false;
         }
+        if (canStub && prunedSigDefs.size > 0) {
+          for (const m of sigCode.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+            const id = m[1];
+            if (id === it.fnName) continue;
+            if (prunedSigDefs.has(id)) {
+              canStub = false;
+              break;
+            }
+          }
+        }
+        if (canStub && hasPrunedWildcardUse) {
+          for (const m of sigCode.matchAll(/\b([A-Z][A-Za-z0-9_]*)\b/g)) {
+            const id = m[1];
+            if (!availSigDefs.has(id) && !STD_SIG_TYPES.has(id) && !id.startsWith("Purs_") && !/^Func\d+$/.test(id)) {
+              canStub = false;
+              break;
+            }
+          }
+        }
         if (canStub) {
           stubbedIdxs.add(idx);
           for (const m of sigCode.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) sigRefIdents.add(m[1]);
@@ -934,12 +1244,10 @@ export const pruneFfiForSingleThreaded = modPrefix => ffiContent => threadedModK
       }
     }
   }
-  for (let idx = 0; idx < items.length; idx++) {
+  for (const idx of retainableUseIdxs) {
     const it = items[idx];
-    if (it.kind === "use" && !itemTouchesThreadedCrate(it)) {
-      if (it.isWildcardUse || it.definedNames.some(d => sigRefIdents.has(d))) {
-        kept.add(idx);
-      }
+    if (it.isWildcardUse || it.definedNames.some(d => sigRefIdents.has(d))) {
+      kept.add(idx);
     }
   }
 
