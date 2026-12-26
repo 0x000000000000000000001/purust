@@ -41,6 +41,7 @@ import Purust.PerceusLowering as PerceusLowering
 import Purust.Runtime (writeRuntime, writeTextFileIfChanged, runtimeDependency, microtasksSource)
 import Purust.Threading (CoreUsageFilter, directRustDeps, parseCoreUsageTokens, scanPurustCoreUsageRaw, threadedModuleRust, threadedRust, threadedPrelude)
 import Purust.Workspace.Grouping as Grouping
+import Purust.Workspace.Library as Library
 
 type GeneratedModule = { code :: String, imports :: Array String, cargo :: String }
 
@@ -77,6 +78,8 @@ emitWorkspace ::
   { outDir :: String
   , devMode :: Boolean
   , threaded :: Boolean
+  , libMode :: Boolean
+  , libName :: Maybe String
   , mainModule :: String
   , cargoCatalog :: CargoCatalog
   , ffiPaths :: Map String String
@@ -87,7 +90,7 @@ emitWorkspace ::
   , finalModules :: List.List (Module Ann)
   , allModules :: Map String GeneratedModule
   } -> Effect Unit
-emitWorkspace { outDir, devMode, threaded, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, finalModules, allModules } = do
+emitWorkspace { outDir, devMode, threaded, libMode, libName, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, finalModules, allModules } = do
   let
     metaByKey = Map.fromFoldable $ map (\(Module mod) ->
       let dotted = unwrap mod.name
@@ -102,6 +105,8 @@ emitWorkspace { outDir, devMode, threaded, mainModule, cargoCatalog, ffiPaths, f
     { outDir
     , devMode
     , threaded
+    , libMode
+    , libName
     , mainModule
     , cargoCatalog
     , ffiPaths
@@ -118,6 +123,8 @@ emitWorkspaceIncremental ::
   { outDir :: String
   , devMode :: Boolean
   , threaded :: Boolean
+  , libMode :: Boolean
+  , libName :: Maybe String
   , mainModule :: String
   , cargoCatalog :: CargoCatalog
   , ffiPaths :: Map String String
@@ -129,7 +136,7 @@ emitWorkspaceIncremental ::
   , allModules :: Map String WorkspaceModule
   , loadCachedRust :: String -> Effect (Maybe GeneratedModule)
   } -> Effect (Map String WrittenCrateShas)
-emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, moduleExports, allModules, loadCachedRust } = do
+emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts, allShapes, globalArities, moduleExports, allModules, loadCachedRust } = do
   jobs <- Parallel.defaultJobs
   let
     importsOf = case _ of
@@ -194,6 +201,8 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
     ) allModuleEntries
 
   let mainModuleSanitized = String.replaceAll (Pattern ".") (Replacement "_") mainModule
+  when (libMode && not (Map.member mainModuleSanitized allModules)) $
+    Exception.throw ("Library entry module '" <> mainModule <> "' not found; pass --main <Module>")
   let specModules =
         if Map.member "Test_Spec_Discovery" allModules then
           Array.mapMaybe
@@ -284,146 +293,174 @@ emitWorkspaceIncremental { outDir, devMode, threaded, mainModule, cargoCatalog, 
             unboxers = String.joinWith ", " (map (\e -> modRefFor e.modName <> "::" <> sanitizeIdentPure e.enumName <> "::__purust_unbox_u8") usedValueEnums)
         in "    purust_core::__purust_init_value_enums([" <> boxers <> "], [" <> unboxers <> "]);\n"
     rootCargoToml =
-      "[workspace]\nmembers = [\n  " <> workspaceMembers <> "\n]\n\n"
-        <> resolvedCargo.workspaceDepsToml
-        <> "[package]\nname = \"purust_output\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n"
-        <> "[profile.dev]\ndebug = false\ncodegen-units = 16\n\n"
-        <> "[profile.release]\ndebug = false\nopt-level = 3\n" <> releaseProfileExtra <> "\n"
-        <> "[dependencies]\nmimalloc = " <> resolvedCargo.mimallocSpec <> "\n"
-        <> mainCrateName <> " = { path = \"" <> mainCrateName <> "\" }\n"
-        <> "purust_core = { path = \"purust_core\" }\n"
-        <> extraRootDeps
-        <> runtimeDependency threaded "perceus_ptr"
-        <> resolvedCargo.patchToml
+      if libMode then
+        Library.emitLibraryCargoToml
+          { libName
+          , workspaceMembers
+          , workspaceDepsToml: resolvedCargo.workspaceDepsToml
+          , releaseProfileExtra
+          , mainCrateName
+          , extraRootDeps
+          , threaded
+          , patchToml: resolvedCargo.patchToml
+          }
+      else
+        "[workspace]\nmembers = [\n  " <> workspaceMembers <> "\n]\n\n"
+          <> resolvedCargo.workspaceDepsToml
+          <> "[package]\nname = \"purust_output\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n"
+          <> "[profile.dev]\ndebug = false\ncodegen-units = 16\n\n"
+          <> "[profile.release]\ndebug = false\nopt-level = 3\n" <> releaseProfileExtra <> "\n"
+          <> "[dependencies]\nmimalloc = " <> resolvedCargo.mimallocSpec <> "\n"
+          <> mainCrateName <> " = { path = \"" <> mainCrateName <> "\" }\n"
+          <> "purust_core = { path = \"purust_core\" }\n"
+          <> extraRootDeps
+          <> runtimeDependency threaded "perceus_ptr"
+          <> resolvedCargo.patchToml
   writeTextFileIfChanged (outDir <> "/Cargo.toml") rootCargoToml
   syncCargoLock cargoCatalog outDir
 
-  let nativeMain = case Map.lookup (mainModuleSanitized <> "_main") globalArities of
-        Just (Func [ Unit ] _) -> true
-        _ -> false
-      runMain = if nativeMain
-        then modRefFor mainModuleSanitized <> "::main(())"
-        else "let _effect = " <> modRefFor mainModuleSanitized <> "::main();\n    (_effect.unwrap_func1())(purust_core::Value::Unit)"
-      mainBody = if runsAff then modRefFor "Effect_Aff" <> "::purust_aff_run_main(|| {\n" <> registrations <> "    " <> runMain <> " });"
-        else "purust_core::microtasks::run_main(|| {\n" <> registrations <> "    " <> runMain <> " });"
-      immortalHeapDecls =
-        if not threaded then
-          "extern \"C\" {\n"
-          <> "    fn mi_option_set_default(option: std::ffi::c_int, value: std::ffi::c_long);\n"
-          <> "}\n"
-          <> "#[global_allocator]\nstatic GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;\n\n"
-        else
-          "extern \"C\" {\n"
-          <> "    fn mi_option_set_default(option: std::ffi::c_int, value: std::ffi::c_long);\n"
-          <> "    fn mi_heap_new() -> *mut std::ffi::c_void;\n"
-          <> "    fn mi_heap_malloc_aligned(heap: *mut std::ffi::c_void, size: usize, align: usize) -> *mut std::ffi::c_void;\n"
-          <> "    fn mi_heap_zalloc_aligned(heap: *mut std::ffi::c_void, size: usize, align: usize) -> *mut std::ffi::c_void;\n"
-          <> "    fn mi_heap_realloc_aligned(heap: *mut std::ffi::c_void, p: *mut std::ffi::c_void, newsize: usize, align: usize) -> *mut std::ffi::c_void;\n"
-          <> "}\n"
-          <> "static PURUST_IMMORTAL_HEAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n"
-          <> "static PURUST_IMMORTAL_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n"
-          <> "std::thread_local! {\n"
-          <> "    static PURUST_ACTIVE_IMMORTAL_HEAP: std::cell::Cell<*mut std::ffi::c_void> = const { std::cell::Cell::new(std::ptr::null_mut()) };\n"
-          <> "}\n"
-          <> "#[cold]\n#[inline(never)]\n"
-          <> "unsafe fn purust_alloc_immortal(layout: std::alloc::Layout) -> *mut u8 {\n"
-          <> "    let h = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.get()).unwrap_or(std::ptr::null_mut());\n"
-          <> "    if !h.is_null() { unsafe { mi_heap_malloc_aligned(h, layout.size(), layout.align()) as *mut u8 } }\n"
-          <> "    else { unsafe { <mimalloc::MiMalloc as std::alloc::GlobalAlloc>::alloc(&mimalloc::MiMalloc, layout) } }\n"
-          <> "}\n"
-          <> "#[cold]\n#[inline(never)]\n"
-          <> "unsafe fn purust_zalloc_immortal(layout: std::alloc::Layout) -> *mut u8 {\n"
-          <> "    let h = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.get()).unwrap_or(std::ptr::null_mut());\n"
-          <> "    if !h.is_null() { unsafe { mi_heap_zalloc_aligned(h, layout.size(), layout.align()) as *mut u8 } }\n"
-          <> "    else { unsafe { <mimalloc::MiMalloc as std::alloc::GlobalAlloc>::alloc_zeroed(&mimalloc::MiMalloc, layout) } }\n"
-          <> "}\n"
-          <> "#[cold]\n#[inline(never)]\n"
-          <> "unsafe fn purust_realloc_immortal(ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {\n"
-          <> "    let h = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.get()).unwrap_or(std::ptr::null_mut());\n"
-          <> "    if !h.is_null() { unsafe { mi_heap_realloc_aligned(h, ptr as *mut std::ffi::c_void, new_size, layout.align()) as *mut u8 } }\n"
-          <> "    else { unsafe { <mimalloc::MiMalloc as std::alloc::GlobalAlloc>::realloc(&mimalloc::MiMalloc, ptr, layout, new_size) } }\n"
-          <> "}\n"
-          <> "struct PurustMiMalloc;\n"
-          <> "unsafe impl std::alloc::GlobalAlloc for PurustMiMalloc {\n"
-          <> "    #[inline(always)]\n"
-          <> "    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {\n"
-          <> "        if PURUST_IMMORTAL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) != 0 {\n"
-          <> "            return unsafe { purust_alloc_immortal(layout) };\n"
-          <> "        }\n"
-          <> "        unsafe { mimalloc::MiMalloc.alloc(layout) }\n"
+  if libMode then do
+    let libEntry = Library.emitLibraryRs
+          { mainModule
+          , mainCrateName
+          , threaded
+          , runsAff
+          , affModRef: modRefFor "Effect_Aff"
+          , valueEnumInit
+          , registrations
+          }
+    writeTextFileIfChanged (outDir <> "/src/lib.rs") (if threaded then threadedRust libEntry else libEntry)
+    hasStaleMain <- FS.exists (outDir <> "/src/main.rs")
+    when hasStaleMain (FS.unlink (outDir <> "/src/main.rs"))
+  else do
+    let nativeMain = case Map.lookup (mainModuleSanitized <> "_main") globalArities of
+          Just (Func [ Unit ] _) -> true
+          _ -> false
+        runMain = if nativeMain
+          then modRefFor mainModuleSanitized <> "::main(())"
+          else "let _effect = " <> modRefFor mainModuleSanitized <> "::main();\n    (_effect.unwrap_func1())(purust_core::Value::Unit)"
+        mainBody = if runsAff then modRefFor "Effect_Aff" <> "::purust_aff_run_main(|| {\n" <> registrations <> "    " <> runMain <> " });"
+          else "purust_core::microtasks::run_main(|| {\n" <> registrations <> "    " <> runMain <> " });"
+        immortalHeapDecls =
+          if not threaded then
+            "extern \"C\" {\n"
+            <> "    fn mi_option_set_default(option: std::ffi::c_int, value: std::ffi::c_long);\n"
+            <> "}\n"
+            <> "#[global_allocator]\nstatic GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;\n\n"
+          else
+            "extern \"C\" {\n"
+            <> "    fn mi_option_set_default(option: std::ffi::c_int, value: std::ffi::c_long);\n"
+            <> "    fn mi_heap_new() -> *mut std::ffi::c_void;\n"
+            <> "    fn mi_heap_malloc_aligned(heap: *mut std::ffi::c_void, size: usize, align: usize) -> *mut std::ffi::c_void;\n"
+            <> "    fn mi_heap_zalloc_aligned(heap: *mut std::ffi::c_void, size: usize, align: usize) -> *mut std::ffi::c_void;\n"
+            <> "    fn mi_heap_realloc_aligned(heap: *mut std::ffi::c_void, p: *mut std::ffi::c_void, newsize: usize, align: usize) -> *mut std::ffi::c_void;\n"
+            <> "}\n"
+            <> "static PURUST_IMMORTAL_HEAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n"
+            <> "static PURUST_IMMORTAL_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n"
+            <> "std::thread_local! {\n"
+            <> "    static PURUST_ACTIVE_IMMORTAL_HEAP: std::cell::Cell<*mut std::ffi::c_void> = const { std::cell::Cell::new(std::ptr::null_mut()) };\n"
+            <> "}\n"
+            <> "#[cold]\n#[inline(never)]\n"
+            <> "unsafe fn purust_alloc_immortal(layout: std::alloc::Layout) -> *mut u8 {\n"
+            <> "    let h = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.get()).unwrap_or(std::ptr::null_mut());\n"
+            <> "    if !h.is_null() { unsafe { mi_heap_malloc_aligned(h, layout.size(), layout.align()) as *mut u8 } }\n"
+            <> "    else { unsafe { <mimalloc::MiMalloc as std::alloc::GlobalAlloc>::alloc(&mimalloc::MiMalloc, layout) } }\n"
+            <> "}\n"
+            <> "#[cold]\n#[inline(never)]\n"
+            <> "unsafe fn purust_zalloc_immortal(layout: std::alloc::Layout) -> *mut u8 {\n"
+            <> "    let h = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.get()).unwrap_or(std::ptr::null_mut());\n"
+            <> "    if !h.is_null() { unsafe { mi_heap_zalloc_aligned(h, layout.size(), layout.align()) as *mut u8 } }\n"
+            <> "    else { unsafe { <mimalloc::MiMalloc as std::alloc::GlobalAlloc>::alloc_zeroed(&mimalloc::MiMalloc, layout) } }\n"
+            <> "}\n"
+            <> "#[cold]\n#[inline(never)]\n"
+            <> "unsafe fn purust_realloc_immortal(ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {\n"
+            <> "    let h = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.get()).unwrap_or(std::ptr::null_mut());\n"
+            <> "    if !h.is_null() { unsafe { mi_heap_realloc_aligned(h, ptr as *mut std::ffi::c_void, new_size, layout.align()) as *mut u8 } }\n"
+            <> "    else { unsafe { <mimalloc::MiMalloc as std::alloc::GlobalAlloc>::realloc(&mimalloc::MiMalloc, ptr, layout, new_size) } }\n"
+            <> "}\n"
+            <> "struct PurustMiMalloc;\n"
+            <> "unsafe impl std::alloc::GlobalAlloc for PurustMiMalloc {\n"
+            <> "    #[inline(always)]\n"
+            <> "    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {\n"
+            <> "        if PURUST_IMMORTAL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) != 0 {\n"
+            <> "            return unsafe { purust_alloc_immortal(layout) };\n"
+            <> "        }\n"
+            <> "        unsafe { mimalloc::MiMalloc.alloc(layout) }\n"
+            <> "    }\n"
+            <> "    #[inline(always)]\n"
+            <> "    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {\n"
+            <> "        if PURUST_IMMORTAL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) != 0 {\n"
+            <> "            return unsafe { purust_zalloc_immortal(layout) };\n"
+            <> "        }\n"
+            <> "        unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) }\n"
+            <> "    }\n"
+            <> "    #[inline(always)]\n"
+            <> "    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {\n"
+            <> "        unsafe { mimalloc::MiMalloc.dealloc(ptr, layout) }\n"
+            <> "    }\n"
+            <> "    #[inline(always)]\n"
+            <> "    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {\n"
+            <> "        if PURUST_IMMORTAL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) != 0 {\n"
+            <> "            return unsafe { purust_realloc_immortal(ptr, layout, new_size) };\n"
+            <> "        }\n"
+            <> "        unsafe { mimalloc::MiMalloc.realloc(ptr, layout, new_size) }\n"
+            <> "    }\n"
+            <> "}\n"
+            <> "#[global_allocator]\nstatic GLOBAL: PurustMiMalloc = PurustMiMalloc;\n\n"
+            <> "unsafe fn purust_enter_immortal_heap() -> *mut std::ffi::c_void {\n"
+            <> "    let heap = *PURUST_IMMORTAL_HEAP.get_or_init(|| unsafe { mi_heap_new() as usize }) as *mut std::ffi::c_void;\n"
+            <> "    if heap.is_null() { return std::ptr::null_mut(); }\n"
+            <> "    let prev = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.replace(heap)).unwrap_or(std::ptr::null_mut());\n"
+            <> "    PURUST_IMMORTAL_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n"
+            <> "    ((prev as usize) | 1usize) as *mut std::ffi::c_void\n"
+            <> "}\n"
+            <> "unsafe fn purust_leave_immortal_heap(token: *mut std::ffi::c_void) {\n"
+            <> "    let raw = token as usize;\n"
+            <> "    if raw != 0 {\n"
+            <> "        let prev = (raw & !1usize) as *mut std::ffi::c_void;\n"
+            <> "        let _ = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.set(prev));\n"
+            <> "        PURUST_IMMORTAL_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);\n"
+            <> "    }\n"
+            <> "}\n\n"
+        immortalHeapInit =
+          if not threaded then ""
+          else "    purust_core::module_values::register_immortal_heap_hooks(purust_enter_immortal_heap, purust_leave_immortal_heap);\n"
+        mainEntry =
+          immortalHeapDecls
+          <> "fn main() {\n"
+          <> "    // Avoid mid-run madvise TLB shootdowns across threads unless overridden by MIMALLOC_* env vars.\n"
+          <> "    unsafe {\n"
+          <> "        mi_option_set_default(15, -1);\n"
+          <> "        mi_option_set_default(4, 1);\n"
           <> "    }\n"
-          <> "    #[inline(always)]\n"
-          <> "    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {\n"
-          <> "        if PURUST_IMMORTAL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) != 0 {\n"
-          <> "            return unsafe { purust_zalloc_immortal(layout) };\n"
-          <> "        }\n"
-          <> "        unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) }\n"
+          <> immortalHeapInit
+          <> valueEnumInit
+          <> "    // Deeply recursive PureScript programs (and their drops) need more than\n"
+          <> "    // the platform default; run on a thread with a large, configurable stack.\n"
+          <> "    let stack_size = std::env::var(\"PURUST_STACK_SIZE\")\n"
+          <> "        .ok()\n"
+          <> "        .and_then(|value| value.parse::<usize>().ok())\n"
+          <> "        .filter(|size| *size > 0)\n"
+          <> "        .unwrap_or(1024 * 1024 * 1024);\n"
+          <> (if threaded then "    let _phase_arena = perceus_ptr::PhaseArena::enter_process();\n" else "")
+          <> "    let failed = std::thread::Builder::new()\n"
+          <> "        .name(\"purust-main\".to_owned())\n"
+          <> "        .stack_size(stack_size)\n"
+          <> "        .spawn(move || {\n"
+          <> "            purust_core::microtasks::run_program_guarded(|| {\n            " <> mainBody <> "\n            })\n"
+          <> "        })\n"
+          <> "        .expect(\"failed to start the program thread\")\n"
+          <> "        .join()\n"
+          <> "        .is_err();\n"
+          <> "    if failed {\n"
+          <> "        std::process::exit(101);\n"
           <> "    }\n"
-          <> "    #[inline(always)]\n"
-          <> "    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {\n"
-          <> "        unsafe { mimalloc::MiMalloc.dealloc(ptr, layout) }\n"
-          <> "    }\n"
-          <> "    #[inline(always)]\n"
-          <> "    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {\n"
-          <> "        if PURUST_IMMORTAL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) != 0 {\n"
-          <> "            return unsafe { purust_realloc_immortal(ptr, layout, new_size) };\n"
-          <> "        }\n"
-          <> "        unsafe { mimalloc::MiMalloc.realloc(ptr, layout, new_size) }\n"
-          <> "    }\n"
+          <> (if threaded then "    drop(_phase_arena);\n" else "")
+          <> "    purust_core::microtasks::finish_process();\n"
           <> "}\n"
-          <> "#[global_allocator]\nstatic GLOBAL: PurustMiMalloc = PurustMiMalloc;\n\n"
-          <> "unsafe fn purust_enter_immortal_heap() -> *mut std::ffi::c_void {\n"
-          <> "    let heap = *PURUST_IMMORTAL_HEAP.get_or_init(|| unsafe { mi_heap_new() as usize }) as *mut std::ffi::c_void;\n"
-          <> "    if heap.is_null() { return std::ptr::null_mut(); }\n"
-          <> "    let prev = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.replace(heap)).unwrap_or(std::ptr::null_mut());\n"
-          <> "    PURUST_IMMORTAL_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n"
-          <> "    ((prev as usize) | 1usize) as *mut std::ffi::c_void\n"
-          <> "}\n"
-          <> "unsafe fn purust_leave_immortal_heap(token: *mut std::ffi::c_void) {\n"
-          <> "    let raw = token as usize;\n"
-          <> "    if raw != 0 {\n"
-          <> "        let prev = (raw & !1usize) as *mut std::ffi::c_void;\n"
-          <> "        let _ = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.set(prev));\n"
-          <> "        PURUST_IMMORTAL_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);\n"
-          <> "    }\n"
-          <> "}\n\n"
-      immortalHeapInit =
-        if not threaded then ""
-        else "    purust_core::module_values::register_immortal_heap_hooks(purust_enter_immortal_heap, purust_leave_immortal_heap);\n"
-      mainEntry =
-        immortalHeapDecls
-        <> "fn main() {\n"
-        <> "    // Avoid mid-run madvise TLB shootdowns across threads unless overridden by MIMALLOC_* env vars.\n"
-        <> "    unsafe {\n"
-        <> "        mi_option_set_default(15, -1);\n"
-        <> "        mi_option_set_default(4, 1);\n"
-        <> "    }\n"
-        <> immortalHeapInit
-        <> valueEnumInit
-        <> "    // Deeply recursive PureScript programs (and their drops) need more than\n"
-        <> "    // the platform default; run on a thread with a large, configurable stack.\n"
-        <> "    let stack_size = std::env::var(\"PURUST_STACK_SIZE\")\n"
-        <> "        .ok()\n"
-        <> "        .and_then(|value| value.parse::<usize>().ok())\n"
-        <> "        .filter(|size| *size > 0)\n"
-        <> "        .unwrap_or(1024 * 1024 * 1024);\n"
-        <> (if threaded then "    let _phase_arena = perceus_ptr::PhaseArena::enter_process();\n" else "")
-        <> "    let failed = std::thread::Builder::new()\n"
-        <> "        .name(\"purust-main\".to_owned())\n"
-        <> "        .stack_size(stack_size)\n"
-        <> "        .spawn(move || {\n"
-        <> "            purust_core::microtasks::run_program_guarded(|| {\n            " <> mainBody <> "\n            })\n"
-        <> "        })\n"
-        <> "        .expect(\"failed to start the program thread\")\n"
-        <> "        .join()\n"
-        <> "        .is_err();\n"
-        <> "    if failed {\n"
-        <> "        std::process::exit(101);\n"
-        <> "    }\n"
-        <> (if threaded then "    drop(_phase_arena);\n" else "")
-        <> "    purust_core::microtasks::finish_process();\n"
-        <> "}\n"
-  writeTextFileIfChanged (outDir <> "/src/main.rs") (if threaded then threadedRust mainEntry else mainEntry)
+    writeTextFileIfChanged (outDir <> "/src/main.rs") (if threaded then threadedRust mainEntry else mainEntry)
+    hasStaleLib <- FS.exists (outDir <> "/src/lib.rs")
+    when hasStaleLib (FS.unlink (outDir <> "/src/lib.rs"))
 
   arenaRecordsEnv <- Process.lookupEnv "PURUST_ARENA_RECORDS"
   let useArenaRecords = threaded && arenaRecordsEnv /= Just "0"

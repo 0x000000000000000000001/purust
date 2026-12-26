@@ -413,6 +413,8 @@ runCachedAttempt mbWarmRef opts lazy logProgress tRunStart tFeStart tFeEnd = do
       { outDir: opts.outDir
       , devMode: opts.devMode
       , threaded: prep.threaded
+      , libMode: opts.libMode
+      , libName: opts.libName
       , mainModule: opts.mainModule
       , cargoCatalog
       , ffiPaths
@@ -700,6 +702,7 @@ finalizePrepared opts usedFastPath freshModules freshInputs freshSummaries rawLo
     globalUncurriedFns = foldl (\acc (Tuple _ m) -> Set.union m.uncurriedFns acc) Set.empty allMetas
     autoThreadedReason =
       if opts.threadedFlag || opts.singleThreadedFlag then Nothing
+      else if opts.libMode then Just "--lib"
       else detectThreadedReasonFromPrecomputed opts.mainModule $
         map (\(Tuple name m) -> { name, imports: m.imports, ffiReason: m.ffiThreadingReason }) allMetas
     threaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust autoThreadedReason)

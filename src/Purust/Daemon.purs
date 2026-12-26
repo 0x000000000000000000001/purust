@@ -334,7 +334,7 @@ handleBuildRequest cacheRef warmRef tickRef runBuild cwd rawArgs envPairs = do
                 "[purust] compiling " <> opts.mainModule <> (if opts.devMode then " [dev]" else "") <> "\n"
                   <> (case opts.buildBinary of
                         Just binPath -> "[purust] built executable: " <> binPath <> "\n"
-                        Nothing -> "[purust] generated Rust workspace: " <> opts.outDir <> "\n")
+                        Nothing -> (if opts.libMode then "[purust] generated Rust library crate: " else "[purust] generated Rust workspace: ") <> opts.outDir <> "\n")
                   <> "[purust] backend total: " <> show (Int.round (t1 - t0)) <> " ms (daemon no-op)\n"
           pure
             { exitCode: 0
@@ -472,7 +472,7 @@ snapshotWorkspace cwd absSource absOut opts pKey modNames resolvedFfi tick captu
             , manifestPath
             , absOut
             , joinPath absOut "Cargo.toml"
-            , joinPath absOut "src/main.rs"
+            , joinPath absOut (if opts.libMode then "src/lib.rs" else "src/main.rs")
             , joinPath absOut "purust_core/src/lib.rs"
             , joinPath absOut "perceus_ptr/Cargo.toml"
             , joinPath absOut ".purust-groups.tsv"
@@ -562,6 +562,8 @@ buildKey cwd absSource absOut envSig opts =
     , absSource
     , absOut
     , fromMaybe "" (map (resolveAgainst cwd) opts.buildBinary)
+    , if opts.libMode then "lib1" else "lib0"
+    , fromMaybe "" opts.libName
     , if opts.devMode then "dev" else "rel"
     , if opts.threadedFlag then "t1" else "t0"
     , if opts.singleThreadedFlag then "st1" else "st0"

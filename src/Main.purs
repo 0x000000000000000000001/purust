@@ -197,7 +197,8 @@ runMainWithWarm mbWarmRef opts = do
           throwError (Exception.error errMsg)
       liftEffect $ logProgress ("[purust] built executable: " <> binPath)
     Nothing ->
-      liftEffect $ logProgress ("[purust] generated Rust workspace: " <> opts.outDir)
+      liftEffect $ logProgress
+        ((if opts.libMode then "[purust] generated Rust library crate: " else "[purust] generated Rust workspace: ") <> opts.outDir)
   pure (tPsEnd - tRunStart)
 
 runUncachedBuild :: Maybe (Ref DaemonWarmState) -> CliOptions -> Boolean -> Boolean -> (String -> Effect Unit) -> Number -> Aff Unit
@@ -224,6 +225,8 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
     , mainModule
     , sourceDir
     , outDir
+    , libMode
+    , libName
     , sources
     , explicitSpago
     , spagoTest
@@ -358,6 +361,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
   let
     autoThreadedReason =
       if threadedFlag || singleThreadedFlag then Nothing
+      else if libMode then Just "--lib"
       else detectThreadedReason mainModule $ map (\(Module m) ->
         let dotted = unwrap m.name
             ffiContent = fromMaybe "" (map _.ffiContent (Map.lookup dotted moduleInputs))
@@ -446,7 +450,7 @@ runUncachedBuild mbWarmRef opts useMu pruneToMain logProgress tRunStart = do
       Nothing -> pure unit
       Just r -> Ref.modify_ (\st -> st { resolvedFfiPaths = Array.fromFoldable (Map.values ffiPaths) }) r
     emitWorkspace
-      { outDir, devMode, threaded, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts
+      { outDir, devMode, threaded, libMode, libName, mainModule, cargoCatalog, ffiPaths, fieldRenameMap, typedRecordLayouts
       , allShapes: finalShapes, globalArities, finalModules, allModules
       }
     PboCache.beginPurmetaBuild

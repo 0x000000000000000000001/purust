@@ -320,8 +320,9 @@ automatically by `npm run check:docs` (`tools/check-docs.mjs`).
 | `Purust.Emission`<br>`src/Purust/Emission.purs` | Emit | Parallel per-module Rust emission harness across compiler hosts. |
 | `Purust.PerceusLowering`<br>`src/Purust/PerceusLowering.purs` | Emit | Computes which generated ADTs and dictionaries can safely use `PerceusPtr` in threaded workspaces while preserving FFI `Arc` compatibility. |
 | `Purust.Threading`<br>`src/Purust/Threading.purs` | Emit | Detects reachable async/threaded modules or FFI and rewrites emitted Rust and prelude sources between `Rc`, `PerceusPtr`, and `Arc` / Tokio. |
-| `Purust.Workspace`<br>`src/Purust/Workspace.purs` | Emit | Emits the standalone Cargo workspace manifest, crate files, FFI wiring, and `main.rs`. |
+| `Purust.Workspace`<br>`src/Purust/Workspace.purs` | Emit | Emits the standalone Cargo workspace manifest, crate files, FFI wiring, and `main.rs` or `lib.rs`. |
 | `Purust.Workspace.Grouping`<br>`src/Purust/Workspace/Grouping.purs` | Emit | Partitions large module DAGs into shallow acyclic Cargo crate groups with persistent incremental stability and zero-rewrite submodule headers. |
+| `Purust.Workspace.Library`<br>`src/Purust/Workspace/Library.purs` | Emit | Renders the root `Cargo.toml` and `src/lib.rs` entry crate for embeddable `--lib` workspaces without `main()` or a global allocator. |
 
 ## Runtime and Collection Intrinsics
 

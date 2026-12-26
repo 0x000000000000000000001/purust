@@ -42,8 +42,10 @@ The daemon automatically shuts down after 30 minutes of inactivity by default (`
 | `--main <Module>` | `Main` | Entry PureScript module. Prunes unreachable modules automatically (unless `Test.Spec.Discovery` is reachable or `PURUST_NO_PRUNE=1`). |
 | `--output <dir>` | `output` | Build and cache directory (`.mu-cache`, optional `corefn.json`). |
 | `--out <dir>` | `<output>/purust_output` | Generated Rust Cargo workspace directory. |
-| `-o <path>`, `--bin <path>` | - | Run `cargo build` on the emitted workspace and atomically install the binary to `<path>`. |
-| `--build` | - | Run `cargo build` and install the binary to `<output>/app`. |
+| `-o <path>`, `--bin <path>` | - | Run `cargo build` on the emitted workspace and atomically install the binary to `<path>`. Mutually exclusive with `--lib`. |
+| `--build` | - | Run `cargo build` and install the binary to `<output>/app`. Mutually exclusive with `--lib`. |
+| `--lib` | off | Emit an embeddable Rust library crate (`src/lib.rs`, no `main()`, no `#[global_allocator]` or `mimalloc` dependency, auto-enables thread-safe `--threaded` unless `--single-threaded` is passed) with `purust_init()`, `purust_run(...)`, and `purust_run_with_stack(...)`. |
+| `--lib-name <name>` | `purust_output` | Cargo package name for the root library crate (implies `--lib`). |
 | `--dev` | - | Fast development profile: Cargo debug build, monomorphization disabled. Mutually exclusive with `--release`. |
 | `--release` | *(default)* | Optimized release profile: Cargo `--release` (`opt-level = 3`, `lto = "thin"`, `debug = false`). Mutually exclusive with `--dev`. |
 | `--monomorphize` | off | Enable the PBO global monomorphization pass (disabled automatically under `--dev`). |
