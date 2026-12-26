@@ -6,7 +6,7 @@ Dated qualification snapshot for `purust` (`1.2.0`).
 > Every number in this record reflects real commands executed on the host noted
 > below, with no extrapolated or estimated figures.
 
-## 2026-12-25: v1.2.0 Release Qualification (O(n^2) Fixes, `mu` Typechecker Parity, `rustls`, HTTP/1.1, IPC, POSIX Signals)
+## 2026-12-26: v1.2.0 Release Qualification (O(n^2) Fixes, `mu` Typechecker Parity, Persistent Daemon, `rustls`, HTTP/1.1, IPC, POSIX Signals)
 
 - **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
 - **Rust toolchain**: `rustc` stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`)
@@ -25,7 +25,8 @@ Dated qualification snapshot for `purust` (`1.2.0`).
 | `rustls` HTTPS + HTTP/1.1 streaming & keep-alive | `purust-node-http/bin/test` (256 KB `Content-Length`, chunked, keep-alive, zero OpenSSL) | **Pass** (0 `native-tls` / OpenSSL links) |
 | Unix domain (IPC) sockets | `purust-node-net/bin/test` (`listenIpc`/`connectIpc`/`addressIpc`) | **Pass** |
 | POSIX OS signals (`sigaction` + self-pipe) | `purust-node-process/bin/test` (live `SIGUSR1` + `SIGTERM` interception) | **Pass** |
-| Conventions, docs, sync & charts | `npm run check` | **Pass** (339/339 modules <= 800 lines, CodeGen hub=744 lines, 46 docs, 7 SVGs) |
+| Persistent build daemon (`--daemon`, `PhaseArena::enter_process`) | `node --test tests/daemon.mjs` | **Pass** |
+| Conventions, docs, sync & charts | `npm run check` | **Pass** (340/340 modules <= 800 lines, CodeGen hub=744 lines, 46 docs, 7 SVGs) |
 
 ## 2026-12-17: v1.0.0 Major Release Qualification (151/151 Stable + Self-Hosted Fixed Point + 3-Platform CI)
 

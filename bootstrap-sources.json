@@ -6,11 +6,11 @@
   },
   "frontend": {
     "url": "https://github.com/0x000000000000000000001/mu.git",
-    "rev": "a7e0bc55a7644191fd6434ded6fbe1f43acf4736"
+    "rev": "93cebc1e68406e20436c1b05752f3c4f7075b8c7"
   },
   "optimizer": {
     "url": "https://github.com/0x000000000000000000001/purescript-backend-optimizer.git",
-    "rev": "faaa1e9280af479b57d0136ceee701d14494d18b"
+    "rev": "318e8044d77385f3ac7a6d85972236daf11d5d0f"
   },
   "kernel": {
     "url": "https://github.com/0x000000000000000000001/purwgsl.git",

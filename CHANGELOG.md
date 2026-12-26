@@ -6,10 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-25
+## [1.2.0] - 2026-12-26
 
 ### Added
 
+- **Opt-in persistent build daemon (`Purust.Daemon`, `--daemon`, `purust daemon`)**:
+  - Added an opt-in background build daemon over a private (`0600`) Unix socket
+    that keeps Spago discovery, `mu` `WarmMuCache` interfaces, PBO metadata,
+    and workspace file snapshots warm in RAM across incremental builds (with
+    transparent local fallback, 30-minute idle shutdown, and daemon-safe
+    `PhaseArena::enter_process()` / `exit_process()` slab lifecycle).
 - **Reproducible Cargo lockfile enforcement (`--locked`)**:
   - Added the `--locked` CLI flag across all compiler hosts (JS, Rust, Go) to
     pass `--locked` directly to `cargo build`, and synchronized root
@@ -72,8 +78,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Dependencies
 
-- Pinned embedded `mu` (`a7e0bc55a764`), `purescript-backend-optimizer`
-  (`faaa1e9280af`), `purust-node-http` (`56250572dd37`), `purust-node-net`
+- Pinned embedded `mu` (`93cebc1e6840`), `purescript-backend-optimizer`
+  (`318e8044d773`), `purust-node-http` (`56250572dd37`), `purust-node-net`
   (`f090b25c358f`), and `purust-node-process` (`0e13b15d604a`) in
   `bootstrap-sources.json` and `flake.nix`.
 
