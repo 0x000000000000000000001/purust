@@ -22,7 +22,7 @@ import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.CodeGen.Ir.Analysis (isEffectOrSTType, matchFusedOptCall)
@@ -64,12 +64,17 @@ onlyUsedAsIntArraySlice currentMod target = go
         Syn.TypeApp inner _ -> go inner
         PrimOp (Op2 OpArrayIndex arrE idxE) ->
           (localVarName arrE == Just target || go arrE) && go idxE
+        Accessor arrE (GetIndex idx) | idx >= 0 ->
+          localVarName arrE == Just target || go arrE
         PrimOp (Op1 OpArrayLength arrE) ->
           localVarName arrE == Just target || go arrE
         App fn args
           | directCallName currentMod fn == Just "Data_Array_length"
           , [ arrE ] <- NonEmptyArray.toArray args ->
               localVarName arrE == Just target || go arrE
+          | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl"
+          , [ arrE, idxE ] <- NonEmptyArray.toArray args ->
+              (localVarName arrE == Just target || go arrE) && go idxE
           | directCallName currentMod fn == Just "Control_Bind_arrayBind"
           , [ arrE, cbE ] <- NonEmptyArray.toArray args ->
               go arrE && case stripCodegenWrappers cbE of
@@ -81,6 +86,9 @@ onlyUsedAsIntArraySlice currentMod target = go
                     Just (Tuple mbId lvl) -> localIdentOf mbId lvl == target || go b
                     Nothing -> false
                 _ -> false
+        UncurriedApp fn [ arrE, idxE ]
+          | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl" ->
+              (localVarName arrE == Just target || go arrE) && go idxE
         UncurriedApp fn [ arrE, cbE ]
           | directCallName currentMod fn == Just "Control_Bind_arrayBind" ->
               go arrE && case stripCodegenWrappers cbE of

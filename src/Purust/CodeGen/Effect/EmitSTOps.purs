@@ -32,6 +32,7 @@ import Purust.CodeGen.TypeRepr (boxSTWorkerRet, boxUnbox, closedRecordStruct, co
 import Purust.CodeGen.Ir.Core (eqPureKeyExpr, extractStateValueBody, inferTypeExpr, isNativeInt32ExprWith, matchScalarRefRead)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, countedUsizeExpr, resolveCountedOffset, stripEffectLambda)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
+import Purust.CodeGen.Effect.RefBorrowEmit (emitDiscardedScalarRefWriteExpr)
 import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
 
 emitSTArrPokeExpr
@@ -436,6 +437,8 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
       | Just nm <- localVarName refE
       , Just h <- Map.lookup nm reuseContext.valRefVars
       , h.isST -> Just (emitValWrite curB h valE)
+    NeutralExpr (PrimEffect (EffectRefWrite refE valE)) ->
+      emitDiscardedScalarRefWriteExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields curB alive true valE refE
     NeutralExpr (App fn args) ->
       let argsArr = NonEmptyArray.toArray args
       in case directCallName currentMod fn, argsArr of
@@ -455,6 +458,10 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
           | Just nm <- localVarName refE
           , Just h <- Map.lookup nm reuseContext.valRefVars
           , not h.isST -> Just (emitValWrite curB h valE)
+        Just "Control_Monad_ST_Internal_write", [ valE, refE ] ->
+          emitDiscardedScalarRefWriteExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields curB alive true valE refE
+        Just "Effect_Ref_write", [ valE, refE ] ->
+          emitDiscardedScalarRefWriteExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields curB alive false valE refE
         Just "Data_Array_ST_poke", [ idxE, valE, arrE ]
           | Just nm <- localVarName arrE
           , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars

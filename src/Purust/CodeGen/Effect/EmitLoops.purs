@@ -25,8 +25,8 @@ import Purust.CodeGen.Types (CountedLoopBounds, EmitExprFn, InlineEffectLoop(..)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, freeVariables, localIdentOf, localVarName, sanitizeIdent, stArrElemRustType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractStateValueBody, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (evalEffectCode, expandSmallDirectEffCalls, extractTailRecCallback, resolveCountedOffsetWith, stripEffectLambda)
-import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, wrapHoistedLoopArraySlices)
-import Purust.CodeGen.Loop.Analysis (analyzeClosedLoopCellWithSelf, analyzeScalarTailRecRecord, wrapClosedLoopCell)
+import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, wrapHoistedLoopArraySlices, wrapHoistedLoopArraySlicesMulti)
+import Purust.CodeGen.Loop.Analysis (analyzeClosedLoopCellWithSelf, analyzeClosedLoopCellWithSelfMany, analyzeScalarTailRecRecord, wrapClosedLoopCell, wrapClosedLoopCellMany)
 import Purust.CodeGen.Effect.EmitSTOps (emitDiscardedIntCellEffect)
 
 emitInlineRefModify ::
@@ -350,51 +350,63 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
               fnCode = boxUnbox renames valueEnums globalClassFields currentMod (Func [ Int ] Any) (inferTypeExpr currentMod aritiesMap globalClassFields bound body) fnRaw
           in "{\n    let __purust_for_lo: i64 = " <> loCode <> ";\n    let __purust_for_hi: i64 = " <> hiCode <> ";\n    let __purust_for_fn = " <> fnCode <> ";\n    for __purust_for_i in __purust_for_lo..__purust_for_hi {\n        (" <> evalEffectCode "(__purust_for_fn)(__purust_for_i)" <> ").drop_fast();\n" <> exnCheck <> "    }\n    crate::Value::Unit\n}"
     InlineWhileLoop isEff cond body ->
-      let condReal = stripEffectLambda cond
-          bodyReal = stripEffectLambda body
+      let condReal = expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda cond)
+          bodyReal = expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda body)
           loopAlive = Set.union alive (Set.union (freeVariables condReal) (freeVariables bodyReal))
-          mbDirectBoolCond = case matchScalarRefRead currentMod reuseContext condReal of
-            Just { valVar, scalarTy: Boolean } -> Just valVar
-            _ ->
-              if not isEff
-                && executesInEffectBlockWith reuseContext currentMod condReal
-                && inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap globalClassFields bound condReal == Just Boolean
-              then Just (emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedEffScalar = Just Boolean, targetUnboxedRet = Nothing }) Nothing aritiesMap globalClassFields bound loopAlive true condReal)
-              else Nothing
-          bodyStmt = case if not isEff then emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound loopAlive bodyReal else Nothing of
-            Just s -> s <> ";"
-            Nothing -> "(" <> execEff reuseContext bound loopAlive bodyReal <> ").drop_fast();"
+          emitWhileCore r =
+            let mbDirectBoolCond = case matchScalarRefRead currentMod r condReal of
+                  Just { valVar, scalarTy: Boolean } -> Just valVar
+                  _ ->
+                    if not isEff
+                      && executesInEffectBlockWith r currentMod condReal
+                      && inferEffectScalarLeafTyWith valueEnums currentMod r aritiesMap globalClassFields bound condReal == Just Boolean
+                    then Just (emitExpr renames valueEnums currentMod allZeroArity (r { targetUnboxedEffScalar = Just Boolean, targetUnboxedRet = Nothing }) Nothing aritiesMap globalClassFields bound loopAlive true condReal)
+                    else Nothing
+                bodyStmt = case if not isEff then emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r aritiesMap globalClassFields bound loopAlive bodyReal else Nothing of
+                  Just s -> s <> ";"
+                  Nothing -> "(" <> execEff r bound loopAlive bodyReal <> ").drop_fast();"
+            in if isEff then
+              let condCheck = case matchScalarRefRead currentMod r condReal of
+                    Just { valVar, scalarTy: Boolean } ->
+                      "if purust_core::fast_exn::has_pending() || !" <> valVar <> " { break; }"
+                    _ ->
+                      "let __purust_w_cond = " <> execEff r bound loopAlive condReal <> ";\n        if purust_core::fast_exn::has_pending() || !__purust_w_cond.unwrap_bool() { break; }"
+              in "{\n    loop {\n        " <> condCheck <> "\n        " <> bodyStmt <> "\n        if purust_core::fast_exn::has_pending() { break; }\n    }\n    crate::Value::Unit\n}"
+            else
+              let condExpr = case mbDirectBoolCond of
+                    Just b -> b
+                    Nothing -> "(" <> execEff r bound loopAlive condReal <> ").unwrap_bool()"
+              in "{\n    while " <> condExpr <> " {\n        " <> bodyStmt <> "\n    }\n    crate::Value::Unit\n}"
       in if isEff then
-        let condCheck = case matchScalarRefRead currentMod reuseContext condReal of
-              Just { valVar, scalarTy: Boolean } ->
-                "if purust_core::fast_exn::has_pending() || !" <> valVar <> " { break; }"
-              _ ->
-                "let __purust_w_cond = " <> execEff reuseContext bound loopAlive condReal <> ";\n        if purust_core::fast_exn::has_pending() || !__purust_w_cond.unwrap_bool() { break; }"
-        in "{\n    loop {\n        " <> condCheck <> "\n        " <> bodyStmt <> "\n        if purust_core::fast_exn::has_pending() { break; }\n    }\n    crate::Value::Unit\n}"
-      else
-        let condExpr = case mbDirectBoolCond of
-              Just b -> b
-              Nothing -> "(" <> execEff reuseContext bound loopAlive condReal <> ").unwrap_bool()"
-        in "{\n    while " <> condExpr <> " {\n        " <> bodyStmt <> "\n    }\n    crate::Value::Unit\n}"
+           wrapHoistedLoopArraySlicesMulti valueEnums currentMod globalClassFields reuseContext bound Set.empty [ condReal, bodyReal ] emitWhileCore
+         else
+           let hasCell = isJust (analyzeClosedLoopCellWithSelfMany Nothing valueEnums currentMod reuseContext aritiesMap globalClassFields bound Set.empty [ condReal, bodyReal ])
+               emitWhileCtx ctx isClosed =
+                 if isClosed || not hasCell then
+                   wrapHoistedLoopArraySlicesMulti valueEnums currentMod globalClassFields ctx bound Set.empty [ condReal, bodyReal ] emitWhileCore
+                 else emitWhileCore ctx
+           in wrapClosedLoopCellMany valueEnums currentMod reuseContext aritiesMap globalClassFields bound Set.empty [ condReal, bodyReal ] emitWhileCtx
     InlineUntilLoop isEff cond ->
-      let condReal = stripEffectLambda cond
+      let condReal = expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda cond)
           loopAlive = Set.union alive (freeVariables condReal)
-          mbDirectBoolCond = case matchScalarRefRead currentMod reuseContext condReal of
-            Just { valVar, scalarTy: Boolean } -> Just valVar
-            _ ->
-              if not isEff
-                && executesInEffectBlockWith reuseContext currentMod condReal
-                && inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap globalClassFields bound condReal == Just Boolean
-              then Just (emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedEffScalar = Just Boolean, targetUnboxedRet = Nothing }) Nothing aritiesMap globalClassFields bound loopAlive true condReal)
-              else Nothing
-      in if isEff then
-        let condCode = execEff reuseContext bound loopAlive condReal
-        in "{\n    loop {\n        let __purust_u_cond = " <> condCode <> ";\n        if purust_core::fast_exn::has_pending() || __purust_u_cond.unwrap_bool() { break; }\n    }\n    crate::Value::Unit\n}"
-      else
-        let condExpr = case mbDirectBoolCond of
-              Just b -> b
-              Nothing -> "(" <> execEff reuseContext bound loopAlive condReal <> ").unwrap_bool()"
-        in "{\n    while !(" <> condExpr <> ") {}\n    crate::Value::Unit\n}"
+          emitUntilLoop r =
+            let mbDirectBoolCond = case matchScalarRefRead currentMod r condReal of
+                  Just { valVar, scalarTy: Boolean } -> Just valVar
+                  _ ->
+                    if not isEff
+                      && executesInEffectBlockWith r currentMod condReal
+                      && inferEffectScalarLeafTyWith valueEnums currentMod r aritiesMap globalClassFields bound condReal == Just Boolean
+                    then Just (emitExpr renames valueEnums currentMod allZeroArity (r { targetUnboxedEffScalar = Just Boolean, targetUnboxedRet = Nothing }) Nothing aritiesMap globalClassFields bound loopAlive true condReal)
+                    else Nothing
+            in if isEff then
+              let condCode = execEff r bound loopAlive condReal
+              in "{\n    loop {\n        let __purust_u_cond = " <> condCode <> ";\n        if purust_core::fast_exn::has_pending() || __purust_u_cond.unwrap_bool() { break; }\n    }\n    crate::Value::Unit\n}"
+            else
+              let condExpr = case mbDirectBoolCond of
+                    Just b -> b
+                    Nothing -> "(" <> execEff r bound loopAlive condReal <> ").unwrap_bool()"
+              in "{\n    while !(" <> condExpr <> ") {}\n    crate::Value::Unit\n}"
+      in wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields reuseContext bound Set.empty condReal emitUntilLoop
     InlineForeachLoop isEff arr body ->
       let aliveForArr = Set.union alive (freeVariables body)
           arrRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForArr false arr

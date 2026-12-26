@@ -2,7 +2,7 @@ use std::ptr::NonNull;
 use std::alloc::{alloc, dealloc, Layout};
 use std::cell::{Cell, RefCell, RefMut, UnsafeCell};
 use std::mem::{ManuallyDrop, MaybeUninit};
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 use std::sync::OnceLock;
 
 /// Single-threaded interior-mutable lock matching the threaded `Mutex` API.
@@ -19,6 +19,61 @@ impl<T> CellLock<T> {
     #[inline(always)]
     pub fn lock(&self) -> CellLockGuard<'_, T> {
         self.0.borrow_mut()
+    }
+}
+
+/// Zero-overhead interior-mutable cell dedicated to rank-2 `ST` state (`STArray`, `STRef`).
+/// Debug builds guard against reentrant borrows; release builds compile to raw pointer access.
+pub struct STCell<T> {
+    value: UnsafeCell<T>,
+    #[cfg(debug_assertions)]
+    borrowed: Cell<bool>,
+}
+
+pub struct STCellGuard<'a, T> {
+    cell: &'a STCell<T>,
+}
+
+impl<T> Deref for STCellGuard<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        unsafe { &*self.cell.value.get() }
+    }
+}
+
+impl<T> DerefMut for STCellGuard<'_, T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.cell.value.get() }
+    }
+}
+
+impl<T> Drop for STCellGuard<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        self.cell.borrowed.set(false);
+    }
+}
+
+impl<T> STCell<T> {
+    #[inline(always)]
+    pub fn new(value: T) -> Self {
+        Self {
+            value: UnsafeCell::new(value),
+            #[cfg(debug_assertions)]
+            borrowed: Cell::new(false),
+        }
+    }
+
+    #[inline(always)]
+    pub fn lock(&self) -> STCellGuard<'_, T> {
+        #[cfg(debug_assertions)]
+        {
+            assert!(!self.borrowed.replace(true), "STCell: reentrant borrow");
+        }
+        STCellGuard { cell: self }
     }
 }
 
@@ -2076,5 +2131,33 @@ mod tests {
         });
         assert_eq!(cell2.force(|f| f()), 42);
         assert_eq!(observed.get(), 1);
+    }
+
+    #[test]
+    fn test_st_cell_basic_and_panic_recovery() {
+        let cell = STCell::new(vec![1_i64, 2]);
+        {
+            let mut g = cell.lock();
+            g.push(3);
+        }
+        assert_eq!(*cell.lock(), vec![1, 2, 3]);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut g = cell.lock();
+            g.push(4);
+            panic!("intentional unwind");
+        }));
+        assert!(res.is_err());
+        assert_eq!(*cell.lock(), vec![1, 2, 3, 4]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn test_st_cell_debug_reentrant_panics() {
+        let cell = STCell::new(10_i64);
+        let _g1 = cell.lock();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g2 = cell.lock();
+        }));
+        assert!(res.is_err());
     }
 }

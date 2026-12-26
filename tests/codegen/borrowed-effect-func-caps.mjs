@@ -344,6 +344,16 @@ fn Control_Monad_ST_Internal_write_cell_now(v: Value, c: &perceus_ptr::CellLock<
     *c.lock() = v;
     Value::Unit
 }
+fn Control_Monad_ST_Internal_read_int_ref_now(r: &Value) -> i64 { Control_Monad_ST_Internal_read_ref_now(r).into_int() }
+fn Control_Monad_ST_Internal_read_number_ref_now(r: &Value) -> f64 { Control_Monad_ST_Internal_read_ref_now(r).into_number() }
+fn Control_Monad_ST_Internal_read_bool_ref_now(r: &Value) -> bool { Control_Monad_ST_Internal_read_ref_now(r).into_bool() }
+fn Control_Monad_ST_Internal_read_char_ref_now(r: &Value) -> char { Control_Monad_ST_Internal_read_ref_now(r).into_char() }
+fn Control_Monad_ST_Internal_write_int_ref_unit(v: i64, r: &Value) { Control_Monad_ST_Internal_write_ref_now(mk_int(v), r).drop_fast(); }
+fn Control_Monad_ST_Internal_write_number_ref_unit(v: f64, r: &Value) { Control_Monad_ST_Internal_write_ref_now(mk_number(v), r).drop_fast(); }
+fn Control_Monad_ST_Internal_write_bool_ref_unit(v: bool, r: &Value) { Control_Monad_ST_Internal_write_ref_now(mk_bool(v), r).drop_fast(); }
+fn Control_Monad_ST_Internal_write_char_ref_unit(v: char, r: &Value) { Control_Monad_ST_Internal_write_ref_now(mk_char(v), r).drop_fast(); }
+fn Control_Monad_ST_Internal_read_int_cell_now(c: &perceus_ptr::CellLock<Value>) -> i64 { Control_Monad_ST_Internal_read_cell_now(c).into_int() }
+fn Control_Monad_ST_Internal_write_int_cell_unit(v: i64, c: &perceus_ptr::CellLock<Value>) { Control_Monad_ST_Internal_write_cell_now(mk_int(v), c).drop_fast(); }
 
 ${modSrc}
 

@@ -26,6 +26,7 @@ import Purust.CodeGen.List.Analysis (matchStackListTagTest)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarTagTest)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.Array.AutoPar (ParOpKind(..), analyzeParBody)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr)
 import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
@@ -199,15 +200,13 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         "(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().array_len() as i64)"
                   NeutralExpr (Accessor recBase (GetProp k))
                     | Just bNm <- localVarName recBase
-                    , not (Map.member bNm reuseContext.unboxedVars)
-                    , not (Map.member bNm reuseContext.unboxedRecStateVars)
-                    , not (Map.member bNm reuseContext.directRecPtrVars)
+                    , isDirectValueLocal reuseContext bNm
                     , bTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
                     , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
                     , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
                     , Set.member k rec.fieldSet
                     , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
-                        let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+                        let refE = borrowValueLocalExpr reuseContext bNm
                         in "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().array_len() } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ").array_len() } } as i64)"
                   _ -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.worklistTupleParams of
                     Just wl -> "(" <> wl.curVar <> ".len() as i64)"
@@ -217,11 +216,7 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         Just sv -> "(" <> sv <> ".len() as i64)"
                         Nothing -> case localVarName a of
                           Just aNm
-                            | not (Map.member aNm reuseContext.unboxedVars)
-                            , not (Map.member aNm reuseContext.snocVecParams)
-                            , not (Map.member aNm reuseContext.snocStrParams)
-                            , not (Map.member aNm reuseContext.stackListParams)
-                            , not (Map.member aNm reuseContext.twoListQueues)
+                            | isDirectValueLocal reuseContext aNm
                             , codegenExprTypeWithValueEnums valueEnums currentMod false aTy == "crate::UnknownType" ->
                                 "((" <> aNm <> ").array_len() as i64)"
                           _ -> "((" <> boxUnbox renames valueEnums globalClassFields currentMod Any aTy (mkAStrRaw unit) <> ").array_len() as i64)"

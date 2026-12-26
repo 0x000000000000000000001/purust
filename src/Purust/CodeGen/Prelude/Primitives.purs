@@ -422,6 +422,21 @@ primitivesRuntimeSource =
   "pub fn mk_number_array(val: Vec<f64>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::NumberArray(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
   "    #[inline(always)]\n" <>
   "pub fn mk_float32_array(val: Vec<f32>) -> UnknownType { if val.is_empty() { Value::EmptyArray } else { Value::Float32Array(perceus_ptr::PerceusPtr::new(val)) } }\n\n" <>
+  "pub trait PurustVecLike<T> {\n" <>
+  "    fn purust_new_vec() -> Self;\n" <>
+  "    fn purust_as_slice(&self) -> &[T];\n" <>
+  "    fn purust_make_mut(&mut self) -> &mut Vec<T>;\n" <>
+  "}\n" <>
+  "impl<T> PurustVecLike<T> for Vec<T> {\n" <>
+  "    #[inline(always)] fn purust_new_vec() -> Self { Vec::new() }\n" <>
+  "    #[inline(always)] fn purust_as_slice(&self) -> &[T] { self.as_slice() }\n" <>
+  "    #[inline(always)] fn purust_make_mut(&mut self) -> &mut Vec<T> { self }\n" <>
+  "}\n" <>
+  "impl<T: Clone> PurustVecLike<T> for perceus_ptr::PerceusPtr<Vec<T>> {\n" <>
+  "    #[inline(always)] fn purust_new_vec() -> Self { perceus_ptr::PerceusPtr::new(Vec::new()) }\n" <>
+  "    #[inline(always)] fn purust_as_slice(&self) -> &[T] { self.as_slice() }\n" <>
+  "    #[inline(always)] fn purust_make_mut(&mut self) -> &mut Vec<T> { perceus_ptr::PerceusPtr::make_mut(self) }\n" <>
+  "}\n\n" <>
   "    #[inline(always)]\n" <>
   "pub fn mk_bytes_shared(val: Vec<u8>) -> std::rc::Rc<Vec<u8>> { std::rc::Rc::new(val) }\n\n" <>
   "    #[inline(always)]\n" <>

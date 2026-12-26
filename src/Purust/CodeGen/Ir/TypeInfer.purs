@@ -136,6 +136,14 @@ inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr expr) =
         isUnknownReprRefinement t = case unwrapType t of
           Record (Row _ Nothing) -> true
           Array el | Record (Row _ Nothing) <- unwrapType el -> true
+          ADT nm fqn _ ->
+            nm == "STRef" || nm == "Ref"
+              || nm == "Control.Monad.ST.Internal.STRef"
+              || nm == "Control.Monad.ST.Ref.STRef"
+              || nm == "Effect.Ref.Ref"
+              || fqn == [ "Control", "Monad", "ST", "Internal", "STRef" ]
+              || fqn == [ "Control", "Monad", "ST", "Ref", "STRef" ]
+              || fqn == [ "Effect", "Ref", "Ref" ]
           _ -> false
         findFieldTy (ADT _ fqn _) =
           let modStr = String.joinWith "_" (Array.dropEnd 1 fqn)

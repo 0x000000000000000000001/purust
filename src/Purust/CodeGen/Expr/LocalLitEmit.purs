@@ -22,7 +22,7 @@ import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), Level)
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Level)
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.Analysis.RecordLayouts (RecordFieldKind(..), fieldKindExprType, fieldKindStoreExpr, isFlatArrayRecord, isInlineCopyRecord, lookupRecordFieldKind, matchesTargetRecordStruct, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, copyScalarType)
@@ -30,8 +30,10 @@ import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, boxedTyForUnboxed, inferT
 import Purust.CodeGen.Ir.Simplify (collectPropBases, expandLocalFnCaptures, mkDeadRecPlan, setupDeadRec)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars, convertUnboxedRet, onlyBorrowedRefPropUses)
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, localIdentOf, localVarName, recordFieldIdent, recordStructName, sanitizeIdent, unwrapType)
-import Purust.CodeGen.Types (ArrayPushTarget(..), ExprCtx, LinearLoopMapKind(..), UnboxedRetKind(..))
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, localIdentOf, localVarName, recordFieldIdent, recordStructName, sanitizeIdent, stArrElemType, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
+import Purust.CodeGen.Types (ArrayPushTarget(..), ExprCtx, LinearLoopMapKind(..), STArrElemKind(..), UnboxedRetKind(..))
 import Purust.Opt.UnboxedRecState (withMovableRecStateVars)
 import Purust.Utf16 (rustCharLiteral, rustStrLiteral)
 
@@ -129,21 +131,83 @@ emitEffectClosure { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
 
 emitAccessorIndexArm :: ExprCtx -> NeutralExpr -> Int -> String
 emitAccessorIndexArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, mbLoop, aritiesMap, globalClassFields, bound, alive } base index =
-  case viewSliceOf mbLoop base of
-    Just view ->
-      if view.int32 then "(" <> view.arg <> "[" <> show index <> "] as i64)"
-      else if not view.boxed then view.arg <> "[" <> show index <> "]"
-      else
-        let baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
-        in case unwrapType baseTy of
-          Array Int -> "match &" <> view.arg <> "[" <> show index <> "] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
-          _ -> view.arg <> "[" <> show index <> "].clone()"
-    Nothing ->
-      let baseCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference alive (borrowedReadVars base)) false base
-          baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
-      in case unwrapType baseTy of
-        Array Int -> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any baseTy baseCode <> ").array_get_int(" <> show index <> ")"
-        _ -> "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any baseTy baseCode <> ").array_get(" <> show index <> ")"
+  let baseTy = inferTypeExpr currentMod aritiesMap globalClassFields bound base
+      idxStr = show index
+      getMethod = case unwrapType baseTy of
+        Array Int -> "array_get_int"
+        Array Number -> "array_get_number"
+        Array elT | isFloat32Type elT -> "array_get_float32"
+        _ -> "array_get"
+      unboxValElem elRef = case unwrapType baseTy of
+        Array Int -> "match " <> elRef <> " { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"
+        Array Number -> "match " <> elRef <> " { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() }"
+        Array elT | isFloat32Type elT -> "match " <> elRef <> " { purust_core::Value::Float32(__n) => *__n, __v => __v.unwrap_float32() }"
+        _ -> "(" <> elRef <> ").clone()"
+      fallbackRead _ = case stripCodegenWrappers base of
+        NeutralExpr (Accessor recBase (GetProp k))
+          | Just bNm <- localVarName recBase
+          , Just (UnboxedRecord fs) <- Map.lookup bNm reuseContext.unboxedVars
+          , Just fIdx <- Array.findIndex (\(Tuple fk _) -> fk == k) fs
+          , Just (Tuple _ Any) <- Array.index fs fIdx ->
+              "((" <> bNm <> "." <> show fIdx <> ")." <> getMethod <> "(" <> idxStr <> "))"
+        NeutralExpr (Accessor recBase (GetProp k))
+          | Just bNm <- localVarName recBase
+          , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+          , Set.member k dr.fieldSet
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+              "(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> getMethod <> "(" <> idxStr <> "))"
+        NeutralExpr (Accessor recBase (GetProp k))
+          | Just bNm <- localVarName recBase
+          , isDirectValueLocal reuseContext bNm
+          , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+          , codegenExprTypeWithValueEnums valueEnums currentMod false recBaseTy == "crate::UnknownType"
+          , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
+          , Set.member k rec.fieldSet
+          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+              let refE = borrowValueLocalExpr reuseContext bNm
+              in "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> getMethod <> "(" <> idxStr <> ") } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")." <> getMethod <> "(" <> idxStr <> ") } })"
+        _ -> case localVarName base of
+          Just bNm
+            | isDirectValueLocal reuseContext bNm
+            , codegenExprTypeWithValueEnums valueEnums currentMod false baseTy == "crate::UnknownType" ->
+                "(" <> bNm <> ")." <> getMethod <> "(" <> idxStr <> ")"
+          _ ->
+            let baseCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference alive (borrowedReadVars base)) false base
+            in "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any baseTy baseCode <> ")." <> getMethod <> "(" <> idxStr <> ")"
+  in case viewSliceOf mbLoop base of
+    Just view | index >= 0 ->
+      if view.int32 then "(" <> view.arg <> "[" <> idxStr <> "] as i64)"
+      else if not view.boxed then view.arg <> "[" <> idxStr <> "]"
+      else unboxValElem ("&" <> view.arg <> "[" <> idxStr <> "]")
+    _ | index >= 0 -> case localVarName base >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
+      Just (Tuple nm sliceVar) ->
+        if Set.member nm reuseContext.int32SliceVars then "(" <> sliceVar <> "[" <> idxStr <> "] as i64)"
+        else sliceVar <> "[" <> idxStr <> "]"
+      Nothing -> case localVarName base >>= flip Map.lookup reuseContext.numArraySliceVars of
+        Just sliceVar -> sliceVar <> "[" <> idxStr <> "]"
+        Nothing -> case localVarName base >>= flip Map.lookup reuseContext.f32ArraySliceVars of
+          Just sliceVar -> sliceVar <> "[" <> idxStr <> "]"
+          Nothing -> case Tuple (localVarName base >>= flip Map.lookup reuseContext.flatRecSliceVars) (localVarName base >>= flip Map.lookup reuseContext.boxedArraySliceVars) of
+            Tuple (Just fr) _ -> "purust_core::" <> fr.structName <> "::into_value(" <> fr.sliceVar <> "[" <> idxStr <> "].clone())"
+            Tuple Nothing (Just sliceVar) -> unboxValElem ("&" <> sliceVar <> "[" <> idxStr <> "]")
+            Tuple Nothing Nothing -> case localVarName base >>= flip Map.lookup reuseContext.borrowedFrozenSTArrs of
+              Just fz ->
+                let expectedOutTy = case unwrapType baseTy of
+                      Array Int -> Int
+                      Array Number -> Number
+                      Array elT | isFloat32Type elT -> elT
+                      _ -> Any
+                    rawElem = case fz.elemKind of
+                      STArrInt -> "(" <> fz.vecVar <> "[" <> idxStr <> "] as i64)"
+                      STArrNumber -> fz.vecVar <> "[" <> idxStr <> "]"
+                      STArrBool -> fz.vecVar <> "[" <> idxStr <> "]"
+                      STArrAdt _ _ _ -> fz.vecVar <> "[" <> idxStr <> "].clone()"
+                      STArrBoxed -> unboxValElem ("&" <> fz.vecVar <> "[" <> idxStr <> "]")
+                in case fz.elemKind of
+                  STArrBoxed -> rawElem
+                  _ -> boxUnbox renames valueEnums globalClassFields currentMod expectedOutTy (stArrElemType fz.elemKind) rawElem
+              Nothing -> fallbackRead unit
+    _ -> fallbackRead unit
 
 emitVarArm :: ExprCtx -> Qualified Ident -> String
 emitVarArm { renames, valueEnums, currentMod, reuseContext, aritiesMap, globalClassFields, bound, alive, inEffectBlock, expr } (Qualified mbMod (Ident name)) =

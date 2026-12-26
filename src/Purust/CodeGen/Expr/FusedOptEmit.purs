@@ -22,7 +22,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.CodeGen.Types (FlatMapKind(..), ReuseContext, LoopContext, FusedOptCall(..), EmitExprFn, STArrElemKind(..), UnboxedRetKind(..))
-import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, classifyOrderingTag, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractFinalRetType, freeVariables, isTrivialPureArg, localIdentOf, localVarName, recordFieldIdent, sanitizeIdent, strVarIsBorrowSafe, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, shadowReuseVars)
@@ -206,9 +206,9 @@ emitFusedOptExpr emitExpr renames valueEnums currentMod allZeroArity reuseContex
                Tuple ("let " <> tag <> " = " <> emitBoxed Any argAlive e <> "; ") (tag <> ".unwrap_string_ref()")
     emitBorrowedAny tag argAlive e = case stripCodegenWrappers e of
       _ | Just nm <- localVarName e
-        , not (Map.member nm reuseContext.unboxedVars)
+        , isDirectValueLocal reuseContext nm
         , codegenExprTypeWithValueEnums valueEnums currentMod false (fromMaybe Any (Map.lookup nm bound)) == "crate::UnknownType" ->
-          Tuple "" (if Set.member nm reuseContext.borrowedRefValVars then nm else "(&" <> nm <> ")")
+          Tuple "" ("(" <> borrowValueLocalExpr reuseContext nm <> ")")
       NeutralExpr (Accessor base (GetCtorField (Qualified mbMod _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
         | Just bNm <- localVarName base
         , not (Map.member bNm reuseContext.stackListParams)

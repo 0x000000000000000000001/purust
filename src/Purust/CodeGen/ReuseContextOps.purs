@@ -9,6 +9,8 @@ module Purust.CodeGen.ReuseContextOps
   , enterClosureScope
   , hasOutlineBlockingContext
   , isSpecialLocalVar
+  , isDirectValueLocal
+  , borrowValueLocalExpr
   , firstLazy
   , firstLazyOr
   , isDeadPureNullary
@@ -368,6 +370,55 @@ isSpecialLocalVar r v =
     || Set.member v r.smallMulIntVars
     || Set.member v r.smallMulMaybeIntVars
 
+-- | True when local variable `v` (whose PureScript type lowers to
+-- | `crate::UnknownType`) is bound in Rust directly as either an owned `Value`
+-- | or a borrowed `&Value` (`borrowedRefValVars`), so read-only `&self`
+-- | methods and `&Value` borrows can use `v` directly without cloning.
+isDirectValueLocal :: ReuseContext -> String -> Boolean
+isDirectValueLocal r v =
+  not
+    ( Map.member v r.intRefVars
+        || Map.member v r.valRefVars
+        || Map.member v r.intSTArrVars
+        || Set.member v r.sliceOnlyIntVars
+        || Map.member v r.scalarizedRecExitVars
+        || Map.member v r.directRecPtrVars
+        || Map.member v r.ownedDirectRecVars
+        || Map.member v r.borrowedTupleVars
+        || Map.member v r.unboxedTupleElemVars
+        || Map.member v r.worklistTupleParams
+        || Map.member v r.worklistNextVars
+        || Map.member v r.flatMapVars
+        || Map.member v r.hoistedForeignObjVars
+        || Map.member v r.linearLoopMaps
+        || Map.member v r.linearMapScalarRec
+        || Map.member v r.stackListParams
+        || Map.member v r.twoListQueues
+        || Map.member v r.unboxedVars
+        || Map.member v r.unboxedRecStateVars
+        || Map.member v r.unboxedLocalRecs
+        || Map.member v r.snocVecParams
+        || Map.member v r.snocStrParams
+        || Set.member v r.stackStrAccParams
+        || Map.member v r.hoParamVars
+        || Map.member v r.lazySelfVars
+        || Map.member v r.deferredDirectEffVars
+        || Map.member v r.localDirectFns
+        || Set.member v r.borrowedStrVars
+        || Set.member v r.borrowedAdtVars
+        || Set.member v r.borrowedRcAdtVars
+        || Set.member v r.borrowedFuncVars
+        || Set.member v r.stackStrVars
+        || Set.member v r.localInt32Vars
+        || isArenaLocalVar r.activeArena v
+        || isArenaRcInVar r.activeArena v
+    )
+
+-- | Borrow a direct Value local as `&crate::UnknownType` without cloning.
+borrowValueLocalExpr :: ReuseContext -> String -> String
+borrowValueLocalExpr r v =
+  if Set.member v r.borrowedRefValVars then v else "&" <> v
+
 isDeadPureNullary :: NeutralExpr -> Boolean
 isDeadPureNullary e = case stripCodegenWrappers e of
   NeutralExpr (CtorSaturated _ _ _ _ fs) -> Array.null fs
@@ -445,6 +496,7 @@ emptyReuseContext =
   , intRefVars: Map.empty
   , valRefVars: Map.empty
   , intSTArrVars: Map.empty
+  , hasLockedOuterSTArr: false
   , intArraySliceVars: Map.empty
   , int32SliceVars: Set.empty
   , sliceOnlyIntVars: Set.empty

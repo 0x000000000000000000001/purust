@@ -426,6 +426,14 @@ mod Purs_Control_Monad_ST_Internal {
         *r.unwrap_class::<StCell>().0.lock() = v.clone();
         v
     }
+    pub fn Control_Monad_ST_Internal_read_int_ref_now(r: &crate::UnknownType) -> i64 { Control_Monad_ST_Internal_read_ref_now(r).into_int() }
+    pub fn Control_Monad_ST_Internal_read_number_ref_now(r: &crate::UnknownType) -> f64 { Control_Monad_ST_Internal_read_ref_now(r).into_number() }
+    pub fn Control_Monad_ST_Internal_read_bool_ref_now(r: &crate::UnknownType) -> bool { Control_Monad_ST_Internal_read_ref_now(r).into_bool() }
+    pub fn Control_Monad_ST_Internal_read_char_ref_now(r: &crate::UnknownType) -> char { Control_Monad_ST_Internal_read_ref_now(r).into_char() }
+    pub fn Control_Monad_ST_Internal_write_int_ref_unit(v: i64, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_ref_now(crate::mk_int(v), r).drop_fast(); }
+    pub fn Control_Monad_ST_Internal_write_number_ref_unit(v: f64, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_ref_now(crate::mk_number(v), r).drop_fast(); }
+    pub fn Control_Monad_ST_Internal_write_bool_ref_unit(v: bool, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_ref_now(crate::mk_bool(v), r).drop_fast(); }
+    pub fn Control_Monad_ST_Internal_write_char_ref_unit(v: char, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_ref_now(crate::mk_char(v), r).drop_fast(); }
     pub fn Control_Monad_ST_Internal_new(v: crate::UnknownType) -> crate::UnknownType {
         crate::UnknownType::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |_| Control_Monad_ST_Internal_new_now(v.clone()))))
     }

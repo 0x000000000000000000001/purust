@@ -26,7 +26,7 @@ import Purust.CodeGen.Loop.Analysis (borrowedReadVars, isBorrowableLocal)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.PrimEmit (emitStringAppendChain)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
-import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, isArenaLocalVar, isArenaRcInVar, isDirectValueLocal)
 import Purust.Opt.STArrayOpt (shiftFromPowerOfTwoMask)
 
 emitPrimOp2Arm :: ExprCtx -> BackendOperator2 -> NeutralExpr -> NeutralExpr -> String
@@ -302,8 +302,10 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
             "(" <> emitI32 aliveForA a <> " " <> sym <> " " <> emitI32 alive b <> ")"
           else
             "(" <> aStrInt unit <> " " <> sym <> " " <> bStrInt unit <> ")"
-        idxExprCode _ =
-          if hasInt32 && isNative32 b then emitI32 alive b else bStrInt unit
+        idxExprCodeWith idxAlive =
+          if hasInt32 && isNative32 b then emitI32 idxAlive b
+          else scalarOperand idxAlive Int b bTy (\_ -> emitExpr renames valueEnums currentMod allZeroArity reuseContext bLoop aritiesMap globalClassFields bound idxAlive false b)
+        idxExprCode _ = idxExprCodeWith alive
     in case op of
       OpIntNum OpAdd ->
         if hasInt32 && (isNative32 a || isNative32 b)
@@ -486,23 +488,17 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                       Just ("(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> callSuffix <> ")")
                 NeutralExpr (Accessor recBase (GetProp k))
                   | Just bNm <- localVarName recBase
-                  , not (Map.member bNm reuseContext.unboxedVars)
-                  , not (Map.member bNm reuseContext.unboxedRecStateVars)
-                  , not (Map.member bNm reuseContext.directRecPtrVars)
+                  , isDirectValueLocal reuseContext bNm
                   , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
                   , codegenExprTypeWithValueEnums valueEnums currentMod false recBaseTy == "crate::UnknownType"
                   , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
                   , Set.member k rec.fieldSet
                   , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
-                      let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
+                      let refE = borrowValueLocalExpr reuseContext bNm
                       in Just ("({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()" <> callSuffix <> " } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")" <> callSuffix <> " } })")
                 _ -> case localVarName arrBase of
                   Just aNm
-                    | not (Map.member aNm reuseContext.unboxedVars)
-                    , not (Map.member aNm reuseContext.snocVecParams)
-                    , not (Map.member aNm reuseContext.snocStrParams)
-                    , not (Map.member aNm reuseContext.stackListParams)
-                    , not (Map.member aNm reuseContext.twoListQueues)
+                    | isDirectValueLocal reuseContext aNm
                     , codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound arrBase) == "crate::UnknownType" ->
                         Just ("((" <> aNm <> ")" <> callSuffix <> ")")
                   _ -> Nothing
@@ -626,14 +622,43 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         STArrBoxed -> rawElem
                         _ -> boxUnbox renames valueEnums globalClassFields currentMod expectedOutTy (stArrElemType fz.elemKind) rawElem
                     Nothing ->
-                      let aStrRawBorrowed = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
-                          aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
-                          indexed = "(" <> aStr <> ").array_get((" <> idxCode <> ") as usize)"
-                      in case unwrapType aTy of
-                        Array Int -> "(" <> aStr <> ").array_get_int((" <> idxCode <> ") as usize)"
-                        Array Number -> "(" <> aStr <> ").array_get_number((" <> idxCode <> ") as usize)"
-                        Array elT | isFloat32Type elT -> "(" <> aStr <> ").array_get_float32((" <> idxCode <> ") as usize)"
-                        _ -> indexed
+                      let getMethod = case unwrapType aTy of
+                            Array Int -> "array_get_int"
+                            Array Number -> "array_get_number"
+                            Array elT | isFloat32Type elT -> "array_get_float32"
+                            _ -> "array_get"
+                      in case stripCodegenWrappers a of
+                        NeutralExpr (Accessor recBase (GetProp k))
+                          | Just bNm <- localVarName recBase
+                          , Just (UnboxedRecord fs) <- Map.lookup bNm reuseContext.unboxedVars
+                          , Just fIdx <- Array.findIndex (\(Tuple fk _) -> fk == k) fs
+                          , Just (Tuple _ Any) <- Array.index fs fIdx ->
+                              "((" <> bNm <> "." <> show fIdx <> ")." <> getMethod <> "((" <> idxExprCodeWith (Set.insert bNm alive) <> ") as usize))"
+                        NeutralExpr (Accessor recBase (GetProp k))
+                          | Just bNm <- localVarName recBase
+                          , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+                          , Set.member k dr.fieldSet
+                          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+                              "(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> getMethod <> "((" <> idxExprCodeWith (Set.insert bNm alive) <> ") as usize))"
+                        NeutralExpr (Accessor recBase (GetProp k))
+                          | Just bNm <- localVarName recBase
+                          , isDirectValueLocal reuseContext bNm
+                          , recBaseTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+                          , codegenExprTypeWithValueEnums valueEnums currentMod false recBaseTy == "crate::UnknownType"
+                          , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
+                          , Set.member k rec.fieldSet
+                          , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+                              let refE = borrowValueLocalExpr reuseContext bNm
+                              in "({ let __arr_idx = (" <> idxExprCodeWith (Set.insert bNm alive) <> ") as usize; let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> getMethod <> "(__arr_idx) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")." <> getMethod <> "(__arr_idx) } })"
+                        _ -> case localVarName a of
+                          Just aNm
+                            | isDirectValueLocal reuseContext aNm
+                            , codegenExprTypeWithValueEnums valueEnums currentMod false aTy == "crate::UnknownType" ->
+                                "(" <> aNm <> ")." <> getMethod <> "((" <> idxExprCodeWith (Set.insert aNm alive) <> ") as usize)"
+                          _ ->
+                            let aStrRawBorrowed = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference aliveForA (borrowedReadVars a)) false a
+                                aStr = boxUnbox renames valueEnums globalClassFields currentMod Any aTy aStrRawBorrowed
+                            in "(" <> aStr <> ")." <> getMethod <> "((" <> idxCode <> ") as usize)"
       OpNumberNum OpAdd -> "(" <> aStrNum unit <> " + " <> bStrNum unit <> ")"
       OpNumberNum OpSubtract -> "(" <> aStrNum unit <> " - " <> bStrNum unit <> ")"
       OpNumberNum OpMultiply -> "(" <> aStrNum unit <> " * " <> bStrNum unit <> ")"

@@ -5,6 +5,8 @@ module Purust.Cache.RoutingWire
   , readPureFns
   , writeGpuExportMod
   , readGpuExportMod
+  , writeSTWorkers
+  , readSTWorkers
   , insertMaybeGpuExport
   , transitiveDepOwners
   ) where
@@ -21,11 +23,11 @@ import Data.Set as Set
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import PureScript.Backend.Optimizer.CoreFn (DataConstructor, DataDecl, Ident(..), ModuleName(..))
-import Purust.Cache.Bin (BinReader, BinWriter, readStr, readVarInt, writeStr, writeVarInt)
+import Purust.Cache.Bin (BinReader, BinWriter, failReader, readStr, readU8, readVarInt, writeStr, writeU8, writeVarInt)
 import Purust.Cache.Wire.ExprType (WireReader, readExprType, writeExprType)
 import Purust.Cache.Wire.Primitives (readArray, readBool, readMap, readMaybe, readSet, writeArray, writeBool, writeMap, writeMaybe, writeSet)
 import Purust.Cache.Wire.Syntax (readNeutralExpr, writeNeutralExpr)
-import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec)
 
 writePureFnInfo :: BinWriter -> PureFnInfo -> Effect Unit
 writePureFnInfo w info = do
@@ -97,6 +99,76 @@ readGpuExportMod wr = readMaybe wr.r \_ -> do
   newtypeTypes <- readSet wr.r readStr
   newtypeCtors <- readSet wr.r readStr
   pure { name: ModuleName mn, dataDecls, bindings, arities, newtypeTypes, newtypeCtors }
+
+writeSTArrElemKind :: BinWriter -> STArrElemKind -> Effect Unit
+writeSTArrElemKind w = case _ of
+  STArrInt -> writeU8 w 0
+  STArrNumber -> writeU8 w 1
+  STArrBool -> writeU8 w 2
+  STArrBoxed -> writeU8 w 3
+  STArrAdt mn fqn inner -> do
+    writeU8 w 4
+    writeStr w mn
+    writeArray w writeStr fqn
+    writeStr w inner
+
+readSTArrElemKind :: BinReader -> Effect STArrElemKind
+readSTArrElemKind r = readU8 r >>= case _ of
+  0 -> pure STArrInt
+  1 -> pure STArrNumber
+  2 -> pure STArrBool
+  3 -> pure STArrBoxed
+  4 -> STArrAdt <$> readStr r <*> readArray r readStr <*> readStr r
+  _ -> failReader r *> pure STArrBoxed
+
+writeSTWorkerParam :: BinWriter -> STWorkerParam -> Effect Unit
+writeSTWorkerParam w p = do
+  writeVarInt w p.paramIdx
+  writeSTArrElemKind w p.elemKind
+  writeBool w p.readOnly
+
+readSTWorkerParam :: BinReader -> Effect STWorkerParam
+readSTWorkerParam r = do
+  paramIdx <- readVarInt r
+  elemKind <- readSTArrElemKind r
+  readOnly <- readBool r
+  pure { paramIdx, elemKind, readOnly }
+
+writeSTWorkerRetKind :: BinWriter -> STWorkerRetKind -> Effect Unit
+writeSTWorkerRetKind w = case _ of
+  STRetBoxed -> writeU8 w 0
+  STRetScalar t -> writeU8 w 1 *> writeExprType w t
+  STRetRecord fs -> writeU8 w 2 *> writeArray w (\w' (Tuple k t) -> writeStr w' k *> writeExprType w' t) fs
+
+readSTWorkerRetKind :: WireReader -> Effect STWorkerRetKind
+readSTWorkerRetKind wr = readU8 wr.r >>= case _ of
+  0 -> pure STRetBoxed
+  1 -> STRetScalar <$> readExprType wr
+  2 -> STRetRecord <$> readArray wr.r (\r' -> Tuple <$> readStr r' <*> readExprType wr)
+  _ -> failReader wr.r *> pure STRetBoxed
+
+writeSTWorkerSpec :: BinWriter -> STWorkerSpec -> Effect Unit
+writeSTWorkerSpec w s = do
+  writeStr w s.workerName
+  writeVarInt w s.arity
+  writeSet w writeVarInt s.borrowedRefParams
+  writeArray w writeSTWorkerParam s.stParams
+  writeSTWorkerRetKind w s.retKind
+
+readSTWorkerSpec :: WireReader -> Effect STWorkerSpec
+readSTWorkerSpec wr = do
+  workerName <- readStr wr.r
+  arity <- readVarInt wr.r
+  borrowedRefParams <- readSet wr.r readVarInt
+  stParams <- readArray wr.r readSTWorkerParam
+  retKind <- readSTWorkerRetKind wr
+  pure { workerName, arity, captures: [], borrowedRefCaps: Set.empty, borrowedRefParams, stParams, borrowedAdtParam: Nothing, retKind }
+
+writeSTWorkers :: BinWriter -> Map String STWorkerSpec -> Effect Unit
+writeSTWorkers w = writeMap w writeStr writeSTWorkerSpec
+
+readSTWorkers :: WireReader -> Effect (Map String STWorkerSpec)
+readSTWorkers wr = readMap wr.r readStr (\_ -> readSTWorkerSpec wr)
 
 insertMaybeGpuExport :: Maybe GpuExportMod -> Map String GpuExportMod -> Map String GpuExportMod
 insertMaybeGpuExport mb m = case mb of

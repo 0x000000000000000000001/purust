@@ -41,6 +41,7 @@ import Purust.CodeGen.Array.AutoGpuHist (tryEmitSTHistogram)
 import Purust.CodeGen.Array.Emit (emitArrayIntrinsic, emitPartialArrayIntrinsic)
 import Purust.CodeGen.Array.EmitConstTraverse (emitConstArrayTraverse)
 import Purust.CodeGen.Effect.Emit (emitInlineRefModify, emitInlineEffectLoop, emitTailRecPure, emitTailRecEffect, emitDirectStateIdTraverse, emitSTArrPokeExpr, emitValRefApp, tryEmitSTWorkerCall)
+import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowLastDirectCall, emitScalarRefReadExpr)
 import Purust.CodeGen.Expr.AppEmit (genApp)
 
 emitAppArm :: ExprCtx -> NeutralExpr -> NonEmptyArray.NonEmptyArray NeutralExpr -> String
@@ -638,31 +639,16 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                  in Just { code: "{\n    " <> String.joinWith "\n    " (capBinds <> argBinds) <>
                                           "\n    purust_core::Value::Func1(purust_core::Func1::Shared(std::rc::Rc::new(move |mut _u: crate::UnknownType| -> crate::UnknownType {\n        _u.drop_fast();\n        " <>
                                           lInfo.fnName <> "(" <> String.joinWith ", " thunkCallArgs <> ")\n    })))\n}", alreadyUnboxed: false }
-                  emitDirectNow _ = if inEffectBlock && isJust mbDirectFn then map (\nowFn ->
-                    let argsFree = map freeVariables argsArr
-                        lastIdx = Array.length argsArr - 1
-                        argCodes = Array.mapWithIndex (\i arg ->
-                          if nowFn.borrowLast && i == lastIdx then
-                            case nowFn.hoistedCell of
-                              Just cellVar -> "&" <> cellVar
-                              Nothing -> case localVarName arg of
-                                Just arrVar | codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound arg) == "crate::UnknownType" ->
-                                  "&" <> arrVar
-                                _ ->
-                                  let argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false arg
-                                      argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
-                                  in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any argTy argCode <> ")"
-                          else
-                            let subsequent = Array.drop (i + 1) argsFree
-                                aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
-                                argCode = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForArg false arg
-                                argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
-                                expectedArgTy = case nowFn.paramTypes of
-                                  Just tys -> fromMaybe Any (Array.index tys i)
-                                  Nothing -> Any
-                            in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
-                        ) argsArr
-                    in nowFn.target <> "(" <> String.joinWith ", " argCodes <> ")") (directNowEffectCall reuseContext.hoistedRefs currentMod fn argsArr) else Nothing
+                  emitDirectNow _ =
+                    if not inEffectBlock || isNothing mbDirectFn then Nothing
+                    else case mbDirectFn, argsArr of
+                      Just "Control_Monad_ST_Internal_read", [ refE ] ->
+                        Just (emitScalarRefReadExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext boxCtx aritiesMap globalClassFields bound alive true refE)
+                      Just "Effect_Ref_read", [ refE ] ->
+                        Just (emitScalarRefReadExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext boxCtx aritiesMap globalClassFields bound alive false refE)
+                      _, _ -> map (\nowFn ->
+                        emitBorrowLastDirectCall emitExpr renames valueEnums currentMod allZeroArity reuseContext boxCtx aritiesMap globalClassFields bound alive nowFn argsArr
+                      ) (directNowEffectCall reuseContext.hoistedRefs currentMod fn argsArr)
                   orElse :: forall a. Maybe a -> (Unit -> Maybe a) -> Maybe a
                   orElse Nothing f = f unit
                   orElse j _ = j

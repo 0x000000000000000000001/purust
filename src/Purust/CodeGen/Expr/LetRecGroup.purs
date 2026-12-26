@@ -532,6 +532,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                              ) it.dedupedParams)
                              stFnReuseBase = stWorkerApplyTargetRet stSpec.retKind (fnReuse0
                                { intSTArrVars = Map.union (Map.fromFoldable stEntries) fnReuse0.intSTArrVars
+                               , hasLockedOuterSTArr = true
                                , borrowedRefValVars = Set.union stSpec.borrowedRefCaps stBorrowedRefParamNames
                                , borrowedRcAdtVars = Set.empty
                                , borrowedFuncVars = Set.empty

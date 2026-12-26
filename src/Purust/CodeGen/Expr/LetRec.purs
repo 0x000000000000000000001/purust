@@ -64,7 +64,7 @@ emitLetRecArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity,
           let nSan = sanitizeIdent n
               rawFvs = Set.delete nSan (freeVariables val)
               expFvs = expandLocalFnCaptures reuseContext.localDirectFns rawFvs
-              capturesSlice = Array.any (\c -> Map.member c reuseContext.intArraySliceVars || Map.member c reuseContext.numArraySliceVars || Map.member c reuseContext.f32ArraySliceVars || Map.member c reuseContext.boxedArraySliceVars) (Array.fromFoldable expFvs)
+              sliceCapCount = Array.length (Array.filter (\c -> Map.member c reuseContext.intArraySliceVars || Map.member c reuseContext.numArraySliceVars || Map.member c reuseContext.f32ArraySliceVars || Map.member c reuseContext.boxedArraySliceVars) (Array.fromFoldable expFvs))
               callsSliceLocalFn = Array.any (\v -> case Map.lookup v reuseContext.localDirectFns of
                 Just lf -> not (Set.isEmpty lf.intSliceCaps) || not (Set.isEmpty lf.numSliceCaps) || not (Set.isEmpty lf.f32SliceCaps) || not (Set.isEmpty lf.boxedSliceCaps)
                 Nothing -> false) (Array.fromFoldable rawFvs)
@@ -72,7 +72,7 @@ emitLetRecArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity,
                 NeutralExpr (App fn _) -> localVarName fn == Just nSan
                 NeutralExpr (UncurriedApp fn _) -> localVarName fn == Just nSan
                 _ -> false
-          in if capturesSlice && (callsSliceLocalFn || not isSimpleBodyCall)
+          in if sliceCapCount > 0 && (callsSliceLocalFn || not isSimpleBodyCall || sliceCapCount >= 2)
                then tryEmitDirectGroupLetRec exprCtx bindsArray newMbLoop body
                else Nothing
         _ -> Nothing
@@ -585,7 +585,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       in if continuesLoop currentMod loopCtx innerExpr || isJust localUnboxedRet || fromMaybe false (map _.retIsArena arenaWorkerInfo) then raw
          else boxUnbox renames valueEnums globalClassFields currentMod refinedRetType (inferTypeExpr currentMod aritiesMap globalClassFields innerBound innerExpr) raw
     renderWrappedLoopWith baseR lCtx =
-      let wrapSl = if isJust viewCandidate then (\f -> f baseR) else wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields baseR innerBound loopVarying innerExpr
+      let wrapSl = wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields baseR innerBound (maybe loopVarying (\v -> Set.insert v.source loopVarying) (lCtx >>= _.view)) innerExpr
           loopHeadFor raw = if isJust mbAlwaysOkCtor then "'__purust_tco_" <> nSan <> ": loop {\n            " else tcoLoopHead nSan raw <> "\n            "
           emitWithInPlace curLCtx = case inPlaceCompactSpec of
             Just ip | fromMaybe true (map (isNothing <<< _.view) curLCtx) && stackListPopCode == "" ->

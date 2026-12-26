@@ -27,6 +27,7 @@ import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScal
 import Purust.CodeGen.Array.FlatRecFns (isPureDirectRecElem, producesDirectClosedRec)
 import Purust.CodeGen.Array.FlatRecords (resolveFlatRec)
 import Purust.CodeGen.Loop.Analysis (onlyBorrowedRefPropUses, detectUnboxedLetKind)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr)
 import Purust.CodeGen.Expr.PrimEmit (emitFusedOptExpr)
 import Purust.Opt.LoopVecOpt (onlyBorrowingArrayReads)
 import Purust.Opt.LoopInPlaceCompact (matchSuffixCopyArm)
@@ -654,7 +655,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                 in if bsi.isUnboxedStrArr then
                      "{\n    let mut " <> c.nextName <> ": &str = " <> bsi.arrNm <> ".get_str(" <> idxCode <> ").unwrap_or(" <> rustStrLiteral bsi.litStr <> ");\n    " <> contCode <> "\n}"
                    else
-                     "{\n    let " <> cowVar <> " = (&" <> bsi.arrNm <> ").array_get_str_cow(" <> idxCode <> ");\n    let mut " <> c.nextName <> ": &str = " <> cowVar <> ".as_deref().unwrap_or(" <> rustStrLiteral bsi.litStr <> ");\n    " <> contCode <> "\n}"
+                     "{\n    let " <> cowVar <> " = (" <> borrowValueLocalExpr reuseContext bsi.arrNm <> ").array_get_str_cow(" <> idxCode <> ");\n    let mut " <> c.nextName <> ": &str = " <> cowVar <> ".as_deref().unwrap_or(" <> rustStrLiteral bsi.litStr <> ");\n    " <> contCode <> "\n}"
               Nothing, Nothing, Nothing, Just bbi ->
                 let contBound = Map.insert c.nextName branchExprTy bound
                 in case bbi.mbRec of

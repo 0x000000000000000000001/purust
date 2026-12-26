@@ -4,7 +4,7 @@ module Purust.CodeGen.Loop.ValBorrowFns
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
@@ -231,7 +231,7 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
       where
       isReadArrayCall fn args = case directCallName modNameStr fn of
         Just fnNm ->
-          (fnNm == "Data_Array_indexImpl" || fnNm == "Data_Array_length" || fnNm == "Data_Array_slice")
+          (fnNm == "Data_Array_indexImpl" || fnNm == "Data_Array_unsafeIndexImpl" || fnNm == "Data_Array_length" || fnNm == "Data_Array_slice")
             && Array.any (\a -> localVarName a == Just target) args
         Nothing -> false
       isBorrowedCallArg fn args = case directCallName modNameStr fn >>= \fnNm -> Map.lookup fnNm knownBorrows of
@@ -243,8 +243,11 @@ computeValBorrowFns valueEnums modNameStr aritiesMap excluded groups =
         Typed _ inner -> goU inner
         Syn.TypeApp inner _ -> goU inner
         Accessor base (GetProp _) | localVarName base == Just target -> true
+        Accessor base (GetIndex _) | localVarName base == Just target -> true
         Accessor base (GetCtorField _ _ _ _ _ _) | localVarName base == Just target -> true
         PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just target -> true
+        PrimOp (Op1 OpArrayLength a) | localVarName a == Just target -> true
+        PrimOp (Op2 OpArrayIndex a _) | localVarName a == Just target -> true
         App fn as
           | isReadArrayCall fn (NonEmptyArray.toArray as) || isBorrowedCallArg fn (NonEmptyArray.toArray as) -> true
           | Just ai <- inlineArrayIntrinsicParts fn (NonEmptyArray.toArray as) ->

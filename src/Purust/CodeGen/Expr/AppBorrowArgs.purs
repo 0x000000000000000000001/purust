@@ -26,7 +26,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Pair(..))
 import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, extractFusedPeekBranch, matchFusedOptCall)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
-import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArenaRcInVar)
+import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, borrowValueLocalExpr, isArenaLocalVar, isArenaRcInVar)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, StringIntoSpec, UnboxedRetKind(..), WorklistSlotKind(..))
 import Purust.DataLayout (ValueEnums)
@@ -98,7 +98,7 @@ emitBorrowedStrArg env@{ emitExpr, renames, valueEnums, modNameStr, allZeroArity
           in if Map.lookup arrNm reuseContext.unboxedVars == Just UnboxedStrArray then
                arrNm <> ".get_str(" <> idxCode <> ").unwrap_or(" <> rustStrLiteral defStr <> ")"
              else
-               "(&" <> arrNm <> ").array_get_str_cow(" <> idxCode <> ").as_deref().unwrap_or(" <> rustStrLiteral defStr <> ")"
+               "(" <> borrowValueLocalExpr reuseContext arrNm <> ").array_get_str_cow(" <> idxCode <> ").as_deref().unwrap_or(" <> rustStrLiteral defStr <> ")"
     NeutralExpr (Branch pairs _)
       | canUseTemp
       , Just (Pair firstCond _) <- Array.head (NonEmptyArray.toArray pairs)

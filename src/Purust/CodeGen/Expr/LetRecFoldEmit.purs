@@ -582,7 +582,7 @@ emitLetRecDirectCall { ctx: { emitExpr, renames, valueEnums, currentMod, allZero
               else case Map.lookup c reuseContext.unboxedVars of
                 Just uk | isBorrowedUnboxedCap uk ->
                   boxUnbox renames valueEnums globalClassFields currentMod (fromMaybe Any (Map.lookup c bound)) (boxedTyForUnboxed uk) (boxUnboxedRet reuseContext.typedRecordLayouts renames valueEnums globalClassFields currentMod uk cSan)
-                _ -> if Set.member c aliveAfterCall || Set.member c capAsciiSet || Map.member c reuseContext.intArraySliceVars then cSan <> ".clone()" else cSan
+                _ -> if Set.member c aliveAfterCall || Set.member c capAsciiSet || Map.member c reuseContext.intArraySliceVars || Map.member c reuseContext.numArraySliceVars || Map.member c reuseContext.f32ArraySliceVars || Map.member c reuseContext.boxedArraySliceVars then cSan <> ".clone()" else cSan
       in "let __lr_cap_" <> show i <> " = " <> exprStr <> ";"
     ) capturedArr
     isBorrowedUnboxedCap = case _ of

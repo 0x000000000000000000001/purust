@@ -155,6 +155,106 @@ impl<T> CellLock<T> {
     }
 }
 
+/// Zero-atomic interior-mutable cell dedicated to rank-2 `ST` state (`STArray`, `STRef`).
+/// PureScript's rank-2 `forall r. ST r a` confines `STArray` and `STRef` to the thread
+/// executing `ST.run`, so release builds perform zero atomic operations. Debug builds
+/// verify creator `ThreadId` and non-reentrant borrowing.
+pub struct STCell<T> {
+    value: UnsafeCell<T>,
+    #[cfg(debug_assertions)]
+    owner: ThreadId,
+    #[cfg(debug_assertions)]
+    borrowed: AtomicBool,
+}
+
+unsafe impl<T: Send> Send for STCell<T> {}
+unsafe impl<T: Send> Sync for STCell<T> {}
+
+pub struct STCellGuard<'a, T> {
+    cell: &'a STCell<T>,
+    #[cfg(loom)]
+    ptr: ManuallyDrop<loom::cell::MutPtr<T>>,
+}
+
+impl<T> Deref for STCellGuard<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        #[cfg(not(loom))]
+        {
+            unsafe { &*self.cell.value.get() }
+        }
+        #[cfg(loom)]
+        {
+            unsafe { (&*self.ptr).deref() }
+        }
+    }
+}
+
+impl<T> DerefMut for STCellGuard<'_, T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        #[cfg(not(loom))]
+        {
+            unsafe { &mut *self.cell.value.get() }
+        }
+        #[cfg(loom)]
+        {
+            unsafe { (&*self.ptr).deref() }
+        }
+    }
+}
+
+impl<T> Drop for STCellGuard<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        #[cfg(loom)]
+        unsafe {
+            ManuallyDrop::drop(&mut self.ptr);
+        }
+        #[cfg(debug_assertions)]
+        self.cell.borrowed.store(false, Ordering::Release);
+    }
+}
+
+impl<T> STCell<T> {
+    #[inline(always)]
+    pub fn new(value: T) -> Self {
+        Self {
+            value: UnsafeCell::new(value),
+            #[cfg(debug_assertions)]
+            owner: thread::current().id(),
+            #[cfg(debug_assertions)]
+            borrowed: AtomicBool::new(false),
+        }
+    }
+
+    #[inline(always)]
+    pub fn lock(&self) -> STCellGuard<'_, T> {
+        #[cfg(debug_assertions)]
+        {
+            assert_eq!(
+                self.owner,
+                thread::current().id(),
+                "STCell: cross-thread access outside owning ST thread"
+            );
+            assert!(
+                !self.borrowed.swap(true, Ordering::Acquire),
+                "STCell: reentrant borrow"
+            );
+        }
+        #[cfg(not(loom))]
+        {
+            STCellGuard { cell: self }
+        }
+        #[cfg(loom)]
+        {
+            let ptr = ManuallyDrop::new(self.value.get_mut());
+            STCellGuard { cell: self, ptr }
+        }
+    }
+}
+
 enum ThreadedLazyState<F> {
     Pending(F),
     Evaluating(ThreadId),
@@ -2458,5 +2558,40 @@ mod tests {
         assert_eq!(ready_drops.load(Ordering::SeqCst), 1);
         drop(moved);
         assert_eq!(ready_drops.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn test_st_cell_basic_and_panic_recovery() {
+        let cell = STCell::new(vec![1_i64, 2]);
+        {
+            let mut g = cell.lock();
+            g.push(3);
+        }
+        assert_eq!(*cell.lock(), vec![1, 2, 3]);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut g = cell.lock();
+            g.push(4);
+            panic!("intentional unwind");
+        }));
+        assert!(res.is_err());
+        assert_eq!(*cell.lock(), vec![1, 2, 3, 4]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn test_st_cell_debug_reentrant_and_cross_thread_panics() {
+        let cell = Arc::new(STCell::new(10_i64));
+        {
+            let _g1 = cell.lock();
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _g2 = cell.lock();
+            }));
+            assert!(res.is_err());
+        }
+        let cell_c = cell.clone();
+        let h = thread::spawn(move || {
+            let _g = cell_c.lock();
+        });
+        assert!(h.join().is_err());
     }
 }

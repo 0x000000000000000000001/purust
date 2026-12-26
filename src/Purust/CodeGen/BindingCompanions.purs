@@ -159,6 +159,7 @@ emitEffCompanion { emitExpr, renames, valueEnums, modNameStr, allZeroArity, reus
               ) deduped)
               stReuseBase = stWorkerApplyTargetRet stSpec.retKind (fnReuseContext
                 { intSTArrVars = Map.union (Map.fromFoldable stEntries) fnReuseContext.intSTArrVars
+                , hasLockedOuterSTArr = true
                 , borrowedRefValVars = Set.union stBorrowedRefParamNames fnReuseContext.borrowedRefValVars
                 })
               stReuse = case stSpec.borrowedAdtParam of

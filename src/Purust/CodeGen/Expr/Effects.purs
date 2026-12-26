@@ -18,6 +18,7 @@ import Data.String as String
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), STArrElemKind(..), STWorkerRetKind(..), ExprCtx)
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boundNames, exprChildren, stArrElemType, stArrElemRustType, stArrLogicalRustType, stArrLoadVal, stArrStoreVal, stArrGetOpt, stArrGetOptTyped, stArrIsCopy, closedRecordStruct, unwrapType, codegenExprTypeWithValueEnums, boxUnbox, stripCodegenWrappers, directCallName, isEffectNode, localVarName, freeVariables, sanitizeIdent, unboxedRetRustType)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, countDirectPropReads, effectResultType, hasLitRecordMentioning, extractPeekImplCall, extractTryImplCall, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, stripEffectLambda, resolveCountedOffset, resolveAffineOffset, resolveBoundedRoIdx, countedUsizeExpr, extractFusedPeekBranch, extractFusedTryBranch, extractFusedPeekLet, evalEffectCode, varUsesTagOrField)
@@ -25,6 +26,7 @@ import Purust.CodeGen.Ir.Simplify (simplifyEffectBindCtorProj)
 import Purust.CodeGen.Array.Analysis (maySetFastExnWith, mayThrowInTryWith, pureExprMayThrowWith, executesInEffectBlockWith, hoistUntouchedPropsForBoxedPoke, matchActiveSTWorkerCall, inferEffectScalarLeafTyWith)
 import Purust.CodeGen.Loop.Analysis (canDirectSlotMutate, onlyBorrowedRefPropUsesInEff, canScalarizeLocalIntRef, canScalarizeLocalScalarRef, canScalarizeLocalValRef)
 import Purust.CodeGen.Effect.Emit (emitDiscardedIntCellEffect, emitLocalValRefRead, emitLocalValRefWrite)
+import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowedFieldCall, emitScalarRefReadExpr)
 import Purust.Opt.LocalSTArrayOpt (LocalSTArrayInit(..), extractLocalSTArrayInit, analyzeLocalSTArrayGroup, matchBorrowedFrozenSTArr)
 import Purust.Opt.STArrayOpt (matchSTArrSwapBind, matchSameIdxScalarPokeGroup, resolveUnboxedMaybeEff)
 
@@ -43,10 +45,6 @@ emitPrimEffectArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
         hoistedSTRef refExpr = localVarName refExpr >>= \nm -> case Map.lookup nm reuseContext.hoistedRefs of
           Just h | h.isST -> Just h.cellVar
           _ -> Nothing
-        borrowedSTRef refExpr = case localVarName refExpr of
-          Just nm | codegenExprTypeWithValueEnums valueEnums currentMod false (inferTypeExpr currentMod aritiesMap globalClassFields bound refExpr) == "crate::UnknownType" ->
-            Just nm
-          _ -> Nothing
     in case operation of
       EffectRefRead reference | Just h <- intSTRef reference ->
         if reuseContext.targetUnboxedEffScalar == Just Int then h.valVar
@@ -62,22 +60,16 @@ emitPrimEffectArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
         in "{ let __rw_v: i64 = " <> valInt <> "; " <> h.valVar <> " = __rw_v; " <> markWr <> "crate::mk_int(__rw_v) }"
       EffectRefWrite reference value | Just h <- valSTRef reference ->
         emitLocalValRefWrite emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive h value
-      _ ->
-        let call = case operation of
-              EffectRefNew value -> "Control_Monad_ST_Internal_new_now(" <> operand alive value <> ")"
-              EffectRefRead reference -> case hoistedSTRef reference of
-                Just cellVar -> "Control_Monad_ST_Internal_read_cell_now(&" <> cellVar <> ")"
-                Nothing -> case borrowedSTRef reference of
-                  Just nm -> "Control_Monad_ST_Internal_read_ref_now(&" <> nm <> ")"
-                  Nothing -> "Control_Monad_ST_Internal_read_now(" <> operand alive reference <> ")"
-              EffectRefWrite reference value ->
-                let valCode = operand (Set.union alive (freeVariables reference)) value
-                in case hoistedSTRef reference of
-                  Just cellVar -> "Control_Monad_ST_Internal_write_cell_now(" <> valCode <> ", &" <> cellVar <> ")"
-                  Nothing -> case borrowedSTRef reference of
-                    Just nm -> "Control_Monad_ST_Internal_write_ref_now(" <> valCode <> ", &" <> nm <> ")"
-                    Nothing -> "Control_Monad_ST_Internal_write_now(" <> valCode <> ", " <> operand alive reference <> ")"
-        in prefix <> call
+      EffectRefNew value -> prefix <> "Control_Monad_ST_Internal_new_now(" <> operand alive value <> ")"
+      EffectRefRead reference ->
+        emitScalarRefReadExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext boxCtx aritiesMap globalClassFields bound alive true reference
+      EffectRefWrite reference value ->
+        let valCode = operand (Set.union alive (freeVariables reference)) value
+        in case hoistedSTRef reference of
+          Just cellVar -> prefix <> "Control_Monad_ST_Internal_write_cell_now(" <> valCode <> ", &" <> cellVar <> ")"
+          Nothing -> case emitBorrowedFieldCall renames valueEnums currentMod reuseContext aritiesMap globalClassFields bound reference (\rArg -> prefix <> "Control_Monad_ST_Internal_write_ref_now(__rw_v, " <> rArg <> ")") of
+            Just blk -> "{ let __rw_v = " <> valCode <> "; " <> blk <> " }"
+            Nothing -> prefix <> "Control_Monad_ST_Internal_write_now(" <> valCode <> ", " <> operand alive reference <> ")"
 
 emitEffectBindArm :: ExprCtx -> Maybe Ident -> Level -> NeutralExpr -> NeutralExpr -> String
 emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive, inEffectBlock } mbIdent lvl val body =
@@ -229,8 +221,8 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForIdx false peekCall.idx
           idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.idx) idxRaw
           arrRefCode = case localVarName peekCall.arr of
-            Just arrVar -> "&" <> arrVar
-            Nothing ->
+            Just arrVar | isDirectValueLocal reuseContext arrVar -> borrowValueLocalExpr reuseContext arrVar
+            _ ->
               let arrRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive branchVars) false peekCall.arr
               in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.arr) arrRaw <> ")"
           justBound = Map.insert fieldVar Any bound
@@ -302,8 +294,8 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
           idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound aliveForIdx false peekCall.idx
           idxCode = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.idx) idxRaw
           arrRefCode = case localVarName peekCall.arr of
-            Just arrVar -> "&" <> arrVar
-            Nothing ->
+            Just arrVar | isDirectValueLocal reuseContext arrVar -> borrowValueLocalExpr reuseContext arrVar
+            _ ->
               let arrRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive branchVars) false peekCall.arr
               in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound peekCall.arr) arrRaw <> ")"
           mbStInfo = localVarName peekCall.arr >>= \nm -> Map.lookup nm reuseContext.intSTArrVars
@@ -682,7 +674,11 @@ emitEffectBindArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                   && isNothing mbUnboxedSTRecEff
                   && not (maySetFastExnWith boxCtx currentMod realVal)
                 then case inferEffectScalarLeafTyWith valueEnums currentMod boxCtx aritiesMap globalClassFields effBound realVal of
-                  Just sTy | unwrapType boundTy == Any || unwrapType boundTy == sTy -> Just sTy
+                  Just sTy -> case unwrapType boundTy of
+                    Any -> Just sTy
+                    TypeVar _ -> Just sTy
+                    t | t == sTy -> Just sTy
+                    _ -> Nothing
                   _ -> Nothing
                 else Nothing
               newBound = Map.insert name boundTy effBound

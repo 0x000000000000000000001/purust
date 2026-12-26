@@ -16,6 +16,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), ExprCtx, STArrElemKind(..), UnboxedRetKind(..))
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCallWithArities, boxUnbox, boxUnboxedRet, codegenExprTypeWithValueEnums, directCallName, freeVariables, localVarName, stArrBoxElem, stArrElemRustType, stArrElemType, stArrGetOpt, stArrStoreVal, stripCodegenWrappers)
 import Purust.CodeGen.Ir.Core (boxedTyForUnboxed, extractPeekImplCall, extractPopImplCall, inferTypeExpr, unboxRet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, directUncurriedEffectCall, matchFusedOptCall)
@@ -25,6 +26,7 @@ import Purust.CodeGen.Map.Emit (emitMapIntrinsicCall)
 import Purust.CodeGen.Array.AutoGpuFusion (emitNativeStructArrayCall)
 import Purust.CodeGen.Array.Emit (emitArrayIntrinsic)
 import Purust.CodeGen.Effect.Emit (emitSTArrPartialPeekExpr, emitSTArrPartialPokeExpr, emitSTArrPokeExpr, tryEmitSTWorkerCall)
+import Purust.CodeGen.Effect.RefBorrowEmit (emitBorrowLastDirectCall)
 import Purust.CodeGen.Expr.AppEmit (genApp)
 
 emitUncurriedAppArm :: ExprCtx -> NeutralExpr -> Array NeutralExpr -> String
@@ -273,8 +275,8 @@ emitUncurriedEffectAppArm { emitExpr, renames, valueEnums, currentMod, allZeroAr
                   maybePrefix = if currentMod == "Data_Maybe" then "crate::" else "Purs_Data_Maybe::"
                   hasMaybe = Map.member "Data_Maybe_Just" aritiesMap && Map.member "Data_Maybe_Nothing" aritiesMap
                   emitArrRef arrE arrAlive = case localVarName arrE of
-                    Just arrVar -> "&" <> arrVar
-                    Nothing ->
+                    Just arrVar | isDirectValueLocal reuseContext arrVar -> borrowValueLocalExpr reuseContext arrVar
+                    _ ->
                       let raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound arrAlive false arrE
                           ty = inferTypeExpr currentMod aritiesMap globalClassFields bound arrE
                       in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any ty raw <> ")"
@@ -314,26 +316,6 @@ emitUncurriedEffectAppArm { emitExpr, renames, valueEnums, currentMod, allZeroAr
           Nothing, Nothing, Just optCode -> optCode
           Nothing, Nothing, Nothing -> case directUncurriedEffectCall currentMod fn args of
             Just nowFn ->
-              let argsFree = map freeVariables args
-                  lastIdx = Array.length args - 1
-                  argCodes = Array.mapWithIndex (\i arg ->
-                    if nowFn.borrowLast && i == lastIdx then
-                      case localVarName arg of
-                        Just arrVar -> "&" <> arrVar
-                        Nothing ->
-                          let argCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound alive false arg
-                              argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
-                          in "&(" <> boxUnbox renames valueEnums globalClassFields currentMod Any argTy argCode <> ")"
-                    else
-                      let subsequent = Array.drop (i + 1) argsFree
-                          aliveForArg = Set.union alive (Array.foldl Set.union Set.empty subsequent)
-                          argCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForArg false arg
-                          argTy = inferTypeExpr currentMod aritiesMap globalClassFields bound arg
-                          expectedArgTy = case nowFn.paramTypes of
-                            Just tys -> fromMaybe Any (Array.index tys i)
-                            Nothing -> Any
-                      in boxUnbox renames valueEnums globalClassFields currentMod expectedArgTy argTy argCode
-                  ) args
-                  callCode = nowFn.target <> "(" <> String.joinWith ", " argCodes <> ")"
+              let callCode = emitBorrowLastDirectCall emitExpr renames valueEnums currentMod allZeroArity reuseContext boxCtx aritiesMap globalClassFields bound alive { target: nowFn.target, paramTypes: nowFn.paramTypes, borrowLast: nowFn.borrowLast, hoistedCell: Nothing } args
               in boxUnbox renames valueEnums globalClassFields currentMod appTy Any callCode
             Nothing -> genApp emitExpr true renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive appTy fn args

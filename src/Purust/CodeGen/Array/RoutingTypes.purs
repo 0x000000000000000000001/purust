@@ -1,17 +1,53 @@
--- | Shared Phase 8 cross-module purity, GPU closure, and routing-explanation types.
+-- | Shared Phase 8 cross-module purity, GPU closure, ST worker, and routing-explanation types.
 module Purust.CodeGen.Array.RoutingTypes
   ( PureFnInfo
   , GpuExportMod
+  , STArrElemKind(..)
+  , STWorkerRetKind(..)
+  , STWorkerParam
+  , STWorkerSpec
   , CrossModuleRouting
   , emptyCrossModuleRouting
   ) where
 
+import Prelude
 import Data.Map (Map)
 import Data.Map as Map
+import Data.Maybe (Maybe)
 import Data.Set (Set)
 import Data.Tuple (Tuple)
 import PureScript.Backend.Optimizer.CoreFn (DataDecl, ExprType, Ident, ModuleName)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
+
+data STArrElemKind
+  = STArrInt
+  | STArrNumber
+  | STArrBool
+  | STArrAdt String (Array String) String
+  | STArrBoxed
+
+derive instance eqSTArrElemKind :: Eq STArrElemKind
+derive instance ordSTArrElemKind :: Ord STArrElemKind
+
+data STWorkerRetKind
+  = STRetBoxed
+  | STRetScalar ExprType
+  | STRetRecord (Array (Tuple String ExprType))
+
+derive instance eqSTWorkerRetKind :: Eq STWorkerRetKind
+
+type STWorkerParam = { paramIdx :: Int, elemKind :: STArrElemKind, readOnly :: Boolean }
+
+type STWorkerSpec =
+  { workerName :: String
+  , arity :: Int
+  , captures :: Array String
+  , borrowedRefCaps :: Set String
+  , borrowedRefParams :: Set Int
+  , stParams :: Array STWorkerParam
+  , borrowedAdtParam :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
+  , retKind :: STWorkerRetKind
+  }
 
 -- | Compact per-function purity and cost summary propagated across modules
 -- | and persisted in `.purust-cache` metadata.

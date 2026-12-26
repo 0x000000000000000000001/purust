@@ -4,8 +4,9 @@ module Purust.CodeGen.Effect.TraversalCallEmit
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), BackendOperator(..), BackendOperator2(..), BackendOperatorNum(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), Qualified(..))
 import Data.String as String
@@ -15,8 +16,10 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
-import Purust.CodeGen.Types (ReuseContext, LoopContext, EmitExprFn)
-import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, freeVariables, getTyPrefix, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Types (ReuseContext, LoopContext, EmitExprFn, STArrElemKind(..), UnboxedRetKind(..))
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, freeVariables, getTyPrefix, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (flattenLambda, inferTypeExpr, isNativeInt32Expr, rangeApplication, viewSliceOf)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
 import Purust.CodeGen.Loop.Analysis (borrowedReadVars)
@@ -318,45 +321,91 @@ typedTraversalCall emitExpr renames valueEnums currentMod allZeroArity reuseCont
             call = "purust_core::typed::filter::<" <> rustTy elTy <> ", _>(" <> xsCode <> ", " <> closure <> ")"
         pure (Tuple (Array elTy) call)
 
-  -- An `Array Int` read copies the integer instead of the boxed element, and a
-  -- loop view reads the borrowed slice directly.
-  unsafeIndexTraversal xsArg idxArg = case viewSliceOf mbLoop xsArg of
-    Just view -> case view.elemVar of
-      Just ev | localVarName idxArg == Just ev.idxVar ->
-        if view.int32 then
-          pure (Tuple Int ("(*" <> ev.elVar <> " as i64)"))
-        else if not view.boxed then
-          pure (Tuple Int ("*" <> ev.elVar))
-        else if unwrapType (infer xsArg) == Array Int then
-          pure (Tuple Int ("match " <> ev.elVar <> " { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"))
-        else
-          pure (Tuple Any (ev.elVar <> ".clone()"))
-      _ -> do
-        let int32s = activeInt32Vars reuseContext mbLoop
-            idxCode = if not (Set.isEmpty int32s) && isNativeInt32Expr int32s idxArg
-              then emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive idxArg
-              else emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false idxArg
-            idxUsize = "(" <> idxCode <> ") as usize"
-        if view.int32 then
-          pure (Tuple Int ("(" <> view.arg <> "[" <> idxUsize <> "] as i64)"))
-        else if not view.boxed then
-          pure (Tuple Int (view.arg <> "[" <> idxUsize <> "]"))
-        else if unwrapType (infer xsArg) == Array Int then
-          pure (Tuple Int ("match &" <> view.arg <> "[" <> idxUsize <> "] { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }"))
-        else
-          pure (Tuple Any (view.arg <> "[" <> idxUsize <> "].clone()"))
-    Nothing ->
-      if unwrapType (infer xsArg) == Array Int
-        then do
-          -- The accessor borrows the receiver: keep the variable alive without
-          -- cloning the buffer reference on every read.
-          let int32s = activeInt32Vars reuseContext mbLoop
-              xsCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference alive (borrowedReadVars xsArg)) false xsArg
-              idxCode = if not (Set.isEmpty int32s) && isNativeInt32Expr int32s idxArg
-                then emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive idxArg
-                else emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false idxArg
-          pure (Tuple Int ("(" <> xsCode <> ").array_get_int((" <> idxCode <> ") as usize)"))
-        else Nothing
+  -- Typed array reads avoid boxing elements, hoisted slices index directly,
+  -- and direct Value locals or closed-record fields borrow without cloning.
+  unsafeIndexTraversal xsArg idxArg =
+    let xsTy = infer xsArg
+        int32s = activeInt32Vars reuseContext mbLoop
+        emitIdx idxAlive =
+          if not (Set.isEmpty int32s) && isNativeInt32Expr int32s idxArg
+          then emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound idxAlive idxArg
+          else boxUnbox renames valueEnums globalClassFields currentMod Int (infer idxArg)
+            (emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound idxAlive false idxArg)
+        outInfo = case unwrapType xsTy of
+          Array Int -> { ty: Int, method: "array_get_int" }
+          Array Number -> { ty: Number, method: "array_get_number" }
+          Array elT | isFloat32Type elT -> { ty: elT, method: "array_get_float32" }
+          _ -> { ty: Any, method: "array_get" }
+        unboxValElem elRef = case unwrapType xsTy of
+          Array Int -> Tuple Int ("match " <> elRef <> " { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int_slow() }")
+          Array Number -> Tuple Number ("match " <> elRef <> " { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() }")
+          Array elT | isFloat32Type elT -> Tuple elT ("match " <> elRef <> " { purust_core::Value::Float32(__n) => *__n, __v => __v.unwrap_float32() }")
+          _ -> Tuple Any ("(" <> elRef <> ").clone()")
+    in case viewSliceOf mbLoop xsArg of
+      Just view -> case view.elemVar of
+        Just ev | localVarName idxArg == Just ev.idxVar ->
+          if view.int32 then pure (Tuple Int ("(*" <> ev.elVar <> " as i64)"))
+          else if not view.boxed then pure (Tuple outInfo.ty ("*" <> ev.elVar))
+          else pure (unboxValElem ev.elVar)
+        _ ->
+          let idxUsize = "(" <> emitIdx alive <> ") as usize"
+          in if view.int32 then pure (Tuple Int ("(" <> view.arg <> "[" <> idxUsize <> "] as i64)"))
+          else if not view.boxed then pure (Tuple outInfo.ty (view.arg <> "[" <> idxUsize <> "]"))
+          else pure (unboxValElem ("&" <> view.arg <> "[" <> idxUsize <> "]"))
+      Nothing -> case localVarName xsArg >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.intArraySliceVars) of
+        Just (Tuple nm sliceVar) ->
+          let idxUsize = "(" <> emitIdx alive <> ") as usize"
+          in pure (Tuple Int (if Set.member nm reuseContext.int32SliceVars then "(" <> sliceVar <> "[" <> idxUsize <> "] as i64)" else sliceVar <> "[" <> idxUsize <> "]"))
+        Nothing -> case localVarName xsArg >>= flip Map.lookup reuseContext.numArraySliceVars of
+          Just sliceVar -> pure (Tuple Number (sliceVar <> "[(" <> emitIdx alive <> ") as usize]"))
+          Nothing -> case localVarName xsArg >>= flip Map.lookup reuseContext.f32ArraySliceVars of
+            Just sliceVar -> pure (Tuple outInfo.ty (sliceVar <> "[(" <> emitIdx alive <> ") as usize]"))
+            Nothing -> case Tuple (localVarName xsArg >>= flip Map.lookup reuseContext.flatRecSliceVars) (localVarName xsArg >>= flip Map.lookup reuseContext.boxedArraySliceVars) of
+              Tuple (Just fr) _ -> pure (Tuple Any ("purust_core::" <> fr.structName <> "::into_value(" <> fr.sliceVar <> "[(" <> emitIdx alive <> ") as usize].clone())"))
+              Tuple Nothing (Just sliceVar) -> pure (unboxValElem ("&" <> sliceVar <> "[(" <> emitIdx alive <> ") as usize]"))
+              Tuple Nothing Nothing -> case localVarName xsArg >>= flip Map.lookup reuseContext.borrowedFrozenSTArrs of
+                Just fz ->
+                  let idxUsize = "(" <> emitIdx alive <> ") as usize"
+                      rawElem = case fz.elemKind of
+                        STArrInt -> Tuple Int ("(" <> fz.vecVar <> "[" <> idxUsize <> "] as i64)")
+                        STArrNumber -> Tuple Number (fz.vecVar <> "[" <> idxUsize <> "]")
+                        STArrBool -> Tuple Boolean (fz.vecVar <> "[" <> idxUsize <> "]")
+                        STArrAdt _ _ _ -> Tuple Any (fz.vecVar <> "[" <> idxUsize <> "].clone()")
+                        STArrBoxed -> unboxValElem ("&" <> fz.vecVar <> "[" <> idxUsize <> "]")
+                  in pure rawElem
+                Nothing -> case stripCodegenWrappers xsArg of
+                  NeutralExpr (Accessor recBase (GetProp k))
+                    | Just bNm <- localVarName recBase
+                    , Just (UnboxedRecord fs) <- Map.lookup bNm reuseContext.unboxedVars
+                    , Just fIdx <- Array.findIndex (\(Tuple fk _) -> fk == k) fs
+                    , Just (Tuple _ Any) <- Array.index fs fIdx ->
+                        pure (Tuple outInfo.ty ("((" <> bNm <> "." <> show fIdx <> ")." <> outInfo.method <> "((" <> emitIdx (Set.insert bNm alive) <> ") as usize))"))
+                  NeutralExpr (Accessor recBase (GetProp k))
+                    | Just bNm <- localVarName recBase
+                    , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+                    , Set.member k dr.fieldSet
+                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+                        pure (Tuple outInfo.ty ("(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> outInfo.method <> "((" <> emitIdx (Set.insert bNm alive) <> ") as usize))"))
+                  NeutralExpr (Accessor recBase (GetProp k))
+                    | Just bNm <- localVarName recBase
+                    , isDirectValueLocal reuseContext bNm
+                    , recBaseTy <- infer recBase
+                    , rustTy recBaseTy == "crate::UnknownType"
+                    , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recBaseTy
+                    , Set.member k rec.fieldSet
+                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+                        let refE = borrowValueLocalExpr reuseContext bNm
+                        in pure (Tuple outInfo.ty ("({ let __arr_idx = (" <> emitIdx (Set.insert bNm alive) <> ") as usize; let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()." <> outInfo.method <> "(__arr_idx) } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ")." <> outInfo.method <> "(__arr_idx) } })"))
+                  _ -> case localVarName xsArg of
+                    Just aNm
+                      | isDirectValueLocal reuseContext aNm
+                      , rustTy xsTy == "crate::UnknownType" ->
+                          pure (Tuple outInfo.ty ("(" <> aNm <> ")." <> outInfo.method <> "((" <> emitIdx (Set.insert aNm alive) <> ") as usize)"))
+                    _ ->
+                      if outInfo.ty /= Any then
+                        let xsCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound (Set.difference alive (borrowedReadVars xsArg)) false xsArg
+                        in pure (Tuple outInfo.ty ("(" <> boxUnbox renames valueEnums globalClassFields currentMod Any xsTy xsCode <> ")." <> outInfo.method <> "((" <> emitIdx alive <> ") as usize)"))
+                      else Nothing
 
   -- Predicate scans over a known array or range stop at the first witness.
   anyAllTraversal helperName predArg xsArg = case rangePipeline xsArg of

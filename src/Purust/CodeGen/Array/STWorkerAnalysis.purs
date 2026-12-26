@@ -20,10 +20,12 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.String as String
+import Data.String.Pattern (Pattern(..))
 import Purust.CodeGen.Types (DirectEffFnInfo, InlineEffectLoop(..), STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec)
-import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemKindFromType, stArrElemType, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemKindFromType, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, effectResultType, extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractPopImplCall, inferTypeExpr)
-import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, stripEffectLambda, tailRecEffectCall)
+import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, isEffectOrSTType, matchFusedOptCall, stripEffectLambda, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
 import Purust.CodeGen.Array.ExnEffectAnalysis (inlineEffectLet)
 import Purust.CodeGen.Array.STWorkerHelpers (inferSTWorkerBorrowedAdtParam, inferSTWorkerBorrowedRefParams)
@@ -62,6 +64,15 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
 
     hintFromTy = stArrElemKindFromType valueEnums currentMod globalClassFields
 
+    isSafePureTopFn nm =
+      not (String.contains (Pattern "unsafePerform") nm)
+        && not (String.contains (Pattern "ST_Internal_") nm)
+        && not (String.contains (Pattern "Data_Array_ST_") nm)
+        && not (String.contains (Pattern "Effect_Ref_") nm)
+        && case Map.lookup nm aritiesMap of
+          Just fnTy -> not (isEffectOrSTType (extractFinalRetType fnTy))
+          Nothing -> false
+
     isClosedPureExprSet targetSet = goP
       where
       goP (NeutralExpr syn) = case syn of
@@ -87,13 +98,7 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                 Just caps -> Set.isEmpty (Set.intersection caps targetSet)
                 Nothing -> false
               pureFn = isPureLocal || isJust (matchFusedOptCall currentMod (NeutralExpr syn)) || case directCallName currentMod fn of
-                Just nm -> nm == "Data_Array_length" || nm == "Data_Int_toNumber"
-                  || nm == "Data_Int_floor" || nm == "Data_Int_ceil" || nm == "Data_Int_round"
-                  || nm == "Data_Number_sqrt" || nm == "Data_Number_abs" || nm == "Data_Number_sin" || nm == "Data_Number_cos"
-                  || nm == "Data_String_CodeUnits_length" || nm == "Data_Char_toCharCode" || nm == "Data_Enum_fromEnum"
-                  || nm == "Data_Ord_ordIntImpl" || nm == "Data_Ord_ordNumberImpl"
-                  || nm == "Data_Ord_ordCharImpl" || nm == "Data_Ord_ordBooleanImpl"
-                  || nm == "Data_Ord_ordStringImpl"
+                Just nm -> isSafePureTopFn nm
                 Nothing -> false
           in pureFn && Array.all goP argsArr
         UncurriedApp fn args ->
@@ -101,10 +106,7 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                 Just caps -> Set.isEmpty (Set.intersection caps targetSet)
                 Nothing -> false
               pureFn = isPureLocal || isJust (matchFusedOptCall currentMod (NeutralExpr syn)) || case directCallName currentMod fn of
-                Just nm -> nm == "Data_Array_unsafeIndexImpl" || nm == "Data_Array_indexImpl"
-                  || nm == "Data_Ord_ordIntImpl" || nm == "Data_Ord_ordNumberImpl"
-                  || nm == "Data_Ord_ordCharImpl" || nm == "Data_Ord_ordBooleanImpl"
-                  || nm == "Data_Ord_ordStringImpl"
+                Just nm -> nm == "Data_Array_unsafeIndexImpl" || nm == "Data_Array_indexImpl" || isSafePureTopFn nm
                 Nothing -> false
           in pureFn && Array.all goP args
         _ -> false

@@ -11,7 +11,7 @@ module Purust.CodeGen.Array.STWorkerHelpers
 
 import Prelude
 import Control.Alternative (guard)
-import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendEffect(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, lookupRecordFieldKind)
@@ -33,6 +33,7 @@ import Purust.CodeGen.Types (FusedOptCall(..), ReuseContext, STArrElemKind(..), 
 import Purust.CodeGen.TypeRepr (boundNames, boxSTWorkerRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrBufVariant, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, effectResultType, extractPartialPeekCall, extractPeekImplCall, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, extractSelfCallArgsEff, matchFusedOptCall, matchInlineEffectLetRec)
+import Purust.CodeGen.Effect.RefBorrowEmit (refElemType)
 
 wrapSTWorkerLockBlock
   :: TypedRecordLayouts
@@ -74,16 +75,16 @@ wrapSTWorkerLockBlock typedLayouts renames valueEnums globalClassFields currentM
         let mutKw = if a.readOnly then "" else "mut "
             initEmpty = if a.readOnly then "" else
               "        if matches!(*__st_g_" <> show i <> ", " <> arrStPrefix <> "PurustSTBuf::Empty) {\n" <>
-              "            *__st_g_" <> show i <> " = " <> arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind <> "(perceus_ptr::PerceusPtr::new(std::vec::Vec::new()));\n" <>
+              "            *__st_g_" <> show i <> " = " <> arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind <> "(purust_core::PurustVecLike::purust_new_vec());\n" <>
               "        }\n"
         in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n" <> initEmpty
       ) arrSpecs)
       optExprs = Array.mapWithIndex (\i a ->
         let variant = arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind
         in if a.readOnly then
-             "match &*__st_g_" <> show i <> " { " <> arrStPrefix <> "PurustSTBuf::Empty => std::option::Option::Some(&[][..]), " <> variant <> "(ref __rc) => std::option::Option::Some(__rc.as_slice()), _ => std::option::Option::None }"
+             "match &*__st_g_" <> show i <> " { " <> arrStPrefix <> "PurustSTBuf::Empty => std::option::Option::Some(&[][..]), " <> variant <> "(ref __rc) => std::option::Option::Some(purust_core::PurustVecLike::purust_as_slice(__rc)), _ => std::option::Option::None }"
            else
-             "match *__st_g_" <> show i <> " { " <> variant <> "(ref mut __rc) => std::option::Option::Some(perceus_ptr::PerceusPtr::make_mut(__rc)), _ => std::option::Option::None }"
+             "match *__st_g_" <> show i <> " { " <> variant <> "(ref mut __rc) => std::option::Option::Some(purust_core::PurustVecLike::purust_make_mut(__rc)), _ => std::option::Option::None }"
       ) arrSpecs
       patBinds = map (\a -> "std::option::Option::Some(__purust_starr_vec_" <> a.varName <> ")") arrSpecs
       patStr = if n == 1 then fromMaybe "_" (Array.head patBinds) else "(" <> String.joinWith ", " patBinds <> ")"
@@ -403,7 +404,18 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
           in if pt == Boolean || pt == Int || pt == Number || pt == Char || pt == Unit then Just pt else Nothing
         Nothing -> case matchActiveSTWorkerCall currentMod curReuse e of
           Just (STRetScalar stTy) -> Just stTy
-          _ -> Nothing
+          _ ->
+            let resolveRefRead refE =
+                  let effRes = unwrapType (effectResultType (inferTypeExpr currentMod aritiesMap globalClassFields curBound e))
+                  in if effRes == Boolean || effRes == Int || effRes == Number || effRes == Char then Just effRes
+                     else refElemType currentMod aritiesMap globalClassFields curBound refE
+            in case stripCodegenWrappers e of
+              NeutralExpr (PrimEffect (EffectRefRead refE)) -> resolveRefRead refE
+              NeutralExpr (App fn args)
+                | Just nm <- directCallName currentMod fn
+                , nm == "Control_Monad_ST_Internal_read" || nm == "Effect_Ref_read"
+                , [ refE ] <- NonEmptyArray.toArray args -> resolveRefRead refE
+              _ -> Nothing
 
 inferSTWorkerBorrowedAdtParam
   :: forall r1 r2 r3
@@ -505,6 +517,7 @@ onlyBorrowedRefValUses currentMod stWorkerSpecs targetVar = go
     Nothing -> directCallName currentMod fn
   checkArgs calleeNm argsArr = case calleeNm, argsArr of
     Just "Data_Array_length", [ a0 ] | localVarName a0 == Just targetVar -> true
+    Just "Data_Array_unsafeIndexImpl", [ a0, idxE ] | localVarName a0 == Just targetVar -> go idxE
     Just nm, _ | Just spec <- Map.lookup nm stWorkerSpecs, spec.arity == Array.length argsArr ->
       Array.all identity (Array.mapWithIndex (\idx a ->
         if localVarName a == Just targetVar && (Set.member idx spec.borrowedRefParams || map _.paramIdx spec.borrowedAdtParam == Just idx)
@@ -521,6 +534,7 @@ onlyBorrowedRefValUses currentMod stWorkerSpecs targetVar = go
       Typed _ inner -> go inner
       Syn.TypeApp inner _ -> go inner
       Accessor base (GetProp _) | localVarName base == Just targetVar -> true
+      Accessor base (GetIndex idx) | idx >= 0 && localVarName base == Just targetVar -> true
       PrimOp (Op1 OpArrayLength a) | localVarName a == Just targetVar -> true
       PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just targetVar -> true
       PrimOp (Op2 OpArrayIndex arrE idxE) | localVarName arrE == Just targetVar -> go idxE
@@ -573,6 +587,7 @@ inferSTWorkerBorrowedRefParams valueEnums currentMod existingSpecs mbBorrowedAdt
                ) argsArr)
              else case cNm, argsArr of
                Just "Data_Array_length", [ a0 ] | localVarName a0 == Just pSan -> true
+               Just "Data_Array_unsafeIndexImpl", [ a0, idxE ] | localVarName a0 == Just pSan -> go idxE
                Just nm, _ | Just spec <- Map.lookup nm existingSpecs, spec.arity == Array.length argsArr ->
                  Array.all identity (Array.mapWithIndex (\idx a ->
                    if localVarName a == Just pSan && (Set.member idx spec.borrowedRefParams || map _.paramIdx spec.borrowedAdtParam == Just idx)
@@ -587,6 +602,7 @@ inferSTWorkerBorrowedRefParams valueEnums currentMod existingSpecs mbBorrowedAdt
             Syn.TypeApp inner _ -> go inner
             EffectDefer inner -> go inner
             Accessor base (GetProp _) | localVarName base == Just pSan -> true
+            Accessor base (GetIndex idx) | idx >= 0 && localVarName base == Just pSan -> true
             PrimOp (Op1 OpArrayLength a) | localVarName a == Just pSan -> true
             PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just pSan -> true
             PrimOp (Op2 OpArrayIndex arrE idxE) | localVarName arrE == Just pSan -> go idxE

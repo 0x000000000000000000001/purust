@@ -1,7 +1,9 @@
 -- | Closed loop-cell allocation, exclusive-ownership analysis, and wrapper emission.
 module Purust.CodeGen.Loop.ClosedCell
   ( analyzeClosedLoopCellWithSelf
+  , analyzeClosedLoopCellWithSelfMany
   , wrapClosedLoopCell
+  , wrapClosedLoopCellMany
   , wrapClosedLoopCellWithSelf
   , wrapClosedLoopCellWithSelfParams
   ) where
@@ -22,11 +24,12 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
-import Purust.CodeGen.Types (ClosedLoopCell(..), ReuseContext, STArrElemKind(..))
-import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, isEffectNode, localVarName, sanitizeIdent, stArrBufVariant, stArrElemType, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Types (ClosedLoopCell(..), InlineEffectLoop(..), ReuseContext, STArrElemKind(..))
+import Purust.CodeGen.ReuseContextOps (borrowValueLocalExpr, isDirectValueLocal)
+import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractFinalRetType, isEffectNode, localVarName, sanitizeIdent, stArrBufVariant, stArrElemType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractPopImplCall, extractStateValueBody, inferTypeExpr)
-import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, tailRecEffectCall)
-import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
+import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, isEffectOrSTType, matchFusedOptCall, stripEffectLambda, tailRecEffectCall)
+import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall, inlineRefModifyCall)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
 
 analyzeClosedLoopCellWithSelf
@@ -41,6 +44,20 @@ analyzeClosedLoopCellWithSelf
   -> NeutralExpr
   -> Maybe ClosedLoopCell
 analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext aritiesMap globalClassFields loopBound loopParams rootBody =
+  analyzeClosedLoopCellWithSelfMany mbSelfLoop valueEnums currentMod reuseContext aritiesMap globalClassFields loopBound loopParams [ rootBody ]
+
+analyzeClosedLoopCellWithSelfMany
+  :: Maybe { name :: String, params :: Array String }
+  -> ValueEnums
+  -> String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array NeutralExpr
+  -> Maybe ClosedLoopCell
+analyzeClosedLoopCellWithSelfMany mbSelfLoop valueEnums currentMod reuseContext aritiesMap globalClassFields loopBound loopParams roots =
   let
     identOf mbId lvl = case mbId of
       Just (Ident n) -> sanitizeIdent n
@@ -140,6 +157,15 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
         Array.foldl (\acc (Tuple (Ident n) v) -> let r = mergeC acc (collectCells v) in r { shadowed = Set.insert (sanitizeIdent n) r.shadowed }) (collectCells b) (NonEmptyArray.toArray bs)
       _ -> Array.foldl (\acc ch -> mergeC acc (collectCells ch)) emptyC (exprChildren e)
 
+    isSafePureTopFn nm =
+      not (String.contains (Pattern "unsafePerform") nm)
+        && not (String.contains (Pattern "ST_Internal_") nm)
+        && not (String.contains (Pattern "Data_Array_ST_") nm)
+        && not (String.contains (Pattern "Effect_Ref_") nm)
+        && case Map.lookup nm aritiesMap of
+          Just fnTy -> not (isEffectOrSTType (extractFinalRetType fnTy))
+          Nothing -> false
+
     isClosedPureExprSet targetSet = goP
       where
       goP (NeutralExpr syn) = case syn of
@@ -162,15 +188,12 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
         App fn args ->
           let argsArr = NonEmptyArray.toArray args
               pureFn = isJust (matchFusedOptCall currentMod (NeutralExpr syn)) || case directCallName currentMod fn of
-                Just nm -> nm == "Data_Array_length" || nm == "Data_Int_toNumber"
-                  || nm == "Data_Int_floor" || nm == "Data_Int_ceil" || nm == "Data_Int_round"
-                  || nm == "Data_Number_sqrt" || nm == "Data_Number_abs" || nm == "Data_Number_sin" || nm == "Data_Number_cos"
-                  || nm == "Data_String_CodeUnits_length" || nm == "Data_Char_toCharCode" || nm == "Data_Enum_fromEnum"
+                Just nm -> isSafePureTopFn nm
                 Nothing -> false
           in pureFn && Array.all goP argsArr
         UncurriedApp fn args ->
           let pureFn = isJust (matchFusedOptCall currentMod (NeutralExpr syn)) || case directCallName currentMod fn of
-                Just nm -> nm == "Data_Array_unsafeIndexImpl" || nm == "Data_Array_indexImpl"
+                Just nm -> nm == "Data_Array_unsafeIndexImpl" || nm == "Data_Array_indexImpl" || isSafePureTopFn nm
                 Nothing -> false
           in pureFn && Array.all goP args
         _ -> false
@@ -362,6 +385,11 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
         NeutralExpr (EffectDefer inner) -> goA inTail curBound inner
         NeutralExpr (EffectPure e) ->
           if isClosedPureExprSet targetSet e then Just emptyRes else Nothing
+        NeutralExpr (PrimEffect pe) -> case pe of
+          EffectRefNew v | isClosedPureExprSet targetSet v -> Just emptyRes
+          EffectRefRead r | isClosedPureExprSet targetSet r -> Just emptyRes
+          EffectRefWrite r v | isClosedPureExprSet targetSet r && isClosedPureExprSet targetSet v -> Just emptyRes
+          _ -> Nothing
         NeutralExpr (Fail _) -> Just emptyRes
         NeutralExpr (UncurriedApp fn args) -> checkWorkerCall fn args
         NeutralExpr (App fn args) ->
@@ -407,7 +435,26 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
                      , Just nm <- localVarName pk.arr, isTrackedArr nm
                      , isClosedPureExprSet targetSet pk.idx && isClosedPureExprSet targetSet pk.val ->
                          Just (recOp nm true (hintFromExprType (inferTypeExpr currentMod aritiesMap globalClassFields curBound pk.val)))
-                   _, _ -> Nothing
+                   Just fnNm, _ | (fnNm == "Control_Monad_ST_Internal_new" || fnNm == "Control_Monad_ST_Internal_read" || fnNm == "Control_Monad_ST_Internal_write" || fnNm == "Effect_Ref__new" || fnNm == "Effect_Ref_read" || fnNm == "Effect_Ref_write") && Array.all (isClosedPureExprSet targetSet) argsArr ->
+                     Just emptyRes
+                   _, _ -> case inlineRefModifyCall currentMod fn argsArr of
+                     Just spec | isClosedPureExprSet targetSet spec.ref, NeutralExpr (Abs ps cbBody) <- stripCodegenWrappers spec.cb, [ Tuple mId l ] <- NonEmptyArray.toArray ps, Set.member (identOf mId l) targetSet || isClosedPureExprSet targetSet cbBody ->
+                       Just emptyRes
+                     _ -> case inlineEffectLoopCall currentMod fn argsArr of
+                       Just (InlineWhileLoop _ condE bodyE) -> do
+                         r1 <- goA false curBound (expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda condE))
+                         r2 <- goA false curBound (expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda bodyE))
+                         pure (mergeRes r1 r2)
+                       Just (InlineUntilLoop _ condE) ->
+                         goA false curBound (expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda condE))
+                       Just (InlineForLoop _ lo hi loopBody) | isClosedPureExprSet targetSet lo && isClosedPureExprSet targetSet hi ->
+                         case stripCodegenWrappers loopBody of
+                           NeutralExpr (Abs ps inner) | [ Tuple mId l ] <- NonEmptyArray.toArray ps ->
+                             let iNm = identOf mId l
+                             in if Set.member iNm targetSet then Nothing
+                                else goA false (if iNm == "_" then curBound else Map.insert iNm Int curBound) (expandSmallDirectEffCalls currentMod reuseContext.directEffFns (stripEffectLambda inner))
+                           _ -> Nothing
+                       _ -> Nothing
         NeutralExpr (UncurriedEffectApp fn args) ->
           case directCallName currentMod fn, args of
             Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]
@@ -529,53 +576,67 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
             in Map.insert a merged (Map.insert b merged acc)) cur perms
       in if Array.null perms then m else step (step (step m))
 
-    cells = collectCells rootBody
+    cells = Array.foldl (\acc r -> mergeC acc (collectCells r)) emptyC roots
     allVars = Set.union cells.st (Set.union cells.eff cells.stArr)
     eligibleVar nm =
       (not (Set.member nm loopParams) || isJust (selfParamIdx nm))
         && not (Set.member nm cells.shadowed)
-        && not (Map.member nm reuseContext.intRefVars)
-        && not (Map.member nm reuseContext.valRefVars)
-        && not (Map.member nm reuseContext.intSTArrVars)
+        && isDirectValueLocal reuseContext nm
         && case Map.lookup nm loopBound of
              Just ty -> codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType"
              Nothing -> false
     arrVars = Array.filter (\nm -> not (Map.member nm reuseContext.intSTArrVars)) (Array.fromFoldable cells.stArr)
     arrSet = Set.fromFoldable arrVars
-  in if Set.isEmpty cells.st && Set.isEmpty cells.eff && not (Array.null arrVars) && Array.length arrVars <= 6 && Array.all eligibleVar arrVars then
-       case checkClosedSTArrs arrSet loopBound rootBody of
-         Just stRes ->
-           let seedMap = Array.foldl (\acc nm ->
-                 case declaredSTArrHint nm of
-                   Just h -> Map.insertWith (\a b -> { writes: a.writes || b.writes, hints: Set.union a.hints b.hints }) nm { writes: false, hints: Set.singleton h } acc
-                   Nothing -> acc
-               ) stRes.info arrVars
-               infoMap = closePerms stRes.perms seedMap
-               specs = map (\nm ->
-                 let entry = fromMaybe { writes: true, hints: Set.empty } (Map.lookup nm infoMap)
-                     declH = declaredSTArrHint nm
-                     allHints = entry.hints
-                     elemKind =
-                       if Set.member STArrBoxed allHints then STArrBoxed
-                       else case Array.fromFoldable allHints of
-                         [ single ] -> single
-                         _ -> fromMaybe STArrBoxed declH
-                 in { varName: nm, elemKind, readOnly: not entry.writes }
-               ) arrVars
-           in Just (ClosedSTArrs specs)
-         Nothing -> Nothing
-     else case Array.fromFoldable allVars of
+    checkManySTArrs =
+      let step mbAcc r = do
+            acc <- mbAcc
+            res <- checkClosedSTArrs arrSet loopBound r
+            pure { info: Map.unionWith (\a b -> { writes: a.writes || b.writes, hints: Set.union a.hints b.hints }) acc.info res.info, perms: acc.perms <> res.perms }
+      in Array.foldl step (Just { info: Map.empty, perms: [] }) roots
+    checkManyIntRef targetVar isST =
+      let step mbAcc r = do
+            acc <- mbAcc
+            res <- checkClosedIntRef targetVar isST loopBound r
+            pure { reads: acc.reads || res.reads, writes: acc.writes || res.writes }
+      in Array.foldl step (Just { reads: false, writes: false }) roots
+    mbClosedArrs =
+      if not reuseContext.hasLockedOuterSTArr && not (Array.null arrVars) && Array.length arrVars <= 6 && Array.all eligibleVar arrVars then
+        case checkManySTArrs of
+          Just stRes ->
+            let seedMap = Array.foldl (\acc nm ->
+                  case declaredSTArrHint nm of
+                    Just h -> Map.insertWith (\a b -> { writes: a.writes || b.writes, hints: Set.union a.hints b.hints }) nm { writes: false, hints: Set.singleton h } acc
+                    Nothing -> acc
+                ) stRes.info arrVars
+                infoMap = closePerms stRes.perms seedMap
+                specs = map (\nm ->
+                  let entry = fromMaybe { writes: true, hints: Set.empty } (Map.lookup nm infoMap)
+                      declH = declaredSTArrHint nm
+                      allHints = entry.hints
+                      elemKind =
+                        if Set.member STArrBoxed allHints then STArrBoxed
+                        else case Array.fromFoldable allHints of
+                          [ single ] -> single
+                          _ -> fromMaybe STArrBoxed declH
+                  in { varName: nm, elemKind, readOnly: not entry.writes }
+                ) arrVars
+            in Just (ClosedSTArrs specs)
+          Nothing -> Nothing
+      else Nothing
+  in case mbClosedArrs of
+    Just ca -> Just ca
+    Nothing -> case Array.fromFoldable allVars of
        [ targetVar ] | eligibleVar targetVar ->
          let inST = Set.member targetVar cells.st
              inEff = Set.member targetVar cells.eff
              inArr = Set.member targetVar cells.stArr
          in if inST && not inEff && not inArr then
-              case checkClosedIntRef targetVar true loopBound rootBody of
+              case checkManyIntRef targetVar true of
                 Just rw | rw.reads || rw.writes ->
                   Just (ClosedIntRef { varName: targetVar, isST: true, reads: rw.reads, writes: rw.writes })
                 _ -> Nothing
             else if inEff && not inST && not inArr then
-              case checkClosedIntRef targetVar false loopBound rootBody of
+              case checkManyIntRef targetVar false of
                 Just rw | rw.reads || rw.writes ->
                   Just (ClosedIntRef { varName: targetVar, isST: false, reads: rw.reads, writes: rw.writes })
                 _ -> Nothing
@@ -594,6 +655,20 @@ wrapClosedLoopCell
   -> (ReuseContext -> Boolean -> String)
   -> String
 wrapClosedLoopCell = wrapClosedLoopCellWithSelf Nothing
+
+wrapClosedLoopCellMany
+  :: ValueEnums
+  -> String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array NeutralExpr
+  -> (ReuseContext -> Boolean -> String)
+  -> String
+wrapClosedLoopCellMany valueEnums currentMod reuseContext aritiesMap globalClassFields loopBound loopParams roots emitLoop =
+  wrapClosedLoopCellInner Nothing valueEnums currentMod reuseContext aritiesMap globalClassFields loopBound loopParams roots emitLoop
 
 wrapClosedLoopCellWithSelf
   :: Maybe String
@@ -623,7 +698,22 @@ wrapClosedLoopCellWithSelfParams
   -> (ReuseContext -> Boolean -> String)
   -> String
 wrapClosedLoopCellWithSelfParams mbSelfLoop valueEnums currentMod reuseContext aritiesMap globalClassFields loopBound loopParams rootBody emitLoop =
-  case analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext aritiesMap globalClassFields loopBound loopParams rootBody of
+  wrapClosedLoopCellInner mbSelfLoop valueEnums currentMod reuseContext aritiesMap globalClassFields loopBound loopParams [ rootBody ] emitLoop
+
+wrapClosedLoopCellInner
+  :: Maybe { name :: String, params :: Array String }
+  -> ValueEnums
+  -> String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array NeutralExpr
+  -> (ReuseContext -> Boolean -> String)
+  -> String
+wrapClosedLoopCellInner mbSelfLoop valueEnums currentMod reuseContext aritiesMap globalClassFields loopBound loopParams roots emitLoop =
+  case analyzeClosedLoopCellWithSelfMany mbSelfLoop valueEnums currentMod reuseContext aritiesMap globalClassFields loopBound loopParams roots of
     Nothing -> emitLoop reuseContext false
     Just (ClosedIntRef r) ->
       let stPrefix = if currentMod == "Control_Monad_ST_Internal" then "crate::" else "Purs_Control_Monad_ST_Internal::"
@@ -654,10 +744,10 @@ wrapClosedLoopCellWithSelfParams mbSelfLoop valueEnums currentMod reuseContext a
           fastEntries = map (\a ->
             Tuple a.varName { vecVar: "__purust_starr_vec_" <> a.varName, elemKind: a.elemKind, readOnly: a.readOnly }
           ) arrs
-          fastCtx = reuseContext { intSTArrVars = Map.union (Map.fromFoldable fastEntries) reuseContext.intSTArrVars }
+          fastCtx = reuseContext { intSTArrVars = Map.union (Map.fromFoldable fastEntries) reuseContext.intSTArrVars, hasLockedOuterSTArr = true }
           n = Array.length arrs
           cellDecls = String.joinWith "" (Array.mapWithIndex (\i a ->
-            "    let __st_c_" <> show i <> " = " <> arrStPrefix <> "purust_st_array(&" <> a.varName <> ");\n"
+            "    let __st_c_" <> show i <> " = " <> arrStPrefix <> "purust_st_array(" <> borrowValueLocalExpr reuseContext a.varName <> ");\n"
           ) arrs)
           disjointChecks =
             if n <= 1 then []
@@ -668,16 +758,16 @@ wrapClosedLoopCellWithSelfParams mbSelfLoop valueEnums currentMod reuseContext a
             let mutKw = if a.readOnly then "" else "mut "
                 initEmpty = if a.readOnly then "" else
                   "        if matches!(*__st_g_" <> show i <> ", " <> arrStPrefix <> "PurustSTBuf::Empty) {\n" <>
-                  "            *__st_g_" <> show i <> " = " <> arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind <> "(perceus_ptr::PerceusPtr::new(std::vec::Vec::new()));\n" <>
+                  "            *__st_g_" <> show i <> " = " <> arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind <> "(purust_core::PurustVecLike::purust_new_vec());\n" <>
                   "        }\n"
             in "        let " <> mutKw <> "__st_g_" <> show i <> " = __st_c_" <> show i <> ".lock();\n" <> initEmpty
           ) arrs)
           optExprs = Array.mapWithIndex (\i a ->
             let variant = arrStPrefix <> "PurustSTBuf::" <> stArrBufVariant a.elemKind
             in if a.readOnly then
-                 "match &*__st_g_" <> show i <> " { " <> arrStPrefix <> "PurustSTBuf::Empty => std::option::Option::Some(&[][..]), " <> variant <> "(ref __rc) => std::option::Option::Some(__rc.as_slice()), _ => std::option::Option::None }"
+                 "match &*__st_g_" <> show i <> " { " <> arrStPrefix <> "PurustSTBuf::Empty => std::option::Option::Some(&[][..]), " <> variant <> "(ref __rc) => std::option::Option::Some(purust_core::PurustVecLike::purust_as_slice(__rc)), _ => std::option::Option::None }"
                else
-                 "match *__st_g_" <> show i <> " { " <> variant <> "(ref mut __rc) => std::option::Option::Some(perceus_ptr::PerceusPtr::make_mut(__rc)), _ => std::option::Option::None }"
+                 "match *__st_g_" <> show i <> " { " <> variant <> "(ref mut __rc) => std::option::Option::Some(purust_core::PurustVecLike::purust_make_mut(__rc)), _ => std::option::Option::None }"
           ) arrs
           patBinds = map (\a -> "std::option::Option::Some(mut __purust_starr_vec_" <> a.varName <> ")") arrs
           patStr = if n == 1 then fromMaybe "_" (Array.head patBinds) else "(" <> String.joinWith ", " patBinds <> ")"

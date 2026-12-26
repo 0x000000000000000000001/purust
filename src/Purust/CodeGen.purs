@@ -72,12 +72,12 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
-import Purust.CodeGen.Types (DirectEffFnInfo, UnboxedRetKind(..))
+import Purust.CodeGen.Types (DirectEffFnInfo, STWorkerSpec, UnboxedRetKind(..))
 import Purust.CodeGen.ReuseContextOps (emptyReuseContext)
 import Purust.CodeGen.TypeRepr (unwrapType, codegenExprTypeWithValueEnums, extractAllArgTypes, extractFinalRetType, extractAbsParams, uncurriedFnSignature, stripCodegenWrappers, directCallName, extractDirectAbsParams, freeVariables, recordFieldIdent, sanitizeIdent)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, dedupArgs)
 import Purust.CodeGen.Ir.Analysis (paramIsInvariantInSelfCalls, copyScalarType, computeLocalCtorHelpers, computeLocalRecordHelpers)
-import Purust.CodeGen.Array.Analysis (computeModuleSTWorkers)
+import Purust.CodeGen.Array.STWorkerCross (computeModuleSTWorkersWithExternal)
 import Purust.CodeGen.Array.AutoPar (computeModulePureFnsWithExternal)
 import Purust.CodeGen.Array.RoutingTypes (CrossModuleRouting, emptyCrossModuleRouting)
 import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
@@ -112,11 +112,11 @@ codegenModuleWithAutoPar devMode autoPar = codegenModuleWithRouting devMode auto
 codegenModuleWithRouting :: Boolean -> Boolean -> Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> Map.Map String (Set.Set Int) -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
 codegenModuleWithRouting = codegenModuleWithCrossRouting emptyCrossModuleRouting
 codegenModuleWithCrossRouting :: CrossModuleRouting -> Boolean -> Boolean -> Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> Map.Map String (Set.Set Int) -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
-codegenModuleWithCrossRouting crossRouting devMode autoPar autoGpu phantoms effs pborrows = codegenModuleWithFullCross crossRouting devMode autoPar autoGpu false phantoms effs pborrows Map.empty
+codegenModuleWithCrossRouting crossRouting devMode autoPar autoGpu phantoms effs pborrows = codegenModuleWithFullCross crossRouting devMode autoPar autoGpu false phantoms effs pborrows Map.empty Map.empty
 codegenModuleWithCross :: Boolean -> Boolean -> Boolean -> Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> Map.Map String (Set.Set Int) -> Map.Map String UnboxedRetKind -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
-codegenModuleWithCross = codegenModuleWithFullCross emptyCrossModuleRouting
-codegenModuleWithFullCross :: CrossModuleRouting -> Boolean -> Boolean -> Boolean -> Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> Map.Map String (Set.Set Int) -> Map.Map String UnboxedRetKind -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
-codegenModuleWithFullCross crossRouting devMode autoPar autoGpu emitCrossUnboxed externalPhantomFunctors externalDirectEffFns externalFfiPborrows externalUnboxedRetFns typedRecordLayouts options inputValueEnums inputArities globalClassFields (Module coreFnMod) inputMod =
+codegenModuleWithCross devMode autoPar autoGpu emitCrossUnboxed phantoms effs pborrows unb = codegenModuleWithFullCross emptyCrossModuleRouting devMode autoPar autoGpu emitCrossUnboxed phantoms effs pborrows unb Map.empty
+codegenModuleWithFullCross :: CrossModuleRouting -> Boolean -> Boolean -> Boolean -> Boolean -> Set.Set String -> Map.Map String DirectEffFnInfo -> Map.Map String (Set.Set Int) -> Map.Map String UnboxedRetKind -> Map.Map String STWorkerSpec -> TypedRecordLayouts -> { threaded :: Boolean, moduleValues :: Set Ident, moduleExports :: Set Ident, fieldRenames :: Map.Map String String, knownRecordShapes :: Set String, jsonSchemas :: Boolean, jsonLayouts :: Boolean, jsonArrays :: Boolean, uncurriedFns :: Set String, externalStrBorrowFns :: Map.Map String (Set.Set Int) } -> ValueEnums -> Map.Map String ExprType -> Map.Map String (Array (Tuple String ExprType)) -> Module Ann -> BackendModule -> String
+codegenModuleWithFullCross crossRouting devMode autoPar autoGpu emitCrossUnboxed externalPhantomFunctors externalDirectEffFns externalFfiPborrows externalUnboxedRetFns externalSTWorkers typedRecordLayouts options inputValueEnums inputArities globalClassFields (Module coreFnMod) inputMod =
   let
     modNameStr = String.replaceAll (Pattern ".") (Replacement "_") (unwrap inputMod.name)
     schemas = if not devMode && options.jsonSchemas then specializeDecoderSchemas options.jsonLayouts options.jsonArrays (codegenExprTypeWithValueEnums inputValueEnums modNameStr false) sanitizeIdent inputArities (Module coreFnMod) inputMod
@@ -607,7 +607,7 @@ codegenModuleWithFullCross crossRouting devMode autoPar autoGpu emitCrossUnboxed
     effBlockedNames = Set.unions [ privateWorkerSet, fnIterSet, Map.keys strBorrowFns, Map.keys adtBorrowFns, Map.keys localUnboxedRetFns, Map.keys hoSpecFns ]
     localDirectEffFns = if devMode then Map.empty else computeDirectEffFns valueEnums modNameStr globalAritiesMap globalClassFields effBlockedNames hasStandardMap hasStandardListTypes hasStandardListMod externalDirectEffFns namedGroups
     directEffFns = if devMode then externalDirectEffFns else Map.union localDirectEffFns externalDirectEffFns
-    moduleStWorkers = if devMode then Map.empty else computeModuleSTWorkers valueEnums modNameStr globalAritiesMap globalClassFields directEffFns namedGroups
+    moduleStWorkers = if devMode then Map.empty else computeModuleSTWorkersWithExternal valueEnums modNameStr globalAritiesMap globalClassFields directEffFns externalSTWorkers namedGroups
     linearListInfo = if devMode then { headPeelListFns: Map.empty, rangeListFns: Map.empty } else computeLinearListFns valueEnums modNameStr globalAritiesMap namedGroups
     roStrMapFns = if devMode then Map.empty else computeRoStrMapFns valueEnums modNameStr localOrdKinds globalAritiesMap namedGroups
     roStrMapForeachStrFns = if devMode then Set.empty else computeRoStrMapForeachStrFns modNameStr roStrMapFns globalAritiesMap namedGroups

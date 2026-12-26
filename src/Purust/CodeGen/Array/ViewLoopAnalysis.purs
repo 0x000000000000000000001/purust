@@ -4,7 +4,9 @@ module Purust.CodeGen.Array.ViewLoopAnalysis
   , intViewCandidate
   , analyzeCyclicViewLoop
   , collectHoistableLoopArrays
+  , collectHoistableLoopArraysMany
   , wrapHoistedLoopArraySlices
+  , wrapHoistedLoopArraySlicesMulti
   ) where
 
 import Prelude
@@ -20,8 +22,9 @@ import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (CyclicViewLoopSpec, FusedOptCall(..), ReuseContext)
+import Purust.CodeGen.ReuseContextOps (isDirectValueLocal)
 import Purust.CodeGen.TypeRepr (boundNames, codegenExprTypeWithValueEnums, directCallName, exprChildren, freeVariables, localVarName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (isFloat32Type)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
@@ -241,21 +244,51 @@ collectHoistableLoopArrays
   -> NeutralExpr
   -> Array { varName :: String, kind :: String, isPoly :: Boolean, adtInner :: Maybe { innerAdt :: String, isScalarAdt :: Boolean } }
 collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody =
+  collectHoistableLoopArraysMany valueEnums currentMod globalClassFields reuseContext loopBound varyingVars [ rootBody ]
+
+collectHoistableLoopArraysMany
+  :: ValueEnums
+  -> String
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array NeutralExpr
+  -> Array { varName :: String, kind :: String, isPoly :: Boolean, adtInner :: Maybe { innerAdt :: String, isScalarAdt :: Boolean } }
+collectHoistableLoopArraysMany valueEnums currentMod globalClassFields reuseContext loopBound varyingVars roots =
   let
     identOf mbId lvl = case mbId of
       Just (Ident n) -> sanitizeIdent n
       Nothing -> "lvl_" <> show (unwrap lvl)
+    emptyInfo = { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, counts: Map.empty, shadowed: Set.empty }
+    merge a b =
+      { arrs: Set.union a.arrs b.arrs
+      , optArrs: Set.union a.optArrs b.optArrs
+      , rawIdxArrs: Set.union a.rawIdxArrs b.rawIdxArrs
+      , counts: Map.unionWith (+) a.counts b.counts
+      , shadowed: Set.union a.shadowed b.shadowed
+      }
+    recOpt nm = { arrs: Set.singleton nm, optArrs: Set.singleton nm, rawIdxArrs: Set.empty, counts: Map.singleton nm 1, shadowed: Set.empty }
+    recRaw nm = { arrs: Set.singleton nm, optArrs: Set.empty, rawIdxArrs: Set.singleton nm, counts: Map.singleton nm 1, shadowed: Set.empty }
     collect e@(NeutralExpr syn) =
       let fromSelf = case matchFusedOptCall currentMod e of
             Just (OptArrayIndex arrExpr _) -> case localVarName arrExpr of
-              Just nm -> { arrs: Set.singleton nm, optArrs: Set.singleton nm, rawIdxArrs: Set.empty, shadowed: Set.empty }
-              Nothing -> { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, shadowed: Set.empty }
+              Just nm -> recOpt nm
+              Nothing -> emptyInfo
             _ -> case syn of
               PrimOp (Op2 OpArrayIndex arrExpr _) -> case localVarName arrExpr of
-                Just nm -> { arrs: Set.singleton nm, optArrs: Set.empty, rawIdxArrs: Set.singleton nm, shadowed: Set.empty }
-                Nothing -> { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, shadowed: Set.empty }
-              _ -> { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, shadowed: Set.empty }
-          merge a b = { arrs: Set.union a.arrs b.arrs, optArrs: Set.union a.optArrs b.optArrs, rawIdxArrs: Set.union a.rawIdxArrs b.rawIdxArrs, shadowed: Set.union a.shadowed b.shadowed }
+                Just nm -> recRaw nm
+                Nothing -> emptyInfo
+              UncurriedApp fn [ arrExpr, _ ] | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl" -> case localVarName arrExpr of
+                Just nm -> recRaw nm
+                Nothing -> emptyInfo
+              App fn args | directCallName currentMod fn == Just "Data_Array_unsafeIndexImpl", [ arrExpr, _ ] <- NonEmptyArray.toArray args -> case localVarName arrExpr of
+                Just nm -> recRaw nm
+                Nothing -> emptyInfo
+              Accessor arrExpr (GetIndex idx) | idx >= 0 -> case localVarName arrExpr of
+                Just nm -> recRaw nm
+                Nothing -> emptyInfo
+              _ -> emptyInfo
           childRes = case syn of
             Let mbId lvl v b ->
               let r = merge (collect v) (collect b)
@@ -279,20 +312,21 @@ collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext 
               let r = collect b
                   psSet = Set.fromFoldable (map (\(Tuple m l) -> identOf m l) ps)
               in r { shadowed = Set.union psSet r.shadowed }
-            _ -> Array.foldl (\acc ch -> merge acc (collect ch)) { arrs: Set.empty, optArrs: Set.empty, rawIdxArrs: Set.empty, shadowed: Set.empty } (exprChildren e)
+            _ -> Array.foldl (\acc ch -> merge acc (collect ch)) emptyInfo (exprChildren e)
       in merge fromSelf childRes
-    info = collect rootBody
+    info = Array.foldl (\acc r -> merge acc (collect r)) emptyInfo roots
+    kindRank k = if k == "int" || k == "num" || k == "f32" then 0 else 1
     eligible = Array.mapMaybe (\nm ->
       if Set.member nm varyingVars
         || Set.member nm info.shadowed
+        || not (isDirectValueLocal reuseContext nm)
         || Map.member nm reuseContext.intArraySliceVars
         || Map.member nm reuseContext.numArraySliceVars
         || Map.member nm reuseContext.f32ArraySliceVars
         || Map.member nm reuseContext.boxedArraySliceVars
         || Map.member nm reuseContext.adtArraySliceVars
-        || Map.member nm reuseContext.unboxedVars
-        || Map.member nm reuseContext.intSTArrVars
-        || Map.member nm reuseContext.intRefVars then Nothing
+        || Map.member nm reuseContext.flatRecSliceVars
+        || Map.member nm reuseContext.borrowedFrozenSTArrs then Nothing
       else case Map.lookup nm loopBound of
         Just ty | codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType" ->
           let kind = case unwrapType ty of
@@ -314,10 +348,16 @@ collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext 
                           Just { innerAdt, isScalarAdt: true }
                         else Nothing
                 _ -> Nothing
-          in Just { varName: nm, kind, isPoly, adtInner }
+              cnt = fromMaybe 0 (Map.lookup nm info.counts)
+          in Just { varName: nm, kind, isPoly, adtInner, cnt }
         _ -> Nothing
     ) (Array.fromFoldable info.arrs)
-  in Array.take 2 eligible
+    sorted = Array.sortBy (\a b ->
+      compare (kindRank a.kind) (kindRank b.kind)
+        <> compare b.cnt a.cnt
+        <> compare a.varName b.varName
+    ) eligible
+  in map (\s -> { varName: s.varName, kind: s.kind, isPoly: s.isPoly, adtInner: s.adtInner }) (Array.take 3 sorted)
 
 wrapHoistedLoopArraySlices
   :: ValueEnums
@@ -330,7 +370,20 @@ wrapHoistedLoopArraySlices
   -> (ReuseContext -> String)
   -> String
 wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody emitLoop =
-  let specs = collectHoistableLoopArrays valueEnums currentMod globalClassFields reuseContext loopBound varyingVars rootBody
+  wrapHoistedLoopArraySlicesMulti valueEnums currentMod globalClassFields reuseContext loopBound varyingVars [ rootBody ] emitLoop
+
+wrapHoistedLoopArraySlicesMulti
+  :: ValueEnums
+  -> String
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Array NeutralExpr
+  -> (ReuseContext -> String)
+  -> String
+wrapHoistedLoopArraySlicesMulti valueEnums currentMod globalClassFields reuseContext loopBound varyingVars roots emitLoop =
+  let specs = collectHoistableLoopArraysMany valueEnums currentMod globalClassFields reuseContext loopBound varyingVars roots
       sliceVarFor s = (if s.kind == "int" then "__purust_isl_" else if s.kind == "num" then "__purust_nsl_" else if s.kind == "f32" then "__purust_fsl_" else "__purust_bsl_") <> s.varName
       sliceMethodFor isI32 s = if s.kind == "int" then (if isI32 then "int32_array_slice_now" else "int_array_slice_now") else if s.kind == "num" then "number_array_slice_now" else if s.kind == "f32" then "float32_array_slice_now" else "boxed_array_slice_now"
       adtSliceVarFor s = "__purust_tsl_" <> s.varName
@@ -382,4 +435,27 @@ wrapHoistedLoopArraySlices valueEnums currentMod globalClassFields reuseContext 
                fastReuse = addSlice false (addSlice false reuseContext s0 sv0) s1 sv1
                fallback = if s0.isPoly || s1.isPoly then emitLoop reuseContext else wrapColdFallback (emitLoop reuseContext)
            in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> ")) = ((" <> s0.varName <> ")." <> m0 <> "(), (" <> s1.varName <> ")." <> m1 <> "()) {\n        " <> wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 emitLoop r0) fastReuse <> "\n    } else {\n        " <> fallback <> "\n    }"
+    [ s0, s1, s2 ] ->
+      let sv0 = sliceVarFor s0
+          sv1 = sliceVarFor s1
+          sv2 = sliceVarFor s2
+          wrapAll r = wrapAdtVec s0 sv0 (\r0 -> wrapAdtVec s1 sv1 (\r1 -> wrapAdtVec s2 sv2 emitLoop r1) r0) r
+      in if s0.kind == "int" || s1.kind == "int" || s2.kind == "int" then
+           let m0_32 = sliceMethodFor true s0
+               m1_32 = sliceMethodFor true s1
+               m2_32 = sliceMethodFor true s2
+               m0_64 = sliceMethodFor false s0
+               m1_64 = sliceMethodFor false s1
+               m2_64 = sliceMethodFor false s2
+               r32 = addSlice true (addSlice true (addSlice true reuseContext s0 sv0) s1 sv1) s2 sv2
+               r64 = addSlice false (addSlice false (addSlice false reuseContext s0 sv0) s1 sv1) s2 sv2
+               slowBranch = "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> "), std::option::Option::Some(" <> sv2 <> ")) = ((" <> s0.varName <> ")." <> m0_64 <> "(), (" <> s1.varName <> ")." <> m1_64 <> "(), (" <> s2.varName <> ")." <> m2_64 <> "()) {\n        " <> wrapAll r64 <> "\n    } else {\n        " <> emitLoop reuseContext <> "\n    }"
+           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> "), std::option::Option::Some(" <> sv2 <> ")) = ((" <> s0.varName <> ")." <> m0_32 <> "(), (" <> s1.varName <> ")." <> m1_32 <> "(), (" <> s2.varName <> ")." <> m2_32 <> "()) {\n        " <> wrapAll r32 <> "\n    } else {\n        " <> wrapColdFallback slowBranch <> "\n    }"
+         else
+           let m0 = sliceMethodFor false s0
+               m1 = sliceMethodFor false s1
+               m2 = sliceMethodFor false s2
+               fastReuse = addSlice false (addSlice false (addSlice false reuseContext s0 sv0) s1 sv1) s2 sv2
+               fallback = if s0.isPoly || s1.isPoly || s2.isPoly then emitLoop reuseContext else wrapColdFallback (emitLoop reuseContext)
+           in "if let (std::option::Option::Some(" <> sv0 <> "), std::option::Option::Some(" <> sv1 <> "), std::option::Option::Some(" <> sv2 <> ")) = ((" <> s0.varName <> ")." <> m0 <> "(), (" <> s1.varName <> ")." <> m1 <> "(), (" <> s2.varName <> ")." <> m2 <> "()) {\n        " <> wrapAll fastReuse <> "\n    } else {\n        " <> fallback <> "\n    }"
     _ -> emitLoop reuseContext

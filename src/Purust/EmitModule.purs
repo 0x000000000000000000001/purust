@@ -50,7 +50,8 @@ import Purust.CodeGen (codegenModuleWithFullCross, codegenExprTypeWithValueEnums
 import Purust.CodeGen.Array.AutoPar (computeForeignPureFns, computeModuleRoutingExports)
 import Purust.CodeGen.Array.EmitConstTraverse (computeModulePhantomFunctors)
 import Purust.CodeGen.Array.ExplainRouting (extractAndStripRoutingLines)
-import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STWorkerSpec)
+import Purust.CodeGen.Array.STWorkerCross (computeModuleExportedSTWorkers)
 import Purust.CodeGen.Loop.Analysis (computeModuleDirectEffFns)
 import Purust.CodeGen.Types (DirectEffFnInfo, UnboxedRetKind)
 import Purust.DataLayout (ValueEnums)
@@ -109,6 +110,7 @@ type CrossModState =
   , pureFns :: Map.Map String PureFnInfo
   , gpuMods :: Map.Map String GpuExportMod
   , gpuExport :: Maybe GpuExportMod
+  , stWorkers :: Map.Map String STWorkerSpec
   }
 
 emptyCrossModState :: CrossModState
@@ -121,6 +123,7 @@ emptyCrossModState =
   , pureFns: Map.empty
   , gpuMods: Map.empty
   , gpuExport: Nothing
+  , stWorkers: Map.empty
   }
 
 mergeCrossModState :: CrossModState -> CrossModState -> CrossModState
@@ -133,6 +136,7 @@ mergeCrossModState a b =
   , pureFns: Map.union a.pureFns b.pureFns
   , gpuMods: insertMaybeGpuExport a.gpuExport (Map.union a.gpuMods b.gpuMods)
   , gpuExport: Nothing
+  , stWorkers: Map.union a.stWorkers b.stWorkers
   }
 
 directEffMapToCached :: Map.Map String DirectEffFnInfo -> Array CachedFfiDirectEff
@@ -157,9 +161,11 @@ computeModuleCross env cur coreFnMod backendMod =
       modRcPbor = computeModuleRcPborrowFns env.globalValueEnums env.globalArities (Map.union env.ffiPborrowFns cur.rcPborrow) modBor coreFnMod backendMod
       modUnb = computeModuleUnboxedRetFns env.fieldRenameMap env.globalValueEnums env.globalArities env.globalClassFields modRcPbor cur.unboxedRet coreFnMod backendMod
       modPhan = computeModulePhantomFunctors backendMod
-      modEff = computeModuleDirectEffFns env.globalValueEnums env.globalArities env.globalClassFields (Map.union env.ffiDirectEffFns cur.directEffs) coreFnMod backendMod
+      extEffs = Map.union env.ffiDirectEffFns cur.directEffs
+      modEff = computeModuleDirectEffFns env.globalValueEnums env.globalArities env.globalClassFields extEffs coreFnMod backendMod
       modRout = computeModuleRoutingExports env.globalValueEnums env.globalArities cur.pureFns coreFnMod backendMod
-  in { strBorrow: modBor, rcPborrow: modRcPbor, unboxedRet: modUnb, phantom: modPhan, directEffs: modEff, pureFns: modRout.pureFns, gpuMods: insertMaybeGpuExport modRout.gpuExport Map.empty, gpuExport: modRout.gpuExport }
+      modStW = computeModuleExportedSTWorkers env.globalValueEnums env.globalArities env.globalClassFields extEffs cur.stWorkers modBor modRcPbor modUnb modEff coreFnMod backendMod
+  in { strBorrow: modBor, rcPborrow: modRcPbor, unboxedRet: modUnb, phantom: modPhan, directEffs: modEff, pureFns: modRout.pureFns, gpuMods: insertMaybeGpuExport modRout.gpuExport Map.empty, gpuExport: modRout.gpuExport, stWorkers: modStW }
 
 needsForeignFile :: Map.Map Ident (Maybe ExprType) -> String -> Boolean
 needsForeignFile values source =
@@ -285,7 +291,7 @@ generateModuleRust env input (Module coreFnMod) backendMod cross = do
   when env.tracePhases $ env.logProgress ("[purust] codegen " <> dotted)
   let localForeignPure = computeForeignPureFns env.globalValueEnums (String.replaceAll (Pattern ".") (Replacement "_") dotted) env.globalArities (Array.fromFoldable (Map.keys coreFnMod.foreign))
       crossRouting = { externalPureFns: Map.union localForeignPure cross.pureFns, externalGpuMods: cross.gpuMods, explainRouting: env.explainRouting }
-      rsFileRaw = codegenModuleWithFullCross crossRouting env.devMode env.autoPar env.autoGpu true cross.phantom (Map.union env.ffiDirectEffFns cross.directEffs) (Map.union env.ffiPborrowFns cross.rcPborrow) cross.unboxedRet env.typedRecordLayouts
+      rsFileRaw = codegenModuleWithFullCross crossRouting env.devMode env.autoPar env.autoGpu true cross.phantom (Map.union env.ffiDirectEffFns cross.directEffs) (Map.union env.ffiPborrowFns cross.rcPborrow) cross.unboxedRet cross.stWorkers env.typedRecordLayouts
         { threaded: env.threaded
         , moduleValues: eligibleValues (Module coreFnMod)
         , moduleExports: Set.fromFoldable coreFnMod.exports
@@ -428,7 +434,43 @@ stdlibNowHelpers modName ffiContentRaw =
       "#[inline] pub fn Effect_Ref_modify_ref_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Effect_Ref_modify_inline(f, r.clone()) }\n" <>
       "#[inline] pub fn Effect_Ref_modify_cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustRefFallback) -> crate::UnknownType { Effect_Ref_modify_inline(f, c.0.clone()) }\n" <>
       "#[inline] pub fn Effect_Ref_modify__ref_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Effect_Ref_modify__inline(f, r.clone()) }\n" <>
-      "#[inline] pub fn Effect_Ref_modify__cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustRefFallback) -> crate::UnknownType { Effect_Ref_modify__inline(f, c.0.clone()) }\n")
+      "#[inline] pub fn Effect_Ref_modify__cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustRefFallback) -> crate::UnknownType { Effect_Ref_modify__inline(f, c.0.clone()) }\n") <>
+    (if String.contains (Pattern "Effect_Ref_read_int_ref_now") ffiContentRaw then ""
+     else if String.contains (Pattern "struct PurustRef") ffiContentRaw then
+      "\n#[inline(always)] pub fn Effect_Ref_read_int_cell_now(c: &PurustRef) -> i64 { match &*c.lock() { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int() } }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_number_cell_now(c: &PurustRef) -> f64 { match &*c.lock() { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() } }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_bool_cell_now(c: &PurustRef) -> bool { match &*c.lock() { purust_core::Value::Bool(__b) => *__b, __v => __v.unwrap_bool() } }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_char_cell_now(c: &PurustRef) -> char { match &*c.lock() { purust_core::Value::Char(__c) => *__c, __v => __v.unwrap_char() } }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_int_ref_now(r: &crate::UnknownType) -> i64 { Effect_Ref_read_int_cell_now(&r.unwrap_class::<PurustRef>()) }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_number_ref_now(r: &crate::UnknownType) -> f64 { Effect_Ref_read_number_cell_now(&r.unwrap_class::<PurustRef>()) }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_bool_ref_now(r: &crate::UnknownType) -> bool { Effect_Ref_read_bool_cell_now(&r.unwrap_class::<PurustRef>()) }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_char_ref_now(r: &crate::UnknownType) -> char { Effect_Ref_read_char_cell_now(&r.unwrap_class::<PurustRef>()) }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_int_cell_unit(v: i64, c: &PurustRef) { let mut __g = c.lock(); if let purust_core::Value::Int(ref mut __s) = *__g { *__s = v; } else { *__g = crate::mk_int(v); } }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_number_cell_unit(v: f64, c: &PurustRef) { let mut __g = c.lock(); if let purust_core::Value::Number(ref mut __s) = *__g { *__s = v; } else { *__g = crate::mk_number(v); } }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_bool_cell_unit(v: bool, c: &PurustRef) { let mut __g = c.lock(); if let purust_core::Value::Bool(ref mut __s) = *__g { *__s = v; } else { *__g = crate::mk_bool(v); } }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_char_cell_unit(v: char, c: &PurustRef) { let mut __g = c.lock(); if let purust_core::Value::Char(ref mut __s) = *__g { *__s = v; } else { *__g = crate::mk_char(v); } }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_int_ref_unit(v: i64, r: &crate::UnknownType) { Effect_Ref_write_int_cell_unit(v, &r.unwrap_class::<PurustRef>()); }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_number_ref_unit(v: f64, r: &crate::UnknownType) { Effect_Ref_write_number_cell_unit(v, &r.unwrap_class::<PurustRef>()); }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_bool_ref_unit(v: bool, r: &crate::UnknownType) { Effect_Ref_write_bool_cell_unit(v, &r.unwrap_class::<PurustRef>()); }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_char_ref_unit(v: char, r: &crate::UnknownType) { Effect_Ref_write_char_cell_unit(v, &r.unwrap_class::<PurustRef>()); }\n"
+     else if String.contains (Pattern "Effect_Ref_unwrap_cell") ffiContentRaw then ""
+     else
+      "\n#[inline(always)] pub fn Effect_Ref_read_int_cell_now(c: &__PurustRefFallback) -> i64 { Effect_Ref_read_cell_now(c).into_int() }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_number_cell_now(c: &__PurustRefFallback) -> f64 { Effect_Ref_read_cell_now(c).into_number() }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_bool_cell_now(c: &__PurustRefFallback) -> bool { Effect_Ref_read_cell_now(c).into_bool() }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_char_cell_now(c: &__PurustRefFallback) -> char { Effect_Ref_read_cell_now(c).into_char() }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_int_ref_now(r: &crate::UnknownType) -> i64 { Effect_Ref_read_ref_now(r).into_int() }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_number_ref_now(r: &crate::UnknownType) -> f64 { Effect_Ref_read_ref_now(r).into_number() }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_bool_ref_now(r: &crate::UnknownType) -> bool { Effect_Ref_read_ref_now(r).into_bool() }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_read_char_ref_now(r: &crate::UnknownType) -> char { Effect_Ref_read_ref_now(r).into_char() }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_int_cell_unit(v: i64, c: &__PurustRefFallback) { Effect_Ref_write_cell_now(crate::mk_int(v), c).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_number_cell_unit(v: f64, c: &__PurustRefFallback) { Effect_Ref_write_cell_now(crate::mk_number(v), c).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_bool_cell_unit(v: bool, c: &__PurustRefFallback) { Effect_Ref_write_cell_now(crate::mk_bool(v), c).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_char_cell_unit(v: char, c: &__PurustRefFallback) { Effect_Ref_write_cell_now(crate::mk_char(v), c).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_int_ref_unit(v: i64, r: &crate::UnknownType) { Effect_Ref_write_ref_now(crate::mk_int(v), r).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_number_ref_unit(v: f64, r: &crate::UnknownType) { Effect_Ref_write_ref_now(crate::mk_number(v), r).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_bool_ref_unit(v: bool, r: &crate::UnknownType) { Effect_Ref_write_ref_now(crate::mk_bool(v), r).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Effect_Ref_write_char_ref_unit(v: char, r: &crate::UnknownType) { Effect_Ref_write_ref_now(crate::mk_char(v), r).drop_fast(); }\n")
   else if modName == "Control_Monad_ST_Internal" then
     (if String.contains (Pattern "Control_Monad_ST_Internal_modifyImpl_sv") ffiContentRaw then "" else
       (if String.contains (Pattern "Control_Monad_ST_Internal_read_now") ffiContentRaw then "" else
@@ -454,7 +496,43 @@ stdlibNowHelpers modName ffiContentRaw =
       "#[inline] pub fn Control_Monad_ST_Internal_modify_ref_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_modify_inline(f, r.clone()) }\n" <>
       "#[inline] pub fn Control_Monad_ST_Internal_modify_cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustSTRefFallback) -> crate::UnknownType { Control_Monad_ST_Internal_modify_inline(f, c.0.clone()) }\n" <>
       "#[inline] pub fn Control_Monad_ST_Internal_modify__ref_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, r: &crate::UnknownType) -> crate::UnknownType { Control_Monad_ST_Internal_modify__inline(f, r.clone()) }\n" <>
-      "#[inline] pub fn Control_Monad_ST_Internal_modify__cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustSTRefFallback) -> crate::UnknownType { Control_Monad_ST_Internal_modify__inline(f, c.0.clone()) }\n")
+      "#[inline] pub fn Control_Monad_ST_Internal_modify__cell_inline<F: FnOnce(crate::UnknownType) -> crate::UnknownType>(f: F, c: &__PurustSTRefFallback) -> crate::UnknownType { Control_Monad_ST_Internal_modify__inline(f, c.0.clone()) }\n") <>
+    (if String.contains (Pattern "Control_Monad_ST_Internal_read_int_ref_now") ffiContentRaw then ""
+     else if String.contains (Pattern "struct PurustSTRef") ffiContentRaw then
+      "\n#[inline(always)] pub fn Control_Monad_ST_Internal_read_int_cell_now(c: &PurustSTRef) -> i64 { match &*c.lock() { purust_core::Value::Int(__n) => *__n, __v => __v.unwrap_int() } }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_number_cell_now(c: &PurustSTRef) -> f64 { match &*c.lock() { purust_core::Value::Number(__n) => *__n, __v => __v.unwrap_number() } }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_bool_cell_now(c: &PurustSTRef) -> bool { match &*c.lock() { purust_core::Value::Bool(__b) => *__b, __v => __v.unwrap_bool() } }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_char_cell_now(c: &PurustSTRef) -> char { match &*c.lock() { purust_core::Value::Char(__c) => *__c, __v => __v.unwrap_char() } }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_int_ref_now(r: &crate::UnknownType) -> i64 { Control_Monad_ST_Internal_read_int_cell_now(&r.unwrap_class::<PurustSTRef>()) }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_number_ref_now(r: &crate::UnknownType) -> f64 { Control_Monad_ST_Internal_read_number_cell_now(&r.unwrap_class::<PurustSTRef>()) }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_bool_ref_now(r: &crate::UnknownType) -> bool { Control_Monad_ST_Internal_read_bool_cell_now(&r.unwrap_class::<PurustSTRef>()) }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_char_ref_now(r: &crate::UnknownType) -> char { Control_Monad_ST_Internal_read_char_cell_now(&r.unwrap_class::<PurustSTRef>()) }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_int_cell_unit(v: i64, c: &PurustSTRef) { let mut __g = c.lock(); if let purust_core::Value::Int(ref mut __s) = *__g { *__s = v; } else { *__g = crate::mk_int(v); } }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_number_cell_unit(v: f64, c: &PurustSTRef) { let mut __g = c.lock(); if let purust_core::Value::Number(ref mut __s) = *__g { *__s = v; } else { *__g = crate::mk_number(v); } }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_bool_cell_unit(v: bool, c: &PurustSTRef) { let mut __g = c.lock(); if let purust_core::Value::Bool(ref mut __s) = *__g { *__s = v; } else { *__g = crate::mk_bool(v); } }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_char_cell_unit(v: char, c: &PurustSTRef) { let mut __g = c.lock(); if let purust_core::Value::Char(ref mut __s) = *__g { *__s = v; } else { *__g = crate::mk_char(v); } }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_int_ref_unit(v: i64, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_int_cell_unit(v, &r.unwrap_class::<PurustSTRef>()); }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_number_ref_unit(v: f64, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_number_cell_unit(v, &r.unwrap_class::<PurustSTRef>()); }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_bool_ref_unit(v: bool, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_bool_cell_unit(v, &r.unwrap_class::<PurustSTRef>()); }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_char_ref_unit(v: char, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_char_cell_unit(v, &r.unwrap_class::<PurustSTRef>()); }\n"
+     else if String.contains (Pattern "Control_Monad_ST_Internal_unwrap_cell") ffiContentRaw then ""
+     else
+      "\n#[inline(always)] pub fn Control_Monad_ST_Internal_read_int_cell_now(c: &__PurustSTRefFallback) -> i64 { Control_Monad_ST_Internal_read_cell_now(c).into_int() }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_number_cell_now(c: &__PurustSTRefFallback) -> f64 { Control_Monad_ST_Internal_read_cell_now(c).into_number() }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_bool_cell_now(c: &__PurustSTRefFallback) -> bool { Control_Monad_ST_Internal_read_cell_now(c).into_bool() }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_char_cell_now(c: &__PurustSTRefFallback) -> char { Control_Monad_ST_Internal_read_cell_now(c).into_char() }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_int_ref_now(r: &crate::UnknownType) -> i64 { Control_Monad_ST_Internal_read_ref_now(r).into_int() }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_number_ref_now(r: &crate::UnknownType) -> f64 { Control_Monad_ST_Internal_read_ref_now(r).into_number() }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_bool_ref_now(r: &crate::UnknownType) -> bool { Control_Monad_ST_Internal_read_ref_now(r).into_bool() }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_read_char_ref_now(r: &crate::UnknownType) -> char { Control_Monad_ST_Internal_read_ref_now(r).into_char() }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_int_cell_unit(v: i64, c: &__PurustSTRefFallback) { Control_Monad_ST_Internal_write_cell_now(crate::mk_int(v), c).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_number_cell_unit(v: f64, c: &__PurustSTRefFallback) { Control_Monad_ST_Internal_write_cell_now(crate::mk_number(v), c).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_bool_cell_unit(v: bool, c: &__PurustSTRefFallback) { Control_Monad_ST_Internal_write_cell_now(crate::mk_bool(v), c).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_char_cell_unit(v: char, c: &__PurustSTRefFallback) { Control_Monad_ST_Internal_write_cell_now(crate::mk_char(v), c).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_int_ref_unit(v: i64, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_ref_now(crate::mk_int(v), r).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_number_ref_unit(v: f64, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_ref_now(crate::mk_number(v), r).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_bool_ref_unit(v: bool, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_ref_now(crate::mk_bool(v), r).drop_fast(); }\n" <>
+      "#[inline(always)] pub fn Control_Monad_ST_Internal_write_char_ref_unit(v: char, r: &crate::UnknownType) { Control_Monad_ST_Internal_write_ref_now(crate::mk_char(v), r).drop_fast(); }\n")
   else if modName == "Data_Array_ST" then
     (if String.contains (Pattern "Data_Array_ST_peek_now") ffiContentRaw then "" else
       "\n#[inline] pub fn Data_Array_ST_new_now() -> crate::UnknownType { Data_Array_ST_new().unwrap_func1()(crate::Value::Unit) }\n" <>
@@ -480,7 +558,12 @@ stdlibNowHelpers modName ffiContentRaw =
       "#[inline] pub fn Data_Array_ST_sort_with_inline<K, KF: FnMut(&crate::UnknownType) -> K, CF: FnMut(&K, &K) -> std::cmp::Ordering>(mut key_fn: KF, mut cmp: CF, a: crate::UnknownType) -> crate::UnknownType { let cell = purust_st_array(&a); { let mut values = cell.lock(); let slice = values.as_slice(); let len = slice.len(); let mut pairs: Vec<(K, usize)> = Vec::with_capacity(len); for (i, el) in slice.iter().enumerate() { pairs.push((key_fn(el), i)); } pairs.sort_unstable_by(|x, y| cmp(&x.0, &y.0).then_with(|| x.1.cmp(&y.1))); let mut out = Vec::with_capacity(len); for (_, i) in pairs { out.push(slice[i].clone()); } *values = std::rc::Rc::new(out); } a }\n"
      else
       "\n#[inline] pub fn Data_Array_ST_sort_by_inline<F: FnMut(&crate::UnknownType, &crate::UnknownType) -> std::cmp::Ordering>(mut cmp: F, a: crate::UnknownType) -> crate::UnknownType { let mut v = Data_Array_ST_freeze_now(a.clone()).unwrap_array().as_ref().clone(); v.sort_by(|l, r| cmp(l, r)); let len = v.len() as i64; drop(Data_Array_ST_splice_now(0, len, crate::mk_array(v), a.clone())); a }\n" <>
-      "#[inline] pub fn Data_Array_ST_sort_with_inline<K, KF: FnMut(&crate::UnknownType) -> K, CF: FnMut(&K, &K) -> std::cmp::Ordering>(mut key_fn: KF, mut cmp: CF, a: crate::UnknownType) -> crate::UnknownType { let v = Data_Array_ST_freeze_now(a.clone()).unwrap_array(); let len = v.len(); let mut pairs: Vec<(K, usize)> = Vec::with_capacity(len); for (i, el) in v.iter().enumerate() { pairs.push((key_fn(el), i)); } pairs.sort_unstable_by(|x, y| cmp(&x.0, &y.0).then_with(|| x.1.cmp(&y.1))); let mut out = Vec::with_capacity(len); for (_, i) in pairs { out.push(v[i].clone()); } drop(Data_Array_ST_splice_now(0, len as i64, crate::mk_array(out), a.clone())); a }\n")
+      "#[inline] pub fn Data_Array_ST_sort_with_inline<K, KF: FnMut(&crate::UnknownType) -> K, CF: FnMut(&K, &K) -> std::cmp::Ordering>(mut key_fn: KF, mut cmp: CF, a: crate::UnknownType) -> crate::UnknownType { let v = Data_Array_ST_freeze_now(a.clone()).unwrap_array(); let len = v.len(); let mut pairs: Vec<(K, usize)> = Vec::with_capacity(len); for (i, el) in v.iter().enumerate() { pairs.push((key_fn(el), i)); } pairs.sort_unstable_by(|x, y| cmp(&x.0, &y.0).then_with(|| x.1.cmp(&y.1))); let mut out = Vec::with_capacity(len); for (_, i) in pairs { out.push(v[i].clone()); } drop(Data_Array_ST_splice_now(0, len as i64, crate::mk_array(out), a.clone())); a }\n") <>
+    (if String.contains (Pattern "enum PurustSTBuf") ffiContentRaw || String.contains (Pattern "fn purust_st_array") ffiContentRaw then "" else
+      "\n#[allow(dead_code)] pub enum PurustSTBuf { Empty, Int32s(std::vec::Vec<i32>), Numbers(std::vec::Vec<f64>), Bools(std::vec::Vec<bool>), Boxed(std::vec::Vec<crate::UnknownType>), Unsupported }\n" <>
+      "pub struct __PurustSTArrayFallback(perceus_ptr::STCell<PurustSTBuf>);\n" <>
+      "impl __PurustSTArrayFallback { #[inline(always)] pub fn lock(&self) -> perceus_ptr::STCellGuard<'_, PurustSTBuf> { self.0.lock() } }\n" <>
+      "#[inline(always)] pub fn purust_st_array(_a: &crate::UnknownType) -> std::rc::Rc<__PurustSTArrayFallback> { std::rc::Rc::new(__PurustSTArrayFallback(perceus_ptr::STCell::new(PurustSTBuf::Unsupported))) }\n")
   else if modName == "Data_Array_ST_Partial" then
     if String.contains (Pattern "Data_Array_ST_Partial_peek_ref_now") ffiContentRaw then ""
     else if String.contains (Pattern "purust_st_array") ffiContentRaw then

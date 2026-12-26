@@ -12,10 +12,7 @@ module Purust.CodeGen.Types
   , TwoListQueueInfo
   , TwoListQueueUpdate(..)
   , UnboxedRetKind(..)
-  , STArrElemKind(..)
-  , STWorkerRetKind(..)
-  , STWorkerParam
-  , STWorkerSpec
+  , module STWorkerTypesReExport
   , CountedOffset
   , CountedAffineIdx(..)
   , CountedLoopBounds
@@ -77,7 +74,8 @@ import Prelude
 import PureScript.Backend.Optimizer.Convert (BackendModule)
 import PureScript.Backend.Optimizer.Syntax (Level)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr)
-import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo)
+import Purust.CodeGen.Array.RoutingTypes (GpuExportMod, PureFnInfo, STArrElemKind, STWorkerSpec)
+import Purust.CodeGen.Array.RoutingTypes (STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec) as STWorkerTypesReExport
 import Purust.Analysis.ChildCalls as ChildCalls
 import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
 import Purust.DataLayout (ValueEnums)
@@ -208,36 +206,6 @@ data UnboxedRetKind
   | UnboxedAdt { modName :: String, tyName :: String, origTy :: ExprType, ctors :: Map String (Array ExprType) }
 
 derive instance eqUnboxedRetKind :: Eq UnboxedRetKind
-
-data STArrElemKind
-  = STArrInt
-  | STArrNumber
-  | STArrBool
-  | STArrAdt String (Array String) String
-  | STArrBoxed
-
-derive instance eqSTArrElemKind :: Eq STArrElemKind
-derive instance ordSTArrElemKind :: Ord STArrElemKind
-
-data STWorkerRetKind
-  = STRetBoxed
-  | STRetScalar ExprType
-  | STRetRecord (Array (Tuple String ExprType))
-
-derive instance eqSTWorkerRetKind :: Eq STWorkerRetKind
-
-type STWorkerParam = { paramIdx :: Int, elemKind :: STArrElemKind, readOnly :: Boolean }
-
-type STWorkerSpec =
-  { workerName :: String
-  , arity :: Int
-  , captures :: Array String
-  , borrowedRefCaps :: Set String
-  , borrowedRefParams :: Set Int
-  , stParams :: Array STWorkerParam
-  , borrowedAdtParam :: Maybe { paramIdx :: Int, adtRepr :: String, innerAdt :: String }
-  , retKind :: STWorkerRetKind
-  }
 
 -- Generated builder metadata is separate from ordinary signatures, so a
 -- foreign function with a similar spelling can never become a cell helper.
@@ -383,6 +351,7 @@ type ReuseContext =
   , intRefVars :: Map String { valVar :: String, isST :: Boolean, trackWritten :: Maybe String }
   , valRefVars :: Map String { valVar :: String, isST :: Boolean, scalarTy :: Maybe ExprType }
   , intSTArrVars :: Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
+  , hasLockedOuterSTArr :: Boolean
   , borrowedFrozenSTArrs :: Map String { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
   , intArraySliceVars :: Map String String
   , int32SliceVars :: Set String
