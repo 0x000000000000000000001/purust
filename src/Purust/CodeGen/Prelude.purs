@@ -80,6 +80,13 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
         "        }\n" <>
         "    }\n" <>
         "    #[inline]\n" <>
+        "    pub fn identity_addr(&self) -> usize {\n" <>
+        "        match self {\n" <>
+        "            Func" <> show arity <> "::Static(f) => *f as usize,\n" <>
+        "            Func" <> show arity <> "::Shared(rc) => std::rc::Rc::as_ptr(rc) as *const () as usize,\n" <>
+        "        }\n" <>
+        "    }\n" <>
+        "    #[inline]\n" <>
         "    pub fn try_unwrap_orig<F: Clone + 'static>(&self) -> Option<F> {\n" <>
         "        match self {\n" <>
         "            Func" <> show arity <> "::Shared(rc) => __purust_func_adapters::get_cloned::<F>(std::rc::Rc::as_ptr(rc) as *const () as usize),\n" <>
