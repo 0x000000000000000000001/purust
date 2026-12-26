@@ -21,9 +21,9 @@ mod sync {
     pub(crate) use loom::thread::{self, ThreadId};
 }
 
-use sync::{fence, AtomicBool, AtomicU32, Condvar, Mutex, Ordering, ThreadId, UnsafeCell, thread};
+use self::sync::{fence, AtomicBool, AtomicU32, Condvar, Mutex, Ordering, ThreadId, UnsafeCell, thread};
 #[cfg(not(loom))]
-use sync::{AtomicU64, AtomicUsize, OnceLock};
+use self::sync::{AtomicU64, AtomicUsize, OnceLock};
 
 /// Lightweight thread-safe interior-mutable lock matching the single-threaded
 /// `RefCell` API without `pthread_mutex_t` allocation or syscall overhead.

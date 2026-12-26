@@ -109,7 +109,7 @@ const cmpNumLocalDict = typed(
             new Pair(dictCall(loc(anyTy, 'dEq', 13), 'eq', bTy, loc(nTy, 'a', 10), loc(nTy, 'b', 11)), litI(0)),
             new Pair(isLT(loc(ordTy, 'ordRes', 14)), litI(-1)),
             new Pair(isGT(loc(ordTy, 'ordRes', 14)), litI(1)),
-          ], litI(99))), // NaN: eq is false, ordNumberImpl returns EQ -> 99
+          ], litI(99))), // NaN: eq is false, ordNumberImpl returns GT -> 1 (matches JS x < y ? LT : x === y ? EQ : GT)
         ),
       ),
     ),
@@ -522,8 +522,8 @@ fn main() {
     assert_eq!(${M}_cmpNumLocalDict(-1.25, 2.5), -1);
     assert_eq!(${M}_cmpNumLocalDict(f64::INFINITY, 1.0), 1);
     assert_eq!(${M}_cmpNumLocalDict(f64::NEG_INFINITY, f64::INFINITY), -1);
-    assert_eq!(${M}_cmpNumLocalDict(f64::NAN, 1.0), 99);
-    assert_eq!(${M}_cmpNumLocalDict(f64::NAN, f64::NAN), 99);
+    assert_eq!(${M}_cmpNumLocalDict(f64::NAN, 1.0), 1);
+    assert_eq!(${M}_cmpNumLocalDict(f64::NAN, f64::NAN), 1);
 
     // 3. String / Char / Boolean local dicts
     let s = |x: &str| PursString::from_std_string(x.to_string());
