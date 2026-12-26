@@ -32,7 +32,7 @@ import Purust.CodeGen.Expr.LetRecGroup (tryEmitDirectLetFn)
 import Purust.CodeGen.Expr.LetTailJoin (tryEmitTailJoinBlock)
 import Purust.CodeGen.Expr.LetUnboxed (shadowLetReuseContext, tryEmitBorrowedRefOrAdtLet, tryEmitCuSliceOrStackStrLet, tryEmitDeadCellTransfer, tryEmitDeferredDirectEffLet, tryEmitLinearOrQueueLet, tryEmitRecDeltaOrDirectRecLet, tryEmitUnboxedFieldLet, tryEmitUnboxedLet)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, canHitFailCtor, continuesLoop, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, resolveAffineOffset, resolveBoundedRoIdx, resolveCountedOffset, tailRecEffectCall)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, containsIdentifier, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, shadowReuseVars, unboxRet)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, boxedTyForUnboxed, containsIdentifier, extractPartialPokeCall, extractPeekImplCall, inferTypeExpr, isDeadPureNullary, isNativeInt32ExprWith, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Simplify (expandLocalFnCaptures, inlineLocalCtorHelperLet, inlineSingleStateTraverseLet, inlineSingleUseLazyLet, inlineVirtualRecordLet)
 import Purust.CodeGen.ReuseContextOps (firstLazyOr)
 import Purust.CodeGen.TypeRepr (boxUnbox, directCallName, exprBindsName, exprChildren, exprMentionsVar, freeVariables, inlineBranchAppLet, inlineCtorBranchLet, inlineJoinThunk, inlinePartialAppLet, isEffectNode, localIdentOf, localVarName, stripCodegenWrappers, unwrapType)
@@ -176,18 +176,22 @@ emitLetArm exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                 in goIdx lVal && (lNm == name || goIdx lRest)
               NeutralExpr (Branch bs fb) ->
                 goIdx fb && Array.all (\(Pair c arm) -> goIdx c && goIdx arm) (NonEmptyArray.toArray bs)
-              NeutralExpr (App fn args) -> case directCallName currentMod fn, NonEmptyArray.toArray args of
-                Just "Data_Array_ST_poke", [ idxE, valE, arrE ]
-                  | localVarName idxE == Just name
-                  , Just arrNm <- localVarName arrE
-                  , isProvenPoke arrNm idxE -> goIdx valE
-                _, _ -> not (exprMentionsVar name e)
-              NeutralExpr (UncurriedEffectApp fn args) -> case directCallName currentMod fn, args of
-                Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]
-                  | localVarName idxE == Just name
-                  , Just arrNm <- localVarName arrE
-                  , isProvenPoke arrNm idxE -> goIdx valE
-                _, _ -> not (exprMentionsVar name e)
+              NeutralExpr (App fn args) -> case extractPartialPokeCall currentMod e of
+                Just pk | localVarName pk.idx == Just name, Just arrNm <- localVarName pk.arr, isProvenPoke arrNm pk.idx -> goIdx pk.val
+                _ -> case directCallName currentMod fn, NonEmptyArray.toArray args of
+                  Just "Data_Array_ST_poke", [ idxE, valE, arrE ]
+                    | localVarName idxE == Just name
+                    , Just arrNm <- localVarName arrE
+                    , isProvenPoke arrNm idxE -> goIdx valE
+                  _, _ -> not (exprMentionsVar name e)
+              NeutralExpr (UncurriedEffectApp fn args) -> case extractPartialPokeCall currentMod e of
+                Just pk | localVarName pk.idx == Just name, Just arrNm <- localVarName pk.arr, isProvenPoke arrNm pk.idx -> goIdx pk.val
+                _ -> case directCallName currentMod fn, args of
+                  Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]
+                    | localVarName idxE == Just name
+                    , Just arrNm <- localVarName arrE
+                    , isProvenPoke arrNm idxE -> goIdx valE
+                  _, _ -> not (exprMentionsVar name e)
               _ -> not (exprMentionsVar name e)
           skipDeadCountedIdxLet = case reuseContext.countedLoopBounds, bodyReuse.countedLoopBounds of
             Just clb, Just clb'

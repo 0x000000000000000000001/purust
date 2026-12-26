@@ -21,7 +21,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (CountedAffineIdx(..), CountedLoopBounds, EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, STArrElemKind)
 import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, directCallName, exprChildren, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemRustType, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (bodyUsesInt32Ops, exprSmallIntBound, extractPeekImplCall, hasTailSelfCall, inferTypeExpr, isExactInt32Mul)
+import Purust.CodeGen.Ir.Core (bodyUsesInt32Ops, exprSmallIntBound, extractPartialPokeCall, extractPeekImplCall, hasTailSelfCall, inferTypeExpr, isExactInt32Mul)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, evalEffectCode, extractFusedPeekBranch, extractFusedPeekLet, matchBoundedLocalExpr, matchFusedOptCall, resolveAffineOffsetWith, resolveBoundedRoIdxWith, resolveCountedOffsetWith, resolveInvariantOffsetWith, wrapColdFallback)
 import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, maySetFastExnWith)
 
@@ -58,14 +58,16 @@ emitSTCountedLoop emitExpr renames valueEnums currentMod allZeroArity r stLoop a
         LetRec l bindings innerBody -> NeutralExpr (LetRec l bindings (stripEffectDefer innerBody))
         Typed ty inner -> NeutralExpr (Typed ty (stripEffectDefer inner))
         _ -> e
-      extractPokeCall expr = case stripCodegenWrappers expr of
-        NeutralExpr (App fn args) -> case directCallName currentMod fn, NonEmptyArray.toArray args of
-          Just "Data_Array_ST_poke", [ idxE, valE, arrE ] -> Just { idx: idxE, val: valE, arr: arrE }
-          _, _ -> Nothing
-        NeutralExpr (UncurriedEffectApp fn args) -> case directCallName currentMod fn, args of
-          Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ] -> Just { idx: idxE, val: valE, arr: arrE }
-          _, _ -> Nothing
-        _ -> Nothing
+      extractPokeCall expr = case extractPartialPokeCall currentMod expr of
+        Just pk -> Just pk
+        Nothing -> case stripCodegenWrappers expr of
+          NeutralExpr (App fn args) -> case directCallName currentMod fn, NonEmptyArray.toArray args of
+            Just "Data_Array_ST_poke", [ idxE, valE, arrE ] -> Just { idx: idxE, val: valE, arr: arrE }
+            _, _ -> Nothing
+          NeutralExpr (UncurriedEffectApp fn args) -> case directCallName currentMod fn, args of
+            Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ] -> Just { idx: idxE, val: valE, arr: arrE }
+            _, _ -> Nothing
+          _ -> Nothing
       isSelfRef e = directCallName currentMod e == Just loopName || localVarName e == Just loopName
       containsSelfRef e = isSelfRef e || Array.any containsSelfRef (exprChildren e)
       mbPlan = do

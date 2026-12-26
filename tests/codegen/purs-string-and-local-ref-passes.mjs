@@ -149,7 +149,8 @@ test('structural codegen assertions for single-use Abs/Branch beta-reduction, cl
   const stFn = modCode.slice(modCode.indexOf(`pub fn ${M}_stWhile`), modCode.indexOf(`pub fn ${M}_branchApp`));
   assert.doesNotMatch(stFn, /Control_Monad_ST_Internal_new_now/, 'non-escaping local STRef String/Boolean/Int in while loop must scalarize to stack locals');
   assert.match(stFn, /let mut __purust_lref_purs_local_2: crate::UnknownType/, 'STRef String must scalarize to stack UnknownType local');
-  assert.match(stFn, /let mut __purust_lref_purs_local_3: crate::UnknownType/, 'STRef Boolean must scalarize to stack UnknownType local');
+  assert.match(stFn, /let mut __purust_lref_purs_local_3: bool = true;/, 'STRef Boolean must scalarize to stack bool local');
+  assert.match(stFn, /while __purust_lref_purs_local_3 \{/, 'ST.while reading a scalarized STRef Boolean must loop directly on bool');
   assert.match(stFn, /let mut __purust_lref_purs_local_4: i64/, 'STRef Int must scalarize to stack i64 local');
 
   const branchFn = modCode.slice(modCode.indexOf(`pub fn ${M}_branchApp`), modCode.indexOf(`pub fn ${M}_dictLet`));

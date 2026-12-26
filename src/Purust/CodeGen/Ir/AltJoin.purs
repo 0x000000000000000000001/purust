@@ -4,6 +4,9 @@ module Purust.CodeGen.Ir.AltJoin
   , isMaybeNothing
   , extractPeekImplCall
   , extractPopImplCall
+  , extractPartialPeekCall
+  , extractPartialPokeCall
+  , effectResultType
   , isMaybeTagTest
   , extractTryImplCall
   , isEitherTagTest
@@ -32,6 +35,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Prop(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn as CoreFn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
@@ -77,6 +81,45 @@ extractPopImplCall currentMod expr = case stripCodegenWrappers expr of
     , [ arr ] <- NonEmptyArray.toArray args ->
         Just { arr }
   _ -> Nothing
+
+extractPartialPeekCall :: String -> NeutralExpr -> Maybe { idx :: NeutralExpr, arr :: NeutralExpr }
+extractPartialPeekCall currentMod expr = case stripCodegenWrappers expr of
+  NeutralExpr (UncurriedEffectApp fn [ idx, arr ])
+    | directCallName currentMod fn == Just "Data_Array_ST_Partial_peekImpl" ->
+        Just { idx, arr }
+  NeutralExpr (App fn args)
+    | directCallName currentMod fn == Just "Data_Array_ST_Partial_peek" ->
+        case NonEmptyArray.toArray args of
+          [ _, idx, arr ] -> Just { idx, arr }
+          [ idx, arr ] -> Just { idx, arr }
+          _ -> Nothing
+  _ -> Nothing
+
+extractPartialPokeCall :: String -> NeutralExpr -> Maybe { idx :: NeutralExpr, val :: NeutralExpr, arr :: NeutralExpr }
+extractPartialPokeCall currentMod expr = case stripCodegenWrappers expr of
+  NeutralExpr (UncurriedEffectApp fn [ idx, val, arr ])
+    | directCallName currentMod fn == Just "Data_Array_ST_Partial_pokeImpl" ->
+        Just { idx, val, arr }
+  NeutralExpr (App fn args)
+    | directCallName currentMod fn == Just "Data_Array_ST_Partial_poke" ->
+        case NonEmptyArray.toArray args of
+          [ _, idx, val, arr ] -> Just { idx, val, arr }
+          [ idx, val, arr ] -> Just { idx, val, arr }
+          _ -> Nothing
+  _ -> Nothing
+
+effectResultType :: ExprType -> ExprType
+effectResultType = case _ of
+  ForAll _ t -> effectResultType t
+  CoreFn.TypeApp f args -> case unwrapType f of
+    ADT n fqn _
+      | n == "Effect" || n == "ST" || Array.last fqn == Just "Effect" || Array.last fqn == Just "ST" ->
+          fromMaybe Any (Array.last args)
+    _ -> effectResultType f
+  ADT _ _ [ t ] -> t
+  ADT n fqn [ _, t ]
+    | n == "ST" || Array.last fqn == Just "ST" -> t
+  _ -> Any
 
 isMaybeTagTest :: String -> String -> NeutralExpr -> Boolean
 isMaybeTagTest expectedCtor varName cond = case stripCodegenWrappers cond of

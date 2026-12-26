@@ -1,6 +1,10 @@
 -- | Emits STArray poke expressions, specialized STArray worker calls, and discarded int-cell effects.
 module Purust.CodeGen.Effect.EmitSTOps
   ( emitSTArrPokeExpr
+  , emitSTArrPartialPeekExpr
+  , emitSTArrPartialPokeExpr
+  , emitLocalValRefRead
+  , emitLocalValRefWrite
   , tryEmitSTWorkerCall
   , emitDiscardedIntCellEffect
   , emitValRefApp
@@ -24,8 +28,8 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec, UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (boxSTWorkerRet, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (eqPureKeyExpr, extractStateValueBody, inferTypeExpr, isNativeInt32ExprWith, matchIntRefRead)
+import Purust.CodeGen.TypeRepr (boxSTWorkerRet, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrIsCopy, stArrLoadVal, stArrStoreVal, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.Ir.Core (eqPureKeyExpr, extractStateValueBody, inferTypeExpr, isNativeInt32ExprWith, matchScalarRefRead)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, countedUsizeExpr, resolveCountedOffset, stripEffectLambda)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
@@ -140,6 +144,124 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
                         "*__slot = purust_core::Value::Unit; let mut _base = " <> baseNm <> "; " <> String.joinWith " " fallbackSetters <> " std::mem::forget(std::mem::replace(__slot, _base));"
                 in "{ let __st_i: i64 = " <> idxInt <> "; " <> String.joinWith " " stagedVals <> " if let std::result::Result::Ok(__u) = usize::try_from(__st_i) { if let std::option::Option::Some(__slot) = " <> stInfo.vecVar <> ".get_mut(__u) { " <> slotBody <> " " <> retTrue <> " }" <> elseArm <> " }" <> elseArm <> " }"
           _, _ -> normalPoke
+
+emitSTArrPartialPeekExpr
+  :: EmitExprFn -> Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> ExprType
+  -> { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
+  -> String
+  -> NeutralExpr
+  -> String
+emitSTArrPartialPeekExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive targetTy stInfo arrNm idxE =
+  let
+    provenPeek = do
+      clb <- boxCtx.countedLoopBounds
+      ps <- Map.lookup arrNm clb.provenSTArrs
+      co <- resolveCountedOffset clb idxE
+      if co.base == ps.base && co.off >= ps.minOff && co.off <= ps.maxOff then
+        let slot = ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "]"
+            raw = if stArrIsCopy ps.elemKind then stArrLoadVal ps.elemKind slot else slot <> ".clone()"
+        in Just raw
+      else Nothing
+    rawElem = case provenPeek of
+      Just directCode -> directCode
+      Nothing ->
+        let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false idxE
+            idxInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
+            loadExpr =
+              if stArrIsCopy stInfo.elemKind
+              then stArrLoadVal stInfo.elemKind ("*" <> stInfo.vecVar <> ".get(__st_u).expect(\"Partial STArray.peek: index out of bounds\")")
+              else stInfo.vecVar <> ".get(__st_u).expect(\"Partial STArray.peek: index out of bounds\").clone()"
+        in "{ let __st_i: i64 = " <> idxInt <> "; let __st_u = usize::try_from(__st_i).expect(\"Partial STArray.peek: negative index\"); " <> loadExpr <> " }"
+  in boxUnbox renames valueEnums globalClassFields currentMod targetTy (stArrElemType stInfo.elemKind) rawElem
+
+emitSTArrPartialPokeExpr
+  :: EmitExprFn -> Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> Boolean
+  -> { vecVar :: String, elemKind :: STArrElemKind, readOnly :: Boolean }
+  -> String
+  -> NeutralExpr
+  -> NeutralExpr
+  -> String
+emitSTArrPartialPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive returnUnit stInfo arrNm idxE valE =
+  let retUnit = if returnUnit then "crate::Value::Unit" else ""
+      provenPoke = do
+        clb <- boxCtx.countedLoopBounds
+        ps <- Map.lookup arrNm clb.provenSTArrs
+        if ps.readOnly then Nothing else do
+          co <- resolveCountedOffset clb idxE
+          if co.base == ps.base && co.off >= ps.minOff && co.off <= ps.maxOff then
+            let int32s = activeInt32Vars boxCtx Nothing
+                valStoreCode =
+                  if ps.elemKind == STArrInt && not (Set.isEmpty int32s) && isNativeInt32ExprWith boxCtx.smallMulIntVars boxCtx.smallMulMaybeIntVars int32s valE then
+                    emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive valE
+                  else
+                    let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
+                        valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType ps.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
+                    in stArrStoreVal ps.elemKind valConv
+            in Just ("{ let __st_v: " <> stArrElemRustType ps.elemKind <> " = " <> valStoreCode <> "; " <> ps.sliceVar <> "[" <> countedUsizeExpr clb co.off <> "] = __st_v; " <> retUnit <> " }")
+          else Nothing
+  in case provenPoke of
+    Just directCode -> directCode
+    Nothing ->
+      let idxRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables valE)) false idxE
+          idxInt = boxUnbox renames valueEnums globalClassFields currentMod Int (inferTypeExpr currentMod aritiesMap globalClassFields bound idxE) idxRaw
+          valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
+          valConv = boxUnbox renames valueEnums globalClassFields currentMod (stArrElemType stInfo.elemKind) (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
+      in "{ let __st_i: i64 = " <> idxInt <> "; let __st_v: " <> stArrElemRustType stInfo.elemKind <> " = " <> stArrStoreVal stInfo.elemKind valConv <> "; let __st_u = usize::try_from(__st_i).expect(\"Partial STArray.poke: negative index\"); *" <> stInfo.vecVar <> ".get_mut(__st_u).expect(\"Partial STArray.poke: index out of bounds\") = __st_v; " <> retUnit <> " }"
+
+emitLocalValRefRead :: { valVar :: String, isST :: Boolean, scalarTy :: Maybe ExprType } -> String
+emitLocalValRefRead h = case h.scalarTy of
+  Just Boolean -> "crate::mk_bool(" <> h.valVar <> ")"
+  Just Number -> "crate::mk_number(" <> h.valVar <> ")"
+  Just Char -> "crate::mk_char(" <> h.valVar <> ")"
+  _ -> h.valVar <> ".clone()"
+
+emitLocalValRefWrite
+  :: EmitExprFn -> Map.Map String String
+  -> ValueEnums
+  -> String
+  -> Set.Set String
+  -> ReuseContext
+  -> Map.Map String ExprType
+  -> Map.Map String (Array (Tuple String ExprType))
+  -> Map.Map String ExprType
+  -> Set.Set String
+  -> { valVar :: String, isST :: Boolean, scalarTy :: Maybe ExprType }
+  -> NeutralExpr
+  -> String
+emitLocalValRefWrite emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive h valE =
+  let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
+      valTy = inferTypeExpr currentMod aritiesMap globalClassFields bound valE
+  in case h.scalarTy of
+    Just Boolean ->
+      let v = boxUnbox renames valueEnums globalClassFields currentMod Boolean valTy valRaw
+      in "{ let __rw_v: bool = " <> v <> "; " <> h.valVar <> " = __rw_v; crate::mk_bool(__rw_v) }"
+    Just Number ->
+      let v = boxUnbox renames valueEnums globalClassFields currentMod Number valTy valRaw
+      in "{ let __rw_v: f64 = " <> v <> "; " <> h.valVar <> " = __rw_v; crate::mk_number(__rw_v) }"
+    Just Char ->
+      let v = boxUnbox renames valueEnums globalClassFields currentMod Char valTy valRaw
+      in "{ let __rw_v: char = " <> v <> "; " <> h.valVar <> " = __rw_v; crate::mk_char(__rw_v) }"
+    _ ->
+      let v = boxUnbox renames valueEnums globalClassFields currentMod Any valTy valRaw
+      in "{ let __rw_v: crate::UnknownType = " <> v <> "; " <> h.valVar <> " = __rw_v.clone(); __rw_v }"
 
 tryEmitSTWorkerCall
   :: EmitExprFn -> Map.Map String String
@@ -285,11 +407,18 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
 
   emitValWrite curB h valE =
     let raw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curB alive false valE
-        valBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields curB valE) raw
-    in "{ " <> h.valVar <> " = " <> valBox <> "; }"
+        valTy = inferTypeExpr currentMod aritiesMap globalClassFields curB valE
+        targetTy = case h.scalarTy of
+          Just sTy -> sTy
+          Nothing -> Any
+        valConv = boxUnbox renames valueEnums globalClassFields currentMod targetTy valTy raw
+    in "{ " <> h.valVar <> " = " <> valConv <> "; }"
 
   emitSTArrPoke curB stInfo arrNm idxE valE =
     emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields curB alive false stInfo arrNm idxE valE
+
+  emitSTArrPartialPoke curB stInfo arrNm idxE valE =
+    emitSTArrPartialPokeExpr emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields curB alive false stInfo arrNm idxE valE
 
   emitSTArrPush curB stInfo valE =
     let valRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields curB alive false valE
@@ -330,6 +459,16 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
           , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
           , not stInfo.readOnly ->
               Just (emitSTArrPoke curB stInfo nm idxE valE)
+        Just "Data_Array_ST_Partial_poke", [ _, idxE, valE, arrE ]
+          | Just nm <- localVarName arrE
+          , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
+          , not stInfo.readOnly ->
+              Just (emitSTArrPartialPoke curB stInfo nm idxE valE)
+        Just "Data_Array_ST_Partial_poke", [ idxE, valE, arrE ]
+          | Just nm <- localVarName arrE
+          , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
+          , not stInfo.readOnly ->
+              Just (emitSTArrPartialPoke curB stInfo nm idxE valE)
         Just "Data_Array_ST_push", [ valE, arrE ]
           | Just nm <- localVarName arrE
           , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
@@ -375,6 +514,11 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
         , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
         , not stInfo.readOnly ->
             Just (emitSTArrPoke curB stInfo nm idxE valE)
+      Just "Data_Array_ST_Partial_pokeImpl", [ idxE, valE, arrE ]
+        | Just nm <- localVarName arrE
+        , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
+        , not stInfo.readOnly ->
+            Just (emitSTArrPartialPoke curB stInfo nm idxE valE)
       Just "Data_Array_ST_pushImpl", [ valE, arrE ]
         | Just nm <- localVarName arrE
         , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
@@ -386,10 +530,11 @@ emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity r
             Just (Ident n) -> sanitizeIdent n
             Nothing -> "lvl_" <> show (unwrap lvl)
           rv = stripEffectLambda v
-      in case matchIntRefRead currentMod reuseContext rv of
-        Just valVar ->
-          let nextB = if bn == "_" then curB else Map.insert bn Int curB
-              bindPrefix = if bn == "_" then "" else "let mut " <> bn <> ": i64 = " <> valVar <> "; "
+      in case matchScalarRefRead currentMod reuseContext rv of
+        Just sr ->
+          let nextB = if bn == "_" then curB else Map.insert bn sr.scalarTy curB
+              tyStr = codegenExprTypeWithValueEnums valueEnums currentMod true sr.scalarTy
+              bindPrefix = if bn == "_" then "" else "let mut " <> bn <> ": " <> tyStr <> " = " <> sr.valVar <> "; "
           in map (\rest -> "{ " <> bindPrefix <> rest <> "; }") (go nextB cont)
         Nothing -> Nothing
     _ -> Nothing
@@ -407,22 +552,33 @@ emitValRefApp
   -> Maybe String
   -> Array NeutralExpr
   -> Maybe String
-emitValRefApp emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive mbDirectFn argsArr =
-  case mbDirectFn, argsArr of
+emitValRefApp emitExpr renames valueEnums currentMod allZeroArity reuseCtx aritiesMap globalClassFields bound alive mbDirectFn argsArr =
+  let boxCtx = reuseCtx { targetUnboxedRet = Nothing, targetUnboxedEffScalar = Nothing }
+      partialPeek idxE arrE = do
+        nm <- localVarName arrE
+        stInfo <- Map.lookup nm boxCtx.intSTArrVars
+        let targetTy = fromMaybe Any reuseCtx.targetUnboxedEffScalar
+        pure (emitSTArrPartialPeekExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive targetTy stInfo nm idxE)
+      partialPoke idxE valE arrE = do
+        nm <- localVarName arrE
+        stInfo <- Map.lookup nm boxCtx.intSTArrVars
+        guard (not stInfo.readOnly)
+        pure (emitSTArrPartialPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive true stInfo nm idxE valE)
+  in case mbDirectFn, argsArr of
     Just "Control_Monad_ST_Internal_read", [ refE ]
       | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, h.isST ->
-          Just (h.valVar <> ".clone()")
+          Just (emitLocalValRefRead h)
     Just "Effect_Ref_read", [ refE ]
       | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, not h.isST ->
-          Just (h.valVar <> ".clone()")
+          Just (emitLocalValRefRead h)
     Just "Control_Monad_ST_Internal_write", [ valE, refE ]
       | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, h.isST ->
-          let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
-              valBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
-          in Just ("{ let __rw_v: crate::UnknownType = " <> valBox <> "; " <> h.valVar <> " = __rw_v.clone(); __rw_v }")
+          Just (emitLocalValRefWrite emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive h valE)
     Just "Effect_Ref_write", [ valE, refE ]
       | Just nm <- localVarName refE, Just h <- Map.lookup nm boxCtx.valRefVars, not h.isST ->
-          let valRaw = emitExpr renames valueEnums currentMod allZeroArity boxCtx Nothing aritiesMap globalClassFields bound alive false valE
-              valBox = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields bound valE) valRaw
-          in Just ("{ let __rw_v: crate::UnknownType = " <> valBox <> "; " <> h.valVar <> " = __rw_v.clone(); __rw_v }")
+          Just (emitLocalValRefWrite emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive h valE)
+    Just "Data_Array_ST_Partial_peek", [ _, idxE, arrE ] -> partialPeek idxE arrE
+    Just "Data_Array_ST_Partial_peek", [ idxE, arrE ] -> partialPeek idxE arrE
+    Just "Data_Array_ST_Partial_poke", [ _, idxE, valE, arrE ] -> partialPoke idxE valE arrE
+    Just "Data_Array_ST_Partial_poke", [ idxE, valE, arrE ] -> partialPoke idxE valE arrE
     _, _ -> Nothing

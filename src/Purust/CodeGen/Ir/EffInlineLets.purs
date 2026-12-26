@@ -113,6 +113,8 @@ isKnownEffActionName name =
     || name == "Data_Array_ST_new"
     || name == "Data_Array_ST_poke"
     || name == "Data_Array_ST_peek"
+    || name == "Data_Array_ST_Partial_poke"
+    || name == "Data_Array_ST_Partial_peek"
     || name == "Data_Array_ST_push"
     || name == "Data_Array_ST_pop"
     || name == "Data_Array_ST_length"

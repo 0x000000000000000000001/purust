@@ -24,7 +24,7 @@ import Purust.CodeGen.Expr.PrimEmit (emitBoxedFusedOptCall, emitForeignObjectInt
 import Purust.CodeGen.Map.Emit (emitMapIntrinsicCall)
 import Purust.CodeGen.Array.AutoGpuFusion (emitNativeStructArrayCall)
 import Purust.CodeGen.Array.Emit (emitArrayIntrinsic)
-import Purust.CodeGen.Effect.Emit (emitSTArrPokeExpr, tryEmitSTWorkerCall)
+import Purust.CodeGen.Effect.Emit (emitSTArrPartialPeekExpr, emitSTArrPartialPokeExpr, emitSTArrPokeExpr, tryEmitSTWorkerCall)
 import Purust.CodeGen.Expr.AppEmit (genApp)
 
 emitUncurriedAppArm :: ExprCtx -> NeutralExpr -> Array NeutralExpr -> String
@@ -219,12 +219,28 @@ emitUncurriedAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
 emitUncurriedEffectAppArm :: ExprCtx -> NeutralExpr -> Array NeutralExpr -> String
 emitUncurriedEffectAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseContext, boxCtx, mbLoop, aritiesMap, globalClassFields, bound, alive } fn args =
         let appTy = inferTypeExpr currentMod aritiesMap globalClassFields bound (NeutralExpr (UncurriedEffectApp fn args))
+            partialPeekCode = case directCallName currentMod fn, args of
+              Just "Data_Array_ST_Partial_peekImpl", [ idxE, arrE ]
+                | Just nm <- localVarName arrE
+                , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars ->
+                    let targetTy = fromMaybe Any reuseContext.targetUnboxedEffScalar
+                        raw = emitSTArrPartialPeekExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive targetTy stInfo nm idxE
+                    in Just $ case reuseContext.targetUnboxedEffScalar, reuseContext.targetUnboxedRet of
+                      Just _, _ -> raw
+                      Nothing, Just uk -> unboxRet renames valueEnums globalClassFields currentMod uk (boxUnbox renames valueEnums globalClassFields currentMod (boxedTyForUnboxed uk) Any raw)
+                      Nothing, Nothing -> boxUnbox renames valueEnums globalClassFields currentMod appTy Any raw
+              _, _ -> Nothing
             intSTArrCode = case directCallName currentMod fn, args of
               Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]
                 | Just nm <- localVarName arrE
                 , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
                 , not stInfo.readOnly ->
                     Just (emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive true stInfo nm idxE valE)
+              Just "Data_Array_ST_Partial_pokeImpl", [ idxE, valE, arrE ]
+                | Just nm <- localVarName arrE
+                , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
+                , not stInfo.readOnly ->
+                    Just (emitSTArrPartialPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive true stInfo nm idxE valE)
               Just "Data_Array_ST_pushImpl", [ valE, arrE ]
                 | Just nm <- localVarName arrE
                 , Just stInfo <- Map.lookup nm reuseContext.intSTArrVars
@@ -292,10 +308,11 @@ emitUncurriedEffectAppArm { emitExpr, renames, valueEnums, currentMod, allZeroAr
                          _ ->
                            Just (wrapOptResult (arrStPrefix <> "Data_Array_ST_pop_now(" <> emitArrRef popc.arr alive <> ")") STArrBoxed)
                      Nothing -> Nothing
-        in case intSTArrCode, directOptSTCode of
-          Just code, _ -> boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
-          Nothing, Just optCode -> optCode
-          Nothing, Nothing -> case directUncurriedEffectCall currentMod fn args of
+        in case partialPeekCode, intSTArrCode, directOptSTCode of
+          Just pCode, _, _ -> pCode
+          Nothing, Just code, _ -> boxUnbox renames valueEnums globalClassFields currentMod appTy Any code
+          Nothing, Nothing, Just optCode -> optCode
+          Nothing, Nothing, Nothing -> case directUncurriedEffectCall currentMod fn args of
             Just nowFn ->
               let argsFree = map freeVariables args
                   lastIdx = Array.length args - 1

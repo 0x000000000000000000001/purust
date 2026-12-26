@@ -23,9 +23,9 @@ import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (CountedLoopBounds, EmitExprFn, InlineEffectLoop(..), PureTailRecKind(..), ReuseContext, ScalarFieldInfo)
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, freeVariables, localIdentOf, localVarName, sanitizeIdent, stArrElemRustType, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractStateValueBody, inferTypeExpr, shadowReuseVars)
+import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractStateValueBody, inferTypeExpr, matchScalarRefRead, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (evalEffectCode, expandSmallDirectEffCalls, extractTailRecCallback, resolveCountedOffsetWith, stripEffectLambda)
-import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, wrapHoistedLoopArraySlices)
+import Purust.CodeGen.Array.Analysis (executesInEffectBlockWith, inferEffectScalarLeafTyWith, wrapHoistedLoopArraySlices)
 import Purust.CodeGen.Loop.Analysis (analyzeClosedLoopCellWithSelf, analyzeScalarTailRecRecord, wrapClosedLoopCell)
 import Purust.CodeGen.Effect.EmitSTOps (emitDiscardedIntCellEffect)
 
@@ -220,14 +220,19 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
                                 if isClosed || isEff || idxName == "_" || Map.isEmpty r.intSTArrVars || r.devMode || isJust r.countedLoopBounds then Nothing
                                 else
                                   let
-                                    extractPoke e' = case stripCodegenWrappers e' of
-                                      NeutralExpr (App fn' args') -> case directCallName currentMod fn', NonEmptyArray.toArray args' of
-                                        Just "Data_Array_ST_poke", [ idxE, valE, arrE ] -> Just { idx: idxE, val: valE, arr: arrE }
-                                        _, _ -> Nothing
-                                      NeutralExpr (UncurriedEffectApp fn' args') -> case directCallName currentMod fn', args' of
-                                        Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ] -> Just { idx: idxE, val: valE, arr: arrE }
-                                        _, _ -> Nothing
-                                      _ -> Nothing
+                                    extractPoke e' = case extractPartialPokeCall currentMod e' of
+                                      Just pk -> Just pk
+                                      Nothing -> case stripCodegenWrappers e' of
+                                        NeutralExpr (App fn' args') -> case directCallName currentMod fn', NonEmptyArray.toArray args' of
+                                          Just "Data_Array_ST_poke", [ idxE, valE, arrE ] -> Just { idx: idxE, val: valE, arr: arrE }
+                                          _, _ -> Nothing
+                                        NeutralExpr (UncurriedEffectApp fn' args') -> case directCallName currentMod fn', args' of
+                                          Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ] -> Just { idx: idxE, val: valE, arr: arrE }
+                                          _, _ -> Nothing
+                                        _ -> Nothing
+                                    extractAnyPeek e' = case extractPeekImplCall currentMod e' of
+                                      Just pk -> Just pk
+                                      Nothing -> extractPartialPeekCall currentMod e'
                                     markBad nm m = Map.insert nm { minOff: 0, maxOff: 0, written: true, ok: false } m
                                     recordAcc sh nm isWr idxE m =
                                       if Set.member idxName sh || Set.member nm (freeVariables idxE) then markBad nm m
@@ -241,7 +246,7 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
                                         _ -> markBad nm m
                                     markAllFreeBad sh e' m =
                                       Array.foldl (\acc v -> if not (Set.member v sh) && Map.member v r.intSTArrVars then markBad v acc else acc) m (Array.fromFoldable (freeVariables e'))
-                                    scan sh m e'@(NeutralExpr syn') = case extractPeekImplCall currentMod e' of
+                                    scan sh m e'@(NeutralExpr syn') = case extractAnyPeek e' of
                                       Just pk | Just arrNm <- localVarName pk.arr, not (Set.member arrNm sh), Map.member arrNm r.intSTArrVars ->
                                         recordAcc sh arrNm false pk.idx (scan sh m pk.idx)
                                       _ -> case extractPoke e' of
@@ -348,20 +353,48 @@ emitInlineEffectLoop emitExpr renames valueEnums currentMod allZeroArity reuseCo
       let condReal = stripEffectLambda cond
           bodyReal = stripEffectLambda body
           loopAlive = Set.union alive (Set.union (freeVariables condReal) (freeVariables bodyReal))
-          condCode = execEff reuseContext bound loopAlive condReal
-          bodyCode = execEff reuseContext bound loopAlive bodyReal
+          mbDirectBoolCond = case matchScalarRefRead currentMod reuseContext condReal of
+            Just { valVar, scalarTy: Boolean } -> Just valVar
+            _ ->
+              if not isEff
+                && executesInEffectBlockWith reuseContext currentMod condReal
+                && inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap globalClassFields bound condReal == Just Boolean
+              then Just (emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedEffScalar = Just Boolean }) Nothing aritiesMap globalClassFields bound loopAlive true condReal)
+              else Nothing
+          bodyStmt = case if not isEff then emitDiscardedIntCellEffect emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound loopAlive bodyReal else Nothing of
+            Just s -> s <> ";"
+            Nothing -> "(" <> execEff reuseContext bound loopAlive bodyReal <> ").drop_fast();"
       in if isEff then
-        "{\n    loop {\n        let __purust_w_cond = " <> condCode <> ";\n        if purust_core::fast_exn::has_pending() || !__purust_w_cond.unwrap_bool() { break; }\n        (" <> bodyCode <> ").drop_fast();\n        if purust_core::fast_exn::has_pending() { break; }\n    }\n    crate::Value::Unit\n}"
+        let condCheck = case matchScalarRefRead currentMod reuseContext condReal of
+              Just { valVar, scalarTy: Boolean } ->
+                "if purust_core::fast_exn::has_pending() || !" <> valVar <> " { break; }"
+              _ ->
+                "let __purust_w_cond = " <> execEff reuseContext bound loopAlive condReal <> ";\n        if purust_core::fast_exn::has_pending() || !__purust_w_cond.unwrap_bool() { break; }"
+        in "{\n    loop {\n        " <> condCheck <> "\n        " <> bodyStmt <> "\n        if purust_core::fast_exn::has_pending() { break; }\n    }\n    crate::Value::Unit\n}"
       else
-        "{\n    while (" <> condCode <> ").unwrap_bool() {\n        (" <> bodyCode <> ").drop_fast();\n    }\n    crate::Value::Unit\n}"
+        let condExpr = case mbDirectBoolCond of
+              Just b -> b
+              Nothing -> "(" <> execEff reuseContext bound loopAlive condReal <> ").unwrap_bool()"
+        in "{\n    while " <> condExpr <> " {\n        " <> bodyStmt <> "\n    }\n    crate::Value::Unit\n}"
     InlineUntilLoop isEff cond ->
       let condReal = stripEffectLambda cond
           loopAlive = Set.union alive (freeVariables condReal)
-          condCode = execEff reuseContext bound loopAlive condReal
+          mbDirectBoolCond = case matchScalarRefRead currentMod reuseContext condReal of
+            Just { valVar, scalarTy: Boolean } -> Just valVar
+            _ ->
+              if not isEff
+                && executesInEffectBlockWith reuseContext currentMod condReal
+                && inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap globalClassFields bound condReal == Just Boolean
+              then Just (emitExpr renames valueEnums currentMod allZeroArity (reuseContext { targetUnboxedEffScalar = Just Boolean }) Nothing aritiesMap globalClassFields bound loopAlive true condReal)
+              else Nothing
       in if isEff then
-        "{\n    loop {\n        let __purust_u_cond = " <> condCode <> ";\n        if purust_core::fast_exn::has_pending() || __purust_u_cond.unwrap_bool() { break; }\n    }\n    crate::Value::Unit\n}"
+        let condCode = execEff reuseContext bound loopAlive condReal
+        in "{\n    loop {\n        let __purust_u_cond = " <> condCode <> ";\n        if purust_core::fast_exn::has_pending() || __purust_u_cond.unwrap_bool() { break; }\n    }\n    crate::Value::Unit\n}"
       else
-        "{\n    while !(" <> condCode <> ").unwrap_bool() {}\n    crate::Value::Unit\n}"
+        let condExpr = case mbDirectBoolCond of
+              Just b -> b
+              Nothing -> "(" <> execEff reuseContext bound loopAlive condReal <> ").unwrap_bool()"
+        in "{\n    while !(" <> condExpr <> ") {}\n    crate::Value::Unit\n}"
     InlineForeachLoop isEff arr body ->
       let aliveForArr = Set.union alive (freeVariables body)
           arrRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound aliveForArr false arr

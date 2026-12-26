@@ -30,7 +30,7 @@ import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendEffect(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractTailRecCallback, matchFusedOptCall, matchInlineEffectLetRec, stripEffectLambda, tailRecEffectCall)
-import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractPopImplCall, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractPopImplCall, inferTypeExpr)
 import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
 import Purust.CodeGen.TypeRepr (directCallName, exprChildren, freeVariables, localIdentOf, localVarName, sanitizeIdent, stArrElemKindFromType, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (FusedOptCall(..), InlineEffectLoop(..), ReuseContext, STArrElemKind(..))
@@ -407,6 +407,13 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
                   | isTarget tSet arrE && isPureNoTarget tSet idxE && isPureNoTarget tSet valE ->
                       let h = fromMaybe Set.empty (map Set.singleton (hintFromExpr curBound valE))
                       in Just { hints: h, workerKinds: Set.empty, hasOp: true }
+                Just "Data_Array_ST_Partial_peekImpl", [ idxE, arrE ]
+                  | isTarget tSet arrE && isPureNoTarget tSet idxE ->
+                      Just { hints: Set.empty, workerKinds: Set.empty, hasOp: true }
+                Just "Data_Array_ST_Partial_pokeImpl", [ idxE, valE, arrE ]
+                  | isTarget tSet arrE && isPureNoTarget tSet idxE && isPureNoTarget tSet valE ->
+                      let h = fromMaybe Set.empty (map Set.singleton (hintFromExpr curBound valE))
+                      in Just { hints: h, workerKinds: Set.empty, hasOp: true }
                 Just "Data_Array_ST_pushImpl", [ valE, arrE ]
                   | isTarget tSet arrE && isPureNoTarget tSet valE ->
                       let h = fromMaybe Set.empty (map Set.singleton (hintFromExpr curBound valE))
@@ -474,6 +481,13 @@ analyzeLocalSTArrayWith valueEnums currentMod reuseContext aritiesMap globalClas
             Just "Data_Array_ST_poke", [ idxE, valE, arrE ]
               | isTarget tSet arrE && isPureNoTarget tSet idxE && isPureNoTarget tSet valE ->
                   let h = fromMaybe Set.empty (map Set.singleton (hintFromExpr curBound valE))
+                  in Just { hints: h, workerKinds: Set.empty, hasOp: true }
+            _, _ | Just pk <- extractPartialPeekCall currentMod e
+              , isTarget tSet pk.arr && isPureNoTarget tSet pk.idx ->
+                  Just { hints: Set.empty, workerKinds: Set.empty, hasOp: true }
+            _, _ | Just pk <- extractPartialPokeCall currentMod e
+              , isTarget tSet pk.arr && isPureNoTarget tSet pk.idx && isPureNoTarget tSet pk.val ->
+                  let h = fromMaybe Set.empty (map Set.singleton (hintFromExpr curBound pk.val))
                   in Just { hints: h, workerKinds: Set.empty, hasOp: true }
             Just "Data_Array_ST_push", [ valE, arrE ]
               | isTarget tSet arrE && isPureNoTarget tSet valE ->
@@ -594,11 +608,15 @@ canBorrowFrozenSTArr currentMod stripDefer frozenNm = goSeq
         Just "Data_Array_ST_lengthImpl", [ a ] -> onlySafePureReads a
         Just "Data_Array_ST_peekImpl", [ justFn, nothingVal, idxE, a ] ->
           onlySafePureReads justFn && onlySafePureReads nothingVal && onlySafePureReads idxE && onlySafePureReads a
+        Just "Data_Array_ST_Partial_peekImpl", [ idxE, a ] ->
+          onlySafePureReads idxE && onlySafePureReads a
         _, _ -> false
     NeutralExpr (App fn args) ->
       case directCallName currentMod fn, NonEmptyArray.toArray args of
         Just "Data_Array_ST_length", [ a ] -> onlySafePureReads a
         Just "Data_Array_ST_peek", [ idxE, a ] -> onlySafePureReads idxE && onlySafePureReads a
+        Just "Data_Array_ST_Partial_peek", [ _, idxE, a ] -> onlySafePureReads idxE && onlySafePureReads a
+        Just "Data_Array_ST_Partial_peek", [ idxE, a ] -> onlySafePureReads idxE && onlySafePureReads a
         _, _ -> false
     _ -> false
 

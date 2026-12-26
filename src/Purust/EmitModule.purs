@@ -481,6 +481,18 @@ stdlibNowHelpers modName ffiContentRaw =
      else
       "\n#[inline] pub fn Data_Array_ST_sort_by_inline<F: FnMut(&crate::UnknownType, &crate::UnknownType) -> std::cmp::Ordering>(mut cmp: F, a: crate::UnknownType) -> crate::UnknownType { let mut v = Data_Array_ST_freeze_now(a.clone()).unwrap_array().as_ref().clone(); v.sort_by(|l, r| cmp(l, r)); let len = v.len() as i64; drop(Data_Array_ST_splice_now(0, len, crate::mk_array(v), a.clone())); a }\n" <>
       "#[inline] pub fn Data_Array_ST_sort_with_inline<K, KF: FnMut(&crate::UnknownType) -> K, CF: FnMut(&K, &K) -> std::cmp::Ordering>(mut key_fn: KF, mut cmp: CF, a: crate::UnknownType) -> crate::UnknownType { let v = Data_Array_ST_freeze_now(a.clone()).unwrap_array(); let len = v.len(); let mut pairs: Vec<(K, usize)> = Vec::with_capacity(len); for (i, el) in v.iter().enumerate() { pairs.push((key_fn(el), i)); } pairs.sort_unstable_by(|x, y| cmp(&x.0, &y.0).then_with(|| x.1.cmp(&y.1))); let mut out = Vec::with_capacity(len); for (_, i) in pairs { out.push(v[i].clone()); } drop(Data_Array_ST_splice_now(0, len as i64, crate::mk_array(out), a.clone())); a }\n")
+  else if modName == "Data_Array_ST_Partial" then
+    if String.contains (Pattern "Data_Array_ST_Partial_peek_ref_now") ffiContentRaw then ""
+    else if String.contains (Pattern "purust_st_array") ffiContentRaw then
+      "\n#[inline] pub fn Data_Array_ST_Partial_peek_ref_now(i: i64, a: &crate::UnknownType) -> crate::UnknownType { let __i = usize::try_from(i).expect(\"Partial STArray.peek: negative index\"); Purs_Data_Array_ST::purust_st_array(a).lock().get(__i).expect(\"Partial STArray.peek: index out of bounds\") }\n" <>
+      "#[inline] pub fn Data_Array_ST_Partial_peek_dict_ref_now(_d: crate::UnknownType, i: i64, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_Partial_peek_ref_now(i, a) }\n" <>
+      "#[inline] pub fn Data_Array_ST_Partial_poke_ref_now(i: i64, v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { let __i = usize::try_from(i).expect(\"Partial STArray.poke: negative index\"); if !Purs_Data_Array_ST::purust_st_array(a).lock().set(__i, v) { panic!(\"Partial STArray.poke: index out of bounds\"); } crate::Value::Unit }\n" <>
+      "#[inline] pub fn Data_Array_ST_Partial_poke_dict_ref_now(_d: crate::UnknownType, i: i64, v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_Partial_poke_ref_now(i, v, a) }\n"
+    else
+      "\n#[inline] pub fn Data_Array_ST_Partial_peek_ref_now(i: i64, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_Partial_peekImpl().unwrap_func2()(crate::mk_int(i), a.clone()) }\n" <>
+      "#[inline] pub fn Data_Array_ST_Partial_peek_dict_ref_now(_d: crate::UnknownType, i: i64, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_Partial_peek_ref_now(i, a) }\n" <>
+      "#[inline] pub fn Data_Array_ST_Partial_poke_ref_now(i: i64, v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_Partial_pokeImpl().unwrap_func3()(crate::mk_int(i), v, a.clone()) }\n" <>
+      "#[inline] pub fn Data_Array_ST_Partial_poke_dict_ref_now(_d: crate::UnknownType, i: i64, v: crate::UnknownType, a: &crate::UnknownType) -> crate::UnknownType { Data_Array_ST_Partial_poke_ref_now(i, v, a) }\n"
   else if modName == "Effect_Exception" && not (String.contains (Pattern "purust_exception_try_fast") ffiContentRaw) then
     (if String.contains (Pattern "fn purust_exception_try(") ffiContentRaw
      then "\n#[inline] pub fn purust_exception_try_fast(action: impl FnOnce() -> crate::UnknownType) -> std::result::Result<crate::UnknownType, crate::UnknownType> { purust_exception_try(action) }\n"

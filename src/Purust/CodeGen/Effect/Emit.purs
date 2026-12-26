@@ -9,6 +9,6 @@ module Purust.CodeGen.Effect.Emit
 
 import Purust.CodeGen.Effect.EmitCountedLoop (emitSTCountedLoop)
 import Purust.CodeGen.Effect.EmitLoops (emitInlineEffectLoop, emitInlineRefModify, emitScalarLoopAssign, emitTailRecPure)
-import Purust.CodeGen.Effect.EmitSTOps (emitDiscardedIntCellEffect, emitSTArrPokeExpr, emitValRefApp, tryEmitSTWorkerCall)
+import Purust.CodeGen.Effect.EmitSTOps (emitDiscardedIntCellEffect, emitLocalValRefRead, emitLocalValRefWrite, emitSTArrPartialPeekExpr, emitSTArrPartialPokeExpr, emitSTArrPokeExpr, emitValRefApp, tryEmitSTWorkerCall)
 import Purust.CodeGen.Effect.EmitStateTraverse (emitDirectStateIdTraverse)
 import Purust.CodeGen.Effect.EmitTailRec (emitTailRecEffect)

@@ -11,6 +11,7 @@ module Purust.CodeGen.Ir.KeyOrd
   , hasLitRecordMentioning
   , eqPureKeyExpr
   , matchIntRefRead
+  , matchScalarRefRead
   , collectAppSpine
   , matchLinearLetUpdate
   , isStackMod
@@ -244,6 +245,23 @@ matchIntRefRead currentMod reuseContext expr = case stripCodegenWrappers expr of
         _ -> Nothing
     _, _ -> Nothing
   _ -> Nothing
+
+matchScalarRefRead :: String -> ReuseContext -> NeutralExpr -> Maybe { valVar :: String, scalarTy :: ExprType }
+matchScalarRefRead currentMod reuseContext expr =
+  let lookupRef isST refE = localVarName refE >>= \nm ->
+        case Map.lookup nm reuseContext.intRefVars of
+          Just h | h.isST == isST -> Just { valVar: h.valVar, scalarTy: Int }
+          _ -> case Map.lookup nm reuseContext.valRefVars of
+            Just h | h.isST == isST, Just sTy <- h.scalarTy -> Just { valVar: h.valVar, scalarTy: sTy }
+            _ -> Nothing
+  in case stripCodegenWrappers expr of
+    NeutralExpr (EffectDefer inner) -> matchScalarRefRead currentMod reuseContext inner
+    NeutralExpr (PrimEffect (EffectRefRead refE)) -> lookupRef true refE
+    NeutralExpr (App fn args) -> case directCallName currentMod fn, NonEmptyArray.toArray args of
+      Just "Control_Monad_ST_Internal_read", [ refE ] -> lookupRef true refE
+      Just "Effect_Ref_read", [ refE ] -> lookupRef false refE
+      _, _ -> Nothing
+    _ -> Nothing
 
 -- | Collect nested `App` spine into `(headFn, allArgs)`.
 collectAppSpine :: NeutralExpr -> Tuple NeutralExpr (Array NeutralExpr)

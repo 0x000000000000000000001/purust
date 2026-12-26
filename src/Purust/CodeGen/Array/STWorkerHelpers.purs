@@ -31,7 +31,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (FusedOptCall(..), ReuseContext, STArrElemKind(..), STWorkerParam, STWorkerRetKind(..), STWorkerSpec)
 import Purust.CodeGen.TypeRepr (boundNames, boxSTWorkerRet, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, fieldBase, freeVariables, isEffectNode, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrBufVariant, stArrElemType, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, extractPeekImplCall, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, effectResultType, extractPartialPeekCall, extractPeekImplCall, inferTypeExpr, matchScalarRefRead)
 import Purust.CodeGen.Ir.Analysis (extractFusedPeekBranch, extractFusedPeekLet, extractSelfCallArgsEff, matchFusedOptCall, matchInlineEffectLetRec)
 
 wrapSTWorkerLockBlock
@@ -386,15 +386,23 @@ inferEffectScalarLeafTyWith valueEnums currentMod reuseContext aritiesMap global
                 in go mbSelf (Map.insert pl.letName lTy curBound) pl.rest
               _ -> Nothing
         Nothing ->
-          let ebTy = case matchActiveSTWorkerCall currentMod reuseContext eReal of
-                Just (STRetScalar stTy) -> stTy
-                _ -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curBound eVal) of
-                  ADT _ _ [t] -> t
-                  _ -> Any
+          let ebTy = case matchScalarRefRead currentMod reuseContext eReal of
+                Just sr -> sr.scalarTy
+                Nothing -> case extractPartialPeekCall currentMod eReal >>= \pk -> localVarName pk.arr >>= \nm -> Map.lookup nm reuseContext.intSTArrVars of
+                  Just stI -> stArrElemType stI.elemKind
+                  Nothing -> case matchActiveSTWorkerCall currentMod reuseContext eReal of
+                    Just (STRetScalar stTy) -> stTy
+                    _ -> effectResultType (inferTypeExpr currentMod aritiesMap globalClassFields curBound eVal)
           in go mbSelf (Map.insert eNm ebTy curBound) eBody
-    _ -> case matchActiveSTWorkerCall currentMod reuseContext e of
-      Just (STRetScalar stTy) -> Just stTy
-      _ -> Nothing
+    _ -> case matchScalarRefRead currentMod reuseContext e of
+      Just sr -> Just sr.scalarTy
+      Nothing -> case extractPartialPeekCall currentMod e >>= \pk -> localVarName pk.arr >>= \nm -> Map.lookup nm reuseContext.intSTArrVars of
+        Just stI ->
+          let pt = stArrElemType stI.elemKind
+          in if pt == Boolean || pt == Int || pt == Number || pt == Char || pt == Unit then Just pt else Nothing
+        Nothing -> case matchActiveSTWorkerCall currentMod reuseContext e of
+          Just (STRetScalar stTy) -> Just stTy
+          _ -> Nothing
 
 inferSTWorkerBorrowedAdtParam
   :: forall r1 r2 r3

@@ -24,7 +24,7 @@ import Data.String.Pattern (Pattern(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (ClosedLoopCell(..), ReuseContext, STArrElemKind(..))
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, isEffectNode, localVarName, sanitizeIdent, stArrBufVariant, stArrElemType, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (extractPeekImplCall, extractPopImplCall, extractStateValueBody, inferTypeExpr)
+import Purust.CodeGen.Ir.Core (extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractPopImplCall, extractStateValueBody, inferTypeExpr)
 import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (inlineRefModifyCall)
 import Purust.CodeGen.Array.Analysis (inlineEffectLetWith)
@@ -109,7 +109,7 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
               || nm == "Effect_Ref_modifyImpl" || nm == "Effect_Ref_modify"
               || nm == "Effect_Ref_modify_" ->
                 base { eff = Set.insert rVar base.eff }
-            | nm == "Data_Array_ST_poke" || nm == "Data_Array_ST_peek" || nm == "Data_Array_ST_push" || nm == "Data_Array_ST_pop" || nm == "Data_Array_ST_length" ->
+            | nm == "Data_Array_ST_poke" || nm == "Data_Array_ST_peek" || nm == "Data_Array_ST_Partial_poke" || nm == "Data_Array_ST_Partial_peek" || nm == "Data_Array_ST_push" || nm == "Data_Array_ST_pop" || nm == "Data_Array_ST_length" ->
                 base { stArr = Set.insert rVar base.stArr }
           _, _ -> base
       UncurriedApp fn args ->
@@ -126,6 +126,7 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
         in case directCallName currentMod fn, Array.last args >>= localVarName of
           Just nm, Just rVar
             | nm == "Data_Array_ST_peekImpl" || nm == "Data_Array_ST_pokeImpl"
+              || nm == "Data_Array_ST_Partial_peekImpl" || nm == "Data_Array_ST_Partial_pokeImpl"
               || nm == "Data_Array_ST_pushImpl" || nm == "Data_Array_ST_popImpl" || nm == "Data_Array_ST_lengthImpl" ->
                 base { stArr = Set.insert rVar base.stArr }
           _, _ -> base
@@ -398,10 +399,26 @@ analyzeClosedLoopCellWithSelf mbSelfLoop valueEnums currentMod reuseContext arit
                    Just "Data_Array_ST_pop", [ arrE ]
                      | not inTail, Just nm <- localVarName arrE, isTrackedArr nm ->
                          Just (recOp nm true Nothing)
+                   _, _ | Just pk <- extractPartialPeekCall currentMod (NeutralExpr (App fn args))
+                     , Just nm <- localVarName pk.arr, isTrackedArr nm
+                     , isClosedPureExprSet targetSet pk.idx ->
+                         Just (recOp nm false Nothing)
+                   _, _ | Just pk <- extractPartialPokeCall currentMod (NeutralExpr (App fn args))
+                     , Just nm <- localVarName pk.arr, isTrackedArr nm
+                     , isClosedPureExprSet targetSet pk.idx && isClosedPureExprSet targetSet pk.val ->
+                         Just (recOp nm true (hintFromExprType (inferTypeExpr currentMod aritiesMap globalClassFields curBound pk.val)))
                    _, _ -> Nothing
         NeutralExpr (UncurriedEffectApp fn args) ->
           case directCallName currentMod fn, args of
             Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]
+              | Just nm <- localVarName arrE, isTrackedArr nm
+              , isClosedPureExprSet targetSet idxE && isClosedPureExprSet targetSet valE ->
+                  Just (recOp nm true (hintFromExprType (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
+            Just "Data_Array_ST_Partial_peekImpl", [ idxE, arrE ]
+              | Just nm <- localVarName arrE, isTrackedArr nm
+              , isClosedPureExprSet targetSet idxE ->
+                  Just (recOp nm false Nothing)
+            Just "Data_Array_ST_Partial_pokeImpl", [ idxE, valE, arrE ]
               | Just nm <- localVarName arrE, isTrackedArr nm
               , isClosedPureExprSet targetSet idxE && isClosedPureExprSet targetSet valE ->
                   Just (recOp nm true (hintFromExprType (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))

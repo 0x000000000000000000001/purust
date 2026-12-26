@@ -6,7 +6,7 @@ module Purust.CodeGen.Array.STWorkerAnalysis
 
 import Prelude
 import Control.Alternative (guard)
-import PureScript.Backend.Optimizer.Syntax (BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
+import PureScript.Backend.Optimizer.Syntax (BackendEffect(..), BackendOperator(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
@@ -20,10 +20,11 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
-import Purust.CodeGen.Types (DirectEffFnInfo, STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec)
+import Purust.CodeGen.Types (DirectEffFnInfo, InlineEffectLoop(..), STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, freeVariables, isEffectNode, localVarName, sanitizeIdent, stArrElemKindFromType, stArrElemType, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, extractPeekImplCall, extractPopImplCall, inferTypeExpr)
-import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, tailRecEffectCall)
+import Purust.CodeGen.Ir.Core (alwaysDiverges, dedupArgs, effectResultType, extractPartialPeekCall, extractPartialPokeCall, extractPeekImplCall, extractPopImplCall, inferTypeExpr)
+import Purust.CodeGen.Ir.Analysis (expandSmallDirectEffCalls, extractFusedPeekBranch, extractFusedPeekLet, extractTailRecCallback, matchFusedOptCall, stripEffectLambda, tailRecEffectCall)
+import Purust.CodeGen.Ir.Simplify (inlineEffectLoopCall)
 import Purust.CodeGen.Array.ExnEffectAnalysis (inlineEffectLet)
 import Purust.CodeGen.Array.STWorkerHelpers (inferSTWorkerBorrowedAdtParam, inferSTWorkerBorrowedRefParams)
 
@@ -125,7 +126,7 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
               base = addWorker fn argsArr (Array.foldl (\acc a -> mergeC acc (collectDirectST a)) (collectDirectST fn) argsArr)
           in case directCallName currentMod fn, Array.last argsArr >>= localVarName of
             Just nm, Just rVar
-              | nm == "Data_Array_ST_poke" || nm == "Data_Array_ST_peek" || nm == "Data_Array_ST_push" || nm == "Data_Array_ST_pop" || nm == "Data_Array_ST_length" ->
+              | nm == "Data_Array_ST_poke" || nm == "Data_Array_ST_peek" || nm == "Data_Array_ST_Partial_poke" || nm == "Data_Array_ST_Partial_peek" || nm == "Data_Array_ST_push" || nm == "Data_Array_ST_pop" || nm == "Data_Array_ST_length" ->
                   base { stArr = Set.insert rVar base.stArr }
             _, _ -> base
         UncurriedApp fn args ->
@@ -135,6 +136,7 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
           in case directCallName currentMod fn, Array.last args >>= localVarName of
             Just nm, Just rVar
               | nm == "Data_Array_ST_peekImpl" || nm == "Data_Array_ST_pokeImpl"
+                || nm == "Data_Array_ST_Partial_peekImpl" || nm == "Data_Array_ST_Partial_pokeImpl"
                 || nm == "Data_Array_ST_pushImpl" || nm == "Data_Array_ST_popImpl" || nm == "Data_Array_ST_lengthImpl" ->
                   base { stArr = Set.insert rVar base.stArr }
             _, _ -> base
@@ -319,6 +321,11 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
             NeutralExpr (EffectDefer inner) -> goA inTail curBound stAliases inner
             NeutralExpr (EffectPure e) ->
               if isClosedPureExprSet actSet e then Just emptyRes else Nothing
+            NeutralExpr (PrimEffect pe) -> case pe of
+              EffectRefNew v | isClosedPureExprSet actSet v -> Just emptyRes
+              EffectRefRead r | isClosedPureExprSet actSet r -> Just emptyRes
+              EffectRefWrite r v | isClosedPureExprSet actSet r && isClosedPureExprSet actSet v -> Just emptyRes
+              _ -> Nothing
             NeutralExpr (Fail _) -> Just emptyRes
             NeutralExpr (UncurriedApp fn args) ->
               case checkGroupCall stAliases inTail fn args of
@@ -359,12 +366,43 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                       Just "Data_Array_ST_pop", [ arrE ]
                         | not inTail, Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm ->
                             Just (recOp origNm true Nothing)
-                      _, _ -> case peelBetaA curBound stAliases fn argsArr of
-                        Just reduced -> goA inTail curBound stAliases reduced
-                        Nothing -> Nothing
+                      _, _ | Just pk <- extractPartialPeekCall currentMod (NeutralExpr (App fn args))
+                        , Just nm <- localVarName pk.arr, Just origNm <- resolveST stAliases nm
+                        , isClosedPureExprSet actSet pk.idx ->
+                            Just (recOp origNm false Nothing)
+                      _, _ | Just pk <- extractPartialPokeCall currentMod (NeutralExpr (App fn args))
+                        , Just nm <- localVarName pk.arr, Just origNm <- resolveST stAliases nm
+                        , isClosedPureExprSet actSet pk.idx && isClosedPureExprSet actSet pk.val ->
+                            Just (recOp origNm true (hintFromTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound pk.val)))
+                      Just fnNm, _ | (fnNm == "Control_Monad_ST_Internal_new" || fnNm == "Control_Monad_ST_Internal_read" || fnNm == "Control_Monad_ST_Internal_write") && Array.all (isClosedPureExprSet actSet) argsArr -> Just emptyRes
+                      _, _ -> case inlineEffectLoopCall currentMod fn argsArr of
+                        Just (InlineWhileLoop _ condE bodyE) -> do
+                          r1 <- goA false curBound stAliases (expandSmallDirectEffCalls currentMod directEffFns (stripEffectLambda condE))
+                          r2 <- goA false curBound stAliases (expandSmallDirectEffCalls currentMod directEffFns (stripEffectLambda bodyE))
+                          pure (mergeRes r1 r2)
+                        Just (InlineUntilLoop _ condE) ->
+                          goA false curBound stAliases (expandSmallDirectEffCalls currentMod directEffFns (stripEffectLambda condE))
+                        Just (InlineForLoop _ lo hi loopBody) | isClosedPureExprSet actSet lo && isClosedPureExprSet actSet hi ->
+                          case stripCodegenWrappers loopBody of
+                            NeutralExpr (Abs ps inner) | [ Tuple mId l ] <- NonEmptyArray.toArray ps ->
+                              let iNm = identOf mId l
+                              in if Set.member iNm targetSet then Nothing
+                                 else goA false (if iNm == "_" then curBound else Map.insert iNm Int curBound) (Map.delete iNm stAliases) (expandSmallDirectEffCalls currentMod directEffFns (stripEffectLambda inner))
+                            _ -> Nothing
+                        _ -> case peelBetaA curBound stAliases fn argsArr of
+                          Just reduced -> goA inTail curBound stAliases reduced
+                          Nothing -> Nothing
             NeutralExpr (UncurriedEffectApp fn args) ->
               case directCallName currentMod fn, args of
                 Just "Data_Array_ST_pokeImpl", [ idxE, valE, arrE ]
+                  | Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm
+                  , isClosedPureExprSet actSet idxE && isClosedPureExprSet actSet valE ->
+                      Just (recOp origNm true (hintFromTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
+                Just "Data_Array_ST_Partial_peekImpl", [ idxE, arrE ]
+                  | Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm
+                  , isClosedPureExprSet actSet idxE ->
+                      Just (recOp origNm false Nothing)
+                Just "Data_Array_ST_Partial_pokeImpl", [ idxE, valE, arrE ]
                   | Just nm <- localVarName arrE, Just origNm <- resolveST stAliases nm
                   , isClosedPureExprSet actSet idxE && isClosedPureExprSet actSet valE ->
                       Just (recOp origNm true (hintFromTy (inferTypeExpr currentMod aritiesMap globalClassFields curBound valE)))
@@ -435,18 +473,14 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                       _ -> do
                         guard hasMaybe
                         let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-                            boundTy = case unwrapType valTy of
-                              ADT _ _ [t] -> t
-                              _ -> Any
+                            boundTy = effectResultType valTy
                             nextBound = if bName == "_" then curBound else Map.insert bName boundTy curBound
                         rCont <- goA inTail nextBound nextAliases cont
                         pure (mergeRes (recOp arrNm false Nothing) rCont)
                 Nothing -> do
                   r1 <- goA false curBound stAliases realVal
                   let valTy = inferTypeExpr currentMod aritiesMap globalClassFields curBound val
-                      boundTy = case unwrapType valTy of
-                        ADT _ _ [t] -> t
-                        _ -> Any
+                      boundTy = effectResultType valTy
                       nextBound = if bName == "_" then curBound else Map.insert bName boundTy curBound
                   r2 <- goA inTail nextBound nextAliases cont
                   pure (mergeRes r1 r2)
@@ -627,9 +661,7 @@ analyzeSTWorkerGroup valueEnums currentMod aritiesMap globalClassFields directEf
                       Nothing ->
                         let ebTy = case callTargetOf rVal >>= \(Tuple nm ar) -> lookupCalleeRet retMap nm ar of
                               Just (STRetScalar st) -> st
-                              _ -> case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB val) of
-                                ADT _ _ [t] -> t
-                                _ -> Any
+                              _ -> effectResultType (inferTypeExpr currentMod aritiesMap globalClassFields curB val)
                         in collectLeaves optimistic retMap b (Map.insert bNm ebTy curB) cont
                   other -> case callTargetOf other of
                     Just (Tuple nm ar) | nm == b.ch.name && ar == Array.length b.it.params -> Just []

@@ -230,6 +230,7 @@ directNowEffectCall hoistedRefs currentMod fn args = do
   let stPrefix = if currentMod == "Control_Monad_ST_Internal" then "crate::" else "Purs_Control_Monad_ST_Internal::"
       refPrefix = if currentMod == "Effect_Ref" then "crate::" else "Purs_Effect_Ref::"
       arrStPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
+      arrStPartialPrefix = if currentMod == "Data_Array_ST_Partial" then "crate::" else "Purs_Data_Array_ST_Partial::"
       exnPrefix = if currentMod == "Effect_Exception" then "crate::" else "Purs_Effect_Exception::"
       objPrefix = if currentMod == "Foreign_Object" then "crate::" else "Purs_Foreign_Object::"
       objStPrefix = if currentMod == "Foreign_Object_ST" then "crate::" else "Purs_Foreign_Object_ST::"
@@ -272,6 +273,10 @@ directNowEffectCall hoistedRefs currentMod fn args = do
     "Data_Array_ST_clone", 1 -> owned (arrStPrefix <> "Data_Array_ST_clone_now") Nothing
     "Data_Array_ST_length", 1 -> owned (arrStPrefix <> "Data_Array_ST_length_now") Nothing
     "Data_Array_ST_poke", 3 -> borrowed (arrStPrefix <> "Data_Array_ST_poke_ref_now") (Just [ Int, Any, Any ])
+    "Data_Array_ST_Partial_peek", 2 -> borrowed (arrStPartialPrefix <> "Data_Array_ST_Partial_peek_ref_now") (Just [ Int, Any ])
+    "Data_Array_ST_Partial_peek", 3 -> borrowed (arrStPartialPrefix <> "Data_Array_ST_Partial_peek_dict_ref_now") (Just [ Any, Int, Any ])
+    "Data_Array_ST_Partial_poke", 3 -> borrowed (arrStPartialPrefix <> "Data_Array_ST_Partial_poke_ref_now") (Just [ Int, Any, Any ])
+    "Data_Array_ST_Partial_poke", 4 -> borrowed (arrStPartialPrefix <> "Data_Array_ST_Partial_poke_dict_ref_now") (Just [ Any, Int, Any, Any ])
     "Data_Array_ST_push", 2 -> borrowed (arrStPrefix <> "Data_Array_ST_push_ref_now") Nothing
     "Data_Array_ST_pushAll", 2 -> owned (arrStPrefix <> "Data_Array_ST_pushAll_now") Nothing
     "Data_Array_ST_splice", 4 -> owned (arrStPrefix <> "Data_Array_ST_splice_now") (Just [ Int, Int, Any, Any ])
@@ -281,6 +286,7 @@ directUncurriedEffectCall :: String -> NeutralExpr -> Array NeutralExpr -> Maybe
 directUncurriedEffectCall currentMod fn args = do
   name <- directCallName currentMod fn
   let arrStPrefix = if currentMod == "Data_Array_ST" then "crate::" else "Purs_Data_Array_ST::"
+      arrStPartialPrefix = if currentMod == "Data_Array_ST_Partial" then "crate::" else "Purs_Data_Array_ST_Partial::"
       owned target paramTypes = Just { target, paramTypes, borrowLast: false }
       borrowed target paramTypes = Just { target, paramTypes, borrowLast: true }
   case name, Array.length args of
@@ -292,6 +298,8 @@ directUncurriedEffectCall currentMod fn args = do
     "Data_Array_ST_cloneImpl", 1 -> owned (arrStPrefix <> "Data_Array_ST_clone_now") Nothing
     "Data_Array_ST_lengthImpl", 1 -> borrowed (arrStPrefix <> "Data_Array_ST_length_ref_now") Nothing
     "Data_Array_ST_pokeImpl", 3 -> borrowed (arrStPrefix <> "Data_Array_ST_poke_ref_now") (Just [ Int, Any, Any ])
+    "Data_Array_ST_Partial_peekImpl", 2 -> borrowed (arrStPartialPrefix <> "Data_Array_ST_Partial_peek_ref_now") (Just [ Int, Any ])
+    "Data_Array_ST_Partial_pokeImpl", 3 -> borrowed (arrStPartialPrefix <> "Data_Array_ST_Partial_poke_ref_now") (Just [ Int, Any, Any ])
     "Data_Array_ST_pushImpl", 2 -> borrowed (arrStPrefix <> "Data_Array_ST_push_ref_now") Nothing
     "Data_Array_ST_pushAllImpl", 2 -> owned (arrStPrefix <> "Data_Array_ST_pushAll_now") Nothing
     "Data_Array_ST_spliceImpl", 4 -> owned (arrStPrefix <> "Data_Array_ST_splice_now") (Just [ Int, Int, Any, Any ])

@@ -9,6 +9,7 @@ module Purust.CodeGen.Loop.Ownership
   , computeDirectEffFns
   , computeModuleDirectEffFns
   , canScalarizeLocalIntRef
+  , canScalarizeLocalScalarRef
   , canScalarizeLocalValRef
   , canDirectSlotMutate
   , onlyBorrowedRefPropUses
@@ -45,7 +46,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Purust.CodeGen.Types (DirectEffFnInfo, FusedOptCall(..), LoopContext, ReuseContext)
 import Purust.CodeGen.TypeRepr (codegenExprTypeWithValueEnums, directCallName, exprChildren, exprMentionsVar, extractAbsParams, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
-import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, dedupArgs, eqPureKeyExpr, exprSizeWithin, extractStateValueBody, inferTypeExpr, isUnconvertedLocal, nullaryValue)
+import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, dedupArgs, effectResultType, eqPureKeyExpr, exprSizeWithin, extractPartialPeekCall, extractStateValueBody, inferTypeExpr, isUnconvertedLocal, nullaryValue)
 import Purust.CodeGen.Ir.Analysis (isEffectOrSTType, matchFusedOptCall, matchInlineEffectLetRec, tailRecEffectCall)
 import Purust.CodeGen.Ir.Simplify (bodyMayThrowWith, inlineRefModifyCall)
 import Purust.CodeGen.Array.Analysis (isGuaranteedEffectBody)
@@ -257,10 +258,10 @@ checkIntRefUsage
   -> Boolean
   -> NeutralExpr
   -> Maybe Boolean
-checkIntRefUsage = checkRefUsage true false
+checkIntRefUsage = checkRefUsage (Just Int) false
 
 checkRefUsage
-  :: Boolean
+  :: Maybe ExprType
   -> Boolean
   -> String
   -> Map String DirectEffFnInfo
@@ -271,16 +272,19 @@ checkRefUsage
   -> Boolean
   -> NeutralExpr
   -> Maybe Boolean
-checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFields initBound targetVar isST = go Map.empty initBound
+checkRefUsage mbScalarTy devMode currentMod directEffFns aritiesMap globalClassFields initBound targetVar isST = go Map.empty Map.empty initBound
   where
+  isIntOnly = mbScalarTy == Just Int
   identOf mbId lvl = case mbId of
     Just (Ident n) -> sanitizeIdent n
     Nothing -> "lvl_" <> show (unwrap lvl)
   isAllowedVal curB e =
     not (Set.member targetVar (freeVariables e))
-      && (not intOnly || unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB e) == Int)
+      && case mbScalarTy of
+        Just sTy -> unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB e) == sTy
+        Nothing -> true
   isIntModifyCb curB kind cb =
-    intOnly && not (Set.member targetVar (freeVariables cb)) && case stripCodegenWrappers cb of
+    isIntOnly && not (Set.member targetVar (freeVariables cb)) && case stripCodegenWrappers cb of
       NeutralExpr (Abs ps cbBody) | [ Tuple mbId lvl ] <- NonEmptyArray.toArray ps ->
         let pNm = identOf mbId lvl
             b0 = if pNm == "_" then curB else Map.insert pNm Int curB
@@ -303,13 +307,44 @@ checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFiel
   stripEffCb e = case stripEffNode e of
     NeutralExpr (Abs ps inner) | NonEmptyArray.length ps == 1 -> inner
     other -> other
-  peelLoopCb recMap curB pTy e = case stripCodegenWrappers e of
+  extractContainerElemTy curB expr = case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB expr) of
+    ADT _ _ ts -> fromMaybe Any (Array.last ts)
+    _ -> Any
+  extractNewRefInit v = case stripEffNode v of
+    NeutralExpr (PrimEffect (EffectRefNew initE)) -> Just initE
+    NeutralExpr (App fn args)
+      | [ initE ] <- NonEmptyArray.toArray args
+      , Just fnNm <- directCallName currentMod fn
+      , fnNm == "Control_Monad_ST_Internal_new" || fnNm == "Effect_Ref_new" || fnNm == "Effect_Ref__new" -> Just initE
+    _ -> Nothing
+  extractEffBindTy refTys curB v =
+    let rawT = effectResultType (inferTypeExpr currentMod aritiesMap globalClassFields curB v)
+    in if unwrapType rawT /= Any then rawT
+       else case extractPartialPeekCall currentMod (stripEffNode v) of
+         Just pk -> extractContainerElemTy curB pk.arr
+         Nothing ->
+           let mbRef = case stripEffNode v of
+                 NeutralExpr (PrimEffect (EffectRefRead r)) -> Just r
+                 NeutralExpr (App fn args)
+                   | [ r ] <- NonEmptyArray.toArray args
+                   , Just fnNm <- directCallName currentMod fn
+                   , fnNm == "Control_Monad_ST_Internal_read" || fnNm == "Effect_Ref_read" -> Just r
+                 _ -> Nothing
+           in case mbRef >>= localVarName of
+             Just rNm | rNm == targetVar -> fromMaybe Any mbScalarTy
+             Just rNm -> case Map.lookup rNm refTys of
+               Just rt -> rt
+               Nothing -> fromMaybe Any (Map.lookup rNm curB <#> \t -> case unwrapType t of
+                 ADT _ _ ts -> fromMaybe Any (Array.last ts)
+                 _ -> Any)
+             Nothing -> Any
+  peelLoopCb recMap refTys curB pTy e = case stripCodegenWrappers e of
     NeutralExpr (Abs ps cbBody) | [ Tuple mbId lvl ] <- NonEmptyArray.toArray ps ->
       let pNm = identOf mbId lvl
       in if pNm == targetVar then Just false
-         else go (Map.delete pNm recMap) (if pNm == "_" then curB else Map.insert pNm pTy curB) (stripEffCb cbBody)
+         else go (Map.delete pNm recMap) (Map.delete pNm refTys) (if pNm == "_" then curB else Map.insert pNm pTy curB) (stripEffCb cbBody)
     _ -> Nothing
-  go recMap curB expr =
+  go recMap refTys curB expr =
     if not (Set.member targetVar (freeVariables expr)) then Just false
     else case stripEffNode expr of
       NeutralExpr (PrimEffect (EffectRefRead ref))
@@ -317,14 +352,15 @@ checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFiel
       NeutralExpr (PrimEffect (EffectRefWrite ref v))
         | isST && localVarName ref == Just targetVar && isAllowedVal curB v -> Just true
       NeutralExpr (EffectBind mbId lvl v b) -> do
-        uV <- go recMap curB (stripEffCb v)
+        uV <- go recMap refTys curB (stripEffCb v)
         let nm = identOf mbId lvl
         if nm == targetVar then pure uV
         else do
-          let vTy = case unwrapType (inferTypeExpr currentMod aritiesMap globalClassFields curB v) of
-                ADT _ _ [ t ] -> t
-                _ -> Any
-          uB <- go (Map.delete nm recMap) (Map.insert nm vTy curB) b
+          let vTy = extractEffBindTy refTys curB v
+              refTys' = case extractNewRefInit v of
+                Just initE -> Map.insert nm (inferTypeExpr currentMod aritiesMap globalClassFields curB initE) refTys
+                Nothing -> Map.delete nm refTys
+          uB <- go (Map.delete nm recMap) refTys' (Map.insert nm vTy curB) b
           pure (uV || uB)
       NeutralExpr (Let mbId lvl v b) ->
         let nm = identOf mbId lvl
@@ -334,26 +370,26 @@ checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFiel
                NeutralExpr (EffectBind ebMbId ebLvl ebVal ebCont)
                  | localVarName (stripEffNode ebVal) == Just nm
                  , not (Set.member nm (freeVariables ebCont)) ->
-                     go recMap curB (NeutralExpr (EffectBind ebMbId ebLvl v ebCont))
+                     go recMap refTys curB (NeutralExpr (EffectBind ebMbId ebLvl v ebCont))
                other
-                 | localVarName other == Just nm -> go recMap curB v
+                 | localVarName other == Just nm -> go recMap refTys curB v
                NeutralExpr (App fn args) ->
                  let argsArr = NonEmptyArray.toArray args
                  in case tailRecEffectCall currentMod fn argsArr of
                    Just tr
                      | localVarName tr.callback == Just nm
                      , not (Set.member targetVar (freeVariables tr.seed)) ->
-                         go recMap curB (NeutralExpr (App fn (map (\a -> if localVarName a == Just nm then v else a) args)))
+                         go recMap refTys curB (NeutralExpr (App fn (map (\a -> if localVarName a == Just nm then v else a) args)))
                    _ -> Nothing
                _ -> Nothing
            else if nm == targetVar then Just false
-           else go (Map.delete nm recMap) (Map.insert nm (inferTypeExpr currentMod aritiesMap globalClassFields curB v) curB) b
+           else go (Map.delete nm recMap) (Map.delete nm refTys) (Map.insert nm (inferTypeExpr currentMod aritiesMap globalClassFields curB v) curB) b
       NeutralExpr (LetRec _ binds b) ->
         let bindsArr = NonEmptyArray.toArray binds
             bindNames = map (\(Tuple (Ident n) _) -> sanitizeIdent n) bindsArr
         in if Array.all (\(Tuple _ v) -> not (Set.member targetVar (freeVariables v))) bindsArr then
              if Array.elem targetVar bindNames then Just false
-             else go (Array.foldl (flip Map.delete) recMap bindNames) curB b
+             else go (Array.foldl (flip Map.delete) recMap bindNames) (Array.foldl (flip Map.delete) refTys bindNames) curB b
            else if devMode then Nothing
            else case bindsArr of
              [ Tuple (Ident _) val ] ->
@@ -362,17 +398,18 @@ checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFiel
                  Nothing -> Nothing
                  Just info -> do
                    let recMap' = Map.insert info.name (Array.length info.params) recMap
+                       rhsRefTys = Array.foldl (flip Map.delete) (Map.delete info.name refTys) info.params
                        rhsBound = Array.foldl (\m (Tuple p ty) -> if p == "_" then m else Map.insert p ty m) curB (Array.zip info.params info.argTypes)
-                   uRhs <- if info.name == targetVar || Array.elem targetVar info.params then Just false else go recMap' rhsBound info.rhsBody
-                   uBody <- if info.name == targetVar then Just false else go recMap' curB b
+                   uRhs <- if info.name == targetVar || Array.elem targetVar info.params then Just false else go recMap' rhsRefTys rhsBound info.rhsBody
+                   uBody <- if info.name == targetVar then Just false else go recMap' (Map.delete info.name refTys) curB b
                    pure (uRhs || uBody)
              _ -> Nothing
       NeutralExpr (Branch bs def) ->
         let bsArr = NonEmptyArray.toArray bs
         in if Array.any (\(Pair c _) -> Set.member targetVar (freeVariables c)) bsArr then Nothing
            else do
-             us <- traverse (\(Pair _ arm) -> go recMap curB arm) bsArr
-             ud <- go recMap curB def
+             us <- traverse (\(Pair _ arm) -> go recMap refTys curB arm) bsArr
+             ud <- go recMap refTys curB def
              pure (ud || Array.any identity us)
       NeutralExpr (App fn args) ->
         let argsArr = NonEmptyArray.toArray args
@@ -387,19 +424,19 @@ checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFiel
             | not isST && localVarName r == Just targetVar && isAllowedVal curB v -> Just true
           Just wNm, [ condE, bodyE ]
             | wNm == "Control_Monad_ST_Internal_while" || wNm == "Effect_whileE" -> do
-                uC <- go recMap curB (stripEffCb condE)
-                uB <- go recMap curB (stripEffCb bodyE)
+                uC <- go recMap refTys curB (stripEffCb condE)
+                uB <- go recMap refTys curB (stripEffCb bodyE)
                 pure (uC || uB)
-          Just "Effect_untilE", [ condE ] -> go recMap curB (stripEffCb condE)
+          Just "Effect_untilE", [ condE ] -> go recMap refTys curB (stripEffCb condE)
           Just fNm, [ loE, hiE, bodyE ]
             | (fNm == "Control_Monad_ST_Internal_for" || fNm == "Effect_forE")
             , not (Set.member targetVar (freeVariables loE))
             , not (Set.member targetVar (freeVariables hiE)) ->
-                peelLoopCb recMap curB Int bodyE
+                peelLoopCb recMap refTys curB Int bodyE
           Just feNm, [ arrE, bodyE ]
             | (feNm == "Control_Monad_ST_Internal_foreach" || feNm == "Effect_foreachE")
             , not (Set.member targetVar (freeVariables arrE)) ->
-                peelLoopCb recMap curB Any bodyE
+                peelLoopCb recMap refTys curB Any bodyE
           _, _ -> case inlineRefModifyCall currentMod fn argsArr of
             Just ms
               | String.contains (Pattern "Control_Monad_ST_Internal_") ms.fnPrefix == isST
@@ -414,7 +451,7 @@ checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFiel
                            else
                              let initTy = inferTypeExpr currentMod aritiesMap globalClassFields curB tr.seed
                                  b' = if pNm == "_" then b else Map.insert pNm initTy b
-                             in go Map.empty b' (stripEffCb cbBody)
+                             in go Map.empty (Map.delete pNm refTys) b' (stripEffCb cbBody)
                       NeutralExpr (Let mbId lvl v rest)
                         | not (Set.member targetVar (freeVariables v)) ->
                             let lNm = identOf mbId lvl
@@ -428,7 +465,7 @@ checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFiel
                   , Array.all (\a -> not (Set.member targetVar (freeVariables a))) argsArr -> Just false
                 _ -> case directCallName currentMod fn >>= \nm -> Map.lookup nm directEffFns of
                   Just effInfo
-                    | intOnly
+                    | isIntOnly
                     , Just irp <- effInfo.intRefParam
                     , irp.isST == isST
                     , Array.length argsArr == Array.length effInfo.argTypes
@@ -444,33 +481,18 @@ checkRefUsage intOnly devMode currentMod directEffFns aritiesMap globalClassFiel
           _ -> Nothing
       _ -> Nothing
 
-canScalarizeLocalIntRef
-  :: String
-  -> ReuseContext
-  -> Map String ExprType
-  -> Map String (Array (Tuple String ExprType))
-  -> Map String ExprType
-  -> String
-  -> Boolean
-  -> NeutralExpr
-  -> Boolean
+canScalarizeLocalIntRef :: String -> ReuseContext -> Map String ExprType -> Map String (Array (Tuple String ExprType)) -> Map String ExprType -> String -> Boolean -> NeutralExpr -> Boolean
 canScalarizeLocalIntRef currentMod reuseContext aritiesMap globalClassFields bound targetVar isST body =
-  targetVar /= "_"
-    && isJust (checkRefUsage true reuseContext.devMode currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
+  targetVar /= "_" && isJust (checkRefUsage (Just Int) reuseContext.devMode currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
 
-canScalarizeLocalValRef
-  :: String
-  -> ReuseContext
-  -> Map String ExprType
-  -> Map String (Array (Tuple String ExprType))
-  -> Map String ExprType
-  -> String
-  -> Boolean
-  -> NeutralExpr
-  -> Boolean
+canScalarizeLocalScalarRef :: String -> ReuseContext -> Map String ExprType -> Map String (Array (Tuple String ExprType)) -> Map String ExprType -> String -> Boolean -> ExprType -> NeutralExpr -> Boolean
+canScalarizeLocalScalarRef currentMod reuseContext aritiesMap globalClassFields bound targetVar isST scalarTy body =
+  targetVar /= "_" && (scalarTy == Boolean || scalarTy == Number || scalarTy == Char)
+    && isJust (checkRefUsage (Just scalarTy) reuseContext.devMode currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
+
+canScalarizeLocalValRef :: String -> ReuseContext -> Map String ExprType -> Map String (Array (Tuple String ExprType)) -> Map String ExprType -> String -> Boolean -> NeutralExpr -> Boolean
 canScalarizeLocalValRef currentMod reuseContext aritiesMap globalClassFields bound targetVar isST body =
-  targetVar /= "_"
-    && isJust (checkRefUsage false reuseContext.devMode currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
+  targetVar /= "_" && isJust (checkRefUsage Nothing reuseContext.devMode currentMod reuseContext.directEffFns aritiesMap globalClassFields bound targetVar isST body)
 
 -- Replace a non-escaping static record state in `tailRecM` with stack-local
 -- scalar variables so iterations never allocate/drop a heap record.

@@ -491,7 +491,7 @@ emitAppArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseConte
                                 if canMove then "crate::mk_array(std::mem::take(&mut *" <> stInfo.vecVar <> ").into_iter().map(purust_core::Value::box_shared).collect())"
                                 else "crate::mk_array(" <> stInfo.vecVar <> ".iter().map(|__x| purust_core::Value::box_shared(__x.clone())).collect())"
                               STArrBoxed -> "crate::mk_array(" <> vecExpr <> ")"
-                      _, _ -> emitValRefApp emitExpr renames valueEnums currentMod allZeroArity boxCtx aritiesMap globalClassFields bound alive mbDirectFn argsArr
+                      _, _ -> emitValRefApp emitExpr renames valueEnums currentMod allZeroArity reuseContext aritiesMap globalClassFields bound alive mbDirectFn argsArr
                   emitRefMod _ = if inEffectBlock && isJust mbDirectFn then map (\modSpec -> emitInlineRefModify emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedEffScalar = reuseContext.targetUnboxedEffScalar }) aritiesMap globalClassFields bound alive modSpec) (inlineRefModifyCall currentMod fn argsArr) else Nothing
                   isSelfTcoCall = case mbLoop of
                     Just { name: ln, params: lp, tco: true } ->
