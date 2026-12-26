@@ -1,0 +1,26 @@
+diff --git a/src/Node/Process.rs b/src/Node/Process.rs
+index 27caa8d..8a3d54e 100644
+--- a/src/Node/Process.rs
++++ b/src/Node/Process.rs
+@@ -418,7 +418,9 @@ pub fn Node_Process_process() -> Rc<Process> {
+ pub fn Node_Process_exit() -> crate::UnknownType {
+     crate::Value::Func1(purust_core::Func1::Static(|_| {
+         let code = exit_code();
+-        purust_emitter_emit(&process_emitter(), "exit", vec![crate::mk_int(code)]);
++        if let Some(emitter) = PROCESS.get() {
++            purust_emitter_emit(emitter, "exit", vec![crate::mk_int(code)]);
++        }
+         terminate(code)
+     }))
+ }
+@@ -426,7 +428,9 @@ pub fn Node_Process_exit() -> crate::UnknownType {
+ pub fn Node_Process_exitImpl() -> crate::UnknownType {
+     crate::Value::Func1(purust_core::Func1::Shared(Rc::new(|code| {
+         let code = code.unwrap_int();
+-        purust_emitter_emit(&process_emitter(), "exit", vec![crate::mk_int(code)]);
++        if let Some(emitter) = PROCESS.get() {
++            purust_emitter_emit(emitter, "exit", vec![crate::mk_int(code)]);
++        }
+         terminate(code)
+     })))
+ }

@@ -1,0 +1,18 @@
+diff --git a/src/Data/Ord.rs b/src/Data/Ord.rs
+index 9f1dab7..cfe9843 100644
+--- a/src/Data/Ord.rs
++++ b/src/Data/Ord.rs
+@@ -21,10 +21,10 @@ pub fn Data_Ord_ordNumberImpl(
+ ) -> Purs_Data_Ordering::Ordering {
+     if a < b {
+         lt
+-    } else if a > b {
+-        gt
+-    } else {
++    } else if a == b {
+         eq
++    } else {
++        gt
+     }
+ }
+ 

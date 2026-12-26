@@ -1,0 +1,84 @@
+diff --git a/src/Data/Number.rs b/src/Data/Number.rs
+index 19cf92c..bdff422 100644
+--- a/src/Data/Number.rs
++++ b/src/Data/Number.rs
+@@ -11,7 +11,20 @@ pub fn Data_Number_ceil(a0: f64) -> f64 {
+ }
+ 
+ pub fn Data_Number_round(a0: f64) -> f64 {
+-    a0.round()
++    // ECMAScript Math.round: ties round toward +Infinity, [-0.5, -0.0] maps to -0.0.
++    // Using floor and exact Sterbenz difference avoids double-rounding near 0.5 and >= 2^52.
++    if !a0.is_finite() || a0 == 0.0 {
++        return a0;
++    }
++    if a0 < 0.0 && a0 >= -0.5 {
++        return -0.0;
++    }
++    let f = a0.floor();
++    if a0 - f >= 0.5 {
++        f + 1.0
++    } else {
++        f
++    }
+ }
+ 
+ pub fn Data_Number_abs(a0: f64) -> f64 {
+@@ -27,12 +40,53 @@ pub fn Data_Number_exp(a0: f64) -> f64 { a0.exp() }
+ pub fn Data_Number_infinity() -> f64 { std::f64::INFINITY }
+ pub fn Data_Number_isNaN(a0: f64) -> bool { a0.is_nan() }
+ pub fn Data_Number_log(a0: f64) -> f64 { a0.ln() }
+-pub fn Data_Number_max(a0: f64, a1: f64) -> f64 { a0.max(a1) }
+-pub fn Data_Number_min(a0: f64, a1: f64) -> f64 { a0.min(a1) }
++pub fn Data_Number_max(a0: f64, a1: f64) -> f64 {
++    if a0.is_nan() || a1.is_nan() {
++        f64::NAN
++    } else if a0 == 0.0 && a1 == 0.0 {
++        if a0.is_sign_positive() || a1.is_sign_positive() { 0.0 } else { -0.0 }
++    } else if a0 > a1 {
++        a0
++    } else {
++        a1
++    }
++}
++
++pub fn Data_Number_min(a0: f64, a1: f64) -> f64 {
++    if a0.is_nan() || a1.is_nan() {
++        f64::NAN
++    } else if a0 == 0.0 && a1 == 0.0 {
++        if a0.is_sign_negative() || a1.is_sign_negative() { -0.0 } else { 0.0 }
++    } else if a0 < a1 {
++        a0
++    } else {
++        a1
++    }
++}
++
+ pub fn Data_Number_nan() -> f64 { std::f64::NAN }
+-pub fn Data_Number_pow(a0: f64, a1: f64) -> f64 { a0.powf(a1) }
++
++pub fn Data_Number_pow(a0: f64, a1: f64) -> f64 {
++    // ECMAScript Math.pow: exponent NaN and (+/-1)^(+/-Infinity) yield NaN.
++    if a1.is_nan() || (a0.abs() == 1.0 && a1.is_infinite()) {
++        f64::NAN
++    } else {
++        a0.powf(a1)
++    }
++}
++
+ pub fn Data_Number_remainder(a0: f64, a1: f64) -> f64 { a0 % a1 }
+-pub fn Data_Number_sign(a0: f64) -> f64 { a0.signum() }
++
++pub fn Data_Number_sign(a0: f64) -> f64 {
++    // ECMAScript Math.sign preserves NaN, +0.0, and -0.0.
++    if a0.is_nan() || a0 == 0.0 {
++        a0
++    } else if a0 > 0.0 {
++        1.0
++    } else {
++        -1.0
++    }
++}
+ pub fn Data_Number_sin(a0: f64) -> f64 { a0.sin() }
+ pub fn Data_Number_sqrt(a0: f64) -> f64 { a0.sqrt() }
+ pub fn Data_Number_tan(a0: f64) -> f64 { a0.tan() }
