@@ -483,7 +483,7 @@ tryEmitFusedOptBranch { emitExpr, renames, valueEnums, currentMod, allZeroArity,
                   Nothing ->
                     "if let std::option::Option::Some(" <> somePat <> ") = " <> optExpr <> " {\n        " <> valBindCode <> justCode <> "\n    } else {\n        " <> nothingCode <> "\n    }"
                   Just guardExpr ->
-                    let guardAlive = Set.unions [ branchAlive, freeVariables info.justArm, freeVariables info.nothingArm, ajOptAlive ]
+                    let guardAlive = Set.unions [ branchAlive, freeVariables info.justArm, freeVariables info.nothingArm, ajOptAlive, Set.singleton info.fieldVar ]
                         guardRaw = emitExpr renames valueEnums currentMod allZeroArity guardReuse (argLoopContext branchMbLoop) aritiesMap globalClassFields justBound guardAlive false guardExpr
                         guardCode = boxUnbox renames valueEnums globalClassFields currentMod Boolean (inferTypeExpr currentMod aritiesMap globalClassFields justBound guardExpr) guardRaw
                     in "{\n        let mut __purust_opt_match = std::option::Option::None;\n        if let std::option::Option::Some(" <> somePat <> ") = " <> optExpr <> " {\n            " <> valBindCode <> "if " <> guardCode <> " {\n                __purust_opt_match = std::option::Option::Some(" <> matchedVal <> ");\n            }\n        }\n        if let std::option::Option::Some(" <> somePat <> ") = __purust_opt_match {\n            " <> valBindCode <> justCode <> "\n        } else {\n            " <> nothingCode <> "\n        }\n    }"

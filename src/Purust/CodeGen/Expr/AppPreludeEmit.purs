@@ -129,7 +129,7 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
         Just "Data_Ord_ordNumber", "compare" | hasOrdering ->
           let c0 = emitBorrowedScalar Number a0 a0Alive
               c1 = emitBorrowedScalar Number a1 alive
-          in Just (Tuple ordTy ("{ let __pa: f64 = " <> c0 <> "; let __pb: f64 = " <> c1 <> "; if __pa < __pb { " <> mkOrd "LT" <> " } else if __pa > __pb { " <> mkOrd "GT" <> " } else { " <> mkOrd "EQ" <> " } }"))
+          in Just (Tuple ordTy ("{ let __pa: f64 = " <> c0 <> "; let __pb: f64 = " <> c1 <> "; if __pa < __pb { " <> mkOrd "LT" <> " } else if __pa == __pb { " <> mkOrd "EQ" <> " } else { " <> mkOrd "GT" <> " } }"))
         Just "Data_Ord_ordChar", "compare" | hasOrdering ->
           let c0 = emitBorrowedScalar Char a0 a0Alive
               c1 = emitBorrowedScalar Char a1 alive
@@ -153,14 +153,14 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
         Just "Data_Eq_eqString", "eq" ->
           Just (Tuple Boolean ("((" <> emitBorrowedScalar String a0 a0Alive <> ").as_str() == (" <> emitBorrowedScalar String a1 alive <> ").as_str())"))
         Just "Data_Semiring_semiringInt", "add" ->
-          Just (Tuple Int ("(((" <> emitBorrowedScalar Int a0 a0Alive <> " as i32).wrapping_add(" <> emitBorrowedScalar Int a1 alive <> " as i32)) as i64)"))
+          Just (Tuple Int ("((((" <> emitBorrowedScalar Int a0 a0Alive <> ") as i32).wrapping_add((" <> emitBorrowedScalar Int a1 alive <> ") as i32)) as i64)"))
         Just "Data_Semiring_semiringInt", "mul" ->
           if isExactInt32Mul a0 a1 then
-            Just (Tuple Int ("(((" <> emitBorrowedScalar Int a0 a0Alive <> " as i32).wrapping_mul(" <> emitBorrowedScalar Int a1 alive <> " as i32)) as i64)"))
+            Just (Tuple Int ("((((" <> emitBorrowedScalar Int a0 a0Alive <> ") as i32).wrapping_mul((" <> emitBorrowedScalar Int a1 alive <> ") as i32)) as i64)"))
           else
             Just (Tuple Int ("purust_core::int_mul(" <> emitBorrowedScalar Int a0 a0Alive <> ", " <> emitBorrowedScalar Int a1 alive <> ")"))
         Just "Data_Ring_ringInt", "sub" ->
-          Just (Tuple Int ("(((" <> emitBorrowedScalar Int a0 a0Alive <> " as i32).wrapping_sub(" <> emitBorrowedScalar Int a1 alive <> " as i32)) as i64)"))
+          Just (Tuple Int ("((((" <> emitBorrowedScalar Int a0 a0Alive <> ") as i32).wrapping_sub((" <> emitBorrowedScalar Int a1 alive <> ") as i32)) as i64)"))
         Just "Data_Semiring_semiringNumber", "add" ->
           Just (Tuple Number ("(" <> emitBorrowedScalar Number a0 a0Alive <> " + " <> emitBorrowedScalar Number a1 alive <> ")"))
         Just "Data_Semiring_semiringNumber", "mul" ->

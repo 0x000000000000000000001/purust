@@ -29,17 +29,18 @@ import Purust.Opt.MapCowHelpers (isStandardMapAdtIn)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, matchUnboxedVarAccess)
 import Purust.CodeGen.List.Analysis (matchStackListHeadAccess)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, emitUnboxedVarAs, matchUnboxedVarBorrowedAdt)
+import Purust.CodeGen.ReuseContextOps (isSpecialLocalVar)
 import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr, isRcInExpr)
 import Purust.Opt.ArenaRegion.Emit (emitArenaRcInRef)
 
 type ExprHelpers =
   { borrowedRecordScalar :: ExprType -> NeutralExpr -> Maybe String
-  , borrowedLocalScalar :: ExprType -> NeutralExpr -> Maybe String
+  , borrowedLocalScalar :: Set.Set String -> ExprType -> NeutralExpr -> Maybe String
   , emitBorrowedAdt :: NeutralExpr -> String -> String -> String -> Set.Set String -> (String -> String) -> String
   , emitBorrowedAdtRaw :: NeutralExpr -> String -> String -> String -> Set.Set String -> (String -> String) -> String
   , isLocalRootedCtorChain :: NeutralExpr -> Boolean
-  , borrowedCtorScalar :: ExprType -> NeutralExpr -> Maybe String
-  , scalarOperand :: ExprType -> NeutralExpr -> ExprType -> (Unit -> String) -> String
+  , borrowedCtorScalar :: Set.Set String -> ExprType -> NeutralExpr -> Maybe String
+  , scalarOperand :: Set.Set String -> ExprType -> NeutralExpr -> ExprType -> (Unit -> String) -> String
   }
 
 mkExprHelpers :: ExprCtx -> ExprHelpers
@@ -308,16 +309,23 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
         Nothing -> "lvl_" <> show (unwrap lvl)
       localName _ = Nothing
 
-    borrowedLocalScalar :: ExprType -> NeutralExpr -> Maybe String
-    borrowedLocalScalar expected value = case stripCodegenWrappers value of
+    borrowedLocalScalar :: Set.Set String -> ExprType -> NeutralExpr -> Maybe String
+    borrowedLocalScalar opAlive expected value = case stripCodegenWrappers value of
       NeutralExpr (Local mbId lvl) ->
         let name = case mbId of
               Just (Ident n) -> sanitizeIdent n
               Nothing -> "lvl_" <> show (unwrap lvl)
             actual = inferTypeExpr currentMod aritiesMap globalClassFields bound value
             actStr = codegenExprTypeWithValueEnums valueEnums currentMod false actual
-            canConsume = not (Set.member name alive) && not (Set.member name reuseContext.borrowedRefValVars)
-        in if actStr == "crate::UnknownType" || actStr == "purust_core::Value" then
+            isNonValSpecial =
+              isSpecialLocalVar reuseContext name
+                && not (Set.member name reuseContext.borrowedRefValVars)
+                && not (Set.member name reuseContext.smallMulIntVars)
+                && not (Set.member name reuseContext.smallMulMaybeIntVars)
+                && not (Map.member name reuseContext.knownAsciiStrVars)
+                && not (Set.member name reuseContext.knownAsciiCharVars)
+            canConsume = not (Set.member name opAlive) && not (Set.member name reuseContext.borrowedRefValVars)
+        in if not isNonValSpecial && (actStr == "crate::UnknownType" || actStr == "purust_core::Value") then
              case unwrapType expected of
                Int -> Just ("(" <> name <> ")." <> (if canConsume then "into_int" else "unwrap_int") <> "()")
                Number -> Just ("(" <> name <> ")." <> (if canConsume then "into_number" else "unwrap_number") <> "()")
@@ -682,14 +690,14 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
       NeutralExpr (Accessor inner (GetCtorField _ _ _ _ _ _)) -> isLocalRootedCtorChain inner
       _ -> false
 
-    borrowedCtorScalar :: ExprType -> NeutralExpr -> Maybe String
-    borrowedCtorScalar expected value = case matchStackListHeadAccess currentMod reuseContext.stackListParams value, emitUnboxedVarAs renames valueEnums currentMod globalClassFields reuseContext.unboxedVars alive expected value of
+    borrowedCtorScalar :: Set.Set String -> ExprType -> NeutralExpr -> Maybe String
+    borrowedCtorScalar opAlive expected value = case matchStackListHeadAccess currentMod reuseContext.stackListParams value, emitUnboxedVarAs renames valueEnums currentMod globalClassFields reuseContext.unboxedVars opAlive expected value of
       Just sh, _ ->
         if sh.isInt && unwrapType expected == Int then Just sh.sl.intValVar
         else if not sh.sl.spec.payloadIsValue then
           if unwrapType expected == unwrapType sh.sl.spec.payloadTy then
             if sh.sl.spec.payloadIsCopy then Just (sh.sl.valVar <> ".unwrap()")
-            else if Set.member sh.sl.paramName alive then Just (sh.sl.valVar <> ".as_ref().unwrap().clone()")
+            else if Set.member sh.sl.paramName opAlive then Just (sh.sl.valVar <> ".as_ref().unwrap().clone()")
             else Just (sh.sl.valVar <> ".take().unwrap()")
           else Nothing
         else
@@ -746,16 +754,16 @@ mkExprHelpers { emitExpr, renames, valueEnums, currentMod, allZeroArity, reuseCo
                   map (\method -> "(" <> (if fieldIdx == 0 then tv.kVar else tv.vVar) <> ")." <> method) mbMethod
                 _ ->
                   if not (isValueEnum valueEnums modName tyNameStr) && (fieldRepr == "crate::UnknownType" || fieldRepr == "purust_core::Value") then
-                    map (\method -> emitBorrowedAdt base modName tyNameStr enumName (Set.union alive (freeVariables base)) (\refExpr ->
+                    map (\method -> emitBorrowedAdt base modName tyNameStr enumName (Set.union opAlive (freeVariables base)) (\refExpr ->
                       "{ match " <> refExpr <> " { " <> enumName <> "::" <> cName <> "(" <> matchArgs <> ") => f." <> method <> ", _ => unreachable!() } }")) mbMethod
                   else Nothing
         _ -> Nothing
 
-    scalarOperand expected value actual mkRaw = case borrowedRecordScalar expected value of
+    scalarOperand opAlive expected value actual mkRaw = case borrowedRecordScalar expected value of
       Just code -> code
-      Nothing -> case borrowedCtorScalar expected value of
+      Nothing -> case borrowedCtorScalar opAlive expected value of
         Just code -> code
-        Nothing -> case borrowedLocalScalar expected value of
+        Nothing -> case borrowedLocalScalar opAlive expected value of
           Just code -> code
           Nothing -> boxUnbox renames valueEnums globalClassFields currentMod expected actual (mkRaw unit)
   in

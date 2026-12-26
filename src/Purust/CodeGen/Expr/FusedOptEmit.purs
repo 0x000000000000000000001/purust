@@ -148,7 +148,7 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
           in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ String, String ] ordAdt) staticFn)
     Just "Data_Ord_ordNumberImpl", [ lt, eq, gt ]
       | Just tLt <- classifyOrderingTag lt, Just tEq <- classifyOrderingTag eq, Just tGt <- classifyOrderingTag gt ->
-          let staticFn = "purust_core::Func2::Static(|_a0: f64, _a1: f64| -> " <> ordTyStr <> " { if _a0 < _a1 { " <> tagCtor tLt <> " } else if _a0 > _a1 { " <> tagCtor tGt <> " } else { " <> tagCtor tEq <> " } } as fn(f64, f64) -> " <> ordTyStr <> ")"
+          let staticFn = "purust_core::Func2::Static(|_a0: f64, _a1: f64| -> " <> ordTyStr <> " { if _a0 < _a1 { " <> tagCtor tLt <> " } else if _a0 == _a1 { " <> tagCtor tEq <> " } else { " <> tagCtor tGt <> " } } as fn(f64, f64) -> " <> ordTyStr <> ")"
           in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy (Func [ Number, Number ] ordAdt) staticFn)
     -- Saturated 5-arg comparators: direct inline zero-clone comparison!
     Just "Data_Ord_ordIntImpl", [ lt, eq, gt, a, b ]
@@ -156,6 +156,12 @@ emitInlineOrdImplCall emitExpr renames valueEnums currentMod allZeroArity reuseC
           let aCode = emitBoxed Int (Set.union alive (freeVariables b)) a
               bCode = emitBoxed Int alive b
               cmpCode = "match (" <> aCode <> ").cmp(&(" <> bCode <> ")) { std::cmp::Ordering::Less => " <> tagCtor tLt <> ", std::cmp::Ordering::Equal => " <> tagCtor tEq <> ", std::cmp::Ordering::Greater => " <> tagCtor tGt <> " }"
+          in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy ordAdt cmpCode)
+    Just "Data_Ord_ordNumberImpl", [ lt, eq, gt, a, b ]
+      | Just tLt <- classifyOrderingTag lt, Just tEq <- classifyOrderingTag eq, Just tGt <- classifyOrderingTag gt ->
+          let aCode = emitBoxed Number (Set.union alive (freeVariables b)) a
+              bCode = emitBoxed Number alive b
+              cmpCode = "{ let __pa: f64 = " <> aCode <> "; let __pb: f64 = " <> bCode <> "; if __pa < __pb { " <> tagCtor tLt <> " } else if __pa == __pb { " <> tagCtor tEq <> " } else { " <> tagCtor tGt <> " } }"
           in Just (boxUnbox renames valueEnums globalClassFields currentMod appTy ordAdt cmpCode)
     Just "Data_Ord_ordStringImpl", [ lt, eq, gt, a, b ]
       | Just tLt <- classifyOrderingTag lt, Just tEq <- classifyOrderingTag eq, Just tGt <- classifyOrderingTag gt ->

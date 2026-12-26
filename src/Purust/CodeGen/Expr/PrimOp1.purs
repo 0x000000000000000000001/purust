@@ -126,18 +126,18 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     Nothing -> Nothing
           _ -> Nothing
     in case op of
-      OpBooleanNot -> "!(" <> scalarOperand Boolean a aTy mkAStrRaw <> ")"
+      OpBooleanNot -> "!(" <> scalarOperand aliveForA Boolean a aTy mkAStrRaw <> ")"
       OpIntBitNot ->
         let int32s = activeInt32Vars reuseContext mbLoop
         in if not (Set.isEmpty int32s) && isNativeInt32Expr int32s a
            then "((!(" <> emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive a <> ")) as i64)"
-           else "((!(" <> scalarOperand Int a aTy mkAStrRaw <> " as i32)) as i64)"
+           else "((!((" <> scalarOperand aliveForA Int a aTy mkAStrRaw <> ") as i32)) as i64)"
       OpIntNegate ->
         let int32s = activeInt32Vars reuseContext mbLoop
         in if not (Set.isEmpty int32s) && isNativeInt32Expr int32s a
            then "((" <> emitInt32Expr emitExpr renames valueEnums currentMod allZeroArity reuseContext mbLoop aritiesMap globalClassFields bound alive a <> ").wrapping_neg() as i64)"
-           else "((" <> scalarOperand Int a aTy mkAStrRaw <> " as i32).wrapping_neg() as i64)"
-      OpNumberNegate -> "-(" <> scalarOperand Number a aTy mkAStrRaw <> ")"
+           else "(((" <> scalarOperand aliveForA Int a aTy mkAStrRaw <> ") as i32).wrapping_neg() as i64)"
+      OpNumberNegate -> "-(" <> scalarOperand aliveForA Number a aTy mkAStrRaw <> ")"
       OpArrayLength -> case rangeApplication currentMod a of
         Just (Tuple startArg endArg) ->
           let startCode = emitExpr renames valueEnums currentMod allZeroArity reuseContext Nothing aritiesMap globalClassFields bound (Set.union alive (freeVariables endArg)) false startArg

@@ -404,7 +404,7 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
                               Just Char -> true
                               Just Unit -> true
                               _ -> false
-                 in if not (Array.all canCap capNames) then Nothing
+                 in if not (Array.all canCap capNames) || not (allUsesInDirectIntoSink wSan accIdx wArity body) then Nothing
                     else
                       let capAsciiVars = Array.filter (\v -> Set.member v curReuse.borrowedStrVars && Map.member v curReuse.knownAsciiStrVars) capNames
                           hasStrCap = Array.any (\v -> Set.member v curReuse.borrowedStrVars) capNames
@@ -440,6 +440,33 @@ emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap glob
                           bodyCode = emitIntoExpr emitExpr renames valueEnums currentMod allZeroArity aritiesMap globalClassFields nextRecs curReuse curBound curAlive body
                       in Just ("{\n" <> fnDef <> bodyCode <> "\n}")
     _ -> Nothing
+
+  allUsesInDirectIntoSink wSan accIdx wArity = goCheck
+    where
+    goCheck e =
+      if not (exprMentionsVar wSan e) then true
+      else case stripCodegenWrappers e of
+        NeutralExpr (PrimOp (Op2 OpStringAppend l r)) ->
+          goCheck l && goCheck r
+        NeutralExpr (Branch pairs def) ->
+          Array.all (\(Pair c arm) -> not (exprMentionsVar wSan c) && goCheck arm) (NonEmptyArray.toArray pairs)
+            && goCheck def
+        NeutralExpr (Let mbId lvl val b) ->
+          let lNm = case mbId of
+                Just (Ident n) -> sanitizeIdent n
+                Nothing -> "lvl_" <> show (unwrap lvl)
+          in not (exprMentionsVar wSan val) && (lNm == wSan || goCheck b)
+        NeutralExpr (App fn as) ->
+          let asArr = NonEmptyArray.toArray as
+          in if localVarName fn == Just wSan && Array.length asArr == wArity then
+               Array.all (\i -> case Array.index asArr i of
+                 Nothing -> false
+                 Just a -> if i == accIdx then goCheck a else not (exprMentionsVar wSan a)
+               ) (Array.range 0 (wArity - 1))
+             else case directCallName currentMod fn, asArr of
+               Just "Data_Semigroup_concatString", [ l, r ] -> goCheck l && goCheck r
+               _, _ -> false
+        _ -> false
 
   splitRightAppend accNm e = case stripCodegenWrappers e of
     NeutralExpr (Local _ _) | localVarName e == Just accNm -> Just Nothing

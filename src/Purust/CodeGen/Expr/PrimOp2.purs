@@ -45,14 +45,14 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
           OpBooleanOr -> mbLoop
           _ -> argLoopContext mbLoop
         mkBStrRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext bLoop aritiesMap globalClassFields bound alive false b
-        aStrInt _ = scalarOperand Int a aTy mkAStrRaw
-        bStrInt _ = scalarOperand Int b bTy mkBStrRaw
-        aStrBool _ = scalarOperand Boolean a aTy mkAStrRaw
-        bStrBool _ = scalarOperand Boolean b bTy mkBStrRaw
-        aStrNum _ = scalarOperand Number a aTy mkAStrRaw
-        bStrNum _ = scalarOperand Number b bTy mkBStrRaw
-        aStrChar _ = scalarOperand Char a aTy mkAStrRaw
-        bStrChar _ = scalarOperand Char b bTy mkBStrRaw
+        aStrInt _ = scalarOperand aliveForA Int a aTy mkAStrRaw
+        bStrInt _ = scalarOperand alive Int b bTy mkBStrRaw
+        aStrBool _ = scalarOperand aliveForA Boolean a aTy mkAStrRaw
+        bStrBool _ = scalarOperand alive Boolean b bTy mkBStrRaw
+        aStrNum _ = scalarOperand aliveForA Number a aTy mkAStrRaw
+        bStrNum _ = scalarOperand alive Number b bTy mkBStrRaw
+        aStrChar _ = scalarOperand aliveForA Char a aTy mkAStrRaw
+        bStrChar _ = scalarOperand alive Char b bTy mkBStrRaw
         aStrStr _ = boxUnbox renames valueEnums globalClassFields currentMod String aTy (mkAStrRaw unit)
         bStrStr _ = boxUnbox renames valueEnums globalClassFields currentMod String bTy (mkBStrRaw unit)
         strOrdOperand canBorrow operand _ mkFallbackStr =
@@ -247,7 +247,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                 let cAlive = if canBorrow then alive else aliveForA
                     cTy = inferTypeExpr currentMod aritiesMap globalClassFields bound cArg
                     mkCRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound cAlive false cArg
-                    cCode = scalarOperand Char cArg cTy mkCRaw
+                    cCode = scalarOperand cAlive Char cArg cTy mkCRaw
                 in "(&*(" <> cCode <> ").encode_utf8(&mut [0u8; 4]))"
               Nothing -> case localVarName operand of
                 Just nm | Set.member nm reuseContext.borrowedStrVars -> nm
@@ -346,27 +346,27 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
       OpIntBitAnd ->
         if hasInt32 && (isNative32 a || isNative32 b)
         then "(((" <> emitI32 aliveForA a <> ") & (" <> emitI32 alive b <> ")) as i64)"
-        else "(((" <> aStrInt unit <> " as i32) & (" <> bStrInt unit <> " as i32)) as i64)"
+        else "((((" <> aStrInt unit <> ") as i32) & ((" <> bStrInt unit <> ") as i32)) as i64)"
       OpIntBitOr ->
         if hasInt32 && (isNative32 a || isNative32 b)
         then "(((" <> emitI32 aliveForA a <> ") | (" <> emitI32 alive b <> ")) as i64)"
-        else "(((" <> aStrInt unit <> " as i32) | (" <> bStrInt unit <> " as i32)) as i64)"
+        else "((((" <> aStrInt unit <> ") as i32) | ((" <> bStrInt unit <> ") as i32)) as i64)"
       OpIntBitXor ->
         if hasInt32 && (isNative32 a || isNative32 b)
         then "(((" <> emitI32 aliveForA a <> ") ^ (" <> emitI32 alive b <> ")) as i64)"
-        else "(((" <> aStrInt unit <> " as i32) ^ (" <> bStrInt unit <> " as i32)) as i64)"
+        else "((((" <> aStrInt unit <> ") as i32) ^ ((" <> bStrInt unit <> ") as i32)) as i64)"
       OpIntBitShiftLeft ->
         if hasInt32 && (isNative32 a || isNative32 b)
         then "((" <> emitI32 aliveForA a <> ").wrapping_shl(((" <> emitI32 alive b <> ") as u32) & 31) as i64)"
-        else "((" <> aStrInt unit <> " as i32).wrapping_shl(((" <> bStrInt unit <> ") as u32) & 31) as i64)"
+        else "(((" <> aStrInt unit <> ") as i32).wrapping_shl((((" <> bStrInt unit <> ") as i32) as u32) & 31) as i64)"
       OpIntBitShiftRight ->
         if hasInt32 && (isNative32 a || isNative32 b)
         then "((" <> emitI32 aliveForA a <> ").wrapping_shr(((" <> emitI32 alive b <> ") as u32) & 31) as i64)"
-        else "((" <> aStrInt unit <> " as i32).wrapping_shr(((" <> bStrInt unit <> ") as u32) & 31) as i64)"
+        else "(((" <> aStrInt unit <> ") as i32).wrapping_shr((((" <> bStrInt unit <> ") as i32) as u32) & 31) as i64)"
       OpIntBitZeroFillShiftRight ->
         if hasInt32 && (isNative32 a || isNative32 b)
         then "(((" <> emitI32 aliveForA a <> ") as u32).wrapping_shr(((" <> emitI32 alive b <> ") as u32) & 31) as i32 as i64)"
-        else "((" <> aStrInt unit <> " as u32).wrapping_shr(((" <> bStrInt unit <> ") as u32) & 31) as i32 as i64)"
+        else "((((" <> aStrInt unit <> ") as i32) as u32).wrapping_shr((((" <> bStrInt unit <> ") as i32) as u32) & 31) as i32 as i64)"
       OpIntOrd ordOp ->
         let strLenArg e = case stripCodegenWrappers e of
               NeutralExpr (App lFn lArgs)
@@ -391,7 +391,7 @@ emitPrimOp2Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     else
                       let lhsTy = inferTypeExpr currentMod aritiesMap globalClassFields bound lhs
                           mkLhsRaw _ = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound alive false lhs
-                      in "((" <> scalarOperand Int lhs lhsTy mkLhsRaw <> ") as i32)"
+                      in "((" <> scalarOperand alive Int lhs lhsTy mkLhsRaw <> ") as i32)"
                   kLit = if k == bottom then "i32::MIN" else show k <> "_i32"
               in "((" <> lhsI32 <> ").wrapping_rem(" <> kLit <> ") " <> eqOp <> " 0_i32)"
             emitEmptyCheck neg sArg =

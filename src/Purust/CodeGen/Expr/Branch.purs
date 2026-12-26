@@ -646,7 +646,7 @@ emitBranchArm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, reu
                 aliveForCond = Set.unions [ alive, bodyFv, varsSubsequent, deadCandSet, provenIntVars, ajCondAlive ]
                 condTy = inferTypeExpr currentMod aritiesMap globalClassFields effBound cond
                 condBoxCtx = clearMovableRecStateVars effBoxCtx
-                condFinal = (mkExprHelpers (ctx { bound = effBound, reuseContext = clearMovableRecStateVars effReuse, alive = aliveForCond })).scalarOperand Boolean cond condTy (\_ -> emitExpr renames valueEnums currentMod allZeroArity condBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields effBound aliveForCond false cond)
+                condFinal = (mkExprHelpers (ctx { bound = effBound, reuseContext = clearMovableRecStateVars effReuse, alive = aliveForCond })).scalarOperand aliveForCond Boolean cond condTy (\_ -> emitExpr renames valueEnums currentMod allZeroArity condBoxCtx (argLoopContext mbLoop) aritiesMap globalClassFields effBound aliveForCond false cond)
             in "if " <> condFinal <> " {\n        " <> armDecls <> genBranchBodyWith armReuse armBound bodyFv armBody <> "\n    }") branchesArr
           allConds = map (\(Pair c _) -> c) branchesArr
           defDeadCands = armDeadCellsFor allConds defFv effDef

@@ -268,8 +268,8 @@ emitTypedGeneral ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, 
       , tryUrecPropDirect
       , tryUnboxedLocal
       , \_ -> borrowedRecordScalar fixedTy expr
-      , \_ -> borrowedCtorScalar fixedTy inner
-      , \_ -> borrowedLocalScalar fixedTy inner
+      , \_ -> borrowedCtorScalar alive fixedTy inner
+      , \_ -> borrowedLocalScalar alive fixedTy inner
       ]
   in case fastPath of
     Just code -> code

@@ -30,6 +30,7 @@ import Purust.CodeGen.ReuseContextOps (arenaEnumForVar, isArenaLocalVar, isArena
 import Purust.CodeGen.TypeRepr (boxUnbox, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAllArgTypes, freeVariables, localVarName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Types (EmitExprFn, FusedOptCall(..), LoopContext, ReuseContext, StringIntoSpec, UnboxedRetKind(..), WorklistSlotKind(..))
 import Purust.DataLayout (ValueEnums)
+import Purust.Opt.ArenaRegion.Analysis (isArenaValueExpr, isRcInExpr)
 import Purust.Utf16 (rustStrLiteral)
 
 type BorrowArgEnv =
@@ -435,6 +436,15 @@ tryEmitStringIntoCall env@{ emitExpr, renames, valueEnums, modNameStr, allZeroAr
     Nothing -> Nothing
     Just (spec :: StringIntoSpec)
       | Array.length argsArray /= spec.arity -> Nothing
+      | Just ar <- reuseContext.activeArena
+      , Map.member calleeName (fromMaybe Map.empty (Map.lookup ar.adt.rustEnumName reuseContext.arenaFns))
+          || (case spec.adtBorrow of
+                Just ab -> ab.innerAdt == "crate::" <> ar.adt.rustEnumName
+                Nothing -> false)
+          || Array.any (\a ->
+               isArenaValueExpr ar valueEnums modNameStr reuseContext aritiesMap globalClassFields bound a
+                 || isRcInExpr ar modNameStr a
+             ) argsArray -> Nothing
       | otherwise ->
           let asciiSet = Set.fromFoldable spec.asciiIdxs
               emitArg i argExpr =
