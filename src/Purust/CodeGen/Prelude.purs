@@ -190,19 +190,21 @@ codegenPreludeWithLayoutsAndUsage mbUsage recordNames typedLayouts shapes =
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn insert(ptr: usize, orig: std::boxed::Box<dyn std::any::Any>) {\n" <>
-  "        TABLE.with(|t| { t.borrow_mut().insert(ptr, orig); });\n" <>
+  "        let old = TABLE.try_with(|t| t.try_borrow_mut().ok().and_then(|mut map| map.insert(ptr, orig))).ok().flatten();\n" <>
+  "        drop(old);\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn get_cloned<F: Clone + 'static>(ptr: usize) -> Option<F> {\n" <>
-  "        TABLE.with(|t| {\n" <>
-  "            let map = t.borrow();\n" <>
+  "        TABLE.try_with(|t| {\n" <>
+  "            let map = t.try_borrow().ok()?;\n" <>
   "            if map.is_empty() { return None; }\n" <>
   "            map.get(&ptr).and_then(|b| b.downcast_ref::<F>()).cloned()\n" <>
-  "        })\n" <>
+  "        }).ok().flatten()\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn remove(ptr: usize) {\n" <>
-  "        TABLE.with(|t| { let _ = t.borrow_mut().remove(&ptr); });\n" <>
+  "        let removed = TABLE.try_with(|t| t.try_borrow_mut().ok().and_then(|mut map| map.remove(&ptr))).ok().flatten();\n" <>
+  "        drop(removed);\n" <>
   "    }\n" <>
   "    // __PURUST_FUNC_ADAPTERS_STORAGE_END__\n" <>
   "    pub struct Guard(pub usize);\n" <>

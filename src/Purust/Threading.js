@@ -350,12 +350,17 @@ const THREADED_FUNC_ADAPTERS_STORAGE = `    const SHARDS: usize = 64;
     #[inline]
     pub fn insert(ptr: usize, orig: std::boxed::Box<dyn std::any::Any + Send + Sync>) {
         let shard = &table()[shard_idx(ptr)];
-        if let Ok(mut map) = shard.map.write() {
-            if map.insert(ptr, orig).is_none() {
+        let old = if let Ok(mut map) = shard.map.write() {
+            let prev = map.insert(ptr, orig);
+            if prev.is_none() {
                 shard.count.fetch_add(1, std::sync::atomic::Ordering::Release);
                 GLOBAL_COUNT.fetch_add(1, std::sync::atomic::Ordering::Release);
             }
-        }
+            prev
+        } else {
+            None
+        };
+        drop(old);
     }
     #[inline]
     pub fn get_cloned<F: Clone + Send + Sync + 'static>(ptr: usize) -> Option<F> {
@@ -378,12 +383,17 @@ const THREADED_FUNC_ADAPTERS_STORAGE = `    const SHARDS: usize = 64;
         if shard.count.load(std::sync::atomic::Ordering::Acquire) == 0 {
             return;
         }
-        if let Ok(mut map) = shard.map.write() {
-            if map.remove(&ptr).is_some() {
+        let removed = if let Ok(mut map) = shard.map.write() {
+            let prev = map.remove(&ptr);
+            if prev.is_some() {
                 GLOBAL_COUNT.fetch_sub(1, std::sync::atomic::Ordering::Release);
                 shard.count.fetch_sub(1, std::sync::atomic::Ordering::Release);
             }
-        }
+            prev
+        } else {
+            None
+        };
+        drop(removed);
     }`;
 
 function rewriteThreadedFuncAdapters(source) {

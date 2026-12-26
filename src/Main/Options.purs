@@ -79,6 +79,7 @@ parseCliOptionsEffect args = do
   let verboseFlag = Array.elem "--verbose" args
   let daemon = Array.elem "--daemon" args
   let noDaemon = Array.elem "--no-daemon" args
+  let watchMode = Array.elem "--watch" args
   let daemonSocket = firstOptionValue "--socket" args
 
   if devMode && releaseFlag then
@@ -89,6 +90,8 @@ parseCliOptionsEffect args = do
     pure (Left "--quiet and --verbose cannot be used together")
   else if daemon && noDaemon then
     pure (Left "--daemon and --no-daemon cannot be used together")
+  else if daemon && watchMode then
+    pure (Left "--daemon and --watch cannot be used together")
   else do
     envQuiet <- Process.lookupEnv "PURUST_QUIET"
     envVerbose <- Process.lookupEnv "PURUST_VERBOSE"
@@ -127,7 +130,7 @@ parseCliOptionsEffect args = do
           , quiet
           , verbose
           , rewriteLimit
-          , watchMode: Array.elem "--watch" args
+          , watchMode
           , daemon
           , noDaemon
           , daemonSocket

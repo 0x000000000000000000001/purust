@@ -82,9 +82,9 @@ Or in an existing [Spago](https://github.com/purescript/spago) project:
 
 ```bash
 spago fetch                               # Once, to populate .spago/ and spago.lock
-purust --main Main -o app && ./app        # Release build (default)
-purust --dev --daemon --main Main -o app  # Opt-in persistent daemon for fast incremental rebuilds
-purust --dev --watch --main Main -o app   # Fast incremental dev loop
+purust --main Main -o app && ./app        # Optimized release build (default)
+purust --dev --daemon --main Main -o app  # Fast dev build + opt-in background daemon (warm caches across runs)
+purust --dev --watch --main Main -o app   # Fast dev build + foreground watcher (auto-rebuilds on save)
 ```
 
 Keep your existing PureScript IDE/LSP setup (see [Editor and LSP](#editor-and-lsp)).

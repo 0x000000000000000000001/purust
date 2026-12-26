@@ -48,7 +48,7 @@ The daemon automatically shuts down after 30 minutes of inactivity by default (`
 | `--release` | *(default)* | Optimized release profile: Cargo `--release` (`opt-level = 3`, `lto = "thin"`, `debug = false`). Mutually exclusive with `--dev`. |
 | `--monomorphize` | off | Enable the PBO global monomorphization pass (disabled automatically under `--dev`). |
 | `--watch` | off | Foreground watch loop: rebuild incrementally whenever `.purs`, `.rs`, `Cargo.toml`, `Cargo.lock`, `spago.yaml`, or `spago.lock` changes. |
-| `--daemon` | off | Opt-in persistent build daemon: keeps Spago discovery, `mu` interfaces, PBO metadata, and workspace file snapshots warm in RAM (auto-starts on first use, falls back locally if unavailable). Mutually exclusive with `--no-daemon`. |
+| `--daemon` | off | Opt-in persistent build daemon: keeps Spago discovery, `mu` interfaces, PBO metadata, and workspace file snapshots warm in RAM (auto-starts on first use, falls back locally if unavailable). Mutually exclusive with `--no-daemon` and `--watch`. |
 | `--no-daemon` | off | Disable persistent daemon mode for this invocation (overrides `PURUST_DAEMON=1` and suppresses interactive daemon tips). Mutually exclusive with `--daemon`. |
 | `--socket <path>` | auto | Override the Unix socket path used by `--daemon` and `purust daemon <start\|stop\|status>`. |
 | `--force` | off | Bypass `<output>/.mu-cache` and recompile every module from source. |

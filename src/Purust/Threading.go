@@ -784,24 +784,74 @@ func ThreadedModuleRust(modKey string, perceusTypes []string, upgradeFfiRc bool,
 	return out.String()
 }
 
-const threadedFuncAdaptersStorage = "    static TABLE: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, std::boxed::Box<dyn std::any::Any + Send + Sync>>>> = std::sync::OnceLock::new();\n" +
+const threadedFuncAdaptersStorage = "    const SHARDS: usize = 64;\n" +
+	"    #[repr(align(64))]\n" +
+	"    struct AdapterShard {\n" +
+	"        count: std::sync::atomic::AtomicUsize,\n" +
+	"        map: std::sync::RwLock<HashMap<usize, std::boxed::Box<dyn std::any::Any + Send + Sync>>>,\n" +
+	"    }\n" +
+	"    static GLOBAL_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n" +
+	"    static TABLE: std::sync::OnceLock<std::boxed::Box<[AdapterShard; SHARDS]>> = std::sync::OnceLock::new();\n" +
+	"    #[inline(always)]\n" +
+	"    fn shard_idx(ptr: usize) -> usize {\n" +
+	"        ((ptr >> 5).wrapping_mul(0x9e37_79b9_7f4a_7c15usize)) & (SHARDS - 1)\n" +
+	"    }\n" +
 	"    #[inline]\n" +
-	"    fn table() -> &'static std::sync::Mutex<HashMap<usize, std::boxed::Box<dyn std::any::Any + Send + Sync>>> {\n" +
-	"        TABLE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))\n" +
+	"    fn table() -> &'static [AdapterShard; SHARDS] {\n" +
+	"        TABLE.get_or_init(|| {\n" +
+	"            std::boxed::Box::new(std::array::from_fn(|_| AdapterShard {\n" +
+	"                count: std::sync::atomic::AtomicUsize::new(0),\n" +
+	"                map: std::sync::RwLock::new(HashMap::new()),\n" +
+	"            }))\n" +
+	"        })\n" +
 	"    }\n" +
 	"    #[inline]\n" +
 	"    pub fn insert(ptr: usize, orig: std::boxed::Box<dyn std::any::Any + Send + Sync>) {\n" +
-	"        if let Ok(mut map) = table().lock() { map.insert(ptr, orig); }\n" +
+	"        let shard = &table()[shard_idx(ptr)];\n" +
+	"        let old = if let Ok(mut map) = shard.map.write() {\n" +
+	"            let prev = map.insert(ptr, orig);\n" +
+	"            if prev.is_none() {\n" +
+	"                shard.count.fetch_add(1, std::sync::atomic::Ordering::Release);\n" +
+	"                GLOBAL_COUNT.fetch_add(1, std::sync::atomic::Ordering::Release);\n" +
+	"            }\n" +
+	"            prev\n" +
+	"        } else {\n" +
+	"            None\n" +
+	"        };\n" +
+	"        drop(old);\n" +
 	"    }\n" +
 	"    #[inline]\n" +
 	"    pub fn get_cloned<F: Clone + Send + Sync + 'static>(ptr: usize) -> Option<F> {\n" +
-	"        let map = table().lock().ok()?;\n" +
-	"        if map.is_empty() { return None; }\n" +
+	"        if GLOBAL_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {\n" +
+	"            return None;\n" +
+	"        }\n" +
+	"        let shard = &table()[shard_idx(ptr)];\n" +
+	"        if shard.count.load(std::sync::atomic::Ordering::Acquire) == 0 {\n" +
+	"            return None;\n" +
+	"        }\n" +
+	"        let map = shard.map.read().ok()?;\n" +
 	"        map.get(&ptr).and_then(|b| b.downcast_ref::<F>()).cloned()\n" +
 	"    }\n" +
 	"    #[inline]\n" +
 	"    pub fn remove(ptr: usize) {\n" +
-	"        if let Ok(mut map) = table().lock() { let _ = map.remove(&ptr); }\n" +
+	"        if GLOBAL_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {\n" +
+	"            return;\n" +
+	"        }\n" +
+	"        let shard = &table()[shard_idx(ptr)];\n" +
+	"        if shard.count.load(std::sync::atomic::Ordering::Acquire) == 0 {\n" +
+	"            return;\n" +
+	"        }\n" +
+	"        let removed = if let Ok(mut map) = shard.map.write() {\n" +
+	"            let prev = map.remove(&ptr);\n" +
+	"            if prev.is_some() {\n" +
+	"                GLOBAL_COUNT.fetch_sub(1, std::sync::atomic::Ordering::Release);\n" +
+	"                shard.count.fetch_sub(1, std::sync::atomic::Ordering::Release);\n" +
+	"            }\n" +
+	"            prev\n" +
+	"        } else {\n" +
+	"            None\n" +
+	"        };\n" +
+	"        drop(removed);\n" +
 	"    }"
 
 func rewriteThreadedFuncAdapters(source string) string {

@@ -172,13 +172,23 @@ function waitMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-test("JS host --daemon falls back cleanly to local execution and --daemon + --no-daemon errors", () => {
+test("JS host --daemon falls back cleanly to local execution and rejects conflicting daemon flags", () => {
   const work = mkdtempSync(join(tmpdir(), "purust-daemon-js-"));
   try {
     createStarterProject(work);
     const conflict = runBin(["--daemon", "--no-daemon", "--main", "Main"], work, { PURUST_JS: "1" });
     assert.notEqual(conflict.status, 0);
     assert.match(conflict.stderr, /--daemon and --no-daemon cannot be used together/);
+
+    const watchConflict = runBin(["--daemon", "--watch", "--main", "Main"], work, { PURUST_JS: "1" });
+    assert.notEqual(watchConflict.status, 0);
+    assert.match(watchConflict.stderr, /--daemon and --watch cannot be used together/);
+
+    if (hasNative) {
+      const nativeWatchConflict = runBin(["--daemon", "--watch", "--main", "Main"], work);
+      assert.notEqual(nativeWatchConflict.status, 0);
+      assert.match(nativeWatchConflict.stderr, /--daemon and --watch cannot be used together/);
+    }
 
     const jsFallback = runBin(
       ["--daemon", "--dev", "--main", "Main", "--output", "out-js", "-q"],
