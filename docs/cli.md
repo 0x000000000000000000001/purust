@@ -31,7 +31,7 @@ Manages the opt-in persistent background build daemon (Unix native binary only; 
 - `status`: prints the running daemon's PID, uptime, build request count, cached workspaces (LRU cap of 4), and socket path (exits `1` if not running).
 - `stop`: shuts down the daemon cleanly and removes its socket file.
 
-The daemon automatically shuts down after 30 minutes of inactivity by default (`PURUST_DAEMON_IDLE_SECS`), cleans up its socket on `SIGINT`/`SIGTERM`, and falls back transparently to a normal in-process build on unsupported hosts (Windows or `PURUST_JS=1`).
+The daemon automatically shuts down after 30 minutes of inactivity by default (`PURUST_DAEMON_IDLE_SECS`), cleans up its socket on `SIGINT`/`SIGTERM`, preserves unchanged `.rs` and `Cargo.toml` timestamps (so no-op `-o` checks skip `cargo build` completely, while single-file edits with `-o` remain mostly bound by `cargo build`), and falls back transparently to a normal in-process build on unsupported hosts (Windows or `PURUST_JS=1`).
 
 ## Options
 
