@@ -19,7 +19,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Prop(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), fieldKindBoxExpr, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldStoreFromValue)
 import Purust.CodeGen.Ir.Analysis (extractTupleCtorArgs)
 import Purust.CodeGen.Ir.Core (allDirectRecPropsValid, eqPureKeyExpr, inferTypeExpr, keyOrdTupleRefCmpBody)
 import Purust.CodeGen.Ir.KeyOrd (foldHashMapKeyExprs)
@@ -207,6 +207,9 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
       guard (codegenExprTypeWithValueEnums valueEnums currentMod false baseTy == "crate::UnknownType")
       rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes baseTy
       guard (Set.member mapField rec.fieldSet)
+      guard (isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName mapField))
+      let mapFieldRefK = lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName mapField
+      guard (isNothing mapFieldRefK || mapFieldRefK == Just FieldPerceus)
       let Tuple lets afterLets = peelLets [] info.justArm
       guard (not (Array.any (\l -> l.nm == baseNm || l.nm == info.fieldVar) lets))
       let Tuple mbGuard updExpr = case stripCodegenWrappers afterLets of
@@ -235,6 +238,7 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
             _ -> Array.any (mentionsProp f) (exprChildren e)
           canDetachSib pk oi =
             isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName pk)
+              && isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName pk)
               && not (Array.any (\l -> mentionsProp pk l.val) lets)
               && not (fromMaybe false (map (\g -> mentionsProp pk g.cond) mbGuard))
               && not (Array.any (\(Tuple oj (Prop _ pv2)) -> oj /= oi && mentionsProp pk pv2) (Array.mapWithIndex Tuple otherProps))
@@ -264,8 +268,11 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           mapFldId = recordFieldIdent renames mapField
           allDetachLhs = if Array.null sibDetached then "let mut __purust_upd_map"
             else "let (mut __purust_upd_map, " <> String.joinWith ", " (map (\pk -> "mut " <> sibVarName pk) sibDetached) <> ")"
-          allDetachFast = if Array.null sibDetached then "__rm." <> mapFldId <> ".take().unwrap()"
-            else "(__rm." <> mapFldId <> ".take().unwrap(), " <> String.joinWith ", " (map (\pk -> "__rm." <> recordFieldIdent renames pk <> ".take().unwrap()") sibDetached) <> ")"
+          mapDetachOne = case mapFieldRefK of
+            Just FieldPerceus -> "purust_core::Value::FastPerceus(__rm." <> mapFldId <> ".take().unwrap())"
+            _ -> "__rm." <> mapFldId <> ".take().unwrap()"
+          allDetachFast = if Array.null sibDetached then mapDetachOne
+            else "(" <> mapDetachOne <> ", " <> String.joinWith ", " (map (\pk -> "__rm." <> recordFieldIdent renames pk <> ".take().unwrap()") sibDetached) <> ")"
           allDetachSlow = if Array.null sibDetached then "let __d0 = _base.__purust_dyn_get_slow(" <> show mapField <> "); _base.__purust_dyn_set_slow(" <> show mapField <> ", purust_core::Value::Unit); __d0"
             else
               let s0 = "let __d0 = _base.__purust_dyn_get_slow(" <> show mapField <> "); _base.__purust_dyn_set_slow(" <> show mapField <> ", purust_core::Value::Unit);"
@@ -356,11 +363,13 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           okPat = if Array.null rwOtherProps then "()" else "(" <> String.joinWith ", " (Array.mapWithIndex (\oi _ -> "__purust_ex_" <> show oi) rwOtherProps) <> ",)"
           okAssignsFast = String.joinWith " " (Array.mapWithIndex (\oi (Prop pk _) -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName pk of
             Just fk -> "__rm." <> recordFieldIdent renames pk <> " = " <> fieldKindStoreExpr fk ("__purust_ex_" <> show oi) <> ";"
-            Nothing ->
-              if Set.member pk sibDetachedSet then
-                "std::mem::forget(std::mem::replace(&mut __rm." <> recordFieldIdent renames pk <> ", std::option::Option::Some(__purust_ex_" <> show oi <> ")));"
-              else
-                "__rm." <> recordFieldIdent renames pk <> " = std::option::Option::Some(__purust_ex_" <> show oi <> ");") rwOtherProps)
+            Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName pk of
+              Just rk -> "__rm." <> recordFieldIdent renames pk <> " = " <> refFieldStoreFromValue rk ("__purust_ex_" <> show oi) <> ";"
+              Nothing ->
+                if Set.member pk sibDetachedSet then
+                  "std::mem::forget(std::mem::replace(&mut __rm." <> recordFieldIdent renames pk <> ", std::option::Option::Some(__purust_ex_" <> show oi <> ")));"
+                else
+                  "__rm." <> recordFieldIdent renames pk <> " = std::option::Option::Some(__purust_ex_" <> show oi <> ");") rwOtherProps)
           okAssignsSlow = String.joinWith " " (Array.mapWithIndex (\oi (Prop pk _) -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName pk of
             Just fk -> "_base.__purust_dyn_set_slow(" <> show pk <> ", " <> fieldKindBoxExpr fk ("__purust_ex_" <> show oi) <> ");"
             Nothing -> "_base.__purust_dyn_set_slow(" <> show pk <> ", __purust_ex_" <> show oi <> ");") rwOtherProps)
@@ -368,7 +377,9 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
             "std::mem::forget(std::mem::replace(&mut __rm." <> recordFieldIdent renames pk <> ", std::option::Option::Some(__purust_sr_" <> show si <> ")));") sibDetached)
           errRestoreSlow = String.joinWith " " (Array.mapWithIndex (\si pk ->
             "_base.__purust_dyn_set_slow(" <> show pk <> ", __purust_sr_" <> show si <> ");") sibDetached)
-          mapWbFast = "std::mem::forget(std::mem::replace(&mut __rm." <> mapFldId <> ", std::option::Option::Some(purust_core::Value::box_shared(__purust_new_map))));"
+          mapWbFast = case mapFieldRefK of
+            Just FieldPerceus -> "std::mem::forget(std::mem::replace(&mut __rm." <> mapFldId <> ", std::option::Option::Some(purust_core::PurustPerceus::from_perceus(__purust_new_map))));"
+            _ -> "std::mem::forget(std::mem::replace(&mut __rm." <> mapFldId <> ", std::option::Option::Some(purust_core::Value::box_shared(__purust_new_map))));"
           mapWbSlow = "_base.__purust_dyn_set_slow(" <> show mapField <> ", purust_core::Value::box_shared(__purust_new_map));"
           altClosB =
             if guaranteedHit then "|__purust_hit| match __purust_hit { std::option::Option::Some(" <> hitBinder <> ") => " <> someBody <> ", std::option::Option::None => unreachable!() }"
@@ -387,7 +398,10 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           alterBranchCode = detachCode <> "let (__purust_new_map, __purust_extra) = " <> altCallB <> "; " <> finishCode
           resRaw = case info.keyKind of
             Just OrdInt ->
-              let hasCheck = "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> baseNm <> ") { " <> mapPrefix <> "__purust_map_member_int(__mk_k, __rr." <> mapFldId <> ".as_ref().unwrap().unwrap_class::<" <> mapPrefix <> "Map>()) } else { " <> mapPrefix <> "__purust_map_member_int(__mk_k, " <> baseNm <> ".__purust_dyn_borrow_slow(" <> show mapField <> ").unwrap_class::<" <> mapPrefix <> "Map>()) }"
+              let fastMapRef = case mapFieldRefK of
+                    Just FieldPerceus -> "__rr." <> mapFldId <> ".as_ref().unwrap().downcast_ref::<" <> mapPrefix <> "Map>().unwrap()"
+                    _ -> "__rr." <> mapFldId <> ".as_ref().unwrap().unwrap_class::<" <> mapPrefix <> "Map>()"
+                  hasCheck = "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> baseNm <> ") { " <> mapPrefix <> "__purust_map_member_int(__mk_k, " <> fastMapRef <> ") } else { " <> mapPrefix <> "__purust_map_member_int(__mk_k, " <> baseNm <> ".__purust_dyn_borrow_slow(" <> show mapField <> ").unwrap_class::<" <> mapPrefix <> "Map>()) }"
                   missBranch = if nothingIsBase then boxUnbox renames valueEnums globalClassFields currentMod bodyTy baseTy baseMove else nothingCode
               in "{ " <> ks.bind <> "let __purust_has_k = " <> hasCheck <> "; if __purust_has_k { " <> alterBranchCode <> " } else { " <> missBranch <> " } }"
             _ -> "{ " <> ks.bind <> alterBranchCode <> " }"
@@ -405,6 +419,9 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
       guard (codegenExprTypeWithValueEnums valueEnums currentMod false baseTy == "crate::UnknownType")
       rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes baseTy
       guard (Set.member mapField rec.fieldSet)
+      guard (isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName mapField))
+      let mapFieldRefK = lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName mapField
+      guard (isNothing mapFieldRefK || mapFieldRefK == Just FieldPerceus)
       { gCond, rejArm, accArm } <- case stripCodegenWrappers c.rest of
         NeutralExpr (Branch bs elseA) | [ Pair gc ta ] <- NonEmptyArray.toArray bs -> Just { gCond: gc, rejArm: ta, accArm: elseA }
         _ -> Nothing
@@ -426,7 +443,10 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           ks = emitKeySetup (Set.unions [ alive, closureFvs, Set.singleton baseNm ])
           baseMove = if Set.member baseNm alive then baseNm <> ".clone()" else baseNm
           mapFldId = recordFieldIdent renames mapField
-          detachCode = "let mut _base = " <> baseMove <> "; let mut __purust_upd_map = if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut _base) { __rm." <> mapFldId <> ".take().unwrap() } else { let __d0 = _base.__purust_dyn_get_slow(" <> show mapField <> "); _base.__purust_dyn_set_slow(" <> show mapField <> ", purust_core::Value::Unit); __d0 }; "
+          mapDetachB2 = case mapFieldRefK of
+            Just FieldPerceus -> "purust_core::Value::FastPerceus(__rm." <> mapFldId <> ".take().unwrap())"
+            _ -> "__rm." <> mapFldId <> ".take().unwrap()"
+          detachCode = "let mut _base = " <> baseMove <> "; let mut __purust_upd_map = if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut _base) { " <> mapDetachB2 <> " } else { let __d0 = _base.__purust_dyn_get_slow(" <> show mapField <> "); _base.__purust_dyn_set_slow(" <> show mapField <> ", purust_core::Value::Unit); __d0 }; "
           closReuse = boxCtx { borrowedRefValVars = Set.insert baseNm boxCtx.borrowedRefValVars }
           keyFvsB2 = if info.keyKind == Just OrdString then freeVariables info.key else Set.empty
           baseClosureAlive = Set.unions [ Set.delete baseNm (Set.delete c.letName alive), Set.delete baseNm closureFvs, Set.delete baseNm (Set.delete c.letName keyFvsB2) ]
@@ -456,7 +476,9 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
           nvCode = boxUnbox renames valueEnums globalClassFields currentMod Any (inferTypeExpr currentMod aritiesMap globalClassFields contBound aIns.val) nvRaw
           wbFast pfx pList = String.joinWith " " (Array.mapWithIndex (\pi (Prop pk _) -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName pk of
             Just fk -> "__rm." <> recordFieldIdent renames pk <> " = " <> fieldKindStoreExpr fk (pfx <> show pi) <> ";"
-            Nothing -> "__rm." <> recordFieldIdent renames pk <> " = std::option::Option::Some(" <> pfx <> show pi <> ");") pList)
+            Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName pk of
+              Just rk -> "__rm." <> recordFieldIdent renames pk <> " = " <> refFieldStoreFromValue rk (pfx <> show pi) <> ";"
+              Nothing -> "__rm." <> recordFieldIdent renames pk <> " = std::option::Option::Some(" <> pfx <> show pi <> ");") pList)
           wbSlow pfx pList = String.joinWith " " (Array.mapWithIndex (\pi (Prop pk _) -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName pk of
             Just fk -> "_base.__purust_dyn_set_slow(" <> show pk <> ", " <> fieldKindBoxExpr fk (pfx <> show pi) <> ");"
             Nothing -> "_base.__purust_dyn_set_slow(" <> show pk <> ", " <> pfx <> show pi <> ");") pList)
@@ -465,7 +487,10 @@ tryEmitFusedInPlaceMapUpdate env@{ ctx: { emitExpr, renames, valueEnums, current
             Just OrdInt -> mapPrefix <> "__purust_map_alter_in_place_int(__mk_k, " <> altClosB2 <> ", (__purust_upd_map).into_class_shared::<" <> mapPrefix <> "Map>())"
             Just (OrdTuple OrdInt OrdInt) -> mapPrefix <> "__purust_map_alter_in_place_pair(" <> pairExprFor ks <> ", " <> altClosB2 <> ", (__purust_upd_map).into_class_shared::<" <> mapPrefix <> "Map>())"
             _ -> "{ let __mk_cmp = " <> ks.cmpExpr <> "; " <> mapPrefix <> "__purust_map_alter_in_place_key_by(&__mk_cmp, " <> ks.keyRef <> ", " <> ks.mkKey <> ", " <> ks.keepExisting <> ", " <> altClosB2 <> ", (__purust_upd_map).into_class_shared::<" <> mapPrefix <> "Map>()) }"
-          resRaw = "{ " <> ks.bind <> detachCode <> "let (__purust_new_map, __purust_extra) = " <> altCallB2 <> "; if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut _base) { std::mem::forget(std::mem::replace(&mut __rm." <> mapFldId <> ", std::option::Option::Some(purust_core::Value::box_shared(__purust_new_map)))); match __purust_extra { std::result::Result::Err(" <> rejTuple <> ") => { " <> wbFast "__purust_rj_" rejProps <> " }, std::result::Result::Ok(" <> accTuple <> ") => { " <> wbFast "__purust_ac_" accOtherProps <> " } } } else { _base.__purust_dyn_set_slow(" <> show mapField <> ", purust_core::Value::box_shared(__purust_new_map)); match __purust_extra { std::result::Result::Err(" <> rejTuple <> ") => { " <> wbSlow "__purust_rj_" rejProps <> " }, std::result::Result::Ok(" <> accTuple <> ") => { " <> wbSlow "__purust_ac_" accOtherProps <> " } } } _base }"
+          mapWbB2Fast = case mapFieldRefK of
+            Just FieldPerceus -> "std::mem::forget(std::mem::replace(&mut __rm." <> mapFldId <> ", std::option::Option::Some(purust_core::PurustPerceus::from_perceus(__purust_new_map))));"
+            _ -> "std::mem::forget(std::mem::replace(&mut __rm." <> mapFldId <> ", std::option::Option::Some(purust_core::Value::box_shared(__purust_new_map))));"
+          resRaw = "{ " <> ks.bind <> detachCode <> "let (__purust_new_map, __purust_extra) = " <> altCallB2 <> "; if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut _base) { " <> mapWbB2Fast <> " match __purust_extra { std::result::Result::Err(" <> rejTuple <> ") => { " <> wbFast "__purust_rj_" rejProps <> " }, std::result::Result::Ok(" <> accTuple <> ") => { " <> wbFast "__purust_ac_" accOtherProps <> " } } } else { _base.__purust_dyn_set_slow(" <> show mapField <> ", purust_core::Value::box_shared(__purust_new_map)); match __purust_extra { std::result::Result::Err(" <> rejTuple <> ") => { " <> wbSlow "__purust_rj_" rejProps <> " }, std::result::Result::Ok(" <> accTuple <> ") => { " <> wbSlow "__purust_ac_" accOtherProps <> " } } } _base }"
           outerResTy = inferTypeExpr currentMod aritiesMap globalClassFields bound expr
       pure (boxUnbox renames valueEnums globalClassFields currentMod outerResTy baseTy resRaw)
     _ = env

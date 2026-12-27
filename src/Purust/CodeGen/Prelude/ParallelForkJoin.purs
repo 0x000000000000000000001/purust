@@ -11,7 +11,7 @@ import Prelude
 
 parallelForkJoinLib :: String
 parallelForkJoinLib =
-  "\n    #[cfg(target_os = \"macos\")]\n" <>
+  "\n    #[cfg(all(target_os = \"macos\", not(miri)))]\n" <>
   "    unsafe extern \"C\" {\n" <>
   "        fn sysctlbyname(\n" <>
   "            name: *const std::ffi::c_char,\n" <>
@@ -23,7 +23,7 @@ parallelForkJoinLib =
   "    }\n\n" <>
   "    #[inline]\n" <>
   "    pub fn pcore_threads() -> Option<usize> {\n" <>
-  "        #[cfg(target_os = \"macos\")]\n" <>
+  "        #[cfg(all(target_os = \"macos\", not(miri)))]\n" <>
   "        {\n" <>
   "            let name = b\"hw.perflevel0.physicalcpu\\0\";\n" <>
   "            let mut val: u32 = 0;\n" <>

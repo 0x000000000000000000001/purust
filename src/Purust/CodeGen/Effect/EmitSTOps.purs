@@ -10,7 +10,7 @@ import Prelude
 import Control.Alternative (guard)
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendEffect(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (fieldKindExprType, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), fieldKindExprType, lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), Prop(..), ProperName(..), Qualified(..))
 import Data.String as String
@@ -24,7 +24,7 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext, STArrElemKind(..), STWorkerRetKind(..), STWorkerSpec, UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (boxSTWorkerRet, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, emitRecordFieldMut, extractAllArgTypes, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxSTWorkerRet, boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, emitRecordFieldMutWithRef, extractAllArgTypes, fieldBase, freeVariables, isUnboxedRecordScalarTy, localVarName, recordFieldIdent, sanitizeIdent, stArrElemRustType, stArrElemType, stArrStoreVal, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (eqPureKeyExpr, extractStateValueBody, inferTypeExpr, isNativeInt32ExprWith, matchIntRefRead)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext, countedUsizeExpr, resolveCountedOffset, stripEffectLambda)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
@@ -63,11 +63,14 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
                         vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
                         sTy = case lookupRecordFieldKind boxCtx.typedRecordLayouts dr.structName k of
                           Just fk -> fieldKindExprType fk
-                          Nothing -> if isUnboxedRecordScalarTy vTy then unwrapType vTy else Any
+                          Nothing -> case lookupRecordRefFieldKind boxCtx.typedRecordLayouts dr.structName k of
+                            Just FieldString -> String
+                            Just _ -> Any
+                            Nothing -> if isUnboxedRecordScalarTy vTy then unwrapType vTy else Any
                     in { idx: i, key: k, sTy, decl: "let __st_u_" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod sTy vTy vRaw <> ";" }
                   ) props
                   directAssigns = map (\m ->
-                    emitRecordFieldMut (lookupRecordFieldKind boxCtx.typedRecordLayouts dr.structName m.key) dr.ptrVar (recordFieldIdent renames m.key) m.sTy ("__st_u_" <> show m.idx)
+                    emitRecordFieldMutWithRef (lookupRecordFieldKind boxCtx.typedRecordLayouts dr.structName m.key) (lookupRecordRefFieldKind boxCtx.typedRecordLayouts dr.structName m.key) dr.ptrVar (recordFieldIdent renames m.key) m.sTy ("__st_u_" <> show m.idx)
                   ) stagedMeta
               in Just ("{ " <> String.joinWith " " (map _.decl stagedMeta) <> " " <> String.joinWith " " directAssigns <> " " <> retTrue <> " }")
         _, _ -> Nothing
@@ -119,7 +122,10 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
                           vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
                           sTy = case mbClosedRec >>= \rec -> lookupRecordFieldKind boxCtx.typedRecordLayouts rec.structName k of
                             Just fk -> fieldKindExprType fk
-                            Nothing -> if isUnboxedRecordScalarTy vTy then unwrapType vTy else Any
+                            Nothing -> case mbClosedRec >>= \rec -> lookupRecordRefFieldKind boxCtx.typedRecordLayouts rec.structName k of
+                              Just FieldString -> String
+                              Just _ -> Any
+                              Nothing -> if isUnboxedRecordScalarTy vTy then unwrapType vTy else Any
                       in { idx: i, key: k, sTy, decl: "let __st_u_" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields currentMod sTy vTy vRaw <> ";" }
                     ) propsArr
                     stagedVals = map _.decl stagedMeta
@@ -132,7 +138,7 @@ emitSTArrPokeExpr emitExpr renames valueEnums currentMod allZeroArity boxCtx ari
                     slotBody = case mbClosedRec of
                       Just rec | Array.all (\m -> Set.member m.key rec.fieldSet) stagedMeta ->
                         let directAssigns = map (\m ->
-                              emitRecordFieldMut (lookupRecordFieldKind boxCtx.typedRecordLayouts rec.structName m.key) "__rm" (recordFieldIdent renames m.key) m.sTy ("__st_u_" <> show m.idx)
+                              emitRecordFieldMutWithRef (lookupRecordFieldKind boxCtx.typedRecordLayouts rec.structName m.key) (lookupRecordRefFieldKind boxCtx.typedRecordLayouts rec.structName m.key) "__rm" (recordFieldIdent renames m.key) m.sTy ("__st_u_" <> show m.idx)
                             ) stagedMeta
                             directStr = String.joinWith " " directAssigns
                         in "{ let mut _base = " <> baseNm <> "; if purust_core::" <> rec.structName <> "::ptr_eq_values(&*__slot, &_base) { drop(_base); let __rm = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut *__slot).unwrap(); " <> directStr <> " } else { *__slot = purust_core::Value::Unit; if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut _base) { " <> directStr <> " } else { " <> String.joinWith " " coldFallbackSetters <> " } std::mem::forget(std::mem::replace(&mut *__slot, _base)); } }"

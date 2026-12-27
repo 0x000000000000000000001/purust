@@ -540,6 +540,7 @@ func transformGeneratedPerceus(modKey string, perceusSet map[string]struct{}, re
 	for _, pair := range [][2]string{
 		{".unwrap_class_shared::<", ".unwrap_class_perceus::<"},
 		{".into_class_shared::<", ".into_class_perceus::<"},
+		{".borrow_class_shared::<", ".borrow_class_perceus::<"},
 	} {
 		needle, repl := pair[0], pair[1]
 		if !strings.Contains(s, needle) {

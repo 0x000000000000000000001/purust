@@ -43,7 +43,7 @@ import PureScript.Backend.Optimizer.CoreFn
 import Purust.Analysis.ASTCollector as ASTCollector
 import Purust.Analysis.ClassFields (superclassFields)
 import Purust.Analysis.ModuleMetadata (buildGlobalArities, buildGlobalClassFields, buildGlobalUncurriedFns)
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts, copyLayoutsOf, refLayoutsOf)
 import Purust.Cache.Bin as Bin
 import Purust.Cache.Wire.ExprType (writeExprType)
 import Purust.Cache.Wire.Primitives (writeArray, writeMap, writeSet)
@@ -260,11 +260,18 @@ hashGlobalLayout threaded fieldRenameMap activeKnownRecordShapes typedRecordLayo
       FieldChar -> "C"
       FieldValueEnum mn en id_ -> "E:" <> mn <> ":" <> en <> ":" <> show id_
       FieldRecord sn b a -> "R:" <> sn <> ":" <> show b <> ":" <> show a
+    refKindTag = case _ of
+      FieldString -> "S"
+      FieldBoxedRecord sn -> "BR:" <> sn
+      FieldPerceus -> "P"
     layoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
       sn <> ":" <> String.joinWith "," (map (\(Tuple f fk) -> f <> "=" <> kindTag fk) (Map.toUnfoldable fm :: Array _))
-    ) (Map.toUnfoldable typedRecordLayouts :: Array _)
+    ) (Map.toUnfoldable (copyLayoutsOf typedRecordLayouts) :: Array _)
+    refLayoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
+      sn <> ":" <> String.joinWith "," (map (\(Tuple f rk) -> f <> "=" <> refKindTag rk) (Map.toUnfoldable fm :: Array _))
+    ) (Map.toUnfoldable (refLayoutsOf typedRecordLayouts) :: Array _)
   in
-    Bin.sha256Utf8 (String.joinWith "\x00" [ show threaded, renStr, shapesStr, layoutsStr ])
+    Bin.sha256Utf8 (String.joinWith "\x00" [ show threaded, renStr, shapesStr, layoutsStr, refLayoutsStr ])
 
 emptyStubModule :: String -> Array String -> Module Ann
 emptyStubModule name imports =

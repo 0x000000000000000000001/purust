@@ -6,10 +6,10 @@ module Purust.CodeGen.Expr.PrimOp1
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator1(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.DataLayout (isValueEnum)
 import Purust.Utf16 (rustStrLiteral)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Qualified(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
@@ -19,10 +19,10 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractFinalRetType, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractFinalRetType, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (flattenLambda, inferTypeExpr, isNativeInt32Expr, rangeApplication, replaceIdentifier, shadowReuseVars)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, argLoopContext)
-import Purust.CodeGen.List.Analysis (matchStackListTagTest)
+import Purust.CodeGen.List.Analysis (matchStackListHeadAccess, matchStackListTagTest)
 import Purust.CodeGen.Loop.Analysis (isBorrowableLocal, matchUnboxedVarTagTest)
 import Purust.CodeGen.Expr.AbsEmit (emitInt32Expr)
 import Purust.CodeGen.Expr.Helpers (mkExprHelpers)
@@ -195,7 +195,8 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     | Just bNm <- localVarName recBase
                     , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
                     , Set.member k dr.fieldSet
-                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+                    , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
                         "(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().array_len() as i64)"
                   NeutralExpr (Accessor recBase (GetProp k))
                     | Just bNm <- localVarName recBase
@@ -206,9 +207,49 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                     , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
                     , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
                     , Set.member k rec.fieldSet
-                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+                    , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                         let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
                         in "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().array_len() } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ").array_len() } } as i64)"
+                  NeutralExpr (Accessor recBase (GetProp k))
+                    | NeutralExpr (Accessor mbBase (GetCtorField (Qualified mbMod1 _) _ (ProperName "Maybe") (Ident "Just") _ 0)) <- stripCodegenWrappers recBase
+                    , mbMod1 == Just (ModuleName "Data.Maybe") || (isNothing mbMod1 && currentMod == "Data_Maybe")
+                    , Just mbNm <- localVarName mbBase
+                    , Just refE <- (case Map.lookup mbNm reuseContext.unboxedVars of
+                        Just UnboxedMaybeRef -> Just ("(match " <> mbNm <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() })")
+                        Just (UnboxedMaybe fTy) | codegenExprTypeWithValueEnums valueEnums currentMod false fTy == "crate::UnknownType" ->
+                          Just ("(match &" <> mbNm <> " { std::option::Option::Some(ref __uf) => __uf, _ => unreachable!() })")
+                        _ -> Nothing)
+                    , bTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+                    , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
+                    , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
+                    , Set.member k rec.fieldSet
+                    , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+                    , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+                        "({ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().array_len() } else { __rb.__purust_dyn_borrow_slow(" <> show k <> ").array_len() } } as i64)"
+                  NeutralExpr (Accessor base (GetCtorField (Qualified mbMod1 _) _ (ProperName tyNameStr) (Ident ctorName) _ fieldIdx))
+                    | modName <- case mbMod1 of
+                        Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                        Nothing -> currentMod
+                    , not (isValueEnum valueEnums modName tyNameStr)
+                    , not (modName == "Data_Map_Internal" && tyNameStr == "Map")
+                    , isNothing (matchStackListHeadAccess currentMod reuseContext.stackListParams a)
+                    , isNothing (localVarName base >>= \nm -> Map.lookup nm reuseContext.borrowedTupleVars)
+                    , isNothing (localVarName base >>= \nm -> Map.lookup nm reuseContext.unboxedVars)
+                    , cName <- sanitizeIdent ctorName
+                    , ctorFqn <- modName <> "_" <> cName
+                    , Just cTy <- Map.lookup ctorFqn aritiesMap
+                    , Just fTy <- Array.index (extractAllArgTypes cTy) fieldIdx
+                    , fRepr <- codegenExprTypeWithValueEnums valueEnums currentMod false fTy
+                    , fRepr == "crate::UnknownType" || fRepr == "purust_core::Value" ->
+                        let enumName = if modName == currentMod then "crate::" <> sanitizeIdent tyNameStr else "Purs_" <> modName <> "::" <> sanitizeIdent tyNameStr
+                            matchEnumName = case reuseContext.activeArena of
+                              Just ar | modName == currentMod && sanitizeIdent tyNameStr == ar.adt.rustEnumName && isArenaValueExpr ar valueEnums currentMod reuseContext aritiesMap globalClassFields bound base ->
+                                "crate::" <> ar.adt.arenaEnumName
+                              _ -> enumName
+                            matchArgs = String.joinWith ", " (map (\i -> if i == fieldIdx then "ref __al_f" else "_") (Array.range 0 fieldIdx)) <> ", .."
+                        in "(" <> emitBorrowedAdt base modName tyNameStr matchEnumName alive (\refExpr ->
+                             "{ match " <> refExpr <> " { " <> matchEnumName <> "::" <> cName <> "(" <> matchArgs <> ") => __al_f.array_len(), _ => unreachable!() } }") <> " as i64)"
                   _ -> case localVarName a >>= \nm -> Map.lookup nm reuseContext.worklistTupleParams of
                     Just wl -> "(" <> wl.curVar <> ".len() as i64)"
                     Nothing -> case localVarName a >>= \nm -> map (Tuple nm) (Map.lookup nm reuseContext.unboxedVars) of
@@ -260,7 +301,8 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         | Just bNm <- localVarName recBase
                         , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
                         , Set.member k dr.fieldSet
-                        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+                        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+                        , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
                             "matches!(" <> dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> suffix <> ")"
                       NeutralExpr (Accessor recBase (GetProp k))
                         | Just bNm <- localVarName recBase
@@ -284,9 +326,31 @@ emitPrimOp1Arm ctx@{ emitExpr, renames, valueEnums, currentMod, allZeroArity, re
                         , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
                         , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
                         , Set.member k rec.fieldSet
-                        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
+                        , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+                        , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                             let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
                             in "{ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { matches!(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> suffix <> ") } else { matches!(__rb.__purust_dyn_borrow_slow(" <> show k <> ").unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> suffix <> ") } }"
+                      NeutralExpr (Accessor recBase (GetProp k))
+                        | NeutralExpr (Accessor mbBase (GetCtorField (Qualified mbMod1 _) _ (ProperName "Maybe") (Ident "Just") _ 0)) <- stripCodegenWrappers recBase
+                        , mbMod1 == Just (ModuleName "Data.Maybe") || (isNothing mbMod1 && currentMod == "Data_Maybe")
+                        , Just mbNm <- localVarName mbBase
+                        , Just refE <- (case Map.lookup mbNm reuseContext.unboxedVars of
+                            Just UnboxedMaybeRef -> Just ("(match " <> mbNm <> " { std::option::Option::Some(__uf) => __uf, _ => unreachable!() })")
+                            Just (UnboxedMaybe fTy) | codegenExprTypeWithValueEnums valueEnums currentMod false fTy == "crate::UnknownType" ->
+                              Just ("(match &" <> mbNm <> " { std::option::Option::Some(ref __uf) => __uf, _ => unreachable!() })")
+                            _ -> Nothing)
+                        , bTy <- inferTypeExpr currentMod aritiesMap globalClassFields bound recBase
+                        , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
+                        , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
+                        , Set.member k rec.fieldSet ->
+                            case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k, lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                              Just (FieldValueEnum fMod fEnum _), _ | fMod == modName && fEnum == actualClassName && not hasArgs ->
+                                "{ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { __rr." <> recordFieldIdent renames k <> " == (" <> enumName <> "::" <> cName <> " as u8) } else { matches!(__rb.__purust_dyn_borrow_slow(" <> show k <> ").unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> ") } }"
+                              Nothing, Nothing ->
+                                "{ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { matches!(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> suffix <> ") } else { matches!(__rb.__purust_dyn_borrow_slow(" <> show k <> ").unwrap_class::<" <> enumName <> ">(), " <> enumName <> "::" <> cName <> suffix <> ") } }"
+                              _, _ ->
+                                let boxedA = boxUnbox renames valueEnums globalClassFields currentMod (ADT className fqn []) aTy (mkAStrRaw unit)
+                                in "matches!((" <> boxedA <> "), " <> enumName <> "::" <> cName <> suffix <> ")"
                       _ ->
                         let boxedA = boxUnbox renames valueEnums globalClassFields currentMod (ADT className fqn []) aTy (mkAStrRaw unit)
                         in "matches!((" <> boxedA <> "), " <> enumName <> "::" <> cName <> suffix <> ")"

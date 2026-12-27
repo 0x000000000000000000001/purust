@@ -438,6 +438,7 @@ fn purust_transform_generated_perceus(
     for (needle, repl) in [
         (".unwrap_class_shared::<", ".unwrap_class_perceus::<"),
         (".into_class_shared::<", ".into_class_perceus::<"),
+        (".borrow_class_shared::<", ".borrow_class_perceus::<"),
     ] {
         if s.contains(needle) {
             let mut next = String::with_capacity(s.len() + 64);

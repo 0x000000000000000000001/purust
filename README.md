@@ -155,15 +155,15 @@ Lower is better. Measured on Apple M4 Pro (macOS arm64, `rustc 1.96.0 -O3` + thi
 
 **Faster end-to-end** than `purs → JS` in `--dev`, including `cargo build` (even with full AOT native compilation compared to JIT JS backends; cold + incremental rebuilds on [`b8x`](https://github.com/0x000000000000000000001/b8x.pub)).
 
-![End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x.svg?v=416f8d4c)
+![End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x.svg?v=ef6265ad)
 
-![End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-ratio-js.svg?v=90382de0)
+![End-to-end b8x compilation ratio vs purs JS: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-ratio-js.svg?v=c741ae15)
 
 **Incremental rebuilds (combined total of 3 single-file edit scenarios: entry literal, entry structural export, and shared utility):** **faster** than [Iris](https://github.com/purefunctor/purescript-iris) and `purs → JS` in `--dev` (including `cargo build`), with fast single-file entry rebuilds even in full LLVM `-O3` release mode.
 
-![Incremental b8x compilation (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-inc.svg?v=e60dbe12)
+![Incremental b8x compilation (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-inc.svg?v=2307cea8)
 
-![Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-inc-ratio-js.svg?v=1413b459)
+![Incremental b8x compilation ratio vs purs JS (combined total of 3 single-file edits across 2,711 modules): PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)](docs/assets/bench-b8x-inc-ratio-js.svg?v=9edec14a)
 
 <sub>Source table: [`b8x` JS vs Go vs PHP vs Rust](https://github.com/0x000000000000000000001/polypurs#focus-on-b8x-js-vs-go-vs-php-vs-rust-end-to-end-compilation-2711-modules-testmain)<br>Related table: [58 projects cold (vs JS host)](https://github.com/0x000000000000000000001/polypurs#-to-rust)</sub>
 

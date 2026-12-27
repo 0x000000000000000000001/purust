@@ -330,7 +330,7 @@ fn arena_disabled() -> bool {
     })
 }
 
-const ARENA_DEFAULT_MAX_MB: usize = 256;
+const ARENA_DEFAULT_MAX_MB: usize = 8;
 const ARENA_HARD_CEILING_MB: usize = 1024;
 const TASK_ARENA_RETAIN_SLABS: usize = 16;
 const TASK_ARENA_MAX_SLABS: usize = 256;
@@ -700,8 +700,8 @@ fn local_arena_alloc_slow(size: usize, align: usize, needs_drop: bool) -> Option
             if !st.active || st.paused > 0 {
                 return None;
             }
-            let aligned = align_up_usize(st.cur as usize, align);
-            let avail = (st.end as usize).saturating_sub(aligned);
+            let aligned = align_up_usize(st.cur.addr(), align);
+            let avail = st.end.addr().saturating_sub(aligned);
             let max_bytes = arena_max_total_bytes();
             if size > avail {
                 if st.total_bytes + ARENA_SLAB_SIZE > max_bytes {
@@ -734,12 +734,13 @@ fn local_arena_alloc_slow(size: usize, align: usize, needs_drop: bool) -> Option
                 st.drop_idx = 0;
                 st.drop_cap = ARENA_DROP_CHUNK_CAP;
             }
-            let aligned2 = align_up_usize(st.cur as usize, align);
-            let avail2 = (st.end as usize).saturating_sub(aligned2);
+            let aligned2 = align_up_usize(st.cur.addr(), align);
+            let avail2 = st.end.addr().saturating_sub(aligned2);
             if size > avail2 {
                 return None;
             }
-            st.cur = (aligned2 + size) as *mut u8;
+            let raw = st.cur.with_addr(aligned2);
+            st.cur = raw.with_addr(aligned2 + size);
             let drop_slot = if needs_drop {
                 let idx = st.drop_idx;
                 st.drop_idx = idx + 1;
@@ -747,7 +748,7 @@ fn local_arena_alloc_slow(size: usize, align: usize, needs_drop: bool) -> Option
             } else {
                 None
             };
-            Some((aligned2 as *mut u8, drop_slot))
+            Some((raw, drop_slot))
         })
         .ok()
         .flatten()
@@ -776,6 +777,56 @@ pub unsafe fn mark_immortal_raw_u32(ptr: *mut u8) -> bool {
 
 /// Increment the refcount of a raw `PerceusPtr` payload pointer directly.
 ///
+/// Header values at or above this threshold are permanently immortal.
+pub const STICKY_HEADER_THRESHOLD: u32 = u32::MAX;
+
+/// Load the raw `u32` refcount header of a `PerceusPtr` payload pointer.
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(always)]
+pub unsafe fn load_header_raw_u32(ptr: *mut u8) -> u32 {
+    unsafe { *(ptr as *const u32) }
+}
+
+#[inline(always)]
+pub unsafe fn inc_non_immortal_raw_u32_inline(ptr: *mut u8, cur: u32) {
+    unsafe {
+        *(ptr as *mut u32) = cur.saturating_add(1);
+    }
+}
+
+/// Out-of-line increment for a non-immortal (`cur < STICKY_HEADER_THRESHOLD`) raw `PerceusPtr`.
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(never)]
+pub unsafe fn inc_non_immortal_raw_u32(ptr: *mut u8, cur: u32) {
+    unsafe { inc_non_immortal_raw_u32_inline(ptr, cur) }
+}
+
+#[inline(always)]
+pub unsafe fn dec_non_immortal_raw_u32_inline(ptr: *mut u8, cur: u32) -> bool {
+    unsafe {
+        if cur > 1 {
+            *(ptr as *mut u32) = cur - 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Out-of-line decrement for a non-immortal (`cur < STICKY_HEADER_THRESHOLD`) raw `PerceusPtr`.
+/// Returns `true` if another owner remains, `false` if unique (`cur == 1`).
+///
+/// # Safety
+/// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
+#[inline(never)]
+pub unsafe fn dec_non_immortal_raw_u32(ptr: *mut u8, cur: u32) -> bool {
+    unsafe { dec_non_immortal_raw_u32_inline(ptr, cur) }
+}
+
 /// # Safety
 /// `ptr` must be a valid `NonNull<PerceusBox<T>>` extracted from a live `PerceusPtr<T>`.
 #[inline(always)]
@@ -819,6 +870,7 @@ pub unsafe fn is_unique_raw_u32(ptr: *mut u8) -> bool {
     unsafe { *(ptr as *const u32) == 1 }
 }
 
+#[repr(transparent)]
 pub struct PerceusPtr<T> {
     ptr: NonNull<PerceusBox<T>>,
 }
@@ -875,8 +927,8 @@ impl<T> PerceusPtr<T> {
             if st.task_depth == 0 {
                 return Ok(None);
             }
-            let mut aligned = align_up_usize(st.task_cur as usize, align);
-            let mut avail = (st.task_end as usize).saturating_sub(aligned);
+            let mut aligned = align_up_usize(st.task_cur.addr(), align);
+            let mut avail = st.task_end.addr().saturating_sub(aligned);
             if size > avail {
                 if !st.task_cur.is_null() {
                     st.task_slab_idx += 1;
@@ -901,14 +953,14 @@ impl<T> PerceusPtr<T> {
                     st.task_cur = ptr;
                     st.task_end = unsafe { ptr.add(ARENA_SLAB_SIZE) };
                 }
-                aligned = align_up_usize(st.task_cur as usize, align);
-                avail = (st.task_end as usize).saturating_sub(aligned);
+                aligned = align_up_usize(st.task_cur.addr(), align);
+                avail = st.task_end.addr().saturating_sub(aligned);
                 if size > avail {
                     return Err(());
                 }
             }
-            st.task_cur = (aligned + size) as *mut u8;
-            let raw = aligned as *mut u8;
+            let raw = st.task_cur.with_addr(aligned);
+            st.task_cur = raw.with_addr(aligned + size);
             if needs_drop {
                 let data_ptr = unsafe { std::ptr::addr_of_mut!((*(raw as *mut PerceusBox<T>)).data) as *mut u8 };
                 st.task_drops.push(ArenaDropEntry {
@@ -935,10 +987,11 @@ impl<T> PerceusPtr<T> {
                 return Err(());
             }
             let track_drop = needs_drop && !st.no_drop;
-            let aligned = align_up_usize(st.cur as usize, align);
-            let avail = (st.end as usize).saturating_sub(aligned);
+            let aligned = align_up_usize(st.cur.addr(), align);
+            let avail = st.end.addr().saturating_sub(aligned);
             if size <= avail && (!track_drop || st.drop_idx < st.drop_cap) {
-                st.cur = (aligned + size) as *mut u8;
+                let raw = st.cur.with_addr(aligned);
+                st.cur = raw.with_addr(aligned + size);
                 let drop_slot = if track_drop {
                     let idx = st.drop_idx;
                     st.drop_idx = idx + 1;
@@ -946,7 +999,7 @@ impl<T> PerceusPtr<T> {
                 } else {
                     None
                 };
-                return Ok(Some((aligned as *mut u8, drop_slot)));
+                return Ok(Some((raw, drop_slot)));
             }
             Ok(None)
         });
@@ -1000,7 +1053,7 @@ impl<T> PerceusPtr<T> {
     /// Return the allocation address as a stable pointer identity key.
     #[inline(always)]
     pub fn as_identity_ptr(&self) -> usize {
-        self.ptr.as_ptr() as usize
+        self.ptr.as_ptr().addr()
     }
 
     /// Consume this pointer and return its raw header address without changing the refcount.
@@ -1337,8 +1390,10 @@ mod tests {
     #[test]
     fn test_sticky_sharing() {
         let drop_count = Arc::new(AtomicUsize::new(0));
+        let raw;
         {
             let ptr1 = PerceusPtr::new(DropTracker(drop_count.clone()));
+            raw = ptr1.as_raw_u8();
             unsafe { ptr1.set_count(PerceusPtr::<DropTracker>::STICKY_COUNT) };
             
             let ptr2 = ptr1.clone();
@@ -1350,9 +1405,12 @@ mod tests {
             assert_eq!(ptr2.count(), PerceusPtr::<DropTracker>::STICKY_COUNT);
             
             drop(ptr2);
-            // DropTracker shouldn't be dropped, memory is leaked deliberately
+            // DropTracker shouldn't be dropped, memory is immortal
         }
         assert_eq!(drop_count.load(Ordering::SeqCst), 0);
+        // Clean up the intentionally immortal test allocation so Miri leak checking stays strict.
+        unsafe { PerceusPtr::<DropTracker>::drop_unique_raw(raw) };
+        assert_eq!(drop_count.load(Ordering::SeqCst), 1);
     }
 
     #[derive(Clone)]
@@ -1494,6 +1552,7 @@ mod tests {
     fn test_mark_immortal_and_rc_compat() {
         let dropped = Arc::new(AtomicUsize::new(0));
         let p = PerceusPtr::new((7_i64, DropTracker(dropped.clone())));
+        let raw = p.as_raw_u8();
         assert!(!p.is_immortal());
         assert_eq!(PerceusPtr::strong_count(&p), 1);
         assert!(p.mark_immortal());
@@ -1505,6 +1564,8 @@ mod tests {
         drop(p2);
         drop(p);
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        unsafe { PerceusPtr::<(i64, DropTracker)>::drop_unique_raw(raw) };
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1582,7 +1643,7 @@ mod tests {
             let _nested = PhaseArena::task_scope();
             let p0 = PerceusPtr::new_arena((format!("r{round}"), DropTracker(drops.clone())));
             assert!(p0.is_immortal());
-            let addr = p0.as_raw_u8() as usize;
+            let addr = p0.as_raw_u8().addr();
             if round == 0 {
                 first_base = addr;
             } else {

@@ -112,7 +112,7 @@ pub mod module_values {
         #[inline(never)]
         fn init_slow(&self, name: &'static str, init: impl FnOnce() -> T) -> &T {
             let current = thread::current().id();
-            let key = self as *const Self as usize;
+            let key = (self as *const Self).addr();
             let (lock, ready) = coord();
             let mut guard = lock.lock().unwrap();
             loop {

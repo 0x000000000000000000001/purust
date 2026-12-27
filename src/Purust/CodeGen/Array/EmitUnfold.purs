@@ -22,7 +22,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
-import Purust.Analysis.RecordLayouts (resolveSpecializedRecordStruct)
+import Purust.Analysis.RecordLayouts (copyLayoutsOf, resolveSpecializedRecordStruct)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), EmitExprFn, LinearLoopMapKind(..), LoopContext, PayloadGuess(..), ReuseContext)
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, codegenExprTypeWithValueEnums, exprChildren, extractAllArgTypes, extractDirectAbsParams, extractFoldStep2, freeVariables, localVarName, recordStructName, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
@@ -133,7 +133,7 @@ matchMapValuesFold renames currentMod reuseContext aritiesMap mp =
                   propTys = map (\(Prop k pv) -> Tuple k (unwrapType (inferTypeExpr currentMod aritiesMap Map.empty Map.empty pv))) props
                   sn = resolveSpecializedRecordStruct reuseContext.typedRecordLayouts baseSn propTys
               in if baseSn /= "Record_a" && Set.member shapeKey reuseContext.knownRecordShapes then
-                   case Map.lookup sn reuseContext.typedRecordLayouts of
+                   case Map.lookup sn (copyLayoutsOf reuseContext.typedRecordLayouts) of
                      Just fldMap | Array.all (\k -> Map.member k fldMap) ks ->
                        Just { structName: sn, fieldSet: Set.fromFoldable ks }
                      _ -> Nothing

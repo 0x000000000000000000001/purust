@@ -17,7 +17,7 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, resolveSpecializedRecordStruct)
+import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), TypedRecordLayouts, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldStoreFromValue, resolveSpecializedRecordStruct)
 import Purust.CodeGen.TypeRepr.Boxing (boxUnboxPure)
 import Purust.CodeGen.TypeRepr.Names (recordFieldIdentReference, recordStructNameReference, sanitizeIdentPure)
 import Purust.CodeGen.TypeRepr.Render (codegenExprTypeWithValueEnumsPure, unwrapType)
@@ -113,7 +113,10 @@ boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod uk co
           fieldInits = String.joinWith ", " (Array.mapWithIndex (\i (Tuple k t) ->
             case lookupRecordFieldKind typedLayouts structName k of
               Just fk -> recordFieldIdentReference renames k <> ": " <> fieldKindStoreExpr fk (boxUnboxPure renames valueEnums globalClassFields currentMod (fieldKindExprType fk) t ("__ub_" <> show i))
-              Nothing -> recordFieldIdentReference renames k <> ": Some(" <> toAny t ("__ub_" <> show i) <> ")"
+              Nothing -> case lookupRecordRefFieldKind typedLayouts structName k of
+                Just FieldString -> recordFieldIdentReference renames k <> ": " <> boxUnboxPure renames valueEnums globalClassFields currentMod String t ("__ub_" <> show i)
+                Just rk -> recordFieldIdentReference renames k <> ": " <> refFieldStoreFromValue rk (toAny t ("__ub_" <> show i))
+                Nothing -> recordFieldIdentReference renames k <> ": Some(" <> toAny t ("__ub_" <> show i) <> ")"
           ) fs)
       in "{ let " <> pat <> " = " <> code <> "; purust_core::" <> structName <> "::into_value(" <> structName <> " { " <> fieldInits <> ", ..Default::default() }) }"
     UnboxedClosedRecord sn -> "purust_core::" <> sn <> "::into_value(" <> code <> ")"

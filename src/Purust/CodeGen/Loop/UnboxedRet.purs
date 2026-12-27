@@ -15,7 +15,7 @@ import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Convert (BackendBindingGroup)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, matchesTargetRecordStruct)
+import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), TypedRecordLayouts, fieldKindExprType, fieldKindStoreExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, matchesTargetRecordStruct, refFieldStoreFromValue)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), Prop(..), Qualified(..))
 import Data.String as String
@@ -32,6 +32,8 @@ import Data.Map as Map
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (ArrayIntrinsic(..), ArrayMonadKind(..), FusedOptCall(..), ReuseContext, UnboxedRetKind(..))
+import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
+import Purust.MapIntrinsics as MapIntrinsics
 import Purust.CodeGen.TypeRepr (arrayIntrinsicCall, boxUnbox, boxUnboxedRet, classifyExprTypeUnboxed, codegenExprTypeWithValueEnums, directCallName, exprChildren, extractAbsParams, extractAllArgTypes, extractFinalRetType, leadingAbsArity, localVarName, normalizeUnboxedFieldTy, recordFieldIdent, recordStructName, sanitizeIdent, sharedAdtUnboxInner, stripCodegenWrappers, unboxedRetRustType, unwrapType)
 import Purust.CodeGen.TypeRepr.Render (float32ExprType)
 import Purust.CodeGen.Loop.UnboxedRecRet (refineUnboxedRecordFns)
@@ -78,7 +80,10 @@ convertUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod s
                 inits = Array.mapWithIndex (\i (Tuple k st) ->
                   case lookupRecordFieldKind typedLayouts targetSn k of
                     Just fk -> recordFieldIdent renames k <> ": " <> fieldKindStoreExpr fk (conv (fieldKindExprType fk) st ("__uc_" <> show i))
-                    Nothing -> recordFieldIdent renames k <> ": Some(" <> conv Any st ("__uc_" <> show i) <> ")"
+                    Nothing -> case lookupRecordRefFieldKind typedLayouts targetSn k of
+                      Just FieldString -> recordFieldIdent renames k <> ": " <> conv String st ("__uc_" <> show i)
+                      Just rk -> recordFieldIdent renames k <> ": " <> refFieldStoreFromValue rk (conv Any st ("__uc_" <> show i))
+                      Nothing -> recordFieldIdent renames k <> ": Some(" <> conv Any st ("__uc_" <> show i) <> ")"
                 ) sfs
             in "{ let " <> pat <> " = " <> code <> "; purust_core::" <> targetSn <> " { " <> String.joinWith ", " inits <> ", ..Default::default() } }"
       _, _ -> unboxRet renames valueEnums globalClassFields currentMod dstUk (boxUnboxedRet typedLayouts renames valueEnums globalClassFields currentMod srcUk code)
@@ -249,7 +254,17 @@ detectUnboxedLetKind valueEnums currentMod reuseContext aritiesMap globalClassFi
                 Just (UnboxedMaybe Any)
               Just (TraverseArray { kind: ArrayMonadEither }) | Map.member "Data_Either_Right" aritiesMap && Map.member "Data_Either_Left" aritiesMap ->
                 Just (UnboxedEither Any Any)
-              _ -> Nothing
+              _ ->
+                let hasMapAdt = Map.member "Data_Map_Internal_Node" aritiesMap
+                      && Map.member "Data_Tuple_Tuple" aritiesMap
+                      && Map.member "Data_Maybe_Just" aritiesMap
+                      && Map.member "Data_Maybe_Nothing" aritiesMap
+                      && Map.member "Data_Ord_ordInt" aritiesMap
+                in case MapIntrinsics.matchMapIntrinsicCall currentMod reuseContext.localOrdKinds hasMapAdt (Map.member "Data_Tuple_Tuple" aritiesMap) fn args of
+                  Just (MapLookup { keyKind })
+                    | keyKind == Just OrdInt || keyKind == Just OrdString || keyKind == Just (OrdTuple OrdInt OrdInt) ->
+                        Just (UnboxedMaybe Any)
+                  _ -> Nothing
     ctorKind curBound curUnboxed e = case stripCodegenWrappers e of
       NeutralExpr (CtorSaturated (Qualified mbMod _) _ _ (Ident cn) fields) ->
         let m = case mbMod of

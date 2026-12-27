@@ -5,12 +5,13 @@ module Purust.CodeGen.Expr.LetRecGroup
   ) where
 
 import Prelude
-import PureScript.Backend.Optimizer.Syntax (BackendSyntax(..))
+import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendOperator2(..), BackendSyntax(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import Purust.CodeGen.Prelude (maxNativeFunctionArity)
-import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..))
+import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), Qualified(..))
 import Data.String as String
+import Data.String.CodeUnits as SCU
 import Data.Array as Array
 import Data.Array.NonEmpty as NonEmptyArray
 import Data.Traversable (traverse)
@@ -18,12 +19,14 @@ import Data.Newtype (unwrap)
 import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
-import Data.String.Pattern (Pattern(..))
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.String.Pattern (Pattern(..), Replacement(..))
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Purust.Analysis.RecordLayouts (isStackEligibleRecord)
 import Purust.CodeGen.Types (ExprCtx, LoopContext, STWorkerSpec, UnboxedRetKind(..))
-import Purust.CodeGen.TypeRepr (closedRecordStruct, stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, codegenExprTypeWithValueEnums, boxUnbox, exprChildren, exprMentionsVar, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
+import Purust.CodeGen.TypeRepr (closedRecordStruct, stWorkerRetRustType, stWorkerApplyTargetRet, stArrParamRustType, codegenExprTypeWithValueEnums, boxUnbox, directCallName, exprChildren, exprMentionsVar, extractAllArgTypes, inlineLeadingJoins, localVarName, freeVariables, sanitizeIdent, stripCodegenWrappers, unboxedRetRustType)
+import Purust.Opt.MapCowHelpers (isStandardMapReprIn)
 import Purust.CodeGen.Ir.Core (alwaysDiverges, clearNestedFnLocals, dedupArgs, exprSizeWithin, hasTailSelfCall, inferTypeExpr, isSTType, shadowReuseVars, tcoLoopHead)
+import Purust.CodeGen.Ir.TailJoin (matchTailUnitJoin)
 import Purust.CodeGen.Ir.Analysis (activeInt32Vars, continuesLoop, evalEffectCode, paramIsInvariantInSelfCalls, selectInt32LoopVars, wrapInt32LoopBodies, varyingLoopParams, isEffectOrSTType, expandSmallDirectEffCalls)
 import Purust.CodeGen.Loop.TcoRecordParam (analyzeTcoScalarRecordParam)
 import Purust.CodeGen.Ir.Simplify (hoistLoopAsciiStrs, expandLocalFnCaptures, bodyMayThrowWith)
@@ -342,15 +345,225 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                          Just uk -> Just (Tuple it.nSan uk)
                          Nothing -> map (Tuple it.nSan) fromClosedRec
                    ) items)
+                   itemBorrowInit = map (\it ->
+                     let isEff = Set.member it.nSan effNamesSet
+                         isEsc = Set.member it.nSan escapingNames
+                         isSelf = Set.member it.nSan it.valFvs
+                         isRecMember = isSelf || Array.length items >= 2
+                         arity = Array.length it.lrInfo.argTypes
+                         directRecs = fromMaybe Map.empty (Map.lookup it.nSan itemDirectRecParamsMap)
+                         pPairs = Array.zip it.dedupedParams it.lrInfo.argTypes
+                         dummyLoop =
+                           if isSelf then
+                             Just { name: it.nSan, params: it.dedupedParams, view: Nothing, tco: true, impl: Nothing, captures: groupCaptures, int32Vars: Set.empty }
+                           else Nothing
+                         hasSelfTailIt = isSelf && hasTailSelfCall currentMod dummyLoop it.innerExpr
+                         hasNonTailSelfIt = isSelf && goNT false it.innerExpr
+                           where
+                           goNT inNonTail e = case stripCodegenWrappers e of
+                             NeutralExpr (App fn as)
+                               | localVarName fn == Just it.nSan && NonEmptyArray.length as == arity ->
+                                   inNonTail || Array.any (goNT true) (NonEmptyArray.toArray as)
+                             NeutralExpr (UncurriedApp fn as)
+                               | localVarName fn == Just it.nSan && Array.length as == arity ->
+                                   inNonTail || Array.any (goNT true) as
+                             NeutralExpr (Branch pairs def) ->
+                               Array.any (\(Pair c b) -> goNT true c || goNT inNonTail b) (NonEmptyArray.toArray pairs) || goNT inNonTail def
+                             NeutralExpr (Let mbId lvl v b) ->
+                               let lNm = case mbId of
+                                     Just (Ident s) -> sanitizeIdent s
+                                     Nothing -> "lvl_" <> show (unwrap lvl)
+                               in goNT true v || goNT inNonTail b || maybe false (goNT inNonTail) (matchTailUnitJoin lNm v b)
+                             NeutralExpr (LetRec _ _ b) -> goNT inNonTail b
+                             NeutralExpr (PrimOp (Op2 OpBooleanAnd l r)) -> goNT true l || goNT inNonTail r
+                             NeutralExpr (PrimOp (Op2 OpBooleanOr l r)) -> goNT true l || goNT inNonTail r
+                             other -> Array.any (goNT true) (exprChildren other)
+                     in if isEff || isEsc || reuseContext.devMode || not isRecMember then
+                          { it, arity, hasSelfTailIt, hasNonTailSelfIt, refCands: [], rcCands: [] }
+                        else
+                          let refCands = Array.catMaybes $ Array.mapWithIndex (\i (Tuple p ty) ->
+                                let pSan = sanitizeIdent p
+                                in if pSan /= "_"
+                                      && not (Map.member i directRecs)
+                                      && codegenExprTypeWithValueEnums valueEnums currentMod false ty == "crate::UnknownType"
+                                      && (not hasSelfTailIt || paramIsInvariantInSelfCalls currentMod it.nSan i pSan it.innerExpr)
+                                   then Just { idx: i, pSan }
+                                   else Nothing
+                              ) pPairs
+                              rcCands = Array.catMaybes $ Array.mapWithIndex (\i (Tuple p ty) ->
+                                let pSan = sanitizeIdent p
+                                    repr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
+                                    inv = not hasSelfTailIt || paramIsInvariantInSelfCalls currentMod it.nSan i pSan it.innerExpr
+                                    isStdMap = isStandardMapReprIn aritiesMap currentMod repr
+                                in if pSan /= "_"
+                                      && not (Map.member i directRecs)
+                                      && String.indexOf (Pattern "std::rc::Rc<") repr == Just 0
+                                      && SCU.takeRight 1 repr == ">"
+                                      && (not isStdMap || inv)
+                                   then Just { idx: i, pSan, repr, inv, isStdMap }
+                                   else Nothing
+                              ) pPairs
+                          in { it, arity, hasSelfTailIt, hasNonTailSelfIt, refCands, rcCands }
+                   ) items
+                   fieldDeclaredRepr mbM cId fIdx =
+                     let m = case mbM of
+                           Just (ModuleName mn) -> String.replaceAll (Pattern ".") (Replacement "_") mn
+                           Nothing -> currentMod
+                         fqn = m <> "_" <> sanitizeIdent (unwrap cId)
+                     in case Map.lookup fqn aritiesMap >>= \cTy -> Array.index (extractAllArgTypes cTy) fIdx of
+                       Just fTy -> codegenExprTypeWithValueEnums valueEnums currentMod false fTy
+                       Nothing -> ""
+                   tailSelfRcSafeFor it arity activeMap pIdx targetRepr = goT it.innerExpr
+                     where
+                     isRcChainRoot a = case stripCodegenWrappers a of
+                       NeutralExpr (Local _ _) -> maybe false (\nm -> Map.member nm activeMap) (localVarName a)
+                       NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ _ cId _ fIdx)) ->
+                         let fR = fieldDeclaredRepr mbM cId fIdx
+                         in String.indexOf (Pattern "std::rc::Rc<") fR == Just 0 && SCU.takeRight 1 fR == ">" && isRcChainRoot base
+                       _ -> false
+                     isBorrowableTailRc a = case stripCodegenWrappers a of
+                       NeutralExpr (Local _ _) -> maybe false (\nm -> Map.lookup nm activeMap == Just targetRepr) (localVarName a)
+                       NeutralExpr (Accessor base (GetCtorField (Qualified mbM _) _ _ cId _ fIdx)) ->
+                         fieldDeclaredRepr mbM cId fIdx == targetRepr && isRcChainRoot base
+                       _ -> false
+                     goT e = case stripCodegenWrappers e of
+                       NeutralExpr (App fn as)
+                         | localVarName fn == Just it.nSan && NonEmptyArray.length as == arity ->
+                             maybe false isBorrowableTailRc (Array.index (NonEmptyArray.toArray as) pIdx)
+                       NeutralExpr (UncurriedApp fn as)
+                         | localVarName fn == Just it.nSan && Array.length as == arity ->
+                             maybe false isBorrowableTailRc (Array.index as pIdx)
+                       NeutralExpr (Branch pairs def) ->
+                         Array.all (\(Pair _ b) -> goT b) (NonEmptyArray.toArray pairs) && goT def
+                       NeutralExpr (Let mbId lvl v b) ->
+                         let lNm = nameOf' mbId lvl
+                         in (Map.member lNm activeMap || goT b) && maybe true goT (matchTailUnitJoin lNm v b)
+                       NeutralExpr (LetRec _ _ b) -> goT b
+                       NeutralExpr (PrimOp (Op2 OpBooleanAnd _ r)) -> goT r
+                       NeutralExpr (PrimOp (Op2 OpBooleanOr _ r)) -> goT r
+                       _ -> true
+                   isReadOnlyRefUse curRefByFn pName = goR
+                     where
+                     isReadOnlyArrCall fn args = case directCallName currentMod fn of
+                       Just fqn ->
+                         (fqn == "Data_Array_index" || fqn == "Data_Array_indexImpl" || fqn == "Data_Array_length" || fqn == "Data_Array_slice" || fqn == "Data_Array_unsafeIndexImpl" || fqn == "Data_Array_any" || fqn == "Data_Array_all" || fqn == "Data_Array_findIndex" || fqn == "Data_Array_elem")
+                           && Array.all (\a -> localVarName a == Just pName || goR a) args
+                       Nothing -> false
+                     isBorrowCall fn args = case localVarName fn of
+                       Just gNm | Just rSet <- Map.lookup gNm curRefByFn ->
+                         Array.all (\(Tuple j a) -> (Set.member j rSet && localVarName a == Just pName) || goR a) (Array.mapWithIndex Tuple args)
+                       _ -> case directCallName currentMod fn of
+                         Just fqn | Just vSet <- Map.lookup fqn reuseContext.valBorrowFns ->
+                           Array.all (\(Tuple j a) -> (Set.member j vSet && localVarName a == Just pName) || goR a) (Array.mapWithIndex Tuple args)
+                         _ -> isReadOnlyArrCall fn args
+                     goR e@(NeutralExpr syn') =
+                       if not (Set.member pName (freeVariables e)) then true
+                       else case syn' of
+                         Typed _ inner -> goR inner
+                         Syn.TypeApp inner _ -> goR inner
+                         Accessor base (GetProp _) | localVarName base == Just pName -> true
+                         PrimOp (Op1 OpArrayLength a) | localVarName a == Just pName -> true
+                         PrimOp (Op2 OpArrayIndex a b) | localVarName a == Just pName -> goR b
+                         App fn as ->
+                           let aArr = NonEmptyArray.toArray as
+                           in isBorrowCall fn aArr || (goR fn && Array.all goR aArr)
+                         UncurriedApp fn as ->
+                           isBorrowCall fn as || (goR fn && Array.all goR as)
+                         Local _ _ -> localVarName e /= Just pName
+                         Update base _ | localVarName base == Just pName -> false
+                         Let mbId lvl v b ->
+                           let lNm = nameOf' mbId lvl
+                           in goR v && (lNm == pName || goR b)
+                         Abs _ _ -> false
+                         UncurriedAbs _ _ -> false
+                         UncurriedEffectAbs _ _ -> false
+                         LetRec _ _ _ -> false
+                         _ -> Array.all goR (exprChildren e)
+                   isReadOnlyRcUse curRcByFn pName = goC
+                     where
+                     isReadOnlyMapCall fn args = case directCallName currentMod fn of
+                       Just fqn ->
+                         (fqn == "Data_Map_Internal_lookup" || fqn == "Data_Map_Internal_member" || fqn == "Data_Map_Internal_size")
+                           && Array.all (\a -> localVarName a == Just pName || goC a) args
+                       Nothing -> false
+                     isBorrowCall fn args = case localVarName fn of
+                       Just gNm | Just rMap <- Map.lookup gNm curRcByFn ->
+                         Array.all (\(Tuple j a) -> (Map.member j rMap && localVarName a == Just pName) || goC a) (Array.mapWithIndex Tuple args)
+                       _ -> case directCallName currentMod fn of
+                         Just fqn ->
+                           let mbAllowed = case Map.lookup fqn reuseContext.ffiPborrowFns of
+                                 Just s -> Just s
+                                 Nothing -> map (\ab -> Set.singleton ab.paramIdx) (Map.lookup fqn reuseContext.adtBorrowFns)
+                           in case mbAllowed of
+                             Just aSet -> Array.all (\(Tuple j a) -> (Set.member j aSet && localVarName a == Just pName) || goC a) (Array.mapWithIndex Tuple args)
+                             Nothing -> isReadOnlyMapCall fn args
+                         Nothing -> false
+                     goC e@(NeutralExpr syn') =
+                       if not (Set.member pName (freeVariables e)) then true
+                       else case syn' of
+                         Typed _ inner -> goC inner
+                         Syn.TypeApp inner _ -> goC inner
+                         PrimOp (Op1 (OpIsTag _) a) | localVarName a == Just pName -> true
+                         Accessor base (GetCtorField _ _ _ _ _ _) | localVarName base == Just pName -> true
+                         App fn as ->
+                           let aArr = NonEmptyArray.toArray as
+                           in isBorrowCall fn aArr || (goC fn && Array.all goC aArr)
+                         UncurriedApp fn as ->
+                           isBorrowCall fn as || (goC fn && Array.all goC as)
+                         Local _ _ -> localVarName e /= Just pName
+                         Let mbId lvl v b ->
+                           let lNm = nameOf' mbId lvl
+                           in goC v && (lNm == pName || goC b)
+                         Abs _ _ -> false
+                         UncurriedAbs _ _ -> false
+                         UncurriedEffectAbs _ _ -> false
+                         LetRec _ _ _ -> false
+                         _ -> Array.all goC (exprChildren e)
+                   refineGroupBorrows depth curItems =
+                     let curRefByFn = Map.fromFoldable (map (\x -> Tuple x.it.nSan (Set.fromFoldable (map _.idx x.refCands))) curItems)
+                         curRcByFn = Map.fromFoldable (map (\x -> Tuple x.it.nSan (Map.fromFoldable (map (\c -> Tuple c.idx c.repr) x.rcCands))) curItems)
+                         nextItems = map (\x ->
+                           let activeMap = Map.fromFoldable (map (\c -> Tuple c.pSan c.repr) x.rcCands)
+                               refCands' = Array.filter (\c -> isReadOnlyRefUse curRefByFn c.pSan x.it.innerExpr) x.refCands
+                               rcCands' = Array.filter (\c ->
+                                 isReadOnlyRcUse curRcByFn c.pSan x.it.innerExpr
+                                   && (c.inv
+                                       || tailSelfRcSafeFor x.it x.arity activeMap c.idx c.repr
+                                       || (x.hasNonTailSelfIt && not c.isStdMap && not (String.contains (Pattern "::List>") c.repr)))
+                               ) x.rcCands
+                           in x { refCands = refCands', rcCands = rcCands' }
+                         ) curItems
+                         changed = Array.any (\(Tuple a b) -> Array.length a.refCands /= Array.length b.refCands || Array.length a.rcCands /= Array.length b.rcCands) (Array.zip curItems nextItems)
+                     in if depth <= 0 || not changed then nextItems
+                        else refineGroupBorrows (depth - 1) nextItems
+                   finalBorrowItems = refineGroupBorrows 6 itemBorrowInit
+                   itemBorrowInfoMap = Map.fromFoldable (map (\x ->
+                     let stableMap = Map.fromFoldable (map (\c -> Tuple c.pSan c.repr) x.rcCands)
+                         classified = map (\c ->
+                           if c.inv then { idx: c.idx, repr: c.repr, mode: "inv" }
+                           else if tailSelfRcSafeFor x.it x.arity stableMap c.idx c.repr then { idx: c.idx, repr: c.repr, mode: "tco" }
+                           else { idx: c.idx, repr: c.repr, mode: "tree" }
+                         ) x.rcCands
+                         needsDisableTco = Array.any (\c -> c.mode == "tree") classified
+                         rcParams = Map.fromFoldable (map (\c -> Tuple c.idx c.repr) classified)
+                         refParams = Set.fromFoldable (map _.idx x.refCands)
+                         tcoVaryingRc =
+                           if needsDisableTco then Set.empty
+                           else Set.fromFoldable (Array.mapMaybe (\c -> if c.mode == "tco" then Just c.idx else Nothing) classified)
+                     in Tuple x.it.nSan { rcParams, refParams, tcoVaryingRc, disableTco: needsDisableTco }
+                   ) finalBorrowItems)
                    borrowedStrCapSet = Set.fromFoldable (Array.filter (\c -> Set.member c reuseContext.borrowedStrVars) groupCaptures)
                    grpBor = selectBorrowedCaps valueEnums currentMod reuseContext bound allSliceCapSet groupCaptures (map _.innerExpr items)
                    groupEntries = Map.fromFoldable (map (\it ->
                      let isEff = Set.member it.nSan effNamesSet
                          isST = Set.member it.nSan stNamesSet
+                         bInfo = fromMaybe { rcParams: Map.empty, refParams: Set.empty, tcoVaryingRc: Set.empty, disableTco: false } (Map.lookup it.nSan itemBorrowInfoMap)
                      in Tuple it.nSan
                           { fnName: it.nSan <> "_impl", captures: groupCaptures, paramTypes: it.lrInfo.argTypes, retType: if isEff then Any else it.lrInfo.retType, isEffect: isEff, isST: isST
                           , intSliceCaps: intSliceCapSet, numSliceCaps: numSliceCapSet, f32SliceCaps: f32SliceCapSet, boxedSliceCaps: boxedSliceCapSet, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: grpBor.refCaps, borrowedRcCaps: grpBor.rcCaps, borrowedFuncCaps: grpBor.funcCaps
                           , directRecParams: if isEff then Map.empty else fromMaybe Map.empty (Map.lookup it.nSan itemDirectRecParamsMap)
+                          , borrowedRcParams: if isEff then Map.empty else bInfo.rcParams
+                          , borrowedRefParams: if isEff then Set.empty else bInfo.refParams
                           , unboxedRet: if isEff then Nothing else Map.lookup it.nSan itemUnboxedMap
                           }
                    ) items)
@@ -444,19 +657,36 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                      let isEff = Set.member it.nSan effNamesSet
                          itemUnboxed = if isEff then Nothing else Map.lookup it.nSan itemUnboxedMap
                          itemDirectRecs = if isEff then Map.empty else fromMaybe Map.empty (Map.lookup it.nSan itemDirectRecParamsMap)
+                         itemBInfo = if isEff then { rcParams: Map.empty, refParams: Set.empty, tcoVaryingRc: Set.empty, disableTco: false }
+                                     else fromMaybe { rcParams: Map.empty, refParams: Set.empty, tcoVaryingRc: Set.empty, disableTco: false } (Map.lookup it.nSan itemBorrowInfoMap)
+                         fnLtParts = ltParts <> (if Set.isEmpty itemBInfo.tcoVaryingRc then [] else [ "'__lr" ])
+                         fnLtDecl = if Array.null fnLtParts then "" else "<" <> String.joinWith ", " fnLtParts <> ">"
                          fnName = it.nSan <> "_impl"
                          paramPairs = Array.zip it.dedupedParams it.lrInfo.argTypes
                          funcArgs = Array.mapWithIndex (\i (Tuple p ty) ->
                            let pSan = sanitizeIdent p
                            in case Map.lookup i itemDirectRecs of
                              Just rp -> pSan <> ": &purust_core::" <> rp.structName
-                             Nothing ->
-                               let tyStr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
-                               in (if pSan == "_" then "" else "mut ") <> pSan <> ": " <> tyStr
+                             Nothing -> case Map.lookup i itemBInfo.rcParams of
+                               Just rcRepr ->
+                                 if Set.member i itemBInfo.tcoVaryingRc then "mut " <> pSan <> ": &'__lr " <> rcRepr
+                                 else if not (Set.isEmpty itemBInfo.tcoVaryingRc) then pSan <> ": &'__lr " <> rcRepr
+                                 else pSan <> ": &" <> rcRepr
+                               Nothing ->
+                                 if Set.member i itemBInfo.refParams then pSan <> ": &crate::UnknownType"
+                                 else
+                                   let tyStr = codegenExprTypeWithValueEnums valueEnums currentMod false ty
+                                   in (if pSan == "_" then "" else "mut ") <> pSan <> ": " <> tyStr
                          ) paramPairs
                          itemDirectRecPtrs = Map.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i (Tuple p _) ->
                            let pSan = sanitizeIdent p
                            in map (\rp -> Tuple pSan { structName: rp.structName, fieldSet: rp.fieldSet, ptrVar: pSan, isMut: false, stSlot: Nothing }) (Map.lookup i itemDirectRecs)
+                         ) paramPairs
+                         itemBorrowedRcNames = Set.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i (Tuple p _) ->
+                           if Map.member i itemBInfo.rcParams then Just (sanitizeIdent p) else Nothing
+                         ) paramPairs
+                         itemBorrowedRefNames = Set.fromFoldable $ Array.catMaybes $ Array.mapWithIndex (\i (Tuple p _) ->
+                           if Set.member i itemBInfo.refParams then Just (sanitizeIdent p) else Nothing
                          ) paramPairs
                          allArgsCode = String.joinWith ", " (capturedArgs <> funcArgs)
                          retTyStr = case itemUnboxed of
@@ -464,7 +694,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                            Nothing -> if isEff then "crate::UnknownType" else codegenExprTypeWithValueEnums valueEnums currentMod true it.lrInfo.retType
                          innerBound = Array.foldl (\b (Tuple p ty) -> if p == "_" then b else Map.insert (sanitizeIdent p) ty b) groupBound paramPairs
                          shadowedBoxCtx = shadowReuseVars groupNames boxCtx
-                         fnReuse0 = (shadowReuseVars it.dedupedParams ((clearNestedFnLocals shadowedBoxCtx)
+                         fnReuseBase = shadowReuseVars it.dedupedParams ((clearNestedFnLocals shadowedBoxCtx)
                            { knownAsciiStrVars = Map.empty
                            , intArraySliceVars = sliceCapMap
                            , int32SliceVars = sliceCapI32
@@ -479,13 +709,18 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                            , localDirectFns = groupReuse.localDirectFns
                            , stWorkerSpecs = groupReuse.stWorkerSpecs
                            , localRangeFns = groupReuse.localRangeFns
-                           })) { directRecPtrVars = itemDirectRecPtrs }
+                           })
+                         fnReuse0 = fnReuseBase
+                           { directRecPtrVars = itemDirectRecPtrs
+                           , borrowedRcAdtVars = Set.union fnReuseBase.borrowedRcAdtVars itemBorrowedRcNames
+                           , borrowedRefValVars = Set.union fnReuseBase.borrowedRefValVars itemBorrowedRefNames
+                           }
                          isSelfRec = Set.member it.nSan it.valFvs
                          workerLoop =
                            if isSelfRec then
                              Just { name: it.nSan, params: it.dedupedParams, view: Nothing, tco: true, impl: Just { name: fnName, result: if isEff then Any else it.lrInfo.retType, paramTypes: it.lrInfo.argTypes, borrowedStrCaps: borrowedStrCapSet, borrowedRefCaps: grpBor.refCaps, borrowedRcCaps: grpBor.rcCaps, borrowedFuncCaps: grpBor.funcCaps }, captures: groupCaptures, int32Vars: Set.empty }
                            else Nothing
-                         hasSelfTail = isSelfRec && hasTailSelfCall currentMod workerLoop it.innerExpr
+                         hasSelfTail = isSelfRec && not itemBInfo.disableTco && hasTailSelfCall currentMod workerLoop it.innerExpr
                      in case isEff, Map.lookup it.nSan groupStSpecs of
                        true, Just stSpec ->
                          let expandedEffInner = expandSmallDirectEffCalls currentMod reuseContext.directEffFns it.innerExpr
@@ -651,7 +886,7 @@ tryEmitDirectGroupLetRecWith allowEscaping allowEffect { emitExpr, renames, valu
                                     else
                                       let nonTailLoop = map (\l -> l { tco = false }) workerLoop
                                       in renderPureBodyWith asciiHoist.reuse nonTailLoop
-                         in (if not isEff && Array.length items == 1 && not (Array.null it.lrInfo.argTypes) && exprSizeWithin (if allowEscaping then 90 else 25) it.innerExpr then "#[inline]\n    " else "") <> "fn " <> fnName <> ltDecl <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> fnBodyCode <> "\n    }"
+                         in (if not isEff && Array.length items == 1 && not (Array.null it.lrInfo.argTypes) && exprSizeWithin (if allowEscaping then 90 else 25) it.innerExpr then "#[inline]\n    " else "") <> "fn " <> fnName <> fnLtDecl <> "(" <> allArgsCode <> ") -> " <> retTyStr <> " {\n        " <> fnBodyCode <> "\n    }"
                    fnsCode = String.joinWith "\n    " (map emitFn items)
                    bodyAlive = Set.union alive groupCapturesSet
                    bodyCodeRaw =

@@ -16,7 +16,7 @@ import Data.Tuple (Tuple(..))
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, fieldKindMatchesType, fieldKindReadExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr)
 import Purust.CodeGen.Ir.Analysis (argLoopContext)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isExactInt32Mul)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, fieldBase, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers)
@@ -99,14 +99,18 @@ tryEmitPreludeDictCall emitExpr renames valueEnums modNameStr allZeroArity reuse
                       Just fk ->
                         if fieldKindMatchesType fk expected then fieldKindReadExpr modNameStr fk (dr.ptrVar <> "." <> recordFieldIdent renames f)
                         else fieldKindBoxExpr fk (dr.ptrVar <> "." <> recordFieldIdent renames f) <> "." <> um <> "()"
-                      Nothing -> dr.ptrVar <> "." <> recordFieldIdent renames f <> ".as_ref().unwrap()." <> um <> "()"
+                      Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName f of
+                        Just rk -> refFieldBoxExpr rk (dr.ptrVar <> "." <> recordFieldIdent renames f) <> "." <> um <> "()"
+                        Nothing -> dr.ptrVar <> "." <> recordFieldIdent renames f <> ".as_ref().unwrap()." <> um <> "()"
                   _ -> case closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes recTy of
                     Just rec | Set.member f rec.fieldSet ->
                       let directVal = case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName f of
                             Just fk ->
                               if fieldKindMatchesType fk expected then fieldKindReadExpr modNameStr fk ("__rr." <> recordFieldIdent renames f)
                               else fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames f) <> "." <> um <> "()"
-                            Nothing -> "__rr." <> recordFieldIdent renames f <> ".as_ref().unwrap()." <> um <> "()"
+                            Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName f of
+                              Just rk -> refFieldBoxExpr rk ("__rr." <> recordFieldIdent renames f) <> "." <> um <> "()"
+                              Nothing -> "__rr." <> recordFieldIdent renames f <> ".as_ref().unwrap()." <> um <> "()"
                       in "{ let __rb = " <> refE <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { " <> directVal <> " } else { (__rb.__purust_borrow_" <> fieldBase renames f <> "_slow())." <> um <> "() } }"
                     _ -> "(" <> refE <> ".__purust_borrow_" <> fieldBase renames f <> "())." <> um <> "()"
                 Nothing -> fallback

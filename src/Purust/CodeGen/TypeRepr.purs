@@ -6,6 +6,7 @@ module Purust.CodeGen.TypeRepr
   , codegenPreludeWithRenames
   , codegenPreludeWithRenamesAndLayouts
   , codegenPreludeWithRenamesLayoutsAndUsage
+  , codegenPreludeWithRenamesTypedLayoutsAndUsage
   , codegenExprType
   , codegenExprTypeWithValueEnums
   , codegenExprTypeWithValueEnumsImpl
@@ -43,7 +44,7 @@ import Data.Set as Set
 import Data.Tuple (Tuple)
 import PureScript.Backend.Optimizer.CoreFn (ExprType, Ident(..))
 import PureScript.Backend.Optimizer.Syntax (Level)
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (RecordFieldKind, TypedRecordLayouts, emptyTypedRecordLayouts, fromCopyLayouts)
 import Purust.CodeGen.Prelude as RuntimePrelude
 import Purust.CodeGen.TypeRepr.AlphaSubst (alphaRenameInternalBinders, betaReduceImmediateApps, betaReduceWithCaptureAvoid, inlineableDupJoinBody, inlineableSmallEffLambda, inlineableSmallPureLambda, isTrivialPureArg, substLocalVars) as AlphaSubstReExport
 import Purust.CodeGen.TypeRepr.Boxing (balancedInside, boxUnboxPure, isClosedStaticFunc, stripBoxedScalarWrapper, stripIntoStringSuffix, stripLeadingComment, stripLeadingComments) as BoxingReExport
@@ -57,7 +58,7 @@ import Purust.CodeGen.TypeRepr.Names (fieldBasePure, fieldBaseReference, fieldRe
 import Purust.CodeGen.TypeRepr.Names (fieldBaseReference, fieldRenames, recordFieldIdentReference, recordStructNameReference, sanitizeIdentPure, shapeLabels)
 import Purust.CodeGen.TypeRepr.Render (closedRecordStruct, codegenExprTypeWithValueEnumsPure, extractAllArgTypes, extractFinalRetType, getArity, getTyPrefix, uncurriedFnArity, uncurriedFnSignature, unwrapType) as RenderReExport
 import Purust.CodeGen.TypeRepr.Render (codegenExprTypeWithValueEnumsPure)
-import Purust.CodeGen.TypeRepr.STArray (boxSTWorkerRet, boxScalarForRecordSetter, emitRecordFieldMut, isUnboxedRecordScalarTy, stArrBoxElem, stArrBufEnsureMutMethod, stArrBufSliceMethod, stArrBufVariant, stArrElemKindFromType, stArrElemRustType, stArrElemType, stArrGetOpt, stArrGetOptTyped, stArrIsCopy, stArrLoadVal, stArrLogicalRustType, stArrParamRustType, stArrStoreVal, stWorkerApplyTargetRet, stWorkerRetRustType) as STArrayReExport
+import Purust.CodeGen.TypeRepr.STArray (boxSTWorkerRet, boxScalarForRecordSetter, emitRecordFieldMut, emitRecordFieldMutWithRef, isUnboxedRecordScalarTy, stArrBoxElem, stArrBufEnsureMutMethod, stArrBufSliceMethod, stArrBufVariant, stArrElemKindFromType, stArrElemRustType, stArrElemType, stArrGetOpt, stArrGetOptTyped, stArrIsCopy, stArrLoadVal, stArrLogicalRustType, stArrParamRustType, stArrStoreVal, stWorkerApplyTargetRet, stWorkerRetRustType) as STArrayReExport
 import Purust.CodeGen.TypeRepr.StrBorrow (selfStrArgsOutliveLoop, strVarIsBorrowSafe) as StrBorrowReExport
 import Purust.CodeGen.TypeRepr.UnboxedRet (boxUnboxedRet, classifyExprTypeUnboxed, normalizeUnboxedFieldTy, sharedAdtUnboxInner, unboxedRetRustType) as UnboxedRetReExport
 import Purust.DataLayout (ValueEnums)
@@ -82,13 +83,17 @@ codegenPrelude fields = codegenPreludeWithRenames (fieldRenames (shapeLabels fie
 -- native carrier enumerates its fields in the order the source wrote them;
 -- `chooseRecordShapes` in Purust.Analysis.ModuleMetadata keeps one ordered representative per label set.
 codegenPreludeWithRenames :: Map.Map String String -> Array String -> String
-codegenPreludeWithRenames renames = codegenPreludeWithRenamesAndLayouts renames Map.empty
+codegenPreludeWithRenames renames = codegenPreludeWithRenamesTypedLayoutsAndUsage Nothing renames emptyTypedRecordLayouts
 
-codegenPreludeWithRenamesAndLayouts :: Map.Map String String -> TypedRecordLayouts -> Array String -> String
+codegenPreludeWithRenamesAndLayouts :: Map.Map String String -> Map.Map String (Map.Map String RecordFieldKind) -> Array String -> String
 codegenPreludeWithRenamesAndLayouts = codegenPreludeWithRenamesLayoutsAndUsage Nothing
 
-codegenPreludeWithRenamesLayoutsAndUsage :: Maybe CoreUsageFilter -> Map.Map String String -> TypedRecordLayouts -> Array String -> String
-codegenPreludeWithRenamesLayoutsAndUsage mbUsage renames layouts = RuntimePrelude.codegenPreludeWithLayoutsAndUsage mbUsage
+codegenPreludeWithRenamesLayoutsAndUsage :: Maybe CoreUsageFilter -> Map.Map String String -> Map.Map String (Map.Map String RecordFieldKind) -> Array String -> String
+codegenPreludeWithRenamesLayoutsAndUsage mbUsage renames layouts =
+  codegenPreludeWithRenamesTypedLayoutsAndUsage mbUsage renames (fromCopyLayouts layouts)
+
+codegenPreludeWithRenamesTypedLayoutsAndUsage :: Maybe CoreUsageFilter -> Map.Map String String -> TypedRecordLayouts -> Array String -> String
+codegenPreludeWithRenamesTypedLayoutsAndUsage mbUsage renames layouts = RuntimePrelude.codegenPreludeWithTypedLayoutsAndUsage mbUsage
   { struct: recordStructName renames
   , field: recordFieldIdent renames
   , method: fieldBase renames

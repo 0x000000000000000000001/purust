@@ -10,7 +10,7 @@ import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator2(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordRefFieldKind(..), lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.MapIntrinsics (MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
 import Purust.Utf16 (rustStrLiteral)
@@ -558,7 +558,15 @@ tryEmitFoldMapToArray fc =
                   | Just bNm <- localVarName recBase
                   , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
                   , Set.member k dr.fieldSet
-                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
+                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+                  , lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k == Just FieldPerceus ->
+                      Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().downcast_ref::<" <> mapPrefix' <> "Map>().unwrap()")
+                NeutralExpr (Accessor recBase (GetProp k))
+                  | Just bNm <- localVarName recBase
+                  , Just dr <- Map.lookup bNm reuseContext.directRecPtrVars
+                  , Set.member k dr.fieldSet
+                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts dr.structName k)
+                  , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts dr.structName k) ->
                       Tuple "" (dr.ptrVar <> "." <> recordFieldIdent renames k <> ".as_ref().unwrap().unwrap_class::<" <> mapPrefix' <> "Map>()")
                 NeutralExpr (Accessor recBase (GetProp k))
                   | Just bNm <- localVarName recBase
@@ -569,9 +577,16 @@ tryEmitFoldMapToArray fc =
                   , Just bTy <- Map.lookup bNm bound
                   , codegenExprTypeWithValueEnums valueEnums currentMod false bTy == "crate::UnknownType"
                   , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes bTy
-                  , Set.member k rec.fieldSet ->
+                  , Set.member k rec.fieldSet
+                  , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k) ->
                       let refE = if Set.member bNm reuseContext.borrowedRefValVars then bNm else "&(" <> bNm <> ")"
-                      in Tuple ("    let __mta_m_cow: std::borrow::Cow<'_, crate::UnknownType> = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refE <> ") { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { (" <> refE <> ").__purust_dyn_borrow_slow(" <> show k <> ") };\n") ("__mta_m_cow.unwrap_class::<" <> mapPrefix' <> "Map>()")
+                      in case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                        Just FieldPerceus ->
+                          Tuple ("    let __mta_m_fb_cow: std::borrow::Cow<'_, crate::UnknownType>; let __mta_m_ref: &" <> mapPrefix' <> "Map = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refE <> ") { __rr." <> recordFieldIdent renames k <> ".as_ref().unwrap().downcast_ref::<" <> mapPrefix' <> "Map>().unwrap() } else { __mta_m_fb_cow = (" <> refE <> ").__purust_dyn_borrow_slow(" <> show k <> "); __mta_m_fb_cow.unwrap_class::<" <> mapPrefix' <> "Map>() };\n") "__mta_m_ref"
+                        Nothing ->
+                          Tuple ("    let __mta_m_cow: std::borrow::Cow<'_, crate::UnknownType> = if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(" <> refE <> ") { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames k <> ".as_ref().unwrap()) } else { (" <> refE <> ").__purust_dyn_borrow_slow(" <> show k <> ") };\n") ("__mta_m_cow.unwrap_class::<" <> mapPrefix' <> "Map>()")
+                        _ ->
+                          Tuple ("    let __mta_m = " <> boxToWithAlive mapTy' bound srcAlive mpExpr <> ";\n") "__mta_m.as_ref()"
                 _ -> Tuple ("    let __mta_m = " <> boxToWithAlive mapTy' bound srcAlive mpExpr <> ";\n") "__mta_m.as_ref()"
               accPat = if accParam == "_" then "__mta_acc" else "mut " <> accParam
               useVirtualTuple = elParam /= "_" && onlyTupleFieldProj elParam body

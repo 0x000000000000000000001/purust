@@ -47,6 +47,7 @@ npm run check             # Conventions, docs, links, version sync, and README c
 npm run test:ci-tools     # CI, release, and check tooling unit tests
 npm test                  # Code generation and FFI checks
 npm run test:runtime      # Pointer runtime, local and threaded builds
+npm run test:miri         # Miri UB, strict-provenance, leak, and data-race checks (requires nightly miri)
 npm run test:cli          # CLI end-to-end tests across JS and native hosts
 npm run check:identity    # Byte-for-byte JS vs native Rust emission identity
 npm run test:tast         # Fresh TAST through generated Rust

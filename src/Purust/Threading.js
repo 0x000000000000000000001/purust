@@ -239,10 +239,10 @@ function transformGeneratedForPerceus(modKey, perceusSet, rewriteNew, code) {
       isPerceusTarget(modKey, perceusSet, inner) ? `perceus_ptr::PerceusPtr<${inner}>` : m
     );
   }
-  if (s.includes("unwrap_class_shared::<") || s.includes("into_class_shared::<")) {
-    s = s.replace(/\.(unwrap_class_shared|into_class_shared)::<([^<>\n]+)>/g, (m, fn, inner) => {
+  if (s.includes("unwrap_class_shared::<") || s.includes("into_class_shared::<") || s.includes("borrow_class_shared::<")) {
+    s = s.replace(/\.(unwrap_class_shared|into_class_shared|borrow_class_shared)::<([^<>\n]+)>/g, (m, fn, inner) => {
       if (!isPerceusTarget(modKey, perceusSet, inner)) return m;
-      const rep = fn === "unwrap_class_shared" ? "unwrap_class_perceus" : "into_class_perceus";
+      const rep = fn === "unwrap_class_shared" ? "unwrap_class_perceus" : fn === "into_class_shared" ? "into_class_perceus" : "borrow_class_perceus";
       return `.${rep}::<${inner}>`;
     });
   }

@@ -15,6 +15,7 @@ import Control.Alternative (guard)
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendOperator(..), BackendOperator1(..), BackendSyntax(..), Level(..), Pair(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, fieldKindBoxExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..), ModuleName(..), ProperName(..), Prop(..), Qualified(..))
 import Data.Array as Array
@@ -303,8 +304,8 @@ matchTwoListQueueLetUpdate currentMod twoListQueues val body =
       _ -> Nothing
   ) (Array.fromFoldable twoListQueues)
 
-emitTwoListQueueInit :: Map String String -> Set String -> String -> TwoListQueueInfo -> String
-emitTwoListQueueInit renames knownRecordShapes currentMod ql =
+emitTwoListQueueInit :: TypedRecordLayouts -> Map String String -> Set String -> String -> TwoListQueueInfo -> String
+emitTwoListQueueInit typedLayouts renames knownRecordShapes currentMod ql =
   let listPrefix = if currentMod == "Data_List_Types" then "crate::" else "Purs_Data_List_Types::"
       tuplePrefix = if currentMod == "Data_Tuple" then "crate::" else "Purs_Data_Tuple::"
       elemRustTy = case ql.elemKind of
@@ -318,8 +319,14 @@ emitTwoListQueueInit renames knownRecordShapes currentMod ql =
         QueueValue -> hRef <> ".clone()"
       borrowProp prop =
         case uniqueRecordShapeForField renames knownRecordShapes prop of
-          Just rec ->
-            "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> ql.paramName <> ") { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames prop <> ".as_ref().unwrap()) } else { (&" <> ql.paramName <> ").__purust_dyn_borrow_slow(" <> show prop <> ") }"
+          Just rec -> case lookupRecordFieldKind typedLayouts rec.structName prop of
+            Just fk ->
+              "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> ql.paramName <> ") { std::borrow::Cow::Owned(" <> fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames prop) <> ") } else { (&" <> ql.paramName <> ").__purust_dyn_borrow_slow(" <> show prop <> ") }"
+            Nothing -> case lookupRecordRefFieldKind typedLayouts rec.structName prop of
+              Just rk ->
+                "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> ql.paramName <> ") { std::borrow::Cow::Owned(" <> refFieldBoxExpr rk ("__rr." <> recordFieldIdent renames prop) <> ") } else { (&" <> ql.paramName <> ").__purust_dyn_borrow_slow(" <> show prop <> ") }"
+              Nothing ->
+                "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> ql.paramName <> ") { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames prop <> ".as_ref().unwrap()) } else { (&" <> ql.paramName <> ").__purust_dyn_borrow_slow(" <> show prop <> ") }"
           Nothing ->
             "(&" <> ql.paramName <> ").__purust_borrow_" <> fieldBase renames prop <> "()"
   in "let mut " <> ql.varName <> ": std::collections::VecDeque<" <> elemRustTy <> "> = {\n"

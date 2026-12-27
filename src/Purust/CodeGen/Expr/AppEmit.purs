@@ -19,7 +19,7 @@ import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), Literal(..)
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Syntax as Syn
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind, lookupRecordRefFieldKind)
 import Purust.CodeGen.Array.FlatRecFns (tryEmitFlatRecCall)
 import Purust.CodeGen.Effect.TraversalCallEmit (typedTraversalCall)
 import Purust.CodeGen.Expr.AbsEmit (tryEmitAdaptedAbsWithLoop)
@@ -728,6 +728,7 @@ genApp emitExpr isUncurried renames valueEnums modNameStr allZeroArity callerReu
           , Just rec <- closedRecordStruct reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes (inferTypeExpr modNameStr aritiesMap globalClassFields bound base)
           , Set.member k rec.fieldSet
           , isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)
+          , isNothing (lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k)
           , Array.length argsCodeArray == m ->
               let baseRef = if Set.member baseNm reuseContext.borrowedRefValVars then baseNm else "&" <> baseNm
                   argBinds = Array.mapWithIndex (\i aCode -> "let __rc_a" <> show i <> " = " <> boxUnbox renames valueEnums globalClassFields modNameStr Any (argTypeAt i) aCode <> "; ") argsCodeArray

@@ -8,25 +8,58 @@ import Prelude
 valueCoreMethodsSource :: String -> String
 valueCoreMethodsSource funcUnwraps =
   "    #[inline]\n" <>
-  "    pub fn mk_typed_func<F: Clone + 'static>(dynamic: Value, typed: F) -> Value {\n" <>
-  "        Value::TypedFunc(perceus_ptr::PerceusPtr::new(TypedFuncBox { dynamic, typed: Box::new(typed) }))\n" <>
+  "    pub fn mk_typed_func_lazy<F: PurustFuncRaw, D: Fn(F) -> Value + Copy + 'static>(typed: F, _make_dyn: D) -> Value {\n" <>
+  "        const { assert!(std::mem::size_of::<D>() == 0); }\n" <>
+  "        if let Some(ptr) = typed.as_static_raw() {\n" <>
+  "            unsafe fn make_dyn_static<F: PurustFuncRaw, D: Fn(F) -> Value + Copy + 'static>(ptr: *const ()) -> Value {\n" <>
+  "                let d: D = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };\n" <>
+  "                d(unsafe { F::from_static_raw(ptr) })\n" <>
+  "            }\n" <>
+  "            let vt: &'static StaticTypedFuncVTable = const { &StaticTypedFuncVTable {\n" <>
+  "                type_id: std::any::TypeId::of::<F>(),\n" <>
+  "                make_dynamic: make_dyn_static::<F, D>,\n" <>
+  "            } };\n" <>
+  "            return Value::StaticTypedFunc(StaticTypedFunc { ptr, vtable: vt });\n" <>
+  "        }\n" <>
+  "        unsafe fn make_dyn_boxed<F: PurustFuncRaw, D: Fn(F) -> Value + Copy + 'static>(words: (*const (), *const ())) -> Value {\n" <>
+  "            let d: D = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };\n" <>
+  "            d(unsafe { F::clone_raw_words(words) })\n" <>
+  "        }\n" <>
+  "        let vt: &'static TypedFuncVTable = const { &TypedFuncVTable {\n" <>
+  "            type_id: std::any::TypeId::of::<F>(),\n" <>
+  "            drop_raw: F::drop_raw_words,\n" <>
+  "            make_dynamic: make_dyn_boxed::<F, D>,\n" <>
+  "        } };\n" <>
+  "        Value::TypedFunc(perceus_ptr::PerceusPtr::new(TypedFuncBox {\n" <>
+  "            words: typed.into_raw_words(),\n" <>
+  "            vtable: vt,\n" <>
+  "            dynamic: std::sync::OnceLock::new(),\n" <>
+  "        }))\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
-  "    pub fn try_unwrap_typed_func<F: Clone + 'static>(&self) -> Option<F> {\n" <>
-  "        if let Value::TypedFunc(b) = self {\n" <>
-  "            if let Some(f) = b.typed.downcast_ref::<F>() {\n" <>
-  "                return Some(f.clone());\n" <>
+  "    pub fn try_unwrap_typed_func<F: PurustFuncRaw>(&self) -> Option<F> {\n" <>
+  "        match self {\n" <>
+  "            Value::StaticTypedFunc(sf) => {\n" <>
+  "                if sf.vtable.type_id == std::any::TypeId::of::<F>() {\n" <>
+  "                    return Some(unsafe { F::from_static_raw(sf.ptr) });\n" <>
+  "                }\n" <>
   "            }\n" <>
+  "            Value::TypedFunc(b) => {\n" <>
+  "                if b.vtable.type_id == std::any::TypeId::of::<F>() {\n" <>
+  "                    return Some(unsafe { F::clone_raw_words(b.words) });\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            _ => {}\n" <>
   "        }\n" <>
   "        self.try_unwrap_typed_func_slow::<F>()\n" <>
   "    }\n" <>
   "    #[cold]\n" <>
   "    #[inline(never)]\n" <>
-  "    fn try_unwrap_typed_func_slow<F: Clone + 'static>(&self) -> Option<F> {\n" <>
-  "        if let Value::TypedFunc(b) = self.resolve() {\n" <>
-  "            b.typed.downcast_ref::<F>().cloned()\n" <>
-  "        } else {\n" <>
-  "            None\n" <>
+  "    fn try_unwrap_typed_func_slow<F: PurustFuncRaw>(&self) -> Option<F> {\n" <>
+  "        match self.resolve() {\n" <>
+  "            Value::StaticTypedFunc(sf) if sf.vtable.type_id == std::any::TypeId::of::<F>() => Some(unsafe { F::from_static_raw(sf.ptr) }),\n" <>
+  "            Value::TypedFunc(b) if b.vtable.type_id == std::any::TypeId::of::<F>() => Some(unsafe { F::clone_raw_words(b.words) }),\n" <>
+  "            _ => None,\n" <>
   "        }\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
@@ -171,7 +204,11 @@ valueCoreMethodsSource funcUnwraps =
   "    fn call_effect_slow(&self) -> UnknownType {\n" <>
   "        match self.resolve() {\n" <>
   "            Value::Func1(f) => f(Value::Unit),\n" <>
-  "            Value::TypedFunc(b) => match b.dynamic.resolve() {\n" <>
+  "            Value::TypedFunc(b) => match b.get_dynamic().resolve() {\n" <>
+  "                Value::Func1(f) => f(Value::Unit),\n" <>
+  "                _ => self.clone(),\n" <>
+  "            },\n" <>
+  "            Value::StaticTypedFunc(sf) => match unsafe { (sf.vtable.make_dynamic)(sf.ptr) }.resolve() {\n" <>
   "                Value::Func1(f) => f(Value::Unit),\n" <>
   "                _ => self.clone(),\n" <>
   "            },\n" <>
@@ -564,6 +601,40 @@ valueCoreMethodsSource funcUnwraps =
   "            if let Some(r) = v.clone_perceus::<T>() { return r; }\n" <>
   "        }\n" <>
   "        self.unwrap_class_perceus_slow::<T>()\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn borrow_class_perceus<T: std::any::Any + 'static>(&self) -> std::borrow::Cow<'_, perceus_ptr::PerceusPtr<T>> {\n" <>
+  "        if let Value::FastPerceus(ref v) = *self {\n" <>
+  "            if let Some(r) = v.downcast_perceus_ref::<T>() { return std::borrow::Cow::Borrowed(r); }\n" <>
+  "        }\n" <>
+  "        std::borrow::Cow::Owned(self.unwrap_class_perceus_slow::<T>())\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn borrow_class_shared<T: std::any::Any + 'static>(&self) -> std::borrow::Cow<'_, std::rc::Rc<T>> {\n" <>
+  "        std::borrow::Cow::Owned(self.unwrap_class_shared::<T>())\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn borrow_purs_string(&self) -> std::borrow::Cow<'_, PursString> {\n" <>
+  "        if let Value::SharedString(ref s) = *self {\n" <>
+  "            return std::borrow::Cow::Borrowed(s);\n" <>
+  "        }\n" <>
+  "        std::borrow::Cow::Owned(self.clone().into_purs_string())\n" <>
+  "    }\n" <>
+  "    #[inline]\n" <>
+  "    pub fn into_purust_perceus(self) -> PurustPerceus {\n" <>
+  "        let this = std::mem::ManuallyDrop::new(self);\n" <>
+  "        if let Value::FastPerceus(ref p) = *this {\n" <>
+  "            return unsafe { std::ptr::read(p) };\n" <>
+  "        }\n" <>
+  "        Self::into_purust_perceus_slow(std::mem::ManuallyDrop::into_inner(this))\n" <>
+  "    }\n" <>
+  "    #[cold]\n" <>
+  "    #[inline(never)]\n" <>
+  "    fn into_purust_perceus_slow(self) -> PurustPerceus {\n" <>
+  "        if let Value::FastPerceus(ref p) = *self.resolve() {\n" <>
+  "            return p.clone();\n" <>
+  "        }\n" <>
+  "        panic!(\"Expected FastPerceus value\")\n" <>
   "    }\n" <>
   "    #[inline]\n" <>
   "    pub fn into_class_perceus<T: std::any::Any + 'static>(self) -> perceus_ptr::PerceusPtr<T> {\n" <>

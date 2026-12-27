@@ -6,6 +6,22 @@ Dated qualification snapshot for `purust` (`1.3.1`).
 > Every number in this record reflects real commands executed on the host noted
 > below, with no extrapolated or estimated figures.
 
+## 2026-12-27: Miri Soundness Integration & Post-`v1.3.1` Compilation Qualification
+
+- **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)
+- **Rust toolchains**: stable release profile (`opt-level = 3`, `lto = "thin"`, `debug = false`) + nightly Miri (`miri 0.1.0`, Stacked Borrows, Tree Borrows, `-Zmiri-strict-provenance`, leak and data-race checks)
+- **Node.js**: `v24.8.0` (V8)
+
+### Miri soundness & regression verification
+
+| Area | Measurement / Suite | Result |
+| --- | --- | --- |
+| Full Miri soundness suite (`perceus_ptr` local/threaded + unmodified generated core `Rc`/`Arc` + real `purust-*` FFI `Rc`/`Arc`) | `npm run test:miri -- --require-libs` (Stacked Borrows + Tree Borrows + `-Zmiri-strict-provenance` + leak + data-race checks) | **Pass** (**12 / 12** suites, 0 UB, 0 provenance violations, 0 leaks, 0 data races; wired into `.github/workflows/ci.yml`) |
+| Soundness & codegen fixes uncovered during Miri qualification | `FuncNRepr` union provenance (`CompactFuncN`), `PursStringRepr` union strict provenance, `perceus_ptr` `Release`/`Acquire` slab drop ordering, `ShowRecord` `E0282`, `AutoGpuZip` `IntItemsRef::Numbers` `E0308` | **Fixed & covered** (`tests/miri.mjs`, `tests/codegen/show-record-unboxed-fields.mjs`, `tests/codegen/auto-gpu-zip.mjs`) |
+| `polypurs` CI benchmark & runtime guardrail | `npm run check:bench-guard -- --skip-dev-run` (`AppWip`, 150 cases) | **Pass** (305 modules, `1721 ms` cold compile, **150 / 150** exact oracles, `5.58 ms` runtime, `G(purust/C -O3) = 1.49x`) |
+| `polypurs` `Frontend` (`mu` Rust host, 5 scenarios) | `2026-12-27-frontend-mu-v130.json` (3 rounds, calm host) | `2.23 s ->` **`1.87 s`** (`0.03x /purs`); `b8x` cold `1.64 s ->` **`1.33 s`** |
+| `polypurs` `Focus on b8x` (2,711 modules, cold + 3 incremental edits) | `2026-12-27-purust-focus-b8x.json` (1 warmup + 3 rounds) | `mu` `1.98 s ->` **`1.66 s`** (`0.034x /JS`); `purust` Release `158.66 s ->` **`138.99 s`** (`2.88x /JS`, `-19.67 s`, 3 inc `44.39 s` = `1.99x /JS`); `purust --dev` `28.68 s ->` **`26.90 s`** (`0.56x /JS`, 3 inc `5.93 s`); `purust --dev --daemon` `27.51 s ->` **`26.63 s`** (`0.55x /JS`, warm no-op `7.50 ms`) |
+
 ## 2026-12-27: v1.3.1 Patch Qualification (`mu` Scoped Type Vars & `TransitiveDctorExportError`, `Stream.pipe` FIFO Streaming Fix)
 
 - **Platform**: macOS arm64 (Apple M4 Pro, 14 physical CPUs: 10 performance + 4 efficiency)

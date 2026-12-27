@@ -20,6 +20,7 @@ perceusAdtRuntimeSource =
   "impl PurustFreeze for u64 {}\n" <>
   "impl PurustFreeze for usize {}\n" <>
   "impl PurustFreeze for f64 {}\n" <>
+  "impl PurustFreeze for f32 {}\n" <>
   "impl PurustFreeze for bool {}\n" <>
   "impl PurustFreeze for char {}\n" <>
   "impl PurustFreeze for () {}\n" <>
@@ -47,7 +48,7 @@ perceusAdtRuntimeSource =
   "impl PurustFreeze for PursString {\n" <>
   "    #[inline(always)] fn freeze_immortal(&self) {\n" <>
   "        if self.is_shared_slice() || self.is_large() {\n" <>
-  "            unsafe { perceus_ptr::mark_immortal_raw_u32(self.ptr_raw() as *mut u8); }\n" <>
+  "            unsafe { perceus_ptr::mark_immortal_raw_u32(self.raw_perceus_ptr()); }\n" <>
   "        }\n" <>
   "    }\n" <>
   "}\n" <>
@@ -70,14 +71,15 @@ perceusAdtRuntimeSource =
   "    #[inline(always)] fn purust_ptr_new(val: Self) -> Self::Ptr { std::rc::Rc::new(val) }\n" <>
   "    #[inline(always)] fn purust_ptr_immortal(val: Self) -> Self::Ptr { std::rc::Rc::new(val) }\n" <>
   "    #[inline(always)] fn purust_try_from_value(v: Value) -> Result<Self::Ptr, Value> {\n" <>
-  "        match v {\n" <>
-  "            Value::FastClass(ps) => ps.into_rc::<Self>().map_err(Value::FastClass),\n" <>
-  "            other => Err(other),\n" <>
+  "        let mut md = std::mem::ManuallyDrop::new(v);\n" <>
+  "        match &mut *md {\n" <>
+  "            Value::FastClass(ps) => unsafe { std::ptr::read(ps) }.into_rc::<Self>().map_err(Value::FastClass),\n" <>
+  "            _ => Err(std::mem::ManuallyDrop::into_inner(md)),\n" <>
   "        }\n" <>
   "    }\n" <>
   "}\n" <>
   "impl PurustFreeze for TypedFuncBox {\n" <>
-  "    #[inline(always)] fn freeze_immortal(&self) { self.dynamic.freeze_immortal(); }\n" <>
+  "    #[inline(always)] fn freeze_immortal(&self) { if let Some(d) = self.dynamic.get() { d.freeze_immortal(); } }\n" <>
   "}\n" <>
   "impl PurustFreeze for Thunk {}\n" <>
   "impl PurustFreeze for Value {\n" <>
@@ -90,6 +92,7 @@ perceusAdtRuntimeSource =
   "            Value::Int32Array(arr) => { arr.mark_immortal(); }\n" <>
   "            Value::IntArray(arr) => { arr.mark_immortal(); }\n" <>
   "            Value::NumberArray(arr) => { arr.mark_immortal(); }\n" <>
+  "            Value::Float32Array(arr) => { arr.mark_immortal(); }\n" <>
   "            Value::DynamicRecord(p) => p.freeze_immortal(),\n" <>
   "            Value::Record_a(p) => p.freeze_immortal(),\n" <>
   "            Value::TypedFunc(p) => p.freeze_immortal(),\n" <>
@@ -102,6 +105,7 @@ perceusAdtRuntimeSource =
   "    pub drop_unique_raw: unsafe fn(*mut u8),\n" <>
   "    pub freeze_raw: unsafe fn(*mut u8),\n" <>
   "}\n\n" <>
+  "#[repr(transparent)]\n" <>
   "struct SyncPerceusPtr(*mut u8);\n" <>
   "unsafe impl Send for SyncPerceusPtr {}\n" <>
   "unsafe impl Sync for SyncPerceusPtr {}\n\n" <>
@@ -110,7 +114,9 @@ perceusAdtRuntimeSource =
   "    ptr: SyncPerceusPtr,\n" <>
   "    vtable: &'static PurustPerceusVTable,\n" <>
   "    _marker: std::marker::PhantomData<perceus_ptr::PerceusPtr<()>>,\n" <>
-  "}\n\n" <>
+  "}\n" <>
+  "#[cfg(target_pointer_width = \"64\")]\n" <>
+  "const _: () = assert!(std::mem::size_of::<Option<PurustPerceus>>() == 16);\n\n" <>
   "impl PurustPerceus {\n" <>
   "    #[inline(always)]\n" <>
   "    const fn vtable_of<T: std::any::Any + PurustFreeze + 'static>() -> &'static PurustPerceusVTable {\n" <>
@@ -134,6 +140,12 @@ perceusAdtRuntimeSource =
   "    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {\n" <>
   "        if self.vtable.type_id == std::any::TypeId::of::<T>() {\n" <>
   "            Some(unsafe { perceus_ptr::PerceusPtr::<T>::ref_from_raw(self.ptr.0) })\n" <>
+  "        } else { None }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
+  "    pub fn downcast_perceus_ref<T: std::any::Any + 'static>(&self) -> Option<&perceus_ptr::PerceusPtr<T>> {\n" <>
+  "        if self.vtable.type_id == std::any::TypeId::of::<T>() {\n" <>
+  "            Some(unsafe { &*(&self.ptr.0 as *const *mut u8 as *const perceus_ptr::PerceusPtr<T>) })\n" <>
   "        } else { None }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
@@ -209,9 +221,10 @@ perceusAdtRuntimeSource =
   "            #[inline(always)] fn purust_ptr_new(val: Self) -> Self::Ptr { std::rc::Rc::new(val) }\n" <>
   "            #[inline(always)] fn purust_ptr_immortal(val: Self) -> Self::Ptr { std::rc::Rc::new(val) }\n" <>
   "            #[inline(always)] fn purust_try_from_value(v: $crate::Value) -> ::std::result::Result<Self::Ptr, $crate::Value> {\n" <>
-  "                match v {\n" <>
-  "                    $crate::Value::FastClass(ps) => ps.into_rc::<Self>().map_err($crate::Value::FastClass),\n" <>
-  "                    other => ::std::result::Result::Err(other),\n" <>
+  "                let mut md = ::std::mem::ManuallyDrop::new(v);\n" <>
+  "                match &mut *md {\n" <>
+  "                    $crate::Value::FastClass(ps) => unsafe { ::std::ptr::read(ps) }.into_rc::<Self>().map_err($crate::Value::FastClass),\n" <>
+  "                    _ => ::std::result::Result::Err(::std::mem::ManuallyDrop::into_inner(md)),\n" <>
   "                }\n" <>
   "            }\n" <>
   "        }\n" <>
@@ -225,9 +238,10 @@ perceusAdtRuntimeSource =
   "            #[inline(always)] fn purust_ptr_new(val: Self) -> Self::Ptr { $crate::PerceusPtr::new(val) }\n" <>
   "            #[inline(always)] fn purust_ptr_immortal(val: Self) -> Self::Ptr { $crate::PerceusPtr::new_immortal(val) }\n" <>
   "            #[inline(always)] fn purust_try_from_value(v: $crate::Value) -> ::std::result::Result<Self::Ptr, $crate::Value> {\n" <>
-  "                match v {\n" <>
-  "                    $crate::Value::FastPerceus(ps) => ps.into_perceus::<Self>().map_err($crate::Value::FastPerceus),\n" <>
-  "                    other => ::std::result::Result::Err(other),\n" <>
+  "                let mut md = ::std::mem::ManuallyDrop::new(v);\n" <>
+  "                match &mut *md {\n" <>
+  "                    $crate::Value::FastPerceus(ps) => unsafe { ::std::ptr::read(ps) }.into_perceus::<Self>().map_err($crate::Value::FastPerceus),\n" <>
+  "                    _ => ::std::result::Result::Err(::std::mem::ManuallyDrop::into_inner(md)),\n" <>
   "                }\n" <>
   "            }\n" <>
   "        }\n" <>
@@ -241,9 +255,10 @@ perceusAdtRuntimeSource =
   "            #[inline(always)] fn purust_ptr_new(val: Self) -> Self::Ptr { std::rc::Rc::new(val) }\n" <>
   "            #[inline(always)] fn purust_ptr_immortal(val: Self) -> Self::Ptr { std::rc::Rc::new(val) }\n" <>
   "            #[inline(always)] fn purust_try_from_value(v: $crate::Value) -> ::std::result::Result<Self::Ptr, $crate::Value> {\n" <>
-  "                match v {\n" <>
-  "                    $crate::Value::FastClass(ps) => ps.into_rc::<Self>().map_err($crate::Value::FastClass),\n" <>
-  "                    other => ::std::result::Result::Err(other),\n" <>
+  "                let mut md = ::std::mem::ManuallyDrop::new(v);\n" <>
+  "                match &mut *md {\n" <>
+  "                    $crate::Value::FastClass(ps) => unsafe { ::std::ptr::read(ps) }.into_rc::<Self>().map_err($crate::Value::FastClass),\n" <>
+  "                    _ => ::std::result::Result::Err(::std::mem::ManuallyDrop::into_inner(md)),\n" <>
   "                }\n" <>
   "            }\n" <>
   "        }\n" <>
@@ -257,9 +272,10 @@ perceusAdtRuntimeSource =
   "            #[inline(always)] fn purust_ptr_new(val: Self) -> Self::Ptr { $crate::PerceusPtr::new_arena(val) }\n" <>
   "            #[inline(always)] fn purust_ptr_immortal(val: Self) -> Self::Ptr { $crate::PerceusPtr::new_immortal(val) }\n" <>
   "            #[inline(always)] fn purust_try_from_value(v: $crate::Value) -> ::std::result::Result<Self::Ptr, $crate::Value> {\n" <>
-  "                match v {\n" <>
-  "                    $crate::Value::FastPerceus(ps) => ps.into_perceus::<Self>().map_err($crate::Value::FastPerceus),\n" <>
-  "                    other => ::std::result::Result::Err(other),\n" <>
+  "                let mut md = ::std::mem::ManuallyDrop::new(v);\n" <>
+  "                match &mut *md {\n" <>
+  "                    $crate::Value::FastPerceus(ps) => unsafe { ::std::ptr::read(ps) }.into_perceus::<Self>().map_err($crate::Value::FastPerceus),\n" <>
+  "                    _ => ::std::result::Result::Err(::std::mem::ManuallyDrop::into_inner(md)),\n" <>
   "                }\n" <>
   "            }\n" <>
   "        }\n" <>

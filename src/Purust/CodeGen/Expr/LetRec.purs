@@ -394,7 +394,7 @@ emitSingletonWorker exprCtx@{ emitExpr, renames, valueEnums, currentMod, allZero
       <> fromMaybe "" (map (\sl -> case activeSpineInit of
            Just si -> String.replaceAll (Pattern "Vec::with_capacity(256)") (Replacement si.vecVar) (emitStackListInit currentMod true sl)
            Nothing -> emitStackListInit currentMod false sl) stackListParam)
-      <> fromMaybe "" (map (emitTwoListQueueInit renames reuseContext.knownRecordShapes currentMod) twoListQueueParam)
+      <> fromMaybe "" (map (emitTwoListQueueInit reuseContext.typedRecordLayouts renames reuseContext.knownRecordShapes currentMod) twoListQueueParam)
       <> String.joinWith "" (map (\wl -> "let mut " <> wl.nextVar <> ": " <> worklistVecRustType wl.fstKind wl.sndKind <> " = std::vec::Vec::new();\n        ") (Array.fromFoldable (Map.values worklistTupleMap)))
     stackListPopCode = fromMaybe "" (map (emitStackListPop currentMod) stackListParam)
     isRoStrMapCap c = case Map.lookup (sanitizeIdent c) reuseContext.linearLoopMaps of

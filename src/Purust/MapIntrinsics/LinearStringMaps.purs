@@ -457,7 +457,7 @@ linearStringMapLines =
   , "        let mut out: Vec<(crate::UnknownType, crate::UnknownType)> = Vec::with_capacity(self.len());"
   , "        for (pk, v) in self.short_entries.into_iter() { out.push((purust_core::Value::String(__purust_unpack_str7_be(pk)), to_val(v))); }"
   , "        if let std::option::Option::Some(lm) = self.long_map { for (k, v) in lm.into_iter() { out.push((purust_core::Value::String(k.as_str().to_owned()), to_val(v))); } }"
-  , "        out.sort_unstable_by(|__a, __b| __a.0.unwrap_string_ref().cmp(__b.0.unwrap_string_ref()));"
+  , "        out.sort_unstable_by(|__a, __b| purust_core::cmp_str_fast(__a.0.unwrap_string_ref(), __b.0.unwrap_string_ref()));"
   , "        std::rc::Rc::new(crate::Map::FlatStr(out))"
   , "    }"
   , "    #[inline]"

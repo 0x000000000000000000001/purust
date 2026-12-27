@@ -7,7 +7,7 @@ module Purust.CodeGen.List.EmitQueue
 import Prelude
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
-import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (fieldKindBoxExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr)
 import Purust.DataLayout (ValueEnums)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Ident(..), ModuleName(..), ProperName(..), Qualified(..))
 import Data.String as String
@@ -48,8 +48,11 @@ emitStackListUpdate emitExpr renames valueEnums currentMod allZeroArity reuseCon
         Just rec -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName prop of
           Just fk ->
             "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Owned(" <> fieldKindBoxExpr fk ("__rr." <> recordFieldIdent renames prop) <> ") } else { __rb.__purust_dyn_borrow_slow(" <> show prop <> ") } }"
-          Nothing ->
-            "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames prop <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show prop <> ") } }"
+          Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName prop of
+            Just rk ->
+              "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Owned(" <> refFieldBoxExpr rk ("__rr." <> recordFieldIdent renames prop) <> ") } else { __rb.__purust_dyn_borrow_slow(" <> show prop <> ") } }"
+            Nothing ->
+              "{ let __rb = " <> refExpr <> "; if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(__rb) { std::borrow::Cow::Borrowed(__rr." <> recordFieldIdent renames prop <> ".as_ref().unwrap()) } else { __rb.__purust_dyn_borrow_slow(" <> show prop <> ") } }"
         Nothing ->
           "(" <> refExpr <> ").__purust_borrow_" <> fieldBase renames prop <> "()"
     emitPushVal curBound curAlive elemExpr = case sl.unboxedAdt of

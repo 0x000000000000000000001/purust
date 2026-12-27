@@ -42,7 +42,7 @@ import PureScript.Backend.Optimizer.Semantics (EvalRef(..), InlineAccessor(..), 
 import PureScript.Backend.Optimizer.Semantics as Semantics
 import PureScript.Backend.Optimizer.Semantics.Foreign (coreForeignSemantics)
 import Purust.Analysis.ModuleMetadata (chooseRecordShapes)
-import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayouts)
+import Purust.Analysis.RecordLayouts (TypedRecordLayouts, computeTypedRecordLayoutsWith, emptyTypedRecordLayouts)
 import Purust.Cache.Bin as Bin
 import Purust.Cargo.Deps (checkLegacyCargoSidecar, loadCargoCatalog)
 import Purust.Cache.ModuleSummary (ModuleSummary, computeModuleSummary, emptyStubModule, hashGlobalLayout)
@@ -560,7 +560,7 @@ prepareBuildData opts jobs lazy session rawLoaded warmGlobalState = do
     ) dirtyMods
     let dirtySummaries = Map.fromFoldable dirtySumsArr
     fastLayouts <-
-      if opts.devMode then pure (Just Map.empty)
+      if opts.devMode then pure (Just emptyTypedRecordLayouts)
       else liftEffect $ Store.loadGlobalStateWithWarm session warmGlobalState >>= case _ of
         Nothing -> pure Nothing
         Just gst ->
@@ -637,12 +637,22 @@ prepareFull opts jobs lazy rawLoaded orderedNames = do
       fieldRenameMap = fieldRenames (Set.union shapeLabels classLabels)
       knownRecordShapes = Set.fromFoldable $ map canonicalShape allShapes
       classStructs = Set.fromFoldable (map (\occ -> recordStructName fieldRenameMap (String.split (Pattern ",") occ.shape)) classShapeOccs)
-      renamedStructs = Set.fromFoldable $ Array.mapMaybe (\shape ->
-        let labels = String.split (Pattern ",") shape
-        in if Array.any (\l -> fromMaybe l (Map.lookup l fieldRenameMap) /= l) labels
-           then Just (recordStructName fieldRenameMap labels) else Nothing
-      ) (Array.fromFoldable knownRecordShapes)
-      typedRecordLayouts = if opts.devMode then Map.empty else computeTypedRecordLayouts (recordStructName fieldRenameMap) (Set.union classStructs renamedStructs) allFfiContent finalArr
+      collidingStructs =
+        (Array.foldl (\acc shape ->
+          let sn = recordStructName fieldRenameMap (String.split (Pattern ",") shape)
+          in if Set.member sn acc.seen
+               then acc { dup = Set.insert sn acc.dup }
+               else acc { seen = Set.insert sn acc.seen }
+        ) { seen: Set.empty, dup: Set.empty } (Array.fromFoldable knownRecordShapes)).dup
+      knownStructNames = Set.fromFoldable (map (\shape -> recordStructName fieldRenameMap (String.split (Pattern ",") shape)) (Array.fromFoldable knownRecordShapes))
+      ffiByMod = Map.fromFoldable (map (\(Tuple k inp) -> Tuple k inp.ffiContent) inputsArr)
+      earlyAutoThreadedReason =
+        if opts.threadedFlag || opts.singleThreadedFlag then Nothing
+        else if opts.libMode then Just "--lib"
+        else detectThreadedReasonFromPrecomputed opts.mainModule $
+          map (\(Tuple name s) -> { name, imports: s.imports, ffiReason: s.ffiThreadingReason }) sumsArr
+      earlyThreaded = opts.threadedFlag || (not opts.singleThreadedFlag && isJust earlyAutoThreadedReason)
+      typedRecordLayouts = if opts.devMode then emptyTypedRecordLayouts else computeTypedRecordLayoutsWith earlyThreaded ffiByMod knownStructNames (recordStructName fieldRenameMap) (Set.union classStructs collidingStructs) allFfiContent finalArr
   liftEffect $ pure $ finalizePrepared opts false freshModMap inputsMap sumsMap rawLoaded monoSigByMod recordTypesByMod typedRecordLayouts orderedNames
 
 finalizePrepared

@@ -144,11 +144,11 @@
     },
     "node-fs": {
       "url": "https://github.com/0x000000000000000000001/purust-node-fs.git",
-      "rev": "8a735733a62bbfc61cc3d479c0ec8cf15773c59c"
+      "rev": "965e53b193801d5a3ca0050580833858b4bfa5f0"
     },
     "node-http": {
       "url": "https://github.com/0x000000000000000000001/purust-node-http.git",
-      "rev": "26ea908f3db23ebd43629825a71822c997379b32"
+      "rev": "468df3a6d00874254e68c2da32f771b3a15cc877"
     },
     "node-net": {
       "url": "https://github.com/0x000000000000000000001/purust-node-net.git",

@@ -8,7 +8,7 @@ import Prelude
 import PureScript.Backend.Optimizer.Semantics (NeutralExpr(..))
 import PureScript.Backend.Optimizer.Syntax (BackendAccessor(..), BackendSyntax(..))
 import Purust.Analysis.RecordUpdates (RecordUpdate(..), RecordReplacement(..), recordUpdate)
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), fieldKindBoxExpr, fieldKindExprType, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), fieldKindBoxExpr, fieldKindExprType, fieldKindMatchesType, fieldKindStoreExpr, fieldKindStoreFromValue, isAllCopyRecord, isInlineCopyRecord, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr, refFieldClearStmt, refFieldStoreFromValue, refFieldTakeBoxExpr)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..), Prop(..))
 import Data.String as String
 import Data.Array as Array
@@ -18,7 +18,7 @@ import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Purust.CodeGen.Types (UnboxedRetKind(..), ExprCtx)
-import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMut, exprChildren, fieldBase, freeVariables, isUnboxedRecordScalarTy, localIdentOf, localVarName, recordFieldIdent, stripCodegenWrappers, unwrapType)
+import Purust.CodeGen.TypeRepr (boundNames, boxUnbox, boxUnboxedRet, closedRecordStruct, codegenExprTypeWithValueEnums, emitRecordFieldMutWithRef, exprChildren, fieldBase, freeVariables, isUnboxedRecordScalarTy, localIdentOf, localVarName, recordFieldIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr, isUnconvertedLocal, shadowReuseVars, unboxRet)
 import Purust.CodeGen.Ir.Analysis (argLoopContext, copyScalarType, disjointTupleMoveVars)
 import Purust.CodeGen.Ir.Simplify (rewriteDeadRecordBaseAccesses, rewriteDeadRecordBaseAccessesWith)
@@ -103,14 +103,18 @@ tryEmitInPlaceSlotUpdate { emitExpr, renames, valueEnums, currentMod, allZeroAri
                   in boxUnbox renames valueEnums globalClassFields currentMod targetTy valTy valCode
                 leafStaged = Array.mapWithIndex (\i (Prop k v) ->
                   let mbFk = lookupRecordFieldKind reuseContext.typedRecordLayouts np.leafRec.structName k
+                      mbRk = lookupRecordRefFieldKind reuseContext.typedRecordLayouts np.leafRec.structName k
                       tTy = case mbFk of
                         Just fk -> fieldKindExprType fk
-                        Nothing ->
-                          let vt = inferTypeExpr currentMod aritiesMap globalClassFields leafBound v
-                          in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
+                        Nothing -> case mbRk of
+                          Just FieldString -> String
+                          Just _ -> Any
+                          Nothing ->
+                            let vt = inferTypeExpr currentMod aritiesMap globalClassFields leafBound v
+                            in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
                       tmp = "_nu_" <> show i
                   in { bind: "let " <> tmp <> " = " <> stagedVal tTy v <> ";"
-                     , assign: emitRecordFieldMut mbFk leafRm (recordFieldIdent renames k) tTy tmp
+                     , assign: emitRecordFieldMutWithRef mbFk mbRk leafRm (recordFieldIdent renames k) tTy tmp
                      }
                 ) np.leafProps
                 leafBody =
@@ -118,9 +122,12 @@ tryEmitInPlaceSlotUpdate { emitExpr, renames, valueEnums, currentMod, allZeroAri
                   String.joinWith "\n" (map _.assign leafStaged) <> "\ncontinue;"
                 wrapLevel idx =
                   let rm = "__rm" <> show idx
-                      matExpr = if idx == 0 then slotExpr else "__rm" <> show (idx - 1) <> "." <> recordFieldIdent renames (fromMaybe "" (map _.key (Array.index np.steps (idx - 1))))
+                      prevStep = if idx > 0 then Array.index np.steps (idx - 1) else Nothing
+                      matExpr = if idx == 0 then slotExpr else "__rm" <> show (idx - 1) <> "." <> recordFieldIdent renames (fromMaybe "" (map _.key prevStep))
                       mkMutCheck sn = if idx == 0 then "purust_core::" <> sn <> "::make_mut_in_value(" <> matExpr <> ")"
-                                      else "(" <> matExpr <> ").as_mut().and_then(purust_core::" <> sn <> "::make_mut_in_value)"
+                                      else case prevStep >>= \ps -> lookupRecordRefFieldKind reuseContext.typedRecordLayouts ps.rec.structName ps.key of
+                                        Just (FieldBoxedRecord _) -> "(" <> matExpr <> ").as_mut().map(perceus_ptr::PerceusPtr::make_mut)"
+                                        _ -> "(" <> matExpr <> ").as_mut().and_then(purust_core::" <> sn <> "::make_mut_in_value)"
                   in if idx == depth then
                        "if let std::option::Option::Some(" <> rm <> ") = " <> mkMutCheck np.leafRec.structName <> " {\n" <> leafBody <> "\n}"
                      else case Array.index np.steps idx of
@@ -285,13 +292,16 @@ tryEmitUrecUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, 
                         let raw = emitExpr renames valueEnums currentMod allZeroArity (boxCtx { targetUnboxedRet = Just (UnboxedClosedRecord childSn) }) (argLoopContext mbLoop) aritiesMap globalClassFields bound laterVars false v
                         in { decl: "let " <> tmp <> " = " <> raw <> ";", stmt: outVar <> "." <> fIdent <> " = " <> tmp <> ";" }
                       _ ->
-                        let tTy = case mbFk of
+                        let mbRk = lookupRecordRefFieldKind reuseContext.typedRecordLayouts sn k
+                            tTy = case mbFk of
                               Just fk -> fieldKindExprType fk
-                              Nothing -> Any
+                              Nothing -> case mbRk of
+                                Just FieldString -> String
+                                _ -> Any
                             raw = emitExpr renames valueEnums currentMod allZeroArity boxCtx (argLoopContext mbLoop) aritiesMap globalClassFields bound laterVars false v
                             vTy = inferTypeExpr currentMod aritiesMap globalClassFields bound v
                             conv = boxUnbox renames valueEnums globalClassFields currentMod tTy vTy raw
-                        in { decl: "let " <> tmp <> " = " <> conv <> ";", stmt: emitRecordFieldMut mbFk outVar fIdent tTy tmp }
+                        in { decl: "let " <> tmp <> " = " <> conv <> ";", stmt: emitRecordFieldMutWithRef mbFk mbRk outVar fIdent tTy tmp }
                   ) props
                   initOut = case ownedDeadMb of
                     Just _ -> ""
@@ -436,9 +446,12 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
               resolveTarget i curB v = case mbClosedRec, Array.index propKeys i of
                 Just rec, Just k -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
                   Just fk -> fieldKindExprType fk
-                  Nothing ->
-                    let vt = inferTypeExpr currentMod aritiesMap globalClassFields curB v
-                    in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
+                  Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                    Just FieldString -> String
+                    Just _ -> Any
+                    Nothing ->
+                      let vt = inferTypeExpr currentMod aritiesMap globalClassFields curB v
+                      in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
                 _, _ ->
                   let vt = inferTypeExpr currentMod aritiesMap globalClassFields curB v
                   in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
@@ -495,26 +508,82 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
       aliveForBase = if moveAfterProps then alive else Set.union alive propVars
       baseRaw = emitExpr renames valueEnums currentMod allZeroArity reuseContext (argLoopContext mbLoop) aritiesMap globalClassFields bound aliveForBase false base
       baseCode = "    let mut " <> baseVarName <> " = " <> (if maybe false (\nm -> Set.member nm reuseContext.borrowedRefValVars) (localVarName base) then "(" <> baseRaw <> ").clone()" else baseRaw) <> ";\n"
+      sharedRebuildRec = case mbClosedRec, plan of
+        Just rec, RecordUpdate reps
+          | isFlatDirectClosed
+          , allFields <- Array.fromFoldable rec.fieldSet
+          , Array.length allFields <= 12
+          , not (isInlineCopyRecord reuseContext.typedRecordLayouts rec.structName allFields)
+          , not (isAllCopyRecord reuseContext.typedRecordLayouts rec.structName allFields) ->
+              let updatedIdxMap = Map.fromFoldable (Array.mapWithIndex (\i (Prop k _) -> Tuple k i) reps)
+                  hasNonScalarUpdate = Array.any (\(Prop k _) -> isNothing (lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k)) reps
+                  mkFieldInit k =
+                    let fIdent = recordFieldIdent renames k
+                        mFk = lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k
+                        mRk = lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k
+                    in case Map.lookup k updatedIdxMap of
+                      Just i ->
+                        let tTy = fromMaybe Any (Array.index stagedTargetTys i)
+                            vExpr = valueName 0 i
+                        in case mFk of
+                          Just fk ->
+                            fIdent <> ": " <> (if fieldKindMatchesType fk tTy then fieldKindStoreExpr fk vExpr else fieldKindStoreFromValue fk vExpr)
+                          Nothing -> case mRk of
+                            Just FieldString ->
+                              fIdent <> ": " <> (if unwrapType tTy == String then vExpr else "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any tTy vExpr <> ").into_purs_string()")
+                            Just rk ->
+                              fIdent <> ": " <> refFieldStoreFromValue rk (boxUnbox renames valueEnums globalClassFields currentMod Any tTy vExpr)
+                            Nothing ->
+                              fIdent <> ": std::option::Option::Some(" <> boxUnbox renames valueEnums globalClassFields currentMod Any tTy vExpr <> ")"
+                      Nothing -> case mFk of
+                        Just _ -> fIdent <> ": __ro." <> fIdent
+                        Nothing -> fIdent <> ": __ro." <> fIdent <> ".clone()"
+                  rebuildExpr =
+                    "purust_core::" <> rec.structName <> "::into_value(purust_core::" <> rec.structName <> " { " <>
+                    String.joinWith ", " (map mkFieldInit allFields) <>
+                    " })"
+              in if hasNonScalarUpdate then Just { rec, rebuildExpr } else Nothing
+        _, _ -> Nothing
+      useSharedDetach = case detachPlan, sharedRebuildRec of
+        Just dp, Just sr ->
+          Array.all (\k -> Set.member k sr.rec.fieldSet) dp.detachedList
+            && Array.all (\k -> Set.member k sr.rec.fieldSet) dp.dropFields
+        _, _ -> false
       detachCode = case detachPlan of
         Just dp ->
           let directDetach = case mbClosedRec of
                 Just rec
                   | Array.all (\k -> Set.member k rec.fieldSet) dp.detachedList
                   , Array.all (\k -> Set.member k rec.fieldSet) dp.dropFields ->
-                      let fastDrops = map (\k -> "__rm." <> recordFieldIdent renames k <> " = std::option::Option::None;") dp.dropFields
+                      let fastDrops = map (\k -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                            Just rk -> refFieldClearStmt rk ("__rm." <> recordFieldIdent renames k)
+                            Nothing -> "__rm." <> recordFieldIdent renames k <> " = std::option::Option::None;") dp.dropFields
                           slowDrops = map (\k -> baseVarName <> ".__purust_dyn_set_slow(" <> show k <> ", purust_core::Value::Unit);") dp.dropFields
                           fastDropPrefix = if Array.null fastDrops then "" else String.joinWith " " fastDrops <> " "
                           slowDropPrefix = if Array.null slowDrops then "" else String.joinWith " " slowDrops <> " "
                       in if Array.null dp.detachedList then
-                           Just ("    if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut " <> baseVarName <> ") { " <> String.joinWith " " fastDrops <> " } else { " <> String.joinWith " " slowDrops <> " }\n")
+                           if useSharedDetach then
+                             Just ("    let mut __purust_rec_shared = false;\n    match purust_core::" <> rec.structName <> "::try_unique_mut_in_value(&mut " <> baseVarName <> ") { std::option::Option::Some(std::result::Result::Ok(__rm)) => { " <> String.joinWith " " fastDrops <> " }, std::option::Option::Some(std::result::Result::Err(_)) => { __purust_rec_shared = true; }, std::option::Option::None => { " <> String.joinWith " " slowDrops <> " } }\n")
+                           else
+                             Just ("    if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut " <> baseVarName <> ") { " <> String.joinWith " " fastDrops <> " } else { " <> String.joinWith " " slowDrops <> " }\n")
                          else
                            let lhs = case dp.detachedList of
                                  [ k ] -> "let mut " <> detachVarOf dp k
                                  ks -> "let (" <> String.joinWith ", " (map (\k -> "mut " <> detachVarOf dp k) ks) <> ")"
                                fastExprs = map (\k -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
                                  Just fk -> fieldKindBoxExpr fk ("__rm." <> recordFieldIdent renames k)
-                                 Nothing -> "__rm." <> recordFieldIdent renames k <> ".take().unwrap()") dp.detachedList
+                                 Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                                   Just rk -> refFieldTakeBoxExpr rk ("__rm." <> recordFieldIdent renames k)
+                                   Nothing -> "__rm." <> recordFieldIdent renames k <> ".take().unwrap()") dp.detachedList
                                fastBody = case fastExprs of
+                                 [ e0 ] -> e0
+                                 es -> "(" <> String.joinWith ", " es <> ")"
+                               sharedExprs = map (\k -> case lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                                 Just fk -> fieldKindBoxExpr fk ("__ro." <> recordFieldIdent renames k)
+                                 Nothing -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k of
+                                   Just rk -> refFieldBoxExpr rk ("__ro." <> recordFieldIdent renames k)
+                                   Nothing -> "__ro." <> recordFieldIdent renames k <> ".as_ref().unwrap().clone()") dp.detachedList
+                               sharedBody = case sharedExprs of
                                  [ e0 ] -> e0
                                  es -> "(" <> String.joinWith ", " es <> ")"
                                slowBinds = Array.mapWithIndex (\i k ->
@@ -522,7 +591,10 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                                slowRet = case dp.detachedList of
                                  [ _ ] -> "__d0"
                                  ks -> "(" <> String.joinWith ", " (Array.mapWithIndex (\i _ -> "__d" <> show i) ks) <> ")"
-                           in Just ("    " <> lhs <> " = if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut " <> baseVarName <> ") { " <> fastDropPrefix <> fastBody <> " } else { " <> slowDropPrefix <> String.joinWith " " slowBinds <> " " <> slowRet <> " };\n")
+                           in if useSharedDetach then
+                                Just ("    let mut __purust_rec_shared = false;\n    " <> lhs <> " = match purust_core::" <> rec.structName <> "::try_unique_mut_in_value(&mut " <> baseVarName <> ") { std::option::Option::Some(std::result::Result::Ok(__rm)) => { " <> fastDropPrefix <> fastBody <> " }, std::option::Option::Some(std::result::Result::Err(__ro)) => { __purust_rec_shared = true; " <> sharedBody <> " }, std::option::Option::None => { " <> slowDropPrefix <> String.joinWith " " slowBinds <> " " <> slowRet <> " } };\n")
+                              else
+                                Just ("    " <> lhs <> " = if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut " <> baseVarName <> ") { " <> fastDropPrefix <> fastBody <> " } else { " <> slowDropPrefix <> String.joinWith " " slowBinds <> " " <> slowRet <> " };\n")
                 _ -> Nothing
           in case directDetach of
             Just dd -> dd
@@ -555,18 +627,41 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
               fastAssigns = Array.mapWithIndex (\i (Prop k _) ->
                 let tTy = fromMaybe Any (Array.index stagedTargetTys i)
                     mFk = lookupRecordFieldKind reuseContext.typedRecordLayouts rec.structName k
+                    mRk = lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName k
                 in if isNothing mFk && Set.member k clearedSet then
-                     "std::mem::forget(std::mem::replace(&mut __rm." <> recordFieldIdent renames k <> ", std::option::Option::Some(" <> boxUnbox renames valueEnums globalClassFields currentMod Any tTy (valueName 0 i) <> ")));"
+                     let rhsVal = case mRk of
+                           Just FieldString ->
+                             if unwrapType tTy == String then valueName 0 i
+                             else "(" <> boxUnbox renames valueEnums globalClassFields currentMod Any tTy (valueName 0 i) <> ").into_purs_string()"
+                           Just rk ->
+                             refFieldStoreFromValue rk (boxUnbox renames valueEnums globalClassFields currentMod Any tTy (valueName 0 i))
+                           Nothing ->
+                             "std::option::Option::Some(" <> boxUnbox renames valueEnums globalClassFields currentMod Any tTy (valueName 0 i) <> ")"
+                     in "std::mem::forget(std::mem::replace(&mut __rm." <> recordFieldIdent renames k <> ", " <> rhsVal <> "));"
                    else
-                     emitRecordFieldMut mFk "__rm" (recordFieldIdent renames k) tTy (valueName 0 i)) reps
+                     emitRecordFieldMutWithRef mFk mRk "__rm" (recordFieldIdent renames k) tTy (valueName 0 i)) reps
               slowAssigns = Array.mapWithIndex (\i (Prop k _) ->
                 let tTy = fromMaybe Any (Array.index stagedTargetTys i)
                 in baseVarName <> ".__purust_dyn_set_slow(" <> show k <> ", " <> boxUnbox renames valueEnums globalClassFields currentMod Any tTy (valueName 0 i) <> ");") reps
-          in "if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut " <> baseVarName <> ") {\n        " <>
-             String.joinWith "\n        " fastAssigns <>
-             "\n    } else {\n        " <>
-             String.joinWith "\n        " slowAssigns <>
-             "\n    }"
+          in case sharedRebuildRec of
+            Just sr | useSharedDetach ->
+              "if __purust_rec_shared {\n        let __purust_rebuilt = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> baseVarName <> ").map(|__ro| " <> sr.rebuildExpr <> ");\n        if let std::option::Option::Some(__rb) = __purust_rebuilt { " <> baseVarName <> " = __rb; }\n    } else if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut " <> baseVarName <> ") {\n        " <>
+              String.joinWith "\n        " fastAssigns <>
+              "\n    } else {\n        " <>
+              String.joinWith "\n        " slowAssigns <>
+              "\n    }"
+            Just sr | isNothing detachPlan ->
+              "if purust_core::" <> rec.structName <> "::is_value(&" <> baseVarName <> ") {\n        if let std::option::Option::Some(__rb) = match purust_core::" <> rec.structName <> "::try_unique_mut_in_value(&mut " <> baseVarName <> ") {\n            std::option::Option::Some(std::result::Result::Ok(__rm)) => {\n                " <>
+              String.joinWith "\n                " fastAssigns <>
+              "\n                std::option::Option::None\n            }\n            std::option::Option::Some(std::result::Result::Err(__ro)) => std::option::Option::Some(" <> sr.rebuildExpr <> "),\n            std::option::Option::None => unreachable!(),\n        } {\n            " <> baseVarName <> " = __rb;\n        }\n    } else {\n        " <>
+              String.joinWith "\n        " slowAssigns <>
+              "\n    }"
+            _ ->
+              "if let std::option::Option::Some(__rm) = purust_core::" <> rec.structName <> "::make_mut_in_value(&mut " <> baseVarName <> ") {\n        " <>
+              String.joinWith "\n        " fastAssigns <>
+              "\n    } else {\n        " <>
+              String.joinWith "\n        " slowAssigns <>
+              "\n    }"
         _, _ -> setters 0 baseVarName plan
       normalResult =
         "{\n" <>
@@ -656,14 +751,18 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
                 let vCode = emitExpr renames valueEnums currentMod allZeroArity (leafReuse { targetUnboxedRet = Just (UnboxedClosedRecord childSn) }) (argLoopContext mbLoop) aritiesMap globalClassFields leafBound outerKeepAlive false v
                 in { bind: "let " <> tmp <> " = " <> vCode <> ";", assign: leafRm <> "." <> fIdent <> " = " <> tmp <> ";" }
               _ ->
-                let tTy = case mbFk of
+                let mbRk = lookupRecordRefFieldKind reuseContext.typedRecordLayouts np.leafRec.structName k
+                    tTy = case mbFk of
                       Just fk -> fieldKindExprType fk
-                      Nothing ->
-                        let vt = inferTypeExpr currentMod aritiesMap globalClassFields leafBound v
-                        in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
+                      Nothing -> case mbRk of
+                        Just FieldString -> String
+                        Just _ -> Any
+                        Nothing ->
+                          let vt = inferTypeExpr currentMod aritiesMap globalClassFields leafBound v
+                          in if isUnboxedRecordScalarTy vt then unwrapType vt else Any
                     vCode = stagedValueWith leafReuse leafBound outerKeepAlive tTy v
                 in { bind: "let " <> tmp <> " = " <> vCode <> ";"
-                   , assign: emitRecordFieldMut mbFk leafRm fIdent tTy tmp
+                   , assign: emitRecordFieldMutWithRef mbFk mbRk leafRm fIdent tTy tmp
                    }
           ) np.leafProps
           leafBody =
@@ -671,9 +770,12 @@ emitNormalUpdateArm { emitExpr, renames, valueEnums, currentMod, allZeroArity, r
             String.joinWith "\n" (map _.assign leafStaged) <> "\n__nu_ok = true;"
           wrapLevel idx =
             let rm = "__rm" <> show idx
+                prevStep = if idx > 0 then Array.index np.steps (idx - 1) else Nothing
                 mkMutCheck sn matExpr =
                   if idx == 0 then "purust_core::" <> sn <> "::make_mut_in_value(&mut " <> matExpr <> ")"
-                  else "(" <> matExpr <> ").as_mut().and_then(purust_core::" <> sn <> "::make_mut_in_value)"
+                  else case prevStep >>= \ps -> lookupRecordRefFieldKind reuseContext.typedRecordLayouts ps.rec.structName ps.key of
+                    Just (FieldBoxedRecord _) -> "(" <> matExpr <> ").as_mut().map(perceus_ptr::PerceusPtr::make_mut)"
+                    _ -> "(" <> matExpr <> ").as_mut().and_then(purust_core::" <> sn <> "::make_mut_in_value)"
             in if idx == depth then
                  let matExpr = if idx == 0 then baseVarName else "__rm" <> show (idx - 1) <> "." <> recordFieldIdent renames (fromMaybe "" (map _.key (Array.index np.steps (idx - 1))))
                  in "if let std::option::Option::Some(" <> rm <> ") = " <> mkMutCheck np.leafRec.structName matExpr <> " {\n" <> leafBody <> "\n}"

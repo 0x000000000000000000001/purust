@@ -368,6 +368,56 @@ jobs:
           '
           node tools/release/release-smoke.mjs --bin bin/purust.js --require-examples --lib-root ..
 
+  miri:
+    name: miri UB and strict-provenance check (linux-amd64)
+    needs: [plan, build-js]
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: purust/purust
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out purust
+        uses: actions/checkout@v4
+        with:
+          path: purust/purust
+          ref: ${{ startsWith(github.ref, 'refs/tags/') && github.ref || '' }}
+          fetch-depth: 0
+
+      - name: Verify checked-out source identity
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.8.0"
+          cache: npm
+          cache-dependency-path: purust/purust/package-lock.json
+
+      - name: Setup Rust nightly with Miri
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+
+      - name: Restore verified JS host and fetch pinned purust-* libraries
+        run: |
+          node tools/ci/fetch-bootstrap.mjs --deps --libs prelude,effect,console,arrays,st,lazy,exceptions,foldable-traversable,functions,integers,numbers,partial,record,refs,strings,unfoldable,unsafe-coerce,enums,ordered-collections
+          npm ci --ignore-scripts
+          node tools/ci/select-artifact.mjs --prefix js-host --dir "$RUNNER_TEMP/js-host"
+          (cd "$RUNNER_TEMP/js-host" && shasum -a 256 -c SHA256SUMS)
+          cp "$RUNNER_TEMP/js-host/bin/purust.js" bin/purust.js
+          ./node_modules/.bin/spago fetch
+
+      - name: Run Miri (perceus_ptr, generated core runtime, and purust-* library FFI)
+        run: PURUST_JS=1 CARGO_BUILD_JOBS=2 node tests/miri.mjs --require-libs
+
   benchmark-guard:
     name: polypurs benchmark guard (linux-amd64)
     needs: [plan, build]
@@ -681,10 +731,11 @@ jobs:
 
   finalize:
     name: qualify and attest (${{ matrix.target }})
-    needs: [plan, build, fixtures, libraries, benchmark-guard]
+    needs: [plan, build, miri, fixtures, libraries, benchmark-guard]
     if: >-
       needs.plan.result == 'success' &&
       needs.build.result == 'success' &&
+      needs.miri.result == 'success' &&
       needs.fixtures.result == 'success' &&
       needs.libraries.result == 'success' &&
       needs.benchmark-guard.result == 'success' &&

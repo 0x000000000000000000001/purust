@@ -154,16 +154,16 @@ const CHARTS = [
     ariaLabel:
       "End-to-end b8x compilation: PS to IR (mu), JS (iris, purs), and Rust (purust) (lower is better)",
     unit: "s",
-    maxVal: 200,
-    ticks: [0, 50, 100, 150, 200],
+    maxVal: 180,
+    ticks: [0, 30, 60, 90, 120, 150, 180],
     caption: "2,711 mod. · cold + 3 inc",
     plotLeft: 200,
     rows: [
-      { label: "PS → IR, mu", value: 2.68, bold: false },
+      { label: "PS → IR, mu", value: 1.66, bold: false },
       { label: "PS → JS, iris", value: 9.79, bold: false },
-      { label: "PS → Rust, purust --dev", value: 27.11, bold: true },
+      { label: "PS → Rust, purust --dev", value: 26.9, bold: true },
       { label: "PS → JS, purs", value: 48.21, bold: false },
-      { label: "PS → Rust, purust", value: 158.66, bold: true },
+      { label: "PS → Rust, purust", value: 138.99, bold: true },
     ],
   },
   {
@@ -174,12 +174,12 @@ const CHARTS = [
     title: "Ratio /JS",
     refValue: 1,
     refLabel: "1× JS",
-    maxVal: 4,
-    ticks: [0, 1, 2, 3, 4],
+    maxVal: 3.5,
+    ticks: [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5],
     caption: "2,711 mod. · cold + 3 inc",
     plotLeft: 200,
     rows: [
-      { label: "PS → IR, mu", value: 0.06, display: "0.06x", bold: false },
+      { label: "PS → IR, mu", value: 0.034, display: "0.034x", bold: false },
       { label: "PS → JS, iris", value: 0.2, display: "0.20x", bold: false },
       {
         label: "PS → Rust, purust --dev",
@@ -188,7 +188,7 @@ const CHARTS = [
         bold: true,
       },
       { label: "PS → JS, purs", value: 1.0, display: "1.00x", bold: false },
-      { label: "PS → Rust, purust", value: 3.29, display: "3.29x", bold: true },
+      { label: "PS → Rust, purust", value: 2.88, display: "2.88x", bold: true },
     ],
   },
   {
@@ -202,11 +202,11 @@ const CHARTS = [
     ticks: [0, 10, 20, 30, 40, 50, 60],
     plotLeft: 200,
     rows: [
-      { label: "PS → IR, mu", value: 0.35, bold: false },
-      { label: "PS → Rust, purust --dev", value: 5.98, bold: true },
+      { label: "PS → IR, mu", value: 0.33, bold: false },
+      { label: "PS → Rust, purust --dev", value: 5.93, bold: true },
       { label: "PS → JS, iris", value: 7.07, bold: false },
       { label: "PS → JS, purs", value: 22.29, bold: false },
-      { label: "PS → Rust, purust", value: 49.49, bold: true },
+      { label: "PS → Rust, purust", value: 44.39, bold: true },
     ],
   },
   {
@@ -218,11 +218,11 @@ const CHARTS = [
     caption: "2,711 mod. · 3 inc total",
     refValue: 1,
     refLabel: "1× JS",
-    maxVal: 3,
-    ticks: [0, 0.5, 1, 1.5, 2, 2.5, 3],
+    maxVal: 2.5,
+    ticks: [0, 0.5, 1, 1.5, 2, 2.5],
     plotLeft: 200,
     rows: [
-      { label: "PS → IR, mu", value: 0.016, display: "0.016x", bold: false },
+      { label: "PS → IR, mu", value: 0.015, display: "0.015x", bold: false },
       {
         label: "PS → Rust, purust --dev",
         value: 0.27,
@@ -231,7 +231,7 @@ const CHARTS = [
       },
       { label: "PS → JS, iris", value: 0.32, display: "0.32x", bold: false },
       { label: "PS → JS, purs", value: 1.0, display: "1.00x", bold: false },
-      { label: "PS → Rust, purust", value: 2.22, display: "2.22x", bold: true },
+      { label: "PS → Rust, purust", value: 1.99, display: "1.99x", bold: true },
     ],
   },
 ];

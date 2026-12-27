@@ -371,7 +371,7 @@ avlOpsLines =
   , "        arr.array_iter().map(|el| (__purust_str_prefix8_be(el.unwrap_string_ref()), el)).collect()"
   , "    };"
   , "    if pairs.is_empty() { return __purust_map_leaf(); }"
-  , "    pairs.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.unwrap_string_ref().cmp(b.1.unwrap_string_ref())));"
+  , "    pairs.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| purust_core::cmp_str_fast(a.1.unwrap_string_ref(), b.1.unwrap_string_ref())));"
   , "    let mut out: Vec<(crate::UnknownType, crate::UnknownType)> = Vec::with_capacity(pairs.len());"
   , "    for (_, k) in pairs {"
   , "        if let std::option::Option::Some(last) = out.last() {"

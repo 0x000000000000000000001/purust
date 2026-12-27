@@ -11,7 +11,12 @@
 -- | zero `Drop` glue, and structs <= 16 bytes live inline inside 24-byte `Value`.
 module Purust.Analysis.RecordLayouts
   ( RecordFieldKind(..)
-  , TypedRecordLayouts
+  , RecordRefFieldKind(..)
+  , TypedRecordLayouts(..)
+  , emptyTypedRecordLayouts
+  , fromCopyLayouts
+  , copyLayoutsOf
+  , refLayoutsOf
   , TypeVisitSet
   , newTypeVisitSet
   , markVisitedType
@@ -20,7 +25,11 @@ module Purust.Analysis.RecordLayouts
   , maxEmbeddedRecordDepth
   , maxStackRecordBytes
   , computeTypedRecordLayouts
+  , computeTypedRecordLayoutsWith
   , lookupRecordFieldKind
+  , lookupRecordRefFieldKind
+  , hasAnyRefFields
+  , referencedBoxedRecordTargets
   , fieldKindExprType
   , fieldKindMatchesType
   , fieldKindRustType
@@ -30,6 +39,12 @@ module Purust.Analysis.RecordLayouts
   , fieldKindStoreFromValue
   , fieldKindReadExpr
   , fieldKindStoreExpr
+  , refFieldRustType
+  , refFieldCoreBoxExpr
+  , refFieldBoxExpr
+  , refFieldTakeBoxExpr
+  , refFieldClearStmt
+  , refFieldStoreFromValue
   , scalarRecordFieldKind
   , specializedRecordStructName
   , resolveSpecializedRecordStruct
@@ -61,6 +76,7 @@ import PureScript.Backend.Optimizer.CoreFn (Ann(..), Bind(..), Binder(..), Bindi
 import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
 import Purust.DataLayout (isNullaryEnum)
 import Purust.Frontend.MuHost as MuHost
+import Purust.PerceusLowering as PerceusLowering
 
 foreign import data TypeVisitSet :: Type
 foreign import newTypeVisitSet :: Int -> TypeVisitSet
@@ -98,13 +114,98 @@ data RecordFieldKind
 derive instance eqRecordFieldKind :: Eq RecordFieldKind
 derive instance ordRecordFieldKind :: Ord RecordFieldKind
 
+data RecordRefFieldKind
+  = FieldString
+  | FieldBoxedRecord String
+  | FieldPerceus
+
+derive instance eqRecordRefFieldKind :: Eq RecordRefFieldKind
+derive instance ordRecordRefFieldKind :: Ord RecordRefFieldKind
+
 -- | Keyed by Rust struct name (e.g. `"Record_mass_vx_vy_vz_x_y_z"`) ->
--- | PureScript field label -> uniform unboxed field kind.
-type TypedRecordLayouts = Map String (Map String RecordFieldKind)
+-- | PureScript field label -> uniform unboxed Copy field kind (`copy`) or
+-- | uniform unboxed non-Copy owned carrier (`ref`). The two maps are strictly
+-- | disjoint per `(structName, field)`.
+newtype TypedRecordLayouts = TypedRecordLayouts
+  { copy :: Map String (Map String RecordFieldKind)
+  , ref :: Map String (Map String RecordRefFieldKind)
+  }
+
+emptyTypedRecordLayouts :: TypedRecordLayouts
+emptyTypedRecordLayouts = TypedRecordLayouts { copy: Map.empty, ref: Map.empty }
+
+fromCopyLayouts :: Map String (Map String RecordFieldKind) -> TypedRecordLayouts
+fromCopyLayouts copy = TypedRecordLayouts { copy, ref: Map.empty }
+
+copyLayoutsOf :: TypedRecordLayouts -> Map String (Map String RecordFieldKind)
+copyLayoutsOf (TypedRecordLayouts r) = r.copy
+
+refLayoutsOf :: TypedRecordLayouts -> Map String (Map String RecordRefFieldKind)
+refLayoutsOf (TypedRecordLayouts r) = r.ref
 
 lookupRecordFieldKind :: TypedRecordLayouts -> String -> String -> Maybe RecordFieldKind
-lookupRecordFieldKind layouts structName field =
-  Map.lookup structName layouts >>= Map.lookup field
+lookupRecordFieldKind (TypedRecordLayouts r) structName field =
+  Map.lookup structName r.copy >>= Map.lookup field
+
+lookupRecordRefFieldKind :: TypedRecordLayouts -> String -> String -> Maybe RecordRefFieldKind
+lookupRecordRefFieldKind (TypedRecordLayouts r) structName field =
+  Map.lookup structName r.ref >>= Map.lookup field
+
+hasAnyRefFields :: TypedRecordLayouts -> String -> Boolean
+hasAnyRefFields (TypedRecordLayouts r) structName = case Map.lookup structName r.ref of
+  Just fm -> not (Map.isEmpty fm)
+  Nothing -> false
+
+referencedBoxedRecordTargets :: TypedRecordLayouts -> Set String
+referencedBoxedRecordTargets (TypedRecordLayouts r) =
+  foldl (\acc fm ->
+    foldl (\s rk -> case rk of
+      FieldBoxedRecord sn -> Set.insert sn s
+      _ -> s
+    ) acc (Map.values fm)
+  ) Set.empty (Map.values r.ref)
+
+refFieldRustType :: RecordRefFieldKind -> String
+refFieldRustType = case _ of
+  FieldString -> "PursString"
+  FieldBoxedRecord sn -> "Option<perceus_ptr::PerceusPtr<" <> sn <> ">>"
+  FieldPerceus -> "Option<PurustPerceus>"
+
+refFieldCoreBoxExpr :: RecordRefFieldKind -> String -> String
+refFieldCoreBoxExpr kind expr = case kind of
+  FieldString -> "Value::SharedString((" <> expr <> ").clone())"
+  FieldBoxedRecord sn -> sn <> "::from_perceus_into_value((" <> expr <> ").as_ref().unwrap().clone())"
+  FieldPerceus -> "Value::FastPerceus((" <> expr <> ").as_ref().unwrap().clone())"
+
+refFieldBoxExpr :: RecordRefFieldKind -> String -> String
+refFieldBoxExpr kind expr = case kind of
+  FieldString -> "purust_core::Value::SharedString((" <> expr <> ").clone())"
+  FieldBoxedRecord sn -> "purust_core::" <> sn <> "::from_perceus_into_value((" <> expr <> ").as_ref().unwrap().clone())"
+  FieldPerceus -> "purust_core::Value::FastPerceus((" <> expr <> ").as_ref().unwrap().clone())"
+
+refFieldTakeBoxExpr :: RecordRefFieldKind -> String -> String
+refFieldTakeBoxExpr kind expr = case kind of
+  FieldString -> "purust_core::Value::SharedString(std::mem::take(&mut " <> expr <> "))"
+  FieldBoxedRecord sn -> "purust_core::" <> sn <> "::from_perceus_into_value((" <> expr <> ").take().unwrap())"
+  FieldPerceus -> "purust_core::Value::FastPerceus((" <> expr <> ").take().unwrap())"
+
+refFieldClearStmt :: RecordRefFieldKind -> String -> String
+refFieldClearStmt kind expr = case kind of
+  FieldString -> expr <> " = purust_core::PursString::EMPTY;"
+  FieldBoxedRecord _ -> expr <> " = std::option::Option::None;"
+  FieldPerceus -> expr <> " = std::option::Option::None;"
+
+refFieldStoreFromValue :: RecordRefFieldKind -> String -> String
+refFieldStoreFromValue kind valExpr = case kind of
+  FieldString -> "(" <> valExpr <> ").into_purs_string()"
+  FieldBoxedRecord sn -> "std::option::Option::Some(purust_core::" <> sn <> "::into_perceus_from_value(" <> valExpr <> "))"
+  FieldPerceus -> "std::option::Option::Some((" <> valExpr <> ").into_purust_perceus())"
+
+refFieldByteSize :: RecordRefFieldKind -> Int
+refFieldByteSize = case _ of
+  FieldString -> 16
+  FieldBoxedRecord _ -> 8
+  FieldPerceus -> 16
 
 peelFieldType :: ExprType -> ExprType
 peelFieldType = case _ of
@@ -241,7 +342,9 @@ recordStackBytes layouts structName fields =
     let
       step acc f = case lookupRecordFieldKind layouts structName f of
         Just fk -> { raw: acc.raw + fieldKindByteSize fk, maxA: max acc.maxA (fieldKindAlign fk) }
-        Nothing -> { raw: acc.raw + 32, maxA: max acc.maxA 8 }
+        Nothing -> case lookupRecordRefFieldKind layouts structName f of
+          Just rk -> { raw: acc.raw + refFieldByteSize rk, maxA: max acc.maxA 8 }
+          Nothing -> { raw: acc.raw + 32, maxA: max acc.maxA 8 }
       st = Array.foldl step { raw: 0, maxA: 1 } fields
     in ((st.raw + st.maxA - 1) / st.maxA) * st.maxA
 
@@ -274,6 +377,8 @@ isInlineCopyRecord layouts structName fields =
 
 data FieldObs
   = ObsScalar RecordFieldKind
+  | ObsString
+  | ObsPerceusAdt
   | ObsRecord String (Maybe (Array (Tuple String RecordFieldKind)))
   | ObsConflict
 
@@ -281,6 +386,8 @@ derive instance eqFieldObs :: Eq FieldObs
 
 mergeObs :: FieldObs -> FieldObs -> FieldObs
 mergeObs (ObsScalar a) (ObsScalar b) | a == b = ObsScalar a
+mergeObs ObsString ObsString = ObsString
+mergeObs ObsPerceusAdt ObsPerceusAdt = ObsPerceusAdt
 mergeObs (ObsRecord a1 s1) (ObsRecord a2 s2) | a1 == a2 =
   ObsRecord a1 (if s1 == s2 then s1 else Nothing)
 mergeObs _ _ = ObsConflict
@@ -307,14 +414,14 @@ kindTag = case _ of
   FieldRecord sn _ _ -> "R_" <> sn
 
 valueEnumFieldsFromLayouts :: TypedRecordLayouts -> Array { modName :: String, enumName :: String, enumId :: Int }
-valueEnumFieldsFromLayouts layouts =
+valueEnumFieldsFromLayouts (TypedRecordLayouts r) =
   let
     collected = foldl (\acc fieldMap ->
       foldl (\a fk -> case fk of
         FieldValueEnum modName enumName enumId -> Map.insert enumId { modName, enumName, enumId } a
         _ -> a
       ) acc (Map.values fieldMap)
-    ) Map.empty (Map.values layouts)
+    ) Map.empty (Map.values r.copy)
   in
     Array.fromFoldable (Map.values collected)
 
@@ -323,28 +430,28 @@ specializedRecordStructName baseStructName kinds =
   "Typed" <> baseStructName <> "__" <> String.joinWith "_" (map kindTag kinds)
 
 resolveSpecializedRecordStruct :: TypedRecordLayouts -> String -> Array (Tuple String ExprType) -> String
-resolveSpecializedRecordStruct layouts baseStructName fields =
+resolveSpecializedRecordStruct (TypedRecordLayouts r) baseStructName fields =
   let sorted = Array.sortWith (\(Tuple k _) -> k) fields
   in case traverse (\(Tuple _ t) -> scalarRecordFieldKind t) sorted of
     Just kinds | not (Array.null kinds) ->
       let specName = specializedRecordStructName baseStructName kinds
-      in if Map.member specName layouts then specName else baseStructName
+      in if Map.member specName r.copy then specName else baseStructName
     _ -> baseStructName
 
 specializedShapesFromLayouts :: TypedRecordLayouts -> Array { structName :: String, fields :: Array String }
-specializedShapesFromLayouts layouts =
+specializedShapesFromLayouts (TypedRecordLayouts r) =
   Array.mapMaybe (\(Tuple structName fieldMap) ->
     if String.take 5 structName == "Typed" then
       Just { structName, fields: Array.fromFoldable (Map.keys fieldMap) }
     else Nothing
-  ) (Map.toUnfoldable layouts)
+  ) (Map.toUnfoldable r.copy)
 
 matchesTargetRecordStruct :: (Array String -> String) -> TypedRecordLayouts -> String -> Array String -> Boolean
-matchesTargetRecordStruct structNameOf layouts targetSn propKeys =
+matchesTargetRecordStruct structNameOf (TypedRecordLayouts r) targetSn propKeys =
   let baseSn = structNameOf propKeys
   in if baseSn == targetSn then true
      else if String.take 5 targetSn == "Typed" then
-       case Map.lookup targetSn layouts of
+       case Map.lookup targetSn r.copy of
          Just fm -> Set.fromFoldable propKeys == Set.fromFoldable (Map.keys fm)
          Nothing -> false
      else false
@@ -361,7 +468,18 @@ computeTypedRecordLayouts
   -> String
   -> Array (Module Ann)
   -> TypedRecordLayouts
-computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
+computeTypedRecordLayouts = computeTypedRecordLayoutsWith false Map.empty Set.empty
+
+computeTypedRecordLayoutsWith
+  :: Boolean
+  -> Map String String
+  -> Set String
+  -> (Array String -> String)
+  -> Set String
+  -> String
+  -> Array (Module Ann)
+  -> TypedRecordLayouts
+computeTypedRecordLayoutsWith threaded ffiByMod knownStructNames structNameOf classStructs allFfiContent modules =
   let
     recordFieldObs structName field obs st =
       if Set.member structName st.blockedStructs then st
@@ -410,18 +528,56 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
          ) acc m.dataDecls
     ) Set.empty modules
 
+    perceusEligibleAdts :: Set String
+    perceusEligibleAdts =
+      if not threaded then Set.empty
+      else PerceusLowering.precomputePerceusTypes $ map (\(Module m) ->
+        let dotted = unwrap m.name
+            mn = String.replaceAll (Pattern ".") (Replacement "_") dotted
+            dataAdts = Array.mapMaybe (\d ->
+              if not (isSpecialEnumMod mn) && not (Array.null d.constructors) && d.name /= "Void"
+                 && not (mn == "Data_Float32" && d.name == "Float32")
+                 && not (isNullaryEnum d && Array.length d.constructors <= 255)
+              then Just (sanitizeIdentPure d.name)
+              else Nothing
+            ) m.dataDecls
+            classAdts = map (sanitizeIdentPure <<< _.name) m.classDecls
+        in { modKey: mn
+           , adts: dataAdts <> classAdts
+           , ffiContent: fromMaybe "" (Map.lookup dotted ffiByMod)
+           }
+      ) modules
+
+    eligiblePerceusData :: Set (Tuple String String)
+    eligiblePerceusData =
+      if not threaded || Set.isEmpty perceusEligibleAdts then Set.empty
+      else Array.foldl (\acc (Module m) ->
+        let mn = String.replaceAll (Pattern ".") (Replacement "_") (unwrap m.name)
+        in if isSpecialEnumMod mn || mn == "Data_ArrayBuffer_Types" then acc
+           else Array.foldl (\a d ->
+             if not (Array.null d.constructors) && not (isNullaryEnum d) && d.name /= "Void"
+                && not (mn == "Data_Float32" && d.name == "Float32")
+                && Set.member (mn <> "::" <> sanitizeIdentPure d.name) perceusEligibleAdts then
+               Set.insert (Tuple mn d.name) a
+             else a
+           ) acc m.dataDecls
+      ) Set.empty modules
+
     obsKindOf :: ExprType -> FieldObs
     obsKindOf ty = case peelFieldType ty of
       Int -> ObsScalar FieldInt
       Number -> ObsScalar FieldNumber
       Boolean -> ObsScalar FieldBoolean
       Char -> ObsScalar FieldChar
+      String -> ObsString
       ADT className fqn _ ->
         let mn = String.replaceAll (Pattern ".") (Replacement "_") (String.joinWith "_" (Array.dropEnd 1 fqn))
             cn = fromMaybe className (Array.last fqn)
         in if mn == "Data_Float32" && cn == "Float32" then ObsScalar FieldFloat32
            else if Set.member (Tuple mn cn) eligibleValueEnums
            then ObsScalar (FieldValueEnum mn cn 0)
+           else if Set.member (Tuple mn cn) eligiblePerceusData
+           then ObsPerceusAdt
            else ObsConflict
       Record (Row childFs Nothing) ->
         let cLabels = map (\(Tuple k _) -> k) childFs
@@ -673,7 +829,7 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
 
     -- Bottom-up bounded-depth fixpoint embedding acyclic all-Copy closed child
     -- records (<= maxEmbeddedRecordFieldBytes) as direct struct fields.
-    copyStructMetrics :: TypedRecordLayouts -> String -> Maybe { bytes :: Int, align :: Int }
+    copyStructMetrics :: Map String (Map String RecordFieldKind) -> String -> Maybe { bytes :: Int, align :: Int }
     copyStructMetrics layouts sn =
       if Set.member sn finalState.blockedStructs || String.contains (Pattern sn) allFfiContent || sn == "Record_a" then
         Nothing
@@ -693,7 +849,7 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
               paddedB = ((rawB + maxA - 1) / maxA) * maxA
           in if paddedB > 0 && paddedB <= maxEmbeddedRecordFieldBytes then Just { bytes: paddedB, align: maxA } else Nothing
 
-    resolveEmbeddedChild :: TypedRecordLayouts -> String -> String -> Maybe (Array (Tuple String RecordFieldKind)) -> Maybe RecordFieldKind
+    resolveEmbeddedChild :: Map String (Map String RecordFieldKind) -> String -> String -> Maybe (Array (Tuple String RecordFieldKind)) -> Maybe RecordFieldKind
     resolveEmbeddedChild layouts parentSn childBaseSn mbScalars =
       if childBaseSn == parentSn then Nothing
       else case copyStructMetrics layouts childBaseSn of
@@ -705,7 +861,7 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
                else map (\m -> FieldRecord specSn m.bytes m.align) (copyStructMetrics layouts specSn)
           _ -> Nothing
 
-    embedStep :: Int -> TypedRecordLayouts -> TypedRecordLayouts
+    embedStep :: Int -> Map String (Map String RecordFieldKind) -> Map String (Map String RecordFieldKind)
     embedStep remDepth layouts
       | remDepth <= 0 = layouts
       | otherwise =
@@ -741,5 +897,48 @@ computeTypedRecordLayouts structNameOf classStructs allFfiContent modules =
     assignEnumId = case _ of
       FieldValueEnum mn en _ -> FieldValueEnum mn en (fromMaybe 0 (Map.lookup (Tuple mn en) enumIdMap))
       other -> other
+
+    copyLayouts = map (map assignEnumId) rawLayouts
+
+    specializedBaseStructs :: Set String
+    specializedBaseStructs =
+      foldl (\acc (Tuple baseName _) ->
+        let hasConflict = case Map.lookup baseName finalState.closedFields of
+              Just fm -> Array.any (\obs -> case obs of
+                ObsScalar _ -> false
+                _ -> true) (Array.fromFoldable (Map.values fm))
+              Nothing -> false
+        in if hasConflict then Set.insert baseName acc else acc
+      ) Set.empty (Map.toUnfoldable finalState.scalarVariants :: Array (Tuple String _))
+
+    isInlineChild sn = case copyStructMetrics copyLayouts sn of
+      Just m -> m.bytes <= maxInlineValueRecordBytes
+      Nothing -> false
+
+    canBoxRecordTarget childSn =
+      Set.member childSn knownStructNames
+        && childSn /= "Record_a"
+        && not (Set.member childSn finalState.blockedStructs)
+        && not (String.contains (Pattern childSn) allFfiContent)
+        && not (Set.member childSn specializedBaseStructs)
+        && not (isInlineChild childSn)
+
+    refLayouts =
+      Map.mapMaybeWithKey (\sName obsMap ->
+        if Set.member sName finalState.blockedStructs || String.contains (Pattern sName) allFfiContent then
+          Nothing
+        else
+          let
+            copyFm = fromMaybe Map.empty (Map.lookup sName copyLayouts)
+            keptRef = Map.mapMaybeWithKey (\k obs ->
+              if Map.member k copyFm then Nothing
+              else case obs of
+                ObsString -> Just FieldString
+                ObsPerceusAdt -> Just FieldPerceus
+                ObsRecord childBaseSn _ | canBoxRecordTarget childBaseSn -> Just (FieldBoxedRecord childBaseSn)
+                _ -> Nothing
+            ) obsMap
+          in if Map.isEmpty keptRef then Nothing else Just keptRef
+      ) finalState.closedFields
   in
-    map (map assignEnumId) rawLayouts
+    TypedRecordLayouts { copy: copyLayouts, ref: refLayouts }

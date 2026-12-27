@@ -15,6 +15,7 @@ module Purust.CodeGen.TypeRepr.STArray
   , stArrGetOptTyped
   , isUnboxedRecordScalarTy
   , emitRecordFieldMut
+  , emitRecordFieldMutWithRef
   , boxScalarForRecordSetter
   , stWorkerRetRustType
   , boxSTWorkerRet
@@ -32,7 +33,7 @@ import Data.String as String
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.Tuple (Tuple)
 import PureScript.Backend.Optimizer.CoreFn (ExprType(..))
-import Purust.Analysis.RecordLayouts (RecordFieldKind, TypedRecordLayouts, fieldKindMatchesType, fieldKindStoreExpr, fieldKindStoreFromValue)
+import Purust.Analysis.RecordLayouts (RecordFieldKind, RecordRefFieldKind(..), TypedRecordLayouts, fieldKindMatchesType, fieldKindStoreExpr, fieldKindStoreFromValue, refFieldStoreFromValue)
 import Purust.CodeGen.TypeRepr.Boxing (boxUnboxPure)
 import Purust.CodeGen.TypeRepr.Render (codegenExprTypeWithValueEnumsPure, isFloat32Type, unwrapType)
 import Purust.CodeGen.TypeRepr.UnboxedRet (boxUnboxedRet, sharedAdtUnboxInner, unboxedRetRustType)
@@ -151,19 +152,28 @@ isUnboxedRecordScalarTy t = case unwrapType t of
   _ -> isFloat32Type t
 
 emitRecordFieldMut :: Maybe RecordFieldKind -> String -> String -> ExprType -> String -> String
-emitRecordFieldMut mbFk rmVar fIdent valTy valExpr = case mbFk of
+emitRecordFieldMut mbFk = emitRecordFieldMutWithRef mbFk Nothing
+
+emitRecordFieldMutWithRef :: Maybe RecordFieldKind -> Maybe RecordRefFieldKind -> String -> String -> ExprType -> String -> String
+emitRecordFieldMutWithRef mbFk mbRk rmVar fIdent valTy valExpr = case mbFk of
   Just fk ->
     if fieldKindMatchesType fk valTy then
       rmVar <> "." <> fIdent <> " = " <> fieldKindStoreExpr fk valExpr <> ";"
     else
       rmVar <> "." <> fIdent <> " = " <> fieldKindStoreFromValue fk valExpr <> ";"
-  Nothing -> case unwrapType valTy of
-    Int -> "if let std::option::Option::Some(purust_core::Value::Int(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_int(" <> valExpr <> ")); }"
-    Number -> "if let std::option::Option::Some(purust_core::Value::Number(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_number(" <> valExpr <> ")); }"
-    Boolean -> "if let std::option::Option::Some(purust_core::Value::Bool(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_bool(" <> valExpr <> ")); }"
-    Char -> "if let std::option::Option::Some(purust_core::Value::Char(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_char(" <> valExpr <> ")); }"
-    _ | isFloat32Type valTy -> "if let std::option::Option::Some(purust_core::Value::Float32(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_float32(" <> valExpr <> ")); }"
-    _ -> rmVar <> "." <> fIdent <> " = std::option::Option::Some(" <> valExpr <> ");"
+  Nothing -> case mbRk of
+    Just FieldString ->
+      if unwrapType valTy == String then rmVar <> "." <> fIdent <> " = " <> valExpr <> ";"
+      else rmVar <> "." <> fIdent <> " = (" <> valExpr <> ").into_purs_string();"
+    Just rk ->
+      rmVar <> "." <> fIdent <> " = " <> refFieldStoreFromValue rk valExpr <> ";"
+    Nothing -> case unwrapType valTy of
+      Int -> "if let std::option::Option::Some(purust_core::Value::Int(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_int(" <> valExpr <> ")); }"
+      Number -> "if let std::option::Option::Some(purust_core::Value::Number(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_number(" <> valExpr <> ")); }"
+      Boolean -> "if let std::option::Option::Some(purust_core::Value::Bool(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_bool(" <> valExpr <> ")); }"
+      Char -> "if let std::option::Option::Some(purust_core::Value::Char(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_char(" <> valExpr <> ")); }"
+      _ | isFloat32Type valTy -> "if let std::option::Option::Some(purust_core::Value::Float32(ref mut __sf)) = " <> rmVar <> "." <> fIdent <> " { *__sf = " <> valExpr <> "; } else { " <> rmVar <> "." <> fIdent <> " = std::option::Option::Some(crate::mk_float32(" <> valExpr <> ")); }"
+      _ -> rmVar <> "." <> fIdent <> " = std::option::Option::Some(" <> valExpr <> ");"
 
 boxScalarForRecordSetter :: ExprType -> String -> String
 boxScalarForRecordSetter valTy valExpr = case unwrapType valTy of

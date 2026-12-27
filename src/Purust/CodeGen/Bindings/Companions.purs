@@ -475,8 +475,7 @@ emitUncurriedBinding { emitExpr, threaded, renames, valueEnums, modNameStr, allZ
         wrapperBody =
           if allAnySig then dynWrapperBody
           else
-            "purust_core::Value::mk_typed_func::<" <> typedFuncTyStr <> ">(" <> dynWrapperBody <>
-            ", purust_core::Func" <> show n <> "::Static(" <> fnCompanionName <> " as fn(" <> String.joinWith ", " typedArgStrs <> ") -> " <> companionRetStr <> "))"
+            "purust_core::Value::mk_typed_func_lazy::<" <> typedFuncTyStr <> ", _>(purust_core::Func" <> show n <> "::Static(" <> fnCompanionName <> " as fn(" <> String.joinWith ", " typedArgStrs <> ") -> " <> companionRetStr <> "), |_: " <> typedFuncTyStr <> "| " <> dynWrapperBody <> ")"
       in
         companionFn <>
         "pub fn " <> identName <> "() -> " <> retCode <> " {\n" <>

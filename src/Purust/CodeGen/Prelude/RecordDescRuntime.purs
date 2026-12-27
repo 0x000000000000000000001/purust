@@ -16,7 +16,12 @@ recordDescRuntimeSource hasValueEnums =
   "    Bool,\n" <>
   "    Char,\n" <>
   "    ValueEnum(u16),\n" <>
+  "    String,\n" <>
+  "    Perceus,\n" <>
+  "    BoxedRecord(&'static RecordVTable),\n" <>
   "}\n\n" <>
+  "#[cfg(target_pointer_width = \"64\")]\n" <>
+  "const _: () = assert!(std::mem::size_of::<Option<perceus_ptr::PerceusPtr<()>>>() == std::mem::size_of::<*mut u8>());\n\n" <>
   "#[derive(Clone, Copy)]\n" <>
   "pub struct RecordFieldDesc {\n" <>
   "    pub name: &'static str,\n" <>
@@ -38,6 +43,15 @@ recordDescRuntimeSource hasValueEnums =
     "        RecordFieldTag::ValueEnum(id) => Some(std::borrow::Cow::Owned(__purust_box_value_enum(id as usize, unsafe { *(fp as *const u8) }))),\n"
   else
     "        RecordFieldTag::ValueEnum(_) => unreachable!(),\n") <>
+  "        RecordFieldTag::String => Some(std::borrow::Cow::Owned(Value::SharedString((unsafe { &*(fp as *const PursString) }).clone()))),\n" <>
+  "        RecordFieldTag::Perceus => (unsafe { &*(fp as *const Option<PurustPerceus>) }).as_ref().map(|p| std::borrow::Cow::Owned(Value::FastPerceus(p.clone()))),\n" <>
+  "        RecordFieldTag::BoxedRecord(vt) => {\n" <>
+  "            let raw = unsafe { *(fp as *const *mut u8) };\n" <>
+  "            if raw.is_null() { None } else {\n" <>
+  "                unsafe { perceus_ptr::inc_raw_u32(raw); }\n" <>
+  "                Some(std::borrow::Cow::Owned(Value::Record(unsafe { PurustRecord::from_raw_parts(raw, vt) })))\n" <>
+  "            }\n" <>
+  "        }\n" <>
   "    }\n" <>
   "}\n\n" <>
   "#[inline(never)]\n" <>
@@ -83,8 +97,19 @@ recordDescRuntimeSource hasValueEnums =
   "#[inline(never)]\n" <>
   "pub unsafe fn __purust_desc_freeze(base: *const u8, desc: &[RecordFieldDesc]) {\n" <>
   "    for d in desc {\n" <>
-  "        if matches!(d.tag, RecordFieldTag::Value) {\n" <>
-  "            unsafe { (&*(base.add(d.offset as usize) as *const Option<Value>)).freeze_immortal(); }\n" <>
+  "        let fp = unsafe { base.add(d.offset as usize) };\n" <>
+  "        match d.tag {\n" <>
+  "            RecordFieldTag::Value => unsafe { (&*(fp as *const Option<Value>)).freeze_immortal(); },\n" <>
+  "            RecordFieldTag::String => unsafe { (&*(fp as *const PursString)).freeze_immortal(); },\n" <>
+  "            RecordFieldTag::Perceus => unsafe { (&*(fp as *const Option<PurustPerceus>)).freeze_immortal(); },\n" <>
+  "            RecordFieldTag::BoxedRecord(vt) => {\n" <>
+  "                let raw = unsafe { *(fp as *const *mut u8) };\n" <>
+  "                if !raw.is_null() {\n" <>
+  "                    let tmp = std::mem::ManuallyDrop::new(unsafe { PurustRecord::from_raw_parts(raw, vt) });\n" <>
+  "                    unsafe { (vt.freeze_raw)(&tmp); }\n" <>
+  "                }\n" <>
+  "            }\n" <>
+  "            _ => {}\n" <>
   "        }\n" <>
   "    }\n" <>
   "}\n\n" <>
@@ -146,6 +171,32 @@ recordDescRuntimeSource hasValueEnums =
     "            Ok(())\n" <>
     "        } else { Err(value) },\n"
   else "") <>
+  "        (RecordFieldTag::String, Value::SharedString(_) | Value::String(_)) => {\n" <>
+  "            let sv = value.into_purs_string();\n" <>
+  "            unsafe { __purust_ensure_unique_fast(r); }\n" <>
+  "            unsafe { *(r.ptr.0.add(r.vtable.data_offset as usize + d.offset as usize) as *mut PursString) = sv; }\n" <>
+  "            Ok(())\n" <>
+  "        }\n" <>
+  "        (RecordFieldTag::Perceus, Value::FastPerceus(_)) => {\n" <>
+  "            let sv = value.into_purust_perceus();\n" <>
+  "            unsafe { __purust_ensure_unique_fast(r); }\n" <>
+  "            unsafe { *(r.ptr.0.add(r.vtable.data_offset as usize + d.offset as usize) as *mut Option<PurustPerceus>) = Some(sv); }\n" <>
+  "            Ok(())\n" <>
+  "        }\n" <>
+  "        (RecordFieldTag::BoxedRecord(vt), Value::Record(rec)) if rec.is_vtable(vt) => {\n" <>
+  "            let new_raw = {\n" <>
+  "                let md = std::mem::ManuallyDrop::new(value);\n" <>
+  "                if let Value::Record(ref rc) = *md { rc.as_raw_u8() } else { unreachable!() }\n" <>
+  "            };\n" <>
+  "            unsafe { __purust_ensure_unique_fast(r); }\n" <>
+  "            let slot = unsafe { r.ptr.0.add(r.vtable.data_offset as usize + d.offset as usize) as *mut *mut u8 };\n" <>
+  "            let old_raw = unsafe { *slot };\n" <>
+  "            unsafe { *slot = new_raw; }\n" <>
+  "            if !old_raw.is_null() && !unsafe { perceus_ptr::dec_shared_raw_u32(old_raw) } {\n" <>
+  "                unsafe { (vt.drop_unique_rc)(old_raw); }\n" <>
+  "            }\n" <>
+  "            Ok(())\n" <>
+  "        }\n" <>
   "        _ => Err(value),\n" <>
   "    }\n" <>
   "}\n\n" <>
@@ -179,6 +230,9 @@ recordDescRuntimeSource hasValueEnums =
     "            RecordFieldTag::ValueEnum(id) => unsafe { *(fp as *mut u8) = raw.and_then(|v| __purust_unbox_value_enum(id as usize, &v)).unwrap_or(0u8); },\n"
   else
     "            RecordFieldTag::ValueEnum(_) => unreachable!(),\n") <>
+  "            RecordFieldTag::String => unsafe { *(fp as *mut PursString) = raw.map(|v| v.into_purs_string()).unwrap_or_default(); },\n" <>
+  "            RecordFieldTag::Perceus => unsafe { *(fp as *mut Option<PurustPerceus>) = raw.map(|v| v.into_purust_perceus()); },\n" <>
+  "            RecordFieldTag::BoxedRecord(_) => unreachable!(),\n" <>
   "        }\n" <>
   "    }\n" <>
   "}\n\n" <>
@@ -197,6 +251,7 @@ recordDescRuntimeSource hasValueEnums =
   "struct SyncRecordPtr(*mut u8);\n" <>
   "unsafe impl Send for SyncRecordPtr {}\n" <>
   "unsafe impl Sync for SyncRecordPtr {}\n\n" <>
+  "#[repr(C)]\n" <>
   "pub struct PurustRecord {\n" <>
   "    ptr: SyncRecordPtr,\n" <>
   "    vtable: &'static RecordVTable,\n" <>
@@ -207,9 +262,13 @@ recordDescRuntimeSource hasValueEnums =
   "        Self { ptr: SyncRecordPtr(p.into_raw()), vtable }\n" <>
   "    }\n" <>
   "    #[inline(always)]\n" <>
+  "    pub unsafe fn from_raw_parts(raw: *mut u8, vtable: &'static RecordVTable) -> Self {\n" <>
+  "        Self { ptr: SyncRecordPtr(raw), vtable }\n" <>
+  "    }\n" <>
+  "    #[inline(always)]\n" <>
   "    pub fn as_raw_u8(&self) -> *mut u8 { self.ptr.0 }\n" <>
   "    #[inline(always)]\n" <>
-  "    pub fn identity_ptr(&self) -> usize { self.ptr.0 as usize }\n" <>
+  "    pub fn identity_ptr(&self) -> usize { self.ptr.0.addr() }\n" <>
   "    #[inline(always)]\n" <>
   "    pub fn ptr_eq(&self, other: &Self) -> bool { self.ptr.0 == other.ptr.0 }\n" <>
   "    #[inline(always)]\n" <>

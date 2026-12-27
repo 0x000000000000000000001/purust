@@ -16,7 +16,7 @@ import Data.Tuple (Tuple(..))
 import Data.Set as Set
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), fieldKindBoxExpr, lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), fieldKindBoxExpr, lookupRecordFieldKind, lookupRecordRefFieldKind, refFieldBoxExpr)
 import Purust.CodeGen.Types (EmitExprFn, LoopContext, ReuseContext)
 import Purust.CodeGen.TypeRepr (boxUnbox, closedRecordStruct, codegenExprTypeWithValueEnums, directCallName, extractAllArgTypes, extractDirectAbsParams, extractShowRecordFields, freeVariables, localVarName, recordFieldIdent, sanitizeIdent, stripCodegenWrappers, unwrapType)
 import Purust.CodeGen.Ir.Core (inferTypeExpr)
@@ -107,9 +107,14 @@ emitRecordIntrinsicCall emitExpr renames valueEnums currentMod allZeroArity reus
                         Just FieldChar, Just "Data_Show_showChar" ->
                           "purust_core::purust_show_char_into(&mut __sr_out, __rr." <> fIdent <> ");"
                         Just fk, _ ->
-                          "{ let __sr_v = std::borrow::Cow::Owned(" <> fieldKindBoxExpr fk ("__rr." <> fIdent) <> "); " <> fmtShowVal f dictAlive <> " }"
-                        Nothing, _ ->
-                          "{ let __sr_v = std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()); " <> fmtShowVal f dictAlive <> " }"
+                          "{ let __sr_v: std::borrow::Cow<'_, crate::UnknownType> = std::borrow::Cow::Owned(" <> fieldKindBoxExpr fk ("__rr." <> fIdent) <> "); " <> fmtShowVal f dictAlive <> " }"
+                        Nothing, mbShowDict -> case lookupRecordRefFieldKind reuseContext.typedRecordLayouts rec.structName f.label, mbShowDict of
+                          Just FieldString, Just "Data_Show_showString" ->
+                            "purust_core::purust_show_string_into(&mut __sr_out, __rr." <> fIdent <> ".as_str());"
+                          Just rk, _ ->
+                            "{ let __sr_v: std::borrow::Cow<'_, crate::UnknownType> = std::borrow::Cow::Owned(" <> refFieldBoxExpr rk ("__rr." <> fIdent) <> "); " <> fmtShowVal f dictAlive <> " }"
+                          Nothing, _ ->
+                            "{ let __sr_v = std::borrow::Cow::Borrowed(__rr." <> fIdent <> ".as_ref().unwrap()); " <> fmtShowVal f dictAlive <> " }"
                   in "if let std::option::Option::Some(__rr) = purust_core::" <> rec.structName <> "::borrow_from_value(&" <> sideVar <> ") { " <> fastStmt <> " } else " <> fallback
                 _ -> fallback
             peelUpdateSide e = case stripCodegenWrappers e of

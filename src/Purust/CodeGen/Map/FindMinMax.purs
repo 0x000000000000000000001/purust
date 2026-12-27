@@ -25,7 +25,7 @@ import Purust.CodeGen.TypeRepr (localIdentOf, boxUnbox, closedRecordStruct, code
 import Purust.CodeGen.Types (ExprCtx, LoopContext, ReuseContext, UnboxedRetKind(..))
 import Purust.MapIntrinsics (KeyOrd(..), MapCall(..))
 import Purust.MapIntrinsics as MapIntrinsics
-import Purust.Analysis.RecordLayouts (lookupRecordFieldKind)
+import Purust.Analysis.RecordLayouts (lookupRecordFieldKind, lookupRecordRefFieldKind)
 
 data MapUpdLeaf
   = LeafDelete
@@ -276,6 +276,7 @@ tryEmitFusedFindMinMaxAlter ctx justReuse justBound newMbLoop spec = do
   rec <- closedRecordStruct ctx.reuseContext.typedRecordLayouts ctx.renames ctx.reuseContext.knownRecordShapes recTy
   guard (Set.member fieldName rec.fieldSet)
   guard (isNothing (lookupRecordFieldKind ctx.reuseContext.typedRecordLayouts rec.structName fieldName))
+  guard (isNothing (lookupRecordRefFieldKind ctx.reuseContext.typedRecordLayouts rec.structName fieldName))
   let Tuple lets core = peelLeadingLets spec.thenArm
   guard (Array.all (\lt -> noFieldOrEscape false recNm fieldName lt.val && lt.name /= recNm && lt.name /= spec.kVar && lt.name /= spec.vVar) lets)
   upd <- extractRecFieldUpdate recNm fieldName core
@@ -462,6 +463,7 @@ tryEmitFusedFindMinMaxPop ctx justReuse justBound spec = do
   rec <- closedRecordStruct ctx.reuseContext.typedRecordLayouts ctx.renames ctx.reuseContext.knownRecordShapes recTy
   guard (Set.member fieldName rec.fieldSet)
   guard (isNothing (lookupRecordFieldKind ctx.reuseContext.typedRecordLayouts rec.structName fieldName))
+  guard (isNothing (lookupRecordRefFieldKind ctx.reuseContext.typedRecordLayouts rec.structName fieldName))
   let targetKeyOrd = if spec.kIsInt then OrdInt else OrdTuple OrdInt OrdInt
       hasMapAdt = Map.member "Data_Map_Internal_Node" ctx.aritiesMap
       hasTupleAdt = Map.member "Data_Tuple_Tuple" ctx.aritiesMap

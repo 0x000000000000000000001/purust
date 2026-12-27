@@ -29,11 +29,11 @@ import Node.Encoding (Encoding(..))
 import Node.FS.Sync as FS
 import Node.Process as Process
 import PureScript.Backend.Optimizer.CoreFn (Ann, ExprType(..), Module(..))
-import Purust.Analysis.RecordLayouts (RecordFieldKind(..), TypedRecordLayouts, valueEnumFieldsFromLayouts)
+import Purust.Analysis.RecordLayouts (RecordFieldKind(..), RecordRefFieldKind(..), TypedRecordLayouts, copyLayoutsOf, refLayoutsOf, valueEnumFieldsFromLayouts)
 import Purust.Cache.Bin as Bin
 import Purust.Cargo.Deps (CargoCatalog, decodeCrateList, renderCrateWorkspaceDeps, resolveWorkspaceCargo, syncCargoLock)
 import Purust.CodeGen.Prelude.GpuRuntime (gpuRuntimeCrateCargo, gpuRuntimeCrateLib)
-import Purust.CodeGen.TypeRepr (codegenPreludeWithRenamesLayoutsAndUsage)
+import Purust.CodeGen.TypeRepr (codegenPreludeWithRenamesTypedLayoutsAndUsage)
 import Purust.CodeGen.TypeRepr.Names (sanitizeIdentPure)
 import Purust.Dependencies as Dependencies
 import Purust.Parallel as Parallel
@@ -310,11 +310,12 @@ emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModu
           <> "[package]\nname = \"purust_output\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n"
           <> "[profile.dev]\ndebug = false\ncodegen-units = 16\n\n"
           <> "[profile.release]\ndebug = false\nopt-level = 3\n" <> releaseProfileExtra <> "\n"
-          <> "[dependencies]\nmimalloc = " <> resolvedCargo.mimallocSpec <> "\n"
+          <> "[dependencies]\n"
           <> mainCrateName <> " = { path = \"" <> mainCrateName <> "\" }\n"
           <> "purust_core = { path = \"purust_core\" }\n"
           <> extraRootDeps
           <> runtimeDependency threaded "perceus_ptr"
+          <> "\n[target.'cfg(not(miri))'.dependencies]\nmimalloc = " <> resolvedCargo.mimallocSpec <> "\n"
           <> resolvedCargo.patchToml
   writeTextFileIfChanged (outDir <> "/Cargo.toml") rootCargoToml
   syncCargoLock cargoCatalog outDir
@@ -343,43 +344,43 @@ emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModu
           else "purust_core::microtasks::run_main(|| {\n" <> registrations <> "    " <> runMain <> " });"
         immortalHeapDecls =
           if not threaded then
-            "extern \"C\" {\n"
+            "#[cfg(not(miri))]\nextern \"C\" {\n"
             <> "    fn mi_option_set_default(option: std::ffi::c_int, value: std::ffi::c_long);\n"
             <> "}\n"
-            <> "#[global_allocator]\nstatic GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;\n\n"
+            <> "#[cfg(not(miri))]\n#[global_allocator]\nstatic GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;\n\n"
           else
-            "extern \"C\" {\n"
+            "#[cfg(not(miri))]\nextern \"C\" {\n"
             <> "    fn mi_option_set_default(option: std::ffi::c_int, value: std::ffi::c_long);\n"
             <> "    fn mi_heap_new() -> *mut std::ffi::c_void;\n"
             <> "    fn mi_heap_malloc_aligned(heap: *mut std::ffi::c_void, size: usize, align: usize) -> *mut std::ffi::c_void;\n"
             <> "    fn mi_heap_zalloc_aligned(heap: *mut std::ffi::c_void, size: usize, align: usize) -> *mut std::ffi::c_void;\n"
             <> "    fn mi_heap_realloc_aligned(heap: *mut std::ffi::c_void, p: *mut std::ffi::c_void, newsize: usize, align: usize) -> *mut std::ffi::c_void;\n"
             <> "}\n"
-            <> "static PURUST_IMMORTAL_HEAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n"
-            <> "static PURUST_IMMORTAL_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n"
-            <> "std::thread_local! {\n"
+            <> "#[cfg(not(miri))]\nstatic PURUST_IMMORTAL_HEAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n"
+            <> "#[cfg(not(miri))]\nstatic PURUST_IMMORTAL_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n"
+            <> "#[cfg(not(miri))]\nstd::thread_local! {\n"
             <> "    static PURUST_ACTIVE_IMMORTAL_HEAP: std::cell::Cell<*mut std::ffi::c_void> = const { std::cell::Cell::new(std::ptr::null_mut()) };\n"
             <> "}\n"
-            <> "#[cold]\n#[inline(never)]\n"
+            <> "#[cfg(not(miri))]\n#[cold]\n#[inline(never)]\n"
             <> "unsafe fn purust_alloc_immortal(layout: std::alloc::Layout) -> *mut u8 {\n"
             <> "    let h = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.get()).unwrap_or(std::ptr::null_mut());\n"
             <> "    if !h.is_null() { unsafe { mi_heap_malloc_aligned(h, layout.size(), layout.align()) as *mut u8 } }\n"
             <> "    else { unsafe { <mimalloc::MiMalloc as std::alloc::GlobalAlloc>::alloc(&mimalloc::MiMalloc, layout) } }\n"
             <> "}\n"
-            <> "#[cold]\n#[inline(never)]\n"
+            <> "#[cfg(not(miri))]\n#[cold]\n#[inline(never)]\n"
             <> "unsafe fn purust_zalloc_immortal(layout: std::alloc::Layout) -> *mut u8 {\n"
             <> "    let h = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.get()).unwrap_or(std::ptr::null_mut());\n"
             <> "    if !h.is_null() { unsafe { mi_heap_zalloc_aligned(h, layout.size(), layout.align()) as *mut u8 } }\n"
             <> "    else { unsafe { <mimalloc::MiMalloc as std::alloc::GlobalAlloc>::alloc_zeroed(&mimalloc::MiMalloc, layout) } }\n"
             <> "}\n"
-            <> "#[cold]\n#[inline(never)]\n"
+            <> "#[cfg(not(miri))]\n#[cold]\n#[inline(never)]\n"
             <> "unsafe fn purust_realloc_immortal(ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {\n"
             <> "    let h = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.get()).unwrap_or(std::ptr::null_mut());\n"
             <> "    if !h.is_null() { unsafe { mi_heap_realloc_aligned(h, ptr as *mut std::ffi::c_void, new_size, layout.align()) as *mut u8 } }\n"
             <> "    else { unsafe { <mimalloc::MiMalloc as std::alloc::GlobalAlloc>::realloc(&mimalloc::MiMalloc, ptr, layout, new_size) } }\n"
             <> "}\n"
-            <> "struct PurustMiMalloc;\n"
-            <> "unsafe impl std::alloc::GlobalAlloc for PurustMiMalloc {\n"
+            <> "#[cfg(not(miri))]\nstruct PurustMiMalloc;\n"
+            <> "#[cfg(not(miri))]\nunsafe impl std::alloc::GlobalAlloc for PurustMiMalloc {\n"
             <> "    #[inline(always)]\n"
             <> "    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {\n"
             <> "        if PURUST_IMMORTAL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) != 0 {\n"
@@ -406,15 +407,15 @@ emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModu
             <> "        unsafe { mimalloc::MiMalloc.realloc(ptr, layout, new_size) }\n"
             <> "    }\n"
             <> "}\n"
-            <> "#[global_allocator]\nstatic GLOBAL: PurustMiMalloc = PurustMiMalloc;\n\n"
-            <> "unsafe fn purust_enter_immortal_heap() -> *mut std::ffi::c_void {\n"
+            <> "#[cfg(not(miri))]\n#[global_allocator]\nstatic GLOBAL: PurustMiMalloc = PurustMiMalloc;\n\n"
+            <> "#[cfg(not(miri))]\nunsafe fn purust_enter_immortal_heap() -> *mut std::ffi::c_void {\n"
             <> "    let heap = *PURUST_IMMORTAL_HEAP.get_or_init(|| unsafe { mi_heap_new() as usize }) as *mut std::ffi::c_void;\n"
             <> "    if heap.is_null() { return std::ptr::null_mut(); }\n"
             <> "    let prev = PURUST_ACTIVE_IMMORTAL_HEAP.try_with(|c| c.replace(heap)).unwrap_or(std::ptr::null_mut());\n"
             <> "    PURUST_IMMORTAL_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n"
             <> "    ((prev as usize) | 1usize) as *mut std::ffi::c_void\n"
             <> "}\n"
-            <> "unsafe fn purust_leave_immortal_heap(token: *mut std::ffi::c_void) {\n"
+            <> "#[cfg(not(miri))]\nunsafe fn purust_leave_immortal_heap(token: *mut std::ffi::c_void) {\n"
             <> "    let raw = token as usize;\n"
             <> "    if raw != 0 {\n"
             <> "        let prev = (raw & !1usize) as *mut std::ffi::c_void;\n"
@@ -424,11 +425,12 @@ emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModu
             <> "}\n\n"
         immortalHeapInit =
           if not threaded then ""
-          else "    purust_core::module_values::register_immortal_heap_hooks(purust_enter_immortal_heap, purust_leave_immortal_heap);\n"
+          else "    #[cfg(not(miri))]\n    purust_core::module_values::register_immortal_heap_hooks(purust_enter_immortal_heap, purust_leave_immortal_heap);\n"
         mainEntry =
           immortalHeapDecls
           <> "fn main() {\n"
           <> "    // Avoid mid-run madvise TLB shootdowns across threads unless overridden by MIMALLOC_* env vars.\n"
+          <> "    #[cfg(not(miri))]\n"
           <> "    unsafe {\n"
           <> "        mi_option_set_default(15, -1);\n"
           <> "        mi_option_set_default(4, 1);\n"
@@ -441,8 +443,8 @@ emitWorkspaceIncremental { outDir, devMode, threaded, libMode, libName, mainModu
           <> "        .ok()\n"
           <> "        .and_then(|value| value.parse::<usize>().ok())\n"
           <> "        .filter(|size| *size > 0)\n"
-          <> "        .unwrap_or(1024 * 1024 * 1024);\n"
-          <> (if threaded then "    let _phase_arena = perceus_ptr::PhaseArena::enter_process();\n" else "")
+          <> "        .unwrap_or(if cfg!(miri) { 8 * 1024 * 1024 } else { 1024 * 1024 * 1024 });\n"
+          <> (if threaded then "    let _phase_arena = if cfg!(miri) { perceus_ptr::PhaseArena::enter() } else { perceus_ptr::PhaseArena::enter_process() };\n" else "")
           <> "    let failed = std::thread::Builder::new()\n"
           <> "        .name(\"purust-main\".to_owned())\n"
           <> "        .stack_size(stack_size)\n"
@@ -548,7 +550,7 @@ emitCoreCrate outDir threaded allCoreTokens mbCoreUsage fieldRenameMap typedReco
       else pure false
     else pure false
   when (not coreStampMatches) do
-    let preludeRsContent = (if threaded then threadedPrelude else identity) (codegenPreludeWithRenamesLayoutsAndUsage mbCoreUsage fieldRenameMap typedRecordLayouts allShapes)
+    let preludeRsContent = (if threaded then threadedPrelude else identity) (codegenPreludeWithRenamesTypedLayoutsAndUsage mbCoreUsage fieldRenameMap typedRecordLayouts allShapes)
         -- Explicit O(1) Send/Sync impls for Value in threaded mode avoid rustc
         -- recursively expanding all specialized Record_* variants on every
         -- trait check (e.g. Box/Arc<dyn Any + Send + Sync>).
@@ -749,17 +751,25 @@ hashCoreInputs exeFp threaded tokens fieldRenameMap typedRecordLayouts allShapes
       FieldChar -> "C"
       FieldValueEnum mn en id_ -> "E:" <> mn <> ":" <> en <> ":" <> show id_
       FieldRecord sn b a -> "R:" <> sn <> ":" <> show b <> ":" <> show a
+    refKindTag = case _ of
+      FieldString -> "S"
+      FieldBoxedRecord sn -> "BR:" <> sn
+      FieldPerceus -> "P"
     layoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
       sn <> ":" <> String.joinWith "," (map (\(Tuple f fk) -> f <> "=" <> kindTag fk) (Map.toUnfoldable fm :: Array _))
-    ) (Map.toUnfoldable typedRecordLayouts :: Array _)
+    ) (Map.toUnfoldable (copyLayoutsOf typedRecordLayouts) :: Array _)
+    refLayoutsStr = String.joinWith ";" $ map (\(Tuple sn fm) ->
+      sn <> ":" <> String.joinWith "," (map (\(Tuple f rk) -> f <> "=" <> refKindTag rk) (Map.toUnfoldable fm :: Array _))
+    ) (Map.toUnfoldable (refLayoutsOf typedRecordLayouts) :: Array _)
   in
     Bin.sha256Utf8 $ String.joinWith "\x00"
-      [ "core-v6"
+      [ "core-v7"
       , exeFp
       , show threaded
       , String.joinWith "," tokens
       , renStr
       , layoutsStr
+      , refLayoutsStr
       , String.joinWith ";" allShapes
       ]
 
