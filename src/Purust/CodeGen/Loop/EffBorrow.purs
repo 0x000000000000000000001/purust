@@ -44,13 +44,61 @@ isBorrowedRefParamInEffBody
   -> NeutralExpr
   -> Boolean
 isBorrowedRefParamInEffBody env rootBody =
-  go false true rootBody
+  selfCallsPreserveParam false false rootBody && go false true rootBody
   where
   okPure = true
   okBorrow = true
   failRes = false
   mergeRes a b = a && b
   mergeAll = Array.all identity
+  -- Verify every recursive reference to `selfName` (whether `Local` or top-level
+  -- same-module `Var`, including inside branches/loops where `pSan` is absent from
+  -- `freeVariables`) is a full-arity self-call passing the unshadowed `pSan`
+  -- unchanged at `selfParamIdx`. Prevents borrowed `&Value` params from being
+  -- reassigned by TCO or varied across recursive calls.
+  selfCallsPreserveParam selfShadowed pShadowed e@(NeutralExpr syn') =
+    if selfShadowed then true
+    else case syn' of
+      Typed _ inner -> selfCallsPreserveParam selfShadowed pShadowed inner
+      Syn.TypeApp inner _ -> selfCallsPreserveParam selfShadowed pShadowed inner
+      App fn args -> checkSelfCall selfShadowed pShadowed fn (NonEmptyArray.toArray args)
+      UncurriedApp fn args -> checkSelfCall selfShadowed pShadowed fn args
+      UncurriedEffectApp fn args -> checkSelfCall selfShadowed pShadowed fn args
+      Let mbId lvl val body ->
+        let lNm = identOf mbId lvl
+        in selfCallsPreserveParam selfShadowed pShadowed val
+             && selfCallsPreserveParam (selfShadowed || lNm == env.selfName) (pShadowed || lNm == env.pSan) body
+      EffectBind mbId lvl val cont ->
+        let lNm = identOf mbId lvl
+        in selfCallsPreserveParam selfShadowed pShadowed val
+             && selfCallsPreserveParam (selfShadowed || lNm == env.selfName) (pShadowed || lNm == env.pSan) cont
+      Abs ps body ->
+        let pNms = map (\(Tuple m l) -> identOf m l) (NonEmptyArray.toArray ps)
+        in selfCallsPreserveParam (selfShadowed || Array.elem env.selfName pNms) (pShadowed || Array.elem env.pSan pNms) body
+      UncurriedAbs ps body ->
+        let pNms = map (\(Tuple m l) -> identOf m l) ps
+        in selfCallsPreserveParam (selfShadowed || Array.elem env.selfName pNms) (pShadowed || Array.elem env.pSan pNms) body
+      UncurriedEffectAbs ps body ->
+        let pNms = map (\(Tuple m l) -> identOf m l) ps
+        in selfCallsPreserveParam (selfShadowed || Array.elem env.selfName pNms) (pShadowed || Array.elem env.pSan pNms) body
+      LetRec _ bindings body ->
+        let bNms = map (\(Tuple (Ident n) _) -> sanitizeIdent n) (NonEmptyArray.toArray bindings)
+            s' = selfShadowed || Array.elem env.selfName bNms
+            p' = pShadowed || Array.elem env.pSan bNms
+        in Array.all (\(Tuple _ bExpr) -> selfCallsPreserveParam s' p' bExpr) (NonEmptyArray.toArray bindings)
+             && selfCallsPreserveParam s' p' body
+      _ ->
+        if calleeNameOf e == Just env.selfName then false
+        else Array.all (selfCallsPreserveParam selfShadowed pShadowed) (exprChildren e)
+  checkSelfCall selfShadowed pShadowed fn argsArr =
+    if calleeNameOf fn == Just env.selfName then
+      Array.length argsArr == env.selfArity
+        && not pShadowed
+        && (map localVarName (Array.index argsArr env.selfParamIdx) == Just (Just env.pSan))
+        && Array.all (selfCallsPreserveParam selfShadowed pShadowed) argsArr
+    else
+      selfCallsPreserveParam selfShadowed pShadowed fn
+        && Array.all (selfCallsPreserveParam selfShadowed pShadowed) argsArr
   isMutatingCallee nm =
     nm == "Data_Array_snoc" || nm == "Data_Array_snocImpl" || nm == "Data_Array_cons"
       || nm == "Data_Array_updateAt" || nm == "Data_Array__updateAt" || nm == "Data_Array_modifyAt"

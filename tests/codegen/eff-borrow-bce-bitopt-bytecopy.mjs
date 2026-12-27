@@ -113,6 +113,22 @@ const readArrAtEff = typed(readArrAtEffTy, new Abs([p('arr', 0), p('i', 1), p('f
       new Pair(loc('flag', 2), new EffectPure(idxArr(loc('arr', 0), loc('i', 1)))),
     ], new EffectPure(lenArr(loc('arr', 0)))))));
 
+// Direct-effect TCO loop where param 0 (arr0) is loop-invariant (&Value) while
+// param 1 (arr1) is read in one branch and replaced by a freshly sliced array in a
+// top-level self-call branch where arr1 does not appear in freeVariables.
+// Param 0 must be borrowed; param 1 must stay owned (preventing E0308 on TCO reassign).
+const tcoReassignedArrEffTy = new Func([arrIntTy, arrIntTy, Int.value], stTy(Int.value));
+const tcoReassignedArrEff = typed(tcoReassignedArrEffTy, new Abs([p('arr0', 0), p('arr1', 1), p('n', 2)],
+  new EffectDefer(
+    new Branch([
+      new Pair(lteI(loc('n', 2), litI(0)),
+        new EffectPure(addI(lenArr(loc('arr0', 0)), lenArr(loc('arr1', 1))))),
+    ], app(v(M, 'tcoReassignedArrEff'), [
+      loc('arr0', 0),
+      app(v('Data.Array', 'slice'), [litI(0), loc('n', 2), loc('arr0', 0)]),
+      subI(loc('n', 2), litI(1)),
+    ])))));
+
 // Caller passing same Value first as borrowed arg to readArrAtEff, then moving it to length/slice
 const borrowThenMoveTy = new Func([arrIntTy, Int.value], stTy(Int.value));
 const borrowThenMove = typed(borrowThenMoveTy, new Abs([p('arr', 0), p('i', 1)],
@@ -390,6 +406,7 @@ const callSelfRecSl = typed(callSelfRecSlTy, new Abs([p('xs', 0), p('n', 1)],
 
 const moduleBindings = [
   { recursive: false, bindings: [new Tuple('readArrAtEff', readArrAtEff)] },
+  { recursive: true, bindings: [new Tuple('tcoReassignedArrEff', tcoReassignedArrEff)] },
   { recursive: false, bindings: [new Tuple('borrowThenMove', borrowThenMove)] },
   { recursive: false, bindings: [new Tuple('recWeightSummary', recWeightSummary)] },
   { recursive: false, bindings: [new Tuple('countPrefixEq', countPrefixEq)] },
@@ -414,6 +431,7 @@ const arities = mapFromFoldable(ordString)(foldableArray)([
   new Tuple('Data_Array_slice', new Func([Int.value, Int.value, arrIntTy], arrIntTy)),
   new Tuple('Data_String_CodePoints_fromCodePointArray', new Func([arrIntTy], StrTy.value)),
   new Tuple(`${M}_readArrAtEff`, readArrAtEffTy),
+  new Tuple(`${M}_tcoReassignedArrEff`, tcoReassignedArrEffTy),
   new Tuple(`${M}_borrowThenMove`, borrowThenMoveTy),
   new Tuple(`${M}_recWeightSummary`, recWeightSummaryTy),
   new Tuple(`${M}_countPrefixEq`, countPrefixEqTy),
@@ -439,7 +457,7 @@ const modCode = codegenModuleWithLayouts(emptyMap)({
   threaded: false,
   moduleValues: emptySet,
   moduleExports: setFromFoldable(foldableArray)(ordString)([
-    'readArrAtEff', 'borrowThenMove', 'recWeightSummary', 'countPrefixEq',
+    'readArrAtEff', 'tcoReassignedArrEff', 'borrowThenMove', 'recWeightSummary', 'countPrefixEq',
     'sliceCodePointsStr', 'wrapSliceInto', 'split16Mul', 'sumU32LeLoop',
     'match8Loop', 'scanGe14Loop', 'strategyUWhile', 'strategyDWhile',
     'bulkByteOpsWorker', 'sameArrCopyAndFill', 'forNumberSum', 'tagScore',
@@ -474,6 +492,8 @@ test('structural codegen assertions for EffBorrow, BitPatternOpt, SWAR BCE, Stra
   // 1. Direct-effect __eff_rb + LetRec view-source borrow + StringInto valBorrow
   assert.match(modCode, new RegExp(`pub fn ${M}_readArrAtEff__eff_rb<[^>]*>\\(purs_local_0: &'__rb crate::UnknownType`),
     'readArrAtEff must emit __eff_rb borrowing arr as &Value');
+  assert.match(modCode, new RegExp(`pub fn ${M}_tcoReassignedArrEff__eff_rb<[^>]*>\\(purs_local_0: &'__rb crate::UnknownType, mut purs_local_1: crate::UnknownType`),
+    'tcoReassignedArrEff must borrow invariant param 0 and keep TCO-reassigned param 1 owned');
   assert.match(modCode, new RegExp(`pub fn ${M}_sliceCodePointsStr__into\\(purs_local_0: &crate::UnknownType`),
     'sliceCodePointsStr__into must borrow codes as &Value');
   const prefFn = fnSlice(`pub fn ${M}_countPrefixEq__vborrow`, `pub fn ${M}_countPrefixEq(`);
@@ -812,9 +832,10 @@ fn main() {
     let appended = astral.append_str(suffix.as_str());
     assert_eq!(appended.cu_len(), 21 + 1 + 2); // COW append invalidates cu_len_total cache!
 
-    // 5. Cycle-free __sl #[inline] helper
+    // 5. Cycle-free __sl #[inline] helper + TCO-reassigned __eff_rb param safety
     assert_eq!(${M}_callSelfRecSl(mk_byte_array(vec![1, 2, 3, 4, 5]), 5), 15);
     assert_eq!(${M}_callSelfRecSl(mk_int32_array(vec![10, 20, 30]), 3), 60);
+    assert_eq!(${M}_tcoReassignedArrEff__eff_rb(&mk_int32_array(vec![1, 2, 3, 4]), mk_int32_array(vec![9, 9]), 2).unwrap_int(), 5);
 }
 `;
   const dir = mkdtempSync(join(tmpdir(), `purust-eff-bce-bitopt-${threaded ? 'arc' : 'rc'}-`));
